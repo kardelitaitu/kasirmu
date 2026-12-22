@@ -6975,3 +6975,48 @@ same quantity. Evidence: `availability_sees_stock_that_only_the_legacy_table_hol
 **Residual.** The route-order fallback means a legacy store attributes its whole aggregate to the default location — the same documented guess
 `legacy_aware_location_qty` already makes and logs. Not changed here.
 
+## Three transaction-adjacent censuses measured clean (`NO FINDING`, measured 2026-12-22 round 89)
+
+Round 89 set out to triage the population the round-54 detector does NOT grade — writes on a
+caller-passed `&Connection` (`conn-param`: 29 in `crates/kasirmu-core/src/db`, 21 in `rest` at HEAD) —
+and found nothing to fix in three separate sweeps. Recorded so the next round does not repeat them.
+
+**1. Multi-write functions taking a bare `conn: &Connection`.** A scanner over `crates/`, `platform/`,
+`modules/`, `apps/` (production `.rs` only; a span walker, not line grep) selected fn bodies that
+take a `conn: &` parameter, contain ≥2 write statements (`INSERT`/`REPLACE`/`UPDATE … SET`/`DELETE FROM`),
+and mention no transaction of any spelling. **Six** survived: `seed_provisioned_baseline`
+(`crates/kasirmu-core/src/migrations.rs:640`), `write_assignment_scope_on`
+(`crates/kasirmu-core/src/db/assignments.rs:571`), `set_audit_rate_limit_for_test`
+(`crates/kasirmu-core/src/db/audit.rs:392`), `apply_discovered_tables_on`
+(`crates/kasirmu-core/src/db/tables.rs:417`), `seed_global_user`
+(`platform/core/src/database/identity_sync.rs:176`), plus the round-88 cleared
+`repair_store_db_from_global_rows`. Three are test-only seeds. The other two are the
+`is_autocommit()` own-or-join idiom done right: `write_assignment_scope` (`assignments.rs:518`) and
+`apply_discovered_tables` (`tables.rs:401`) each open a transaction when the connection is in autocommit
+and join the caller's otherwise, and `assignments.rs` documents that it **was** an autocommit bug
+("C18 P3") before this shape. No gap.
+
+**2. `INSERT OR REPLACE` census.** 11 production sites. The REPLACE footgun is that it deletes and
+re-inserts, so any column the statement omits goes back to its DEFAULT and `ON DELETE` actions fire.
+Every site is either all-column (`hardware_profiles` ×4: `bridge/src/settings.rs:352,:390,:722`,
+`apps/mobile-tauri/src/commands/settings.rs:706`), a fresh-DB seed (`inventory` ×3 —
+`crates/kasirmu-core/src/db/provisioning.rs:752`, `platform/core/src/database/starter_catalog.rs:123,:231`,
+both guarded by `SELECT COUNT(*) FROM products == 0`), or a table with no omitted column that matters
+(`exchange_rates`, `tenant_subscription`). **One near-miss worth knowing:**
+`tenant_subscription`'s REPLACE (`crates/kasirmu-core/src/license_verification.rs:745`) omits
+`api_key`, which the table declares (`api_key TEXT NOT NULL DEFAULT ''`), so a renewal would reset it
+to `''` — but nothing in the tree writes that column (its only readers are `subscription.rs:197`, `:227`
+and the struct field), so the reset is currently a no-op. **If a future change ever stores a key
+there, this REPLACE must list it** — a one-line hazard note, not a defect.
+
+**3. The five checkers this session had not run.** `check-dead-controls.py` (self-test 9+4+4 cases,
+0 candidates), `check-chokepoints.py` (no chokepoint surface touched), `check-debt-ledger.py` (167
+entries, 124 sections, every closing commit has its section), `check-api-drift-table.py` (4 bucket rows
+match), `check-client-type-drift.py` (0 declared-absent-from-wire, "CLEAN"). All green.
+
+**Also re-measured:** the `GI-1`–`GI-6` register entry's own status. GI-1 (three notes claiming
+local-only while carrying a `ci` key) no longer reproduces — `scoped-coverage`, `topology-parity` and
+`test-shadow-copies` carry no local-only sentence at HEAD; GI-2's stale number prose is gone from the
+`ipc-parity` record (its `note` is now absent); GI-4's census today returns **0** unwired
+`scripts/verify/*` against `dev-ci.yml` + `check.sh` + `check-ui.mjs` + `.githooks/*` + `gates.json`.
+The entry's dated refresh section covers GI-3/GI-5/GI-6.

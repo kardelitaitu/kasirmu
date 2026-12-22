@@ -6376,3 +6376,27 @@ Using `AuditEntry::new` for both refund rows fixes it: the entry takes the write
 
 **Cleared in the same round:** `repair_store_db_from_global_rows` (`crates/kasirmu-bridge/src/workspaces.rs:147`/`:160`) is the detector's last remaining `multi` door and is NOT a gap — `INSERT OR IGNORE` per global row makes a partial pass idempotent and self-healing, and the function's contract is per-row reporting by design. Wrapping it in one transaction would make an unobservable repair all-or-nothing.
 
+## 2026-12-22 — a round that found nothing, and the three measurements that say why
+
+**Problem:** rounds 85–88 fixed every multi-write door the round-54 detector found. The obvious next
+move was the population the detector explicitly does NOT grade — writes on a caller-passed
+`&Connection` — on the theory that a multi-write function there is the same atomicity gap wearing a
+different signature.
+
+**Result: not one.** A span-walking scanner (not a line grep) selected six functions; three are
+test-only seeds, two are the `is_autocommit()` own-or-join idiom written correctly — and one of those
+documents in its own comment that it *was* the bug until a previous round fixed it. The `INSERT OR
+REPLACE` census (11 sites) is the same story with one near-miss: `tenant_subscription`'s REPLACE omits
+`api_key`, which would reset it — except nothing writes that column, so the hazard is latent and now
+written down. Five checkers this session had never run are green.
+
+**Why this is worth a journal entry rather than silence:** three separate quiet sweeps is evidence about
+the *population*, not about the round. It says the transaction vein is now mined out on the shapes the
+detector can see, which is what moves the hunt elsewhere — and it saves the next round from re-measuring
+the same six functions and the same eleven statements. A null result costs one round; a repeated null
+result costs every round that re-does it.
+
+**The lesson, stated plainly:** a detector that grades one shape teaches you where the OTHER shape is.
+Round 85 found a real defect by trusting that shape's inverse; this round found nothing by trusting it
+forward. Both are the same instrument.
+

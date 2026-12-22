@@ -2317,6 +2317,21 @@ With that, every `multi` door the round-54 detector found is either fixed or rec
 writes in `crates/kasirmu-core/src/db` and 21 in `rest` call `.execute` on a caller-passed `&Connection`
 with no transaction in scope, and a multi-write one there is the same gap these three rounds closed.
 
+### Round 89 (executed 2026-12-22) — the transaction vein measured out, three ways
+
+Triaged the population the round-54 detector does not grade (writes on a caller-passed `&Connection`):
+six multi-write survivor fns, three test-only seeds, two correct `is_autocommit()` own-or-join callers,
+one already cleared. `INSERT OR REPLACE` census (11 sites) clean apart from a latent near-miss in
+`tenant_subscription` (omits `api_key`; nothing writes it yet). Five checkers run and green. No defect,
+so no fix: the round's deliverable is the measurement, recorded as a register entry + journal note.
+Commit COMMIT89.
+
+Next unit (recorded, not owner design): move the hunt off the transaction vein. The two shapes left
+untried this session are (a) the UI/TypeScript surface, where no behavior gate exists and `npm run test`
+is the only net, and (b) the money path's *cross-table* invariants (sale total vs tender vs refund
+ledger) rather than single-function atomicity. Pick (b) first: it has runnable Red material
+(`cargo test -p kasirmu-core --lib money`) and every prior round in this area produced a defect.
+
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
 four hold, and each is a command or an artifact, not a claim (AGENTS.md §7.4; a bulk
 classification is not an acceptance):
