@@ -45,7 +45,7 @@ mechanical renames.
 
 | # | Phase | Exit artifact |
 |---|-------|---------------|
-| 0 | Preflight | `codebase-memory` `list_projects` + `index_status` answered (quote the index generation beside every number you report); `agentmemory` reachable on localhost:3111; register tail + latest journal part read |
+| 0 | Preflight | `agentmemory` reachable on localhost:3111; register tail + latest journal part read |
 | 1 | Charter | one sentence — "When X, the system must Y" — plus target surface, severity bar, timebox |
 | 2 | Harvest | suspect list, cheapest sources first — every row carries a `file:line` the hunter has READ themselves, never one a report merely named |
 | 3 | Triage + dedupe | queue rows: ID · suspect · layer · evidence · P-level |
@@ -66,9 +66,8 @@ Severity: **P0** money / data loss / security · **P1** user-visible wrong behav
    struck through is closed and never re-enters the queue.
 3. The `**Remaining risks / follow-ups:**` blocks of the journal parts — last rounds'
    deliberate debts.
-4. The `codebase-memory` graph — fan-in hot paths, unexercised branches.
-5. The hunter scripts below.
-6. Per-crate `cargo clippy` — slowest, so last.
+4. The hunter scripts below.
+5. Per-crate `cargo clippy` — slowest, so last.
 
 > **A delegated harvest is read before it is queued.** A subagent's candidate enters the
 > queue only after the hunter opens the cited `file:line` and finds the described code.
@@ -148,7 +147,6 @@ git commit -m "<type>(<area>): <subject>" -- path/one path/two
 ## See also
 
 - `tdd` — the 7-phase loop this skill inherits Red-before-Green from.
-- `codebase-memory` — phase-0 preflight and structural discovery.
 - `docs-auditor` — when the finding is a document lying about the code.
 - `rust-backend`, `ui-components`, `tauri-ipc`, `hal-drivers` — the layer conventions the
   Red test must follow.

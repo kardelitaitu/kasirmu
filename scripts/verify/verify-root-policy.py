@@ -68,7 +68,7 @@ ROOT_FILE_ALLOWLIST = frozenset({
     # Tool contracts — root lookup by filename, moving one breaks the tool.
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml",
     ".gitignore", ".gitattributes", ".dockerignore", ".editorconfig",
-    ".gitleaks.toml", ".trivyignore", ".cbmignore", ".mcp.json",
+    ".gitleaks.toml", ".trivyignore",
     ".tarpaulin.toml", ".env.example",
     # .nvmrc is a tool contract in the strictest sense: `nvm use` looks for it BY
     # NAME in the current directory and walks UP, so at the root it is what a
@@ -117,15 +117,9 @@ ROOT_FILE_ALLOWLIST = frozenset({
     # E2E run. Allowlisted 2026-12-10, when step 01 was red on this file alone:
     # the writer arrived in `949bbc73b` with the .gitignore line and no entry here.
     ".e2e-image-stamps.json",
-    # The codebase-memory MCP indexes the workspace with its path sanitised into the
-    # filename, so this checkout's two indexes land here. Gitignored derived tool state,
-    # the same class as skill-drift-report.md above, and settled 2026-09-28 by naming them
-    # rather than by deleting a 210 MB index or teaching the gate a pattern it refuses.
-    "C-dev-kasirmu.db",
-    "C-dev-encapsule.db",
     # macOS Finder's per-directory index. Gitignored (.gitignore:103), never
     # committed, and rewritten by the OS whenever Finder opens the folder -- the same
-    # derived-tool-state class as the two indexes above, so it is NAMED rather than
+    # derived-tool-state class as the entries above, so it is NAMED rather than
     # deleted (deleting it is a no-op: Finder writes it back). Allowlisted 2026-12-08,
     # when the gate turned red on this file alone.
     ".DS_Store",

@@ -143,10 +143,10 @@ accordingly.
   folded into a call you already need.
 - **E4 — Read whole files.** One read per file, up to 2,000 lines. The old
   ≤500-line chunk rule is retired: requests are scarce, context is not.
-- **E5 — Brief completely, wander never.** Exploration order: `codebase-memory-mcp`
-  → Grep/Glob → ONE Explore subagent for open-ended searches. A subagent's prompt
-  carries the question, candidate paths, and the exact output shape; its internal
-  calls are billed too, so a wandering agent is worse than none.
+- **E5 — Brief completely, wander never.** Exploration order: Grep/Glob → ONE Explore
+  subagent for open-ended searches. A subagent's prompt carries the question, candidate
+  paths, and the exact output shape; its internal calls are billed too, so a wandering
+  agent is worse than none.
 - **E6 — Assume, don't ask (reversible only).** Local, reversible decisions: pick the
   most reasonable option, note the assumption inline, proceed. Money, migrations,
   branches, plan filenames, the shared index: ask first. When asking is unavoidable,
@@ -206,7 +206,7 @@ steps 1–8 above are content gates and none of them compiled anything. It runs
 | **Version Lock** | **Version is locked at `0.0.43`. NEVER modify version numbers.** | `Cargo.toml`, `package.json`, `tauri.conf.json`, etc. |
 | **File Paths** | **ALWAYS use forward slashes (`/`) in path arguments (all hosts — on Windows they avoid escaping bugs). NEVER hardcode the checkout root** — resolve via `git rev-parse --show-toplevel` or script-relative (`$PSScriptRoot` / `__file__` / `import.meta.url`). | Escaping bugs; multi-root worktree layout. |
 | **File Reading** | **ALWAYS read whole files in ONE call (≤ 2,000 lines). Never chunk-read.** | Roundtrips are the scarce resource, not context (E4). |
-| **Discovery** | **ALWAYS use `codebase-memory-mcp` first; fallback order Grep/Glob → ONE Explore subagent (E5).** | Graph discovery saves requests; the fallback keeps the mandate actionable when the tool is absent. |
+| **Discovery** | **ALWAYS start with Grep/Glob; for open-ended searches use ONE Explore subagent (E5).** | A targeted search beats a wandering agent, and the subagent is billed too, so brief it completely. |
 | **Currency** | **ALWAYS use `Money` struct (`i64` minor units). NEVER use float.** | Monetary values must never be `f32`/`f64`. Agent-enforced; no gate. |
 | **DB Writes** | **ALWAYS use `rusqlite` transactions for database writes.** | Never write to SQLite outside an explicit transaction. Agent-enforced; no gate. |
 

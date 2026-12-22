@@ -1229,7 +1229,7 @@ jobs:
   # "no-hardcoded-money-format", "windows-config", "skill-drift",
   # "unified-healthcheck", "panic-inventory", "release-workflow",
   # "commit-subjects", "bundle-parity", "pg-schema-drift",
-  # "migration-column-types", "typecheck-gate", "eol-guard", "cbm-hook-guard",
+  # "migration-column-types", "typecheck-gate", "eol-guard",
   # "test-shadow-copies", "invoke-token-parity", "topology-parity",
   # "feature-registry", "plugin-guide-parity", "no-raw-params", "unsafe-safety", "audit-stamps",
   # "scoped-coverage", "scoped-ambient-reads-self-test",
@@ -1704,18 +1704,12 @@ jobs:
         run: bash scripts/tests/test-typecheck-gate.sh
       # The post-commit tripwire is a SECOND, independent typecheck guard. It was
       # written but never wired to any runner, so nothing outside one developer's
-      # machine could tell whether the block was still in the hook, still above the
-      # four early `exit 0` paths, and still writing a verdict when npm ran.
+      # machine could tell whether the block was still in the hook, still above an
+      # early `exit 0`, and still writing a verdict when npm ran.
       - name: UI typecheck tripwire self-test
         run: bash scripts/tests/test-typecheck-tripwire.sh
       - name: EOL guard self-test
         run: bash scripts/tests/test-eol-guard.sh
-      # Gate: scripts/gates.json -> "cbm-hook-guard". Polices .githooks/post-commit,
-      # which indexes the codebase-memory graph after every commit and had been
-      # failing silently for 535 commits. Local-only failure, so CI is the only
-      # place its resolution order and ghost guard can be re-checked on a clean box.
-      - name: post-commit index guard self-test
-        run: bash scripts/tests/test-cbm-hook.sh
       # The records-index generator RUNS in ci-docs-drift, which --check only
       # proves it regenerates its own output faithfully. This test is what says
       # its cell sanitizer still bites: it drives the live generator, then a

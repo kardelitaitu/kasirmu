@@ -1878,15 +1878,6 @@ step "typecheck gate" "bash scripts/tests/test-typecheck-gate.sh" bash scripts/t
 # Gate: scripts/gates.json -> "typecheck-tripwire".
 step "typecheck tripwire" "bash scripts/tests/test-typecheck-tripwire.sh" bash scripts/tests/test-typecheck-tripwire.sh
 
-# .githooks/post-commit refreshes the codebase-memory graph on every commit. It
-# ran 535 commits without indexing once and nothing reported it: it resolved the
-# indexer off PATH onto a stale build that refuses to join a newer running
-# daemon, and sent the 30s handshake failure to /dev/null. Same lesson as the two
-# guards above -- a hook step that fails silently is indistinguishable from one
-# that was deleted -- plus a second hazard: a 'nul' ghost in the repo root (what
-# '2> nul' makes under Git bash) aborts discovery before .cbmignore applies.
-# Gate: scripts/gates.json -> "cbm-hook-guard".
-step "cbm hook guard" "bash scripts/tests/test-cbm-hook.sh" bash scripts/tests/test-cbm-hook.sh
 
 # scripts/dev/wtree-guard.sh is the drift guard named in every round's verification line --
 # it compares the working-tree blob against a stamp taken before the tests ran -- and its
