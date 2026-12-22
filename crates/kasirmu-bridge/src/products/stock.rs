@@ -12,7 +12,6 @@ use serde::Deserialize;
 use foundation::validate_not_empty;
 use kasirmu_core::events::StockAdjusted;
 use kasirmu_core::inventory::{CANONICAL_DEFAULT_LOCATION_UUID, LocationId};
-use kasirmu_core::inventory_transaction::InventoryTransactionId;
 use kasirmu_core::permissions;
 
 use crate::ctx::BridgeCtx;
@@ -79,7 +78,17 @@ pub async fn adjust_stock_scoped(
             args.delta,
             &loc,
             Some(&args.reason),
-            Some(&InventoryTransactionId::new()),
+            // BRIDGE-ADJUST-ORPHAN-TX-01. This used to mint a fresh
+            // `InventoryTransactionId` and hand it over as the movement's
+            // `inventory_transaction_id`. The canonical writer stores that value on
+            // `stock_movements.inventory_transaction_id`, which carries
+            // `REFERENCES inventory_transactions(id)`, and no transaction row was ever
+            // inserted — so with `PRAGMA foreign_keys=ON` (every connection) the very
+            // first adjustment failed with FOREIGN KEY constraint failed and the
+            // "Adjust stock" button was dead on every store. A transaction-audited
+            // adjustment is a FEATURE this door never had; until it is built, the
+            // movement carries no transaction id, exactly like transfers and counts.
+            None,
             Some(&kasirmu_core::terminal::TerminalId::from(
                 session.terminal_id.as_str(),
             )),

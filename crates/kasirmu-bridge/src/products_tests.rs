@@ -884,3 +884,51 @@ fn serial_track_batch_fails_when_the_products_read_fails() {
     let text = format!("{err:?}");
     assert!(text.contains("products"), "unexpected error: {text}");
 }
+
+/// The scoped "Adjust stock" command must actually land.
+///
+/// The command minted a fresh `InventoryTransactionId` and handed it to the
+/// canonical writer, which stores it on `stock_movements.inventory_transaction_id`
+/// — a column with `REFERENCES inventory_transactions(id)` (`20260813_init.sql`,
+/// the `stock_movements` tail) — while NOBODY ever inserted that transaction row.
+/// Every connection opens with `PRAGMA foreign_keys=ON` (`migrations::fresh_db`
+/// mirrors production), so the first adjustment died with
+/// `FOREIGN KEY constraint failed`: the UI button was dead on every store, and
+/// the sibling writers (transfers, counts) were fine because they pass `None`.
+#[tokio::test]
+async fn adjusting_stock_through_the_scoped_command_lands() {
+    let bridge = TestBridge::new();
+    let token = bridge
+        .token_granting(kasirmu_core::permissions::INVENTORY_ADJUST)
+        .await;
+
+    // The command opens the SESSION's store (`store-pin`), so the product and its
+    // starting stock belong in that store DB, not in the global one.
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at, price_updated_at)
+                VALUES ('p-adj', 'SKU-ADJ', 'Adjustable', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty) VALUES ('p-adj', 10);
+             INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+                VALUES ('p-adj', '01926b3a-0000-7000-8000-000000000001', 10, '2025-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+
+    let ctx = bridge.ctx();
+    let new_qty = crate::products::stock::adjust_stock_scoped(
+        &ctx,
+        &token,
+        &crate::products::stock::AdjustStockArgs {
+            sku: "SKU-ADJ".into(),
+            delta: 5,
+            reason: "count".into(),
+        },
+    )
+    .await
+    .expect("the adjust command must land");
+
+    assert_eq!(new_qty, 15, "10 + 5");
+}
