@@ -339,6 +339,63 @@ fn update_sync_settings_data_clear_url_writes_empty_row() {
     );
 }
 
+/// Enabling sync without a server URL used to succeed, leaving the install in
+/// a state the Settings screen calls "configured" (`enabled` is true) while the
+/// daemon skips every tick because `server_url` is empty — the not-configured
+/// hint is hidden too, because it requires `!enabled`. The atomic save must
+/// refuse that pair rather than persist a lie.
+#[test]
+fn enabling_sync_without_a_server_url_is_refused() {
+    let conn = crate::testing::temp_conn();
+    Settings::set_sync_server_url(&conn, "https://old.example.com").unwrap();
+    Settings::set_sync_enabled(&conn, false).unwrap();
+
+    let args = UpdateSyncSettingsArgs {
+        server_url: None,
+        api_key: None,
+        enabled: true,
+    };
+    let err = update_sync_settings_data(&conn, &args).unwrap_err();
+    assert!(err.to_string().contains("server URL"), "got: {err}");
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://old.example.com"),
+        "the refused save writes nothing"
+    );
+    assert!(!Settings::is_sync_enabled(&conn).unwrap());
+}
+
+/// A schemeless or whitespace target cannot be reached by the transport, so it
+/// must not be enabled either (the daemon would log a transport failure every
+/// tick while the Settings screen reports sync on).
+#[test]
+fn enabling_sync_with_an_unusable_url_is_refused() {
+    let conn = crate::testing::temp_conn();
+
+    for bad in ["sync.example.com", "   ", "ftp://sync.example.com"] {
+        let args = UpdateSyncSettingsArgs {
+            server_url: Some(bad.into()),
+            api_key: None,
+            enabled: true,
+        };
+        let err = update_sync_settings_data(&conn, &args).unwrap_err();
+        assert!(err.to_string().contains("server URL"), "{bad:?}: {err}");
+    }
+    assert!(!Settings::is_sync_enabled(&conn).unwrap());
+
+    // The same value is fine while sync stays disabled: the operator may still
+    // be editing, and an unconfigured install must not be blocked from saving.
+    update_sync_settings_data(
+        &conn,
+        &UpdateSyncSettingsArgs {
+            server_url: Some("sync.example.com".into()),
+            api_key: None,
+            enabled: false,
+        },
+    )
+    .unwrap();
+}
+
 #[test]
 fn update_sync_settings_debug() {
     let args = UpdateSyncSettingsArgs {

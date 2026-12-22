@@ -115,6 +115,34 @@ pub struct UpdateSyncSettingsArgs {
     pub enabled: bool,
 }
 
+/// Reject a save that would claim sync is on while it cannot run: `enabled`
+/// requires an absolute http(s) URL the transport can actually reach.
+///
+/// Without this an operator could clear the URL and leave the Enable toggle on;
+/// the row then says `enabled = true` (the Settings screen's "not configured"
+/// hint is keyed on `!enabled`, so it hides) while the daemon skips every tick
+/// because `server_url` is empty. A schemeless or non-http target is refused for
+/// the same reason: the transport would fail on every tick while the UI
+/// reported sync as on.
+fn validate_sync_target(server_url: Option<&str>, enabled: bool) -> Result<(), BridgeError> {
+    if !enabled {
+        return Ok(());
+    }
+    let Some(url) = server_url.map(str::trim).filter(|url| !url.is_empty()) else {
+        return Err(BridgeError::Invalid(
+            "enabling sync requires a server URL (for example https://sync.example.com)".into(),
+        ));
+    };
+    let absolute_http = (url.starts_with("http://") && url.len() > "http://".len())
+        || (url.starts_with("https://") && url.len() > "https://".len());
+    if !absolute_http {
+        return Err(BridgeError::Invalid(format!(
+            "enabling sync requires an absolute http(s) server URL, got {url:?}"
+        )));
+    }
+    Ok(())
+}
+
 /// Persist sync settings (server URL, API key, enabled flag) atomically.
 ///
 /// All three writes execute inside a single SQLite transaction so a
@@ -127,6 +155,7 @@ pub fn update_sync_settings_data(
     conn: &Connection,
     args: &UpdateSyncSettingsArgs,
 ) -> Result<(), BridgeError> {
+    validate_sync_target(args.server_url.as_deref(), args.enabled)?;
     let tx = conn.unchecked_transaction()?;
     // Always update server URL (passing `null` or empty string clears it).
     let url = args.server_url.as_deref().unwrap_or("");
