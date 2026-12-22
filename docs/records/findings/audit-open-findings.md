@@ -7020,3 +7020,20 @@ local-only while carrying a `ci` key) no longer reproduces — `scoped-coverage`
 `ipc-parity` record (its `note` is now absent); GI-4's census today returns **0** unwired
 `scripts/verify/*` against `dev-ci.yml` + `check.sh` + `check-ui.mjs` + `.githooks/*` + `gates.json`.
 The entry's dated refresh section covers GI-3/GI-5/GI-6.
+
+## DEMO-SEED-NO-OPENING-LEDGER-01 — a seeded demo store had sales and inventory rows but an empty ledger, so the variance report was vacuous on it (`CLOSED 2026-12-22`, landed in the `seed-demo` commit of round 21, added 2026-12-22 round 21)
+
+**Evidence (measured 2026-12-22).** `kasir seed-demo --all --days 1` on a fresh database produced 65 products, 126 sales, 442 sale lines, 35 `inventory` rows — and
+**0 `stock_movements`, 0 `stock_summary` rows**. `stock-variance` compares only (item, location) pairs WITH movement history
+(`crates/kasirmu-core/src/db/stock_variance.rs:99-114`), so on demo data it printed "No stock variance" while saying nothing about the 35 stocked items. The
+same shape blinded the product list (COALESCE fallback) and checkout (round 20's CHECKOUT-BLIND-ON-LEGACY-STOCK-01), so every reader had a different story.
+
+**Fix.** `seed_opening_stock_baseline` writes one `stock_movements` row per stocked demo product (reason `demo-opening-stock`, delta = the `inventory`
+quantity) plus the matching `stock_summary` row at the canonical default location, in one transaction, skipping products that already carry ledger history so a
+re-run never doubles the balance. Evidence: sabotaging the call leaves 0/0 again; with it, `movements 35 / summary 35`, `variance pairs 0`, and the CLI prints
+its clean message over real pairs. Test `opening_stock_baseline_makes_the_ledger_and_summary_agree` also pins idempotency (second run returns 0). `cargo test -p
+kasirmu-cli` → **190 passed**; clippy `-D warnings` + rustfmt clean.
+
+**Residual.** Demo SALES still write no `sale` movements — the ledger's opening balance is a level, not a history — so the demo store's ledger is exactly
+consistent but not trail-rich. Recorded, not changed.
+
