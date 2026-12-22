@@ -180,8 +180,16 @@ describe('receipt preview/print agreement (IDR)', () => {
             salesReceiptStart,
             nextFormatter === -1 ? undefined : nextFormatter,
           );
+    // Comments are stripped first: `b.text(&right_line("BALANCE DUE:", …))` grew a
+    // comment mentioning a cashier on 2026-11-22 (160734e90), and this probe went
+    // red on prose while the CODE had gained nothing — a guard that reports a
+    // comment is a guard that gets muted.
+    const salesReceiptCode = salesReceipt
+      .split('\n')
+      .filter((line) => !/^\s*\//.test(line))
+      .join('\n');
     expect(
-      /staff|cashier/i.test(salesReceipt),
+      /staff|cashier/i.test(salesReceiptCode),
       'the ESC/POS renderer now mentions a staff/cashier line. The receipt preview has a ' +
         'Show Staff Name toggle whose preview line previously had NO printed counterpart — ' +
         'if the printer renders one now, that toggle became meaningful and this case (and ' +
