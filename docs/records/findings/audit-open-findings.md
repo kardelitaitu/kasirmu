@@ -7325,3 +7325,32 @@ the statement itself — 1 row then 0 rows. That second test is a STATEMENT pin,
 reproduction, and fails against the unconditional SQL it replaced; say so rather than pretending
 a single-connection harness can produce the interleave. Verified: `db::purchase_orders` 37/37,
 `db::stock_counts` 27/27.
+
+## PROMO-CLAMP-CEILING — a promotion cannot drive the payable total below zero (`VERIFIED 2026-12-22`, added 2026-12-22 round 30)
+
+**Status: VERIFIED, no defect.**
+
+**The suspicion.** `compute_checkout_promotions` subtracts each promotion's discount from
+`sale.total` inside the settlement transaction (`crates/kasirmu-core/src/db/promotions.rs:440-453`),
+and the clamp that keeps that subtraction bounded lives one level down in
+`compute_discount` (`crates/kasirmu-core/src/promotion_engine.rs:234`,
+`discount.clamp(0, sale.total.minor_units)`). If that clamp were per-promo rather than
+per-current-total, a fixed-amount promotion larger than the basket — or two stacked promos
+— could leave a negative total, which the settlement doors would then accept because the
+payment-coverage check is a `>=` comparison.
+
+**The measurement.** The clamp is evaluated against the CURRENT `sale.total` on every
+iteration (the engine re-reads `sale.total` after each subtraction), so it cannot compound
+across promos. Coverage already exists and was re-read rather than re-proved:
+`percentage_over_100_is_clamped_to_total` (`promotion_engine_tests.rs:118`),
+`fixed_amount_above_total_is_clamped` (`:142`), `discount_is_never_negative` (`:442`),
+and `stacked_half_off_leaves_a_quarter_and_never_goes_negative` (`:499`, which pins the
+per-current-total semantics explicitly).
+
+**Related hardening, same round.** The full core suite was run after the round 28/29 money
+fixes: `cargo test -p kasirmu-core --lib` → **3789 passed, 0 failed, 1 ignored** (126 s).
+
+**Residual (unchanged).** Promotions are selected by id from the client
+(`args.promotion_ids`) and validated server-side against active/window/scope/min-order —
+that surface is guarded. Nothing here bounds the client's ability to CHOOSE a promotion
+the store configured; that is a configuration question, not a code path.
