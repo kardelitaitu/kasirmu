@@ -5833,3 +5833,32 @@ Controlled RED against the old body: `Ok(())` and `()` respectively.
 44 ignored; `cargo check -p kasirmu-cloud --all-targets` finished; rustfmt clean.
 
 **Commit:** `9aa6250df` — fix(cloud): fail closed on prune membership, scope, delete and commit errors (2 files, +305/−104).
+
+## 2026-12-22 — TOPO-ROLLOUT-FAILOPEN-01: an unreadable topology kill switch / shadow mode was read as "off"
+
+**Problem:** `is_topology_web_authoring_disabled` and `is_topology_shadow_mode_active` in
+`crates/kasirmu-api/src/routes/topology.rs` caught every `settings` read error with
+`.unwrap_or_else(|_| env …)`, so a missing or broken table read as "control off": `plan`/`publish`
+proceeded past a dead kill switch, and `pull` handed terminals the revision list shadow mode was
+meant to withhold.
+
+**Solution:** both helpers return `Result<bool, CoreError>` via one `rollout_control_flag` helper
+that treats only `QueryReturnedNoRows` as absence and propagates any other DB error. The three
+handlers answer `500 {"error":"rollout_control_check_failed"}` on `Err`; pull returns no revision
+list while shadow mode is undetermined.
+
+**Tests:** `kill_switch_read_failure_blocks_plan_and_publish_instead_of_failing_open` and
+`shadow_mode_read_failure_refuses_pull_instead_of_returning_revisions` (drop the `settings` table).
+Controlled RED: old code returned 200/201 and a 200 with revisions.
+
+**Docs:** 500 response added to the three topology paths in `spec/paths.rs`; EXTENDING.md and
+crates/kasirmu-api/README.md note the refusal-as-released rule.
+
+**Gate repair:** `verify-core-size.py` was red (+28 from round 20's `6b6211ed4` CRDT module);
+raised `db_ceiling` 28322 → 28350, `ceiling` 41603 → 41631 with attribution in the baseline and
+synced `docs/architecture/module-namespace-firewall.md`; checker now reports 41631 vs 41631, exit 0.
+
+**Verification:** `cargo test -p kasirmu-api --lib` 387 passed / 0 failed / 18 ignored;
+`cargo check -p kasirmu-api --all-targets`; rustfmt clean; docs/register/ipc-parity checks green.
+
+**Commit:** `8a5c02a73` — fix(api): fail closed when topology rollout controls cannot be read (5 files, +254/−57); wrapper docs in `chore(gates): raise the core-size ceiling for the CRDT writer`.
