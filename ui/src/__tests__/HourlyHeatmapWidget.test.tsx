@@ -186,3 +186,34 @@ describe('HourlyHeatmapWidget', () => {
     expect(mockGetPrimaryLocationScoped).toHaveBeenCalled();
   });
 });
+
+describe('HourlyHeatmapWidget currencies', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-a', name: 'Store A', timezone: 'UTC' });
+  });
+
+  it('draws one grid per currency instead of one overwritten grid', async () => {
+    // get_hourly_heatmap emits a row per (day, hour, currency) (REP-06). One
+    // grid keyed by day/hour kept whichever row landed last, so a USD cell
+    // could replace an IDR cell at the same slot and both were labelled with
+    // the workspace code. Collapsing the grouping in place reddens this.
+    mockGetHourlyHeatmap.mockResolvedValue([
+      { day_of_week: 1, hour: 9, total_minor: 100000, sale_count: 4, currency: 'IDR' },
+      { day_of_week: 1, hour: 9, total_minor: 5000, sale_count: 1, currency: 'USD' },
+      { day_of_week: 1, hour: 10, total_minor: 200000, sale_count: 6, currency: 'IDR' },
+    ]);
+    render(<HourlyHeatmapWidget />);
+
+    const grids = await waitFor(() => {
+      const found = screen.getAllByTestId('heatmap-grid');
+      expect(found).toHaveLength(2);
+      return found;
+    });
+    expect(grids.map((g) => g.getAttribute('data-currency'))).toEqual(['IDR', 'USD']);
+    const counts = grids.map((g) =>
+      g.querySelector('[data-testid="heatmap"]')?.getAttribute('data-count'),
+    );
+    expect(counts).toEqual(['2', '1']);
+  });
+});

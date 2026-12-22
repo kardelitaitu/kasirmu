@@ -9,6 +9,7 @@ import type { HeatmapCell } from '@/components/charts/CanvasHeatmap';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { useCurrency } from '@/contexts/CurrencyContext';
 import { minorUnitExponent } from '@/types/domain';
+import { groupRowsByCurrency } from '@/utils/moneyByCurrency';
 import { isoToday, isoDaysAgo } from '@/features/analytics/analytics-data';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 
@@ -23,7 +24,10 @@ export default function HourlyHeatmapWidget() {
 // provider, so the hook's throw-outside-provider path is unreachable here.
 const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
-  const [cells, setCells] = useState<HeatmapCell[]>([]);
+  // One grid per currency. `get_hourly_heatmap` emits a row per
+  // (day, hour, currency) (REP-06); one grid keyed by day/hour kept whichever
+  // row landed last and formatted it in the workspace code.
+  const [grids, setGrids] = useState<Array<{ currency: string; cells: HeatmapCell[] }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // REP-03: one read of the store's calendar anchor, shared by every widget.
@@ -49,11 +53,14 @@ const { sessionToken: rawToken } = useWorkspace();
         isoToday(storeTz),
         sessionToken,
       );
-      setCells(
-        rows.map((r) => ({
-          dayOfWeek: r.day_of_week,
-          hour: r.hour,
-          value: r.total_minor,
+      setGrids(
+        groupRowsByCurrency(rows, currency).map((group) => ({
+          currency: group.currency,
+          cells: group.rows.map((r) => ({
+            dayOfWeek: r.day_of_week,
+            hour: r.hour,
+            value: r.total_minor,
+          })),
         })),
       );
     } catch (e) {
@@ -63,7 +70,7 @@ const { sessionToken: rawToken } = useWorkspace();
       setLoading(false);
       setHasLoaded(true);
     }
-  }, [sessionToken, l10n, storeTz]);
+  }, [sessionToken, l10n, storeTz, currency]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -91,7 +98,7 @@ const { sessionToken: rawToken } = useWorkspace();
     );
   }
 
-  if (cells.length === 0) {
+  if (grids.length === 0) {
     return (
       <div className="reporting-widget">
         <div className="reporting-widget-header">
@@ -115,22 +122,34 @@ const { sessionToken: rawToken } = useWorkspace();
           <h3 className="reporting-widget-title">Busiest Hours</h3>
         </Localized>
       </div>
-      <CanvasHeatmap
-        data={cells}
-        label={requiredLocalized(l10n, 'sales-dashboard-heatmap-aria')}
-        summary={requiredLocalized(l10n, 'sales-dashboard-heatmap-summary', {
-          count: String(cells.filter((c) => c.value > 0).length),
-        })}
-        formatValue={(v) =>
-          new Intl.NumberFormat('en', {
-            style: 'currency',
-            currency,
-            minimumFractionDigits: 0,
-            maximumFractionDigits: minorUnitExponent(currency),
-          }).format(v / 10 ** minorUnitExponent(currency))
-        }
-        minHeight="140px"
-      />
+      {grids.map((grid) => (
+        <div
+          key={grid.currency}
+          data-testid="heatmap-grid"
+          data-currency={grid.currency}
+          className="reporting-widget-currency-group"
+        >
+          {grids.length > 1 && (
+            <span className="reporting-widget-currency-label">{grid.currency}</span>
+          )}
+          <CanvasHeatmap
+            data={grid.cells}
+            label={`${requiredLocalized(l10n, 'sales-dashboard-heatmap-aria')} (${grid.currency})`}
+            summary={requiredLocalized(l10n, 'sales-dashboard-heatmap-summary', {
+              count: String(grid.cells.filter((c) => c.value > 0).length),
+            })}
+            formatValue={(v) =>
+              new Intl.NumberFormat('en', {
+                style: 'currency',
+                currency: grid.currency,
+                minimumFractionDigits: 0,
+                maximumFractionDigits: minorUnitExponent(grid.currency),
+              }).format(v / 10 ** minorUnitExponent(grid.currency))
+            }
+            minHeight="140px"
+          />
+        </div>
+      ))}
     </div>
   );
 }
