@@ -25,11 +25,14 @@
 
 ### Day 2 - Ratchet instrument - 2026-12-24
 
-- [ ] Add `scripts/verify/check-clippy-allow-budget.py`.
-- [ ] Commit a baseline JSON at `scripts/verify/clippy-allow-budget-baseline.json` using the Day 1
+- [x] Add `scripts/verify/check-clippy-allow-budget.py`.
+- [x] Commit a baseline JSON at `scripts/verify/clippy-allow-budget-baseline.json` using the Day 1
   measurement method and per-lint counts.
-- [ ] Make the checker exit nonzero when any measured count exceeds its baseline; prove it with a
+- [x] Make the checker exit nonzero when any measured count exceeds its baseline; prove it with a
   synthetic increase and a clean control.
+- Live Cargo verification currently fails by one `missing_errors_doc` finding after concurrent
+  commit `c429ec74b` changed `crates/kasirmu-core/src/db/assignments.rs`. The Day 1 ceiling is
+  intentionally unchanged; Day 4 must remove the increase rather than rebaseline it.
 
 ### Day 3 - Audit-theater prune, part 1 - 2026-12-25
 
