@@ -2556,6 +2556,44 @@ fn tender(amount_minor: i64) -> Vec<crate::PaymentSplitArg> {
     }]
 }
 
+/// The tender method is normalised at the WRITE, not trusted from the caller:
+/// `sales_checkout.rs:888` lowercases before the INSERT, and the `payments.method`
+/// CHECK constraint only admits the lowercase enum. Two bridge arms build splits
+/// with different normalisation (one lowercases, the retry arm passes the string
+/// through), so this core guarantee is what keeps the second arm safe — pin it so
+/// a future "trust the caller" refactor cannot reintroduce uppercase rows that the
+/// shift report's `tender = 'cash'` comparisons would silently miss.
+#[test]
+fn complete_sale_deduction_stores_lowercase_methods_from_shouty_callers() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product_with_stock(&conn, "COFFEE", 10);
+
+    let sale = make_single_line_sale("COFFEE", 2, 350); // total 700
+    let splits = vec![crate::PaymentSplitArg {
+        method: "CASH".into(),
+        amount_minor: 700,
+        gateway_reference: None,
+        gateway_status: None,
+        gateway_response: None,
+        idempotency_key: None,
+    }];
+    s.complete_sale_deduction(&sale, None, &splits, "cashier-1", None)
+        .unwrap();
+
+    let method: String = conn
+        .query_row(
+            "SELECT method FROM payments WHERE sale_id = ?1",
+            rusqlite::params![sale.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        method, "cash",
+        "the stored tender must be the enum spelling"
+    );
+}
+
 /// MONEY-04: payment splits must cover the ledger total. Over-tender is
 /// allowed (change back); under-payment must be rejected even though the
 /// old code happily persisted the sale — a hostile IPC caller could
