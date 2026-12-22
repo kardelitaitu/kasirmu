@@ -231,6 +231,48 @@ pub struct UpdatePgSyncSettingsArgs {
     pub require_tls: Option<bool>,
 }
 
+/// Reject an `enabled` PG sync save whose connection fields cannot work: the
+/// daemon would otherwise build no transport and skip every cycle (a silent
+/// "on" that pushes nothing).
+fn validate_pg_target(args: &UpdatePgSyncSettingsArgs) -> Result<(), BridgeError> {
+    if !args.enabled {
+        return Ok(());
+    }
+    let present = |value: Option<&str>| value.is_some_and(|value| !value.trim().is_empty());
+    let mut missing = Vec::new();
+    for (label, value) in [
+        ("host", args.host.as_deref()),
+        ("database name", args.dbname.as_deref()),
+        ("user", args.user.as_deref()),
+    ] {
+        if !present(value) {
+            missing.push(label);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(BridgeError::Invalid(format!(
+            "enabling PostgreSQL sync requires {}",
+            missing.join(", ")
+        )));
+    }
+    if let Some(port) = args
+        .port
+        .as_deref()
+        .map(str::trim)
+        .filter(|port| !port.is_empty())
+    {
+        match port.parse::<u16>() {
+            Ok(parsed) if parsed > 0 => {}
+            _ => {
+                return Err(BridgeError::Invalid(format!(
+                    "PostgreSQL port must be 1-65535, got {port:?}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Persist PG sync settings atomically in a single transaction.
 ///
 /// Extracted as a free function so the persistence contract (optional
@@ -240,6 +282,7 @@ pub fn update_pg_sync_settings_data(
     conn: &Connection,
     args: &UpdatePgSyncSettingsArgs,
 ) -> Result<(), BridgeError> {
+    validate_pg_target(args)?;
     let tx = conn.unchecked_transaction()?;
     Settings::set_pg_sync_enabled(&tx, args.enabled)?;
     // `None` (or an empty string) clears the field — the same row-presence

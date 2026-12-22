@@ -384,20 +384,37 @@ impl PgSyncDaemon {
                         .flatten()
                         .filter(|s| !s.is_empty());
 
-                    if !host.is_empty() && !dbname.is_empty() {
-                        Some((
-                            host,
-                            port,
-                            dbname,
-                            user,
-                            password,
-                            tenant_id,
-                            require_tls,
-                            sync_terminal_id,
-                        ))
-                    } else {
-                        None
+                    // An ENABLED install with an incomplete target must not
+                    // collapse into "disabled": `None` below makes the tick a
+                    // clean idle cycle (last_error None, nothing attempted), so
+                    // an operator sees sync "on" while nothing ever syncs.
+                    // Report the missing fields instead.
+                    let mut missing = Vec::new();
+                    if host.is_empty() {
+                        missing.push("pg_sync.host");
                     }
+                    if dbname.is_empty() {
+                        missing.push("pg_sync.dbname");
+                    }
+                    if user.is_empty() {
+                        missing.push("pg_sync.user");
+                    }
+                    if !missing.is_empty() {
+                        return Err(format!(
+                            "pg sync is enabled but {} is not configured; refusing to report a clean idle cycle",
+                            missing.join(" / ")
+                        ));
+                    }
+                    Some((
+                        host,
+                        port,
+                        dbname,
+                        user,
+                        password,
+                        tenant_id,
+                        require_tls,
+                        sync_terminal_id,
+                    ))
                 } else {
                     None
                 };
@@ -426,10 +443,24 @@ impl PgSyncDaemon {
         let mut pulled = 0usize;
         let mut sync_error: Option<String> = None;
 
-        let pg_transport = pg_config.as_ref().and_then(
-            |(host, port, dbname, user, password, tenant_id, require_tls, sync_terminal_id)| {
+        // A construction failure is NOT "sync disabled": `.ok()` used to swallow
+        // it, so an enabled install with an unusable target skipped every cycle
+        // and reported a clean tick (last_error None) while its backlog grew.
+        // Propagate it into the cycle's error, the way the read failures above do.
+        let pg_transport = match pg_config.as_ref() {
+            None => None,
+            Some((
+                host,
+                port,
+                dbname,
+                user,
+                password,
+                tenant_id,
+                require_tls,
+                sync_terminal_id,
+            )) => {
                 let port_u16: u16 = port.parse().unwrap_or(5432);
-                PgTransport::new_with_tls(
+                match PgTransport::new_with_tls(
                     host,
                     port_u16,
                     dbname,
@@ -437,12 +468,16 @@ impl PgSyncDaemon {
                     password,
                     tenant_id,
                     *require_tls,
-                )
-                .ok()
-                // An unpaired install carries None → the pull stays unfiltered.
-                .map(|transport| transport.with_terminal_id(sync_terminal_id.clone()))
-            },
-        );
+                ) {
+                    // An unpaired install carries None → the pull stays unfiltered.
+                    Ok(transport) => Some(transport.with_terminal_id(sync_terminal_id.clone())),
+                    Err(e) => {
+                        sync_error = Some(format!("pg sync transport construction failed: {e}"));
+                        None
+                    }
+                }
+            }
+        };
 
         if let Some(ref transport) = pg_transport {
             // Phase 3: push pending items (no-op when nothing is pending).

@@ -1812,3 +1812,45 @@ fn a_rewound_tick_does_not_restore_its_advanced_anchor_over_the_rewind() {
         "without a rewind, restoring the captured pair is what forces a retry"
     );
 }
+
+// ── PG sync enabled with no reachable target ──────────────────────
+
+/// Enabling PG sync with an empty host: the tick must SAY something. A silent
+/// skip (status error None) would let the operator believe sync is on while
+/// nothing is ever attempted — the same lie the HTTP URL guard refuses at save
+/// time.
+#[tokio::test]
+async fn pg_enabled_with_no_host_surfaces_a_status_error() {
+    let db = setup_db();
+    {
+        let db_clone = db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db_clone.blocking_lock();
+            Settings::set_pg_sync_enabled(&conn, true).unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    let daemon = PgSyncDaemon::with_interval(Duration::from_millis(30));
+    daemon.start(db).await;
+    wait_for_pg_daemon(&daemon, "a completed first tick", |s| {
+        s.last_sync_at.is_some()
+    })
+    .await;
+
+    let status = daemon.status().await;
+    assert!(
+        status.last_error.is_some(),
+        "an enabled-but-unreachable PG target must report an error, not skip silently: {status:?}"
+    );
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("pg_sync.host")),
+    );
+
+    daemon.stop().await;
+    wait_for_pg_daemon(&daemon, "stopped", |s| !s.running).await;
+}

@@ -588,6 +588,76 @@ fn update_pg_sync_settings_data_roundtrip() {
     assert!(dto.require_tls);
 }
 
+/// Enabling PG sync with no connection target used to save, and the daemon
+/// then collapsed the config to `None` (the "disabled" shape) and reported a
+/// clean idle tick — sync on, nothing ever attempted.
+#[test]
+fn enabling_pg_sync_without_a_target_is_refused() {
+    let conn = crate::testing::temp_conn();
+    let args = UpdatePgSyncSettingsArgs {
+        enabled: true,
+        host: None,
+        port: None,
+        dbname: None,
+        user: None,
+        password: None,
+        require_tls: None,
+    };
+    let err = update_pg_sync_settings_data(&conn, &args).unwrap_err();
+    assert!(err.to_string().contains("host"), "got: {err}");
+    assert!(err.to_string().contains("database name"), "got: {err}");
+    assert!(!run_get_pg_sync_settings(&conn).unwrap().enabled);
+}
+
+/// A port the transport cannot use must be refused at save time: the daemon's
+/// `port.parse().unwrap_or(5432)` would otherwise silently retarget
+/// 5432.
+#[test]
+fn enabling_pg_sync_with_an_invalid_port_is_refused() {
+    let conn = crate::testing::temp_conn();
+    for bad in ["abc", "70000", "0"] {
+        let args = UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: Some("db.example.com".into()),
+            port: Some(bad.into()),
+            dbname: Some("oz_sync".into()),
+            user: Some("sync_user".into()),
+            password: None,
+            require_tls: None,
+        };
+        let err = update_pg_sync_settings_data(&conn, &args).unwrap_err();
+        assert!(err.to_string().contains("port"), "{bad:?}: {err}");
+    }
+    // A blank port is "use the default", not an invalid value.
+    update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: Some("db.example.com".into()),
+            port: Some("  ".into()),
+            dbname: Some("oz_sync".into()),
+            user: Some("sync_user".into()),
+            password: None,
+            require_tls: None,
+        },
+    )
+    .unwrap();
+    // The same fields save fine while disabled (operator mid-edit).
+    update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: false,
+            host: Some("db.example.com".into()),
+            port: Some("abc".into()),
+            dbname: Some("oz_sync".into()),
+            user: Some("sync_user".into()),
+            password: None,
+            require_tls: None,
+        },
+    )
+    .unwrap();
+}
+
 #[test]
 fn update_pg_sync_settings_data_disabled_default() {
     let conn = crate::testing::temp_conn();
@@ -651,11 +721,13 @@ fn update_pg_sync_settings_data_password_preserved_when_none() {
     update_pg_sync_settings_data(
         &conn,
         &UpdatePgSyncSettingsArgs {
+            // Valid target: the guard refuses an enabled save with blank
+            // connection fields, and this test is about the password.
             enabled: true,
-            host: None,
+            host: Some("db.example.com".into()),
             port: None,
-            dbname: None,
-            user: None,
+            dbname: Some("oz_sync".into()),
+            user: Some("sync_user".into()),
             password: Some("secret".into()),
             require_tls: None,
         },
@@ -670,8 +742,8 @@ fn update_pg_sync_settings_data_password_preserved_when_none() {
             enabled: true,
             host: Some("db.example.com".into()),
             port: None,
-            dbname: None,
-            user: None,
+            dbname: Some("oz_sync".into()),
+            user: Some("sync_user".into()),
             password: None,
             require_tls: Some(true),
         },
