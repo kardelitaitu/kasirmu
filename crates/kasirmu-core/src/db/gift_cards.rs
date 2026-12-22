@@ -53,6 +53,25 @@ fn refuse_currency_mismatch(currency: Option<&str>, card_currency: &str) -> Resu
     }
 }
 
+/// Refuse a card whose `expiry_date` has passed.
+///
+/// Shared by `redeem_gift_card` and `top_up_gift_card` (GIFT-CARD-TOPUP-IGNORES-EXPIRY-01):
+/// the two money paths must answer the expiry question identically, or a top-up can
+/// credit a card that the redemption path will never release.
+fn refuse_expired_card(expiry_date: Option<&str>) -> Result<(), CoreError> {
+    if let Some(expiry) = expiry_date
+        && chrono::Utc::now()
+            > chrono::DateTime::parse_from_rfc3339(expiry)
+                .unwrap_or(chrono::DateTime::UNIX_EPOCH.into())
+    {
+        return Err(CoreError::Validation {
+            field: "expiry_date",
+            message: "gift card has expired".into(),
+        });
+    }
+    Ok(())
+}
+
 impl Store<'_> {
     /// Issue a new gift card and record the initial issue transaction.
     pub fn issue_gift_card(
@@ -395,16 +414,7 @@ impl Store<'_> {
         }
 
         // Check expiry.
-        if let Some(ref expiry) = card.expiry_date
-            && chrono::Utc::now()
-                > chrono::DateTime::parse_from_rfc3339(expiry)
-                    .unwrap_or(chrono::DateTime::UNIX_EPOCH.into())
-        {
-            return Err(CoreError::Validation {
-                field: "expiry_date",
-                message: "gift card has expired".into(),
-            });
-        }
+        refuse_expired_card(card.expiry_date.as_deref())?;
 
         // Placed BEFORE the balance and idempotency checks so a mismatch is reported as a
         // currency error rather than as "insufficient balance" on a card that is in fact
@@ -602,6 +612,12 @@ impl Store<'_> {
                 message: format!("cannot top-up card with status: {}", card.status),
             });
         }
+
+        // GIFT-CARD-TOPUP-IGNORES-EXPIRY-01: the redemption path refuses an expired
+        // card, so crediting one here would take money onto a balance that path will
+        // never release. Same check, same field, placed before the currency check for
+        // the same reason the status check is.
+        refuse_expired_card(card.expiry_date.as_deref())?;
 
         // After the status check, so a frozen card in the wrong currency still reports
         // its status rather than the currency.

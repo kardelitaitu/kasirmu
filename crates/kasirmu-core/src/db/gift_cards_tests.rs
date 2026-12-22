@@ -55,6 +55,59 @@ fn issue_gift_card_creates_card_and_transaction() {
 }
 
 #[test]
+fn top_up_on_an_expired_card_is_refused() {
+    // GIFT-CARD-TOPUP-IGNORES-EXPIRY-01: `redeem_gift_card` refuses a card past its
+    // expiry, but top-up did not look at `expiry_date` at all — so a top-up took the
+    // customer's money onto a card whose own redemption path would never release it.
+    let conn = fresh();
+    seed_user(&conn, "staff-1");
+    let s = store(&conn);
+    s.issue_gift_card(IssueGiftCardInput {
+        card_number: "GC-EXPIRED".into(),
+        initial_amount_minor: 5000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: Some("2020-01-01T00:00:00.000Z".into()),
+    })
+    .unwrap();
+
+    let err = s.top_up_gift_card("GC-EXPIRED", 1000, None).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "expiry_date",
+                ..
+            }
+        ),
+        "expected a validation refusal, got {err:?}"
+    );
+    // Nothing was credited.
+    let card = s.get_gift_card("GC-EXPIRED").unwrap().unwrap();
+    assert_eq!(card.current_balance_minor, 5000);
+}
+
+#[test]
+fn top_up_on_a_card_that_expires_later_still_works() {
+    let conn = fresh();
+    seed_user(&conn, "staff-1");
+    let s = store(&conn);
+    s.issue_gift_card(IssueGiftCardInput {
+        card_number: "GC-LATER".into(),
+        initial_amount_minor: 5000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: Some("2099-01-01T00:00:00.000Z".into()),
+    })
+    .unwrap();
+
+    let topped = s.top_up_gift_card("GC-LATER", 1000, None).unwrap();
+    assert_eq!(topped.card.current_balance_minor, 6000);
+}
+
+#[test]
 fn issue_gift_card_with_zero_amount_fails() {
     let conn = fresh();
     seed_user(&conn, "staff-1");
