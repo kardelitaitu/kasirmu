@@ -5751,3 +5751,35 @@ pre-existing 0-byte file re-downloaded. All three RED on HEAD and green after.
 **Test counts:** `cd apps/mobile-tauri && cargo test -p kasirmu-mobile --lib -- image_download::tests`
 → 11 passed / 0 failed; `cargo check -p kasirmu-mobile --all-targets` finished; `rustfmt --check`
 clean on both files. No push.
+
+## 2026-12-22 — QUOTA-TIER-FAILOPEN-01: a failed tier read resolved a paid tenant as Free
+
+**Problem:** `quota_detector.rs` is the cloud quota-effect detector; its own module invariant says
+"a read that could not run is never reported as a clean result", and the three per-axis counts
+already returned `Result`. The tier lookup did not. `resolve_tenant_tier_sqlite` returned a bare
+`SubscriptionTier` and swallowed both `query_row` errors into `SubscriptionTier::Free`; the PG
+resolver did the same in two `if let Ok(Some(row))` arms; and `scan_all_tenants_quota_pg`
+`warn!`-logged a per-tenant failure and kept scanning, returning `Ok` where SQLite propagates.
+A missing/locked `tenant_subscription` table silently resolved a **paid** tenant as Free and
+checked it against the Free caps (200 products / 1 staff / 1 location) — a false violation or a
+check against the wrong tier, with no `Err` anywhere.
+
+**Solution:** both resolvers now distinguish "no row" (`Ok(Free)`) from "read failed" (`Err`) —
+SQLite via `rusqlite::OptionalExtension::optional()?`, PG via `query_opt(...).await.map_err(...)?` —
+and `check_tenant_quota_sqlite`, `check_tenant_quota_pg` and `scan_all_tenants_quota_pg` propagate,
+the PG scan with the tenant id in the error. The module doc's invariant now names the tier lookup.
+
+**Tests:** `a_tier_lookup_that_could_not_run_fails_the_check_rather_than_resolving_free` (SQLite:
+a Pro tenant with 201 products is clean intact, then `DROP TABLE tenant_subscription` makes the
+resolver, the check and the scan all `Err`), plus two `pg-tests` integration arms that shadow
+`tenant_subscription` with a session-local temp table missing `tier_key`
+(`pg_integration_a_tier_lookup_that_could_not_run_fails_closed`,
+`pg_integration_scan_fails_when_a_tenant_check_could_not_run`). All three were RED against the
+pre-fix code (resolver returned `Ok(Free)`; scan returned `Ok(0)`). The PG arms run against the
+dev container `oz-pg-test-15432` (started for this round).
+
+**Verification:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- quota_detector::tests` →
+18 passed / 0 failed / 3 ignored; `--features pg-tests` → 21 passed / 0 failed; full bin suite →
+428 passed / 0 failed / 42 ignored; `rustfmt --check` clean on both files; docs gates OK.
+
+**Commit:** `8d9cfb683` — fix(cloud): fail closed on quota tier reads (2 files, +221/−33).
