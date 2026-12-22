@@ -9124,6 +9124,16 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 
 **Commit:** `23dda3c53` — fix(core): report an in-use category delete as a validation error.
 
+## CLI-RESTORE-GHOST-DB-01 — restore with an invalid candidate created a ghost database before refusing it (FIXED `c5df1bd72`)
+
+**Defect.** `open_for_command` routed `Restore` through `open_db`, which creates the destination file (and WAL/SHM sidecars) before `run_restore` validates the backup. `kasir --db /tmp/new.db restore --input /tmp/no-such-backup.db` exited 1 with "not a readable file" but left a fresh 4 KiB `/tmp/new.db` behind — and the same held for a corrupt or newer-schema candidate that `restore_from` would reject anyway.
+
+**Fix.** `open_for_command` validates the candidate read-only via `kasirmu_core::db::validate_candidate(...).into_result(...)` BEFORE `open_db(path)`; `restore_from` keeps its own validation as the second line of defence.
+
+**Proof.** `restore_with_an_invalid_candidate_creates_no_ghost_database` (`crates/kasirmu-cli/src/commands_tests.rs`) — RED: `open_for_command` returned `Ok` after creating the file; GREEN after, no destination and no sidecars exist after the refusal. Binary run: exit 1 with "validation error on restore candidate: … not a readable file" and `/tmp/kasir-restore-ghost2.db` absent. `cargo test -p kasirmu-cli --lib` → 200 passed; clippy/rustfmt clean.
+
+**Commit:** `c5df1bd72` — fix(cli): validate restore candidate before creating a ghost database.
+
 ## CLI-ERROR-DOUBLE-PREFIX-01 — CLI error mappings printed "Error: Error: …" (FIXED `9cbf82495`)
 
 **Defect.** Nine `_ =>` arms in the CLI's `run_*` handlers wrapped an already-formatted `CoreError` in `anyhow!("Error: {e}")`, and `main` prints `Error: {e}` too, so fallback errors rendered `Error: Error: validation error on id: …`.

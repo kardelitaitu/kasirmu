@@ -7243,3 +7243,10 @@ carries, which also makes those tests exercise the scoped path instead of a path
 difference between surfaces and refuse there — the readers stay one line.
 
 Tests: API lib 397 passed; kasirmu-cloud 445 passed; kasirmu-local-api 28 passed.
+
+
+## 2026-12-23 — round 5: restore refuses an invalid candidate before creating the destination
+
+`CLI-RESTORE-GHOST-DB-01`. `open_for_command` sent `Restore` through `open_db`, which creates the database and its WAL sidecars, before `run_restore` validated the backup. So `restore --db /tmp/new.db --input /tmp/no-such-backup.db` exited 1 with "not a readable file" and left a 4 KiB ghost database behind. The same path created a destination for corrupt and newer-schema candidates before refusing them.
+
+The candidate is now validated read-only (`validate_candidate(...).into_result`) at the routing point, before `open_db`; `restore_from` repeats the check as its own line of defence. Pinned by `restore_with_an_invalid_candidate_creates_no_ghost_database`; CLI lib 200 passed. Commit `c5df1bd72`.
