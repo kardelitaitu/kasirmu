@@ -625,6 +625,23 @@ fn create_category_duplicate_name() {
 }
 
 #[test]
+fn create_category_empty_id() {
+    // CLI-CATEGORY-EMPTY-ID-01: `category create ""` used to insert a row
+    // with an empty primary key that no command could address predictably.
+    for bad in ["", "   "] {
+        let conn = fresh();
+        let err = store(&conn)
+            .create_category(bad, "Drinks", "#000", "")
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "id"),
+            "empty category id must be a validation error, got {err:?}"
+        );
+        assert!(store(&conn).list_categories().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn create_category_empty_name() {
     let conn = fresh();
     let err = store(&conn)

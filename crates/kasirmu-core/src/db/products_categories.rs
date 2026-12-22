@@ -37,6 +37,12 @@ impl Store<'_> {
         colour: &str,
         icon: &str,
     ) -> Result<Category, CoreError> {
+        if id.trim().is_empty() {
+            return Err(CoreError::Validation {
+                field: "id",
+                message: "category id must not be empty".into(),
+            });
+        }
         if name.trim().is_empty() {
             return Err(CoreError::Validation {
                 field: "name",

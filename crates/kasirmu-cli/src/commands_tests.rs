@@ -290,6 +290,21 @@ fn run_category_create_duplicate() {
 }
 
 #[test]
+fn run_category_create_empty_id_is_refused() {
+    // CLI-CATEGORY-EMPTY-ID-01: `kasir category create "" Food #ff0000` used
+    // to insert a category with an empty primary key and print success.
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let err = run_category_create(&store, "", "Food", "#ff0000")
+        .expect_err("empty category id must be refused");
+    assert!(
+        format!("{err:#}").contains("category id must not be empty"),
+        "the refusal must name the empty id: {err:#}"
+    );
+    assert!(store.list_categories().unwrap().is_empty());
+}
+
+#[test]
 fn run_category_delete_removes() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
