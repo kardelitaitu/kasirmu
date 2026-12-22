@@ -7516,4 +7516,6 @@ it stays green because the pre-check's read catches the rival; the deterministic
 one that isolates the predicate. Recorded so nobody reads a green race test as proof of the
 SQL bound.
 
-**Also cleared in the same sweep (no test needed).** `/opt/homebrew/bin/rustc`: none.
+**Also cleared in the same sweep.** Nothing else changed on the payment paths; the
+payables twin already carries both the `checked_add` guard and the identical bounded
+`UPDATE`, so it needs no new test.
