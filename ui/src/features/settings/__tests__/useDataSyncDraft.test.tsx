@@ -110,6 +110,56 @@ function mount() {
   return renderHook(() => useDataSyncDraft());
 }
 
+describe('enabling sync without a server URL', () => {
+  // The backend refuses the pair (validate_sync_target) but the screen only
+  // showed the generic "save failed" toast, so the operator had no way to learn
+  // what Save was objecting to. Refuse locally with the message that names the
+  // missing URL, and never send the doomed write.
+  it('refuses the save and names the missing URL', async () => {
+    const { result } = mount();
+    await waitFor(() => expect(result.current.sync.serverUrl).toBe('https://sync.example.com'));
+
+    act(() => {
+      result.current.setSyncServerUrl('   ');
+      result.current.setSync((s) => ({ ...s, enabled: true }));
+    });
+
+    let ok: boolean | undefined;
+    await act(async () => {
+      ok = await result.current.save();
+    });
+
+    expect(ok).toBe(false);
+    expect(api.update).not.toHaveBeenCalled();
+    expect(ctx.addToast).toHaveBeenCalledWith({
+      message: 'settings-sync-not-configured',
+      type: 'error',
+    });
+    expect(ctx.addToast).not.toHaveBeenCalledWith({
+      message: 'settings-save-error',
+      type: 'error',
+    });
+  });
+
+  it('still saves a blank URL when sync stays disabled', async () => {
+    const { result } = mount();
+    await waitFor(() => expect(result.current.sync.serverUrl).toBe('https://sync.example.com'));
+
+    act(() => {
+      result.current.setSyncServerUrl('');
+      result.current.setSync((s) => ({ ...s, enabled: false }));
+    });
+
+    let ok: boolean | undefined;
+    await act(async () => {
+      ok = await result.current.save();
+    });
+
+    expect(ok).toBe(true);
+    expect(api.update).toHaveBeenCalledTimes(1);
+  });
+});
+
 // ── 1. seeding ─────────────────────────────────────────────────────────
 
 describe('seeding from the context read', () => {
