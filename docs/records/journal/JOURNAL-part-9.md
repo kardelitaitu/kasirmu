@@ -7294,3 +7294,28 @@ PO form) still pass.
 `CLI-INVENTORY-ADJUST-NEGATIVE-FLAG-01`. The help text says `inventory adjust <sku> -3`, but clap read `-3` as an unknown flag and exited 2. `delta` now carries `allow_hyphen_values = true`; both the bare and `--` spellings parse. Test `cli_parse_inventory_adjust_negative_delta`; CLI lib 201 passed. Commit `391a0296e`.
 
 `CLI-CATEGORY-COLOUR-VALIDATION-01`. The UI's CAT-09 comment claimed the backend validates colour; core did not. `create_category c3 Bad zzz` stored `zzz`, empty stored `""`. `validate_category_colour` (`#RGB` / `#RRGGBB`) now runs in create and update before any write. Tests `create_category_rejects_a_non_hex_colour`, `update_category_rejects_a_non_hex_colour_and_keeps_the_row`; core lib 3825 passed, bridge categories 19, CLI lib 201. Commit `11409ea5e`.
+
+## 2026-12-23 — round 140: the Adjust Stock button was dead, and the PO now remembers its location
+
+Two units this round.
+
+**The dead button.** A subagent audit of the stock-invariant surface (inventory, counts, transfers) returned one HIGH
+outside its nominal targets: `products/stock.rs` minted a fresh `InventoryTransactionId` and handed it to the canonical
+writer, which stores it on `stock_movements.inventory_transaction_id` — a column with `REFERENCES
+inventory_transactions(id)` — while nothing ever inserted the row. With `PRAGMA foreign_keys=ON` on every connection the
+first adjustment died with `FOREIGN KEY constraint failed`. Reproduced through the real command (session → store DB →
+canonical writer) before touching the code: 10 units plus 5, expected 15, got a driver error. The fix passes `None`, as
+transfers and counts already did, and the test stays as the pin.
+
+**The PO's location.** `purchase_orders.location_id` existed since migration 081 and had no reader and no writer. Both
+receive paths now post to it, `PurchaseOrder` carries it, and `set_purchase_order_location` validates the location and
+refuses an order whose stock has already moved. Mutation-proved: with the resolver forced back to the canonical default,
+the new test reported stock at the default and none at Store B.
+
+**Still open, and said so in the register:** the bridge's create args and the receive modal's UI carry no location, so no
+UI path sets the column yet. Core is ready; two surfaces to wire.
+
+The same audit's four core suspects are queued in the register with their chains — including one whose repair is
+schema-side, not a Rust guard.
+
+Tests: core 3823 passed; kasirmu-bridge 1638 passed (full suite, 1107s).
