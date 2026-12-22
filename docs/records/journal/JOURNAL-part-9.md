@@ -7365,3 +7365,24 @@ session. Mutation-proved red (the disabled guard produced `Db(... FOREIGN KEY co
 adjacent numeric fields, the doc has to say how they relate OR that they do not — silence invites the wrong invariant.
 
 Tests: core 3828 passed.
+
+## 2026-12-23 — round 143: two layers answering one question differently
+
+`adjust.rs` read `allow_negative_stock` through a terminal's workspace instance. Every back-office caller — stock
+counts, inventory transactions, transfers — passes `terminal_id: None`, so on those paths the flag could never be read
+and the Rust guard refused the negative. The SQL trigger pair (`20261012`) asks a LOCATION-scoped question, so it would
+have accepted the same write. Two layers, one question, opposite answers.
+
+The fix makes the terminal-less arm ask the trigger's own question, in one place
+(`inventory_seam::location_opted_into_negative_in_tx`): no binding → strict; any opted-in binding → allowed. The
+terminal arm keeps its instance-scoped read, which is what a terminal's workspace means.
+
+Three tests, and the middle one matters as much as the first: the opted-in location now goes to −5, a location with no
+binding still refuses with `InsufficientStockAtLocation`, and the predicate's three cases are unit-pinned. The mutation
+proof restores the old arm and reproduces the exact `requested_delta: -15, available_qty: 10` the operator used to see.
+
+**Lesson.** When a flag is read on one path and a schema trigger implements it on another, the two predicates must be
+the same predicate. Layer 1 being *stricter* looks safe and is not: it makes a shipped opt-in unusable from half the
+application, and no test noticed because every negative-stock test went through the terminal path.
+
+Tests: core 3831 passed; core integration 557 passed.
