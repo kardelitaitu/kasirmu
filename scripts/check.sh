@@ -562,7 +562,7 @@ if command -v cargo-llvm-cov >/dev/null 2>&1 && command -v llvm-cov >/dev/null 2
     # the shared-Postgres tests, and has no per-test timeout at all. The first half is
     # measured: the plain form died on
     # `sync_store::tests::pg_integration_conflict_detection_end_to_end` (apps/cloud-server/
-    # src/sync_store_tests.rs:1499), one of the very tests that group serializes, and the
+    # src/sync_store_tests.rs:1608), one of the very tests that group serializes, and the
     # floors then went ungraded behind a warning. The second half is a property, not an
     # observation: `cargo test` has no timeout, so a wedged test COULD hold this step (and
     # therefore the whole gate) forever. The nextest subcommand keeps the group, the 120s
