@@ -1108,6 +1108,13 @@ steps (provenance too diffuse to assert one). The manifest now carries **106 of 
 records** under the rule, with 21 bare: the cargo/npm jobs that name no script, plus the
 diffuse one.
 
+The remainder is no longer prose-only: `bare_ci_pairs` prints those records by name on
+every run of `verify-ci-docs-drift.py` as an INFORMATIONAL line (`note: 21 gate record(s)
+name a CI job but no step it runs`). Informational and not blocking on purpose -- a cargo or
+npm gate whose evidence is a command the step runs from a variable is legitimately bare, and
+the record alone cannot tell that apart from a forgotten annotation. What the line buys is a
+number that changes visibly when a record gains or loses its claim.
+
 **Still open from GI-5:** the second half of its own text is unchanged — `verify-ftl-orphans.py`
 `--staged-only` has no CI representation by construction (CI runs `--self-test` and `--census`,
 `dev-ci.yml:332, 339`). GI-5 stays OPEN; this note records that its most checkable leg can no
