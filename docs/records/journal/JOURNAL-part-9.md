@@ -6671,3 +6671,7 @@ Two things this round is worth remembering for:
   `app-error.ts:200` -> `PaymentModal.tsx:1236`). All three were re-pointed to the line that holds what
   they name (2258, 2660, 302). The gate is the reason a comment citation in this repo can be trusted at
   all, and it earned its keep this round.
+
+## 2026-12-22 — CLI-EXPORT-SELF-TARGET-01
+
+**Export overwrote the live store.** `kasir --db live.db export -o live.db` truncated the SQLite database with the encrypted package and exited 0; the next command failed with "file is not a database". The export now refuses an output that canonicalizes to the live database before reading anything. RED: test returned `Ok` after overwriting; GREEN 192/192. Commit `feb022546`.

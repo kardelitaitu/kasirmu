@@ -7746,3 +7746,13 @@ spend-side twin `reverse_customer_spend_on_refund` (single UPDATE, negative clam
 `e29c7b050`) all hold. Voiding is not a second door: `void_sale` refuses anything not `Active`
 (pinned by round 26's test), so a completed sale's loyalty effects can only move through
 refunds.
+
+## CLI-EXPORT-SELF-TARGET-01 — `export` onto its own live database overwrote the store with the package (`CLOSED 2026-12-22`, landed in `feb022546`, added 2026-12-22 round 2)
+
+**Defect.** `run_export_kasirpkg` ended with `std::fs::write(output, &kasirpkg_bytes)`. With `--db live.db export -o live.db`, that truncated the SQLite database itself and wrote the encrypted package in its place; the command reported `exported to live.db (1125 bytes)` and exited 0. Measured on the built binary: after the export, `product list` against the same path failed with `file is not a database`.
+
+**Fix.** The export refuses before reading or writing when the output path resolves to the live database file. Resolved by canonicalized path, so `./live.db` and a symlink are caught, not just equal strings.
+
+**Proof.** `kasirpkg_export_refuses_to_write_over_the_live_database` in `crates/kasirmu-cli/src/commands/kasirpkg_tests.rs` — RED: the export returned `Ok` and wrote 616 bytes over the store; GREEN after, with the live bytes asserted unchanged for both the exact path and a relative alias. `cargo test -p kasirmu-cli --lib` → 192 passed; clippy clean; rustfmt clean.
+
+**Commit:** `feb022546` — fix(cli): refuse to export a package over the live database (2 files, +80).
