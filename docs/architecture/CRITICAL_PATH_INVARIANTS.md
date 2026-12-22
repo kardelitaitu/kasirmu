@@ -119,9 +119,9 @@ defaulting to `0`, so an unreadable ledger refuses the refund instead of
 admitting an unbounded one.
 
 **Enforced by:**
-- `crates/kasirmu-core/src/db/refunds_tests.rs:140` — `create_refund_rejects_over_refund`
-- `crates/kasirmu-core/src/db/refunds_tests.rs:228` — `over_refund_guard_fails_closed_when_cumulative_sum_unreadable`
-- `crates/kasirmu-core/src/db/refunds_tests.rs:435` — `refund_qty_exceeds_original_deduction_fails`
+- `crates/kasirmu-core/src/db/refunds_tests.rs:194` — `create_refund_rejects_over_refund`
+- `crates/kasirmu-core/src/db/refunds_tests.rs:282` — `over_refund_guard_fails_closed_when_cumulative_sum_unreadable`
+- `crates/kasirmu-core/src/db/refunds_tests.rs:489` — `refund_qty_exceeds_original_deduction_fails`
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_cannot_refund_more_than_was_sold`
 
 **Scope note.** `platform/sync` deliberately does NOT re-derive these bounds when
