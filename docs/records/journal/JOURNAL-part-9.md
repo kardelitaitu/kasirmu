@@ -6765,3 +6765,7 @@ The same sweep found a second, larger family recorded OPEN rather than patched (
 plus `HOURLY-EXPORT-MIXED-CURRENCY-01`): reports that reduce per-(day,currency) rows into one number stamped with
 a single currency. Each needs a policy choice — bucket per currency, or convert at a stated rate — so the list
 goes in with file:line and the verified-clean list beside it.
+
+## 2026-12-23 — CLI-INITDB-RESETS-LIVE-STORE-01
+
+**`init-db` reset a live store.** Re-running `kasir init-db` on a seeded merchant store overwrote `store.name`/`currency.default` and re-applied the preset with exit 0. The command now refuses when the store is already initialised (setup complete or a store name is set). RED: second run returned `Ok`; GREEN 193/193. Commit `be3dec251`.

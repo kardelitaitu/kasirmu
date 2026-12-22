@@ -8127,3 +8127,13 @@ into one number stamped with a single currency — a wrong total, not a styling 
 **Why not fixed here.** The fix is a product decision per surface — bucket-per-currency (correct, more rows), or
 convert into the workspace currency at a stated rate (requires a rate source and a date policy). Guessing either
 would change printed totals, so the list is recorded with file:line.
+
+## CLI-INITDB-RESETS-LIVE-STORE-01 — `init-db` on a live store silently reset name, currency and feature preset (`CLOSED 2026-12-22`, landed in `be3dec251`, added 2026-12-23 round 2)
+
+**Defect.** `kasir init-db` is documented as a first-run provisioner, but it always wrote `store.name = "My Store"`, `currency.default = "USD"` and the requested feature preset. Re-running it against an already-seeded store (`kasir --db live.db init-db --preset restaurant`, a plausible typo) printed `database initialised successfully` and exit 0 after overwriting a live merchant's name and re-denominating its currency. Measured on the built binary: `store.name` changed from `Warung Sedap` to `My Store`, `currency.default` from `IDR` to `USD`.
+
+**Fix.** `run_init_db` refuses before the seeding transaction when `SETUP_COMPLETE == "true"` or a store name is already set, naming both observed values and warning what would have been overwritten.
+
+**Proof.** `init_db_refuses_to_reseed_an_already_initialised_store` in `crates/kasirmu-cli/src/commands_tests.rs` — RED: the second run returned `Ok` and reset the name/currency; GREEN after, leaving both untouched. `cargo test -p kasirmu-cli --lib` → 193 passed; clippy clean; rustfmt clean.
+
+**Commit:** `be3dec251` — fix(cli): refuse to re-seed an already initialised store (2 files, +59).
