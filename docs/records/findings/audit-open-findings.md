@@ -8388,7 +8388,7 @@ bridge EOD 4/4.
 
 ---
 
-## HOURLY-EXPORT-MIXED-CURRENCY-01 — the hourly rows carry no currency, so two currencies sum as one number (OPEN, recorded 2026-12-23 round 107)
+## HOURLY-EXPORT-MIXED-CURRENCY-01 — the hourly rows carry no currency, so two currencies sum as one number (FIXED 2026-12-23, `8befb9761` + `e7c34800f`)
 
 **Evidence.** `SalesByHourRow` (`crates/kasirmu-core/src/db/sales.rs:92`) is `{hour, total_minor, sale_count}`
 — no `currency` — while `sales.currency` is per sale (a store may take IDR and USD on the same day). The hourly
@@ -8651,3 +8651,23 @@ site is covered by typecheck only — the decision lives in the tested pure modu
 ## CLI-CATEGORY-EMPTY-ID-01 — `category create ""` accepts an empty category id (OPEN 2026-12-23)
 
 `create_category` (`crates/kasirmu-core/src/db/products_categories.rs:33`) validates only the name, never the id. The CLI ran `category create "" "Food" "#ff0000"` and created a category with an empty `id`; the row then cannot be referenced or updated by a predictable key. Candidate fix: reject empty / whitespace-only ids in core (and check the bridge caller `categories.rs:200`).
+
+### Fix round 121 — `SalesByHourRow` carries its currency (`8befb9761`, `e7c34800f`)
+
+- **Backend.** `SalesByHourRow` (`crates/kasirmu-core/src/db/sales.rs:94`) gained `currency: String`, and
+  `export_sales_by_hour` now selects it and groups `BY hour, currency` — one row per `(hour, currency)` instead of one
+  summed row per hour. The doc comment that recorded the limitation now states the invariant.
+- **RED.** `export_sales_by_hour_keeps_currencies_apart` failed to compile against the old row
+  (`no field 'currency' on type &db::sales::SalesByHourRow`) and asserts two rows for an hour holding IDR and USD.
+  Verified: `cargo test -p kasirmu-core --lib` **3806 passed**, `cargo test -p kasirmu-bridge` **1628 passed**,
+  `cargo test -p kasirmu-cli` **194 passed**, `cargo check -p kasirmu-cli --all-targets` clean, IPC parity OK.
+- **UI.** `ui/src/api/sales.ts` row type carries `currency`; `EodReportScreen` draws the hourly strip once per
+  currency (each with its own peak and its own formatter, code label when more than one), and the printed HOURLY
+  BREAKDOWN prints one labelled block per currency via the new `printHourlyGroups` helper. The CSV export formats
+  each hourly row in its own code instead of stamping the report's currency on it.
+- **RED (UI).** Collapsing the screen grouping to the report currency fails
+  `expect(groups.map(...)).toEqual(['USD','IDR'])`. 41 EOD tests green, plus 2 new ones (strip per currency, print
+  block per currency).
+- **Fixture drift again:** `EodReportScreen.test.tsx`'s hourly rows had no `currency`; repaired in the same commit.
+- **Compatibility note.** `EodReport.hourly_breakdown` JSON and the CLI `sales-by-hour` CSV gain one field/column.
+  Both are additive; the CLI has no header assertion, and the bridge serializes the row as-is.

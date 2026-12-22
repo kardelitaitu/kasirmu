@@ -6985,3 +6985,18 @@ IDR 50 000 across 7 orders produced "8571", rendered `$85.71` — a number with 
 ## 2026-12-23 — CLI-BACKUP-EXPORT-SIDECAR-TARGET-01 (`caea7795b`)
 
 `backup -o live.db-wal` silently rotated the live WAL aside and put a database snapshot at the live `-wal` path; `export -o live.db-wal` wrote the package over the live WAL, exited 0, and the next connection failed with `disk I/O error`. The self-target guard now checks the main file and both sidecars through one shared `path_targets_live_database` predicate (core recovery + CLI export); two RED-then-GREEN tests pin backup and export refusals with the live bytes intact. Also recorded the open candidate `CLI-CATEGORY-EMPTY-ID-01` (empty category id accepted).
+
+## Round 121 — the hourly export added rupiah to dollars (2026-12-23)
+
+`SalesByHourRow` had `{hour, total_minor, sale_count}` and no currency, while `sales.currency` is per sale. An hour
+that took IDR and USD produced one summed bar labelled in the workspace currency. The row carried a comment saying
+exactly that, and the comment was right — the shape, not the arithmetic, was the defect.
+
+- Core: `currency` in the row, `GROUP BY hour, currency`; a sale's own code now travels with its takings.
+- UI: one 24-slot strip per currency on the EOD screen, one labelled block per currency in the printed sheet, and
+  per-code formatting in the CSV. `printHourlyGroups` holds the split so both paths share it.
+- **Environment note for future Rust rounds on this host:** bare `cargo test` fails here with
+  `sccache: error: failed to execute compile ... cannot find binary path` because the toolchain cargo is not on PATH;
+  `export PATH="/opt/homebrew/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"` fixes it, and the
+  SAME export is required for the pre-commit hook's step 9 (a commit without it fails inside the hook with the same
+  sccache message, and the commit does not land).

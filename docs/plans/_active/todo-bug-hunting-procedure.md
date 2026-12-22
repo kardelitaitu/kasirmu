@@ -3737,3 +3737,14 @@ eslint clean.
 
 **Open.** Multi-series AOV chart (deferred: mounting N ECharts instances inside the card looped the screen suite);
 `HOURLY-EXPORT-MIXED-CURRENCY-01`; `SalesByHourRow` shape change.
+
+## Round 121 — hourly export per currency (`8befb9761`, `e7c34800f`)
+
+**Fixed.** `SalesByHourRow.currency` + `GROUP BY hour, currency`; EOD screen draws one strip per currency; print
+sheet one labelled block per currency (`printHourlyGroups`); CSV formats each row in its own code.
+
+**Proven.** Compile-RED on the old row, then 3806 core / 1628 bridge / 194 CLI tests green; UI RED by collapsing the
+grouping; 41 EOD tests green; typecheck + lint clean; IPC parity OK.
+
+**Note.** Rust rounds on this host need `/opt/homebrew/bin` and the toolchain bin on PATH for both `cargo` and the
+pre-commit hook.
