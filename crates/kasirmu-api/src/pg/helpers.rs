@@ -79,7 +79,7 @@ pub(super) fn pg_placeholders(start: usize, len: usize) -> String {
 pub(super) fn pg_bool(row: &tokio_postgres::Row, column: &str) -> Result<bool, PgError> {
     let v: i64 = row
         .try_get(column)
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(v != 0)
 }
 
@@ -120,7 +120,7 @@ pub(super) async fn bump_snapshot_version(
         &[&tenant_id, &now],
     )
     .await
-    .map_err(|e| PgError::Db(e.to_string()))?;
+    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(())
 }
 

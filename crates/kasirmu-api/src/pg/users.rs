@@ -45,15 +45,18 @@ pub async fn create_user(
         )));
     }
 
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope this transaction to the tenant (LOCAL, auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     // The SQLite path surfaces an unknown role as a constraint violation;
     // here we fail closed with a clear validation error instead.
@@ -63,7 +66,7 @@ pub async fn create_user(
             &[&role_id],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
         .get(0);
     if !role_exists {
         return Err(PgError::Validation(format!(
@@ -98,7 +101,7 @@ pub async fn create_user(
                 "role_id '{role_id}' does not reference an existing role"
             )));
         }
-        return Err(PgError::Db(e.to_string()));
+        return Err(PgError::Db(crate::pg::error::db_detail(&e)));
     }
 
     // Every user gets their single effective assignment (ADR #35 D5).
@@ -108,11 +111,13 @@ pub async fn create_user(
         &[&id, &role_id],
     )
     .await
-    .map_err(|e| PgError::Db(e.to_string()))?;
+    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     bump_snapshot_version(&tx, tenant_id).await?;
 
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     Ok(User {
         id,

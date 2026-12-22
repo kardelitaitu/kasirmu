@@ -39,6 +39,36 @@ impl std::fmt::Display for PgError {
 
 impl std::error::Error for PgError {}
 
+/// Render a backend error with the parts of it that identify the failure.
+///
+/// `tokio_postgres::Error`'s `Display` is the literal string `db error` for
+/// every server-side refusal — the same text for a missing table, a permission
+/// denial and a constraint violation. That is how a red RLS test read
+/// `Db("db error")` while the server was saying `permission denied for table
+/// product_recipes` (round 70). The rich form lives on `as_db_error()`, so this
+/// folds the SQLSTATE, message, detail and constraint into one line.
+///
+/// The result never reaches an HTTP client: [`PgError::Db`] is rendered as a
+/// fixed `internal error` body, and this string goes only to `tracing::error!`.
+pub fn db_detail(error: &(dyn std::error::Error + 'static)) -> String {
+    let Some(pg) = error.downcast_ref::<tokio_postgres::Error>() else {
+        return error.to_string();
+    };
+    let Some(db) = pg.as_db_error() else {
+        return error.to_string();
+    };
+    let mut rendered = format!("{} {:?}: {}", db.code().code(), db.severity(), db.message());
+    if let Some(detail) = db.detail() {
+        rendered.push_str("; detail: ");
+        rendered.push_str(detail);
+    }
+    if let Some(constraint) = db.constraint() {
+        rendered.push_str("; constraint: ");
+        rendered.push_str(constraint);
+    }
+    rendered
+}
+
 impl PgError {
     /// Convert into an axum [`Response`] with the matching status code.
     pub fn into_response(self) -> Response {

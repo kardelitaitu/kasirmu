@@ -112,15 +112,18 @@ pub async fn sync_memos(
     tenant_id: &str,
     memos: &[MemoSyncRow],
 ) -> Result<MemoSyncResult, PgError> {
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope to the tenant (LOCAL setting — auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     for m in memos {
         tx.execute(
@@ -162,13 +165,13 @@ pub async fn sync_memos(
             ],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
         // Targeting is small and derived: replace the set wholesale so a
         // desktop-side change can never leave a stale row behind.
         tx.execute("DELETE FROM memo_locations WHERE memo_id = $1", &[&m.id])
             .await
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         if !m.location_ids.is_empty() {
             let locs: Vec<&str> = m.location_ids.iter().map(String::as_str).collect();
             tx.execute(
@@ -177,7 +180,7 @@ pub async fn sync_memos(
                 &[&m.id, &locs, &tenant_id],
             )
             .await
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         }
 
         // Recipients are MERGED, not replaced: memos now reach terminals
@@ -201,7 +204,7 @@ pub async fn sync_memos(
                     &[&m.id],
                 )
                 .await
-                .map_err(|e| PgError::Db(e.to_string()))?;
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
             rows.iter()
                 .map(|r| (r.get::<_, String>(0), r.get::<_, i32>(1)))
                 .collect()
@@ -258,7 +261,7 @@ pub async fn sync_memos(
                 ],
             )
             .await
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         }
         // Existence reconcile: drop recipients the snapshot no longer
         // carries (only possible when the memo itself is leaving, whose
@@ -269,7 +272,7 @@ pub async fn sync_memos(
             &[&m.id, &terminals],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     }
 
     // Reconciliation: drop every tenant memo the desktop did not push. The
@@ -282,9 +285,11 @@ pub async fn sync_memos(
             &[&tenant_id, &ids],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(MemoSyncResult {
         upserted: memos.len() as i64,
         deleted: deleted as i64,
@@ -329,15 +334,18 @@ pub async fn ack_memo(
     terminal_id: &str,
     acknowledged_by: Option<&str>,
 ) -> Result<MemoAckResult, PgError> {
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope to the tenant (LOCAL setting — auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let changed = tx
@@ -352,7 +360,7 @@ pub async fn ack_memo(
             &[&memo_id, &terminal_id, &now, &acknowledged_by],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     if changed == 0 {
         // Either the recipient does not exist or it is already
         // acknowledged — distinguish so an already-acked memo stays a
@@ -394,9 +402,11 @@ pub async fn ack_memo(
                         &[&memo_id, &terminal_id, &now],
                     )
                     .await
-                    .map_err(|e| PgError::Db(e.to_string()))?
+                    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
                     .get(0);
-                tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+                tx.commit()
+                    .await
+                    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
                 return Ok(MemoAckResult {
                     memo_id: memo_id.to_string(),
                     terminal_id: terminal_id.to_string(),
@@ -409,7 +419,9 @@ pub async fn ack_memo(
         }
     }
 
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(MemoAckResult {
         memo_id: memo_id.to_string(),
         terminal_id: terminal_id.to_string(),
@@ -459,15 +471,18 @@ pub async fn list_active_memos_for_terminal(
     terminal_id: &str,
     now: &str,
 ) -> Result<Vec<ActiveMemoPg>, PgError> {
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope to the tenant (LOCAL setting — auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let rows = tx
         .query(
             "SELECT m.id, m.author_user_id, m.author_role, m.title, m.body,
@@ -485,7 +500,7 @@ pub async fn list_active_memos_for_terminal(
             &[&tenant_id, &terminal_id, &now],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let location_ids_csv: Option<String> = row.get("location_ids_csv");

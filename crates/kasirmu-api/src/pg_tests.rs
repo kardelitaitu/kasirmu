@@ -305,6 +305,37 @@ async fn throwaway_test_pool(
 /// `db.rs` uses, port 15432). Skips when unreachable, so the suite stays
 /// green on machines without a running Postgres.
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
+/// The mapping every `PgError::Db` site now uses must name the failure.
+///
+/// Round 70 spent a gate cycle on `Db("db error")` while the server was
+/// refusing with `permission denied for table product_recipes`; this pins the
+/// richer rendering against a REAL server error (a missing table), so a future
+/// refactor back to `e.to_string()` cannot pass silently.
+#[tokio::test]
+async fn db_detail_names_the_sqlstate_and_statement() {
+    let url = std::env::var("PG_TEST_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let Some(pool) = test_pool(&url).await else {
+        eprintln!("db_detail test skipped: PG unreachable ({url})");
+        return;
+    };
+    let client = pool.get().await.expect("connection");
+    let err = client
+        .query("SELECT 1 FROM no_such_table_round_70", &[])
+        .await
+        .expect_err("the statement must fail");
+    let rendered = crate::pg::error::db_detail(&err);
+    assert!(
+        rendered.contains("42P01"),
+        "the sqlstate must be named, got: {rendered}"
+    );
+    assert!(
+        rendered.contains("no_such_table_round_70"),
+        "the server's message must be kept, got: {rendered}"
+    );
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_rest_roundtrip() {
     let url = std::env::var("OZ_TEST_PG_URL")

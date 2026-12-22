@@ -138,16 +138,18 @@ const PRODUCT_SELECT: &str = "SELECT p.id, p.sku, p.name, p.price_minor, p.curre
 fn pg_row_to_product_with_details(
     row: &tokio_postgres::Row,
 ) -> Result<ProductWithDetails, PgError> {
-    let sku_str: String = row.try_get("sku").map_err(|e| PgError::Db(e.to_string()))?;
+    let sku_str: String = row
+        .try_get("sku")
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let cur_str: String = row
         .try_get("currency")
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let barcode_raw: Option<String> = row
         .try_get("barcode")
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let product_type_str: String = row
         .try_get("product_type")
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // Keep serving the row on a failed parse and let the helper warn (its docs
     // carry why the Retail fallback is ambiguous; the column has no CHECK
     // constraint in either engine). Parsed here rather than in the literal below
@@ -160,22 +162,24 @@ fn pg_row_to_product_with_details(
     );
 
     let product = Product {
-        id: row.try_get("id").map_err(|e| PgError::Db(e.to_string()))?,
+        id: row
+            .try_get("id")
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         sku: Sku::new(sku_str),
         name: row
             .try_get("name")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         price: Money {
             minor_units: row
                 .try_get("price_minor")
-                .map_err(|e| PgError::Db(e.to_string()))?,
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
             currency: cur_str
                 .parse::<Currency>()
-                .map_err(|e| PgError::Db(e.to_string()))?,
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         },
         category_id: row
             .try_get("category_id")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         // products.barcode is free text in both stores — a legacy or hand-edited
         // row can hold a value Barcode::new rejects. Degrading to None costs a
         // scan target, not a wrong fact, so the fallback stays — but None is
@@ -197,37 +201,37 @@ fn pg_row_to_product_with_details(
         }),
         created_at: row
             .try_get("created_at")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         updated_at: row
             .try_get("updated_at")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         price_updated_at: row
             .try_get("price_updated_at")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         track_serial: pg_bool(row, "track_serial")?,
         product_type,
         version: row
             .try_get("version")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         cost_minor: row
             .try_get("cost_minor")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         brand: row
             .try_get("brand")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         rack_location: row
             .try_get("rack_location")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         notes: row
             .try_get("notes")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         unit: row
             .try_get("unit")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         is_active: pg_bool(row, "is_active")?,
         default_supplier_id: row
             .try_get("default_supplier_id")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         // products.image_hash is nullable by design (a product may have no
         // image), so Ok(None) is a legitimate answer; only a type drift errors.
         // Keep the None fallback — a missing thumbnail link is a degraded
@@ -253,7 +257,7 @@ fn pg_row_to_product_with_details(
         product,
         category_name: row
             .try_get("category_name")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         // Which qty wins is decided ONCE, in `product_stock_qty` — the row
         // carries the two facts, not the merged answer, so the rule is a
         // plain Rust function a test can pin (see `products_tests.rs`).
@@ -264,21 +268,21 @@ fn pg_row_to_product_with_details(
         stock_qty: product_stock_qty({
             let has_location_rows: Option<bool> = row
                 .try_get("stock_has_location_rows")
-                .map_err(|e| PgError::Db(e.to_string()))?;
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
             let ss_qty: Option<i64> = row
                 .try_get("ss_qty")
-                .map_err(|e| PgError::Db(e.to_string()))?;
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
             match has_location_rows {
                 Some(true) => ProductStock::LocationRows(ss_qty.unwrap_or(0)),
                 _ => ProductStock::NoLocationRows(
                     row.try_get("stock_qty")
-                        .map_err(|e| PgError::Db(e.to_string()))?,
+                        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
                 ),
             }
         }),
         popularity_score: row
             .try_get("popularity_score")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         images: Vec::new(), // populated by the list/get loaders
     })
 }
@@ -314,7 +318,7 @@ async fn attach_product_images(
         let stmt = tx
             .prepare(&sql)
             .await
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = chunk
             .iter()
             .map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync))
@@ -322,7 +326,7 @@ async fn attach_product_images(
         let chunk_rows = tx
             .query(&stmt, &params)
             .await
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         rows.extend(chunk_rows);
     }
     let mut by_product: std::collections::HashMap<
@@ -332,16 +336,16 @@ async fn attach_product_images(
     for row in rows {
         let product_id: String = row
             .try_get("product_id")
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         let slot: i32 = row
             .try_get("slot")
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         let hash: String = row
             .try_get("hash")
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         let position: i32 = row
             .try_get("position")
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         by_product
             .entry(product_id)
             .or_default()
@@ -372,14 +376,17 @@ pub async fn list_missing_hashes(
     if candidates.is_empty() {
         return Ok(vec![]);
     }
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     // THE CHUNK LOOP, and the ACCUMULATOR the chunks feed. `candidates` is a
     // caller-supplied list — `?hashes=a,b,c` on GET /api/v1/images:missing, or
@@ -405,7 +412,7 @@ pub async fn list_missing_hashes(
         let stmt = tx
             .prepare(&sql)
             .await
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
             Vec::with_capacity(chunk.len() + PG_LEAD_PARAMS);
         params.push(&tenant_id as &(dyn tokio_postgres::types::ToSql + Sync));
@@ -415,10 +422,12 @@ pub async fn list_missing_hashes(
         let rows = tx
             .query(&stmt, &params)
             .await
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         present.extend(rows.iter().map(|r| r.get::<_, String>("hash")));
     }
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(candidates
         .iter()
         .filter(|c| !present.contains(*c))
@@ -442,15 +451,18 @@ pub async fn list_products(
     pool: &Pool,
     tenant_id: &str,
 ) -> Result<Vec<ProductWithDetails>, PgError> {
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope to the tenant (LOCAL setting — auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // `ORDER BY (p.name, p.sku)` — the SAME total order the keyset pages
     // walk, so an unbounded read and a concatenation of pages agree row for
     // row. `idx_products_tenant_sku` on `(tenant_id, sku)` makes the tiebreak
@@ -462,13 +474,15 @@ pub async fn list_products(
             &[&tenant_id],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let mut result: Vec<ProductWithDetails> = rows
         .iter()
         .map(pg_row_to_product_with_details)
         .collect::<Result<_, _>>()?;
     attach_product_images(&tx, tenant_id, &mut result).await?;
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(result)
 }
 
@@ -505,15 +519,18 @@ pub async fn list_products_page(
     let limit = limit
         .unwrap_or(DEFAULT_PRODUCT_PAGE_LIMIT)
         .clamp(1, MAX_PRODUCT_PAGE_LIMIT);
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope to the tenant (LOCAL setting — auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     // One row PAST the page is fetched, and that row is what `has_more`
     // reports on. Comparing `rows.len() == limit` instead would report a
@@ -534,10 +551,10 @@ pub async fn list_products_page(
                      LIMIT $3"
                 ))
                 .await
-                .map_err(|e| PgError::Db(e.to_string()))?;
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
             tx.query(&stmt, &[&tenant_id, &cursor, &probe_limit])
                 .await
-                .map_err(|e| PgError::Db(e.to_string()))?
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
         }
         None => {
             let stmt = tx
@@ -545,10 +562,10 @@ pub async fn list_products_page(
                     "{PRODUCT_SELECT} WHERE p.tenant_id = $1 ORDER BY p.name, p.sku LIMIT $2"
                 ))
                 .await
-                .map_err(|e| PgError::Db(e.to_string()))?;
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
             tx.query(&stmt, &[&tenant_id, &probe_limit])
                 .await
-                .map_err(|e| PgError::Db(e.to_string()))?
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
         }
     };
 
@@ -567,7 +584,9 @@ pub async fn list_products_page(
     // read, and the chunk loop in `attach_product_images` now sees at most
     // `MAX_PRODUCT_PAGE_LIMIT` ids per call.
     attach_product_images(&tx, tenant_id, &mut page).await?;
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(ProductPage {
         products: page,
         next_after,
@@ -582,29 +601,34 @@ pub async fn get_product(
     tenant_id: &str,
     sku: &str,
 ) -> Result<Option<ProductWithDetails>, PgError> {
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope to the tenant (LOCAL setting — auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let row = tx
         .query_opt(
             &format!("{PRODUCT_SELECT} WHERE p.tenant_id = $1 AND p.sku = $2"),
             &[&tenant_id, &sku],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let mut result = row.map(|r| pg_row_to_product_with_details(&r)).transpose();
     // Attach images for the single product.
     if let Ok(Some(ref mut p)) = result {
         let slice = std::slice::from_mut(p);
         attach_product_images(&tx, tenant_id, slice).await?;
     }
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     result
 }
 
@@ -652,15 +676,18 @@ pub async fn create_product(
         return Err(PgError::Validation("initial_stock must be ≥ 0".into()));
     }
 
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope this transaction to the tenant (LOCAL, auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     let id = uuid::Uuid::now_v7().to_string();
     let now = now_rfc3339();
@@ -700,7 +727,7 @@ pub async fn create_product(
                 "no category exists with that id".into(),
             ));
         }
-        return Err(PgError::Db(e.to_string()));
+        return Err(PgError::Db(crate::pg::error::db_detail(&e)));
     }
 
     if initial_stock > 0 {
@@ -709,7 +736,7 @@ pub async fn create_product(
             &[&id, &initial_stock, &now],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         let movement_id = uuid::Uuid::now_v7().to_string();
         tx.execute(
             "INSERT INTO stock_movements (id, item_id, delta, reason, source_terminal_id, source_user_id, created_at)
@@ -717,19 +744,21 @@ pub async fn create_product(
             &[&movement_id, &id, &initial_stock, &now],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         tx.execute(
             "INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES ($1, $2, $3, $4)
              ON CONFLICT (item_id, location_id) DO UPDATE SET qty = excluded.qty, updated_at = excluded.updated_at",
             &[&id, &CANONICAL_DEFAULT_LOCATION_UUID, &initial_stock, &now],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     }
 
     bump_snapshot_version(&tx, tenant_id).await?;
 
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     Ok(ProductWithDetails {
         product: Product {
@@ -788,15 +817,18 @@ pub async fn adjust_stock(
     sku: &str,
     delta: i64,
 ) -> Result<StockAdjustment, PgError> {
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope this transaction to the tenant (LOCAL, auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     // Lock the product row first: every adjustment to this SKU contends on
     // the same row lock, so the inventory read below always sees the latest
@@ -808,7 +840,7 @@ pub async fn adjust_stock(
             &[&tenant_id, &sku],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
         .map(|r| r.get(0));
     let product_id = match product_id {
         Some(id) => id,
@@ -821,7 +853,7 @@ pub async fn adjust_stock(
             &[&product_id],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
         .map(|r| r.get::<_, i64>(0))
         .unwrap_or(0);
 
@@ -841,22 +873,24 @@ pub async fn adjust_stock(
         &[&uuid::Uuid::now_v7().to_string(), &product_id, &delta, &now],
     )
     .await
-    .map_err(|e| PgError::Db(e.to_string()))?;
+    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     tx.execute(
         "INSERT INTO inventory (product_id, qty, updated_at) VALUES ($1, $2, $3)
          ON CONFLICT (product_id) DO UPDATE SET qty = excluded.qty, updated_at = excluded.updated_at",
         &[&product_id, &new_qty, &now],
     )
     .await
-    .map_err(|e| PgError::Db(e.to_string()))?;
+    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     tx.execute(
         "INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES ($1, $2, $3, $4)
          ON CONFLICT (item_id, location_id) DO UPDATE SET qty = excluded.qty, updated_at = excluded.updated_at",
         &[&product_id, &CANONICAL_DEFAULT_LOCATION_UUID, &new_qty, &now],
     )
     .await
-    .map_err(|e| PgError::Db(e.to_string()))?;
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     Ok(StockAdjustment {
         previous_qty,

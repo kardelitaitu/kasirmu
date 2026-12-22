@@ -79,15 +79,18 @@ pub async fn create_sale(pool: &Pool, tenant_id: &str, sale: &Sale) -> Result<()
     // drifts.
     kasirmu_core::validate_sale_charges(sale).map_err(|e| PgError::Validation(e.to_string()))?;
 
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope this transaction to the tenant (LOCAL, auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     let cur_str = currency_str(&sale.currency)?;
     let status_str = sale.status.as_stored_str();
@@ -129,7 +132,7 @@ pub async fn create_sale(pool: &Pool, tenant_id: &str, sale: &Sale) -> Result<()
         ],
     )
     .await
-    .map_err(|e| PgError::Db(e.to_string()))?;
+    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     // O-H11: resolve EVERY line's product in ONE round trip, before the loop.
     // The loop below used to issue one `SELECT … FROM products WHERE tenant_id =
@@ -160,7 +163,7 @@ pub async fn create_sale(pool: &Pool, tenant_id: &str, sale: &Sale) -> Result<()
                 &[&tenant_id, &skus],
             )
             .await
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
         for r in rows {
             // A duplicate sku cannot arrive twice: UNIQUE (tenant_id, sku) makes
             // the batch return at most one row per key, exactly as the old
@@ -202,7 +205,7 @@ pub async fn create_sale(pool: &Pool, tenant_id: &str, sale: &Sale) -> Result<()
                     &[&tenant_id, &uncosted],
                 )
                 .await
-                .map_err(|e| PgError::Db(e.to_string()))?;
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
             for r in rows {
                 let sku: String = r.get(0);
                 let bom: i64 = r.get(1);
@@ -260,10 +263,12 @@ pub async fn create_sale(pool: &Pool, tenant_id: &str, sale: &Sale) -> Result<()
             ],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     }
 
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(())
 }
 
@@ -271,53 +276,59 @@ pub async fn create_sale(pool: &Pool, tenant_id: &str, sale: &Sale) -> Result<()
 fn pg_row_to_sale_line(row: &tokio_postgres::Row) -> Result<SaleLine, PgError> {
     let cur_str: String = row
         .try_get("currency")
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let currency = cur_str
         .parse::<Currency>()
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(SaleLine {
-        id: row.try_get("id").map_err(|e| PgError::Db(e.to_string()))?,
+        id: row
+            .try_get("id")
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         sale_id: row
             .try_get("sale_id")
-            .map_err(|e| PgError::Db(e.to_string()))?,
-        sku: row.try_get("sku").map_err(|e| PgError::Db(e.to_string()))?,
-        qty: row.try_get("qty").map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+        sku: row
+            .try_get("sku")
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+        qty: row
+            .try_get("qty")
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         unit_price: Money {
             minor_units: row
                 .try_get("unit_minor")
-                .map_err(|e| PgError::Db(e.to_string()))?,
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
             currency,
         },
         line_total: Money {
             minor_units: row
                 .try_get("line_minor")
-                .map_err(|e| PgError::Db(e.to_string()))?,
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
             currency,
         },
         line_position: row
             .try_get("line_position")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         tax_amount: Money {
             minor_units: row
                 .try_get("tax_minor")
-                .map_err(|e| PgError::Db(e.to_string()))?,
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
             currency,
         },
         tax_rate_id: row
             .try_get("tax_rate_id")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         tax_breakdown_json: row
             .try_get("tax_breakdown_json")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         serial_number: row
             .try_get("serial_number")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         course: row
             .try_get("course")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         modifiers_json: row
             .try_get("modifiers_json")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
     })
 }
 
@@ -355,14 +366,17 @@ pub async fn claim_sale_idempotency(
     key: &str,
     sale_id: &str,
 ) -> Result<SaleClaim, PgError> {
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     let claimed = tx
         .execute(
@@ -372,7 +386,7 @@ pub async fn claim_sale_idempotency(
             &[&tenant_id, &key, &sale_id],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     let verdict = if claimed == 1 {
         SaleClaim::Held
@@ -383,7 +397,7 @@ pub async fn claim_sale_idempotency(
                 &[&tenant_id, &key],
             )
             .await
-            .map_err(|e| PgError::Db(e.to_string()))?
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
         {
             Some(row) => SaleClaim::Replay(row.get::<_, String>(0)),
             // A conflicting slot rolled back between the two statements leaves
@@ -391,7 +405,9 @@ pub async fn claim_sale_idempotency(
             None => return Err(PgError::Db("idempotency slot vanished mid-race".into())),
         }
     };
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(verdict)
 }
 
@@ -407,21 +423,26 @@ pub async fn release_sale_idempotency(
     key: &str,
     sale_id: &str,
 ) -> Result<(), PgError> {
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     tx.execute(
         "DELETE FROM sale_idempotency WHERE tenant_id = $1 AND key = $2 AND sale_id = $3",
         &[&tenant_id, &key, &sale_id],
     )
     .await
-    .map_err(|e| PgError::Db(e.to_string()))?;
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(())
 }
 
@@ -438,35 +459,43 @@ pub async fn record_unguarded_sale(
     tenant_id: &str,
     sale_id: &str,
 ) -> Result<(), PgError> {
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     tx.execute(
         "INSERT INTO sale_idempotency (tenant_id, key, sale_id) VALUES ($1, NULL, $2)",
         &[&tenant_id, &sale_id],
     )
     .await
-    .map_err(|e| PgError::Db(e.to_string()))?;
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(())
 }
 
 /// Get a single sale by id, including line items.
 pub async fn get_sale(pool: &Pool, tenant_id: &str, id: &str) -> Result<Option<Sale>, PgError> {
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope to the tenant (LOCAL setting — auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let sale_row = tx
         .query_opt(
             "SELECT id, total_minor, currency, line_count, status, payment_method, tendered_minor,
@@ -478,25 +507,25 @@ pub async fn get_sale(pool: &Pool, tenant_id: &str, id: &str) -> Result<Option<S
             &[&id],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     let Some(sale_row) = sale_row else {
         return Ok(None);
     };
     let cur_str: String = sale_row
         .try_get("currency")
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let currency = cur_str
         .parse::<Currency>()
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let status_str: String = sale_row
         .try_get("status")
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     let mut sale = Sale {
         id: sale_row
             .try_get("id")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         // sales.status has no CHECK constraint: a writer from a newer build can
         // store a value from_stored_str does not know. Keep serving the row —
         // failing the whole read over a label costs the sale — but Pending is
@@ -520,64 +549,64 @@ pub async fn get_sale(pool: &Pool, tenant_id: &str, id: &str) -> Result<Option<S
         total: Money {
             minor_units: sale_row
                 .try_get("total_minor")
-                .map_err(|e| PgError::Db(e.to_string()))?,
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
             currency,
         },
         line_count: sale_row
             .try_get("line_count")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         currency,
         payment_method: sale_row
             .try_get("payment_method")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         tendered_minor: sale_row
             .try_get("tendered_minor")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         discount_percent: sale_row
             .try_get::<_, i64>("discount_percent")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         discount_label: sale_row
             .try_get("discount_label")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         user_id: sale_row
             .try_get("user_id")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         created_at: sale_row
             .try_get("created_at")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         updated_at: sale_row
             .try_get("updated_at")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         lines: Vec::new(),
         subtotal: Money {
             minor_units: sale_row
                 .try_get("subtotal_minor")
-                .map_err(|e| PgError::Db(e.to_string()))?,
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
             currency,
         },
         tax_total: Money {
             minor_units: sale_row
                 .try_get("tax_total_minor")
-                .map_err(|e| PgError::Db(e.to_string()))?,
+                .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
             currency,
         },
         customer_id: sale_row
             .try_get("customer_id")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         version: sale_row
             .try_get("version")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         // CUR-02: multi-currency tender fields (nullable — None for
         // single-currency sales, matching the migration defaults).
         base_currency: sale_row
             .try_get("base_currency")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         base_total_minor: sale_row
             .try_get("base_total_minor")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         tender_rate_millionths: sale_row
             .try_get("tender_rate_millionths")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         // CUR-02 charge fields: BIGINT NOT NULL DEFAULT 0 in PG
         // (20260813_init.pg.sql:1028) and INTEGER NOT NULL DEFAULT 0 in SQLite
         // (20260822_sale_charges.sql:5-6), so a failed read here is a type
@@ -587,10 +616,10 @@ pub async fn get_sale(pool: &Pool, tenant_id: &str, id: &str) -> Result<Option<S
         // read instead of serving a wrong number.
         tip_minor: sale_row
             .try_get("tip_minor")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
         service_charge_minor: sale_row
             .try_get("service_charge_minor")
-            .map_err(|e| PgError::Db(e.to_string()))?,
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
     };
 
     let line_rows = tx
@@ -601,13 +630,15 @@ pub async fn get_sale(pool: &Pool, tenant_id: &str, id: &str) -> Result<Option<S
             &[&id, &tenant_id],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     for row in &line_rows {
         sale.lines.push(pg_row_to_sale_line(row)?);
     }
 
     let result = Ok(Some(sale));
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     result
 }
 
@@ -623,19 +654,22 @@ pub async fn update_sale_status(
     id: &str,
     to: SaleStatus,
 ) -> Result<Sale, PgError> {
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope to the tenant (LOCAL setting — auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let current_str: Option<String> = tx
         .query_opt("SELECT status FROM sales WHERE id = $1", &[&id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
         .map(|r| r.get(0));
     let current_str = match current_str {
         Some(s) => s,
@@ -658,7 +692,7 @@ pub async fn update_sale_status(
             &[&to.as_stored_str(), &now, &id, &current_str],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     if updated == 0 {
         // Lost the race to a concurrent transition — re-read to report the
@@ -666,7 +700,7 @@ pub async fn update_sale_status(
         let now_str: Option<String> = tx
             .query_opt("SELECT status FROM sales WHERE id = $1", &[&id])
             .await
-            .map_err(|e| PgError::Db(e.to_string()))?
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
             .map(|r| r.get(0));
         return match now_str {
             None => Err(PgError::NotFound),
@@ -676,7 +710,9 @@ pub async fn update_sale_status(
         };
     }
 
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     match get_sale(pool, tenant_id, id).await? {
         Some(sale) => Ok(sale),
         None => Err(PgError::NotFound),
