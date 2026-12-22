@@ -6217,3 +6217,31 @@ The banner also stopped being hand-maintained: `selfTest()` now prints its own r
 **Commit:** `1f6e2902f` — docs(cites): qualify the customers balance-floor citation and record the heuristic dead end.
 
 **Remaining risks / follow-ups:** the citation thread has reached its floor for machine work. The ratchet holds the population at 116; clearing further needs per-citation human judgement about which same-named file a comment meant, which is a reading task, not a gate task.
+
+## 2026-12-22 — LAN-RECONNECT-BACKOFF-01: the tablet's LAN client could only slow down, never recover
+
+**Problem.** `apps/mobile-tauri/src/setup_lan.rs` runs the daemon that keeps a tablet's table, KDS and CRDT state live off the store's desktop terminal. Its wait between attempts was a loop counter:
+
+```rust
+let mut backoff_check = std::time::Duration::from_secs(5);
+loop {
+    if let Some(config) = config_opt { /* session: while let Ok(event) = rx.recv().await */ }
+    tokio::time::sleep(backoff_check).await;
+    backoff_check = std::cmp::min(backoff_check * 2, std::time::Duration::from_secs(30));
+}
+```
+
+Two defects, one cause — the wait was "how many times round the loop" rather than "what just happened":
+
+1. **It never reset.** Every disconnect doubled it, forever. After four desktop restarts (`5 → 10 → 20 → 30`) the tablet sat on a **30-second reconnect cadence for the rest of the process's life**, and a healthy session bought nothing back.
+2. **"No peer configured" grew it too.** That branch is not a failure, but it fed the same counter — so a server configured *after* boot went unnoticed for as long as the ladder had climbed, up to 30 seconds.
+
+**Solution.** The rule moved to `apps/mobile-tauri/src/lan_backoff.rs` — a module compiled in test builds, because `setup_lan` is `#[cfg(not(test))]` and is where this decision had been unreachable by any test. `reconnect_delay(current, had_config, session_lasted)` returns the base wait when nothing was configured or when the session lasted at least `LAN_SESSION_HEALTHY` (30 s), and otherwise doubles up to `LAN_BACKOFF_MAX`. The loop now times each attempt and asks that function; one `backoff` variable replaces the counter.
+
+**Red → Green.** Six tests written first and observed failing with `E0425: cannot find function reconnect_delay` (one per rule: doubles, caps, resets on a healthy session, keeps climbing on a flap, holds steady with no config, and the whole ladder `5/10/20/30/30`). After the implementation: 6/6 pass. Full crate suite `807 passed, 0 failed`; `cargo clippy -p kasirmu-mobile --all-targets -- -D warnings` clean; `cargo fmt -p kasirmu-mobile -- --check` clean.
+
+**A rejected lead, recorded so it is not re-run:** round 77's plan named the desktop/mobile `setup_lan.rs` pair as "the same protocol twice", 409 vs 305 lines, and implied a divergence hunt. They are not twins — the desktop file is the LAN *server* (event forwarder, KDS queue/table/lease providers) and the tablet file is the image cache plus the LAN *client*. `diff` shows no shared body; the only true twin is the connect loop, which exists once (`start_lan_client` has exactly one call site).
+
+**Commit:** `074dddf08` — fix(mobile): reset the LAN reconnect ladder instead of only growing it (4 files, +151/−3, two new files).
+
+**Remaining risks / follow-ups:** the tablet now reconnects in ≤5 s after a healthy session and ≤30 s under repeated flapping — but a flap is still only detected by session *duration*, which is a heuristic: a peer that stays connected and silent for 31 s then drops counts as healthy and resets. That is the right direction for a store LAN (a long connection is genuine evidence), but it means a crash-looping desktop whose sessions last just over the threshold will be retried at the base cadence. No test covers the daemon loop itself — only the rule it calls.

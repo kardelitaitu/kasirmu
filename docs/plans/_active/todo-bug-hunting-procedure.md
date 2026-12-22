@@ -3172,3 +3172,17 @@ resolve, resolved", which is a floor, not a certificate.
 **Commit.** `1f6e2902f` — docs(cites): qualify the customers balance-floor citation and record the heuristic dead end (2 files, +10/−4).
 
 **Next unit — pivot off citations.** The citation thread has hit its floor for machine work: 116 rows that need a human read of which same-named file was meant, and a ratchet holding them. The hunt returns to product code, in this order: (1) the mobile/desktop `setup_lan.rs` pair, which carry 13 and 12 ignored `let _ =` results respectively and implement the same protocol twice — a divergence there is a LAN pairing defect, and the pair is testable from the Rust side; (2) `apps/mobile-tauri/src/commands/updater.rs`'s ignored flush before a Range resume (the digest check covers it, but a resume from a wrong offset is worth a Red test); (3) the register's `TOP-PIN-01`, which is owner-gated and must not be started without a ruling.
+
+### Round 78 (executed 2026-12-22) — off citations and into the tablet's LAN daemon: a ladder that could only slow down
+
+**Harvest.** Round 77's pivot. The first named lead — the desktop/mobile `setup_lan.rs` "twin protocol" divergence — was killed on inspection in one `diff`: the desktop file is the LAN *server*, the tablet file is the image cache plus the LAN *client*, and `start_lan_client` has one call site. The second lead, the daemon loop, held.
+
+**Red.** Six tests written before the fix, observed failing with `E0425: cannot find function reconnect_delay`. The rule under test: `reconnect_delay(current, had_config, session_lasted)`.
+
+**Green.** The rule lives in `apps/mobile-tauri/src/lan_backoff.rs` (always compiled; `setup_lan` is `#[cfg(not(test))]` and could not host a testable decision). The daemon times each attempt and asks it. A healthy session or an unconfigured peer resets the ladder to 5 s; a flap doubles it to a 30 s cap.
+
+**Verify.** 6/6 new tests, `cargo test -p kasirmu-mobile --lib` → 807 passed / 0 failed, scoped clippy `-D warnings` clean, `cargo fmt --check` clean (the two new files rustfmt'd; the crate otherwise untouched).
+
+**Commit.** `074dddf08` — fix(mobile): reset the LAN reconnect ladder instead of only growing it (4 files, +151/−3).
+
+**Next unit.** The third named lead stays open and is cheap: `apps/mobile-tauri/src/commands/updater.rs:956` ignores `file.flush()` before a Range resume (the SHA-256 check at `:975` covers corruption, but a resume from a byte count the file does not actually hold is worth a Red test). Beyond it, the register's `TOP-PIN-01` needs the owner's ruling before any code moves — do not start it.

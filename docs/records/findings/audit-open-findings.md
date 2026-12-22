@@ -6543,3 +6543,18 @@ Consequence on a real tablet: the command reports an identity the device never p
 **Outcome.** Only the verified case was fixed (`crates/kasirmu-core/tests/integration/loyalty.rs:532` → `crates/kasirmu-core/src/db/customers.rs:400`), baseline `117 → 116`, and the rejection is written beside `UNRESOLVED_BASELINE` so the next round does not re-propose the rule. At `1f6e2902f`: gate exit 0 and silent; self-test 21/21.
 
 **Remaining risk / follow-up:** 116 citations stay ungraded. Clearing them is a reading task (which `lib.rs` did this comment mean?), not a gate task — and the ratchet keeps the population from growing while that reading happens.
+
+## LAN-RECONNECT-BACKOFF-01 — the tablet's LAN reconnect wait only ever grew, so the client could never recover its cadence (`CLOSED 2026-12-22`, landed in `074dddf08`, added 2026-12-22 round 78)
+
+**Defect.** In `apps/mobile-tauri/src/setup_lan.rs` the LAN client daemon's inter-attempt wait was a loop counter: `backoff_check` started at 5 s, doubled on every pass, capped at 30 s, and was **never reset**. Two consequences from one cause — the wait described how many times round the loop the daemon had been, not what had just happened:
+
+1. **No recovery.** Four desktop restarts (`5 → 10 → 20 → 30`) left the tablet reconnecting on a 30-second cadence for the life of the process, no matter how healthy the sessions in between.
+2. **"Nothing configured" counted as a failure.** That branch fed the same counter, so a LAN server configured *after* boot was picked up as late as 30 seconds after it was set.
+
+**Fix.** The rule moved to `apps/mobile-tauri/src/lan_backoff.rs` — an always-compiled module, because `setup_lan` is `#[cfg(not(test))]` and this was the one stateful decision no test could reach. `reconnect_delay(current, had_config, session_lasted)`: base when nothing is configured or the session lasted ≥ `LAN_SESSION_HEALTHY` (30 s); otherwise double, capped at `LAN_BACKOFF_MAX`. The daemon times each attempt and asks it.
+
+**Evidence (Red → Green).** Six tests written first, observed failing with `E0425: cannot find function reconnect_delay`, covering: doubles, caps, resets on a healthy session, keeps climbing on a flap, stays at base with no config, and the full ladder `5/10/20/30/30`. After implementation 6/6 pass; crate suite `807 passed, 0 failed`; scoped clippy `-D warnings` clean; `cargo fmt --check` clean.
+
+**Rejected lead.** The desktop and tablet `setup_lan.rs` files are not twins (server vs client); `start_lan_client` has exactly one call site, so there is no second copy of this loop to fix.
+
+**Remaining risk / follow-up:** flap detection is by session duration only, so a peer that stays connected and silent for 31 s then drops counts as healthy and resets the ladder — right for a store LAN, but it means a crash-looping desktop whose sessions clear the threshold is retried at the base cadence. No test covers the daemon loop itself, only the rule it calls.
