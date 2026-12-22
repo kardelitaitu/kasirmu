@@ -16,6 +16,7 @@ use std::io::Write;
 use std::path::Path;
 
 use kasirmu_core::permissions;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use crate::ctx::BridgeCtx;
@@ -242,13 +243,22 @@ pub async fn export_diagnostics(
         let mut failed_count: u64 = 0;
         let mut recent_failures = Vec::new();
 
-        if let Ok(mut stmt) =
-            db.prepare("SELECT status, COUNT(*) FROM offline_queue GROUP BY status")
+        // **DIAG-FAILOPEN-01.** A prepared read that fails (or a row that
+        // fails to decode) must fail the export, not disappear: this archive
+        // is the artifact support reads to decide why a terminal is not
+        // syncing. A dropped `offline_queue` read would serialise as
+        // `pendingCount: 0, failedCount: 0` — a clean-looking archive for the
+        // exact fault it is meant to reveal. The earlier `if let Ok(mut stmt)`
+        // and `while let Ok(Some(row))` swallowed prepare/step errors, and
+        // `row.get(..).unwrap_or_default()` turned a column mismatch into an
+        // empty status string (counted in no bucket) or an empty failure id.
         {
-            let mut rows = stmt.query([]).map_err(BridgeError::from)?;
-            while let Ok(Some(row)) = rows.next() {
-                let status: String = row.get(0).unwrap_or_default();
-                let count: i64 = row.get(1).unwrap_or(0);
+            let mut stmt =
+                db.prepare("SELECT status, COUNT(*) FROM offline_queue GROUP BY status")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let status: String = row.get(0)?;
+                let count: i64 = row.get(1)?;
                 match status.as_str() {
                     "pending" => pending_count = count.max(0) as u64,
                     "synced" => synced_count = count.max(0) as u64,
@@ -258,16 +268,17 @@ pub async fn export_diagnostics(
             }
         }
 
-        if let Ok(mut stmt) = db.prepare(
-            "SELECT id, action, retry_count, created_at FROM offline_queue WHERE status = 'failed' ORDER BY created_at DESC LIMIT 20"
-        ) {
-            let mut rows = stmt.query([]).map_err(BridgeError::from)?;
-            while let Ok(Some(row)) = rows.next() {
+        {
+            let mut stmt = db.prepare(
+                "SELECT id, action, retry_count, created_at FROM offline_queue WHERE status = 'failed' ORDER BY created_at DESC LIMIT 20",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
                 recent_failures.push(SyncFailureItem {
-                    id: row.get(0).unwrap_or_default(),
-                    action: row.get(1).unwrap_or_default(),
-                    retry_count: row.get(2).unwrap_or(0),
-                    created_at: row.get(3).unwrap_or_default(),
+                    id: row.get(0)?,
+                    action: row.get(1)?,
+                    retry_count: row.get(2)?,
+                    created_at: row.get(3)?,
                 });
             }
         }
@@ -279,16 +290,18 @@ pub async fn export_diagnostics(
             recent_failures,
         };
 
-        let total_events: u64 = db
-            .query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))
-            .unwrap_or(0);
+        // Same rule for the audit checkpoint: a failed read must not serialise
+        // as "0 events, no last event" — an archive that says a device has no
+        // audit trail when the table is broken is worse than no archive.
+        // `.optional()` distinguishes "no rows" from a failed read.
+        let total_events: u64 = db.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))?;
         let last_event_at: Option<String> = db
             .query_row(
                 "SELECT created_at FROM audit_log ORDER BY id DESC LIMIT 1",
                 [],
                 |r| r.get(0),
             )
-            .ok();
+            .optional()?;
         let audit_rep = AuditDiagnosticReport {
             total_events,
             last_event_at,
