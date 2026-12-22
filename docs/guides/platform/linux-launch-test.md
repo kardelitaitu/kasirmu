@@ -121,14 +121,15 @@ cargo run -p kasirmu-cli -- init-db
 > `test-data` is absent from every workflow and from `scripts/` (0 hits), so
 > `target/release/test-data/kasir.db` has never existed as a build artifact. What is real is
 > the `oz` CLI: `seed-demo` (`crates/kasirmu-cli/src/cli.rs:107`, dispatched at
-> `crates/kasirmu-cli/src/commands/mod.rs:183`, implemented at <!-- dead-ref: ok: verified 2026-10-19; :183 IS Some(Command::SeedDemo(args)) => run_seed_demo, the dispatch this line names -->
+> `crates/kasirmu-cli/src/commands/mod.rs:256`, implemented at <!-- dead-ref: ok: verified 2026-12-22; :256 IS Command::SeedDemo(args) => run_seed_demo, the dispatch this line names; was :183 before the read-lane guard refactor in 5eb880ef3 -->
 > `crates/kasirmu-cli/src/seed_demo.rs:64`) with `--retail` / `--restaurant` / `--all` / <!-- dead-ref: ok: verified 2026-10-19; cites run_seed_demo's definition at :64 exactly; the flag branch is :81 -->
 > `--days <n>`, and **`init-db`** for default settings and feature flags — the `InitDb` variant
 > (`crates/kasirmu-cli/src/cli.rs:52`).
 > **Re-pointed 2026-12-10:** `cli.rs` grew 8 lines above the enum in `68ba905d8` (the SC-2
 > missing_docs repair), so the coordinates in the 2026-12-09 note below are stated post-shift.
 > **Coordinates re-verified 2026-12-09:** the `SeedDemo` variant is at
-> `cli.rs:107` (not `:95`), its dispatch is `run_seed_demo` at `crates/kasirmu-cli/src/commands/mod.rs:183`
+> `cli.rs:107` (not `:95`), its dispatch is `run_seed_demo` at `crates/kasirmu-cli/src/commands/mod.rs:256`
+> (moved from `:183` when `open_for_command` was extracted in `5eb880ef3`)
 > (not `:90`, which is now the credential-deltas `open_db` guard), and `SeedDemoArgs` spans
 > `cli.rs:121-134` with `--days` defaulting to 90. The binary is `kasir`, not `oz`. The
 > commands above were correct and are unchanged.

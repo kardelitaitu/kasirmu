@@ -32,6 +32,9 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 - DB path defaults to `var/kasir.db`; use `--db <path>` (global flag) to override. It used to
   default to `./kasir.db` — the local SQLite default moved under `var/` on 2026-10-01 (`0aba04b35`),
   and this line was stale until now.
+- Only `migrate`, `init-db`, `restore` and `seed-demo` provision a database. Every other lane —
+  including `backup` and the read-only reports — refuses a `--db` path that does not exist instead
+  of creating a ghost store; a bare `kasir` prints help without opening a database.
 - Prices and monetary values are `i64` minor units (e.g. `350` for $3.50).
 - `kasir import` writes the decrypted payload (products, categories, sales, customers, users, settings) inside a single transaction (sale imports go through the tx-aware `Store::create_sale_in_tx`); `--dry-run` prints metadata and writes nothing. **Settings are filtered, not copied**: every settings row is run through the shared platform-core predicate `is_non_exportable_setting_key`, so credential and device-bound keys are withheld by `export` and SKIPPED by `import` (the count of skipped rows goes to stderr) while ordinary settings such as `store.name` and `currency.default` still travel with their values. The predicate lives in platform core, not in the CLI, so the desktop and tablet export lanes apply the same rule. This filters `.kasirpkg` settings only — a whole-file `.db` or `.backup.db` snapshot is not filtered and still carries everything.
 
@@ -51,13 +54,11 @@ this file's public surface and swapped `#![allow(missing_docs)]` for `#![deny(mi
 every cli.rs coordinate on this page moved: `:40`→`:48`, `:109`→`:117`, `:74`→`:82`, `:86`→`:94`, and
 the `Cli`-field `:33`→`:39` (+6 only — that field sits above the two doc lines added inside the struct).
 
-**The seeds are still what the page says.** `init-db` inserts **39** currencies and 39 distinct
-ones at that: the currency seed at `crates/kasirmu-cli/src/commands/db.rs:77` runs the
-`INSERT OR IGNORE INTO currencies` statement two lines below it; three roles from the seed that
-opens at
-`crates/kasirmu-cli/src/commands/db.rs:125` (`role-owner` with `["*"]`, `role-manager` with four
-keys, `role-staff` with three); and the four presets really are the `--preset` arms at
-`crates/kasirmu-cli/src/commands/db.rs:38`.
+**Re-pointed 2026-12-22.** `init-db` now seeds roles through the shared
+`Store::seed_default_roles` (`db.rs:129`) — six presets from `ROLE_PRESETS`, not
+a hand-written three-row table — and the whole init runs in one transaction
+(`db.rs:41`); the currency seed at `crates/kasirmu-cli/src/commands/db.rs:79` holds
+39 currencies. The four `--preset` arms are at `crates/kasirmu-cli/src/commands/db.rs:54-62`.
 
 **The two guarded commands still refuse what they promise.**
 
