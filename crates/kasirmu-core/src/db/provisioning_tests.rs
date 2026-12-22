@@ -526,7 +526,7 @@ fn provisioning_writes_the_bootstrap_subscription_the_local_tier_needs() {
 #[test]
 fn provisioning_writes_its_location_to_the_global_db_not_a_store_db() {
     // `fresh()` is the global identity database — the one the bridge hands to
-    // `provision_device` (`kasirmu-bridge/src/setup.rs:370`, `ctx.lock_global()`).
+    // `provision_device` (`kasirmu-bridge/src/setup.rs:386`, `ctx.lock_global()`).
     let conn = fresh();
     let out = provision_device(&conn, &args_for("dev-001")).unwrap();
 

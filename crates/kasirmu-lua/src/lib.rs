@@ -479,7 +479,7 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
             //
             // The documented shape is `{rate_bps, is_inclusive}` or `nil`
             // (`lib.rs:36`, `docs/guides/developer/plugin-guide.md:190`,
-            // `README.md:16`), with `nil` as the way to return nothing, so `None`
+            // `crates/kasirmu-lua/README.md:16`), with `nil` as the way to return nothing, so `None`
             // is the contract-conformant answer for a half-formed table -- and the
             // fail-SAFE one: the override is dropped and the line falls back to the
             // DB-resolved rate rather than being priced by a flag never stated.

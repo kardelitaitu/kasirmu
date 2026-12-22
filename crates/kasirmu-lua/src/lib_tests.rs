@@ -365,7 +365,7 @@ fn discount_result_serde_roundtrip() {
 ///
 /// `None` (no override at all) is the fail-SAFE answer, and the contract-
 /// conformant one: the documented shape is `{rate_bps, is_inclusive}` or `nil`
-/// (`lib.rs:36`, `docs/guides/developer/plugin-guide.md:190`, `README.md:16`),
+/// (`lib.rs:36`, `docs/guides/developer/plugin-guide.md:190`, `crates/kasirmu-lua/README.md:16`),
 /// with `nil` as the way to return nothing. It also matches the sibling read
 /// two lines above, where an absent `rate_bps` already yields `None`.
 ///
