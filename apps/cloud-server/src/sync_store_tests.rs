@@ -3533,3 +3533,111 @@ async fn pg_integration_snapshot_fails_when_an_optional_product_column_cannot_be
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
         .await;
 }
+
+/// ACCEPTANCE for `SYNC-PUSH-STALE-MARK-01`: a batch restamped from a STALE
+/// high-water mark must still be delivered.
+///
+/// The window is manufactured explicitly instead of raced: a competing writer
+/// holds the tenant's advisory lock and a stamped row in an open transaction,
+/// the push blocks on that lock (so the mark it read before its transaction is
+/// provably stale), the competitor commits, and the push then proceeds. Its
+/// stamps must land above the competing row - otherwise the pull below,
+/// cursored at that row, silently skips the whole batch.
+///
+/// Skips (does not fail) when no PostgreSQL server is reachable, matching the
+/// other PG legs here.
+#[tokio::test]
+async fn pg_push_stamps_above_a_mark_that_moved_under_the_lock() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("pg_push_stamps_above_a_mark_that_moved_under_the_lock: no PG server, skipped");
+        return;
+    };
+    let tenant = "tenant-stale-mark";
+    let store = std::sync::Arc::new(SyncStore::postgres(pool.clone()));
+
+    let a = sample_item("stale-mark-a");
+    store
+        .push_batch(std::slice::from_ref(&a), tenant)
+        .await
+        .expect("seed push");
+
+    // The mark the next push reads before it opens its transaction.
+    let stale_mark = store
+        .newest_created_at(tenant)
+        .await
+        .expect("mark read")
+        .expect("the seed push stored a row");
+
+    // A competing writer lands a row ABOVE that mark and holds the tenant lock,
+    // keeping its transaction open.
+    let mut rival = pool.get().await.expect("rival connection");
+    let rival_tx = rival.transaction().await.expect("rival tx");
+    rival_tx
+        .execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            &[&tenant],
+        )
+        .await
+        .expect("rival lock");
+    let rival_stamp = super::stamp_after(&stale_mark);
+    rival_tx
+        .execute(
+            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, \
+             created_at, synced_at, tenant_id, origin_terminal_id, sale_id) \
+             VALUES ($1, 'complete_sale', '{}', 'pending', 0, NULL, $2, NULL, $3, NULL, NULL)",
+            &[&"stale-mark-rival", &rival_stamp, &tenant],
+        )
+        .await
+        .expect("rival insert");
+
+    // The push blocks on the advisory lock, so the mark it read before the
+    // transaction is guaranteed older than the rival row.
+    let b = sample_item("stale-mark-b");
+    let push = tokio::spawn({
+        let store = std::sync::Arc::clone(&store);
+        async move { store.push_batch(std::slice::from_ref(&b), tenant).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    rival_tx.commit().await.expect("rival commit");
+
+    let outcomes = push.await.expect("push task").expect("push");
+    assert!(
+        matches!(outcomes.as_slice(), [PushOutcome::Accepted]),
+        "the push must be accepted, got {outcomes:?}"
+    );
+
+    // The delivery assertion: a peer that has already pulled past the rival row
+    // must still receive the pushed batch.
+    let page = store
+        .pull_items(
+            tenant,
+            None,
+            None,
+            Some((rival_stamp.as_str(), "stale-mark-rival")),
+            100,
+        )
+        .await
+        .expect("pull");
+    assert!(
+        page.iter().any(|row| row.id == "stale-mark-b"),
+        "SYNC-PUSH-STALE-MARK-01: the batch was stored behind the peer's cursor and is \
+         undeliverable; page ids = {:?}",
+        page.iter().map(|row| row.id.as_str()).collect::<Vec<_>>()
+    );
+
+    // Cleanup: drop the throwaway database.
+    drop(store);
+    drop(pool);
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let config = tokio_postgres::Config::from_str(&url).unwrap();
+    let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let admin = deadpool_postgres::Pool::builder(mgr)
+        .max_size(1)
+        .build()
+        .unwrap();
+    let client = admin.get().await.unwrap();
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
+}
