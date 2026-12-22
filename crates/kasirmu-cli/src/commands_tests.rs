@@ -1110,3 +1110,43 @@ fn sale_list_date_prefix_never_panics_on_a_multibyte_boundary() {
     assert_eq!(sale_date_prefix("2026-12-22"), "2026-12-22");
     assert_eq!(sale_date_prefix(""), "");
 }
+
+// ── CLI-INITDB-RESETS-LIVE-STORE-01: init-db must not overwrite a live store ──
+
+/// Re-running `init-db` against an already-seeded store overwrote its
+/// identity (`store.name`, `currency.default`) back to `My Store` / `USD`
+/// and re-applied the requested feature preset, while printing success. The
+/// command is a first-run PROVISIONER; a populated store must be refused.
+#[test]
+fn init_db_refuses_to_reseed_an_already_initialised_store() {
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    let args = InitDbArgs {
+        preset: "simple-retail".into(),
+    };
+    run_init_db(&mut conn, &args).expect("first run provisions the store");
+
+    kasirmu_core::Settings::set_store_name(&conn, "Warung Sedap").unwrap();
+    kasirmu_core::Settings::set_default_currency(&conn, "IDR").unwrap();
+
+    let err = run_init_db(&mut conn, &args)
+        .expect_err("init-db must refuse a store that is already initialised");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("already") || rendered.contains("initialis"),
+        "the refusal must say the store is already initialised: {rendered}"
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get_store_name(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("Warung Sedap"),
+        "a refused init-db must leave the store name untouched"
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get_default_currency(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("IDR"),
+        "a refused init-db must leave the default currency untouched"
+    );
+}

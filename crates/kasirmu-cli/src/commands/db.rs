@@ -55,6 +55,25 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
         kasirmu_core::migrations::run(conn).context("applying migrations before seeding")?;
     }
 
+    // CLI-INITDB-RESETS-LIVE-STORE-01: `init-db` is a FIRST-RUN provisioner,
+    // but it unconditionally wrote `store.name = My Store`, `currency.default
+    // = USD` and re-applied the requested feature preset. Re-running it on a
+    // live store (a plausible typo: `--db live.db init-db --preset restaurant`)
+    // silently re-denominated the store to USD and reset its name while
+    // printing "database initialised successfully". Refuse a store that is
+    // already initialised (setup complete or a store name already set) before
+    // touching anything.
+    let setup_complete = Settings::get(conn, kasirmu_core::settings::keys::SETUP_COMPLETE)
+        .context("reading setup-complete flag")?;
+    let store_name = Settings::get_store_name(conn).context("reading store name")?;
+    if setup_complete.as_deref() == Some("true") || store_name.is_some() {
+        anyhow::bail!(
+            "kasir init-db refuses to re-seed an already initialised store (setup complete = {:?}, store name = {:?}). Re-running would reset store.name to 'My Store', currency.default to 'USD' and the feature preset to the one requested, overwriting the live configuration. Nothing was changed. If you really want a fresh store, point --db at a new path.",
+            setup_complete.as_deref().unwrap_or("<unset>"),
+            store_name.as_deref()
+        );
+    }
+
     // One transaction for the whole init: a failed step must leave nothing
     // behind, not a half-initialised store. Everything below writes through
     // `tx` (which derefs to `&Connection`), and the single commit is last.
