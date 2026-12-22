@@ -47,6 +47,7 @@ import { Button } from '@/components/Button';
 import { Skeleton } from '@/components/Skeleton';
 import { minorUnitExponent } from '@/types/domain';
 import { sumGrossProfitByCurrency, sumNetRevenueByCurrency, sumRevenueByCurrency } from './revenueTotals';
+import { buildSalesReportPrintSheets } from './salesReportPrint';
 import './SalesReportScreen.css';
 
 const PIE_COLORS = [
@@ -319,34 +320,46 @@ const { sessionToken: rawToken } = useWorkspace();
   };
 
   const printReport = async () => {
-    const totalMinor = revenueData.reduce(
-      (s: number, r) => s + r.total_minor,
-      0,
-    );
-
-    await printSalesReceipt(sessionToken, {
-      date: new Date().toISOString().slice(0, 10),
-      receiptNumber: `RPT-${Date.now()}`,
-      items: topProducts.map((p) => ({
-        name: p.name,
-        quantity: p.total_qty,
-        unitPrice: { minorUnits: 0, currency },
-        totalPrice: { minorUnits: p.total_minor, currency },
-      })),
-      subtotal: { minorUnits: totalMinor, currency },
-      total: { minorUnits: totalMinor, currency },
-      payments: [{ method: 'Report', amount: { minorUnits: totalMinor, currency }, change: null }],
-    }).catch((printErr) => {
+    // One sheet per currency. The old body summed every row into one
+    // `totalMinor` stamped with `revenueTotals[0].currency`, so a period
+    // spanning two currencies printed a number true in NEITHER -- measured:
+    // IDR 100 000 + USD 5 000 came out as "Rp 105.000" on paper. A single
+    // currency still yields exactly one sheet, identical to before.
+    const sheets = buildSalesReportPrintSheets(revenueTotals, topProducts);
+    const printedAt = new Date().toISOString().slice(0, 10);
+    const printOne = (sheet: (typeof sheets)[number], index: number) =>
+      printSalesReceipt(sessionToken, {
+        date: printedAt,
+        receiptNumber: `RPT-${Date.now()}-${index + 1}`,
+        items: sheet.items.map((i) => ({
+          name: i.name,
+          quantity: i.quantity,
+          unitPrice: { minorUnits: 0, currency: sheet.currency },
+          totalPrice: { minorUnits: i.totalMinor, currency: sheet.currency },
+        })),
+        subtotal: { minorUnits: sheet.subtotalMinor, currency: sheet.currency },
+        total: { minorUnits: sheet.subtotalMinor, currency: sheet.currency },
+        payments: [
+          {
+            method: 'Report',
+            amount: { minorUnits: sheet.subtotalMinor, currency: sheet.currency },
+            change: null,
+          },
+        ],
+      }).catch((printErr) => {
       // This call had no catch at all, so the rejection escaped to the global
       // handler and surfaced to the cashier as "Unexpected error" -- on the Android
       // shell that was every tap, since the tablet registers no printer driver and
       // the command always rejects with "no receipt printer registered".
-      console.error('sales report print failed', printErr);
-      addToast({
-        message: requiredLocalized(l10n, 'payment-toast-print-failed'),
-        type: 'warning',
+        console.error('sales report print failed', printErr);
+        addToast({
+          message: requiredLocalized(l10n, 'payment-toast-print-failed'),
+          type: 'warning',
+        });
       });
-    });
+    for (const [index, sheet] of sheets.entries()) {
+      await printOne(sheet, index);
+    }
   };
 
   // P9-3: Calculate deltas — per-currency, never across a collapsed sum.
