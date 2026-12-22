@@ -134,7 +134,26 @@ impl Store<'_> {
     }
 
     /// Delete a category by id.
+    ///
+    /// Refuses while products still reference the category: `products.category_id`
+    /// is a foreign key, so the raw DELETE used to surface as a storage-level
+    /// `Db("FOREIGN KEY constraint failed")` — the caller could not tell a
+    /// stale reference from an I/O fault. Callers that mean to unlink first
+    /// use [`delete_category_with_unlink`](Self::delete_category_with_unlink).
     pub fn delete_category(&self, id: &str) -> Result<(), CoreError> {
+        let referencing: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM products WHERE category_id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if referencing > 0 {
+            return Err(CoreError::Validation {
+                field: "id",
+                message: format!(
+                    "category {id} is still referenced by {referencing} product(s); unlink them first (the CLI `category delete` refuses rather than silently clearing products' category)"
+                ),
+            });
+        }
         let rows = self
             .conn
             .execute("DELETE FROM categories WHERE id = ?1", params![id])?;

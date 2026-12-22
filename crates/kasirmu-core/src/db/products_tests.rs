@@ -679,6 +679,46 @@ fn delete_category_removes_row() {
 }
 
 #[test]
+fn delete_category_in_use_is_a_validation_error_and_keeps_both_rows() {
+    // CLI-CATEGORY-DELETE-FK-01: deleting a referenced category surfaced as a
+    // raw `database error: FOREIGN KEY constraint failed`; the caller could
+    // not tell a stale reference from an I/O fault.
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_category("cat-used", "Used", "#000", "").unwrap();
+    s.create_product(
+        "SKU-USED",
+        "Uses cat",
+        price(100),
+        Some("cat-used"),
+        None,
+        0,
+        None,
+    )
+    .unwrap();
+
+    let err = s.delete_category("cat-used").unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "id"),
+        "an in-use category must be a validation error naming the field, got {err:?}"
+    );
+    assert!(
+        s.get_category("cat-used").unwrap().is_some(),
+        "category row must survive"
+    );
+    assert!(
+        s.get_product("SKU-USED")
+            .unwrap()
+            .unwrap()
+            .product
+            .category_id
+            .as_deref()
+            == Some("cat-used"),
+        "product category must be untouched by the refused delete"
+    );
+}
+
+#[test]
 fn delete_category_not_found() {
     let conn = fresh();
     let err = store(&conn).delete_category("nope").unwrap_err();
