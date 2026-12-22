@@ -196,6 +196,30 @@ fn inventory_adjust_records_reason_and_actor() {
     assert_eq!(audit_user, "system");
 }
 
+// ── CLI-INIT-DB-NEEDS-MIGRATE-01: init-db is documented (and guarded) as a
+//    lane that PROVISIONS a database, but on a fresh path it wrote the file and
+//    then died on `no such table: settings`, leaving a ghost.
+
+#[test]
+fn init_db_provisions_a_fresh_store() {
+    // Deliberately NOT `setup_in_memory_db`: no migrations, no schema.
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let args = crate::cli::InitDbArgs {
+        preset: "simple-retail".to_owned(),
+    };
+
+    run_init_db(&mut conn, &args).expect("init-db must provision a fresh database");
+
+    let completed =
+        kasirmu_core::Settings::get(&conn, kasirmu_core::settings::keys::SETUP_COMPLETE).unwrap();
+    assert_eq!(completed.as_deref(), Some("true"));
+
+    let roles: i64 = conn
+        .query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0))
+        .unwrap();
+    assert!(roles >= 3, "the preset roles must be seeded, got {roles}");
+}
+
 #[test]
 fn run_product_get_not_found() {
     let conn = setup_in_memory_db();
@@ -556,11 +580,11 @@ fn currency_from_str_invalid() {
 
 #[test]
 fn run_init_db_simple_retail() {
-    let conn = kasirmu_core::migrations::fresh_db();
+    let mut conn = kasirmu_core::migrations::fresh_db();
     let args = InitDbArgs {
         preset: "simple-retail".into(),
     };
-    let result = run_init_db(&conn, &args);
+    let result = run_init_db(&mut conn, &args);
     assert!(result.is_ok());
     let name = kasirmu_core::Settings::get_store_name(&conn).unwrap();
     assert_eq!(name, Some("My Store".into()));
@@ -568,41 +592,41 @@ fn run_init_db_simple_retail() {
 
 #[test]
 fn run_init_db_unknown_preset_falls_back_to_custom() {
-    let conn = kasirmu_core::migrations::fresh_db();
+    let mut conn = kasirmu_core::migrations::fresh_db();
     let args = InitDbArgs {
         preset: "unknown-preset".into(),
     };
-    let result = run_init_db(&conn, &args);
+    let result = run_init_db(&mut conn, &args);
     assert!(result.is_ok());
 }
 
 #[test]
 fn run_init_db_full_store() {
-    let conn = kasirmu_core::migrations::fresh_db();
+    let mut conn = kasirmu_core::migrations::fresh_db();
     let args = InitDbArgs {
         preset: "full-store".into(),
     };
-    let result = run_init_db(&conn, &args);
+    let result = run_init_db(&mut conn, &args);
     assert!(result.is_ok());
 }
 
 #[test]
 fn run_init_db_restaurant() {
-    let conn = kasirmu_core::migrations::fresh_db();
+    let mut conn = kasirmu_core::migrations::fresh_db();
     let args = InitDbArgs {
         preset: "restaurant".into(),
     };
-    let result = run_init_db(&conn, &args);
+    let result = run_init_db(&mut conn, &args);
     assert!(result.is_ok());
 }
 
 #[test]
 fn run_init_db_custom() {
-    let conn = kasirmu_core::migrations::fresh_db();
+    let mut conn = kasirmu_core::migrations::fresh_db();
     let args = InitDbArgs {
         preset: "custom".into(),
     };
-    let result = run_init_db(&conn, &args);
+    let result = run_init_db(&mut conn, &args);
     assert!(result.is_ok());
 }
 
@@ -613,7 +637,7 @@ fn run_init_db_is_one_transaction() {
     // last write (the admin user insert) therefore left a database that is
     // marked setup-complete, has seeded roles and currencies, and has NO admin
     // user to log in with — a first-run lockout from a half-init.
-    let conn = kasirmu_core::migrations::fresh_db();
+    let mut conn = kasirmu_core::migrations::fresh_db();
     conn.execute_batch(
         "CREATE TRIGGER init_db_refuse_admin BEFORE INSERT ON users \
          BEGIN SELECT RAISE(ABORT, 'admin user insert refused'); END;",
@@ -623,7 +647,7 @@ fn run_init_db_is_one_transaction() {
         preset: "simple-retail".into(),
     };
 
-    let err = run_init_db(&conn, &args).expect_err("a refused admin insert must fail init-db");
+    let err = run_init_db(&mut conn, &args).expect_err("a refused admin insert must fail init-db");
     assert!(
         !format!("{err:#}").is_empty(),
         "init-db must report the refused write"
@@ -648,11 +672,11 @@ fn run_init_db_seeds_every_builtin_role_preset() {
     // IMPORT-05 relies on (an unknown package role resolves to the zero-grant
     // built-in) therefore did not exist in a CLI-initialised database. Seed
     // from ROLE_PRESETS like every other bootstrap path.
-    let conn = kasirmu_core::migrations::fresh_db();
+    let mut conn = kasirmu_core::migrations::fresh_db();
     let args = InitDbArgs {
         preset: "custom".into(),
     };
-    run_init_db(&conn, &args).expect("init-db must seed the roles");
+    run_init_db(&mut conn, &args).expect("init-db must seed the roles");
 
     let store = Store::new(&conn);
     let roles = store.list_roles().expect("list roles");

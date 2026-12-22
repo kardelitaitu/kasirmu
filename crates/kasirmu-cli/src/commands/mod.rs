@@ -229,11 +229,11 @@ pub fn run() -> Result<()> {
 
     // Each lane opens through the helper that applies its path guard, WAL
     // pragma and all. See open_for_command.
-    let conn = open_for_command(&command, &cli.db)?;
+    let mut conn = open_for_command(&command, &cli.db)?;
 
     match command {
         Command::Migrate => run_migrate(conn),
-        Command::InitDb(args) => run_init_db(&conn, &args),
+        Command::InitDb(args) => run_init_db(&mut conn, &args),
         Command::Product(args) => run_product(&conn, args),
         Command::Backup { output } => run_backup(&conn, &output),
         Command::ExportCsv { kind } => run_export(&conn, &kind),

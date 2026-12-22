@@ -32,8 +32,28 @@ pub(crate) fn run_migrate(mut conn: Connection) -> Result<()> {
 /// cannot be used here because it opens its own transaction; the in-tx form
 /// `set_batch_with_policy(&tx, .., TrustedLocal)` writes the same rows inside
 /// the caller's transaction.
-pub(crate) fn run_init_db(conn: &Connection, args: &InitDbArgs) -> Result<()> {
+pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()> {
     eprintln!("seeding database with preset: {}", args.preset);
+
+    // CLI-INIT-DB-NEEDS-MIGRATE-01: this command seeds `settings`,
+    // `feature_flags`, `currencies` and `roles`, and the lane guard in
+    // `open_for_command` says it "legitimately PROVISION[s] a database on first
+    // run". It did not: on an empty `--db` path it made the file, then died on
+    // `no such table: settings`, leaving a 4 KiB ghost the very lane boundary
+    // promises to have provisioned — and the CLI-READ-GHOST-01 doc already
+    // tells every read lane that `init-db` "creates". Applying the pending
+    // migrations here makes the promise true and removes the ordering trap
+    // (`kasir migrate` then `kasir init-db`) that the message never named. An
+    // already-migrated store pays one sqlite_master lookup.
+    let has_schema: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_schema == 0 {
+        eprintln!("applying migrations before seeding (fresh database)");
+        kasirmu_core::migrations::run(conn).context("applying migrations before seeding")?;
+    }
 
     // One transaction for the whole init: a failed step must leave nothing
     // behind, not a half-initialised store. Everything below writes through
