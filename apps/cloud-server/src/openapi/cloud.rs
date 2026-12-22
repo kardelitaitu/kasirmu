@@ -44,7 +44,12 @@ pub(super) fn build_cloud_schemas() -> Value {
                     "description": "Whether tenant isolation (PostgreSQL row-level security) is in force on the connection this process uses: 'enforced' (all protected tenant tables FORCEd, role not a superuser), 'bypassed_by_superuser', 'bypassed_by_owner_role' (no table FORCEd), 'partially_enforced', 'no_protected_tables' (schema not applied here), 'not_applicable' (SQLite), or 'unknown' (catalog unreadable). A report only: the policies being present is not the same claim as their being effective.",
                     "enum": ["enforced", "bypassed_by_superuser", "bypassed_by_owner_role", "partially_enforced", "no_protected_tables", "not_applicable", "unknown"],
                     "example": "bypassed_by_owner_role"
-                }
+                },
+                // Counts behind `rls_posture`; null on SQLite or when the
+                // catalog could not be read (the verdict already says which).
+                "rls_protected_tables": { "type": ["integer", "null"], "format": "int64", "description": "Tenant tables carrying the tenant_isolation policy, or null when not applicable/unreadable" },
+                "rls_forced_tables": { "type": ["integer", "null"], "format": "int64", "description": "Protected tenant tables with FORCE ROW LEVEL SECURITY enabled, or null" },
+                "rls_granted_tables": { "type": ["integer", "null"], "format": "int64", "description": "Protected tenant tables the connection role holds SELECT on; below rls_protected_tables means a missing GRANT, and the posture reads incomplete_policy_set, or null" }
             }
         },
         "SyncStatusResponse": {

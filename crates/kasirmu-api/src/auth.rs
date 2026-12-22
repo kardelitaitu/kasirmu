@@ -16,6 +16,7 @@ next: none | perf: N/A (both API-2 halves landed — see note)
 //! tokens are valid until their `exp` claim expires.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -472,6 +473,23 @@ async fn authenticate(req: &mut Request, secret: Option<&str>) -> Result<(), Res
 /// `missing_token`) plus `WWW-Authenticate: Bearer` so clients can tell
 /// why auth failed (ADR sync-auth-hardening P4).
 ///
+/// How many requests [`require_tenant_claim_middleware`] has refused for
+/// carrying no tenant claim, since process start.
+///
+/// Kept here rather than in a metrics crate because the decision lives here:
+/// the embedding server (today `kasirmu-cloud`) samples this counter at scrape
+/// time and publishes it. Counts refusals only — the single-tenant exemption
+/// is not a refusal — so a nonzero value always means a real request was
+/// turned away.
+static TENANTLESS_REJECTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Total tenantless refusals since process start, for metric publication.
+///
+/// Monotonic; sampled by the embedding server as a Prometheus counter.
+pub fn tenantless_rejections_total() -> u64 {
+    TENANTLESS_REJECTIONS.load(Ordering::Relaxed)
+}
+
 /// Refuse a request whose token carries NO `tenant_id` claim, unless the surface
 /// declared itself single-tenant.
 ///
@@ -503,6 +521,7 @@ pub async fn require_tenant_claim_middleware(
     if let Some(claims) = req.extensions().get::<ApiTokenClaims>()
         && claims.tenant_id.is_none()
     {
+        TENANTLESS_REJECTIONS.fetch_add(1, Ordering::Relaxed);
         return Err((
             StatusCode::FORBIDDEN,
             axum::Json(serde_json::json!({

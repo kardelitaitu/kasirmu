@@ -38,6 +38,12 @@ fn render_metrics_emits_every_family() {
         "health_check_failures_total",
         "health_db_latency_micros",
         "db_connection_contention_seconds",
+        "oz_rls_enforced",
+        "oz_rls_protected_tables",
+        "oz_rls_forced_tables",
+        "oz_rls_expected_policies",
+        "oz_rls_granted_tables",
+        "oz_tenantless_rejections_total",
     ] {
         assert!(
             output.contains(name),
@@ -101,6 +107,12 @@ fn all_declared_names_are_known_families() {
         "health_check_failures_total",
         "health_db_latency_micros",
         "db_connection_contention_seconds",
+        "oz_rls_enforced",
+        "oz_rls_protected_tables",
+        "oz_rls_forced_tables",
+        "oz_rls_expected_policies",
+        "oz_rls_granted_tables",
+        "oz_tenantless_rejections_total",
     ];
     let output = render_metrics();
     for line in output.lines().filter(|l| l.starts_with("# TYPE ")) {
@@ -167,4 +179,52 @@ fn render_metrics_cached_returns_identical_text_on_repeat_calls() {
     let second = render_metrics_cached();
     assert_eq!(first, second, "cached /metrics body must be byte-identical");
     assert!(!first.is_empty(), "cached /metrics body must not be empty");
+}
+
+/// The tenantless-rejection counter must add only the delta between samples:
+/// two renders after one refusal must not count it twice, and a later refusal
+/// must still land.
+#[test]
+fn tenantless_rejections_are_counted_once_per_delta() {
+    let base = TENANTLESS_REJECTIONS_TOTAL.get();
+    let start = kasirmu_api::auth::tenantless_rejections_total();
+
+    record_tenantless_sample(start + 2);
+    record_tenantless_sample(start + 2); // same reading again — no double count
+    record_tenantless_sample(start + 5);
+
+    assert_eq!(
+        TENANTLESS_REJECTIONS_TOTAL.get(),
+        base + 5,
+        "three samples of one monotonic reading must add exactly its growth"
+    );
+}
+
+/// The posture gauges must mirror the facts `/health` just read, so a scrape
+/// cannot show `enforced=1` beside a zero protected-table count.
+#[test]
+fn rls_gauges_follow_the_recorded_facts() {
+    let facts = crate::db::RlsFacts {
+        role: "oz_app".into(),
+        is_superuser: false,
+        can_bypass_rls: false,
+        forced_tables: 29,
+        protected_tables: 29,
+        expected_tables_present: 29,
+        tenant_scoped_policy_tables: 29,
+        rls_enabled_tables: 29,
+        granted_tables: 29,
+    };
+    record_rls_facts(&facts, true);
+    assert_eq!(RLS_ENFORCED.get(), 1);
+    assert_eq!(RLS_PROTECTED_TABLES.get(), 29);
+    assert_eq!(RLS_FORCED_TABLES.get(), 29);
+    assert_eq!(RLS_GRANTED_TABLES.get(), 29);
+    assert_eq!(RLS_EXPECTED_POLICIES.get(), 29);
+
+    let mut degraded = facts;
+    degraded.granted_tables = 28;
+    record_rls_facts(&degraded, false);
+    assert_eq!(RLS_ENFORCED.get(), 0, "a grant gap must clear enforced");
+    assert_eq!(RLS_GRANTED_TABLES.get(), 28);
 }

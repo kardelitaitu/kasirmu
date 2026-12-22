@@ -10,11 +10,12 @@ next: none | perf: N/A
 //! anchor expiry events, and DB contention. All metrics are registered
 //! in a default [`prometheus::Registry`] and exposed via `GET /metrics`.
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
 use prometheus::{
-    Counter, CounterVec, Histogram, HistogramOpts, HistogramVec, Opts, Registry, TextEncoder,
+    Counter, CounterVec, Histogram, HistogramOpts, HistogramVec, IntCounter, IntGauge, Opts,
+    Registry, TextEncoder,
 };
 
 /// The global metrics registry. All metrics defined in this module are
@@ -297,6 +298,123 @@ pub static DB_CONTENTION_SECONDS: LazyLock<HistogramVec> = LazyLock::new(|| {
     h
 });
 
+// ── Tenant isolation (RLS) ───────────────────────────────────────────
+
+/// 1 when the most recent `/health` probe read the posture as `enforced`,
+/// 0 for every other verdict (`unknown`/`not_applicable` included).
+///
+/// A gauge because the posture is a state, not a tally; operators alert on
+/// `oz_rls_enforced == 0`. Updated by `/health` (see `record_rls_facts`), so
+/// scrape after at least one health probe.
+pub static RLS_ENFORCED: LazyLock<IntGauge> = LazyLock::new(|| {
+    let g = IntGauge::new(
+        "oz_rls_enforced",
+        "1 when the last health probe read tenant isolation as enforced",
+    )
+    .unwrap(); // SAFETY: static metric name/help are compile-time constants; construction cannot fail
+    REGISTRY.register(Box::new(g.clone())).unwrap(); // SAFETY: static registration of a freshly-constructed metric cannot fail
+    g
+});
+
+/// Protected tenant tables the most recent posture read found.
+pub static RLS_PROTECTED_TABLES: LazyLock<IntGauge> = LazyLock::new(|| {
+    let g = IntGauge::new(
+        "oz_rls_protected_tables",
+        "Tenant tables carrying the tenant_isolation policy",
+    )
+    .unwrap(); // SAFETY: static metric name/help are compile-time constants; construction cannot fail
+    REGISTRY.register(Box::new(g.clone())).unwrap(); // SAFETY: static registration of a freshly-constructed metric cannot fail
+    g
+});
+
+/// Protected tenant tables with FORCE ROW LEVEL SECURITY enabled.
+pub static RLS_FORCED_TABLES: LazyLock<IntGauge> = LazyLock::new(|| {
+    let g = IntGauge::new(
+        "oz_rls_forced_tables",
+        "Tenant tables with FORCE ROW LEVEL SECURITY enabled",
+    )
+    .unwrap(); // SAFETY: static metric name/help are compile-time constants; construction cannot fail
+    REGISTRY.register(Box::new(g.clone())).unwrap(); // SAFETY: static registration of a freshly-constructed metric cannot fail
+    g
+});
+
+/// Expected policy count (`EXPECTED_RLS_TABLES`), so a partial schema is
+/// visible as `protected < expected` rather than inferred.
+pub static RLS_EXPECTED_POLICIES: LazyLock<IntGauge> = LazyLock::new(|| {
+    let g = IntGauge::new(
+        "oz_rls_expected_policies",
+        "Tenant tables the generator expects to carry the policy",
+    )
+    .unwrap(); // SAFETY: static metric name/help are compile-time constants; construction cannot fail
+    REGISTRY.register(Box::new(g.clone())).unwrap(); // SAFETY: static registration of a freshly-constructed metric cannot fail
+    g
+});
+
+/// Protected tables the connection role can actually read. A value below
+/// `oz_rls_protected_tables` means the schema is policy-complete but the role
+/// lacks a GRANT, which `/health` reports as `incomplete_policy_set`.
+pub static RLS_GRANTED_TABLES: LazyLock<IntGauge> = LazyLock::new(|| {
+    let g = IntGauge::new(
+        "oz_rls_granted_tables",
+        "Protected tables the connection role holds SELECT on",
+    )
+    .unwrap(); // SAFETY: static metric name/help are compile-time constants; construction cannot fail
+    REGISTRY.register(Box::new(g.clone())).unwrap(); // SAFETY: static registration of a freshly-constructed metric cannot fail
+    g
+});
+
+/// Requests refused by `require_tenant_claim_middleware` for carrying no
+/// tenant claim, sampled from the auth crate's process-local counter.
+pub static TENANTLESS_REJECTIONS_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
+    let c = IntCounter::new(
+        "oz_tenantless_rejections_total",
+        "Requests refused because the JWT carried no tenant claim",
+    )
+    .unwrap(); // SAFETY: static metric name/help are compile-time constants; construction cannot fail
+    REGISTRY.register(Box::new(c.clone())).unwrap(); // SAFETY: static registration of a freshly-constructed metric cannot fail
+    c
+});
+
+/// Last value of the auth crate's atomic counter consumed by the metric, so a
+/// scrape adds only the delta. The lock makes concurrent scrapes unable to
+/// count the same refusal twice.
+static TENANTLESS_LAST_SAMPLE: LazyLock<Mutex<u64>> = LazyLock::new(|| Mutex::new(0));
+
+/// Publish the posture counts read by `/health`.
+///
+/// Called on the health path, where the facts are already in hand; the
+/// `/metrics` endpoint itself never touches the database.
+pub fn record_rls_facts(facts: &crate::db::RlsFacts, enforced: bool) {
+    RLS_ENFORCED.set(i64::from(enforced));
+    RLS_PROTECTED_TABLES.set(i64::from(facts.protected_tables));
+    RLS_FORCED_TABLES.set(i64::from(facts.forced_tables));
+    RLS_EXPECTED_POLICIES.set(crate::db::EXPECTED_RLS_TABLES.len() as i64);
+    RLS_GRANTED_TABLES.set(i64::from(facts.granted_tables));
+}
+
+/// Fold new tenantless refusals from the auth crate into the metric.
+///
+/// Called on every render. If the mutex is poisoned the metric simply misses
+/// this delta (the next successful scrape still takes everything since the
+/// last recorded value), which is bounded and self-healing — unlike unwrapping
+/// on a metrics path.
+pub fn sample_tenantless_rejections() {
+    record_tenantless_sample(kasirmu_api::auth::tenantless_rejections_total());
+}
+
+/// Fold an absolute reading of the auth counter into the metric, adding only
+/// the delta since the previous reading. Split out so the once-only,
+/// delta-only behaviour is testable without fabricating middleware requests.
+fn record_tenantless_sample(current: u64) {
+    let Ok(mut last) = TENANTLESS_LAST_SAMPLE.lock() else {
+        return;
+    };
+    if current > *last {
+        TENANTLESS_REJECTIONS_TOTAL.inc_by(current - *last);
+        *last = current;
+    }
+}
+
 // ── Rendering ─────────────────────────────────────────────────────────
 
 /// Ensure all LazyLock metrics are registered before rendering.
@@ -328,6 +446,15 @@ fn ensure_registered() {
     let _ = RATE_LIMIT_429_TOTAL.with_label_values(&["sync"]);
     let _ = RATE_LIMIT_429_TOTAL.with_label_values(&["token"]);
     let _ = &*WEBHOOK_5XX_TOTAL;
+    // Gauges register on first access; touching the family keeps the name in
+    // the output even before the first health probe has set a value.
+    let _ = &*RLS_ENFORCED;
+    let _ = &*RLS_PROTECTED_TABLES;
+    let _ = &*RLS_FORCED_TABLES;
+    let _ = &*RLS_EXPECTED_POLICIES;
+    let _ = &*RLS_GRANTED_TABLES;
+    let _ = &*TENANTLESS_REJECTIONS_TOTAL;
+    sample_tenantless_rejections();
 }
 
 /// Render all registered metrics in Prometheus text format.

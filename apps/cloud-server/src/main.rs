@@ -636,10 +636,20 @@ struct HealthResponse {
     /// "no_protected_tables"), plus "not_applicable" on SQLite and "unknown"
     /// when the catalog could not be read.
     ///
-    /// A report only: the policies are enabled on 34 tenant tables, but a
+    /// A report only: the policies are enabled on 29 tenant tables, but a
     /// superuser or a table owner bypasses them, so their presence is not the
     /// same claim as their effect.
     rls_posture: &'static str,
+    /// Counts behind `rls_posture`, read on the same client as the ping.
+    /// `None` on SQLite, or when the catalog read failed — the verdict already
+    /// says which; these numbers explain it without a second query.
+    rls_protected_tables: Option<u32>,
+    /// Protected tables with FORCE ROW LEVEL SECURITY enabled.
+    rls_forced_tables: Option<u32>,
+    /// Protected tables the connection role holds SELECT on. Below
+    /// `rls_protected_tables` means the posture reads `incomplete_policy_set`
+    /// even though every policy exists.
+    rls_granted_tables: Option<u32>,
     /// Which portable key derivation THIS process selected: true when the
     /// at-rest credential families derive through the master key, false when
     /// they derive through the legacy static path.
@@ -680,133 +690,159 @@ async fn health_handler(
     // P8-3: all DB queries in a single lock acquisition. On the Postgres
     // branch the queue depth / last-sync are read from the real database
     // (the in-memory SQLite fallback is empty by design).
-    let (db_connected, db_latency_us, sync_queue_depth, last_sync_at, db_kind, rls_posture) =
-        if let Some(pool) = &state.pg {
-            let db_start = std::time::Instant::now();
-            // The health endpoint must fail fast under pool saturation:
-            // the Docker healthcheck has its own --timeout=5s, so waiting
-            // the full 5s builder wait_timeout here would let the
-            // container be marked unhealthy during a burst. Bound the
-            // health-path wait to 2s — a degraded "db_connected: false"
-            // response is better than a container restart.
-            let (connected, last, posture) = match tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                pool.get(),
-            )
-            .await
-            {
-                Ok(Ok(client)) => {
-                    let last = client
-                        .query_one(
-                            "SELECT MAX(synced_at) FROM offline_queue \
+    type RlsCounts = (u32, u32, u32);
+    let (
+        db_connected,
+        db_latency_us,
+        sync_queue_depth,
+        last_sync_at,
+        db_kind,
+        rls_posture,
+        rls_counts,
+    ) = if let Some(pool) = &state.pg {
+        let db_start = std::time::Instant::now();
+        // The health endpoint must fail fast under pool saturation:
+        // the Docker healthcheck has its own --timeout=5s, so waiting
+        // the full 5s builder wait_timeout here would let the
+        // container be marked unhealthy during a burst. Bound the
+        // health-path wait to 2s — a degraded "db_connected: false"
+        // response is better than a container restart.
+        let (connected, last, posture, counts): (
+            bool,
+            Option<String>,
+            &'static str,
+            Option<RlsCounts>,
+        ) = match tokio::time::timeout(std::time::Duration::from_secs(2), pool.get()).await {
+            Ok(Ok(client)) => {
+                let last = client
+                    .query_one(
+                        "SELECT MAX(synced_at) FROM offline_queue \
                              WHERE synced_at IS NOT NULL",
-                            &[],
+                        &[],
+                    )
+                    .await
+                    .map(|r| r.get::<_, Option<String>>(0))
+                    .unwrap_or(None);
+                // Tenant-isolation posture, read on the SAME client the
+                // ping just used — one checkout, no extra pool slot. A
+                // catalog read that fails is reported as "unknown" rather
+                // than degrading the health status: whether RLS is in
+                // force and whether the DB answers are separate questions.
+                let (posture, counts) = match crate::db::rls_facts(&client).await {
+                    Ok(facts) => {
+                        let posture = crate::db::RlsPosture::from_facts(&facts);
+                        crate::metrics::record_rls_facts(&facts, posture.is_enforced());
+                        (
+                            posture.as_str(),
+                            Some((
+                                facts.protected_tables,
+                                facts.forced_tables,
+                                facts.granted_tables,
+                            )),
                         )
-                        .await
-                        .map(|r| r.get::<_, Option<String>>(0))
-                        .unwrap_or(None);
-                    // Tenant-isolation posture, read on the SAME client the
-                    // ping just used — one checkout, no extra pool slot. A
-                    // catalog read that fails is reported as "unknown" rather
-                    // than degrading the health status: whether RLS is in
-                    // force and whether the DB answers are separate questions.
-                    let posture = match crate::db::rls_facts(&client).await {
-                        Ok(facts) => crate::db::RlsPosture::from_facts(&facts).as_str(),
-                        Err(e) => {
-                            tracing::warn!(error = %e, "could not read the tenant-isolation posture");
-                            "unknown"
-                        }
-                    };
-                    (true, last, posture)
-                }
-                // Timeout (2s guard) OR deadpool error → degraded health.
-                Ok(Err(_)) => (false, None, "unknown"),
-                Err(_) => (false, None, "unknown"),
-            };
-            let latency = db_start.elapsed().as_micros() as u64;
-
-            // The queue-depth COUNT (indexed scan) is served from a 10s
-            // cache — the healthcheck probes every 5s, so consecutive
-            // probes reuse the same depth instead of re-scanning the
-            // queue. The live DB ping above is what the healthcheck
-            // actually needs; depth is informational.
-            let depth = match state.health_depth_cache.cached().await {
-                Some(d) => d,
-                None => {
-                    let fresh = if connected {
-                        match tokio::time::timeout(std::time::Duration::from_secs(2), pool.get())
-                            .await
-                        {
-                            Ok(Ok(client)) => client
-                                .query_one(
-                                    "SELECT COUNT(*) FROM offline_queue WHERE status = 'pending'",
-                                    &[],
-                                )
-                                .await
-                                .map(|r| r.get::<_, i64>(0))
-                                .unwrap_or(0),
-                            _ => 0,
-                        }
-                    } else {
-                        0
-                    };
-                    state.health_depth_cache.store(fresh).await;
-                    fresh
-                }
-            };
-
-            (connected, latency, depth, last, "postgres", posture)
-        } else {
-            let db_start = std::time::Instant::now();
-            let conn = state.db.lock().await;
-
-            let ping_result = conn.query_row("SELECT 1", [], |_| Ok(()));
-            let latency = db_start.elapsed().as_micros() as u64;
-            let connected = ping_result.is_ok();
-
-            // Same 10s depth cache on the SQLite branch. A count that could not
-            // be read is reported as -1, NOT as 0: the field is `sync_queue_depth`,
-            // and "0 pending items" is the answer an idle but healthy queue gives.
-            // A failed COUNT therefore used to render as a healthy empty queue on
-            // the very signal an operator watches for a stalled sync. The PG arm
-            // above carries the same 0-on-failure, but there it is guarded by
-            // `if connected` and by the 2s pool timeout, so the two rarely diverge;
-            // the SQLite arm has no such guard. -1 is the same "unknown" the
-            // `rls_posture` field already uses, and the field is documented as a
-            // report rather than a guarantee.
-            let depth = match state.health_depth_cache.cached().await {
-                Some(d) => d,
-                None => {
-                    let fresh = conn
-                        .query_row(
-                            "SELECT COUNT(*) FROM offline_queue WHERE status = 'pending'",
-                            [],
-                            |row| row.get::<_, i64>(0),
-                        )
-                        .unwrap_or(-1);
-                    state.health_depth_cache.store(fresh).await;
-                    fresh
-                }
-            };
-
-            // Likewise for `last_sync_at`: null means "nothing has synced yet",
-            // which is the correct answer for a fresh deployment and a lie for a
-            // database we could not read. A broken read is reported as null AND
-            // logged, so the value is not the only evidence.
-            let last = conn
-                .query_row(
-                    "SELECT MAX(synced_at) FROM offline_queue WHERE synced_at IS NOT NULL",
-                    [],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .map_err(|e| {
-                    tracing::warn!(error = %e, "could not read the last sync timestamp");
-                })
-                .unwrap_or(None);
-
-            // SQLite has no row-level security, so the question does not arise.
-            (connected, latency, depth, last, "sqlite", "not_applicable")
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "could not read the tenant-isolation posture");
+                        ("unknown", None)
+                    }
+                };
+                (true, last, posture, counts)
+            }
+            // Timeout (2s guard) OR deadpool error → degraded health.
+            Ok(Err(_)) => (false, None, "unknown", None),
+            Err(_) => (false, None, "unknown", None),
         };
+        let latency = db_start.elapsed().as_micros() as u64;
+
+        // The queue-depth COUNT (indexed scan) is served from a 10s
+        // cache — the healthcheck probes every 5s, so consecutive
+        // probes reuse the same depth instead of re-scanning the
+        // queue. The live DB ping above is what the healthcheck
+        // actually needs; depth is informational.
+        let depth = match state.health_depth_cache.cached().await {
+            Some(d) => d,
+            None => {
+                let fresh = if connected {
+                    match tokio::time::timeout(std::time::Duration::from_secs(2), pool.get()).await
+                    {
+                        Ok(Ok(client)) => client
+                            .query_one(
+                                "SELECT COUNT(*) FROM offline_queue WHERE status = 'pending'",
+                                &[],
+                            )
+                            .await
+                            .map(|r| r.get::<_, i64>(0))
+                            .unwrap_or(0),
+                        _ => 0,
+                    }
+                } else {
+                    0
+                };
+                state.health_depth_cache.store(fresh).await;
+                fresh
+            }
+        };
+
+        (connected, latency, depth, last, "postgres", posture, counts)
+    } else {
+        let db_start = std::time::Instant::now();
+        let conn = state.db.lock().await;
+
+        let ping_result = conn.query_row("SELECT 1", [], |_| Ok(()));
+        let latency = db_start.elapsed().as_micros() as u64;
+        let connected = ping_result.is_ok();
+
+        // Same 10s depth cache on the SQLite branch. A count that could not
+        // be read is reported as -1, NOT as 0: the field is `sync_queue_depth`,
+        // and "0 pending items" is the answer an idle but healthy queue gives.
+        // A failed COUNT therefore used to render as a healthy empty queue on
+        // the very signal an operator watches for a stalled sync. The PG arm
+        // above carries the same 0-on-failure, but there it is guarded by
+        // `if connected` and by the 2s pool timeout, so the two rarely diverge;
+        // the SQLite arm has no such guard. -1 is the same "unknown" the
+        // `rls_posture` field already uses, and the field is documented as a
+        // report rather than a guarantee.
+        let depth = match state.health_depth_cache.cached().await {
+            Some(d) => d,
+            None => {
+                let fresh = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM offline_queue WHERE status = 'pending'",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap_or(-1);
+                state.health_depth_cache.store(fresh).await;
+                fresh
+            }
+        };
+
+        // Likewise for `last_sync_at`: null means "nothing has synced yet",
+        // which is the correct answer for a fresh deployment and a lie for a
+        // database we could not read. A broken read is reported as null AND
+        // logged, so the value is not the only evidence.
+        let last = conn
+            .query_row(
+                "SELECT MAX(synced_at) FROM offline_queue WHERE synced_at IS NOT NULL",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .map_err(|e| {
+                tracing::warn!(error = %e, "could not read the last sync timestamp");
+            })
+            .unwrap_or(None);
+
+        // SQLite has no row-level security, so the question does not arise.
+        (
+            connected,
+            latency,
+            depth,
+            last,
+            "sqlite",
+            "not_applicable",
+            None,
+        )
+    };
 
     // P8-3: record health check Prometheus metrics.
     crate::metrics::HEALTH_CHECKS_TOTAL.inc();
@@ -825,6 +861,9 @@ async fn health_handler(
         sync_queue_depth,
         last_sync_at,
         rls_posture,
+        rls_protected_tables: rls_counts.map(|(protected, _, _)| protected),
+        rls_forced_tables: rls_counts.map(|(_, forced, _)| forced),
+        rls_granted_tables: rls_counts.map(|(_, _, granted)| granted),
         // Read per request, never cached: the answer describes the process
         // that is answering, and it costs one env read plus one hex decode.
         portable_derivation_uses_master_key: kasirmu_core::crypto::master_key_derivation_active(),
