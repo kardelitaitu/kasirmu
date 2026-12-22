@@ -433,6 +433,43 @@ fn run_inventory_adjust_restock() {
 }
 
 #[test]
+fn run_inventory_adjust_zero_delta_is_refused() {
+    // CLI-INVENTORY-ZERO-DELTA-01: `inventory adjust SKU 0` exited 0 and
+    // printed "Stock restocked ... new qty: N" while writing a zero-delta
+    // movement into the ledger — a hand adjustment that adjusts nothing.
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let currency = Currency::from_str("USD").unwrap();
+    let money = Money {
+        minor_units: 500,
+        currency,
+    };
+    store
+        .create_product("ADJ-ZERO", "Adjustable", money, None, None, 10, None)
+        .unwrap();
+
+    let movements_before: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+
+    let err = run_inventory_adjust(&store, "ADJ-ZERO", 0)
+        .expect_err("a zero-delta adjustment must be refused");
+    assert!(
+        format!("{err:#}").contains("delta"),
+        "the refusal must name the delta: {err:#}"
+    );
+    let prod = store.get_product("ADJ-ZERO").unwrap().unwrap();
+    assert_eq!(prod.stock_qty, Some(10));
+    let movements_after: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        movements_after, movements_before,
+        "a refused adjust must write no movement row"
+    );
+}
+
+#[test]
 fn run_inventory_adjust_sell() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);

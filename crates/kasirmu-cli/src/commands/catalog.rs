@@ -138,6 +138,15 @@ pub(crate) const CLI_ADJUST_REASON: &str = "cli-inventory-adjust";
 /// when stock does not match the shelf.
 #[allow(deprecated)]
 pub(crate) fn run_inventory_adjust(store: &Store<'_>, sku: &str, delta: i64) -> Result<()> {
+    // CLI-INVENTORY-ZERO-DELTA-01: a zero delta was accepted, wrote a
+    // zero-delta `stock_movements` row and printed "Stock restocked … new
+    // qty: N" with exit 0 — a hand adjustment that changes nothing. Refuse
+    // before opening a write; a no-op is not an adjustment.
+    if delta == 0 {
+        anyhow::bail!(
+            "inventory adjust needs a non-zero delta for {sku} (positive restocks, negative removes); got 0 — nothing was changed"
+        );
+    }
     let new_qty = store
         .adjust_stock_with_reason(sku, delta, Some(CLI_ADJUST_REASON), None, Some("system"))
         .map_err(|e| match &e {
