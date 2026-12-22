@@ -417,3 +417,58 @@ not when the checklist above is full.
     for a docs-only entry; the doc gates that grade this file (`verify-root-policy.py`, `check-docs-budget.py`,
     `check-register-hygiene.py`, `check-dead-refs.py`, `verify-ci-docs-drift.py`, and
     `node scripts/dev/generate-records-index.mjs --check`) were. No push.
+
+- **2026-12-22 (late) — the full matrix re-run after a week without one: seven gate defects, all
+  maintenance pins rather than logic, and the run is green apart from one step blocked by another
+  lane's uncommitted work.** The §7 log had carried "full `bash scripts/check.sh` and
+  `cd ui && npm run check:all` not re-run" for two entries; this is that re-run, and it found the
+  matrix red in seven independent places, every one of them a baseline or citation that an edit
+  *above* it had shifted. None was a logic bug; all seven would have failed a push whose CI lane
+  runs them, and two of them (`clippy`, `architecture-boundaries`) fail on the whole-workspace lane
+  that no pre-push hook runs.
+  - **Host prerequisite, measured:** `cargo` is not on this session's PATH. `~/.cargo/bin` holds the
+    cargo plugins only (no rustup shims); the binary lives at
+    `~/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo` (`rustup which cargo` agrees). The
+    working invocation is `PATH="$HOME/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" bash
+    scripts/check.sh`; without it step 10 dies on `cargo: command not found`, which reads like a repo
+    defect and is not one.
+  - **Repairs, each with the gate that graded it:** `22325ed48` clippy
+    `cloned_ref_to_slice_refs` at `crates/kasirmu-core/src/db/offline_tests.rs:2228`;
+    `c93a91291` architecture boundaries — a `.tsx` filename in Rust prose at
+    `crates/kasirmu-bridge/src/data_tests.rs:1797`, rephrased by role per ADR #53;
+    `6b21d672f` the pg-arm census baseline (97) against the tree's measured 103, caught by that
+    checker's own self-test; `698746ff3` `verify-gate-completeness.py` compared `- name:` text
+    literally, so the YAML-required quotes on `"Panic inventory (ADR #33)"` made a true claim read
+    false while `verify-ci-docs-drift.py` stripped them — the pair disagreed about the same
+    record, and the fix compares by YAML value with a new self-test rung; `ae1d5f25e` +
+    `e66b888de` eight accepted write doors re-keyed after line shifts in
+    `crates/kasirmu-core/src/db/offline.rs` (+1) and `crates/kasirmu-bridge/src/settings.rs` (+7),
+    net diff eight lines; `e025dc65f` `check-audit-stamps.py` read a footer **quoted inside
+    backticks** in this register's own prose as the register's footer, reporting it as
+    under-reporting its audit — code spans are now stripped before footers are read, with two new
+    self-test cases; `5df7f6c48` two `crates/kasirmu-cli/README.md` seed citations re-pointed
+    (`db.rs:57`→`:77`, `:103`→`:125`) and the sentence reworded so the citation names the seed
+    rather than the statement two lines below it.
+  - **UI half, run separately:** `cd ui && npm run lint && npm run typecheck && npm run test` →
+    lint and typecheck clean, **845 files / 13 465 passed / 3 skipped / 1 todo**, exit 0. E2E was
+    NOT re-run in this pass (the runner needs the docker stack and ~7.5m); its last recorded green
+    is §3.3's 2026-12-08 measurement.
+  - **Where the single end-to-end run stands:** steps 1–244 each executed and PASSED today, but not
+    in one uninterrupted pass — the run was resumed (`CHECK_FROM`) after each repair, so ranges 1–217
+    were measured on trees differing from `HEAD` only in the files those commits repaired, and
+    218–244 ran on the final tree. A last full attempt from step 1 at 21:27 failed **only** at step 10
+    (`cargo fmt --all -- --check`) on `crates/kasirmu-core/src/db/refunds_tests.rs`, a file another
+    lane held dirty mid-edit at that minute; step 10 itself had passed at 20:52 the same hour. Step
+    63 (`test application shells`) was first skipped because that lane's `lan_backoff` module was
+    half-written, then re-verified once it landed: **988 tests run, 988 passed, 0 skipped.**
+  - **Still open, unchanged:** §3.2 (the Windows lane rebuild and digests), §3.4 (tablet timing — no
+    `adb` device attached on 2026-12-22 20:51, so the stopwatch half stays unmeasured and named), the
+    owner rulings on `TOP-PIN-01` and `TENANT-UNIQUE-01`, and E2E for this pass. No push.
+  - **Lesson worth keeping:** a week without the full matrix does not make the code wrong — it makes
+    seven *pins* wrong, in the direction of red. The pins are keyed on line numbers, literal spellings
+    and exact quotes, so every edit above them moves them; that is the price of gates that fail
+    closed, and the reason this item is not cosmetic.
+  - **Gates run for this log edit:** the doc gates that grade this file
+    (`verify-root-policy.py`, `check-docs-budget.py`, `check-dead-refs.py`,
+    `verify-ci-docs-drift.py`, `check-audit-stamps.py`, `check-cite-lines.py`) and
+    `git status --porcelain` after the commit.
