@@ -10,6 +10,7 @@ import salesFtl from '@/locales/sales.ftl?raw';
 import shiftsFtl from '@/locales/shifts.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 import EodReportScreen, { closedShiftsOnStoreDay, printHourlyGroups } from '@/features/sales/EodReportScreen';
+import type { EodReport } from '@/api/sales';
 import { FALLBACK_STORE_TZ } from '@/features/analytics/analytics-data';
 
 // ── Mocks ────────────────────────────────────────────────────────────
@@ -69,25 +70,33 @@ vi.mock('@/features/reports/csv', async () => {
 
 // ── Helpers ───────────────────────────────────────────────────────────
 
-function makeEodReport(overrides: Record<string, unknown> = {}) {
-  return {
-    total_sales: 10,
-    total_revenue: 500000,
-    currency: 'IDR',
-    payment_breakdown: [
-      { method: 'cash', count: 5, total: 250000 },
-      { method: 'card', count: 5, total: 250000 },
-    ],
-    void_count: 1,
-    void_total: 25000,
-    discount_count: 2,
-    discount_total: 10000,
-    hourly_breakdown: [
-      { hour: 8, currency: 'USD', total_minor: 50000, sale_count: 1 },
-      { hour: 14, currency: 'USD', total_minor: 450000, sale_count: 9 },
-    ],
-    ...overrides,
-  };
+/**
+ * Typed fixture: a row the API would not produce is a compile error here.
+ *
+ * The base object is `satisfies EodReport` — if the row type gains a field the
+ * card reads, this factory stops compiling instead of the screen silently
+ * rendering an empty section (the drift that hit four rounds in a row).
+ */
+const EOD_BASE = {
+  total_sales: 10,
+  total_revenue: 500000,
+  currency: 'IDR',
+  payment_breakdown: [
+    { method: 'cash', count: 5, total: 250000 },
+    { method: 'card', count: 5, total: 250000 },
+  ],
+  void_count: 1,
+  void_total: 25000,
+  discount_count: 2,
+  discount_total: 10000,
+  hourly_breakdown: [
+    { hour: 8, currency: 'USD', total_minor: 50000, sale_count: 1 },
+    { hour: 14, currency: 'USD', total_minor: 450000, sale_count: 9 },
+  ],
+} satisfies EodReport;
+
+function makeEodReport(overrides: Partial<EodReport> = {}): EodReport {
+  return { ...EOD_BASE, ...overrides };
 }
 
 function makeShift(overrides: Record<string, unknown> = {}) {

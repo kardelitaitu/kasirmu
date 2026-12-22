@@ -14,11 +14,12 @@ import { screen } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import analyticsFtl from '@/locales/analytics.ftl?raw';
+import type { PaymentMethodRow } from '@/api/reports';
 
 const rows = [
   { payment_method: 'cash', currency: 'USD', total_minor: 10000, sale_count: 2 },
   { payment_method: 'cash', currency: 'IDR', total_minor: 50000, sale_count: 3 },
-];
+] satisfies PaymentMethodRow[];
 
 vi.mock('@/features/analytics/cards/shared/useCardData', () => ({
   useCardDataCompare: () => ({ data: rows, prev: null, error: null }),

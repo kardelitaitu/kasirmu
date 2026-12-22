@@ -17,6 +17,12 @@ import sharedFtl from '@/locales/shared.ftl?raw';
 import reportsFtl from '@/locales/reports.ftl?raw';
 import reportsIdFtl from '@/locales/reports.id.ftl?raw';
 import { downloadCsv } from '@/utils/export-csv';
+import type {
+  HourlyHeatmapRow,
+  MenuEngineeringRow,
+  PaymentMethodRow,
+  TopProductRow,
+} from '@/api/reports';
 
 // --- mocks ---
 
@@ -117,14 +123,21 @@ const mockGetWeeklyRevenue = vi.fn((startDate?: string, _endDate?: string, _toke
 const mockGetMonthlyRevenue = vi.fn((startDate?: string, _endDate?: string, _token?: string) => Promise.resolve([
   { month: (startDate ?? '2026-07').slice(0, 7), total_minor: 35000000, currency: 'USD', sale_count: 280, cogs_minor: 14000000, gross_profit_minor: 21000000, gross_margin_percent: 60 },
 ]));
-const mockGetTopProducts = vi.fn(() => Promise.resolve([
+// Fixtures are TYPED at the literal (`satisfies`), not stringly-shape-matched by
+// the component: this is the guard for the drift that hit four rounds in a row —
+// a card reading a field the fixture never grew produced either a red suite far
+// from the cause or, worse, a silently empty legend. With `satisfies`, the same
+// drift is a compile error here.
+const topProductRows = [
   { product_id: 'p1', sku: 'SKU-001', name: 'Espresso', total_qty: 45, total_minor: 90000, currency: 'USD', cogs_minor: 30000, gross_profit_minor: 60000, gross_margin_percent: 66.7 },
   { product_id: 'p2', sku: 'SKU-002', name: 'Latte', total_qty: 38, total_minor: 95000, currency: 'USD', cogs_minor: 30000, gross_profit_minor: 65000, gross_margin_percent: 68.4 },
-]));
-const mockGetHourlyHeatmap = vi.fn(() => Promise.resolve([
+] satisfies TopProductRow[];
+const mockGetTopProducts = vi.fn(() => Promise.resolve(topProductRows));
+const hourlyHeatmapRows = [
   { currency: 'USD', day_of_week: 1, hour: 10, total_minor: 350000, sale_count: 3 },
   { currency: 'USD', day_of_week: 2, hour: 11, total_minor: 400000, sale_count: 4 },
-]));
+] satisfies HourlyHeatmapRow[];
+const mockGetHourlyHeatmap = vi.fn(() => Promise.resolve(hourlyHeatmapRows));
 const mockGetLowStockAlerts = vi.fn(() => Promise.resolve([
   { product_id: 'lo1', sku: 'SKU-LO1', name: 'Milk', current_qty: 3, threshold: 10, currency: 'USD', price_minor: 1500, cost_minor: 900 },
   { product_id: 'lo2', sku: 'SKU-LO2', name: 'Beans', current_qty: 7, threshold: 12, currency: 'USD', price_minor: 2500, cost_minor: 1400 },
@@ -156,10 +169,11 @@ const mockGetBasketSizeTrend = vi.fn((startDate?: string, _endDate?: string, _to
   ]);
 });
 const mockGetCustomerSplit = vi.fn(() => Promise.resolve({ new_count: 30, returning_count: 70 }));
-const mockGetPaymentMethodBreakdown = vi.fn(() => Promise.resolve([
+const paymentMethodRows = [
   { payment_method: 'cash', currency: 'USD', total_minor: 600000, sale_count: 30 },
   { payment_method: 'card', currency: 'USD', total_minor: 900000, sale_count: 45 },
-]));
+] satisfies PaymentMethodRow[];
+const mockGetPaymentMethodBreakdown = vi.fn(() => Promise.resolve(paymentMethodRows));
 // The COLLECTION side of the same period. Required since `piutang-collections`
 // joined the retail grid: an unmocked loader returns `undefined`, and the card's
 // data hook calls `.then` on it, which crashes the whole screen for every case in
@@ -224,8 +238,11 @@ const mockGetHourlyOccupancy = vi.fn(() => Promise.resolve([
   { hour: 19, table_orders: 60 },
   { hour: 20, table_orders: 44 },
 ]));
+const menuEngineeringRows = [
+  { product_id: 'm1', sku: 'SKU-M1', name: 'Pasta', total_volume: 50, currency: 'USD', unit_price_minor: 10000, unit_cost_minor: 4000, margin_per_unit: 6000, total_margin_minor: 300000, total_revenue_minor: 500000 },
+] satisfies MenuEngineeringRow[];
 const mockGetMenuEngineering = vi.fn(() => Promise.resolve({
-  rows: [{ product_id: 'm1', sku: 'SKU-M1', name: 'Pasta', total_volume: 50, currency: 'USD', unit_price_minor: 10000, unit_cost_minor: 4000, margin_per_unit: 6000, total_margin_minor: 300000, total_revenue_minor: 500000 }],
+  rows: menuEngineeringRows,
   median_volume: 25,
   median_margin: 5000,
 }));
