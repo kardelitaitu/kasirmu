@@ -431,6 +431,18 @@ impl Store<'_> {
     /// Returns the shift's aggregated totals plus payment-method and hourly
     /// breakdowns computed from the `sales` and `payments` tables within the
     /// shift's time window.
+    ///
+    /// # Currency — a known limitation, not an accident
+    ///
+    /// This report is currency-blind: `payments` and `sales` both carry a
+    /// currency, but the breakdown groups by method alone and a shift carries
+    /// no currency of its own, so a shift that rang up $50.00 and Rp 500 000
+    /// reports one `cash` row of 505 000 minor units. Measured 2026-12-23 with
+    /// two completed cash sales and their `payments` rows (register:
+    /// `SHIFT-DRAWER-CURRENCY-MIX-01`, OPEN). Closing the gap needs a decision
+    /// above this function — a shift-level currency (schema), or a per-currency
+    /// breakdown (report and UI shape) — so it is documented rather than
+    /// silently filtered: filtering by a guessed currency would hide real money.
     pub fn get_shift_report(&self, shift_id: &str) -> Result<ShiftReport, CoreError> {
         let shift = self
             .get_shift(shift_id)?
