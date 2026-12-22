@@ -2063,3 +2063,147 @@ async fn pg_integration_health_reports_the_live_rls_posture() {
     );
     println!("C7 live /health rls_posture = {field}");
 }
+
+/// CI cutover acceptance: build a throwaway database from the generated
+/// Postgres schema, apply BOTH shipped cutover scripts, log in as the
+/// application role they create, and require `Enforced`.
+///
+/// This is the default-run twin of `pg_integration_rls_cutover_is_complete`,
+/// which is opt-in (`OZ_RLS_CUTOVER_ACCEPTANCE`) because it needs an operator-
+/// cutover database it does not own. Here the test performs the cutover itself:
+/// a schema change, a script edit, or a missing GRANT that breaks cutover turns
+/// CI red without anyone remembering to run the manual acceptance.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_rls_cutover_acceptance_builds_a_cluster_from_scripts() {
+    const CUTOVER: &str = include_str!("../../../scripts/db/rls-cutover.sql");
+    const COMPLETION: &str = include_str!("../../../scripts/db/rls-cutover-force-remaining.sql");
+
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let db_name = format!("oz_cut_ci_{}", std::process::id());
+
+    let admin_pool = match DbPool::connect_postgres(&url, false, 20, false).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("PG cutover-acceptance test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let admin = admin_pool.pg_client().await.expect("admin client");
+
+    // Same two-filter sweep as `throwaway_pool`: no live session, and never
+    // this process's own database. `datallowconn` is a catalog flag, not a
+    // liveness signal.
+    let stale: Vec<String> = admin
+        .query(
+            "SELECT d.datname FROM pg_database d
+             WHERE d.datname LIKE 'oz_cut_ci_%'
+               AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a
+                               WHERE a.datname = d.datname)",
+            &[],
+        )
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .filter(|name| name != &db_name)
+        .collect();
+    for d in &stale {
+        let _ = admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {d} WITH (FORCE);"))
+            .await;
+    }
+    let _ = admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
+    admin
+        .execute(&format!("CREATE DATABASE {db_name}"), &[])
+        .await
+        .expect("create the cutover-acceptance database");
+
+    // Point the same URL at the throwaway database, preserving any query.
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url.as_str(), None),
+    };
+    let (head, _old_db) = base
+        .rsplit_once('/')
+        .expect("URL must have a database path");
+    let db_url = match query {
+        Some(q) => format!("{head}/{db_name}?{q}"),
+        None => format!("{head}/{db_name}"),
+    };
+
+    let pool = DbPool::connect_postgres(&db_url, false, 20, false)
+        .await
+        .expect("connect to the fresh database");
+    let client = pool
+        .pg_client()
+        .await
+        .expect("client on the fresh database");
+    client
+        .batch_execute(kasirmu_core::migrations::PG_INIT)
+        .await
+        .expect("PG_INIT must apply to a fresh database");
+    client
+        .batch_execute(CUTOVER)
+        .await
+        .expect("rls-cutover.sql must apply to the generated schema");
+    client
+        .batch_execute(COMPLETION)
+        .await
+        .expect("rls-cutover-force-remaining.sql must apply after the base cutover");
+
+    // The scripts create the role NOLOGIN; acceptance needs to log in as it.
+    client
+        .batch_execute("ALTER ROLE oz_app LOGIN PASSWORD 'oz_ci_acceptance_pw'")
+        .await
+        .expect("enable login for the cutover role");
+
+    let (_scheme, rest) = db_url.split_once("://").expect("URL must carry a scheme");
+    let (_userinfo, host_and_db) = rest
+        .split_once('@')
+        .expect("URL must carry credentials for the admin role");
+    let role_url = format!("postgres://oz_app:oz_ci_acceptance_pw@{host_and_db}");
+
+    let role_pool = DbPool::connect_postgres(&role_url, false, 4, false)
+        .await
+        .expect("the cutover role must be able to log in");
+    let role_client = role_pool.pg_client().await.expect("role client");
+    let facts = rls_facts(&role_client).await.expect("rls_facts as oz_app");
+    let expected = EXPECTED_RLS_TABLES.len() as u32;
+    assert_eq!(
+        RlsPosture::from_facts(&facts),
+        RlsPosture::Enforced { tables: expected },
+        "a fresh schema + both cutover scripts, read as the application role, must be enforced \
+         (facts: forced={} protected={} granted={} policies={})",
+        facts.forced_tables,
+        facts.protected_tables,
+        facts.granted_tables,
+        facts.tenant_scoped_policy_tables
+    );
+    assert_eq!(
+        facts.granted_tables, expected,
+        "every protected table must be granted to the cutover role"
+    );
+
+    // Best-effort cleanup; the sweep above collects a crashed run's leftover.
+    drop(role_client);
+    drop(role_pool);
+    drop(client);
+    drop(pool);
+    println!(
+        "cutover acceptance: enforced {}/{} protected tables, {} granted, as {}",
+        facts.forced_tables, facts.protected_tables, facts.granted_tables, facts.role
+    );
+    let _ = admin
+        .batch_execute("ALTER ROLE oz_app NOLOGIN PASSWORD NULL")
+        .await;
+    let _ = admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
+}
