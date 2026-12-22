@@ -6903,3 +6903,21 @@ The outbox row is the serious half: a void made through the CLI never propagated
 **Evidence (Red → Green).** `sale_void_through_the_status_verb_writes_the_lifecycle_effects` drives the command, then asserts `Voided`, one `sale.void` audit row, and one `void_sale` outbox row. At HEAD it failed on the audit count (0 ≠ 1) with the type already `Voided` — the flip worked and the effects were missing. After the fix it passes. `cargo test -p kasirmu-cli` → **187 passed**; clippy `-D warnings` clean; rustfmt clean.
 
 **Residual risk.** The completion edge (`Active → Completed`) has the same shape — `update_sale_status` writes no `sale.complete` audit and enqueues nothing — but completion from a maintenance verb is a state-repair operation whose business effects (payments, finalize) belong to a different flow, and no measured contract says the CLI must emulate it. Recorded here so the next round asks the same question with data rather than a hunch.
+
+## CLI-INVENTORY-ADJUST-UNATTRIBUTED-01 — the CLI was the last live caller of the deprecated adjust wrapper, and wrote neither a reason nor an actor (`CLOSED 2026-12-22`, landed in `70c0d3011`, added 2026-12-22 round 18)
+
+**Evidence (measured 2026-12-22).** `crates/kasirmu-cli/src/commands/catalog.rs` called `Store::adjust_stock(sku, delta)` — marked
+`#[deprecated]` at `crates/kasirmu-core/src/db/products_stock_query.rs:518` — under an `#[allow(deprecated)]`, with the attachment parameters at
+`None`. Every CLI adjustment therefore landed in `stock_movements` as `reason NULL, source_terminal_id NULL, source_user_id NULL` and in
+`audit_log` as user `system` — indistinguishable from a machine movement. After the 2026-09-29 removals (`modules/inventory/src/service.rs:24`,
+`repository.rs:147`) this was the ONLY live caller of that wrapper; every other hit is a test.
+
+**Fix (`70c0d3011`).** Routed through `adjust_stock_with_reason(sku, delta, Some(CLI_ADJUST_REASON), None, Some("system"))` with the named reason
+`cli-inventory-adjust`. The deprecated read path is unchanged because its ADR-19 §3.4 demotion is a deferred design item (its own doc comment says
+so), but the reason and actor are free. Evidence: the test was written after the one-line change, then the change was reverted — it failed on the
+NULL reason — and restored. `cargo test -p kasirmu-cli` → 188 passed; clippy `-D warnings` + rustfmt clean.
+
+**Residual.** Migrating to `adjust_stock_at_location_with_reason` (`crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:189`) is that
+deferred §3.4 item and not a maintenance change: it needs a transaction, typed `LocationId`/`UserId`, and the legacy `inventory` read would persist
+unless the canonical path is adopted wholesale. Recorded, not started.
+
