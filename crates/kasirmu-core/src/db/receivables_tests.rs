@@ -256,12 +256,67 @@ fn ar_aging_report_buckets() {
         .get_ar_aging_report("default", Some("2026-10-21"))
         .unwrap();
     assert_eq!(report.as_of_date, "2026-10-21");
-    assert_eq!(report.summary.current_minor, 100_000);
-    assert_eq!(report.summary.days_31_60_minor, 200_000);
-    assert_eq!(report.summary.days_61_90_minor, 300_000);
-    assert_eq!(report.summary.days_over_90_minor, 400_000);
-    assert_eq!(report.summary.total_outstanding_minor, 1_000_000);
+    let bucket = report
+        .summary
+        .iter()
+        .find(|b| b.currency == "IDR")
+        .expect("the report has an IDR bucket");
+    assert_eq!(bucket.current_minor, 100_000);
+    assert_eq!(bucket.days_31_60_minor, 200_000);
+    assert_eq!(bucket.days_61_90_minor, 300_000);
+    assert_eq!(bucket.days_over_90_minor, 400_000);
+    assert_eq!(bucket.total_outstanding_minor, 1_000_000);
+    assert_eq!(report.summary.len(), 1, "one currency, one bucket");
     assert_eq!(report.customers.len(), 2);
+}
+
+#[test]
+fn ar_aging_keeps_currencies_apart() {
+    // AR-AGING-MIXED-CURRENCY-01: the aging query grouped by customer only and
+    // summed `amount_minor - paid_minor` across every currency, then labelled
+    // the result with the store default. A customer owing IDR 100 000 and
+    // USD 5 000 showed up as one IDR 105 000 row -- a debt that is payable in
+    // neither currency, on the report used to chase it.
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+
+    let idr = nr("cust-1", 100_000, None);
+    let mut usd = nr("cust-1", 5_000, None);
+    usd.amount = money("USD", 5_000);
+    let _ = s.create_receivable(&idr).unwrap();
+    let _ = s.create_receivable(&usd).unwrap();
+
+    let report = s
+        .get_ar_aging_report("default", Some("2026-10-21"))
+        .unwrap();
+
+    assert_eq!(
+        report.customers.len(),
+        2,
+        "one row per (customer, currency)"
+    );
+    let idr_row = report
+        .customers
+        .iter()
+        .find(|r| r.currency == "IDR")
+        .expect("an IDR row");
+    let usd_row = report
+        .customers
+        .iter()
+        .find(|r| r.currency == "USD")
+        .expect("a USD row");
+    assert_eq!(idr_row.total_minor, 100_000);
+    assert_eq!(usd_row.total_minor, 5_000);
+
+    assert_eq!(report.summary.len(), 2, "one bucket per currency");
+    assert!(
+        report
+            .summary
+            .iter()
+            .all(|b| b.total_outstanding_minor != 105_000),
+        "no bucket may add rupiah to dollars"
+    );
 }
 
 /// Two PARTIAL payments of the same amount are both ACCEPTED, and the second overwrites

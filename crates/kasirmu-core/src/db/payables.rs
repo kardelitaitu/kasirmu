@@ -463,9 +463,6 @@ impl Store<'_> {
             _ => chrono::Utc::now().format("%Y-%m-%d").to_string(),
         };
 
-        let currency =
-            crate::Settings::get_default_currency(self.conn)?.unwrap_or_else(|| "IDR".to_string());
-
         let mut stmt = self.conn.prepare(
             "SELECT
                 COALESCE(s.id, p.supplier_id),
@@ -475,11 +472,12 @@ impl Store<'_> {
                 COALESCE(SUM(CASE WHEN CAST(julianday(?2) - julianday(DATE(p.created_at)) AS INTEGER) > 60 AND CAST(julianday(?2) - julianday(DATE(p.created_at)) AS INTEGER) <= 90 THEN p.amount_minor - p.paid_minor ELSE 0 END), 0) AS days_61_90_minor,
                 COALESCE(SUM(CASE WHEN CAST(julianday(?2) - julianday(DATE(p.created_at)) AS INTEGER) > 90 THEN p.amount_minor - p.paid_minor ELSE 0 END), 0) AS days_over_90_minor,
                 COALESCE(SUM(p.amount_minor - p.paid_minor), 0) AS total_minor,
-                COUNT(p.id) AS open_count
+                COUNT(p.id) AS open_count,
+                p.currency AS currency
              FROM payables p
              LEFT JOIN suppliers s ON p.supplier_id = s.id
              WHERE p.tenant_id = ?1 AND p.status IN ('open', 'partial')
-             GROUP BY COALESCE(s.id, p.supplier_id), s.name
+             GROUP BY COALESCE(s.id, p.supplier_id), s.name, p.currency
              ORDER BY total_minor DESC",
         )?;
 
@@ -487,6 +485,7 @@ impl Store<'_> {
             Ok(VendorAgingRow {
                 vendor_id: row.get(0)?,
                 vendor_name: row.get(1)?,
+                currency: row.get(8)?,
                 current_minor: row.get(2)?,
                 days_31_60_minor: row.get(3)?,
                 days_61_90_minor: row.get(4)?,
@@ -497,28 +496,32 @@ impl Store<'_> {
         })?;
 
         let mut vendors = Vec::new();
-        let mut summary = PayableAgingBucket {
-            current_minor: 0,
-            days_31_60_minor: 0,
-            days_61_90_minor: 0,
-            days_over_90_minor: 0,
-            total_outstanding_minor: 0,
-        };
+        let mut summary: std::collections::BTreeMap<String, PayableAgingBucket> =
+            std::collections::BTreeMap::new();
 
         for row in rows {
             let v = row?;
-            summary.current_minor += v.current_minor;
-            summary.days_31_60_minor += v.days_31_60_minor;
-            summary.days_61_90_minor += v.days_61_90_minor;
-            summary.days_over_90_minor += v.days_over_90_minor;
-            summary.total_outstanding_minor += v.total_minor;
+            let bucket = summary
+                .entry(v.currency.clone())
+                .or_insert_with(|| PayableAgingBucket {
+                    currency: v.currency.clone(),
+                    current_minor: 0,
+                    days_31_60_minor: 0,
+                    days_61_90_minor: 0,
+                    days_over_90_minor: 0,
+                    total_outstanding_minor: 0,
+                });
+            bucket.current_minor += v.current_minor;
+            bucket.days_31_60_minor += v.days_31_60_minor;
+            bucket.days_61_90_minor += v.days_61_90_minor;
+            bucket.days_over_90_minor += v.days_over_90_minor;
+            bucket.total_outstanding_minor += v.total_minor;
             vendors.push(v);
         }
 
         Ok(PayableAgingReport {
             as_of_date: date_str,
-            currency,
-            summary,
+            summary: summary.into_values().collect(),
             vendors,
         })
     }

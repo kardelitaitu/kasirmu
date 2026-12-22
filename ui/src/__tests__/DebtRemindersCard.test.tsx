@@ -208,18 +208,22 @@ describe('DebtRemindersCard', () => {
     mockListPayablesScoped.mockResolvedValue([]);
     mockGetArAgingReportScoped.mockResolvedValue({
       asOfDate: '2026-10-21',
-      summary: {
-        currentMinor: 100000,
-        days3160Minor: 50000,
-        days6190Minor: 0,
-        daysOver90Minor: 0,
-        totalOutstandingMinor: 150000,
-      },
+      summary: [
+        {
+          currency: 'IDR',
+          currentMinor: 100000,
+          days3160Minor: 50000,
+          days6190Minor: 0,
+          daysOver90Minor: 0,
+          totalOutstandingMinor: 150000,
+        },
+      ],
       customers: [
         {
           customerId: 'cust-1',
           customerName: 'Budi Santoso',
           customerPhone: '08123456789',
+          currency: 'IDR',
           currentMinor: 100000,
           days3160Minor: 50000,
           days6190Minor: 0,
@@ -288,16 +292,30 @@ describe('DebtRemindersCard', () => {
       .mockRejectedValueOnce(new Error('transient'))
       .mockResolvedValueOnce({
         asOfDate: '2026-10-21',
-        summary: {
-          currentMinor: 200000,
-          days3160Minor: 0,
-          days6190Minor: 0,
-          daysOver90Minor: 0,
-          totalOutstandingMinor: 200000,
-        },
+        summary: [
+
+          {
+
+            currency: 'IDR',
+
+            currentMinor: 200000,
+
+            days3160Minor: 0,
+
+            days6190Minor: 0,
+
+            daysOver90Minor: 0,
+
+            totalOutstandingMinor: 200000,
+
+          },
+
+        ],
         vendors: [
           {
             vendorName: 'CV Sumber Makmur',
+
+            currency: 'IDR',
             currentMinor: 200000,
             days3160Minor: 0,
             days6190Minor: 0,
@@ -331,16 +349,30 @@ describe('DebtRemindersCard', () => {
     mockListPayablesScoped.mockResolvedValue([]);
     mockGetApAgingReportScoped.mockResolvedValue({
       asOfDate: '2026-10-21',
-      summary: {
-        currentMinor: 200000,
-        days3160Minor: 0,
-        days6190Minor: 0,
-        daysOver90Minor: 0,
-        totalOutstandingMinor: 200000,
-      },
+      summary: [
+
+        {
+
+          currency: 'IDR',
+
+          currentMinor: 200000,
+
+          days3160Minor: 0,
+
+          days6190Minor: 0,
+
+          daysOver90Minor: 0,
+
+          totalOutstandingMinor: 200000,
+
+        },
+
+      ],
       vendors: [
         {
           vendorName: 'CV Sumber Makmur',
+
+          currency: 'IDR',
           currentMinor: 200000,
           days3160Minor: 0,
           days6190Minor: 0,

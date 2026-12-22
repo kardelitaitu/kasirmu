@@ -191,6 +191,10 @@ pub struct NewPayable {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PayableAgingBucket {
+    /// ISO-4217 code this bucket's amounts are denominated in. One bucket per
+    /// currency: summing a USD bill into an IDR one reported a total that is
+    /// true in neither (the AP twin of AR-AGING-MIXED-CURRENCY-01).
+    pub currency: String,
     /// 0 - 30 days outstanding.
     pub current_minor: i64,
     /// 31 - 60 days outstanding.
@@ -211,6 +215,8 @@ pub struct VendorAgingRow {
     pub vendor_id: String,
     /// Supplier display name.
     pub vendor_name: String,
+    /// ISO-4217 code the row's amounts are denominated in.
+    pub currency: String,
     /// 0 - 30 days outstanding in minor units.
     pub current_minor: i64,
     /// 31 - 60 days outstanding in minor units.
@@ -231,10 +237,9 @@ pub struct VendorAgingRow {
 pub struct PayableAgingReport {
     /// Effective cut-off date (`YYYY-MM-DD`).
     pub as_of_date: String,
-    /// ISO-4217 currency code.
-    pub currency: String,
-    /// Aggregate aging totals across all suppliers.
-    pub summary: PayableAgingBucket,
+    /// Aggregate aging totals, one bucket per currency (see
+    /// `PayableAgingBucket::currency`).
+    pub summary: Vec<PayableAgingBucket>,
     /// Per-supplier breakdown rows.
     pub vendors: Vec<VendorAgingRow>,
 }

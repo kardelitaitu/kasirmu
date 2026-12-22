@@ -478,10 +478,44 @@ fn ap_aging_report_buckets() {
         .get_ap_aging_report("default", Some("2026-10-21"))
         .unwrap();
     assert_eq!(report.as_of_date, "2026-10-21");
-    assert_eq!(report.summary.current_minor, 100_000);
-    assert_eq!(report.summary.days_31_60_minor, 200_000);
-    assert_eq!(report.summary.days_61_90_minor, 300_000);
-    assert_eq!(report.summary.days_over_90_minor, 400_000);
-    assert_eq!(report.summary.total_outstanding_minor, 1_000_000);
+    let bucket = report
+        .summary
+        .iter()
+        .find(|b| b.currency == "IDR")
+        .expect("the report has an IDR bucket");
+    assert_eq!(bucket.current_minor, 100_000);
+    assert_eq!(bucket.days_31_60_minor, 200_000);
+    assert_eq!(bucket.days_61_90_minor, 300_000);
+    assert_eq!(bucket.days_over_90_minor, 400_000);
+    assert_eq!(bucket.total_outstanding_minor, 1_000_000);
+    assert_eq!(report.summary.len(), 1, "one currency, one bucket");
     assert_eq!(report.vendors.len(), 2);
+}
+
+#[test]
+fn ap_aging_keeps_currencies_apart() {
+    // The AP twin of AR-AGING-MIXED-CURRENCY-01.
+    let conn = fresh();
+    seed_supplier(&conn, "sup-1");
+    let s = store(&conn);
+
+    let idr = np("sup-1", 100_000, None);
+    let mut usd = np("sup-1", 5_000, None);
+    usd.amount = money("USD", 5_000);
+    let _ = s.create_payable(&idr).unwrap();
+    let _ = s.create_payable(&usd).unwrap();
+
+    let report = s
+        .get_ap_aging_report("default", Some("2026-10-21"))
+        .unwrap();
+
+    assert_eq!(report.vendors.len(), 2, "one row per (supplier, currency)");
+    assert_eq!(report.summary.len(), 2, "one bucket per currency");
+    assert!(
+        report
+            .summary
+            .iter()
+            .all(|b| b.total_outstanding_minor != 105_000),
+        "no bucket may add rupiah to dollars"
+    );
 }

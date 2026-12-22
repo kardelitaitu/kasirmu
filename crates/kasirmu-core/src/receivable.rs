@@ -195,6 +195,10 @@ pub struct NewReceivable {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceivableAgingBucket {
+    /// ISO-4217 code this bucket's amounts are denominated in. One bucket per
+    /// currency: summing a USD balance into an IDR one reported a total that is
+    /// true in neither (AR-AGING-MIXED-CURRENCY-01).
+    pub currency: String,
     /// 0 - 30 days outstanding.
     pub current_minor: i64,
     /// 31 - 60 days outstanding.
@@ -217,6 +221,8 @@ pub struct CustomerAgingRow {
     pub customer_name: String,
     /// Optional customer contact phone number.
     pub customer_phone: Option<String>,
+    /// ISO-4217 code the row's amounts are denominated in.
+    pub currency: String,
     /// 0 - 30 days outstanding in minor units.
     pub current_minor: i64,
     /// 31 - 60 days outstanding in minor units.
@@ -237,10 +243,10 @@ pub struct CustomerAgingRow {
 pub struct ReceivableAgingReport {
     /// Effective cut-off date (`YYYY-MM-DD`).
     pub as_of_date: String,
-    /// ISO-4217 currency code.
-    pub currency: String,
-    /// Aggregate aging totals across all customers.
-    pub summary: ReceivableAgingBucket,
+    /// Aggregate aging totals, one bucket per currency. There is no single
+    /// report-level currency any more: a tenant can hold receivables in more
+    /// than one code, and a single total would have to add them.
+    pub summary: Vec<ReceivableAgingBucket>,
     /// Per-customer breakdown rows.
     pub customers: Vec<CustomerAgingRow>,
 }

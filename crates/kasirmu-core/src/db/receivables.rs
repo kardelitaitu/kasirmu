@@ -510,9 +510,6 @@ impl Store<'_> {
             _ => chrono::Utc::now().format("%Y-%m-%d").to_string(),
         };
 
-        let currency =
-            crate::Settings::get_default_currency(self.conn)?.unwrap_or_else(|| "IDR".to_string());
-
         let mut stmt = self.conn.prepare(
             "SELECT
                 COALESCE(c.id, r.customer_id),
@@ -523,11 +520,12 @@ impl Store<'_> {
                 COALESCE(SUM(CASE WHEN CAST(julianday(?2) - julianday(DATE(r.created_at)) AS INTEGER) > 60 AND CAST(julianday(?2) - julianday(DATE(r.created_at)) AS INTEGER) <= 90 THEN r.amount_minor - r.paid_minor ELSE 0 END), 0) AS days_61_90_minor,
                 COALESCE(SUM(CASE WHEN CAST(julianday(?2) - julianday(DATE(r.created_at)) AS INTEGER) > 90 THEN r.amount_minor - r.paid_minor ELSE 0 END), 0) AS days_over_90_minor,
                 COALESCE(SUM(r.amount_minor - r.paid_minor), 0) AS total_minor,
-                COUNT(r.id) AS open_count
+                COUNT(r.id) AS open_count,
+                r.currency AS currency
              FROM receivables r
              LEFT JOIN customers c ON r.customer_id = c.id
              WHERE r.tenant_id = ?1 AND r.status IN ('open', 'partial')
-             GROUP BY COALESCE(c.id, r.customer_id), c.name, c.phone
+             GROUP BY COALESCE(c.id, r.customer_id), c.name, c.phone, r.currency
              ORDER BY total_minor DESC",
         )?;
 
@@ -536,6 +534,7 @@ impl Store<'_> {
                 customer_id: row.get(0)?,
                 customer_name: row.get(1)?,
                 customer_phone: row.get(2)?,
+                currency: row.get(9)?,
                 current_minor: row.get(3)?,
                 days_31_60_minor: row.get(4)?,
                 days_61_90_minor: row.get(5)?,
@@ -546,28 +545,36 @@ impl Store<'_> {
         })?;
 
         let mut customers = Vec::new();
-        let mut summary = ReceivableAgingBucket {
-            current_minor: 0,
-            days_31_60_minor: 0,
-            days_61_90_minor: 0,
-            days_over_90_minor: 0,
-            total_outstanding_minor: 0,
-        };
+        // One bucket per currency, keyed so the output is deterministic. A
+        // single bucket summed every customer's balance regardless of code;
+        // the store default was then printed as if it labelled the sum.
+        let mut summary: std::collections::BTreeMap<String, ReceivableAgingBucket> =
+            std::collections::BTreeMap::new();
 
         for row in rows {
             let c = row?;
-            summary.current_minor += c.current_minor;
-            summary.days_31_60_minor += c.days_31_60_minor;
-            summary.days_61_90_minor += c.days_61_90_minor;
-            summary.days_over_90_minor += c.days_over_90_minor;
-            summary.total_outstanding_minor += c.total_minor;
+            let bucket =
+                summary
+                    .entry(c.currency.clone())
+                    .or_insert_with(|| ReceivableAgingBucket {
+                        currency: c.currency.clone(),
+                        current_minor: 0,
+                        days_31_60_minor: 0,
+                        days_61_90_minor: 0,
+                        days_over_90_minor: 0,
+                        total_outstanding_minor: 0,
+                    });
+            bucket.current_minor += c.current_minor;
+            bucket.days_31_60_minor += c.days_31_60_minor;
+            bucket.days_61_90_minor += c.days_61_90_minor;
+            bucket.days_over_90_minor += c.days_over_90_minor;
+            bucket.total_outstanding_minor += c.total_minor;
             customers.push(c);
         }
 
         Ok(ReceivableAgingReport {
             as_of_date: date_str,
-            currency,
-            summary,
+            summary: summary.into_values().collect(),
             customers,
         })
     }
