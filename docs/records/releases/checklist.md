@@ -75,6 +75,9 @@
       The floors are a ratchet two points below the 2026-09-27 measurement, and
       they are PER-CRATE because a workspace average hides the risky crate),
       `cargo-nextest`,
+      `rls-cutover-acceptance` (builds a throwaway database from the generated
+      Postgres schema, runs both cutover scripts, logs in as the application
+      role and requires an enforced posture; superuser service role required),
       `ui-test` (typecheck → lint → vitest → tz-invariance), `i18n`,
       `release-bridge-test` (push-only; runs `cargo nextest run -p
       kasirmu-bridge --release`. Since the 19-09-26 ruling the release profile
