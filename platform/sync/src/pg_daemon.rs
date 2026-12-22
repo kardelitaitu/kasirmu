@@ -1217,9 +1217,7 @@ fn apply_pulled_page(
     // late delivery), which would re-fetch history on every cycle. ISO-8601
     // timestamps are fixed-format, so lexicographic ordering equals
     // chronological ordering here.
-    let page_max = page.iter().map(|i| i.created_at.as_str()).max();
-    std::cmp::max(prev_since, page_max)
-        .map(str::to_owned)
+    crate::daemon::daemon_tick::monotonic_anchor(prev_since, page)
         .map(|anchor| (anchor, has_stock_movements))
 }
 

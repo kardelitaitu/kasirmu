@@ -1059,11 +1059,7 @@ fn apply_pulled_page(
                 "operator rewind detected mid-pull — retaining rewound anchor for full re-pull"
             );
         } else {
-            let new_since = page
-                .iter()
-                .map(|i| i.created_at.clone())
-                .max()
-                .or_else(|| prev_since.map(str::to_owned));
+            let new_since = monotonic_anchor(prev_since, page);
             if let Err(e) = store.set_sync_pull_state(new_since.as_deref(), next_cursor) {
                 tracing::error!(
                     error = %e,
@@ -1082,3 +1078,25 @@ fn apply_pulled_page(
     // the recovery action in daemon status and logs.
     anchor_error
 }
+
+/// The durable pull anchor to persist after a successfully applied page.
+///
+/// MONOTONIC: the later of the captured anchor and the page's newest
+/// `created_at` watermark. Taking the page max alone (`.or_else` on the
+/// previous anchor) moves the anchor BACKWARDS whenever a page arrives whose
+/// rows all predate it — a skewed stamp, a late delivery, or a page the
+/// server handed back from before the captured position — and every later
+/// cycle then re-fetches history from the older point. ISO-8601 timestamps are
+/// fixed-format, so lexicographic ordering equals chronological ordering.
+///
+/// Shared with the PostgreSQL daemon (`pg_daemon::apply_pulled_page`) and
+/// computed the same way as `SyncEngine`'s pull loop (`lib.rs`), so all three
+/// paths advance the anchor by one rule.
+pub(crate) fn monotonic_anchor(prev: Option<&str>, page: &[OfflineQueueItem]) -> Option<String> {
+    let page_max = page.iter().map(|i| i.created_at.as_str()).max();
+    std::cmp::max(prev, page_max).map(str::to_owned)
+}
+
+#[cfg(test)]
+#[path = "daemon_tick_tests.rs"]
+mod tests;

@@ -29,7 +29,7 @@ use crate::queue::SyncQueue;
 use crate::transport::PushOutcome;
 
 #[path = "daemon_tick.rs"]
-mod daemon_tick;
+pub(crate) mod daemon_tick;
 
 /// Base interval; actual per-cycle sleep is randomized 60–120s.
 const DEFAULT_SYNC_INTERVAL: Duration = Duration::from_secs(30);
