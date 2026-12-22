@@ -1786,7 +1786,7 @@ fn export_data_propagates_a_failed_feature_read() {
     );
 }
 
-// ── BR-C7: an unknown `types` token is REFUSED, not silently dropped ──────
+// ── BR-EXPORT-TYPES-UNKNOWN-01: an unknown `types` token is REFUSED, not silently dropped ──
 
 /*
  * `export_data_direct` read `types` with a bare `any(|t| t == name)` per arm, so

@@ -331,7 +331,7 @@ async fn export_data_direct(
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
 
-    // BR-C7: `types` used to be matched arm-by-arm with a bare
+    // BR-EXPORT-TYPES-UNKNOWN-01: `types` used to be matched arm-by-arm with a bare
     // `any(|t| t == name)`, so a token naming no arm matched nothing and the
     // command exported a package WITHOUT the requested collection while still
     // returning success — indistinguishable from an empty one. It is resolved and

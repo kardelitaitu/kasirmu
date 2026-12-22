@@ -95,7 +95,7 @@ pub(super) const EXPORT_ARMS: [&str; 6] = [
     "settings",
 ];
 
-/// Resolve the `types` argument of an export (BR-C7).
+/// Resolve the `types` argument of an export (BR-EXPORT-TYPES-UNKNOWN-01).
 ///
 /// `Ok(None)` is the wildcard — an absent argument, or one whose only token is
 /// `all`. `Ok(Some(arms))` is an explicit selection, canonically ordered by
