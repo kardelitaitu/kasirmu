@@ -8199,6 +8199,32 @@ ignores the flag — `left: Some("2026-02-01…")`), `anchor_moved_detects_the_o
 (NULL-durable, cursor-only move, unchanged pair, first sync). platform-sync 511 lib + all 15
 integration suites, clippy clean.
 
+## PULL-NO-CURSOR-PROGRESS-GUARD-01 — a non-advancing cursor made the paginated pull loop for ever (`FIXED 2026-12-22`, found 2026-12-22 round 47)
+
+**Status: FIXED** — measured, fixed, regressed.
+
+**Defect.** Two of the three pull paths page inside one cycle: the engine
+(`platform/sync/src/lib.rs`, `loop { … }` until `next_cursor` is null) and the PostgreSQL daemon
+(`pg_daemon.rs`, same shape). Neither checked that the cursor actually moved. Both derived
+"more pages" only from `next_cursor.is_some()`, so a server (or proxy) that returns the SAME
+cursor on every response — a buggy version, a misbehaving middlebox, a server ignoring `cursor` —
+was re-fetched page after page with no exit: one sync cycle that never returns on a shop till,
+burning network and CPU. There is also no page-count cap on either loop. The SQLite daemon is
+immune by construction: it pulls exactly ONE page per tick and persists `next_cursor` for the
+next tick.
+
+**Fix.** `pub(crate) fn cursor_stalled(sent, next) -> bool` — true only when `next` is `Some`
+and equal to the cursor the page was requested with — and both loops stop (with an `error!`
+naming the cursor) after persisting the page and its anchor. The page still applies and the
+cycle completes; the stall is visible in the log instead of being a hang, and the next cycle
+re-fetches at most that one page.
+
+**Regression tests.** `engine_stops_pulling_when_the_server_repeats_the_cursor` (new fixture
+`test_helpers::spawn_stuck_cursor_server` serves one item and the same non-null cursor for ever;
+RED as a 15 s timeout when the guard is disabled), and
+`cursor_stalled_is_true_only_for_a_repeated_non_null_cursor`. platform-sync 513 lib + 15
+integration suites, clippy clean.
+
 ---
 
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
