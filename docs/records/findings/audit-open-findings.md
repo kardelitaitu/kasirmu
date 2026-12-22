@@ -8039,3 +8039,63 @@ ones.
 each proven RED by removing the corresponding branch (stamp parse → 2 fail; mark
 sanitisation → 1 fail). `kasirmu-cloud` 437 passed / 46 ignored, clippy `-D warnings`
 clean.
+
+---
+
+## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
+
+**Found:** 2026-12-23, round 107, by a subagent auditing the report money path, then proven RED.
+
+**Class:** missing status predicate — one query in a family where every sibling has it.
+
+**Trigger.** `export_daily_summary` documents `status = 'completed'` as "the whole point of this query"
+(`crates/kasirmu-core/src/db/sales.rs:355-365`); `export_sales_by_hour` (same file) summed `total_minor` with no
+such filter, and `void_sale` never clears `total_minor`. `build_eod_report`
+(`crates/kasirmu-bridge/src/history.rs:456-460`) prints both into one sheet and its own comment claims every
+figure is "completed sales only" — the comment was true for the header and false for the bars.
+
+**Measured.** One completed + one voided + one pending sale in the same hour: `sale_count` **3**, `total_minor`
+**3450** against a header of 1150 (RED at `left: 3, right: 1`).
+
+**Fix.** `WHERE status = 'completed'` on the hourly query, matching the sibling and the comment above it.
+
+**Regression test.** `export_sales_by_hour_counts_only_completed_sales`
+(`crates/kasirmu-core/src/db/sales_tests.rs`); the pre-existing `export_sales_by_hour_with_sales` was updated to
+complete its sale rather than pin the unfiltered behaviour. `db::sales` 209/209, full core lib **3803 passed**,
+bridge EOD 4/4.
+
+---
+
+## HOURLY-EXPORT-MIXED-CURRENCY-01 — the hourly rows carry no currency, so two currencies sum as one number (OPEN, recorded 2026-12-23 round 107)
+
+**Evidence.** `SalesByHourRow` (`crates/kasirmu-core/src/db/sales.rs:92`) is `{hour, total_minor, sale_count}`
+— no `currency` — while `sales.currency` is per sale (a store may take IDR and USD on the same day). The hourly
+`SUM(total_minor)` therefore adds minor units across denominations. Sibling reports that DO bucket per currency:
+`ui/src/features/reports/revenueTotals.ts`, `MenuEngineeringScreen.tsx` `totalsByCurrency`.
+
+**Why not fixed here.** The row type and its consumers (EOD bars, printed HOURLY BREAKDOWN, the CLI backup
+manifest) would all need the extra column — a shape change, not a predicate. It was recorded rather than folded
+into the status fix so the two changes stay separately reviewable.
+
+---
+
+## REPORT-MIXED-CURRENCY-SUMS-01 — several report surfaces sum per-currency rows under one label (OPEN, recorded 2026-12-23 round 107)
+
+**Evidence (subagent audit, `ui/src`).** Each of these reduces rows that the backend emits per `(day, currency)`
+into one number stamped with a single currency — a wrong total, not a styling issue:
+- `ui/src/features/reports/SalesReportScreen.tsx:321-338` prints `totalMinor` summed across all rows with one
+  currency at `:170` — IDR 100 000 + USD 5 000 prints "Rp 105.000" on paper.
+- `ui/src/features/analytics/analytics-data.ts:643-647` buckets by day only; `RevenueCard.tsx:27,39` and
+  `RevenueTrendChart.tsx:26` then sum the buckets into a workspace-currency KPI.
+- `ui/src/features/analytics/cards/TopItemsCard.tsx:28,30,33`, `PaymentsCard.tsx:29`,
+  `DashboardScreen.tsx:356,374,388`, `DailyTotalWidget.tsx:53,56`, `RevenueLineChartWidget.tsx:81-84,127-133`,
+  `CategoryPieChartWidget.tsx:122-129`, `HourlyHeatmapWidget.tsx:124-131`, `analytics-data.ts:447-477` and
+  `:669-694` (AOV blended before `Math.round`), `DebtRemindersCard.tsx:93,108`.
+- Verified clean in the same pass: `ui/src/types/domain.ts`, `ui/src/features/reports/revenueTotals.ts`,
+  `MenuEngineeringScreen.tsx`, `InventoryReportScreen.tsx`, `shared/useMoney.ts`, `CategoryCard.tsx`,
+  `PiutangCollectionsCard.tsx`, `RefundsCard.tsx`, `utils/analyticsCardCsv.ts`; no float money or
+  division-before-multiply was found anywhere in scope.
+
+**Why not fixed here.** The fix is a product decision per surface — bucket-per-currency (correct, more rows), or
+convert into the workspace currency at a stated rate (requires a rate source and a date policy). Guessing either
+would change printed totals, so the list is recorded with file:line.

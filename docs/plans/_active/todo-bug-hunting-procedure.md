@@ -3551,3 +3551,13 @@ legacy row, which is now a documented deliberate difference rather than an unexp
 Next unit: the two OPEN twins from round 105 are policy calls, so take the next cheapest verifiable defect —
 the day-bucketing divergence's LOCAL half (does `reports/revenue.rs` handle a location with no offset, and does
 its `DATE(...)` agree with the sale's own `created_at` zone?). Pin whatever it does before touching the cloud.
+
+### Round 107 — EOD-HOURLY-COUNTS-VOIDS-01 (fixed), mixed-currency family recorded OPEN
+
+The subagent's report paid twice: one real predicate bug fixed with a RED test, and a whole family
+(`REPORT-MIXED-CURRENCY-SUMS-01`, 12 surfaces) captured with file:line instead of guessed at. Also learned that a
+pre-existing test had been pinning the bug — corrected in the same commit.
+
+Next unit: the cheapest member of the mixed-currency family to fix without a policy call is a PRINTED total that
+has no rate dependency — `SalesReportScreen.tsx:321-338` + `:170` can print one row per currency instead of
+summing, which is strictly more correct and needs no conversion decision.

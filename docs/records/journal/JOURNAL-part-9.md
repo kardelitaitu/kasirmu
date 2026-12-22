@@ -6746,3 +6746,22 @@ and a legacy file still resolves its cost. Full core lib 3802 passed, clippy cle
 Note for the next reader: the PG side is STRICTLY tenant-filtered and the local side is not, on purpose — PG's
 products are always tenant-stamped, while dropping a pre-tenancy local row would zero a margin rather than fix
 one. That difference is deliberate and now stated in the code.
+
+## Round 107 (2026-12-23, ~00:37 +07) — the bars disagreed with the number above them
+
+A UI-money subagent's top suspect sent me back into core, and it held: the hourly export had no
+`status = 'completed'` filter while its sibling `export_daily_summary` documents that predicate as the whole
+point of the query. Since `void_sale` keeps `total_minor`, every void inflated the EOD HOURLY BREAKDOWN, and
+`build_eod_report`'s own comment claimed all its figures were completed-only — true for the header, false for
+the bars.
+
+RED: one completed + one voided + one pending sale in an hour gave count 3 / total 3450 against a header of 1150.
+
+Fix `323a7fdee` adds the predicate. The pre-existing hourly test had been pinning the unfiltered behaviour (a
+Pending sale counted as revenue), so it was corrected to complete its sale — worth naming, because that test is
+how the defect survived: green tests can pin the bug.
+
+The same sweep found a second, larger family recorded OPEN rather than patched (`REPORT-MIXED-CURRENCY-SUMS-01`
+plus `HOURLY-EXPORT-MIXED-CURRENCY-01`): reports that reduce per-(day,currency) rows into one number stamped with
+a single currency. Each needs a policy choice — bucket per currency, or convert at a stated rate — so the list
+goes in with file:line and the verified-clean list beside it.
