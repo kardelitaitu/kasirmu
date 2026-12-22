@@ -160,10 +160,14 @@ export interface ReceiptPreviewResult {
  * `itemPrices` holds LINE TOTALS — exactly the convention the real receipt uses
  * (`completedSale.ts:132` and `:221` both compute `unit_price.minor_units * qty`).
  * The preview labels its rows by those same quantities, so a row reading `2x` now
- * carries twice the unit figure. subtotal is the rounded net sum, tax is derived
- * from the unrounded net subtotal and rounded per the rounding mode, and the grand
- * total is subtotal + tax. With tax hidden, gross prices are used and the subtotal
- * is the rounded gross line sum. Change is floored at zero.
+ * carries twice the unit figure. subtotal is the SUM OF THE ROUNDED ROWS — the
+ * figure the paper itself adds up to — while tax is derived from the unrounded net
+ * subtotal and rounded per the rounding mode, and the grand total is
+ * subtotal + tax. Rounding the unrounded sum instead made a receipt whose rows read
+ * 31.532 + 28.829 + 37.838 (98.199) sit above a subtotal line of 98.198 at 11% PPN;
+ * at 10% the two agree, which is why the divergence went unnoticed. With tax hidden,
+ * gross prices are used and the subtotal is the rounded gross line sum. Change is
+ * floored at zero.
  */
 export const computeReceiptPreview = ({
   taxRatePercent,
@@ -184,7 +188,9 @@ export const computeReceiptPreview = ({
   ];
 
   const exactSubtotal = item1Exact + item2Exact + item3Exact;
-  const subtotal = Math.round(exactSubtotal);
+  // The paper must add up: the subtotal line is the sum of the ROUNDED rows the
+  // customer can see, not a second rounding of the invisible exact figures.
+  const subtotal = itemPrices.reduce((sum, price) => sum + price, 0);
   const rawTax = showTax ? exactSubtotal * (taxRatePercent / 100) : 0;
   const tax = taxRoundingMode === 'truncate' ? Math.floor(rawTax) : Math.round(rawTax);
   const total = showTax ? subtotal + tax : subtotal;

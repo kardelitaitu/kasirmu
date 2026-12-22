@@ -189,6 +189,17 @@ describe('computeReceiptPreview', () => {
     expect(r.total).toBe(109000);
   });
 
+  it('prints rows that add up to the subtotal at 11% (the default PPN rate)', () => {
+    // At 10% the rounded line totals happen to sum to the rounded exact sum, so
+    // the divergence was invisible. At 11% they do not: the three rows printed
+    // 31.532 + 28.829 + 37.838 = 98.199 while the subtotal line said 98.198, and
+    // the receipt's own arithmetic failed on the document a customer keeps.
+    const r = computeReceiptPreview({ taxRatePercent: 11, showTax: true, taxRoundingMode: 'half_up' });
+    const lineSum = r.itemPrices.reduce((sum, v) => sum + v, 0);
+    expect(r.subtotal).toBe(lineSum);
+    expect(r.total).toBe(lineSum + r.tax);
+  });
+
   it('applies truncate rounding on the same tax figure', () => {
     const r = computeReceiptPreview({ taxRatePercent: 10, showTax: true, taxRoundingMode: 'truncate' });
     // rawTax = 9909.09... -> truncated 9909
