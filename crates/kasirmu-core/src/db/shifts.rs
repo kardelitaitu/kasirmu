@@ -61,12 +61,16 @@ impl Store<'_> {
         // In single-database / test setups, verify against the local users table.
         // In store-scoped operation (ADR #4 / #35), users and permissions live
         // exclusively in the global identity database and are authorized upstream
-        // by require_session_permission.
-        let users_present: bool = tx
-            .query_row("SELECT EXISTS(SELECT 1 FROM users LIMIT 1)", [], |row| {
+        // by require_session_permission. The store DB still carries the `users`
+        // table (empty — `20261016_shifts_drop_cross_db_fks.sql` records why its
+        // FK had to be dropped), so "empty" and "query failed" are different
+        // facts: an empty table means store-scoped mode, a read error means the
+        // check could not be trusted and must fail the open rather than silently
+        // skip the is_active guard.
+        let users_present: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM users LIMIT 1)", [], |row| {
                 row.get::<_, bool>(0)
-            })
-            .unwrap_or(false);
+            })?;
 
         if users_present {
             let active: bool = tx

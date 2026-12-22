@@ -48,6 +48,36 @@ fn open_shift_with_inactive_user_rejected() {
     );
 }
 
+/// A read of the local `users` table that FAILS is not the same fact as an
+/// empty `users` table. The empty table means "store-scoped DB, authorization
+/// was upstream" (ADR #4/#35) and the local `is_active` guard is skipped; a
+/// failed read means the guard could not be evaluated at all and the open must
+/// be refused, not silently allowed. The pre-fix code collapsed both into
+/// `false` via `.unwrap_or(false)`.
+#[test]
+fn open_shift_propagates_a_users_table_read_failure() {
+    let conn = fresh();
+    // Rename rather than DROP: a rename leaves the schema consistent for every
+    // other table and still makes `SELECT ... FROM users` fail with
+    // "no such table: users", which is the error path under test.
+    conn.execute_batch("ALTER TABLE users RENAME TO users_away;")
+        .unwrap();
+    let s = store(&conn);
+    let result = s.open_shift("user-ghost", None, 100);
+    assert!(
+        matches!(result, Err(CoreError::Db(_))),
+        "a failed users read must fail the open, got: {result:?}"
+    );
+    let open_rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM shifts WHERE user_id = 'user-ghost' AND status = 'open'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(open_rows, 0, "the refused open must leave no shift row");
+}
+
 #[test]
 fn open_shift_duplicate_rejected() {
     let conn = fresh();
