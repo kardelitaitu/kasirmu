@@ -642,6 +642,23 @@ fn create_category_empty_id() {
 }
 
 #[test]
+fn create_category_duplicate_id_reports_the_id_not_the_name() {
+    // CLI-CATEGORY-CONFLICT-FIELD-01: a duplicate PRIMARY KEY was reported as
+    // a duplicate NAME, naming a field that was not actually the conflict.
+    let conn = fresh();
+    store(&conn)
+        .create_category("cat-dup", "First", "#000", "")
+        .unwrap();
+    let err = store(&conn)
+        .create_category("cat-dup", "Second", "#fff", "")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Conflict { field, .. } if field == "id"),
+        "duplicate id must report field=id, got {err:?}"
+    );
+}
+
+#[test]
 fn create_category_empty_name() {
     let conn = fresh();
     let err = store(&conn)

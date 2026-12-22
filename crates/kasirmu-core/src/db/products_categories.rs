@@ -12,6 +12,11 @@ use crate::Category;
 
 // ── Category CRUD ─────────────────────────────────────────────────────
 
+/// SQLite extended result code for a PRIMARY KEY violation
+/// (`SQLITE_CONSTRAINT_PRIMARYKEY`). Spelled out rather than imported so the
+/// check reads the same in every crate that needs it.
+const SQLITE_CONSTRAINT_PRIMARYKEY: i32 = 1555;
+
 impl Store<'_> {
     /// List all categories, ordered by name.
     pub fn list_categories(&self) -> Result<Vec<Category>, CoreError> {
@@ -56,12 +61,24 @@ impl Store<'_> {
         );
 
         match result {
+            // CLI-CATEGORY-CONFLICT-FIELD-01: BOTH unique keys on this table
+            // (`id` PRIMARY KEY and `name` UNIQUE) raise ConstraintViolation,
+            // and the retired arm reported every one as a `name` conflict —
+            // `category create dup First` then `category create dup Second`
+            // told the operator "category already exists (name)" when the id
+            // was the duplicate and the name was free. Distinguish by
+            // SQLite's extended result code.
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
+                let field = if e.extended_code == SQLITE_CONSTRAINT_PRIMARYKEY {
+                    "id"
+                } else {
+                    "name"
+                };
                 return Err(CoreError::Conflict {
                     entity: "category",
-                    field: "name",
+                    field,
                 });
             }
             Err(e) => return Err(e.into()),
