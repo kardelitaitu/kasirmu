@@ -6513,3 +6513,29 @@ Cost of the shared tree this round: two separate compilation breaks from other l
 (`destination_is_source` in `db/mod.rs`, then a `crate::db::` path in `sales_crud` call sites plus a
 `zz_probe_tip_tests.rs` probe calling an old signature) meant ~6 minutes of waiting between the patch
 and the commit. The UI suite was also run in full while waiting: 845 files, 13,471 tests, all green.
+
+## Round 95 (2026-12-22, ~23:26 +07) — the hunt ran a gate suite and the gate was red
+
+This round hunted the UI money path first and found nothing worth a patch: `parseMoneyInput` refuses
+rather than misreads every ambiguous shape I could construct (USD `1.234` is rejected, not silently
+read as `$1.23`), `convertMinorUnits` moves the whole conversion through BigInt with an explicit
+half-up rule, and the multi-currency path was already cleared from the other side in round 20. Before
+calling that a null result I ran every `scripts/verify/*.py` and `scripts/checks/*.py` with real exit
+codes (a first attempt piped each into `tail` and so graded `tail`, not the checker — the same
+detector mistake this session has made before, caught here before it became a claim).
+
+Six reds. Five are invocation, not defect: `check-query-plans.py` and `verify-pg-tests-ran.py` die on
+`FileNotFoundError: 'cargo'` (that shell's PATH), `verify-architecture-boundaries.py` error 2 (no
+Cargo graph without cargo), `verify-commit-subjects.py` needs `--range`, `verify-coverage-floors.py`
+needs its recorded command. The sixth was real: `verify-core-size.py` FAIL, +146 production lines over
+the ceiling, all of it in the db budget (`db 28496` vs `28350`, non-db exactly at `13281`).
+
+Commit `f9e33440c`: raised 41631 -> 41777 with the attribution the file demands, plus the limit of
+that attribution stated in the file — the checker prints one crate-wide number and cannot split the
+delta by commit, so the entry uses `git show --numstat` as an upper bound and names the eight db
+commits since `dea7076e3`, top three 74/59/48. Extraction re-refused on the file's own recorded
+fact: the measure is crate-wide, so splitting a module moves it by zero.
+
+Worth saying plainly: the ceiling was left with zero headroom, exactly at the measured count, because
+padding it would be a number nobody can attribute. If another lane's commit turns this red again
+within the hour, that is the gate doing its job, not a defect in this raise.
