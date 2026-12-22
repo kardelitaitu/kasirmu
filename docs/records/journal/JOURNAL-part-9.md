@@ -7323,3 +7323,25 @@ Tests: core 3823 passed; kasirmu-bridge 1638 passed (full suite, 1107s).
 ## 2026-12-23 — round 6: seed-demo rerun died on FK after half-mutating the store
 
 `CLI-SEED-DEMO-RERUN-FK-01`. A second `kasir --db kasir.db seed-demo --retail --days 1` generated a fresh UUID product id, `INSERT OR IGNORE` skipped the product, then inserted `inventory` against the missing id under `foreign_keys = OFF` (35 -> 70 orphan rows); the opening-stock pass with FKs ON died `FOREIGN KEY constraint failed`. Customers duplicated too (`email` is not UNIQUE). Fix in `seed_demo.rs`: re-read the product id by SKU after insert, `INSERT OR IGNORE` inventory, reuse customers by email, delete orphan inventory rows before reseeding. Test `seed_demo_can_be_run_twice_without_orphan_inventory_or_fk_failure`; CLI lib 202 passed. Commit `9ebf91ed3`.
+
+## 2026-12-23 — round 141: the location is chosen where the order is made
+
+Round 140 taught core to honour `purchase_orders.location_id`; nothing could set it from the UI, so the fix was inert.
+This round closed the chain in three layers with one shape: the location is written in the SAME INSERT as the order
+(`create_purchase_order_at`), the bridge args carry it additively (`#[serde(default)]`, so an old caller still gets the
+default), and the PO form offers a Receiving location select whose empty option is that default.
+
+Two mutation proofs, because each layer could pass on its own: forcing the INSERT to carry `None` put the stock at the
+main store (expected 4 at Store B, got none), and removing the form's `location_id` assignment made the form test report
+`expected undefined to be 'loc-b'`.
+
+Adding a second `<select>` broke the test helper's `getByRole('combobox')` — it now addresses the supplier one by name,
+which is the kind of collateral a component change always causes and a suite with a single ambiguous selector always
+hides.
+
+**Still open, and named in the register:** an EXISTING order cannot be re-pointed from the UI. The store method takes a
+location, but no IPC command exposes it, and the receive modal has no picker. New orders are covered end to end; old ones
+are not, and the entry says which.
+
+Tests: core 3827 passed; core integration PO 14 passed; kasirmu-bridge 1639 passed (full, 1051s); UI form + screen 41
+passed; typecheck clean.

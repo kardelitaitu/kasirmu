@@ -8979,13 +8979,18 @@ already read `None` as "difference 0", so completion was the inconsistent half.
    `ui/src/api/purchasing.ts:69-70` declares them required. A fully received order therefore reads `short_qty() = qty`
    forever (`purchase_order.rs:83-86`). Test: receive a 1-line PO, assert the line's `received_qty == qty` and that the
    bridge JSON carries the key.
-2. `PO-RECEIVE-IGNORES-LOCATION-01` — CORE FIXED 2026-12-23 (`c638a4e38`): `purchase_orders.location_id` now has a
-   reader and a writer — both receive paths post to the order's location (falling back to the canonical default only when
-   it names none), `PurchaseOrder` carries the field, and `Store::set_purchase_order_location` validates the location and
-   refuses an order whose stock already moved. Pinned by `receiving_posts_the_stock_to_the_location_the_order_names`
-   (mutation-proved red), the no-location fallback, and the two setter refusals. **STILL OPEN — the wiring that makes it
-   usable:** the bridge's `CreatePurchaseOrderArgs` carries no location and `ReceivePoModal.tsx` has no picker, so no UI
-   path sets the column yet. (Was:) `WarehouseConsole.tsx:457,517,524` forced a location pick, the payload
+2. `PO-RECEIVE-IGNORES-LOCATION-01` — FIXED 2026-12-23 in two commits. Core (`c638a4e38`): both receive paths post to
+   the order's location, `PurchaseOrder` carries it, and `Store::set_purchase_order_location` validates the location and
+   refuses an order whose stock already moved. Wiring (`79b042688`): `create_purchase_order_at` writes the location in the
+   SAME INSERT as the order (so an unknown one can never be stored), the bridge's `CreatePurchaseOrderArgs` carries an
+   additive `location_id` (`#[serde(default)]`, so older callers still get the default), and the PO form has a Receiving
+   location select whose empty option means the canonical default. Pins: `creating_a_po_at_a_location_writes_it_and_the_
+   receipt_lands_there` and `creating_a_po_at_an_unknown_location_writes_nothing` (both mutation-proved red),
+   `receiving_posts_the_stock_to_the_location_the_order_names`, the fallback case, the two setter refusals, the bridge
+   serde test, and the form's `sends the chosen location…` (mutation-proved red). **REMAINING GAP, stated because the UI
+   cannot reach it:** an order already created can be re-pointed only through `Store::set_purchase_order_location` — no
+   IPC command exposes it yet, so the receive modal has no picker for an existing PO. New orders are covered end to end.
+   (Was:) `WarehouseConsole.tsx:457,517,524` forced a location pick, the payload
    (`:415-423` → `purchasing.rs:794-801` → `commands/purchasing.rs:149-154`) carried none, and `purchase_orders.rs:490-492`
    posted to `CANONICAL_DEFAULT_LOCATION`; the column had ZERO readers and the create INSERT omitted it.
 3. `PO-NO-STATUS-MACHINE-01` — FIXED 2026-12-23 (`d70e1de62`): `received` is reachable ONLY through the receive verbs and is
