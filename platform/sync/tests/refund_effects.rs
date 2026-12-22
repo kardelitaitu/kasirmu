@@ -1,0 +1,145 @@
+//! The effects an applied (sync) refund has on a terminal that HOLDS the sale:
+//! stock credited, loyalty award reversed proportionally, lifetime spend
+//! reversed — each exactly once.
+//!
+//! The `refund_sale` dispatch is idempotent on the refund's own row, so a
+//! re-delivery must be a no-op. These tests measure the three numbers the
+//! refund moves; before them the applier's effect layer had no test at all
+//! (only its audit row did, in `refund_audit_chain.rs`).
+
+use kasirmu_core::{Store, migrations};
+use platform_sync::queue::SyncQueue;
+
+/// A migrated DB with one IDR sale: 1000 total, customer C1 who has paid 1000
+/// lifetime and already earned the 100 points the sale granted.
+fn setup() -> rusqlite::Connection {
+    let conn = migrations::fresh_db();
+    conn.execute_batch(
+        "
+        INSERT INTO customers (id, name, total_spent_minor) VALUES ('C1','Ada',1000);
+        INSERT INTO products (id, sku, name, price_minor, currency) VALUES ('P1','P1','Widget',200,'IDR');
+        INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency, line_count, subtotal_minor, tax_total_minor, created_at, updated_at, customer_id)
+            VALUES ('sale-1','u1','completed',1000,'cash','IDR',2,1000,0,'2026-12-22T10:00:00Z','2026-12-22T10:00:00Z','C1');
+        INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points) VALUES ('acc-1','C1',100,100);
+        INSERT INTO loyalty_transactions (id, account_id, sale_id, points, txn_type, description, created_at)
+            VALUES ('lt-1','acc-1','sale-1',100,'earn','sale earn','2026-12-22T10:00:00Z');
+        ",
+    )
+    .unwrap();
+    conn
+}
+
+fn payload(refund_id: &str, total_minor: i64, qty: i64) -> String {
+    format!(
+        r#"{{"id":"{refund_id}","sale_id":"sale-1","total_minor":{total_minor},"currency":"IDR",
+            "reason":"customer return","note":"","processed_by":"u1",
+            "created_at":"2026-12-22T11:00:00Z",
+            "lines":[{{"id":"{refund_id}-l","sale_line_id":"sl-1","sku":"P1","qty":{qty},
+                       "unit_minor":200,"line_minor":{total_minor},"currency":"IDR",
+                       "created_at":"2026-12-22T11:00:00Z"}}]}}"#
+    )
+}
+
+/// Enqueue one refund and apply THAT item — the queue keeps every previous
+/// item pending, so `remove(0)` would re-apply the oldest one.
+fn apply(store: &Store<'_>, queue: &SyncQueue, payload: &str) {
+    let enqueued = queue.enqueue(store, "refund_sale", payload).unwrap();
+    let item = queue
+        .list_pending(store)
+        .unwrap()
+        .into_iter()
+        .find(|i| i.id == enqueued.id)
+        .expect("the enqueued item must be pending");
+    queue.apply_remote(store, &item).unwrap();
+}
+
+/// (stock units, loyalty points, lifetime spend in minor)
+fn effects(conn: &rusqlite::Connection) -> (i64, i64, i64) {
+    let stock = conn
+        .query_row(
+            "SELECT COALESCE(SUM(qty),0) FROM stock_summary WHERE item_id = 'P1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let points = conn
+        .query_row(
+            "SELECT points FROM loyalty_accounts WHERE id = 'acc-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let spent = conn
+        .query_row(
+            "SELECT total_spent_minor FROM customers WHERE id = 'C1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (stock, points, spent)
+}
+
+#[test]
+fn a_sale_held_refund_reverses_stock_loyalty_and_spend_once() {
+    let conn = setup();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    assert_eq!(effects(&conn), (0, 100, 1000));
+
+    // 400 of a 1000 sale = 40% of the 100-point award, and 400 off the spend.
+    apply(&store, &queue, &payload("ref-1", 400, 2));
+    assert_eq!(
+        effects(&conn),
+        (2, 60, 600),
+        "stock +2 units, 40 points reversed (round-half-up), spend 1000 -> 600"
+    );
+
+    // The receipt is the refunds row, so a re-delivery must move nothing.
+    apply(&store, &queue, &payload("ref-1", 400, 2));
+    assert_eq!(
+        effects(&conn),
+        (2, 60, 600),
+        "REFUND-ABSENT-SALE-REPLAY-01's sibling check: a sale-held refund must \
+         not apply its effects twice"
+    );
+}
+
+#[test]
+fn two_partial_refunds_reverse_the_award_and_the_spend_exactly() {
+    let conn = setup();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+
+    apply(&store, &queue, &payload("ref-a", 400, 2));
+    apply(&store, &queue, &payload("ref-b", 600, 3));
+
+    // 40 + 60 points, 400 + 600 spend, 2 + 3 units. The cap is the award, so
+    // the second reversal is 60 and not the same 100 again.
+    assert_eq!(
+        effects(&conn),
+        (5, 0, 0),
+        "the two halves of a full refund must reverse 100 points and 1000 spend \
+         between them, not repeat the proportion against the remaining award"
+    );
+}
+
+#[test]
+fn a_refund_beyond_the_sale_total_cannot_drive_the_counters_negative() {
+    // The sync lane replays a refund the ORIGINATOR accepted and deliberately
+    // does not re-derive the over-refund bounds (see the doc comment on
+    // `apply_refund_with_sale_in_tx`). So the counters must clamp at zero on
+    // their own: points and lifetime spend go to 0 and stay there, while the
+    // unit credit still happens — the stock effect is the applier's own duty.
+    let conn = setup();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+
+    apply(&store, &queue, &payload("ref-a", 400, 2));
+    apply(&store, &queue, &payload("ref-over", 5000, 1));
+
+    assert_eq!(
+        effects(&conn),
+        (3, 0, 0),
+        "an over-sized refund clamps points and spend at 0 rather than          running them negative"
+    );
+}
