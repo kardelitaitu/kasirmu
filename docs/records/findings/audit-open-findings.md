@@ -6963,7 +6963,7 @@ removed one; `migrate` has the same shape and was left alone.
 **Evidence (measured 2026-12-22).** `stock_at_locations` (`crates/kasirmu-core/src/db/sales_checkout.rs:22-60`) read
 `SELECT COALESCE(qty, 0) FROM stock_summary …` and nothing else, while the product list COALESCEs onto legacy `inventory.qty`
 (`products_crud.rs:60`) and `adjust_stock_at_location_with_reason` reads through `legacy_aware_location_qty`
-(`products_stock_adjusting/adjust.rs:102`). With one `inventory` row (qty 5) and no `stock_summary` rows — the shape `kasir seed-demo` writes
+(`products_stock_adjust/adjust.rs:102`). With one `inventory` row (qty 5) and no `stock_summary` rows — the shape `kasir seed-demo` writes
 (65 products, 35 inventory rows, 0 summary rows, measured on `/tmp/r20/sd2.db`) — the availability read returned **0**: the till shows a shortfall
 for stock the catalog says the store owns.
 
