@@ -7250,3 +7250,23 @@ Tests: API lib 397 passed; kasirmu-cloud 445 passed; kasirmu-local-api 28 passed
 `CLI-RESTORE-GHOST-DB-01`. `open_for_command` sent `Restore` through `open_db`, which creates the database and its WAL sidecars, before `run_restore` validated the backup. So `restore --db /tmp/new.db --input /tmp/no-such-backup.db` exited 1 with "not a readable file" and left a 4 KiB ghost database behind. The same path created a destination for corrupt and newer-schema candidates before refusing them.
 
 The candidate is now validated read-only (`validate_candidate(...).into_result`) at the routing point, before `open_db`; `restore_from` repeats the check as its own line of defence. Pinned by `restore_with_an_invalid_candidate_creates_no_ghost_database`; CLI lib 200 passed. Commit `c5df1bd72`.
+
+## 2026-12-23 — round 138: a typo can no longer wedge a purchase order
+
+The PO form's SKU is a free-text field, and receiving resolves it with `product_id_by_sku(..)?.ok_or(NotFound)` in an
+all-or-nothing transaction. Nothing can edit a line afterwards, so one mistyped character made the whole PO permanently
+unreceivable — including its correct lines. The state was not corrupt, just unreachable: no command, no UI, no API path
+out of it.
+
+Creation is where the fix belongs, because it is the last moment the operator can still correct the number. Every line's
+SKU must now resolve against `products`, checked BEFORE the transaction opens, so a refusal writes nothing at all. The
+test asserts both halves: the error names the offending SKU, and both tables stay empty.
+
+Six fixtures did not seed the catalog product they referenced — which is the same defect from the other side, a test
+that never asked whether its SKU existed. Two more needed real repairs: one named a second SKU with no product row, and
+one used the product's *id* (`prod-po`) as its SKU, a mistake the new check caught on the first run.
+
+**Lesson.** "Unreceivable" is not a data-integrity failure, so no invariant monitor sees it. Ask of every terminal
+transition: is there a command that can undo a bad input on the way here? If not, validate at the only door that has one.
+
+Tests: core 3819 passed; kasirmu-bridge 1637 passed; kasirmu-api 397 passed.

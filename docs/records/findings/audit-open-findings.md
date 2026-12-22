@@ -8990,9 +8990,15 @@ already read `None` as "difference 0", so completion was the inconsistent half.
    `approved → received` writes the status with no stock and no `received_date`, and `received → approved` re-opens an order
    for a second stock post and a second payable (no unique `po_id` in `20260918_payables.sql:33-38`). IPC-only reachable
    today (`PurchaseOrdersScreen.tsx:228-275`).
-4. `PO-FREE-TEXT-SKU-01` — a line's SKU is an unchecked text input (`PurchaseOrderForm.tsx:273-280`); receiving resolves it
-   via `product_id_by_sku(...)? .ok_or(NotFound)` (`adjust.rs:200-205`), and no command can edit a line, so one typo makes
-   an approved PO permanently unreceivable and blocks its other lines.
+4. `PO-FREE-TEXT-SKU-01` — FIXED 2026-12-23 (`3c406ccaa`): creation now resolves every line's SKU against the catalog
+   (`purchase_orders.rs` `create_purchase_order`) and refuses an unknown one with a Validation that names the SKU, before
+   the transaction opens — so nothing is written and the operator can still correct the number, which is the last point
+   at which that is possible. Pinned by
+   `creating_a_po_with_an_unknown_sku_is_refused_before_it_can_wedge_receiving`, including the no-partial-write assertion.
+   Receiving still refuses an unresolvable SKU; the difference is that it is no longer reachable by typo. (Was:) a line's
+   SKU was an unchecked text input (`PurchaseOrderForm.tsx:273-280`); receiving resolved it via
+   `product_id_by_sku(...)?.ok_or(NotFound)` (`adjust.rs:200-205`), and no command could edit a line, so one typo made an
+   approved PO permanently unreceivable and blocked its other lines.
 5. `PO-RECEIVE-PAYABLE-UNATOMIC-01` — `ReceivePoModal.tsx:60` receives, `:66-77` then creates the payable; a zero-total PO
    (reachable: new lines seed `unit_cost_minor: 0`, `PurchaseOrderForm.tsx:61`) moves stock, then `create_payable` refuses
    `<= 0` (`payables.rs:69-72`) and the retry is blocked by the status gate (`purchase_orders.rs:383`), so the debt is lost
