@@ -8097,6 +8097,50 @@ removed), `pull_succeeds_when_the_queue_is_empty_and_the_anchor_is_recent` (the 
 direction), `pull_returns_410_for_an_unparseable_anchor_when_the_queue_is_empty`.
 `kasirmu-cloud` 441 passed / 46 ignored, clippy `-D warnings` clean.
 
+## SETTINGS-CONCURRENT-WRITE-DIVERGES-01 — two terminals editing one setting keep each other's value (`OPEN`, found 2026-12-22 round 43)
+
+**Status: OPEN — measured, pinned by a test, NOT fixed.** Recorded under the 0.0.42→0.0.43
+release freeze (only critical bug fixes); the fix below is behaviour + accessor work, not a
+one-line guard.
+
+**Defect.** The `settings.update` / `settings.change` arm (`platform/sync/src/queue.rs`, both the
+atomic and legacy paths) applies every delivered item on arrival. `IngestPolicy::RemoteSync`
+(`platform/core/src/settings/raw.rs:637`) decides only WHICH KEYS may travel (package refusals plus
+the peer-named hazard set) — it carries no ordering rule — and the payload itself
+(`SettingsUpdatePayload`) has no stamp; the only comparable value is the envelope `created_at`.
+Measured: A sets `pos.volume="from-a"` and B sets it `"from-b"` while both are offline, then one
+delivery each way lands. A ends on `"from-b"`, B ends on `"from-a"`, and no later cycle changes
+that: each side's own item comes back with a self-origin skip, and the other side's item is
+applied unconditionally. The two tills stay split until a THIRD write, and the newer edit
+(`"from-b"`, envelope 11:00:20 vs 11:00:10) does not win anywhere.
+
+**Why it is not ADR #21's problem.** The push-conflict resolver (`SyncQueue::apply_push_conflict`,
+ADR #21 version LWW / sale-status DAG / stock CRDT) only runs when two devices push the SAME item
+id at the same time. Two offline edits are two DISTINCT items, so the server stores both and
+nothing is ever flagged as a conflict — the divergence is produced by the pull arm, not by the
+resolver.
+
+**Blast radius.** Any setting a second terminal edits during a sync window: display and receipt
+preferences, and every operational default that lives in `settings` (which store name a till
+prints, which printer/volume it uses). No money moves; the tills simply disagree until someone
+notices.
+
+**Proposed fix (post-freeze; needs a product ruling on the ordering rule).** Store the winning
+ORIGIN stamp per key — on local set and on remote apply — and order by
+`(origin created_at, origin terminal_id)`, applying an item only when it sorts after the stored
+stamp, with the local write stamped with its own clock. Comparing origin stamps on both sides
+(never mixing an origin stamp with `settings.updated_at = now()` receive time) is what makes the
+outcome deterministic across peers; a clock-skewed owner still wins with a skewed stamp, but every
+terminal then picks the SAME winner. Alternative: carry an explicit stamp/version in the wire
+payload and key the receipt on the value write (`setting:<key>:<version>`), which also lets the
+existing effect ledger recognise a lost write.
+
+**Pinned behaviour.** `platform/sync/tests/settings_concurrent_pin.rs` asserts the current
+divergence (A=`"from-b"`, B=`"from-a"`, `value_a != value_b`) with a note to replace both
+assertions with convergence once the arm orders writes. The existing single-writer ordering tests
+(`platform/sync/tests/settings_apply.rs`) stay green — this gap is specifically the concurrent
+case.
+
 ---
 
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
