@@ -250,8 +250,20 @@ impl Store<'_> {
             //    (item_id, location_id) per ADR-18 migration 089's composite PK —
             //    without this, multi-location data silently collapses to one row at
             //    the canonical default UUID (ADR-19 §15 criterion 19-1).
+            // The FLOOR. `stock_movements` is the append-only, UNCONSTRAINED
+            // ledger (20261012's header: nothing stops it drifting from the
+            // rollup), so a negative aggregate CAN reach this statement — a
+            // replicated movement the wire minted, an out-of-order merge, or a
+            // legitimate oversell. The 20261012 backstop trigger refuses a
+            // negative WRITE to a location that has no `allow_negative_stock`
+            // binding, and `inventory.qty` carries an unconditional CHECK, so
+            // without this CASE the INSERT aborts, the daemon retains its pull
+            // anchor and re-runs the same failing rebuild on every tick: sync
+            // wedged by one row. Floor the DERIVED rollup instead and leave the
+            // ledger's truth where the variance report can still see it; a
+            // location whose binding opts into negatives keeps its value.
             let rebuild_sql = format!(
-                "INSERT INTO stock_summary (item_id, location_id, qty, updated_at) SELECT item_id, location_id, SUM(delta), ?{} FROM stock_movements WHERE item_id IN ({placeholders}) GROUP BY item_id, location_id",
+                "INSERT INTO stock_summary (item_id, location_id, qty, updated_at)                  SELECT m.item_id, m.location_id,                         CASE WHEN SUM(m.delta) < 0                                   AND NOT EXISTS (SELECT 1 FROM workspace_inventory_locations w                                                   WHERE w.location_id = m.location_id                                                     AND w.allow_negative_stock = 1)                              THEN 0 ELSE SUM(m.delta) END,                         ?{}                    FROM stock_movements m WHERE m.item_id IN ({placeholders})                   GROUP BY m.item_id, m.location_id",
                 n + 1
             );
             let rebuilt_rows = tx.execute(
@@ -263,8 +275,11 @@ impl Store<'_> {
             // 5. Rebuild the legacy `inventory` aggregate (single-PK preserved):
             //    sums ALL location deltas per product and pins location_id to the
             //    canonical default, matching how `adjust_stock_with_reason` writes.
+            // `inventory.qty` has an unconditional CHECK (qty >= 0) and no
+            // opt-in carve-out (the per-location rollup above is the only table
+            // that may hold a negative), so the aggregate floors at zero too.
             let agg_sql = format!(
-                "INSERT INTO inventory (product_id, location_id, qty, updated_at) SELECT item_id, ?{}, SUM(delta), ?{} FROM stock_movements WHERE item_id IN ({placeholders}) GROUP BY item_id ON CONFLICT(product_id) DO UPDATE SET qty = excluded.qty, location_id = excluded.location_id, updated_at = excluded.updated_at",
+                "INSERT INTO inventory (product_id, location_id, qty, updated_at)                  SELECT item_id, ?{}, MAX(SUM(delta), 0), ?{}                    FROM stock_movements WHERE item_id IN ({placeholders}) GROUP BY item_id                   ON CONFLICT(product_id) DO UPDATE SET qty = excluded.qty, location_id = excluded.location_id, updated_at = excluded.updated_at",
                 n + 1,
                 n + 2
             );

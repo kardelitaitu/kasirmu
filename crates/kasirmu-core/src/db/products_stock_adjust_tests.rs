@@ -530,6 +530,72 @@ fn receive_po_on_legacy_inventory_keeps_the_aggregate() {
 /// 60 and the following +5 write lands on 65. The exposure was the UPGRADE and
 /// EVAL path (stock predating ADR #6, or the demo seed at seed_demo.rs), not
 /// the default one — for any product created through the app the ledger SUM
+/// A movement the ledger accepts can still sum NEGATIVE — a replicated
+/// `stock.movement` the wire forged, an out-of-order merge, or a genuine
+/// oversell. The rollup tables refuse that write (20261012's backstop trigger
+/// and `inventory.qty >= 0`), so an aborting rebuild would retain the pull
+/// anchor and re-run the same failure every tick: sync wedged by one row.
+/// The derived rollup floors instead, and the ledger keeps the truth.
+#[test]
+fn a_negative_ledger_aggregate_floors_the_rollup_instead_of_wedging_the_rebuild() {
+    let conn = fresh();
+    let s = store(&conn);
+    let pid = seed_product(&conn, "SKU-FLOOR");
+    seed_location(&conn, "default", "Default");
+    // The product has NO inventory row: the healing predicate (inventory ahead
+    // of ledger) cannot fire, which is exactly the shape that used to abort.
+    conn.execute(
+        "INSERT INTO stock_movements (id, item_id, location_id, delta, reason, created_at) VALUES ('mv-forged', ?1, 'default', -5, 'x', '2025-01-01T00:00:00.000Z')",
+        params![pid],
+    )
+    .unwrap();
+
+    s.rebuild_stock_summary()
+        .expect("one wire-minted movement must not wedge every future pull");
+
+    assert_eq!(
+        inventory_qty(&conn, &pid).0,
+        0,
+        "the aggregate floors at zero"
+    );
+    let rows = summary_rows(&conn, &pid);
+    assert!(
+        rows.iter().all(|(_, qty)| *qty >= 0),
+        "no derived row may be negative, got {rows:?}"
+    );
+    // The ledger keeps the truth it was given: the derived view is floored, not
+    // the movement.
+    let ledger: i64 = conn
+        .query_row(
+            "SELECT SUM(delta) FROM stock_movements WHERE item_id = ?1",
+            params![pid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ledger, -5);
+}
+
+/// The sibling shape: a STOCKED product with a forged negative movement is
+/// healed by the compensating `legacy-backfill` row (inventory 50 > ledger
+/// -999999, step 1 fires), so the stock survives the rebuild rather than
+/// flooring.
+#[test]
+fn a_forged_negative_movement_against_stocked_inventory_keeps_the_stock() {
+    let conn = fresh();
+    let s = store(&conn);
+    let pid = seed_product(&conn, "SKU-KEEP");
+    seed_location(&conn, "default", "Default");
+    seed_legacy_inventory(&conn, &pid, 50);
+    conn.execute(
+        "INSERT INTO stock_movements (id, item_id, location_id, delta, reason, created_at) VALUES ('mv-forged', ?1, 'default', -999999, 'x', '2025-01-01T00:00:00.000Z')",
+        params![pid],
+    )
+    .unwrap();
+
+    s.rebuild_stock_summary().unwrap();
+    assert_eq!(inventory_qty(&conn, &pid).0, 50);
+}
+
 /// already equals inventory and there is nothing to heal.
 #[test]
 fn rebuild_after_ledger_short_opening_stock_keeps_the_unbacked_units() {
