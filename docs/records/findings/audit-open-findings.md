@@ -8246,6 +8246,8 @@ into one number stamped with a single currency — a wrong total, not a styling 
   currency (`salesReportPrint.ts`); see `REPORT-PRINT-SUMMED-CURRENCIES-01`.
 - `ui/src/features/analytics/analytics-data.ts:643-647` buckets by day only; `RevenueCard.tsx:27,39` and
   `RevenueTrendChart.tsx:26` then sum the buckets into a workspace-currency KPI.
+- `ui/src/features/sales/widgets/HourlyHeatmapWidget.tsx` — FIXED in round 116 (`a67653df1`): one grid per
+  currency, each formatted with its own code.
 - `ui/src/features/sales/widgets/RevenueLineChartWidget.tsx` — FIXED in round 115 (`b9d2441ab`): one series per
   currency, each formatted with its own code, and the header total joined per currency.
 - `ui/src/features/sales/widgets/CategoryPieChartWidget.tsx` — FIXED in round 114 (`8a004b685`): one donut per
@@ -8258,7 +8260,7 @@ into one number stamped with a single currency — a wrong total, not a styling 
   total sums per currency and the selected-category share divides by its own currency's total
   (`dashboardCategoryTotals.ts::sumRowsByCurrency` / `shareWithinCurrency`).
 - `ui/src/features/analytics/cards/PaymentsCard.tsx:29`,
-  `HourlyHeatmapWidget.tsx:124-131`, `analytics-data.ts:447-477` and
+ `analytics-data.ts:447-477` and
   `:669-694`.
 - Verified clean in the same pass: `ui/src/types/domain.ts`, `ui/src/features/reports/revenueTotals.ts`,
   `MenuEngineeringScreen.tsx`, `InventoryReportScreen.tsx`, `shared/useMoney.ts`, `CategoryCard.tsx`,
@@ -8326,6 +8328,12 @@ bucket rather than summing `summary`.
 **Proof.** `init_db_refuses_to_reseed_an_already_initialised_store` in `crates/kasirmu-cli/src/commands_tests.rs` — RED: the second run returned `Ok` and reset the name/currency; GREEN after, leaving both untouched. `cargo test -p kasirmu-cli --lib` → 193 passed; clippy clean; rustfmt clean.
 
 **Commit:** `be3dec251` — fix(cli): refuse to re-seed an already initialised store (2 files, +59).
+
+**Update (round 116):** `HourlyHeatmapWidget.tsx` no longer belongs on this list — it keyed cells by day/hour
+across currencies, so a USD row could replace an IDR row in the same slot and the tooltip formatted it in the
+workspace code; it now renders one grid per currency, proven RED by collapsing the grouping. The separate
+`analytics-data.ts:447-477` `heatTotals` reduction remains listed: it is the analytics feature's own aggregation,
+not this widget's.
 
 **Update (round 115):** `RevenueLineChartWidget.tsx` no longer belongs on this list — it drew one series over
 per-(date, currency) rows (two points under one MM-DD label) and formatted the y-axis in the workspace code; it now

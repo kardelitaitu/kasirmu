@@ -6909,3 +6909,21 @@ While asserting the header I hit a real inconsistency I am NOT fixing: `fmtWidge
 `Intl.NumberFormat('en', …)`, so IDR renders "IDR 100,000" in these canvas widgets while every other screen renders
 "Rp 100.000". That is recorded as `WIDGET-IDR-INTL-LABEL-01` with the exact lines, because choosing the locale
 source is a presentation decision across four widgets, not a bug I should silently decide.
+
+## Round 116 (2026-12-23, ~01:02 +07) — the heatmap cell that kept whichever currency arrived last
+
+The last widget member, and a quieter defect than the line chart's: `get_hourly_heatmap` emits a row per
+`(day, hour, currency)`, and the widget mapped each row to a cell keyed by day/hour. Two currencies in the same
+slot meant the later row **overwrote** the earlier one, and the surviving value was formatted with the workspace
+code — so a busy USD hour could silently erase a busier IDR hour, and the tooltip called whatever remained rupiah.
+
+One grid per currency now, each with its own formatter and code label when there are several. RED proven by
+collapsing the grouping to a single grid in place: `to have a length of 2 but got 1`. `fix(ui)` `a67653df1`, 8/8
+widget tests green, eslint clean.
+
+The list's other heatmap entry (`analytics-data.ts:447-477`, `heatTotals`) stays OPEN on purpose: that reduction
+sits in the analytics *cards*, sums per currency only to normalise intensity, and its tooltip money is a separate
+surface with a separate reader. Fixing it here would have closed a row I had not measured.
+
+With this the sales-dashboard widget set is currency-clean: daily total, category pie, revenue line and heatmap all
+split by currency, each proven with a RED that fails when the split is removed.

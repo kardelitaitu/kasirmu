@@ -3680,3 +3680,17 @@ Next unit: `HourlyHeatmapWidget.tsx:124-131`, now the last member on the list. I
 (`analytics-data.ts:447-477`) deliberately sums per currency for the intensity normalisation (documented), so the
 question is only whether the tooltip's money can be per-currency without disturbing that normalisation — the same
 split between "geometry needs one number" and "label must not lie" that the pie widget forced.
+
+### Round 116 — REPORT-MIXED-CURRENCY-SUMS-01 (HourlyHeatmapWidget member fixed)
+
+Rows arrive per `(day, hour, currency)`; the widget keyed cells by day/hour, so a second currency in the same slot
+overwrote the first and the tooltip formatted the survivor in the workspace code. Now one grid per currency. RED by
+collapsing the grouping: `to have a length of 2 but got 1`. Commit `a67653df1`.
+
+The four sales-dashboard widgets (daily total, category pie, revenue line, hourly heatmap) are now all split per
+currency, each with a RED that fails when its split is removed.
+
+Next unit: the analytics *cards* feature, which is a different reader of the same family —
+`analytics-data.ts:447-477` (`heatTotals`, per-currency sums for intensity only) and `:643-647` (`loadRevenue`
+buckets by day across currencies before `RevenueCard`/`RevenueTrendChart` sum again). Read both before choosing:
+the intensity reduction may be correct as-is while the KPI that reads its total is not.
