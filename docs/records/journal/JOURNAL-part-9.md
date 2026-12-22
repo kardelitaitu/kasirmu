@@ -6730,3 +6730,19 @@ and `REPORT-DAY-BUCKET-DIVERGENCE-01` (store-local day vs `created_at::date`; on
 
 Lesson: a doc comment that says "mirrors X" is a CLAIM to test, not a description. This one was half-true for
 months and every reader trusted it.
+
+## Round 106 (2026-12-23, ~00:30 +07) — the tenant was bound, then ignored
+
+Last round's PG sweep left an asymmetry standing: the local cost lookup had no tenant filter. It turned out to be
+worse than an asymmetry — `insert_sale_line` receives `tenant_id` and uses it on the INSERT, then looks the
+product up by SKU alone, with no `ORDER BY`. Under `UNIQUE (tenant_id, sku)` that means two tenants' identical
+SKU and the planner decides whose cost gets frozen, permanently.
+
+RED with an explicit pair: 1200 under `default`, 2500 under `tenant-b`, and a `tenant-b` sale froze 1200.
+
+Fix `00b26623f`: same-tenant row first (`ORDER BY (tenant_id = ?2) DESC, id LIMIT 1`), deterministic tiebreak,
+and a legacy file still resolves its cost. Full core lib 3802 passed, clippy clean.
+
+Note for the next reader: the PG side is STRICTLY tenant-filtered and the local side is not, on purpose — PG's
+products are always tenant-stamped, while dropping a pre-tenancy local row would zero a margin rather than fix
+one. That difference is deliberate and now stated in the code.

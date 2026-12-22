@@ -3541,3 +3541,13 @@ Next unit: the PG sale-cost lookup's remaining asymmetry — SQLite's `WHERE sku
 (`crates/kasirmu-core/src/db/sales.rs:237-240`) while PG filters by tenant (`pg/sales.rs:146-147`). On a file
 carrying two tenants' identical SKU the local terminal freezes the FIRST row's cost with no ORDER BY. That is a
 local defect to pin, and it is reachable only under the per-tenant unique rebuild.
+
+### Round 106 — SALE-COST-LOOKUP-IGNORES-TENANT-01 (fixed)
+
+The tenant was passed in and then ignored by the lookup. Fixed deterministically, RED first. The remaining
+open question in this family is the CLOUD side of the same value: PG has no tenant-filtered fallback for a
+legacy row, which is now a documented deliberate difference rather than an unexplained one.
+
+Next unit: the two OPEN twins from round 105 are policy calls, so take the next cheapest verifiable defect —
+the day-bucketing divergence's LOCAL half (does `reports/revenue.rs` handle a location with no offset, and does
+its `DATE(...)` agree with the sale's own `created_at` zone?). Pin whatever it does before touching the cloud.

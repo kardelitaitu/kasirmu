@@ -7947,3 +7947,30 @@ day's `total_minor` differs by the whole sale.
 **Why it is not fixed here.** Choosing which zone a cloud report *should* use (store-local vs UTC vs the
 viewer's) is an owner decision: the local behaviour is the store's day, the cloud's is the server's. Recorded
 with the concrete pair rather than guessed at.
+
+---
+
+## SALE-COST-LOOKUP-IGNORES-TENANT-01 — a multi-tenant file froze the wrong tenant's cost (FIXED `00b26623f`)
+
+**Found:** 2026-12-23, round 106 — the asymmetry the previous round's sweep left standing, then proven RED.
+
+**Class:** missing predicate + unordered pick. `insert_sale_line` was handed the sale's tenant and used it for
+the INSERT, but its product lookup was `SELECT cost_minor, id, name, category_id FROM products WHERE sku = ?1`
+(`crates/kasirmu-core/src/db/sales.rs`) — no tenant filter and no `ORDER BY`.
+
+**Trigger.** The 20260831 per-tenant unique rebuild makes `UNIQUE (tenant_id, sku)` — two tenants' identical SKU
+in one file is legal. A sale for tenant B then froze whichever row the b-tree yielded first, so tenant A's cost
+could be snapshotted onto B's line permanently, and COGS/margin for both tenants was wrong from then on. The PG
+writer filters by tenant (`crates/kasirmu-api/src/pg/sales.rs`), so the two layers also disagreed.
+
+**Measured.** `LATTE` cost 1200 under `default`, 2500 under `tenant-b`; a `tenant-b` sale of 1 froze **1200**
+(RED: `left: Some(1200), right: Some(2500)`).
+
+**Fix.** `WHERE sku = ?1 ORDER BY (tenant_id = ?2) DESC, id LIMIT 1`. A same-tenant row always wins; the id
+tiebreak replaces an unordered pick with a deterministic one; and a file written before tenancy still resolves a
+cost rather than losing it (the strict PG filter is right for PG, where products are always tenant-stamped, but
+dropping a legacy local cost would silently zero a margin).
+
+**Regression test.** `a_multi_tenant_file_freezes_the_cost_of_the_sale_s_own_tenant`
+(`crates/kasirmu-core/src/db/sales_tests.rs`). `db::sales` 208/208, full core lib **3802 passed**, 1 ignored;
+clippy `--all-targets` clean.
