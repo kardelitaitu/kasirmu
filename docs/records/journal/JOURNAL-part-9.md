@@ -7501,3 +7501,10 @@ renders as global all/all, so a corrupt assignment looked like a promotion to wh
 reading the staff screen — while the gates deny it. The map now reports the unreadable ids and
 the DTO says `unreadable` with every scope flag false. Mutation-checked (`left: "global"`).
 Core 3842, bridge 1646. Commit `c429ec74b`.
+
+## 2026-12-23 — round 81: `0` meant "no ceiling"
+
+`CREDIT-LIMIT-UNREADABLE-MEANS-UNLIMITED-01`. The typed getter read an unparsable
+`credit.max_limit` as `0`, and `0` is what the checkout treats as "no limit" — a corrupt row
+removed the ceiling. Policy getters now refuse unreadable values (absent still means `0`).
+Core 3843, platform-core 4. Commit `84e0a8c79`.

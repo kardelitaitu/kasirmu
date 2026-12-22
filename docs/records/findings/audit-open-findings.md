@@ -9456,6 +9456,27 @@ role that grants `staff:read` + `staff:read_identity`, corrupts the stored blob,
 refusal AND that the user keeps the role they had (red before: the assignment succeeded). The
 sibling `assign_role_guarded_denies_incomplete_profile` still passes. Full core lib **3840 passed**.
 
+## `CREDIT-LIMIT-UNREADABLE-MEANS-UNLIMITED-01` — a corrupt limit lifted the ceiling (FIXED `84e0a8c79`)
+
+`platform/core/src/settings/typed.rs::get_credit_max_limit` parsed the stored value with
+`.and_then(|v| v.parse().ok()).unwrap_or(0)`, and `0` is the value the checkout reads as "no
+ceiling" (`if max_limit_minor > 0`). One corrupt or hand-edited settings row therefore removed
+unsecured-credit enforcement for the whole store — silently, in the direction that extends
+credit.
+
+Fix: an unreadable value is `PlatformError::Internal` naming the key and the raw text; only a
+genuinely absent row still means `0`. The checkout now refuses the credit sale until the
+setting is repaired, which is the loud, safe failure.
+
+Evidence: `credit_checkout_refuses_when_the_stored_limit_cannot_be_read` — with
+`credit.max_limit = '5,000'` a 9,000,000 credit sale was accepted before the change and is
+refused after it; the three neighbouring credit tests unchanged. Core lib **3843 passed**,
+platform-core **4 passed**.
+
+Not changed, deliberately: the three receipt-margin getters use the same silent fallback, but
+a corrupt margin means a wrong print offset, not a lifted money rule — recorded here rather
+than fixed in a money commit.
+
 ## `CREDIT-LIMIT-ANONYMOUS-BYPASS-01` — the credit ceiling was never applied to a sale with no customer (FIXED `de164f9b9`)
 
 The outstanding-credit query in `sales_checkout.rs` attributed existing balance by exactly two
