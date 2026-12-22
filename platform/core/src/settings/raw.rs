@@ -289,9 +289,17 @@ impl Settings {
 
     /// Get the latest version number for a `(key, terminal_id)` pair.
     ///
-    /// Returns `None` if no deltas exist for that pair. Used by shared
-    /// settings cards to detect concurrent edits (compare known version
-    /// against the stored version before writing).
+    /// Returns `None` if no deltas exist for that pair.
+    ///
+    /// NO SYNC CONSUMER today, deliberately: the version is per
+    /// `(key, terminal_id)`, so it orders one terminal's own successive writes
+    /// and cannot order two terminals' concurrent edits — which is why a
+    /// settings delta travels as a key/value pair with no version on the wire.
+    /// The readers that exist are the credential-delta scrub CLI and the tests;
+    /// no IPC command exposes this yet. A future shared-card "someone else
+    /// changed this" surface must compare this version against the one it read
+    /// BEFORE writing, and a cross-terminal conflict still needs the origin
+    /// stamp described in `SETTINGS-CONCURRENT-WRITE-DIVERGES-01`.
     pub fn get_version(
         conn: &Connection,
         key: &str,
