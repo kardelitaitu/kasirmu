@@ -6165,3 +6165,20 @@ Both arms also discarded every `tx.execute` error and the `tx.commit()` result w
 Controlled RED by restoring the old body (text priority, swallowed errors, `Ok(batch.len())`): all four failed — the stored priority read failed, replay reported 1 inserted, and the failing insert/commit tests expected `Err` but got `Ok`.
 
 **Verification.** `cargo test -p kasirmu-core --lib -- db::offline::tests` → 89 passed / 0 failed; `cargo check -p kasirmu-app -p kasirmu-mobile --all-targets` finished; `rustfmt --check` clean on all five files.
+
+## PRUNE-PG-FAILOPEN-01 — a failed membership check ran the PG retention sweep unscoped, and the sent_reports sweep swallowed scope, delete and commit errors (`CLOSED 2026-12-22`, landed in `9aa6250df`, added 2026-12-22 round 21)
+
+**Defect.** [prune.rs](apps/cloud-server/src/prune.rs) is the hourly Postgres retention cycle. Post-cutover the app connects as `oz_app` (FORCE RLS), so the global cross-tenant sweep must `SET LOCAL ROLE oz_email_discovery` first. Both sweeps checked membership with `.unwrap_or(false)` on the `SELECT EXISTS(...)` query, so a failed membership read silently took the unscoped branch — where RLS hides every row and the prune deletes nothing while reporting success (the flat retention counter is the only symptom):
+
+- `offline_queue` and `sent_reports` sweeps both read membership through `.unwrap_or(false)` (pre-fix `prune.rs:245-257`, `:329-341`).
+- The `offline_queue` sweep swallowed the `SET LOCAL ROLE` refusal (`break` out of the batch loop, still reporting a completed cycle), and both `tx.commit()` calls on the idle/delete paths discarded their error (`let _ =`, pre-fix `:284`, `:355`).
+- The `sent_reports` sweep swallowed its `SET LOCAL ROLE` refusal with `let _ =` (`:343`) and then ran the unscoped DELETE, discarding the DELETE error (count → 0) and the commit error (`:355`).
+- Every acquire/transaction failure only `error!`-logged and `return`ed `()`, so the hourly loop could not distinguish a failed cycle from an empty one.
+
+**Fix.** `run_prune_cycle_pg` now returns `Result<(), String>`; every acquire, transaction begin, membership check, `SET LOCAL ROLE`, select, delete and commit failure is propagated with a phase prefix ("offline_queue:" / "sent_reports:") and the loop in `start_prune_loop_pg` logs the `Err` and retries next tick ([prune.rs](apps/cloud-server/src/prune.rs):219). The membership + role-scope sequence is one shared helper `scope_to_discovery_role(tx, phase)` used by both sweeps ([prune.rs](apps/cloud-server/src/prune.rs):244).
+
+**Proven** ([prune_tests.rs](apps/cloud-server/src/prune_tests.rs), `pg-tests`):
+- `pg_integration_prune_fails_closed_when_membership_check_cannot_run` — a session-local temp table shadows `pg_auth_members` so the membership query raises `column m.roleid does not exist`; the cycle must be `Err` and the seeded old `sent_reports` claim must survive. Controlled RED against the old `.unwrap_or(false)` body: returned `Ok(())`.
+- `pg_integration_prune_fails_closed_when_set_local_role_is_refused` — a throwaway DB with a probe role granted `oz_email_discovery ... WITH SET FALSE` (membership row present, `SET LOCAL ROLE` refused); the cycle must be `Err` naming "failed to scope to oz_email_discovery", and the seeded old claim must survive. Controlled RED against the old code: returned `()`.
+
+**Verification.** `cargo test -p kasirmu-cloud --bin kasirmu-cloud --features pg-tests -- prune::tests` → 9 passed / 0 failed; `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 428 passed / 0 failed / 44 ignored; `cargo check -p kasirmu-cloud --all-targets` finished; `rustfmt --check` clean on both files.

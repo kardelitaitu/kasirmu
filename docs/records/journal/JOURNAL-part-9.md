@@ -5808,3 +5808,28 @@ restored: all four failed.
 files.
 
 **Commit:** `6b6211ed4` — fix(sync): apply replicated CRDT deltas with numeric priority and error propagation (5 files, +216/−37).
+
+## 2026-12-22 — PRUNE-PG-FAILOPEN-01: PG prune cycle failed closed on membership, scope, delete and commit errors
+
+**Problem:** the hourly Postgres retention cycle checked `oz_email_discovery` membership with
+`.unwrap_or(false)`, so a failed membership read silently took the unscoped branch — post-cutover
+(oz_app + FORCE RLS) that sees zero rows and deletes nothing while reporting success. The
+`sent_reports` sweep also swallowed `SET LOCAL ROLE`, DELETE and commit errors with `let _ =`
+and still returned a completed cycle; the `offline_queue` sweep swallowed its commit error and
+`break`ed on a refused role scope.
+
+**Solution:** `run_prune_cycle_pg` returns `Result<(), String>`; every acquire, begin, membership,
+scope, select, delete and commit failure is propagated with a phase prefix, and the hourly loop
+logs the error and retries next tick. Membership + `SET LOCAL ROLE` is one shared helper
+`scope_to_discovery_role`.
+
+**Tests:** two new `pg-tests` in `prune_tests.rs`: a temp-table shadow of `pg_auth_members` that
+fails the membership query, and a probe role granted `oz_email_discovery WITH SET FALSE` that
+makes `SET LOCAL ROLE` refuse. Both assert `Err` and that the seeded old claim survives.
+Controlled RED against the old body: `Ok(())` and `()` respectively.
+
+**Verification:** `cargo test -p kasirmu-cloud --bin kasirmu-cloud --features pg-tests -- prune::tests`
+→ 9 passed / 0 failed; `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 428 passed / 0 failed /
+44 ignored; `cargo check -p kasirmu-cloud --all-targets` finished; rustfmt clean.
+
+**Commit:** `9aa6250df` — fix(cloud): fail closed on prune membership, scope, delete and commit errors (2 files, +305/−104).
