@@ -6298,3 +6298,21 @@ So the deliverable became the guard instead: product and user key-set tests deri
 **Proof.** New test `run_init_db_is_one_transaction` (`commands_tests.rs:508`): `BEFORE INSERT ON users` abort trigger, requires `Err`, asserts `settings`/`roles`/`users` all have 0 rows. RED against the old code: `settings kept 10 row(s) from an init-db that failed — init-db is not atomic`; GREEN after. `cargo test -p kasirmu-cli --lib run_init_db` 7 passed; full `--lib` 180 passed; clippy and fmt clean.
 
 **Remaining risks / follow-ups:** the write-transactions `--callers`/`--chains` entry for `run_init_db` should drop on the next census; the other 10 no-tx call sites are other lanes' findings.
+
+### Round 81 — three audit doors, and the ordering the chain cannot represent
+
+Round 80's lesson was that a census beats a hunch, so this round started with one: `INSERT INTO audit_log` in production code returns four sites, and exactly one of them writes `previous_hash`/`hash`. The other three hand-roll the eight legacy columns — both refund paths and the sync replayer.
+
+That matters because the verifier walks `WHERE hash != ''`, a filter that exists to grandfather pre-chain rows. A refund's audit row is born with `hash = ''`, so the walk **skips** it: an operator can edit or delete the audit record of a money refund and `verify_audit_chain` still answers `is_valid: true`. It is `TOPOLOGY-AUDIT-02` again, through a different door.
+
+The pin failed exactly as predicted: `left: 2, right: 1` — one refund wrote two audit rows, one invisible.
+
+Then routing them through `Store::log_audit_in_tx` failed the *other* assertion, and that turned out to be the more interesting defect: `is_valid: false`, broken at the refund row. `insert_audit` links each entry to its predecessor in `(created_at, id)` order and the verifier walks the same order, so an entry stamped earlier than a row already written in the same transaction lands **in the middle** of the chain. The stock deductions write `stock.adjust` first with `AuditEntry::new`; `refund.created_at` was stamped when the `Refund` value was built, microseconds *before* that. So chaining the row with its business timestamp would have reported tampering on an honest refund — a repair that made the product worse than the invisibility it replaced.
+
+Using `AuditEntry::new` for both refund rows fixes it: the entry takes the write moment, which is the ordering the chain understands, and it is what every other writer already does. The invariant is now written at the call site, because it is not obvious and it is not enforced anywhere.
+
+**Red → Green.** `left: 2, right: 1` → `is_valid: true, total_checked: 2`. The legacy-fallback test gained the same chain assertion so the second door is pinned. `cargo test -p kasirmu-core --lib` → 3775 passed / 0 failed; scoped clippy `-D warnings` clean; `rustfmt --edition 2024 --check` clean.
+
+**Commit:** `e3de27e8a` — fix(core): route refund audit rows through the hash chain (3 files, +130/−33).
+
+**Left open on purpose:** `platform/sync/src/queue/appliers.rs:683` is still unchained. Replay writes a remote event with the event's own backdated timestamp — the one case the `(created_at, id)` ordering cannot represent. Chaining it would break the chain at its own row; today it is invisible instead, which is not a false alarm at least. It needs a ruling (reject backdated entries, or order the walk by insertion) before it can be repaired.

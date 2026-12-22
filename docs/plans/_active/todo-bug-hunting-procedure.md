@@ -3214,3 +3214,19 @@ resolve, resolved", which is a floor, not a certificate.
 **Commits.** `461ec7af2` — test(cloud): pin every snapshot section to the wire contract's key set (+163/−37). `1b796ddea` — docs(checks): re-point the conflict-detection citation my added lines had shifted (`:1608` → `:1734`; the gate passed on the stale coordinate because a non-blank line is all it checks).
 
 **Next unit.** `TOP-PIN-01` still needs the owner's ruling. Otherwise the desktop/mobile `commands/updater.rs` pair has not been read as twins, and the typed importer's `SNAPSHOT_SCHEMA_VERSION` check has no counterpart on the core pull path (recorded as an observation, not yet a defect).
+
+### Round 81 (executed 2026-12-22) — the refund audit rows were outside the hash chain
+
+**Harvest.** A census, not a hunch: `INSERT INTO audit_log` in production code is four sites, and only `insert_audit` writes `previous_hash`/`hash`. Both refund paths and the sync replayer hand-rolled the eight legacy columns, so their rows are born with `hash = ''` — and `VERIFY_AUDIT_CHAIN_SQL` walks `WHERE hash != ''`, which SKIPS them rather than failing them. The refund's audit record could be edited or deleted with `verify_audit_chain` still reporting a clean log.
+
+**Red.** `a_refund_audit_row_is_visible_to_the_hash_chain_walk` failed with `left: 2, right: 1` (two rows written by one refund, one invisible).
+
+**Green.** Both writers now go through `Store::log_audit_in_tx`.
+
+**Second defect found by the fix.** Routing the rows through the chain turned the pin red again on `is_valid: false`: the chain links entries in `(created_at, id)` order, and `refund.created_at` predates the `stock.adjust` row written earlier in the same transaction, so the chained row landed in the middle of the chain. `AuditEntry::new` (the write moment) is the ordering the chain understands; the invariant is now documented at the call site.
+
+**Verify.** 3775 passed / 0 failed; scoped clippy `-D warnings` clean; `rustfmt --edition 2024 --check` clean. The legacy-fallback test carries the same chain assertion.
+
+**Commit.** `e3de27e8a` — fix(core): route refund audit rows through the hash chain (3 files, +130/−33).
+
+**Next unit.** `platform/sync/src/queue/appliers.rs:683` stays unchained by design decision, not oversight: replay stamps the event's own backdated timestamp, which the `(created_at, id)` chain cannot represent — it needs a ruling (reject backdated entries, or walk by insertion order). Otherwise `TOP-PIN-01` still needs the owner.
