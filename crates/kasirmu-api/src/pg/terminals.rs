@@ -41,23 +41,33 @@ pub async fn register_terminal(
             .await
             .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     }
-    tx.execute(
-        "INSERT INTO sync_terminals (terminal_id, secret_hash, label, tenant_id, created_at)
+    // CLOUD-TERMINAL-HIJACK-01 (PG twin of the SQLite guard in
+    // routes/terminals.rs): the update is conditional on the row already belonging
+    // to the same tenant, so re-registering another tenant's terminal id cannot
+    // rebind the row or replace its secret. `IS NOT DISTINCT FROM` keeps legacy
+    // NULL-tenant rows rotatable. Zero rows changed means the id is taken.
+    let written = tx
+        .execute(
+            "INSERT INTO sync_terminals (terminal_id, secret_hash, label, tenant_id, created_at)
          VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (terminal_id) DO UPDATE SET
             secret_hash = excluded.secret_hash,
-            label = excluded.label,
-            tenant_id = excluded.tenant_id",
-        &[
-            &terminal_id,
-            &secret_hash,
-            &label,
-            &tenant_id,
-            &now_rfc3339(),
-        ],
-    )
-    .await
-    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+            label = excluded.label
+         WHERE sync_terminals.tenant_id IS NOT DISTINCT FROM excluded.tenant_id",
+            &[
+                &terminal_id,
+                &secret_hash,
+                &label,
+                &tenant_id,
+                &now_rfc3339(),
+            ],
+        )
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    if written == 0 {
+        tx.rollback().await.ok();
+        return Err(PgError::Conflict);
+    }
     tx.commit()
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;

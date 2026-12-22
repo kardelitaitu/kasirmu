@@ -193,15 +193,37 @@ pub async fn register_terminal_handler(
     }
 
     let db = state.db.lock().await;
+    // CLOUD-TERMINAL-HIJACK-01: the conflict key is the bare `terminal_id`, so an
+    // unconditional DO UPDATE let ANY tenant re-register another tenant's terminal
+    // and rewrite both its `tenant_id` and its `secret_hash` — the victim's next
+    // client-credentials mint then 401'd while the attacker held the row. The
+    // update is now conditional on the row already belonging to the same tenant
+    // (`IS`, so legacy NULL-tenant rows still rotate); zero rows changed means
+    // somebody else owns that id, which is a 409, not a silent take-over.
     let result = db.execute(
         "INSERT INTO sync_terminals (terminal_id, secret_hash, label, tenant_id)
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(terminal_id) DO UPDATE SET
             secret_hash = excluded.secret_hash,
-            label = excluded.label,
-            tenant_id = excluded.tenant_id",
+            label = excluded.label
+         WHERE sync_terminals.tenant_id IS excluded.tenant_id",
         rusqlite::params![terminal_id, secret_hash, label, body.tenant_id],
     );
+
+    if matches!(&result, Ok(0)) {
+        tracing::warn!(
+            terminal_id,
+            "refused to re-bind a terminal id that another tenant owns"
+        );
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "terminal_id_in_use",
+                "message": "this terminal id is registered to another tenant",
+            })),
+        )
+            .into_response();
+    }
 
     match result {
         Ok(_) => {

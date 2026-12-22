@@ -103,6 +103,77 @@ async fn register_terminal_is_open_when_no_admin_key() {
 }
 
 #[tokio::test]
+async fn register_terminal_refuses_to_rebind_another_tenants_terminal() {
+    // CLOUD-TERMINAL-HIJACK-01. The upsert's conflict key was the bare
+    // `terminal_id`, so re-registering a terminal id that another tenant owns
+    // rewrote that row's secret hash and tenant_id: the victim's next
+    // client-credentials mint 401'd, and the row now belonged to the attacker.
+    let state = state_with_admin_key(Some("sekret"));
+
+    let acme = RegisterTerminalRequest {
+        terminal_id: "term-1".into(),
+        label: Some("Acme counter".into()),
+        tenant_id: Some("acme".into()),
+    };
+    let first = register_terminal_handler(
+        State(state.clone()),
+        admin_headers(Some("sekret")),
+        Json(acme),
+    )
+    .await
+    .into_response();
+    assert_eq!(first.status(), StatusCode::OK);
+    let acme_secret = device_secret_from(first).await;
+
+    let evil = RegisterTerminalRequest {
+        terminal_id: "term-1".into(),
+        label: Some("Hijack".into()),
+        tenant_id: Some("evil".into()),
+    };
+    let taken = register_terminal_handler(
+        State(state.clone()),
+        admin_headers(Some("sekret")),
+        Json(evil),
+    )
+    .await
+    .into_response();
+    assert_eq!(
+        taken.status(),
+        StatusCode::CONFLICT,
+        "a terminal id owned by another tenant must not be re-bound"
+    );
+
+    // The row still belongs to acme, with the secret acme was given.
+    let (tenant, label): (Option<String>, String) = {
+        let db = state.db.lock().await;
+        db.query_row(
+            "SELECT tenant_id, label FROM sync_terminals WHERE terminal_id='term-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(tenant.as_deref(), Some("acme"));
+    assert_eq!(label, "Acme counter");
+    assert!(!acme_secret.is_empty());
+
+    // The SAME tenant may still re-register, rotating its own secret.
+    let rotate = RegisterTerminalRequest {
+        terminal_id: "term-1".into(),
+        label: Some("Acme counter 2".into()),
+        tenant_id: Some("acme".into()),
+    };
+    let rotated = register_terminal_handler(
+        State(state.clone()),
+        admin_headers(Some("sekret")),
+        Json(rotate),
+    )
+    .await
+    .into_response();
+    assert_eq!(rotated.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn register_terminal_rejects_blank_terminal_id() {
     let body = RegisterTerminalRequest {
         terminal_id: "   ".into(), // whitespace-only → trims to empty
