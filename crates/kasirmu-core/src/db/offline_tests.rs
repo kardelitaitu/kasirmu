@@ -2225,7 +2225,11 @@ fn apply_crdt_delta_batch_is_idempotent_on_replay_and_does_not_clobber() {
     let conn = fresh();
     let s = store(&conn);
     let item = crdt_item("crdt-replay", SyncPriority::Normal);
-    assert_eq!(s.apply_crdt_delta_batch(&[item.clone()]).unwrap(), 1);
+    assert_eq!(
+        s.apply_crdt_delta_batch(std::slice::from_ref(&item))
+            .unwrap(),
+        1
+    );
 
     // The local row syncs in between replays.
     s.enqueue_offline(&item.action, &item.payload).unwrap();
