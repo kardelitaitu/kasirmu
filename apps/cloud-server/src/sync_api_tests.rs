@@ -2696,6 +2696,79 @@ async fn pull_null_since_never_expired() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
+/// An EMPTY queue plus a stale anchor must fail closed: the rows the client
+/// is missing may simply have been pruned, and an empty 200 would make the
+/// terminal believe it is current forever. There is no retained row to name,
+/// so the response carries no `oldest_available` and the client resyncs.
+#[tokio::test]
+async fn pull_returns_410_when_the_queue_is_empty_and_the_anchor_predates_retention() {
+    let state = SyncState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        snapshot_cache: SnapshotCache::new(),
+        rate_limiter: RateLimiterState::new(),
+        pg: None,
+        skip_push_validation: false,
+        tenant_count_cache: TenantCountCache::default(),
+    };
+    let app = test_router_with_state(state);
+
+    let stale = (chrono::Utc::now() - chrono::Duration::days(200)).to_rfc3339();
+    let req = authed_post("/api/sync/pull", &format!(r#"{{"since":"{stale}"}}"#), None);
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::GONE);
+    let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(json["error"], "anchor_expired");
+    assert!(
+        json.get("oldest_available").is_none(),
+        "nothing is retained to hand out: {json}"
+    );
+}
+
+/// The companion direction: an empty queue with a FRESH anchor proves the
+/// client is current (everything it could be missing is still inside the
+/// horizon), so it must not be pushed into a pointless resync.
+#[tokio::test]
+async fn pull_succeeds_when_the_queue_is_empty_and_the_anchor_is_recent() {
+    let state = SyncState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        snapshot_cache: SnapshotCache::new(),
+        rate_limiter: RateLimiterState::new(),
+        pg: None,
+        skip_push_validation: false,
+        tenant_count_cache: TenantCountCache::default(),
+    };
+    let app = test_router_with_state(state);
+
+    let recent = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
+    let req = authed_post(
+        "/api/sync/pull",
+        &format!(r#"{{"since":"{recent}"}}"#),
+        None,
+    );
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// A non-parseable anchor against an empty queue cannot be ordered against
+/// the horizon at all, so it takes the same fail-closed answer.
+#[tokio::test]
+async fn pull_returns_410_for_an_unparseable_anchor_when_the_queue_is_empty() {
+    let state = SyncState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        snapshot_cache: SnapshotCache::new(),
+        rate_limiter: RateLimiterState::new(),
+        pg: None,
+        skip_push_validation: false,
+        tenant_count_cache: TenantCountCache::default(),
+    };
+    let app = test_router_with_state(state);
+
+    let req = authed_post("/api/sync/pull", r#"{"since":"not-a-timestamp"}"#, None);
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::GONE);
+}
+
 #[tokio::test]
 async fn pull_rejects_malformed_json() {
     let app = test_router();

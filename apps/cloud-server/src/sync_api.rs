@@ -687,18 +687,39 @@ async fn pull_handler(
     // check when using a cursor (subsequent pages don't re-check anchor).
     if req.cursor.is_none()
         && let Some(ref since) = req.since
-        && let Some(oldest_ts) = store.oldest_created_at(tenant_id).await
-        && since.as_str() < oldest_ts.as_str()
     {
-        metrics::SYNC_ANCHOR_EXPIRED_TOTAL.inc();
-        return Err((
-            axum::http::StatusCode::GONE,
-            serde_json::json!({
-                "error": "anchor_expired",
-                "oldest_available": oldest_ts,
-            })
-            .to_string(),
-        ));
+        let oldest_ts = store.oldest_created_at(tenant_id).await;
+        // Two ways the anchor can be past retention. (a) Rows are retained but
+        // the anchor is older than the oldest one: the explicit, ordinary 410.
+        // (b) NOTHING is retained. An empty queue used to be read as "nothing
+        // new" and answered 200 — but the rows the client is missing may have
+        // been pruned (a peer pushed while it was away, and those rows aged
+        // out), so a stale anchor would silently skip them forever. Fail
+        // closed when the anchor predates the horizon; an empty queue with a
+        // fresh anchor still means genuinely nothing to pull.
+        match oldest_ts {
+            Some(oldest_ts) if since.as_str() < oldest_ts.as_str() => {
+                metrics::SYNC_ANCHOR_EXPIRED_TOTAL.inc();
+                return Err((
+                    axum::http::StatusCode::GONE,
+                    serde_json::json!({
+                        "error": "anchor_expired",
+                        "oldest_available": oldest_ts,
+                    })
+                    .to_string(),
+                ));
+            }
+            None if crate::prune::anchor_predates_retention(since) => {
+                metrics::SYNC_ANCHOR_EXPIRED_TOTAL.inc();
+                // No `oldest_available`: the queue holds nothing to hand out,
+                // so the client must resynchronise from scratch.
+                return Err((
+                    axum::http::StatusCode::GONE,
+                    serde_json::json!({"error": "anchor_expired"}).to_string(),
+                ));
+            }
+            _ => {}
+        }
     }
 
     // P-3: decode cursor if present. Format: "created_at|id".

@@ -17,7 +17,28 @@ use tokio::sync::Mutex;
 use tracing::{error, info};
 
 /// The retention horizon for sync data (P-1): 90 days.
-const RETENTION_DAYS: i64 = 90;
+pub(crate) const RETENTION_DAYS: i64 = 90;
+
+/// Does a pull anchor (`since`) predate the retention horizon?
+///
+/// The pull endpoint can prove a client is current only when it has retained
+/// rows to compare against. When the tenant's queue is EMPTY, rows the client
+/// would need may already have been pruned, so an anchor older than the
+/// horizon cannot be vouched for and must answer `410 anchor_expired`
+/// (fail closed). An anchor that is younger than the horizon proves every
+/// row it could be missing is still retained, so an empty queue really means
+/// "nothing new".
+///
+/// A non-parseable anchor is treated as expired: the same fail-closed
+/// direction, and the wire comparison elsewhere is lexical so a garbage
+/// anchor would otherwise sort above every real stamp.
+pub(crate) fn anchor_predates_retention(since: &str) -> bool {
+    let Ok(anchor) = chrono::DateTime::parse_from_rfc3339(since) else {
+        return true;
+    };
+    let cutoff = chrono::Utc::now() - chrono::Duration::days(RETENTION_DAYS);
+    anchor.with_timezone(&chrono::Utc) < cutoff
+}
 /// Rows deleted per batch, so neither backend holds a long DELETE transaction.
 const PRUNE_BATCH_SIZE: i64 = 500;
 
