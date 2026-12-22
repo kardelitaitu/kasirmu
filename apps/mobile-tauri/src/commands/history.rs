@@ -332,6 +332,11 @@ pub async fn export_eod_report_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<EodReport, AppError> {
+    // The bridge re-checks this permission (F-017); naming it here keeps the
+    // tablet command's gate visible to eodReportExportPermissionDrift, which
+    // pins the route/command token mismatch.
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::REPORTS_EXPORT).await?;
     let ctx = state.bridge_ctx();
     kasirmu_bridge::history::export_eod_report_scoped(&ctx, &session_token)
         .await
