@@ -187,6 +187,52 @@ describe('buildCompletedSaleReceipt', () => {
     expect(receipt.tax?.minorUnits).toBe(1000);
   });
 
+  it('CHARACTERISES the payment trust boundary: an under-total tender prints a paid-looking receipt', () => {
+    // RECEIPT-UNVERIFIED-PAYMENTS-01 (round 101), recorded rather than fixed: the
+    // builder prints whatever payments it is handed and never compares their sum to
+    // the total. The shell's `sufficient` gate is the only thing refusing a short
+    // tender (useTenderMath.ts:188-192), so a caller bug that passes an under-total
+    // cash row produces a receipt that reads as complete: TOTAL 47_000, CASH
+    // 40_000, no change line, no unpaid marker. `buildPreCheckoutBillReceipt` has
+    // that marker (payments: [], `isUnpaid`), this builder does not.
+    const receipt = buildCompletedSaleReceipt({
+      saleId: 'sale-uuid-1234',
+      saleTotal: makeMoney(47000),
+      completedSale: makeSaleDetail({ total: makeMoney(47000) }),
+      cartLines: [makeCartLine('Item', 1, 47000)],
+      cartCurrency: 'IDR',
+      fallbackTotalMinor: 47000,
+      payments: [makePayment('cash', 40000)],
+    });
+    expect((receipt.payments ?? []).reduce((sum, p) => sum + p.amount.minorUnits, 0)).toBe(40000);
+    expect(receipt.total.minorUnits).toBe(47000);
+    expect(receipt.outstandingBalance).toBeUndefined();
+  });
+
+  it('CHARACTERISES the subtotal fallback: a short read-back prints SUBTOTAL == TOTAL beside TAX', () => {
+    // RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01 (round 101), recorded rather than
+    // fixed because the right answer depends on the tax MODE and this builder is
+    // not told it. With the read-back's subtotal missing, the fallback prints the
+    // TOTAL as the SUBTOTAL, while the tax line still prints from taxTotal — so the
+    // paper reads SUBTOTAL 11_000 + TAX 1_000 = TOTAL 11_000, which is wrong by
+    // exactly the tax in exclusive mode and right in inclusive mode, where the tax
+    // sits inside the total. Pinned so a future fix has to change this test on
+    // purpose instead of silently re-arranging a receipt.
+    const sale = makeSaleDetail({ subtotal: undefined, taxTotal: makeMoney(1000), total: makeMoney(11000) }) as unknown as SaleDetail;
+    const receipt = buildCompletedSaleReceipt({
+      saleId: 'sale-uuid-1234',
+      saleTotal: makeMoney(11000),
+      completedSale: sale,
+      cartLines: [makeCartLine('Item', 1, 10000)],
+      cartCurrency: 'IDR',
+      fallbackTotalMinor: 11000,
+      payments: [makePayment('cash', 11000)],
+    });
+    expect(receipt.subtotal.minorUnits).toBe(11000);
+    expect(receipt.tax?.minorUnits).toBe(1000);
+    expect(receipt.total.minorUnits).toBe(11000);
+  });
+
   it('does not throw when the read-back omits total or taxTotal', () => {
     const sale = makeSaleDetail();
     const short = { ...sale, total: undefined, taxTotal: undefined } as unknown as SaleDetail;
