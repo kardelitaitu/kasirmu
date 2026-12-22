@@ -2183,3 +2183,70 @@ fn import_snapshot_refuses_a_tax_rate_above_the_authoring_ceiling() {
         .unwrap();
     assert_eq!(ok, 1);
 }
+
+// ── Forward progress: a non-advancing cursor must not spin the pull ────
+
+/// A server that hands back the cursor it was given would be re-fetched on
+/// every iteration; the engine must stop after the page instead of looping
+/// for ever. Without the guard this test times out (the mock never changes its
+/// cursor), which is exactly the failure a shop till would show: a sync cycle
+/// that never returns.
+#[tokio::test]
+async fn engine_stops_pulling_when_the_server_repeats_the_cursor() {
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+
+    let server_url = crate::test_helpers::spawn_stuck_cursor_server().await;
+    let db = migrations::fresh_db();
+    {
+        db.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at)
+             VALUES ('prod-coffee', 50, '2026-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let store = Store::new(&db);
+    let engine = SyncEngine::new(SyncConfig {
+        server_url,
+        api_key: None,
+    });
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        engine.run_sync_cycle(&store),
+    )
+    .await
+    .expect("the engine must stop on a non-advancing cursor instead of looping for ever");
+
+    assert!(
+        result.is_ok(),
+        "the page still applied and the cycle completes: {result:?}"
+    );
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        51,
+        "the page applied exactly once — the ledger absorbed any repeat"
+    );
+}
+
+#[test]
+fn cursor_stalled_is_true_only_for_a_repeated_non_null_cursor() {
+    assert!(
+        crate::cursor_stalled(Some("c1"), Some("c1")),
+        "the same cursor is a stall"
+    );
+    assert!(
+        !crate::cursor_stalled(Some("c1"), Some("c2")),
+        "a new cursor is progress"
+    );
+    assert!(
+        !crate::cursor_stalled(None, None),
+        "no cursor at all ends the stream; that is the caller's break, not a stall"
+    );
+    assert!(
+        !crate::cursor_stalled(Some("c1"), None),
+        "the server ending the stream is not a stall"
+    );
+}

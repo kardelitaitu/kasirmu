@@ -202,3 +202,55 @@ pub async fn spawn_status_migration_server(new_url: &str, status: u16) -> String
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     format!("http://localhost:{port}")
 }
+
+/// Spawn a mock server whose pull endpoint NEVER advances: it always returns
+/// the same single `stock.adjusted` page with the same non-null `next_cursor`,
+/// whatever cursor the client sent — the shape of a buggy proxy or a server
+/// that ignores `cursor`. Used to prove the engine's forward-progress guard.
+pub async fn spawn_stuck_cursor_server() -> String {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    async fn handle_push(
+        Json(items): Json<Vec<serde_json::Value>>,
+    ) -> Json<crate::transport::PushResponse> {
+        Json(crate::transport::PushResponse {
+            results: vec![crate::transport::PushOutcome::Accepted; items.len()],
+        })
+    }
+
+    async fn handle_pull() -> Json<crate::transport::PullResponse> {
+        let mut item = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"COFFEE","delta":1}"#,
+        );
+        item.id = "stuck-page-item".into();
+        item.created_at = "2026-01-02T00:00:00.000Z".into();
+        Json(crate::transport::PullResponse {
+            items: vec![item],
+            // Always Some and always the same: the client must stop, not loop.
+            next_cursor: Some("stuck-cursor".into()),
+        })
+    }
+
+    async fn handle_health() -> &'static str {
+        "ok"
+    }
+
+    let app = Router::new()
+        .route("/api/health", get(handle_health))
+        .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/pull", post(handle_pull));
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    format!("http://localhost:{port}")
+}

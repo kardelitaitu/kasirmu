@@ -388,6 +388,15 @@ pub fn build_batches(
 ///
 /// Propagates the first queue-write failure. A duplicate-id replay is the ONLY
 /// rejection that marks synced; every other reason still dead-letters the row.
+/// Whether a pull page's `next_cursor` repeats the cursor we asked from — the
+/// server is not advancing. Streaming that page again would re-fetch it for
+/// ever inside one cycle (a hot loop pegging the till), so each paginated pull
+/// path stops instead. `next` must be `Some`: a `None` ends the stream and is
+/// handled by the caller's `has_more` / `is_none` break.
+pub(crate) fn cursor_stalled(sent: Option<&str>, next: Option<&str>) -> bool {
+    next.is_some() && sent == next
+}
+
 fn apply_push_outcomes(
     queue: &SyncQueue,
     store: &Store<'_>,
@@ -1019,9 +1028,22 @@ impl SyncEngine {
             let page_max = pull_result.items.iter().map(|i| i.created_at.clone()).max();
             let new_since = std::cmp::max(pull_since.clone(), page_max);
             store.set_sync_pull_state(new_since.as_deref(), pull_result.next_cursor.as_deref())?;
+            let sent_cursor = cursor.clone();
             pull_since = new_since;
             cursor = pull_result.next_cursor;
             if !has_more {
+                break;
+            }
+            // Forward progress: a server that hands back the cursor it was
+            // given would re-serve the same page on every iteration. Stopping
+            // leaves the cycle complete (the page applied, the anchor is
+            // persisted) and the stall visible in the log, instead of a pull
+            // loop that never returns.
+            if cursor_stalled(sent_cursor.as_deref(), cursor.as_deref()) {
+                tracing::error!(
+                    cursor = ?cursor,
+                    "sync engine: server returned a non-advancing cursor — stopping the pull instead of re-fetching the same page forever"
+                );
                 break;
             }
         }

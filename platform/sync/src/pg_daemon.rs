@@ -505,6 +505,7 @@ impl PgSyncDaemon {
             // clobber the rewind) — see rebuild_failure_restore.
             let mut rewound_mid_pull = false;
             loop {
+                let sent_cursor = pull_cursor.clone();
                 match transport
                     .pull_updates(pull_since.as_deref(), pull_cursor.as_deref())
                     .await
@@ -601,6 +602,19 @@ impl PgSyncDaemon {
                                 pull_since = Some(new_since);
                                 pull_cursor = next_cursor;
                                 if pull_cursor.is_none() {
+                                    break;
+                                }
+                                // Same forward-progress guard as the engine:
+                                // a cursor that repeats the one we sent would
+                                // re-fetch this page for ever in one tick.
+                                if crate::cursor_stalled(
+                                    sent_cursor.as_deref(),
+                                    pull_cursor.as_deref(),
+                                ) {
+                                    tracing::error!(
+                                        cursor = ?pull_cursor,
+                                        "pg sync daemon: server returned a non-advancing cursor — stopping the pull instead of re-fetching the same page forever"
+                                    );
                                     break;
                                 }
                             }
