@@ -298,6 +298,7 @@ async fn persist_migration_url(db: &DbConnection, new_url: &str) {
 /// (None when the snapshot was imported cleanly).
 async fn recover_expired_anchor(
     db: &DbConnection,
+    cfg: &SyncConfig,
     transport: &SyncTransport,
     oldest_available: Option<String>,
 ) -> Option<String> {
@@ -306,24 +307,44 @@ async fn recover_expired_anchor(
         "sync anchor expired — fetching snapshot to recover"
     );
     match transport.fetch_snapshot().await {
-        Ok(snapshot) => {
-            let db_clone = db.clone();
-            let anchor = oldest_available.clone();
-            let recovery = tokio::task::spawn_blocking(move || {
-                let conn = db_clone.blocking_lock();
-                let store = Store::new(&conn);
-                let imported = import_snapshot(&store, &snapshot)?;
-                store.set_sync_pull_state(anchor.as_deref(), None)?;
-                Ok::<usize, SyncError>(imported)
-            })
-            .await;
-            match recovery {
-                Ok(Ok(imported)) => {
-                    tracing::info!(imported, "snapshot imported after daemon anchor expiry");
-                    None
+        Ok(snapshot) => finish_snapshot_recovery(db, snapshot, &oldest_available).await,
+        Err(SyncError::AuthExpired) => {
+            // The anchor and the stored key expired together (or the key was
+            // revoked while the device sat offline). Without this branch the
+            // 401 is only reported as a message and no key is ever minted, so
+            // every tick repeats the same failure and the device wedges until
+            // an operator intervenes. Refresh once, rebuild the transport from
+            // the persisted key, and retry the snapshot in-tick — the import
+            // has not started, so nothing can be double-applied.
+            tracing::warn!(
+                "snapshot recovery rejected (401) — refreshing API key and retrying once"
+            );
+            if !refresh_persisted_api_key(db, &cfg.server_url).await {
+                return Some("snapshot recovery fetch failed: 401 and token refresh failed".into());
+            }
+            let key = {
+                let db = db.clone();
+                tokio::task::spawn_blocking(move || {
+                    let conn = db.blocking_lock();
+                    Settings::get_sync_api_key(&conn).ok().flatten()
+                })
+                .await
+                .unwrap_or(None)
+            };
+            let retry = match SyncTransport::try_new(&cfg.server_url, key.as_deref()) {
+                Ok(t) => t.fetch_snapshot().await,
+                Err(e) => Err(SyncError::Transport(format!(
+                    "snapshot retry transport: {e}"
+                ))),
+            };
+            match retry {
+                Ok(snapshot) => finish_snapshot_recovery(db, snapshot, &oldest_available).await,
+                Err(e) => {
+                    if let SyncError::ServerMigrated { new_url } = &e {
+                        persist_migration_url(db, new_url).await;
+                    }
+                    Some(format!("snapshot recovery fetch failed: {e}"))
                 }
-                Ok(Err(e)) => Some(format!("snapshot recovery failed: {e}")),
-                Err(e) => Some(format!("snapshot recovery panicked: {e}")),
             }
         }
         Err(e) => {
@@ -332,6 +353,33 @@ async fn recover_expired_anchor(
             }
             Some(format!("snapshot recovery fetch failed: {e}"))
         }
+    }
+}
+
+/// Import a snapshot and reset the pull state to the server's oldest retained
+/// row. Shared by the first snapshot attempt and the post-refresh retry.
+async fn finish_snapshot_recovery(
+    db: &DbConnection,
+    snapshot: crate::transport::SyncSnapshotResponse,
+    oldest_available: &Option<String>,
+) -> Option<String> {
+    let db_clone = db.clone();
+    let anchor = oldest_available.clone();
+    let recovery = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        let imported = import_snapshot(&store, &snapshot)?;
+        store.set_sync_pull_state(anchor.as_deref(), None)?;
+        Ok::<usize, SyncError>(imported)
+    })
+    .await;
+    match recovery {
+        Ok(Ok(imported)) => {
+            tracing::info!(imported, "snapshot imported after daemon anchor expiry");
+            None
+        }
+        Ok(Err(e)) => Some(format!("snapshot recovery failed: {e}")),
+        Err(e) => Some(format!("snapshot recovery panicked: {e}")),
     }
 }
 
@@ -593,7 +641,7 @@ pub(super) async fn run_tick(
                         pulled = 0;
                         if sync_error.is_none() {
                             sync_error =
-                                recover_expired_anchor(db, &transport, oldest_available).await;
+                                recover_expired_anchor(db, cfg, &transport, oldest_available).await;
                         }
                     }
                     Err(e) => {

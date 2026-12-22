@@ -3737,3 +3737,140 @@ async fn push_retry_after_401_resends_only_the_unfinished_batches() {
     daemon.stop().await;
     wait_for_stopped(&daemon).await;
 }
+
+// ── Anchor recovery with a co-expired key ───────────────────────────────
+
+/// Pull answers 410 (anchor expired) and the snapshot endpoint answers 401
+/// `token_expired` until the client has minted a key at `/api/v1/tokens`.
+///
+/// Returns `(url, snapshot_hits, token_hits)`.
+async fn spawn_anchor_expired_and_auth_server() -> (
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use axum::{
+        Json, Router,
+        extract::State,
+        http::StatusCode,
+        response::IntoResponse,
+        routing::{get, post},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let snapshot_hits = Arc::new(AtomicUsize::new(0));
+    let token_hits = Arc::new(AtomicUsize::new(0));
+
+    #[derive(Clone)]
+    struct S {
+        snapshot_hits: Arc<AtomicUsize>,
+        token_hits: Arc<AtomicUsize>,
+    }
+
+    async fn handle_pull() -> impl IntoResponse {
+        (
+            StatusCode::GONE,
+            Json(serde_json::json!({"error": "anchor_expired", "oldest_available": "2026-01-01T00:00:00.000Z"})),
+        )
+            .into_response()
+    }
+    async fn handle_snapshot(State(s): State<S>) -> impl IntoResponse {
+        s.snapshot_hits.fetch_add(1, Ordering::SeqCst);
+        if s.token_hits.load(Ordering::SeqCst) == 0 {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({"error": "token_expired"})),
+            )
+                .into_response();
+        }
+        Json(serde_json::json!({"version": 1, "products": [], "tax_rates": [], "users": []}))
+            .into_response()
+    }
+    async fn handle_token(State(s): State<S>) -> impl IntoResponse {
+        s.token_hits.fetch_add(1, Ordering::SeqCst);
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({"token": {"token": "fresh-key", "expires_at": null}})),
+        )
+    }
+
+    let app = Router::new()
+        .route("/api/sync/pull", post(handle_pull))
+        .route("/api/sync/snapshot", get(handle_snapshot))
+        .route("/api/v1/tokens", post(handle_token))
+        .with_state(S {
+            snapshot_hits: snapshot_hits.clone(),
+            token_hits: token_hits.clone(),
+        });
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    (
+        format!("http://localhost:{port}"),
+        snapshot_hits,
+        token_hits,
+    )
+}
+
+/// A device whose anchor expired AND whose stored key expired cannot recover:
+/// the 410 routes to the snapshot path, the snapshot 401 is swallowed as a
+/// message, and nothing ever mints a key — every tick repeats the same failure.
+#[tokio::test]
+async fn co_expired_key_recovers_the_expired_anchor() {
+    use std::sync::atomic::Ordering;
+
+    let (server_url, snapshot_hits, token_hits) = spawn_anchor_expired_and_auth_server().await;
+    let db = setup_db();
+    let db_setup = db.clone();
+    let url = server_url.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db_setup.blocking_lock();
+        let store = Store::new(&conn);
+        Settings::set_sync_enabled(&conn, true).unwrap();
+        Settings::set_sync_server_url(&conn, &url).unwrap();
+        store
+            .set_sync_pull_state(Some("2025-01-01T00:00:00.000Z"), None)
+            .unwrap();
+    })
+    .await
+    .unwrap();
+
+    let status = Arc::new(RwLock::new(DaemonStatus::default()));
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+
+    assert_eq!(
+        token_hits.load(Ordering::SeqCst),
+        1,
+        "the co-expired key is refreshed"
+    );
+    assert_eq!(
+        snapshot_hits.load(Ordering::SeqCst),
+        2,
+        "the snapshot fetch is retried once with the fresh key"
+    );
+    let state = tokio::task::spawn_blocking({
+        let db = db.clone();
+        move || {
+            let conn = db.blocking_lock();
+            Store::new(&conn).get_sync_pull_state().unwrap()
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        state.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor advances to the server's oldest retained row"
+    );
+    assert!(
+        status.read().await.last_error.is_none(),
+        "recovery completes without an error: {:?}",
+        status.read().await.last_error
+    );
+}
