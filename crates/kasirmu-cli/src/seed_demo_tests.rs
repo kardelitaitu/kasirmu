@@ -422,3 +422,92 @@ fn opening_stock_baseline_makes_the_ledger_and_summary_agree() {
     // Idempotent: a second run must not double the opening balance.
     assert_eq!(super::seed_opening_stock_baseline(&conn).unwrap(), 0);
 }
+
+// ── CLI-SEED-DEMO-RERUN-FK-01: re-running seed-demo on an already seeded
+//    store used to write inventory rows against a freshly generated product id
+//    that `INSERT OR IGNORE` had not inserted, then fail with
+//    `FOREIGN KEY constraint failed` in the opening-stock pass.
+
+#[test]
+fn seed_demo_can_be_run_twice_without_orphan_inventory_or_fk_failure() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("rerun.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+
+    // FK enforcement ON, exactly as the opening-stock pass runs after a seed.
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    run_seed_demo(&conn, &args).expect("first seed-demo run must succeed");
+    let first_products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    let first_inventory: i64 = conn
+        .query_row("SELECT COUNT(*) FROM inventory", [], |r| r.get(0))
+        .unwrap();
+    let first_customers: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(first_products, 35);
+    assert_eq!(first_inventory, 35);
+    assert_eq!(first_customers, 30);
+
+    let second = run_seed_demo(&conn, &args);
+    assert!(
+        second.is_ok(),
+        "a second seed-demo run must not fail with a foreign-key error: {second:?}"
+    );
+
+    let second_products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    let second_inventory: i64 = conn
+        .query_row("SELECT COUNT(*) FROM inventory", [], |r| r.get(0))
+        .unwrap();
+    let second_customers: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(second_products, 35, "products must be reused, not appended");
+    assert_eq!(
+        second_inventory, 35,
+        "inventory must not gain rows for duplicate products"
+    );
+    assert_eq!(
+        second_customers, 30,
+        "customers must be reused by email, not appended"
+    );
+
+    let orphan_inventory: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM inventory WHERE product_id NOT IN (SELECT id FROM products)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        orphan_inventory, 0,
+        "no inventory row may reference a missing product"
+    );
+
+    // The opening ledger is idempotent: one movement per stocked product.
+    let movements: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE reason = 'demo-opening-stock'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(movements, 35);
+
+    // The second run's sales still had valid product_ids/customer_ids to draw
+    // from (the random selection must not have panicked on an empty vector).
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert!(sales > 0);
+}

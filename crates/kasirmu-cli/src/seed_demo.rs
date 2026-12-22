@@ -15,7 +15,7 @@ next: none | perf: one transaction for ~10k demo rows (faster than autocommit, a
 
 use anyhow::{Context, Result};
 use rand::Rng;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::cli::SeedDemoArgs;
 
@@ -115,6 +115,18 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
             .with_context(|| format!("opening {db_path} for migrations"))?;
         kasirmu_core::migrations::run(&mut mig_conn).context("applying migrations before seed")?;
     }
+
+    // CLI-SEED-DEMO-RERUN-FK-01: earlier builds generated a fresh product id
+    // per run with `INSERT OR IGNORE`, so a second `seed-demo` wrote
+    // `inventory` rows keyed to a product id that was never inserted (FKs are
+    // off during the bulk slice) and then died with `FOREIGN KEY constraint
+    // failed` in the opening-stock pass, leaving the store half-mutated.
+    // Remove any such orphans left behind before reseeding so a damaged store
+    // heals on the next run.
+    conn.execute(
+        "DELETE FROM inventory WHERE product_id NOT IN (SELECT id FROM products)",
+        [],
+    )?;
 
     let days = args.days;
 
@@ -371,6 +383,26 @@ fn copy_reference_data(main_db_path: &str, store_conn: &Connection) -> Result<()
 //  Retail POS
 // ═══════════════════════════════════════════════════════════════════
 
+/// Resolve the id of a demo product by its natural key (SKU).
+///
+/// The seeder inserts products with a freshly generated UUID and
+/// `INSERT OR IGNORE`; on a re-run the row already exists under the id from
+/// the first run, so that generated id is not in `products` at all. Writing
+/// `inventory` / `stock_summary` rows against it produced orphan inventory
+/// rows while `PRAGMA foreign_keys = OFF` (the bulk slice) and then died with
+/// `FOREIGN KEY constraint failed` in the opening-stock pass (which runs with
+/// FKs on). Reading the id back after the insert keeps every later row
+/// pointing at the product that actually exists.
+fn existing_product_id_by_sku(conn: &Connection, sku: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM products WHERE sku = ?1",
+            params![sku],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
     let mut rng = rand::thread_rng();
     let now = chrono::Utc::now().to_rfc3339();
@@ -472,14 +504,18 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
 
     let mut product_ids: Vec<String> = Vec::new();
     for (sku, name, price, cat_id, stock) in products {
-        let pid = uuid::Uuid::now_v7().to_string();
         tx.execute(
             "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency, cost_minor, category_id, product_type, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',0,?5,'retail',?6,?6)",
-            params![pid, sku, name, price, cat_id, now],
+            params![uuid::Uuid::now_v7().to_string(), sku, name, price, cat_id, now],
         )?;
+        let pid = existing_product_id_by_sku(&tx, sku)?
+            .with_context(|| format!("demo product {sku} missing after its insert"))?;
         if *stock > 0 {
+            // INSERT OR IGNORE: the inventory PK is product_id, so a re-run
+            // must not double the opening quantity of a product that is
+            // already tracked.
             tx.execute(
-                "INSERT INTO inventory (product_id, qty, updated_at) VALUES (?1,?2,?3)",
+                "INSERT OR IGNORE INTO inventory (product_id, qty, updated_at) VALUES (?1,?2,?3)",
                 params![pid, stock, now],
             )?;
         }
@@ -523,11 +559,27 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
 
     let mut customer_ids: Vec<String> = Vec::new();
     for (name, email, phone) in &customer_data {
-        let cid = uuid::Uuid::now_v7().to_string();
-        tx.execute(
-            "INSERT OR IGNORE INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at) VALUES (?1,?2,?3,?4,'',0,0,'IDR',?5,?5)",
-            params![cid, name, email, phone, now],
-        )?;
+        // customers.email is not UNIQUE, so `INSERT OR IGNORE` never ignored:
+        // every re-run inserted another copy of each demo customer. Reuse the
+        // existing row by its natural key instead.
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT id FROM customers WHERE email = ?1 LIMIT 1",
+                params![email],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let cid = match existing {
+            Some(cid) => cid,
+            None => {
+                let cid = uuid::Uuid::now_v7().to_string();
+                tx.execute(
+                    "INSERT INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at) VALUES (?1,?2,?3,?4,'',0,0,'IDR',?5,?5)",
+                    params![cid, name, email, phone, now],
+                )?;
+                cid
+            }
+        };
         customer_ids.push(cid);
     }
     eprintln!("  ✅ {} customers", customer_data.len());
@@ -724,11 +776,20 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
 
     let mut menu_ids: Vec<String> = Vec::new();
     for (sku, name, price, cat_id) in menu {
-        let pid = uuid::Uuid::now_v7().to_string();
         tx.execute(
             "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency, cost_minor, category_id, product_type, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',?5,?6,'retail',?7,?7)",
-            params![pid, sku, name, price, *price * 40 / 100, cat_id, now],
+            params![
+                uuid::Uuid::now_v7().to_string(),
+                sku,
+                name,
+                price,
+                *price * 40 / 100,
+                cat_id,
+                now
+            ],
         )?;
+        let pid = existing_product_id_by_sku(&tx, sku)?
+            .with_context(|| format!("demo menu item {sku} missing after its insert"))?;
         menu_ids.push(pid);
     }
     eprintln!("  ✅ {} menu items", menu.len());
