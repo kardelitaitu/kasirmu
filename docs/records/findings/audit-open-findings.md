@@ -6722,3 +6722,24 @@ let psk = platform_core::settings::Settings::get_lan_server_psk(&db)
 **What a decision needs to answer.** Two shapes are defensible: (a) fail the item so the existing dead-letter path (`record_remote_failure`) retains it until the sale replicates, or (b) keep the success and land the payment later by a reconciliation pass keyed on the payload. (a) costs a retry storm on a genuinely missing sale; (b) needs an order-independent tender store that does not exist yet. Both change queue semantics, which the freeze does not admit — recorded rather than decided, with the measurement above so the next round starts from facts.
 
 **Not affected, checked in the same probe.** `refund_sale` on the same terminal state now credits stock exactly once and keeps its receipt (`REFUND-ABSENT-SALE-REPLAY-01`, `86f55c8a4`); the doubling is gone.
+
+## UPDR-TWIN-ASYMMETRY-01 — the desktop updater has no twin, and the tablet's integrity anchor is not the desktop's (`OBSERVATION 2026-12-22`, added 2026-12-22 round 83)
+
+**Trigger.** The plan named the desktop/mobile `commands/updater.rs` pair as an unread lead, four rounds running. It was read this round. There is no pair: `apps/desktop-tauri/src/commands/` has no updater module, `git log --all` never carried one, and the desktop delegates to `tauri_plugin_updater` (`apps/desktop-tauri/src/app_builder.rs:23`).
+
+**Where the two anchors differ.**
+
+| | desktop | tablet |
+|---|---|---|
+| implementation | `tauri-plugin-updater` 2.10.1, a dependency | `apps/mobile-tauri/src/commands/updater.rs`, 1381 lines in-tree |
+| integrity | minisign signature verified against a **pinned** key — plugin `updater.rs:712` calls `verify_signature(&buffer, &self.signature, &self.config.pubkey)`, key at `apps/desktop-tauri/tauri.conf.json:74` | SHA-256 supplied by **the same manifest** that supplies the URL (`updater.rs:733`, `:759`, `:975`) |
+| resume | none; body buffered whole | `Range: bytes={offset}-` (`updater.rs:790`) |
+| endpoints | two, tried in order (`tauri.conf.json:70-73`) | one constant (`updater.rs:22`) |
+| read timeout | one 30-minute total deadline (UI hook) | 30 s read + 15 s connect (`updater.rs:59`, `:65`) |
+| backup | before download (UI hook) | at install, after the download (`updater.rs:1283`, `:1340`) |
+
+**Why it is an observation, not a vulnerability.** The manifest digest authenticates *corruption*, not *origin*: an attacker who controls the manifest controls the hash too. What keeps that from being a code-execution path is outside this repository — Android refuses to install an APK whose signing key differs from the installed package (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`), and the version gate is strictly-newer on both sides, so a hostile manifest cannot substitute a foreign build nor downgrade to an older signed one without the release keystore. The residual exposure is that the tablet's chain of trust is "HTTPS + the release keystore", while the desktop's is "HTTPS + a pinned public key that survives a compromised CDN". If the tablet ever gains a second signing identity (Play App Signing rotation, a rebuilt keystore), the difference stops being academic.
+
+**What not to read into the code.** The tablet's `expected_sha256` is not "the desktop's signature check, ported". Nothing in `updater.rs` verifies the APK's signer against a key held in the app, so a future change that lets the manifest point at a *different* package id would install whatever that package ships. The comment at the digest compare should say corruption, not authenticity — it does not today.
+
+**Everything else checked identical**, so the pair is not a divergence hunt any more: progress clamped to 100% on both, no automatic install without a user action on both, both fail closed when the pre-update backup fails, neither validates the payload length against the advertised size.

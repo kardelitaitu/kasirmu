@@ -3253,3 +3253,19 @@ coordinate kept in the docstring: `d6d570f87`, gate now **0 findings** (1382 cit
 **Correction to round 81's closing note.** That entry said `platform/sync/src/queue/appliers.rs:683` stays unchained pending a ruling. The register now records it **closed in `e7cbbeaf5`** by the writer-time rule this lane established: stamp at write time rather than chaining the event's backdated timestamp. My note was right about the shape it described and is superseded, not contradicted.
 
 **Next unit.** `OBS-LAN-PSK-WHITESPACE-01` is the natural follow-up — one shared classifier, both readers, two pins — and it is the only remaining disagreement between the desktop and tablet halves of this pair. Beyond it: `TOP-PIN-01` still needs the owner's ruling, and the desktop/mobile `commands/updater.rs` pair has not been read as twins.
+
+### Round 83 (executed 2026-12-22) — one LAN PSK classifier, and the updater pair that turned out not to exist
+
+**Harvest.** Two units ran in parallel. (a) `OBS-LAN-PSK-WHITESPACE-01` from round 82: the desktop filtered the stored LAN key with `!s.is_empty()` while the tablet filtered with `!s.trim().is_empty()`, so a blank key counted as protection on the server and as "not configured" on the client. (b) A delegated audit of the desktop/mobile `commands/updater.rs` "pair".
+
+**Red (a).** A shared classifier `Settings::lan_psk_state` was added in `platform/core/src/settings/typed.rs` with the desktop's semantics first (no trim, `Err` → `Unset`). Two of the three new pins failed: a whitespace-only key classified `Set`, and shaped-undecryptable bytes classified `Unset`.
+
+**Green (a).** `Err` → `LanPskState::Unreadable`, and blankness decided by trim. The desktop bind guard and the tablet client now call the same function; the tablet's local copy (`lan_psk.rs`, round 82) was deleted rather than kept as a second classifier, which is what made the divergence possible in the first place. A whitespace-only key now refuses an external bind (fail-closed) and never reaches the client.
+
+**Verify (a).** platform-core `--lib` **495 passed**; mobile `--lib` **807 passed**; `cargo clippy --all-targets -- -D warnings` clean on both; `cargo check` clean on `kasirmu-mobile` and `kasirmu-app` (both `cfg(not(test))` modules compile); `rustfmt` clean.
+
+**Commit (a).** `220c2698a` — fix(settings): one LAN PSK classifier so a blank key cannot count as protection (8 files, +96/−126; two deleted).
+
+**Result (b) — the lead is closed by refutation.** There is no desktop `commands/updater.rs`; the desktop runs `tauri-plugin-updater` (pinned minisign key, `tauri.conf.json:74`). The tablet's in-tree updater verifies a SHA-256 taken from the manifest it just fetched — a corruption check, not an authenticity anchor. Recorded as `UPDR-TWIN-ASYMMETRY-01` with the reason it is not a vulnerability (Android signing continuity + strictly-newer gate) so nobody later reads the digest as a signature check.
+
+**Next unit.** `TOP-PIN-01` still needs the owner's ruling. Cheaper unread leads in the register: `TENANT-UNIQUE-01`, `MISC-TAXDIV-NEGATIVE`, and the advisory transaction census named at register :2238. The tablet updater's `.part` cleanup and `sync_all` gap (`UPDR-TWIN-ASYMMETRY-01`, durability row) is reachable in tests and is the smallest next Red.
