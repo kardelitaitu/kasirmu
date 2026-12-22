@@ -8332,6 +8332,18 @@ clean.
 
 **Tests.** `pg_enabled_with_no_host_surfaces_a_status_error` (RED: `last_error: None`); `enabling_pg_sync_without_a_target_is_refused` (RED: `unwrap_err()` on `Ok`); `enabling_pg_sync_with_an_invalid_port_is_refused` (`abc`/`70000`/`0` refused; blank allowed; disabled saves unaffected). Sabotage (drop the guard call) → both bridge tests red. platform-sync 548 (including the new test) and bridge sync tests 42, clippy clean.
 
+## SYNC-SAVE-GENERIC-ERROR-HIDES-THE-REASON-01 — the Data Sync screen answered a known refusal with "save failed" (`FIXED 2026-12-22`, found 2026-12-22 round 55)
+
+**Symptom.** After round 52 the backend refuses `enabled = true` with a blank server URL, but the Data Sync screen's Save still round-tripped to the IPC and surfaced only the generic `settings-save-error` toast. The operator knew the save failed and nothing about which field it objected to — and the doomed write was sent regardless.
+
+**Mechanism.** `useDataSyncDraft.save` had no local validation; the refusal arrived as an opaque rejection from `updateSyncSettingsScoped`.
+
+**Fix.** `syncTargetProblem({ serverUrl, enabled })` (`ui/src/features/settings/hooks/syncTarget.ts`) mirrors the backend rule and returns the FTL message id to show; `save()` consults it first, toasts `settings-sync-not-configured` (an EXISTING key — no new locale strings), and never sends the write. The predicate is graded separately from the hook so the rule cannot drift while the guard stays.
+
+**Tests.** `useDataSyncDraft.test.tsx`: "refuses the save and names the missing URL" (RED: the write was sent and `settings-save-error` shown) and "still saves a blank URL when sync stays disabled"; `syncTarget.test.ts` covers blank/whitespace/URL × enabled/disabled. vitest 22 + 3, eslint and `tsc --noEmit` clean on the touched files.
+
+**Residual.** The page-level Save (`useSettingsSave`, a fan-out of per-section tasks) still reports the backend refusal through its generic `settings-save-partial`/`settings-save-error` toasts; wiring `syncTargetProblem` into that fan-out would need the task-level message plumbing it does not have today.
+
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
 
 **Found:** 2026-12-23, round 107, by a subagent auditing the report money path, then proven RED.
