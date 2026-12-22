@@ -49,6 +49,12 @@ export interface CompletedSaleReceiptInput {
   fallbackTotalMinor: number;
   /** The tenders to print. See the header: deliberately has no default. */
   payments: PaymentDto[];
+  /**
+   * Whether the cart's tax is added on top of the line totals (exclusive) or sits
+   * inside them (inclusive). Only consulted by the SUBTOTAL FALLBACK below, and
+   * only when the read-back omitted the subtotal. Omitted/false = inclusive.
+   */
+  taxExclusive?: boolean;
   /** Restaurant table, printed only when present. */
   tableNumber?: string | undefined;
   /** Market profile for fiscal tax regime, rounding, and tax registration label. */
@@ -127,6 +133,7 @@ export function buildCompletedSaleReceipt({
   payments,
   tableNumber,
   marketProfile,
+  taxExclusive = false,
   isInvoice: isInvoiceProp,
   statutoryNumber: statutoryNumberProp,
   customerName,
@@ -208,7 +215,19 @@ export function buildCompletedSaleReceipt({
     subtotal:
       completedSale?.subtotal != null
         ? { minorUnits: completedSale.subtotal.minor_units, currency: cartCurrency }
-        : { minorUnits: saleTotal?.minor_units ?? fallbackTotalMinor, currency: cartCurrency },
+        : {
+            // RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01: the fallback has to agree with
+            // the tax line printed below it. In the EXCLUSIVE model the paper reads
+            // SUBTOTAL + TAX = TOTAL, so the subtotal is the total MINUS the tax; in
+            // the INCLUSIVE model the tax sits inside the total and the subtotal IS
+            // the total. The old fallback always used the total, which was wrong by
+            // exactly the tax in exclusive mode.
+            minorUnits:
+              taxExclusive && completedSale?.taxTotal != null && completedSale.taxTotal.minor_units > 0
+                ? Math.max(0, (saleTotal?.minor_units ?? fallbackTotalMinor) - completedSale.taxTotal.minor_units)
+                : (saleTotal?.minor_units ?? fallbackTotalMinor),
+            currency: cartCurrency,
+          },
     ...(completedSale && completedSale.taxTotal && completedSale.taxTotal.minor_units > 0
       ? { tax: { minorUnits: completedSale.taxTotal.minor_units, currency: cartCurrency } }
       : {}),

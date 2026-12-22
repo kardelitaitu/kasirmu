@@ -197,7 +197,7 @@ const UNASKABLE_COMMAND_RE = new RegExp(
  * that needs the backend's own message text — not the user-safe copy — must read
  * `.message` off the object, which is what this does.
  *
- * PaymentModal.tsx:1236 had exactly the broken form
+ * PaymentModal.tsx:302 had exactly the broken form
  * (`err instanceof Error ? err.message : String(err)`) and it silently disabled
  * the stock-shortfall dialog on every real device: the parser downstream looks
  * for the first `{` in the text, and "[object Object]" has none, so it returned

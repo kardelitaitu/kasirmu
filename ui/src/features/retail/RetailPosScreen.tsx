@@ -2040,6 +2040,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
       // reload the app, which would log the cashier out mid-transaction.
       <LocalizedErrorBoundary onReset={() => setShowPayment(false)}>
       <PaymentModal
+        cartTaxExclusive={cartTaxExclusive}
         open
         lineItems={lines.map((l) => ({
           ...l, sku: l.sku, name: l.name ?? '', qty: l.qty, unit_price: l.unit_price,
