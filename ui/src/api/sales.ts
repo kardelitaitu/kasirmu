@@ -951,6 +951,9 @@ export interface EodCurrencyTotal {
   total_minor: number;
   discount_count: number;
   discount_total_minor: number;
+  /** Voided sales in this currency; their totals are in `void_total_minor`. */
+  void_count?: number;
+  void_total_minor?: number;
 }
 
 /** Export the daily sales summary. */
