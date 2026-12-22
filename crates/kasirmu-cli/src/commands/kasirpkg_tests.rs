@@ -1951,3 +1951,35 @@ fn kasirpkg_import_applies_customers_before_sales_that_reference_them() {
         .unwrap();
     assert_eq!(customer, "cust-1");
 }
+
+// ── CLI-EXPORT-SALES-LINES-01: `Store::list_sales()` returns headers with
+//    `lines: Vec::new()`, so the package exported every sale with an empty
+//    `lines` array while `line_count` still claimed the items — an import
+//    then produced a sale with no sale_lines rows.
+#[test]
+fn kasirpkg_export_carries_the_sale_lines_not_only_headers() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency)
+             VALUES ('p1','COFFEE','Coffee',350,'USD');
+         INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES ('sale-1','u1','completed',700,'cash','USD',2,700,0,
+                     '2026-12-22T11:00:00.000Z','2026-12-22T11:00:00.000Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+             VALUES ('l1','sale-1','COFFEE',1,350,350,'USD',1),
+                    ('l2','sale-1','COFFEE',1,350,350,'USD',2);",
+    )
+    .unwrap();
+    let (path, _dir) = temp_path("sale-lines");
+
+    run_export_kasirpkg(&conn, path.to_str().unwrap(), "sales", PWD).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let (_header, payload) = import_kasirpkg(&bytes, PWD).unwrap();
+    let sales = payload.sales.expect("sales arm present");
+    assert_eq!(sales.len(), 1);
+    let lines = sales[0]["lines"].as_array().expect("lines array present");
+    assert_eq!(lines.len(), 2, "the exported sale must carry its two lines");
+    assert_eq!(lines[0]["sku"], "COFFEE");
+    assert_eq!(lines[1]["line_position"], 2);
+}

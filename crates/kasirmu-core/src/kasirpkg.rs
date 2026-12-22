@@ -104,7 +104,9 @@ pub struct KasirpkgPayload {
     pub products: Vec<serde_json::Value>,
     /// Category records.
     pub categories: Vec<serde_json::Value>,
-    /// Sale records (header only, no lines for privacy). Optional.
+    /// Sale records. The CLI export loads each sale through `get_sale` so
+    /// the payload carries its `lines`; other callers may supply headers with
+    /// an empty `lines` array. Optional.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sales: Option<Vec<serde_json::Value>>,
     /// Customer records.

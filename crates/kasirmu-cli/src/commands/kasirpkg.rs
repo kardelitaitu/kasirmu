@@ -263,8 +263,27 @@ pub(crate) fn run_export_kasirpkg(
     };
 
     let sales = if wants("sales") {
+        // CLI-EXPORT-SALES-LINES-01: `Store::list_sales()` returns headers with
+        // `lines: Vec::new()` (its row mapper deliberately leaves the child
+        // rows out). Serialising that list exported every sale with an empty
+        // `lines` array while `line_count` still claimed N items, so a
+        // restore/import produced a sale with `line_count = 5` and ZERO
+        // `sale_lines` rows — the line detail was lost silently and the
+        // total no longer matched what the receipt showed. Load each sale
+        // through `get_sale`, whose query appends the ordered lines, so the
+        // package carries the detail it promises. One query per sale is fine
+        // for a CLI export; the alternative (a bulk line query) is a core API
+        // change left for later.
         let sales_list = store.list_sales()?;
-        Some(export_arm(&sales_list, "sales")?)
+        let mut full = Vec::with_capacity(sales_list.len());
+        for header in &sales_list {
+            // The row can disappear between the two reads; skipping it beats
+            // exporting a header with no lines again.
+            if let Some(sale) = store.get_sale(&header.id)? {
+                full.push(sale);
+            }
+        }
+        Some(export_arm(&full, "sales")?)
     } else {
         None
     };
