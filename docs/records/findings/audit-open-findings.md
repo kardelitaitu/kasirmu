@@ -8246,6 +8246,8 @@ into one number stamped with a single currency — a wrong total, not a styling 
   currency (`salesReportPrint.ts`); see `REPORT-PRINT-SUMMED-CURRENCIES-01`.
 - `ui/src/features/analytics/analytics-data.ts:643-647` buckets by day only; `RevenueCard.tsx:27,39` and
   `RevenueTrendChart.tsx:26` then sum the buckets into a workspace-currency KPI.
+- `ui/src/features/sales/widgets/RevenueLineChartWidget.tsx` — FIXED in round 115 (`b9d2441ab`): one series per
+  currency, each formatted with its own code, and the header total joined per currency.
 - `ui/src/features/sales/widgets/CategoryPieChartWidget.tsx` — FIXED in round 114 (`8a004b685`): one donut per
   currency, each formatted with its own code.
 - `ui/src/features/reports/DebtRemindersCard.tsx` — FIXED in round 112 (`41a00f3e5`): receivables and payables
@@ -8256,7 +8258,7 @@ into one number stamped with a single currency — a wrong total, not a styling 
   total sums per currency and the selected-category share divides by its own currency's total
   (`dashboardCategoryTotals.ts::sumRowsByCurrency` / `shareWithinCurrency`).
 - `ui/src/features/analytics/cards/PaymentsCard.tsx:29`,
-  `RevenueLineChartWidget.tsx:81-84,127-133`, `HourlyHeatmapWidget.tsx:124-131`, `analytics-data.ts:447-477` and
+  `HourlyHeatmapWidget.tsx:124-131`, `analytics-data.ts:447-477` and
   `:669-694`.
 - Verified clean in the same pass: `ui/src/types/domain.ts`, `ui/src/features/reports/revenueTotals.ts`,
   `MenuEngineeringScreen.tsx`, `InventoryReportScreen.tsx`, `shared/useMoney.ts`, `CategoryCard.tsx`,
@@ -8266,6 +8268,21 @@ into one number stamped with a single currency — a wrong total, not a styling 
 **Why not fixed here.** The fix is a product decision per surface — bucket-per-currency (correct, more rows), or
 convert into the workspace currency at a stated rate (requires a rate source and a date policy). Guessing either
 would change printed totals, so the list is recorded with file:line.
+
+## WIDGET-IDR-INTL-LABEL-01 — the canvas widgets print IDR as "IDR 100,000" while every other screen prints "Rp 100.000" (OPEN, recorded 2026-12-23 round 115)
+
+**Evidence.** `ui/src/features/sales/widgets/RevenueLineChartWidget.tsx:17-25` defines
+`fmtWidgetMoney(minor, currency)` as `new Intl.NumberFormat('en', { style: 'currency', currency, … })`. For `IDR`
+under the `en` locale that renders the ISO code with a comma group separator ("IDR 100,000"), while the rest of the
+app formats through `formatMoney`/`useMoney` and renders "Rp 100.000" (`id-ID` grouping). The same helper is used
+by the other canvas widgets that copied it. Not a currency-mixing defect — the code is correct, the presentation
+differs from every other money label a cashier reads.
+
+**Why not fixed here.** Switching the formatter to the workspace locale is the plausible fix, but it is a
+presentation decision that affects four widgets and their tests, and the correct locale source (workspace locale
+vs the browser's) is the owner's call. Recorded with the exact line so it can be decided rather than guessed.
+
+---
 
 ## AR-AGING-MIXED-CURRENCY-01 — the AR/AP aging reports added every currency into one total (`FIXED 2026-12-23`, `236ddf373`)
 
@@ -8309,6 +8326,10 @@ bucket rather than summing `summary`.
 **Proof.** `init_db_refuses_to_reseed_an_already_initialised_store` in `crates/kasirmu-cli/src/commands_tests.rs` — RED: the second run returned `Ok` and reset the name/currency; GREEN after, leaving both untouched. `cargo test -p kasirmu-cli --lib` → 193 passed; clippy clean; rustfmt clean.
 
 **Commit:** `be3dec251` — fix(cli): refuse to re-seed an already initialised store (2 files, +59).
+
+**Update (round 115):** `RevenueLineChartWidget.tsx` no longer belongs on this list — it drew one series over
+per-(date, currency) rows (two points under one MM-DD label) and formatted the y-axis in the workspace code; it now
+renders one series per currency, proven RED by collapsing the grouping to one.
 
 **Update (round 114):** `CategoryPieChartWidget.tsx` no longer belongs on this list — it drew one donut over
 per-(category, currency) rows and formatted the whole thing in the workspace code (a USD 50 slice rendered as

@@ -6892,3 +6892,20 @@ but got 1`. Fix `8a004b685`, 43 tests across the four touched suites green, type
 A UI consequence worth naming rather than hiding: a multi-currency period now renders a taller tile with one
 chart per currency. That is a layout change in a dashboard widget, and it is the price of not printing a lie —
 the alternative (converting) needs a rate source the app does not have.
+
+## Round 115 (2026-12-23, ~01:01 +07) — two points under one date, both called rupiah
+
+`RevenueLineChartWidget` had the worst shape of the family so far: `get_daily_revenue` emits a row per
+`(date, currency)`, and the widget mapped every row into a single series, so an IDR day and a USD day on the same
+date became **two points under one `MM-DD` label**, both formatted with the workspace code. The line the cashier
+reads was not merely miscalculated; it was not a function at all.
+
+It now draws one series per currency with its own `Intl.NumberFormat`, and the header total joins one label per
+currency. RED proven by collapsing the grouping to one series in place: `to have a length of 2 but got 1`.
+`fix(ui)` `b9d2441ab`, 10/10 widget tests green (the 8 pre-existing ones untouched — their fixtures predate the
+currency column and land in the fallback group).
+
+While asserting the header I hit a real inconsistency I am NOT fixing: `fmtWidgetMoney` formats with
+`Intl.NumberFormat('en', …)`, so IDR renders "IDR 100,000" in these canvas widgets while every other screen renders
+"Rp 100.000". That is recorded as `WIDGET-IDR-INTL-LABEL-01` with the exact lines, because choosing the locale
+source is a presentation decision across four widgets, not a bug I should silently decide.

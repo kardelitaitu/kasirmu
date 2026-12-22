@@ -3665,3 +3665,18 @@ y-axis formatter uses one currency) and `HourlyHeatmapWidget.tsx:124-131` (toolt
 per currency only for intensity). The line chart has a plain answer in the same shape as this round (one series
 per currency); the heatmap needs a read of whether the tooltip money can be per-currency without changing the
 intensity normalization (`analytics-data.ts:447-477`, documented as intentional).
+
+### Round 115 — REPORT-MIXED-CURRENCY-SUMS-01 (RevenueLineChartWidget member fixed)
+
+Rows arrive per `(date, currency)`; the widget drew them as one series, so two currencies on one date produced two
+points under the same `MM-DD` label, both formatted in the workspace code. Now one series per currency (own
+formatter, own summary) and a per-currency header total. RED by collapsing the grouping: `to have a length of 2 but
+got 1`. Commit `b9d2441ab`.
+
+Also recorded `WIDGET-IDR-INTL-LABEL-01` NEW (not fixed): the canvas widgets format through `Intl('en')`, printing
+"IDR 100,000" where the rest of the app prints "Rp 100.000" — a presentation decision for the owner.
+
+Next unit: `HourlyHeatmapWidget.tsx:124-131`, now the last member on the list. It needs a read first: `heatTotals`
+(`analytics-data.ts:447-477`) deliberately sums per currency for the intensity normalisation (documented), so the
+question is only whether the tooltip's money can be per-currency without disturbing that normalisation — the same
+split between "geometry needs one number" and "label must not lie" that the pie widget forced.
