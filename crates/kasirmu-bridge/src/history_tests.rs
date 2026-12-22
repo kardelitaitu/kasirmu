@@ -481,6 +481,71 @@ fn eod_report_does_not_sum_across_currencies() {
     assert_eq!((usd.sale_count, usd.total_minor), (1, 5_000));
 }
 
+/// A day that only settled piutang (no sales) must still show its collections:
+/// the headline falls back to the collections' own currency rather than a
+/// hardcoded one that would then filter them out.
+#[test]
+fn eod_report_shows_collections_on_a_sales_free_day() {
+    let conn = crate::testing::temp_conn();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute_batch(&format!(
+        "INSERT INTO customers (id, name, created_at, updated_at) VALUES ('c1', 'A', '{now}', '{now}');
+         INSERT INTO receivables (id, tenant_id, customer_id, source, reference, amount_minor, paid_minor, currency, status, note, created_at, updated_at)
+         VALUES ('r1', 'default', 'c1', 'pos', 'INV', 60000, 60000, 'IDR', 'paid', '', '{now}', '{now}');
+         INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor, currency, method, paid_at, note)
+         VALUES ('p1', 'default', 'r1', 60000, 'IDR', 'cash', '{now}', 'settled');"
+    ))
+    .unwrap();
+
+    let report = build_eod_report(&conn).expect("EOD report");
+    assert_eq!(report.total_sales, 0);
+    assert_eq!(report.total_revenue, 0);
+    assert_eq!(
+        report.currency, "IDR",
+        "the collections keep the sheet honest"
+    );
+    assert_eq!(report.receivable_collections_count, 1);
+    assert_eq!(report.receivable_collections_total, 60000);
+    assert!(!report.mixed_currency);
+}
+
+/// The same mixed-currency rule for piutang collections: the sheet's
+/// receivable block is denominated in the headline currency, so a USD
+/// collection must not be added to an IDR one.
+#[test]
+fn eod_report_receivable_collections_stay_in_the_headline_currency() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    // An IDR sale carries the day, so IDR is the headline.
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+         VALUES ('s-idr', 500000, 'IDR', 1, 'completed', 'cash', ?1, ?1)",
+        rusqlite::params![now],
+    )
+    .unwrap();
+    store.export_eod_breakdown().expect("breakdown query");
+    conn.execute_batch(&format!(
+        "INSERT INTO customers (id, name, created_at, updated_at) VALUES ('c1', 'A', '{now}', '{now}');
+         INSERT INTO receivables (id, tenant_id, customer_id, source, reference, amount_minor, paid_minor, currency, status, note, created_at, updated_at)
+         VALUES ('r1', 'default', 'c1', 'pos', 'INV', 100000, 100000, 'IDR', 'paid', '', '{now}', '{now}');
+         INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor, currency, method, paid_at, note)
+         VALUES ('p1', 'default', 'r1', 60000, 'IDR', 'cash', '{now}', 'idr'),
+                ('p2', 'default', 'r1', 999, 'USD', 'cash', '{now}', 'usd');"
+    ))
+    .unwrap();
+
+    let report = build_eod_report(&conn).expect("EOD report");
+    assert_eq!(report.currency, "IDR");
+    assert_eq!(
+        report.receivable_collections_total, 60000,
+        "an IDR collection block must not absorb USD minor units"
+    );
+    assert_eq!(report.receivable_collections_count, 1);
+    let paid: i64 = report.receivable_breakdown.iter().map(|p| p.total).sum();
+    assert_eq!(paid, report.receivable_collections_total);
+}
+
 #[test]
 fn eod_report_includes_receivable_collections() {
     let conn = crate::testing::temp_conn();

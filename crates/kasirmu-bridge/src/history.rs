@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use kasirmu_core::Money;
 use kasirmu_core::db::faktur_pajak::FakturPajakInfo;
+use kasirmu_core::db::sales::EodReceivableCollectionRow;
 use kasirmu_core::db::{DailySummaryRow, SalesByHourRow, Store};
 use kasirmu_core::permissions;
 use kasirmu_core::subscription::TenantSubscription;
@@ -522,10 +523,18 @@ fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeError>
     let mixed_currency = slices.len() > 1;
     let headline = slices.first().cloned();
 
-    let currency = headline
-        .as_ref()
-        .map(|s| s.currency.clone())
-        .unwrap_or_else(|| "USD".into());
+    // A day can settle piutang without ringing a single sale. The headline is
+    // the currency carrying the day's money, and on a sales-free day that is
+    // the collections' currency — otherwise the fallback would pick USD and
+    // then filter the very collections the sheet exists to show.
+    let currency = match &headline {
+        Some(slice) => slice.currency.clone(),
+        None => collections
+            .iter()
+            .max_by_key(|c| c.total_minor)
+            .map(|c| c.currency.clone())
+            .unwrap_or_else(|| "USD".into()),
+    };
 
     // Payment breakdown — the same rows the totals are summed from, narrowed
     // to the headline currency so a two-currency day cannot print two `cash`
@@ -548,7 +557,16 @@ fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeError>
         .map(|s| s.discount_total_minor)
         .unwrap_or(0);
 
-    let receivable_breakdown: Vec<PaymentBreakdown> = collections
+    // The same rule as the sales figures above, for the same reason: the
+    // receivable block is denominated in `currency`, so a collection in another
+    // currency must not be added to it (measured: an IDR 60 000 collection plus
+    // a USD 999 collection used to report 60 999 "IDR"). `receivable_payments`
+    // is grouped by `(method, currency)`, so the filter is exact.
+    let receivable_rows: Vec<&EodReceivableCollectionRow> = collections
+        .iter()
+        .filter(|r| r.currency == currency)
+        .collect();
+    let receivable_breakdown: Vec<PaymentBreakdown> = receivable_rows
         .iter()
         .map(|r| PaymentBreakdown {
             method: r.method.clone(),
@@ -557,8 +575,9 @@ fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeError>
         })
         .collect();
 
-    let receivable_collections_count: i64 = collections.iter().map(|c| c.collection_count).sum();
-    let receivable_collections_total: i64 = collections.iter().map(|c| c.total_minor).sum();
+    let receivable_collections_count: i64 =
+        receivable_rows.iter().map(|c| c.collection_count).sum();
+    let receivable_collections_total: i64 = receivable_rows.iter().map(|c| c.total_minor).sum();
 
     Ok(EodReport {
         total_sales,
