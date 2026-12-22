@@ -1094,9 +1094,10 @@ That leg is therefore not derivable from `self_test`; it stays a judgment call p
 in a step name inside its claimed job now names that step in `ci.steps` (`bdd39a90c`).
 Containment is evidence rather than a guess, and the checker then typed every inserted name
 against the workflow: 51 names across 34 records, and the manifest went from 55 to **89 of
-127 active records** carrying a graded step, `0 drift item(s)` on the first run. The 38 that
-remain bare include the 5 whose `ci` block uses the singular `step` (the `advisory_at ==
-"step"` path), which this rule deliberately does not touch.
+127 active records** carrying a graded step, `0 drift item(s)` on the first run. The 38 that remained bare included the 5 whose `ci` block uses the singular `step` (the
+`advisory_at == "step"` path). Those are graded now too (`b044b9bc4`): the rule checks both
+spellings, and all five claims proved true on the first run, which puts **94 of 127 active
+records** under the rule and leaves 33 bare.
 
 **Still open from GI-5:** the second half of its own text is unchanged — `verify-ftl-orphans.py`
 `--staged-only` has no CI representation by construction (CI runs `--self-test` and `--census`,
