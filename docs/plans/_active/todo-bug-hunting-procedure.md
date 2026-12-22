@@ -3116,3 +3116,17 @@ resolve, resolved", which is a floor, not a certificate.
 **Commit.** `cccfb4264` — fix(checks): count citations whose target blob cannot be read, and list the unresolvable set (1 file, +45/−9).
 
 **Next unit.** Use the new listing to work down the 151 by decision, not by guess: take the ambiguous-basename clusters one file at a time and qualify the citation that clearly has one referent (round 72 did five in this shape). Cheaper still, and worth considering first: make the gate FAIL on unresolved growth (a ratchet with a recorded baseline), so the set cannot grow while it is being worked down.
+
+### Round 74 (executed 2026-12-22) — the unresolvable set gets a baseline, a red, and a way to say "external"
+
+**Harvest.** Round 73 ended with the observation that the unresolvable count went 151 → 152 from a concurrent commit and nothing said so — recorded as the next unit: a ratchet.
+
+**Red.** Detached worktree at HEAD plus one ghost citation: the new gate exits **1** with RATCHET RED and the grew-row named. At baseline it is silent, below baseline it advises lowering the constant.
+
+**Green.** `UNRESOLVED_BASELINE = 151`; `ratchetVerdict()` wired into text and `--json`; `hasPragma()` split out and consulted before the unresolved counter so an external target can be marked (`crates/kasirmu-cli/src/seed_demo.rs` uses it for the vendored `rusqlite` path); self-test 19 cases with a self-counting banner.
+
+**Verify.** Gate exit 0 at `abea7a952` at exactly baseline; `--self-test` 19/19; `check-auditor-selftests.sh` 0; `verify-selftest-sweep.py` 17 OK; `check-cite-lines.py` 0; `check-docs-budget.py` OK.
+
+**Commit.** `abea7a952` — feat(checks): ratchet the citation gate on the unresolvable set (2 files, +91/−11).
+
+**Next unit.** Spend the ratchet down: take the ambiguous-basename clusters one file at a time (round 72's shape — qualify the cite that clearly has one referent), lowering `UNRESOLVED_BASELINE` with each commit so the progress is recorded where the gate reads it.

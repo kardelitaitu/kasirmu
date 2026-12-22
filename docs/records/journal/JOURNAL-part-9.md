@@ -6128,3 +6128,23 @@ The same defect had a live caller. `RevokedScreen.tsx` asked for an `inventory` 
 **Commit:** `cccfb4264` — fix(checks): count citations whose target blob cannot be read, and list the unresolvable set (1 file, +45/−9).
 
 **Remaining risks / follow-ups:** the 151 still need per-citation decisions (89 ambiguous basenames, 63 naming nothing at HEAD); the listing makes that cheap but does not do it. `unreadable` has no live instance yet, so its only evidence is the fixture. And the checker still has no mode that FAILS on unresolved growth — the count is visible, not policed.
+
+## 2026-12-22 — CITE-RATCHET-01: the gate counted the ungraded set and never policed it
+
+**Problem.** Rounds 72 and 73 left 151 citations that nothing grades — visible only as a number inside one sentence of the gate's output. Round 73 then watched that number go **151 → 152** because a concurrent commit added one vendored-crate path, and the gate still exited 0. A set that can grow silently while three rounds are spent working it down is the regression the whole thread was about.
+
+**Solution.** Three changes in `scripts/checks/check-comment-citations.mjs`, none touching how citations are graded:
+
+1. **`UNRESOLVED_BASELINE = 151`** with the measurement, its composition (89 ambiguous basenames, `lib.rs` alone 40 candidates) and the rule beside it: lower it when you fix one, raise it only with the reason written next to the number.
+2. **`ratchetVerdict()`** — over baseline exits **1** and lists up to 20 of the grew-rows with file:line → target and the two ways out (qualify it, or mark it); at baseline it is silent, so the normal case prints nothing new; below baseline it exits 0 with an advisory to lower the constant. Wired into both the text and `--json` paths (`ratchet: {baseline, unresolved, ok}`), and the docstring's exit-code contract now says "1 findings OR an unresolvable set that grew past `UNRESOLVED_BASELINE`".
+3. **A pragma escape for unresolvable citations.** `hasPragma()` was split out of `isHistorical()` and consulted *before* the unresolved counter, because an unresolvable target could otherwise never be marked at all — it sat in the count forever with no vocabulary for "this deliberately names something outside this tree". That is what `crates/kasirmu-cli/src/seed_demo.rs` needed for its `rusqlite-0.31.0/src/types/from_sql.rs:249-254` reference, which resolves in the cargo registry, not here.
+
+The banner also stopped being hand-maintained: `selfTest()` now prints its own row count (**19 cases**) instead of `main()` printing a literal that had drifted every time a case was added.
+
+**Red.** In a detached worktree at HEAD: adding one ghost citation (`// ghost-of-a-file.rs:9 …`) gave `152 unresolvable` and **exit 1**, with RATCHET RED, the reason, and the rows listed. Removing it returned exit 0 and the ratchet line disappeared entirely — the quiet case is quiet.
+
+**Verification.** At `abea7a952`: gate exit 0, "1,387 comment citation(s) in 2,237 file(s) at HEAD; 0 cannot reach what they name (138 historical, 151 unresolvable)" and **no ratchet line** (exactly at baseline); `--self-test` 19/19; `check-auditor-selftests.sh` exit 0; `verify-selftest-sweep.py` "17 self-test(s) across 17 checker(s)"; `check-cite-lines.py` exit 0; `check-docs-budget.py` OK.
+
+**Commit:** `abea7a952` — feat(checks): ratchet the citation gate on the unresolvable set (2 files, +91/−11).
+
+**Remaining risks / follow-ups:** a ratchet makes growth visible; it cannot fix a citation, so the 151 still need per-citation decisions. And it raises the bar for every lane: a new citation naming something outside this tree must carry `comment-citation: allow: <reason>` or the commit goes red — the failure message names both ways out, and this entry is the reason the bar is worth it.
