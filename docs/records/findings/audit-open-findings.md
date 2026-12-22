@@ -7790,3 +7790,40 @@ refunds.
 **Proof.** `kasirpkg_export_refuses_to_write_over_the_live_database` in `crates/kasirmu-cli/src/commands/kasirpkg_tests.rs` — RED: the export returned `Ok` and wrote 616 bytes over the store; GREEN after, with the live bytes asserted unchanged for both the exact path and a relative alias. `cargo test -p kasirmu-cli --lib` → 192 passed; clippy clean; rustfmt clean.
 
 **Commit:** `feb022546` — fix(cli): refuse to export a package over the live database (2 files, +80).
+
+## REMOTE-REFUND-NO-PARITY-01 — the sync applier applied refunds the originator would refuse (`FIXED 2026-12-22`, found 2026-12-22 round 36)
+
+**Status: FIXED** in `6292cdb0f` — measured, fixed, regressed.
+
+**Defect.** `apply_refund_with_sale_in_tx` (`platform/sync/src/queue/appliers.rs:615`) inserts a
+refund received over the wire with no re-check of the two bounds `Store::create_refund`
+enforces on the originator: the per-currency cumulative money cap (`COR-25`) and the
+currency-must-match `COR-26`. The arm read the sale row only for its `tenant_id`. Measured
+before the fix: a `refund_sale` payload carrying `total_minor = 5000` against a `1,000` sale
+applied cleanly (`applied: true`) — stock credited, loyalty reversed, spend reversed, a
+`5,000` refunds row written.
+
+**Blast radius.** A corrupt or buggy peer (the wire is not a validator) can over-refund one
+terminal. Worse, the currency half composes: a foreign-currency refund row escapes the
+per-currency SUM the originator uses, so after one such row the originator would happily
+accept a second full refund in the sale's own currency — double refund through a single
+mismatched row. Analytics net revenue and the over-credited stock follow the same row.
+
+**Fix.** `apply_refund_with_sale_in_tx` now reads `total_minor` and `currency` with the
+tenant and re-applies both originator guards before inserting: currency mismatch →
+`CoreError::CurrencyMismatch(sale, payload)`; cumulative cap via a FAIL-CLOSED `SUM` →
+`Validation { field: "total" }` with the originator's own message shape. The `refunds.id`
+idempotency probe above it is unchanged, so an EXACT replay is still absorbed.
+
+**Regression test.** `a_remote_refund_above_the_sale_or_in_another_currency_is_refused`
+(`platform/sync/src/queue_tests.rs`): a 5,000 refund against a 1,000 sale is refused with
+`field: "total"`, no refund row and stock untouched (49 before and after); an EUR refund
+against a USD sale is refused with `CurrencyMismatch("USD", "EUR")` and no row; an honest 400
+refund applies; a following 700 is refused (400 + 700 > 1,000). Proven red by neutralising
+the cap (`applied: true`). `platform-sync` 503 passed, clippy `-D warnings` clean.
+
+**Left alone on purpose.** The ABSENT-SALE branch cannot run these checks (no `sales` row to
+validate against) and is already receipted by `sync_applied_items.effect_key`
+(`REFUND-ABSENT-SALE-REPLAY-01`); the per-line QUANTITY cap (`create_refund` step 0b) is not
+mirrored here — it needs `sale_lines` to compare against and is tracked as the remaining
+parity gap, not a regression.
