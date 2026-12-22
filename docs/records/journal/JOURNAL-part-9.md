@@ -7319,3 +7319,7 @@ The same audit's four core suspects are queued in the register with their chains
 schema-side, not a Rust guard.
 
 Tests: core 3823 passed; kasirmu-bridge 1638 passed (full suite, 1107s).
+
+## 2026-12-23 — round 6: seed-demo rerun died on FK after half-mutating the store
+
+`CLI-SEED-DEMO-RERUN-FK-01`. A second `kasir --db kasir.db seed-demo --retail --days 1` generated a fresh UUID product id, `INSERT OR IGNORE` skipped the product, then inserted `inventory` against the missing id under `foreign_keys = OFF` (35 -> 70 orphan rows); the opening-stock pass with FKs ON died `FOREIGN KEY constraint failed`. Customers duplicated too (`email` is not UNIQUE). Fix in `seed_demo.rs`: re-read the product id by SKU after insert, `INSERT OR IGNORE` inventory, reuse customers by email, delete orphan inventory rows before reseeding. Test `seed_demo_can_be_run_twice_without_orphan_inventory_or_fk_failure`; CLI lib 202 passed. Commit `9ebf91ed3`.

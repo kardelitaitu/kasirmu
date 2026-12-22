@@ -9278,3 +9278,33 @@ typecheck clean; lint 0 errors (1 pre-existing `react-refresh` warning at `EodRe
 **Why it mattered beyond the exit code.** An unhandled exception is the one failure mode a green summary cannot show,
 and it was making the suite's verdict depend on timing — the same tree could pass and fail between two runs. The
 "2 errors" line had been read as noise for several runs before this.
+
+## `CLI-SEED-DEMO-RERUN-FK-01` — a second `seed-demo` run half-mutated the store and died on a foreign-key error (FIXED 2026-12-23, `9ebf91ed3`)
+
+**Defect.** `seed_retail` / `seed_restaurant` generated a fresh UUID product id per run and inserted with
+`INSERT OR IGNORE`; on a re-run the product row already existed under the first run's id, so the new id never landed in
+`products`, yet `seed_retail` wrote `inventory (product_id, ...)` against it. With `PRAGMA foreign_keys = OFF` during the
+bulk slice that inserted orphan `inventory` rows silently (35 -> 70); the opening-stock pass then runs with FKs ON and
+`INSERT INTO stock_summary (item_id, ...)` failed with `FOREIGN KEY constraint failed` (backtrace: `seed_demo.rs:195`,
+from `:143`), leaving the store half-mutated. Customers were duplicated the same way: `customers.email` is not UNIQUE,
+so `INSERT OR IGNORE` never ignored and each run appended 30 copies (30 -> 60).
+
+**Reproduced.** Fresh store, two consecutive `kasir --db kasir.db seed-demo --retail --days 1` runs: the first exits 0
+with 35 products / 35 inventory / 30 customers; the second prints all slice progress then fails `Error: FOREIGN KEY
+constraint failed` / `Error code 787`, with inventory 70 and customers 60 left behind.
+
+**Fix.** `seed_demo.rs`: after the `INSERT OR IGNORE` the product id is re-read by SKU (`existing_product_id_by_sku`) and
+used for `product_ids` and inventory; inventory insert is `INSERT OR IGNORE` (PK is `product_id`) so a re-run cannot
+double opening stock; customers are looked up by `email` first and reused; `run_seed_demo` deletes pre-existing orphan
+`inventory` rows (`product_id NOT IN (SELECT id FROM products)`) before reseeding so a store damaged by the old code
+heals. Guard `CLI-SEED-DEMO-NO-SLICE-01` and the per-slice transactions are unchanged.
+
+**Proof.** `seed_demo_can_be_run_twice_without_orphan_inventory_or_fk_failure`
+(`crates/kasirmu-cli/src/seed_demo_tests.rs`) — RED before the fix (second run `Err(FOREIGN KEY constraint failed)`),
+GREEN after (35 products / 35 inventory / 30 customers, 0 orphan inventory rows, 35 opening movements). Binary probe:
+two runs exit 0 both, same counts; a store left broken by the old build (inventory 70, customers 60) heals to 35 / 0
+orphans on the next run. `cargo test -p kasirmu-cli --lib` -> 202 passed; clippy `-p kasirmu-cli --all-targets -D
+warnings` clean; baseline `rustfmt` clean.
+
+**Known residue (not fixed here):** a store already carrying the old code's duplicate customer rows (60 for 30 demo
+customers) keeps them — the fix prevents new duplicates and reuses by email going forward.
