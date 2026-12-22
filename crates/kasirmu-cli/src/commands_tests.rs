@@ -1316,3 +1316,27 @@ fn restore_with_an_invalid_candidate_creates_no_ghost_database() {
         );
     }
 }
+
+// ── CLI-EXPORT-CSV-UNKNOWN-KIND-01: an unknown export kind printed its own
+//    refusal and then returned an Err the shell printed again (the same
+//    sentence twice). The error must carry the valid kinds and print once.
+#[test]
+fn run_export_csv_unknown_kind_names_the_valid_kinds_once() {
+    let conn = setup_in_memory_db();
+    let err =
+        super::run_export(&conn, "bogus-kind").expect_err("an unknown export kind must be refused");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("bogus-kind"),
+        "names the typo: {rendered}"
+    );
+    assert!(
+        rendered.contains("daily-summary") && rendered.contains("sales-by-hour"),
+        "names the valid kinds: {rendered}"
+    );
+    assert_eq!(
+        rendered.matches("unknown export kind").count(),
+        1,
+        "the sentence appears once, in the error: {rendered}"
+    );
+}

@@ -46,9 +46,14 @@ pub(crate) fn run_export(conn: &Connection, kind: &str) -> Result<()> {
             wtr.flush()?;
         }
         other => {
-            eprintln!("unknown export kind '{other}'");
-            eprintln!("available kinds: daily-summary, sales-by-hour");
-            return Err(anyhow::anyhow!("unknown export kind '{other}'"));
+            // CLI-EXPORT-CSV-UNKNOWN-KIND-01: the handler printed the
+            // refusal itself and then returned an Err the shell also prints,
+            // so an unknown kind produced the same sentence twice. Put the
+            // available kinds in the error so the shell prints one message
+            // that names the typo and the valid choices.
+            return Err(anyhow::anyhow!(
+                "unknown export kind '{other}'; available kinds: daily-summary, sales-by-hour"
+            ));
         }
     }
 
