@@ -7396,3 +7396,7 @@ present at the (now inactive) location, exactly the orphan the guard exists to p
 The lesson is the same one round 143 taught from the other side: when a quantity has two homes, every guard has to name
 both or it names neither. The fix reuses the predicate rather than the number, and the counterpart test pins that an
 empty aggregate row still passes — a correct guard must not turn into a wrong refusal.
+
+## 2026-12-23 — round 7: import into an unmigrated SQLite file
+
+`CLI-IMPORT-UNMIGRATED-STORE-01`. `kasir import pkg --db empty.sqlite` died in the transaction with `no such table: categories` while `--dry-run` exited 0. `require_migrated_store` now checks `sqlite_master` for `settings` before the transaction and refuses with a message naming the path and `kasir migrate --db`. Test `kasirpkg_import_refuses_an_unmigrated_store_with_an_explicit_message`; CLI lib 203 passed. Commit `e7206c425`.

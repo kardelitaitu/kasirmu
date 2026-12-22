@@ -9380,3 +9380,20 @@ needs no change because the headline it already prints is now a real number.
 `total_revenue == 500 000`, `total_sales == 1`, and that the USD 5 000 cannot appear in the IDR breakdown.
 Sabotage: restoring the cross-currency sum (`breakdown.iter().map(total).sum()`) fails it with `left: 505000, right: 500000`.
 `kasirmu-bridge` **1640 passed / 0 failed**; clippy `--all-targets -D warnings` clean; `cargo fmt --check` clean.
+
+## `CLI-IMPORT-UNMIGRATED-STORE-01` — import into an unmigrated SQLite file failed with `no such table: categories` (FIXED 2026-12-23 `e7206c425`)
+
+**Defect.** `kasir import <pkg> --db empty.sqlite` (or any non-kasir SQLite file) opened the file, passed the existing-path
+check, and then failed inside the transaction with `Error: no such table: categories / Error code 1: SQL error or missing
+database`; `--dry-run` on the same file exited 0, so the failure looked like a payload problem. The import writes into an
+existing migrated store and never creates the schema.
+
+**Fix.** `require_migrated_store` (`crates/kasirmu-cli/src/commands/kasirpkg.rs`) checks `sqlite_master` for the `settings`
+table (present in every migrated store, absent from an empty file) before the transaction opens and refuses with an
+explicit message naming the path and `kasir migrate --db <path>`; `--dry-run` still prints the package metadata because
+it is a read of the package, not of the target.
+
+**Proof.** `kasirpkg_import_refuses_an_unmigrated_store_with_an_explicit_message`
+(`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`) — RED: old path reached `no such table: categories`; GREEN: the
+message names "not a migrated kasir.mu store" and "Nothing was imported". `cargo test -p kasirmu-cli --lib` -> 203
+passed; clippy `-p kasirmu-cli --all-targets -D warnings` clean; binary probe confirms the message on an empty SQLite file.
