@@ -7098,3 +7098,16 @@ finished paying. The clamp was right; the sample was wrong. Tender raised to Rp 
 
 **Lesson.** A demo fixture is part of the contract: it teaches the operator what the receipt will look like. One that
 cannot be paid is a bug report waiting to be filed against the wrong component.
+
+## Round 129 — Complete on a half-counted sheet silently reverted sales (2026-12-23)
+
+`STOCK-COUNT-UNCOUNTED-LINE-01`. A stock-count line with `counted_qty = NULL` means "nobody looked at this shelf". The
+completion path read it as "counted as expected" (`unwrap_or(line.expected_qty)`) and then diffed that snapshot against the
+LIVE stock — so Complete on a half-counted sheet wrote one adjustment per untouched line and dragged stock back to the
+number typed when the line was added, undoing every sale made while the count was open. The screen showed "—" for exactly
+those lines. The file's validator had already decided `None` means "difference 0"; completion now agrees, and skips.
+
+Two subagents ran in parallel over surfaces this hunt had never opened — purchase orders/warehouse and the cloud
+auth/sync API — and returned eleven further findings, now queued in the register with their call chains traced. The PO
+queue starts with `received_qty` never written by the receive path the screen actually uses, and the cloud queue starts
+with sale reads that are tenant-scoped by RLS alone in a server that allows RLS to be inert.

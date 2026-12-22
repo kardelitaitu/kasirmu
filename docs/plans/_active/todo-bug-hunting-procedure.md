@@ -3796,3 +3796,13 @@ exponent. 135 receipt/screen/sidebar/settings tests green; typecheck + lint clea
 
 **Fixed.** `PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01`: cash 100.000 → 120.000, change 0 → 11.000, four assertions moved. 99 tests
 green; typecheck + lint clean.
+
+## Round 129 — uncounted count lines (`e083ffbc8`) + 11 queued findings
+
+**Fixed.** `STOCK-COUNT-UNCOUNTED-LINE-01`: completion skips `counted_qty = NULL` lines instead of forcing stock to their
+snapshot (RED pinned qty 7 -> 10). Core lib 3810 passed.
+
+**Queued from two subagent audits** (all with file:line chains): PO — receive skips line columns + DTO drops them; receive
+ignores the location picker; no status machine; free-text SKU; receive+payable unatomic. Cloud — sale reads unscoped under
+inert RLS; missing tenant claim becomes `"default"`; terminal hijack; Square webhook has no freshness check; rate limit
+keyed on XFF; read gate fails open.

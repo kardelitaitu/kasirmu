@@ -8912,3 +8912,60 @@ it with `("cash", 5000)`) and `::a_split_tender_records_one_payment_row_per_meth
 - **Fix.** `const cash = 120000` (a plausible tender: Rp 100.000 + Rp 20.000), change Rp 11.000; the doc comment on
   `ReceiptPreviewResult.change` now says why the number must clear the total.
 - **Verified.** 99 receipt/screen tests green; typecheck + lint clean.
+
+### Fix round 129 — an uncounted stock-count line moved stock (`e083ffbc8`)
+
+`STOCK-COUNT-UNCOUNTED-LINE-01`. `complete_stock_count` read `line.counted_qty.unwrap_or(line.expected_qty)`
+(`stock_counts.rs:586`), then diffed it against the LIVE baseline. So pressing Complete on a half-counted sheet wrote one
+adjustment per untouched line and forced stock back to the number typed when the line was added — undoing every sale made
+while the count was open, while `StockCountDetail.tsx:418` showed "—" for exactly those lines. The file's own validator
+already read `None` as "difference 0", so completion was the inconsistent half.
+
+- **RED.** `complete_stock_count_leaves_an_uncounted_line_alone` — stock 10, line `counted_qty: None`, then `UPDATE
+  inventory SET qty = 7`; completion returned one adjustment and qty 10. **Fix:** `let Some(counted_qty) = … else {
+  continue }`. Core lib **3810 passed**; bridge + CLI `--all-targets` check clean.
+
+### Queue — purchase-order / warehouse audit (subagent `po-auditor`, 2026-12-23)
+
+1. `PO-RECEIVE-SKIPS-LINE-COLUMNS-01` — `receive_purchase_order` (`purchase_orders.rs:410-443`) updates the header and
+   adjusts stock but never writes `received_qty`/`damaged_qty` (the sibling `_with_lines` path does, `:562-565`), and
+   `PurchaseOrderLineDto` (`kasirmu-bridge/src/purchasing.rs:91-106`, from-impl `:145-157`) DROPS both fields while
+   `ui/src/api/purchasing.ts:69-70` declares them required. A fully received order therefore reads `short_qty() = qty`
+   forever (`purchase_order.rs:83-86`). Test: receive a 1-line PO, assert the line's `received_qty == qty` and that the
+   bridge JSON carries the key.
+2. `PO-RECEIVE-IGNORES-LOCATION-01` — `WarehouseConsole.tsx:457,517,524` force a location pick, but the payload
+   (`:415-423` → `purchasing.rs:794-801` → `commands/purchasing.rs:149-154`) carries none, and
+   `purchase_orders.rs:490-492` posts to `CANONICAL_DEFAULT_LOCATION`. `purchase_orders.location_id` exists in
+   `20260813_init.sql:509-520` with ZERO readers (create INSERT `:218-236` omits it).
+3. `PO-NO-STATUS-MACHINE-01` — `update_po_status` checks membership only (`purchase_orders.rs:329,354-357`), so
+   `approved → received` writes the status with no stock and no `received_date`, and `received → approved` re-opens an order
+   for a second stock post and a second payable (no unique `po_id` in `20260918_payables.sql:33-38`). IPC-only reachable
+   today (`PurchaseOrdersScreen.tsx:228-275`).
+4. `PO-FREE-TEXT-SKU-01` — a line's SKU is an unchecked text input (`PurchaseOrderForm.tsx:273-280`); receiving resolves it
+   via `product_id_by_sku(...)? .ok_or(NotFound)` (`adjust.rs:200-205`), and no command can edit a line, so one typo makes
+   an approved PO permanently unreceivable and blocks its other lines.
+5. `PO-RECEIVE-PAYABLE-UNATOMIC-01` — `ReceivePoModal.tsx:60` receives, `:66-77` then creates the payable; a zero-total PO
+   (reachable: new lines seed `unit_cost_minor: 0`, `PurchaseOrderForm.tsx:61`) moves stock, then `create_payable` refuses
+   `<= 0` (`payables.rs:69-72`) and the retry is blocked by the status gate (`purchase_orders.rs:383`), so the debt is lost
+   while the toast says the receipt failed. Tablet shell silently skips the payable altogether (`ReceivePoModal.tsx:67`).
+
+### Queue — cloud auth/sync audit (subagent `cloud-authz-auditor`, 2026-12-23)
+
+1. `CLOUD-SALE-ID-UNSCOPED-01` (HIGH, conditional) — `GET /api/v1/sales/{id}` and `PATCH …/status` filter by `id` alone
+   (`crates/kasirmu-api/src/pg/sales.rs:460-466`, `:624`, `:644-646`); isolation is RLS only, and the server itself permits
+   inert RLS (`apps/cloud-server/src/main.rs:516`, `:519-526` `OZ_ALLOW_INERT_RLS=1`).
+2. `CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01` (HIGH) — a token minted without `tenant_id` stays `None` (`auth.rs:330`,
+   `routes/tokens.rs:324-329`) and every reader coalesces it to the literal `"default"`
+   (`sync_api.rs:536,679,844,1024`, `routes/{memos,products,sales,plans}.rs`), which `terminals.rs:149-161` lets anyone
+   register as an ordinary tenant id. Absent scope becomes granted scope.
+3. `CLOUD-TERMINAL-HIJACK-01` (MED) — `sync_terminals` upserts `ON CONFLICT(terminal_id)` rewriting `tenant_id` and the
+   secret (`routes/terminals.rs:196-204`, `pg/terminals.rs:41-47`); `admin_key_authorised` returns `true` when
+   `OZ_ADMIN_KEY` is unset (`routes/tokens.rs:101-134`).
+4. `CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01` (MED) — `verify_square_signature` never compares the timestamp to now
+   (`webhooks.rs:504-527`) while the Stripe twin rejects `|Δ| > 300` (`:460-473`); with the dedup row written AFTER the
+   side effect (`:782-822`) a replayed delivery re-finalises a sale.
+5. `CLOUD-RATELIMIT-XFF-KEYED-01` (MED-LOW, edge-dependent) — the 30/min mint bucket keys on the first
+   `X-Forwarded-For` hop (`rate_limit.rs:426-447`), so rotation dodges it unless the edge strips the header.
+6. `CLOUD-READ-GATE-FAILS-OPEN-01` (LOW, latent) — `read_tiers.rs:238-242` bypasses when claims are absent and `:255-259`
+   bypasses any `(method, path)` missing from `READ_KEY_MAP`.
+
