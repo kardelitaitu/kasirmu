@@ -8979,10 +8979,15 @@ already read `None` as "difference 0", so completion was the inconsistent half.
    `ui/src/api/purchasing.ts:69-70` declares them required. A fully received order therefore reads `short_qty() = qty`
    forever (`purchase_order.rs:83-86`). Test: receive a 1-line PO, assert the line's `received_qty == qty` and that the
    bridge JSON carries the key.
-2. `PO-RECEIVE-IGNORES-LOCATION-01` — `WarehouseConsole.tsx:457,517,524` force a location pick, but the payload
-   (`:415-423` → `purchasing.rs:794-801` → `commands/purchasing.rs:149-154`) carries none, and
-   `purchase_orders.rs:490-492` posts to `CANONICAL_DEFAULT_LOCATION`. `purchase_orders.location_id` exists in
-   `20260813_init.sql:509-520` with ZERO readers (create INSERT `:218-236` omits it).
+2. `PO-RECEIVE-IGNORES-LOCATION-01` — CORE FIXED 2026-12-23 (`c638a4e38`): `purchase_orders.location_id` now has a
+   reader and a writer — both receive paths post to the order's location (falling back to the canonical default only when
+   it names none), `PurchaseOrder` carries the field, and `Store::set_purchase_order_location` validates the location and
+   refuses an order whose stock already moved. Pinned by `receiving_posts_the_stock_to_the_location_the_order_names`
+   (mutation-proved red), the no-location fallback, and the two setter refusals. **STILL OPEN — the wiring that makes it
+   usable:** the bridge's `CreatePurchaseOrderArgs` carries no location and `ReceivePoModal.tsx` has no picker, so no UI
+   path sets the column yet. (Was:) `WarehouseConsole.tsx:457,517,524` forced a location pick, the payload
+   (`:415-423` → `purchasing.rs:794-801` → `commands/purchasing.rs:149-154`) carried none, and `purchase_orders.rs:490-492`
+   posted to `CANONICAL_DEFAULT_LOCATION`; the column had ZERO readers and the create INSERT omitted it.
 3. `PO-NO-STATUS-MACHINE-01` — FIXED 2026-12-23 (`d70e1de62`): `received` is reachable ONLY through the receive verbs and is
    terminal, so `approved -> received` (a phantom receipt: no stock, no `received_date`, order dead) and
    `received -> approved` (a second stock post and a second payable) are both refused. (Was:) `update_po_status` checked
@@ -9204,3 +9209,23 @@ That is the C64 invariant: a refund event describes money already taken somewher
 **Fix.** The zero-gap arm now splits: `cells == width` concatenates label and value (fills the page exactly, amount stays on the line); `cells > width` keeps the separator so the value stays readable and the printer wraps (`b981b0dae`). Tests `right_line_fills_a_line_that_exactly_fits_without_overflowing` (RED first — `:1059` on 33 cells) and `right_line_exact_fit_holds_for_a_narrow_page` (16-cell page); the overflow test is untouched and still passes. `kasirmu-hal` 443 passed; clippy clean; applies to the sales receipt and the EDC settlement slip, which share the helper.
 
 **Rejected while there.** Sales-list pagination tie-breaks (`ORDER BY created_at DESC` without `id DESC`): SQLite resolves ties by rowid in practice, the OFFSET pages stayed stable in probing, and no reachable miscount was found — recorded only so the next round does not re-open it blind. Refund status guard: see `REFUND-ON-VOIDED-SALE-01` above (C64).
+
+## `PO-SKU-GUARD-BREAKS-ITS-OWN-TESTS-01` — the new SKU guard left four integration tests red at HEAD (CLOSED 2026-12-23 round 81)
+
+**Measured.** `3c406ccaa` (PO-FREE-TEXT-SKU-01, another lane) made `create_purchase_order` resolve every line's SKU
+against the catalog before the transaction opens — the right direction — but four older tests in
+`crates/kasirmu-core/tests/integration/purchase_order.rs` still built orders on SKUs that were never seeded:
+`create_po_starts_as_draft_with_lines` (`SKU-001`), `create_po_with_multiple_lines` (`SKU-A`/`SKU-B`),
+`list_purchase_orders_includes_lines_and_supplier` and `get_po_by_id_returns_lines` (`SKU-001`). A workspace
+`nextest` run found them: `Validation { field: "sku", message: "unknown SKU `SKU-001` — create the product first" }`.
+The neighbouring negative-path tests (`create_po_negative_qty_fails`, `create_po_negative_cost_fails`) still passed
+because qty/cost validation runs before the SKU resolution.
+
+**Fix (test-only).** Seed the catalog with the file's existing `seed_product_with_inventory(&conn, sku, name, 0)`
+before each create. 14/14 purchase-order integration tests green; full workspace `nextest`
+(`--exclude kasirmu-app --exclude kasirmu-mobile --exclude kasirmu-cloud`) reports 10 606 passed / 0 failed.
+
+**Same run, not a defect.** `kasirmu-cloud` does not compile on the working tree: `apps/cloud-server/src/main.rs:551`
+reads `crate::db::EXPECTED_RLS_TABLES` while the in-flight `apps/cloud-server/src/db.rs:428` declares it private
+(`E0603`). Every cloud-server file is dirty — that lane is mid-edit, so the breakage is theirs to finish, not a
+HEAD regression; it is why the workspace command above excludes the crate.
