@@ -28,10 +28,12 @@ impl Store<'_> {
     /// window arrive as arguments here and leave through
     /// [`Self::tax_rate_scope`] / [`Self::tax_rate_window`].
     ///
-    /// Everything is checked BEFORE the transaction opens: name and rate bounds,
+    /// Everything is checked before the row is written — name and rate bounds,
     /// a strict `YYYY-MM-DD` window with `effective_from < effective_to`, and a
     /// scope target that is non-empty and actually exists
-    /// (`Self::validate_scope_target`).
+    /// (`Self::validate_scope_target`). The wrapper opens its transaction first
+    /// and lets [`Self::create_tax_rate_scoped_in_tx`] validate inside it; a
+    /// refused input rolls the (empty) transaction back.
     ///
     /// # Overlapping windows in one tier are legal
     ///
@@ -62,8 +64,55 @@ impl Store<'_> {
         self.validate_scope_target(scope)?;
 
         let tx = self.conn.unchecked_transaction()?;
+        let rate = Self::create_tax_rate_scoped_in_tx(
+            &tx,
+            name,
+            rate_bps,
+            is_default,
+            is_inclusive,
+            scope,
+            window,
+        )?;
+        tx.commit()?;
+        Ok(rate)
+    }
+
+    /// [`Self::create_tax_rate_scoped`] without its transaction: the caller
+    /// must already hold one on this connection.
+    ///
+    /// Split out for the hub's `POST /api/v1/tax-rates`, which has to write the
+    /// row *and* two columns core's signature has no parameter for — `tenant_id`
+    /// from the JWT and a hub-authored `rounding_mode` (E1-9, D61 ruling 3). The
+    /// plain door commits before it returns, so a failed stamp could only be
+    /// compensated after the fact (delete the row — round 86's first fix) rather
+    /// than rolled back. Same shape as
+    /// [`Store::create_user_in_tx`](crate::db::staff::Store::create_user_in_tx),
+    /// which exists for the identical nested-BEGIN reason.
+    ///
+    /// The validations run here, not only in the wrapper, because a caller that
+    /// opened its own transaction would otherwise reach the INSERT unchecked.
+    ///
+    /// # Errors
+    ///
+    /// Anything the validations or the INSERT refuse. The caller owns the
+    /// rollback: an `Err` return leaves the transaction open, and dropping it is
+    /// the rollback.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_tax_rate_scoped_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        name: &str,
+        rate_bps: i64,
+        is_default: bool,
+        is_inclusive: bool,
+        scope: &TaxRateScope,
+        window: &TaxRateWindow,
+    ) -> Result<TaxRate, CoreError> {
+        Self::validate_tax_rate_input(name, rate_bps)?;
+        window.validate()?;
+        Store::new(tx).validate_scope_target(scope)?;
+
         if is_default {
-            Self::clear_tier_default(&tx, scope)?;
+            Self::clear_tier_default(tx, scope)?;
         }
 
         let id = uuid::Uuid::now_v7().to_string();
@@ -88,7 +137,6 @@ impl Store<'_> {
                 window.effective_to
             ],
         )?;
-        tx.commit()?;
 
         Ok(TaxRate {
             id,

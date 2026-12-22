@@ -286,12 +286,27 @@ pub async fn create_tax_rate(
     }
 
     let db = state.db.lock().await;
-    if let Err(e) = check_scope_target_sqlite(&db, tenant_id, &write.scope) {
+    // One transaction over the insert and both stamps. The stamps are not
+    // decoration: the snapshot filter is `WHERE tenant_id = ?`, so an unstamped
+    // row never reaches a till, and a hub-authored rounding mode that never
+    // landed silently leaves branches on their own preference. Answering 201 for
+    // either would report a rate no branch can read.
+    //
+    // `_in_tx` exists because core's plain door commits before it returns
+    // (`create_tax_rate_scoped`, `crates/kasirmu-core/src/db/tax/scopes.rs:66`),
+    // so a failed stamp could only be compensated by deleting the row after the
+    // fact — round 86 shipped exactly that, and this is the rollback it could not
+    // offer. Every early return below drops `tx`, which IS the rollback.
+    let tx = match db.unchecked_transaction() {
+        Ok(tx) => tx,
+        Err(e) => return store_error_response(CoreError::Internal(format!("tax rate tx: {e}"))),
+    };
+    if let Err(e) = check_scope_target_sqlite(&tx, tenant_id, &write.scope) {
         return store_error_response(e);
     }
-    let store = Store::new(&db);
 
-    match store.create_tax_rate_scoped(
+    match Store::create_tax_rate_scoped_in_tx(
+        &tx,
         &body.name,
         body.rate_bps,
         body.is_default,
@@ -300,23 +315,8 @@ pub async fn create_tax_rate(
         &write.window,
     ) {
         Ok(rate) => {
-            // The stamps are not decoration: the snapshot filter is
-            // `WHERE tenant_id = ?`, so an unstamped row never reaches a till,
-            // and a hub-authored rounding mode that never landed silently leaves
-            // branches on their own preference. They used to be
-            // `warn!`-and-carry-on, which answered 201 for a rate no branch could
-            // ever read.
-            //
-            // They cannot run inside core's transaction: `create_tax_rate_scoped`
-            // opens and commits its own (`crates/kasirmu-core/src/db/tax/scopes.rs:64`),
-            // and a second BEGIN on the same connection dies with "cannot start a
-            // transaction within a transaction" — the shape that broke staff
-            // creation with a profile (`create_user_in_tx`). So the failure path
-            // compensates: delete the row this request created, then report it.
-            // The window between the insert and that delete is real and is why the
-            // response is a 500, not a 409: the caller must not treat the rate as
-            // saved.
-            if let Err(e) = db.execute(
+            // Stamp tenant_id from the JWT so snapshot filtering works.
+            if let Err(e) = tx.execute(
                 "UPDATE tax_rates SET tenant_id = ?1 WHERE id = ?2",
                 rusqlite::params![tenant_id, rate.id],
             ) {
@@ -324,9 +324,8 @@ pub async fn create_tax_rate(
                     tenant_id = tenant_id,
                     tax_rate_id = %rate.id,
                     error = %e,
-                    "failed to stamp tenant_id on tax rate — removing the unscopable row"
+                    "failed to stamp tenant_id on tax rate — rolling the insert back"
                 );
-                discard_tax_rate(&db, &rate.id);
                 return store_error_response(CoreError::Internal(format!(
                     "stamping tenant_id on tax rate {} failed: {e}",
                     rate.id
@@ -337,7 +336,7 @@ pub async fn create_tax_rate(
             // its own tenant_id post-write stamp for a hub-authored mode.
             // '' and omitted leave the column at its '' default — no write.
             if let Some(mode) = body.rounding_mode.as_deref().filter(|m| !m.is_empty())
-                && let Err(e) = db.execute(
+                && let Err(e) = tx.execute(
                     "UPDATE tax_rates SET rounding_mode = ?1 WHERE id = ?2",
                     rusqlite::params![mode, rate.id],
                 )
@@ -346,34 +345,22 @@ pub async fn create_tax_rate(
                     tenant_id = tenant_id,
                     tax_rate_id = %rate.id,
                     error = %e,
-                    "failed to stamp rounding_mode on tax rate — removing the row the hub could not finish"
+                    "failed to stamp rounding_mode on tax rate — rolling the insert back"
                 );
-                discard_tax_rate(&db, &rate.id);
                 return store_error_response(CoreError::Internal(format!(
                     "stamping rounding_mode on tax rate {} failed: {e}",
+                    rate.id
+                )));
+            }
+            if let Err(e) = tx.commit() {
+                return store_error_response(CoreError::Internal(format!(
+                    "committing tax rate {} failed: {e}",
                     rate.id
                 )));
             }
             (StatusCode::CREATED, Json(rate)).into_response()
         }
         Err(e) => store_error_response(e),
-    }
-}
-
-/// Remove a tax rate whose post-insert stamps failed.
-///
-/// A compensating write, not a rollback: core's `create_tax_rate_scoped` commits
-/// its own transaction before the stamps can run, so the row is already durable.
-/// Logged at `error!` because a failure here leaves exactly the unscopable row
-/// this function exists to prevent — the next snapshot will not carry it, so the
-/// operator sees a rate in the hub that no till can read.
-fn discard_tax_rate(db: &rusqlite::Connection, id: &str) {
-    if let Err(e) = db.execute("DELETE FROM tax_rates WHERE id = ?1", rusqlite::params![id]) {
-        tracing::error!(
-            tax_rate_id = id,
-            error = %e,
-            "could not remove the tax rate whose stamps failed — the row is unscopable and will not reach any branch"
-        );
     }
 }
 
