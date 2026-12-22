@@ -1878,3 +1878,76 @@ fn kasirpkg_import_refuses_an_unmigrated_store_with_an_explicit_message() {
     run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, true)
         .expect("dry-run must stay a package read even against an unmigrated store");
 }
+
+// ── CLI-IMPORT-SALES-BEFORE-CUSTOMERS-01: the import arms ran Sales BEFORE
+//    Customers, but `sales.customer_id` is a foreign key to `customers(id)`.
+//    A package carrying a sale linked to a customer therefore died with
+//    `FOREIGN KEY constraint failed` even though the same package carried the
+//    customer — and the transaction rolled the whole import back.
+#[test]
+fn kasirpkg_import_applies_customers_before_sales_that_reference_them() {
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-1".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        line_count: 0,
+        currency: usd,
+        payment_method: None,
+        tendered_minor: None,
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: Vec::new(),
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: Some("cust-1".to_owned()),
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: Some(vec![
+            serde_json::to_value(customer_fixture(
+                "cust-1",
+                "Alice",
+                Some("alice@example.com"),
+            ))
+            .unwrap(),
+        ]),
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("a package with a sale linked to one of its own customers must import");
+
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales WHERE id = 'sale-1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sales, 1, "the sale must be present after import");
+    let customer: String = conn
+        .query_row(
+            "SELECT customer_id FROM sales WHERE id = 'sale-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(customer, "cust-1");
+}

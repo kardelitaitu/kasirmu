@@ -690,31 +690,6 @@ pub(crate) fn run_import_kasirpkg(
         }
     }
 
-    // ── Sales ───────────────────────────────────────────────────
-    if let Some(sales) = payload.sales {
-        // Sales are the ONE type that still probes, and deliberately: the
-        // write path is `Store::create_sale_in_tx` (CLI-1), which owns the
-        // 22-column INSERT *and* the sale-lines loop behind a money validator.
-        // A bare `INSERT … ON CONFLICT` here would have to duplicate that
-        // private SQL or silently drop the lines. The skip semantics are also
-        // not a conflict target's to decide: a sale already present is NOT
-        // updated at all, so this stays DO NOTHING-by-probe rather than
-        // DO UPDATE. Removing this probe is a change to `kasirmu-core`'s API,
-        // not to this file.
-        let mut exists = tx.prepare_cached("SELECT 1 FROM sales WHERE id = ?1")?;
-        for (row, val) in sales.into_iter().enumerate() {
-            let sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
-            if !exists.exists(rusqlite::params![sale.id])? {
-                // CLI-1 fix: use the tx-aware variant — the previous
-                // `store.create_sale` opened a nested transaction on the
-                // same connection ("cannot start a transaction within a
-                // transaction") and rolled the whole import back.
-                store.create_sale_in_tx(&tx, &sale)?;
-            }
-            total.set(total.get() + 1);
-        }
-    }
-
     // ── Customers ───────────────────────────────────────────────
     if let Some(customers) = payload.customers {
         // Conflict target: `customers.id` (TEXT PRIMARY KEY). The only unique
@@ -742,6 +717,31 @@ pub(crate) fn run_import_kasirpkg(
             upsert.execute(rusqlite::params![
                 cust.id, cust.name, email_str, phone_str, cust.notes, now, now,
             ])?;
+            total.set(total.get() + 1);
+        }
+    }
+
+    // ── Sales ───────────────────────────────────────────────────
+    if let Some(sales) = payload.sales {
+        // Sales are the ONE type that still probes, and deliberately: the
+        // write path is `Store::create_sale_in_tx` (CLI-1), which owns the
+        // 22-column INSERT *and* the sale-lines loop behind a money validator.
+        // A bare `INSERT … ON CONFLICT` here would have to duplicate that
+        // private SQL or silently drop the lines. The skip semantics are also
+        // not a conflict target's to decide: a sale already present is NOT
+        // updated at all, so this stays DO NOTHING-by-probe rather than
+        // DO UPDATE. Removing this probe is a change to `kasirmu-core`'s API,
+        // not to this file.
+        let mut exists = tx.prepare_cached("SELECT 1 FROM sales WHERE id = ?1")?;
+        for (row, val) in sales.into_iter().enumerate() {
+            let sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
+            if !exists.exists(rusqlite::params![sale.id])? {
+                // CLI-1 fix: use the tx-aware variant — the previous
+                // `store.create_sale` opened a nested transaction on the
+                // same connection ("cannot start a transaction within a
+                // transaction") and rolled the whole import back.
+                store.create_sale_in_tx(&tx, &sale)?;
+            }
             total.set(total.get() + 1);
         }
     }
