@@ -642,7 +642,7 @@ pub(super) fn build_base_paths() -> Value {
                     "200": { "description": "The revision to apply, if any", "content": { "application/json": { "schema": { "type": "object" } } } },
                     "401": { "description": "Missing or invalid bearer token", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "403": { "description": "Caller lacks `topology:write`", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
-                    "500": { "description": "The shadow-mode control could not be read (`rollout_control_check_failed`); the pull is refused rather than handing out revisions", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
+                    "500": { "description": "The shadow-mode control could not be read (`rollout_control_check_failed`), or a revision row could not be decoded (`database_error`); the pull is refused in full rather than handing out a partial revision list that leaves a permanent watermark gap", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
                 }
             }
         },

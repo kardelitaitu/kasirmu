@@ -72,6 +72,8 @@ routes into 503 `kill_switch_active`; while shadow mode is on, `pull` returns an
 revision list rather than an error. If either rollout-control setting cannot be read,
 the route answers 500 `rollout_control_check_failed` instead of falling back to
 "off" — the brake is not treated as released on an unreadable `settings` table.
+`pull` also answers 500 `database_error` when a revision row cannot be decoded;
+a partial list would leave the terminal unable to fetch the skipped revision.
 GETs on JWT routes are additionally gated by read-tier permissions (spec 0047).
 The three `memos` routes were added by the 2026-09-07 cloud-read ruling and were absent
 from this table until 08-09-26 — the same four-day gap that hit docs/guides/developer/EXTENDING.md

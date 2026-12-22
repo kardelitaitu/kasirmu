@@ -1031,8 +1031,22 @@ pub async fn topology_pull_handler(
         },
     );
 
+    // `.filter_map(Result::ok)` would silently drop malformed rows: the
+    // terminal would miss a revision, advance its watermark past it, and never
+    // fetch it again (a watermark gap is unrecoverable by a later `since_revision`).
+    // A row-decode failure fails the whole pull instead.
     let revisions: Vec<TopologyRevisionItem> = match rows_res {
-        Ok(iter) => iter.filter_map(Result::ok).collect(),
+        Ok(iter) => match iter.collect::<Result<Vec<_>, rusqlite::Error>>() {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::error!(error = %e, tenant_id, "failed to decode pull rows");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({"error": "database_error"})),
+                )
+                    .into_response();
+            }
+        },
         Err(e) => {
             tracing::error!(error = %e, "failed to map pull rows");
             return (

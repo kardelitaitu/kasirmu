@@ -882,3 +882,63 @@ async fn shadow_mode_read_failure_refuses_pull_instead_of_returning_revisions() 
         "no revision list may be returned when shadow mode could not be read"
     );
 }
+
+/// A row that cannot be decoded must fail the whole pull — never be silently
+/// dropped. The terminal advances its watermark from what it receives; a
+/// dropped revision behind that watermark is never fetched again.
+#[tokio::test]
+async fn pull_fails_closed_when_a_revision_row_cannot_be_decoded() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-pull-decode-fail", "pro", 2);
+    }
+
+    let (nodes, wires) = sample_valid_graph("branch-pull-decode-fail");
+    let pub_req = authed_req(
+        "POST",
+        "/api/v1/topology/publish",
+        Some("tenant-pull-decode-fail"),
+        Some(
+            &serde_json::json!({
+                "branch_id": "branch-pull-decode-fail",
+                "nodes": nodes,
+                "wires": wires,
+            })
+            .to_string(),
+        ),
+    );
+    let pub_resp = app.clone().oneshot(pub_req).await.unwrap();
+    assert_eq!(pub_resp.status(), StatusCode::CREATED);
+
+    {
+        let conn = db.lock().await;
+        conn.execute(
+            "UPDATE topology_revisions SET contract_schema_version = 'not-a-number' \
+             WHERE branch_id = 'branch-pull-decode-fail'",
+            [],
+        )
+        .unwrap();
+    }
+
+    let pull_resp = app
+        .oneshot(authed_req(
+            "GET",
+            "/api/v1/topology/revisions/pull?branch_id=branch-pull-decode-fail&since_revision=0",
+            Some("tenant-pull-decode-fail"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        pull_resp.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "an undecodable revision row must refuse the pull, not drop one revision"
+    );
+    let pull_json = body_json(pull_resp).await;
+    assert_eq!(pull_json["error"], "database_error");
+    assert!(
+        pull_json["revisions"].is_null(),
+        "no partial revision list may be returned"
+    );
+}
