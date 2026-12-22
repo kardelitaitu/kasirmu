@@ -7465,7 +7465,7 @@ assertions — `subtracts the tax from the fallback subtotal when the cart is EX
 INCLUSIVE` (11 000) — and both receipt call sites now list `cartTaxExclusive` in their dependency arrays,
 which the lint rule caught the moment the prop became readable inside them.
 
-## `RECEIPT-UNVERIFIED-PAYMENTS-01` — an under-total tender prints a paid-looking receipt (OPEN, recorded 2026-12-22 round 101)
+## `RECEIPT-UNVERIFIED-PAYMENTS-01` — an under-total tender prints a paid-looking receipt (FIXED 2026-12-22 round 62)
 
 **Where.** `completedSale.ts::buildCompletedSaleReceipt` prints whatever `payments` it is handed and never
 compares their sum to the total. The only refusal for a short tender is the shell's `sufficient` gate
@@ -7481,6 +7481,19 @@ is the failure mode the 2026-10-09 incident was fixed to avoid; marking it unpai
 can print and a decision about what a partially paid COMPLETED sale even means (the pay-later path already
 uses `outstandingBalance` for its own case). Pinned by characterisation instead:
 `completedSale.test.ts`, `CHARACTERISES the payment trust boundary …`.
+
+**Fix (round 62).** The trade, not a refusal: a `balance_due: Option<Money>` now travels the whole chain and the
+HAL prints it as an explicit `BALANCE DUE:` line under the payment rows —
+`crates/kasirmu-hal/src/drivers/receipt.rs` (struct field + `:739` renderer), `crates/kasirmu-bridge/src/hardware.rs`
+(args field + mapping), `ui/src/api/sales.ts` (arg type) and `ui/src/features/sales/payment/completedSale.ts`
+(computes `total − Σ tendered` from the change-adjusted payment rows). Credit sales are excluded: their shortfall is
+already explained by the credit-terms block, so they would otherwise print two markers.
+**Proof.** `crates/kasirmu-hal/src/drivers/receipt_tests.rs::an_under_tot_tender_prints_a_balance_due_line` (RED when
+the renderer block is removed: `BALANCE DUE` absent; a settled receipt prints no marker), bridge
+`print_sales_receipt_args_carry_an_outstanding_balance_due` (field deserializes; omitted field stays `None`), and
+`ui/src/__tests__/completedSaleReceiptBalance.test.ts` (shortfall 7 000; covered tender and change-returning tender
+print nothing; pay_later leaves it to the credit block). Runtimes: HAL 441, bridge hardware 46, UI 4 + the PaymentModal
+suites 106.
 
 ## `STATUTORY-ROUNDING-DECLARED-NOT-APPLIED-01` — the market profile's rounding rule is carried to paper and never applied (OPEN, found 2026-12-23 round 103)
 
@@ -8767,3 +8780,41 @@ subtotal per the documented statutory rule; `total = subtotal + tax`. The 10% an
 **Class.** This is the same shape as D6/`HOURLY-EXPORT-MIXED-CURRENCY-01`: the paper shows one set of numbers and
 derives another set from a different base, so they can disagree. A receipt's rows must be the base its subtotal is
 summed from — never a parallel calculation.
+
+## PREVIEW-TOTAL-DRIFTS-FROM-GROSS-01 — the receipt preview's tax line came from a different base than its rows (FIXED 2026-12-23, `e3bae5483`)
+
+**Evidence.** `ui/src/features/restaurant/screens/receiptLogic.ts:168` rounded each sample line's net for display,
+then derived the tax from the **unrounded aggregate** net and added it to the subtotal. Two roundings, one document:
+
+| 11% PPN, half-up | rows | subtotal | tax | total | rows + tax |
+|---|---|---|---|---|---|
+| before | 31.532 / 28.829 / 37.838 | 98.199 | 10.802 | 109.001 | 109.001 |
+| the paper (per-line extraction, `sales.rs:752-779`) | same rows | 98.199 | **10.801** | **109.000** | 109.000 |
+
+At 10% the aggregate and the per-line extraction both give 9.909, so the defect was invisible at the default rate the
+screen ships with — and the round-123 fix (`4a07f0fa8`, `PREVIEW-ROWS-DO-NOT-ADD-UP-01`) made the rows add up while
+leaving the total one unit above the money the customer actually hands over.
+
+**RED.** `it('extracts the tax per line the way the DB does, so the total is what the customer pays')` →
+`AssertionError: expected 10802 to be 10801`. The screen test then failed on the truncate path with
+`Unable to find an element with the text: 9909` (per-line truncation gives 9.908).
+
+**Fix.** The preview now mirrors `compute_line_tax` exactly: `tax_i = mode.divide(gross_i * bps, 10_000 + bps)` per line,
+`row_i = gross_i − tax_i`, `subtotal = Σ rows`, `tax = Σ tax_i`, `total = subtotal + tax` (which equals the gross by
+construction because the two are complementary). At 10% every previously pinned figure is unchanged
+(31.818 / 29.091 / 38.182 / 99.091 / 9.909 / 109.000) — the change only touched cases that were wrong. Truncate mode now
+reports 9.908, which is what the DB's truncating extraction produces for these three lines.
+
+**Verification.** `receiptLogic.test.ts` 28 passed; `RestaurantPosSidebar` + `receiptPreviewPrintAgreement` +
+`WorkspaceRestaurantPosSettings` + `receiptLogic` **69 passed**; typecheck clean for the touched files (one unrelated
+untracked test file owned by a concurrent session carried a `Money` literal error and was left alone).
+
+## PREVIEW-PROBE-MATCHES-PROSE-01 — the staff-line guard fired on a comment (FIXED 2026-12-23, `6bfcd1e9d`)
+
+**Evidence.** `receiptPreviewPrintAgreement.test.ts:150` asserts the sale-receipt formatter has no staff/cashier
+concept by regexing its source slice. `160734e90` added a BALANCE DUE block whose **comment** reads "where a cashier
+compares them to TOTAL" (`receipt.rs:738`), so the guard has been red ever since while the renderer gained nothing —
+the only match in the slice was prose.
+
+**Fix.** Comments are stripped from the slice before the probe. Proven by the suite going green with no change to the
+renderer, and by the pre-existing `:661` scoping rule (which already had to distinguish two formatters).

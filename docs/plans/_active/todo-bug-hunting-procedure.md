@@ -3763,3 +3763,11 @@ pre-commit hook.
 11% PPN). 27 receiptLogic tests + 26 screen tests green; typecheck + lint clean.
 
 **Recorded** as `PREVIEW-ROWS-DO-NOT-ADD-UP-01`.
+
+## Round 124 — preview tax per line (`e3bae5483`), probe vs prose (`6bfcd1e9d`)
+
+**Fixed.** `computeReceiptPreview` extracts tax per line with the DB formula and derives rows as gross − tax; 11%
+total now 109.000 (was 109.001), truncate 9.908 (was 9.909). RED: `expected 10802 to be 10801`; 28 receiptLogic +
+69 combined suite tests green.
+
+**Also fixed.** The staff-line source probe no longer matches comments.

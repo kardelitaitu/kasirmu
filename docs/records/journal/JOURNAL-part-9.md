@@ -7029,3 +7029,21 @@ the subtotal is what the reader checks with a finger on the paper.
 **Lesson.** When a UI shows an aggregate next to its parts, the aggregate must be computed FROM the rendered parts.
 Any second derivation is a place for a unit to appear or vanish, and it will be invisible exactly where the two
 happen to agree.
+
+## Round 124 — the preview's tax line was computed from a base its rows no longer used (2026-12-23)
+
+A subagent audit of the restaurant receipt preview found what my round-123 fix had left behind: rows and tax derived
+from two different roundings of the same money. At 10% they agree; at 11% PPN the receipt showed a total one rupiah
+above what the customer paid, and the tax line one rupiah above what the DB extracts.
+
+The preview now extracts tax the way `compute_line_tax` does — per line, `gross * bps / (10_000 + bps)` under the
+configured rounding mode — and takes each row as `gross − tax`. That makes `Σ rows + Σ tax = gross` by construction
+rather than by luck.
+
+**Second finding, same round:** the staff-line guard in `receiptPreviewPrintAgreement.test.ts` had been red since a
+comment mentioning "cashier" landed inside the sliced formatter. A guard that fails on prose gets muted; it now strips
+comments first.
+
+**Note for the next agent:** the shared tree contains an untracked `ui/src/__tests__/completedSaleReceiptBalance.test.ts`
+owned by another session that breaks `npm run typecheck` with a `Money` literal (`minorUnits` vs `minor_units`). Left
+untouched.
