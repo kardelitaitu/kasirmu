@@ -253,7 +253,7 @@ pub(crate) fn build_app() -> Result<(), AppError> {
             // the session-scoped *_scoped variants (see desktop-tauri/src/lib.rs
             // and the sorted block below). Only set_device_binding_scoped remains
             // here, and it is scoped; the L-1 finding in
-            // docs/archived/tauri-security-audit.md:162 is satisfied.
+            // docs/records/superseded/tauri-security-audit.md:162 is satisfied.
             // The read and clear were MISSING here until 2026-10-25: the shell
             // registered only the writer, so `TerminalManagementScreen` called two
             // commands it never exposed. `getDeviceBindingScoped` loads the binding

@@ -2,9 +2,9 @@
 --
 -- Regional configuration Slice 5 (todo-global-saas-2.md design, slice queue
 -- #5): the fiscalization and statutory-numbering axes, owned by the legal
--- entity per the §H map (todo-global-saas-1.md:229 "Tax Configuration and
+-- entity per the §H map (.agents/archived/done-todo-global-saas-1.md "Tax Configuration and
 -- fiscalization: legal entity/location"). §K sequences them right after the
--- entity tax/fiscal settings (todo-global-saas-3.md:19).
+-- entity tax/fiscal settings (.agents/archived/done-todo-global-saas-3.md:19).
 --
 -- Both axes were "nothing" in the design's inventory: `git grep -i fiscal`
 -- returned zero hits and `sales.receipt_number` is just `sale.id`. This

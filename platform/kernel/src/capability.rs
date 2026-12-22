@@ -1,7 +1,7 @@
 //! Capability registry — modules declare what they need; the kernel grants
 //! explicitly and fails fast when a required capability is missing.
 //!
-//! Plan Phase 2 (todo-modular-scaffolding.md:853) requires modules to declare
+//! Plan Phase 2 (docs/plans/_done/done-todo-modular-scaffolding.md:853) requires modules to declare
 //! required capabilities (`read:inventory`, `write:sales`,
 //! `subscribe:sale_completed`, `use:reporting_facade`, `use:lua_hook:...`) and
 //! that undeclared usage fails boot. Phase 1 made handler classification data;

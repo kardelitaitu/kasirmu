@@ -6,7 +6,7 @@ next: none | perf: Copy types in hot paths
 Slice E (dto/contracts/contact/enums) is CLOSED 2026-10-04, not open: the
 archived audit records it complete — '### Slice E — contracts.rs (476),
 enums.rs (359), contact.rs (393), dto.rs (447) -- foundation COMPLETE'
-(docs/archived/2026-08-31-glm-5.3f-crates-audit.md:1147-1148) — and all four
+(docs/records/audits/2026-08/2026-08-31-glm-5.3f-crates-audit.md) — and all four
 files plus their _tests.rs siblings ship (foundation/src/{contracts,enums,
 contact,dto}.rs). The former 'still open' text was the pre-audit queue, not
 live work.

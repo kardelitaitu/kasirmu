@@ -250,7 +250,7 @@ fn sync_settings_no_url_disabled() {
 // Consequence for anyone totalling a run: both profiles now carry one arm of
 // this pair, so **debug total − release total is 0**, not the 1 that
 // `sync_tests.rs` used to account for on its own. A gap of 1 now means a real
-// test is missing from one side; see `todo-open-debt-program.md:111`.
+// test is missing from one side; see `docs/plans/_done/done-todo-open-debt-program.md:111`.
 #[cfg(debug_assertions)]
 #[test]
 fn sync_probe_falls_back_to_cloud_url_when_unconfigured() {

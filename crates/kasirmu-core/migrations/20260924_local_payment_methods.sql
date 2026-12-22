@@ -20,7 +20,7 @@
 -- table records which rails a MARKET offers and which a SITE enables; it
 -- never imports or derives an entitlement, and no entitlement code reads
 -- it. "The plan includes QRIS" and "this site offers QRIS" are different
--- facts (todo-global-saas-2.md:2579 — the pre-design state conflated them).
+-- facts (.agents/archived/done-todo-global-saas-2.md — the pre-design state conflated them).
 --
 -- Deliberate separation from gateway credentials: `payment_gateways` owns
 -- provider credentials and integration secrets. This table owns the MARKET

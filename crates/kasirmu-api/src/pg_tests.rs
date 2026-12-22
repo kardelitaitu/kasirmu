@@ -2402,7 +2402,7 @@ fn pg_placeholders_number_from_their_start_index() {
 /// **This is the guard for R17(i)** (owner, 2026-09-20;
 /// `done-todo-owner-rulings.md:346`), which was deliberately kept open *"when
 /// the race is settled"* and is now executable because the funded A/B settled it —
-/// the race was REVEALED by the fix, not moved (`todo-open-debt-agents-5.md:104`).
+/// the race was REVEALED by the fix, not moved (`docs/plans/_done/done-todo-open-debt-agents-5.md:104`).
 ///
 /// R17(ii) removed the false `(Postgres unreachable at {url})` parenthetical. That
 /// fixed the *wrong* message; this fixes the *absent* one. The helper returned

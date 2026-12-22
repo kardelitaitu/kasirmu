@@ -101,7 +101,7 @@ fn open_shift_duplicate_rejected() {
 /// status = 'open'` (`:92-94`) — which is what makes the invariant structural.
 ///
 /// The stamp in `shifts.rs` asserted the opposite in as many words: *"still NO
-/// partial unique index behind it (verified init.sql:1259-1263 — only plain
+/// partial unique index behind it (verified crates/kasirmu-core/migrations/20260813_init.sql:1259-1263 — only plain
 /// indexes)"*. The check was real but its SCOPE was wrong: `init.sql` only holds
 /// the baseline schema, while this index is added by a later migration file. The
 /// conclusion was drawn from an incomplete referent set, which is the same error

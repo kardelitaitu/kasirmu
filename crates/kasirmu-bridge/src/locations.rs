@@ -269,7 +269,7 @@ pub async fn create_location_profile_scoped(
     let tier =
         Entitlements::from_subscription_for_connection(&sub, &conn, UsageCounts::default()).tier;
     // Dev shim, and a deliberately PARKED release arm
-    // (`todo-open-debt-program.md:109`). Debug upgrades bootstrap-Free to
+    // (`docs/plans/_done/done-todo-open-debt-program.md`). Debug upgrades bootstrap-Free to
     // Premium so a fresh install is not dead-ended by a 1-location quota the
     // UI calls unlimited; release keeps Free and enforces the real limit.
     //

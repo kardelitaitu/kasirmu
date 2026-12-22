@@ -272,7 +272,7 @@ pub fn sort_template_names(mut names: Vec<String>) -> Vec<String> {
 /// and the session/entitlement resolution are the CALLER's, all of which
 /// `commands.rs` runs before it reaches this function at `:944`. A client that
 /// saves through this helper without them can publish a diagram the Apply
-/// command would reject — the hazard M4 (`todo-topology-editor.md:408`) exists
+/// command would reject — the hazard M4 (`.agents/archived/done-todo/done-todo-topology-editor.md:408`) exists
 /// to close.
 ///
 /// STAYS `pub`, and the reason is a LIVE caller, not a shim: the desktop
@@ -337,7 +337,7 @@ pub fn save_topology_json_at_key_with_revision(
 /// and structural checks, `validate_warehouse_quota`, `validate_warehouse_capacity`
 /// and the session/entitlement resolution are the CALLER's. A client that
 /// saves through this helper without them can publish a diagram the Apply
-/// command would reject — the hazard M4 (`todo-topology-editor.md:408`) exists
+/// command would reject — the hazard M4 (`.agents/archived/done-todo/done-todo-topology-editor.md:408`) exists
 /// to close.
 #[allow(clippy::too_many_arguments)]
 pub fn save_topology_json_at_key_with_registries(
@@ -742,7 +742,7 @@ pub fn validate_semantic_ownership_in(
 /// call), before the workspace block — by name, not line number, because
 /// R4 moved the block the old `commands.rs:561` citation pointed at.
 ///
-/// NARROWED to `pub(crate)` (M4, `todo-topology-editor.md:408`). Its whole
+/// NARROWED to `pub(crate)` (M4, `.agents/archived/done-todo/done-todo-topology-editor.md:408`). Its whole
 /// caller set is inside this crate — `commands.rs:561` plus the mounted
 /// `topology_tests.rs` cases — and, unlike its two sibling helpers, no shell
 /// adapter names it, so a third client cannot reach an ungated copy of it.
@@ -778,7 +778,7 @@ pub(crate) fn validate_apply_gate(
 /// other gate on the path. Production calls it at `commands.rs:638`, after the
 /// apply gate and before any save.
 ///
-/// NARROWED to `pub(crate)` (M4, `todo-topology-editor.md:408`, finished by
+/// NARROWED to `pub(crate)` (M4, `.agents/archived/done-todo/done-todo-topology-editor.md:408`, finished by
 /// the follow-up that deleted the desktop shell's `#[allow(dead_code)]`
 /// `validate_warehouse_quota` adapter — the only out-of-crate reference). Its
 /// remaining callers are all in this crate: `commands.rs:638` on the Apply path

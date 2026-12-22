@@ -751,7 +751,7 @@ pub async fn get_license_status(ctx: &BridgeCtx<'_>) -> Result<LicenseStatusDto,
             // can mint a signature that verifies, so no seeded row reaches this arm.
             //
             // Ruled 2026-09-20 (`todo-owner-rulings.md` R1; box
-            // `todo-open-debt-program.md:138`): leave it parked. Both alternatives
+            // `docs/plans/_done/done-todo-open-debt-program.md:138`): leave it parked. Both alternatives
             // change the licence path itself — injecting a verification seam puts a
             // substitution point on the one code path whose job is to refuse forged
             // licences, and compiling a test key into the crate ships a private key

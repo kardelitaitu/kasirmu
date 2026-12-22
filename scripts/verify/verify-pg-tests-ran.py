@@ -537,7 +537,7 @@ def grade(text: str, arms: int, per_file: dict[str, int], *, proven: bool,
         # have been captured with --nocapture is UNPROVABLE, and an earlier version
         # of this script printed a warning here and then exited 0 -- reproducing,
         # inside the tool built to catch it, the exact vacuous-green failure that
-        # `todo-refactor-cloud-sync-agents-1.md:64` was wrong about all evening.
+        # `.agents/reviews/done-todo-refactor-cloud-sync-agents-1.md:64` was wrong about all evening.
         print("FAIL  LOG: zero skip events, but the run is UNPROVEN.")
         print("      libtest suppresses a passing test's stdout, so a log captured")
         print("      without `-- --nocapture` reads identical whether 36 cases")
