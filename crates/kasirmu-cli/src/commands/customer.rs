@@ -73,7 +73,10 @@ pub(crate) fn run_customer_get(store: &Store<'_>, id: &str) -> Result<()> {
                 c.phone.as_ref().map(|p| p.as_str()).unwrap_or("(none)")
             );
             println!("Points:  {}", c.loyalty_points);
-            println!("Spent:   {} {}", c.total_spent_minor, c.currency);
+            println!(
+                "Spent:   {}",
+                format_customer_spent(c.total_spent_minor, &c.currency)
+            );
             println!("Notes:   {}", c.notes);
             println!("Created: {}", c.created_at);
             println!("Updated: {}", c.updated_at);
@@ -83,6 +86,25 @@ pub(crate) fn run_customer_get(store: &Store<'_>, id: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Render a customer's lifetime spend for display.
+///
+/// `total_spent_minor` is an `i64` count of MINOR units; the retired line
+/// printed the raw integer next to the currency (`Spent:   12345 USD` for
+/// $123.45), contradicting the crate's own minor-units rule and every other
+/// money readout (`format_minor` in product/sale). The stored currency is a
+/// free-form column, so parse it and fall back to a plain `"<minor> <code>"`
+/// when it is not a valid ISO-4217 code — never panic on stored data.
+pub(crate) fn format_customer_spent(total_spent_minor: i64, currency: &str) -> String {
+    match std::str::FromStr::from_str(currency) {
+        Ok(code) => format!(
+            "{} {}",
+            kasirmu_core::format_minor(total_spent_minor, code),
+            currency
+        ),
+        Err(_) => format!("{total_spent_minor} {currency}"),
+    }
 }
 
 /// Create a customer.

@@ -848,3 +848,15 @@ fn product_update_missing_sku_without_optional_flags_still_reports_not_found() {
         "error must name the not-found: {err:#}"
     );
 }
+
+// ── CLI-CUSTOMER-SPENT-MINOR-01: spent is minor units, not major ────
+
+#[test]
+fn customer_spent_formats_minor_units_using_the_stored_currency() {
+    assert_eq!(format_customer_spent(12345, "USD"), "123.45 USD");
+    assert_eq!(format_customer_spent(12345, "IDR"), "12345 IDR");
+    assert_eq!(format_customer_spent(12345, "KWD"), "12.345 KWD");
+    // Stored currency is free-form: an unparseable code must not panic,
+    // and the value is still reported as minor units with its code.
+    assert_eq!(format_customer_spent(12345, "US"), "12345 US");
+}
