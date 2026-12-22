@@ -33,6 +33,9 @@ pub mod commands;
 pub mod error;
 /// The LAN client's reconnect ladder, kept out of `setup_lan` so it is testable.
 mod lan_backoff;
+/// The LAN client's credential classification, kept out of `setup_lan` for the
+/// same reason: that module is `#[cfg(not(test))]`, this one must be pinnable.
+mod lan_psk;
 
 /// Tablet image download manager daemon (spec 0046b §3.7) — keeps the
 /// local image cache (`$APPCACHE/images/`) in sync with the catalog.

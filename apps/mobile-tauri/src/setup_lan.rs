@@ -8,6 +8,7 @@
 
 use crate::LAN_CLIENT_HANDLE;
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
+use crate::lan_psk::{StoredPsk, classify_stored_psk};
 use crate::state::AppState;
 use tauri::{Emitter, Manager};
 
@@ -65,6 +66,10 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         // -- and never reset, so after a few desktop restarts the tablet sat on
         // a 30-second reconnect cadence for the life of the process.
         let mut backoff = LAN_BACKOFF_BASE;
+        // Logged once per streak, not once per pass: the ladder retries on the
+        // base cadence while the key stays unreadable, and a 2-second error line
+        // for the life of the process is how a real alert gets muted.
+        let mut unreadable_psk_logged = false;
         loop {
             let config_opt = if let Some(state) = lan_app_handle.try_state::<AppState>() {
                 let db = state.db.lock().await;
@@ -72,20 +77,40 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                     .ok()
                     .flatten()
                     .filter(|s| !s.trim().is_empty());
-                let psk = platform_core::settings::Settings::get_lan_server_psk(&db)
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty());
+                let psk =
+                    classify_stored_psk(platform_core::settings::Settings::get_lan_server_psk(&db));
                 let terminal_id = state.terminal_id.lock().await.clone();
                 drop(db);
-                server_addr.map(|addr| kasirmu_lan::LanClientConfig {
-                    server_addr: addr,
-                    psk,
-                    device_id: terminal_id,
-                    station_ids: vec![],
-                    want_queue: true,
-                    want_tables: true,
-                })
+                match psk {
+                    // MOBILE-LAN-PSK-CLEARTEXT-01: refuse the pass. Dialling
+                    // with `psk: None` would carry KDS, table and CRDT traffic
+                    // in cleartext off a credential that exists but cannot be
+                    // read — the desktop's bind guard answers the same failure
+                    // by refusing an external bind, and both sides must be loud.
+                    StoredPsk::Unreadable => {
+                        if !unreadable_psk_logged {
+                            tracing::error!(
+                                "lan_client: the stored LAN pre-shared key exists but cannot be \
+                                 decrypted — refusing to dial. A None PSK connects in CLEARTEXT, \
+                                 so retrying would silently downgrade this keyed store LAN to an \
+                                 unauthenticated one. Re-enter or clear lan_server.psk."
+                            );
+                            unreadable_psk_logged = true;
+                        }
+                        None
+                    }
+                    psk => {
+                        unreadable_psk_logged = false;
+                        server_addr.map(|addr| kasirmu_lan::LanClientConfig {
+                            server_addr: addr,
+                            psk: psk.value(),
+                            device_id: terminal_id,
+                            station_ids: vec![],
+                            want_queue: true,
+                            want_tables: true,
+                        })
+                    }
+                }
             } else {
                 None
             };
