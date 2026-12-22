@@ -7448,3 +7448,7 @@ so the running total was 0 every time and a configured ceiling could be exceeded
 a time. Anonymous credit now shares one bucket. Red test first (second 3000 sale accepted under a
 5000 ceiling), green after; the identified-customer test unchanged; core lib 3839 passed. Commit
 `de164f9b9`.
+
+## 2026-12-23 — round 8: import order (sales before customers)
+
+`CLI-IMPORT-SALES-BEFORE-CUSTOMERS-01`. `run_import_kasirpkg` inserted sales before customers, but `sales.customer_id` is a FK to `customers(id)`; a `--types all` demo package failed `FOREIGN KEY constraint failed` on a fresh store. Moved the customers arm before the sales arm. Test `kasirpkg_import_applies_customers_before_sales_that_reference_them` (RED before, GREEN after); CLI lib 206 passed; `--types all` probe imported 137 records. Commit `00e960854`.

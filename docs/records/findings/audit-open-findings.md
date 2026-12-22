@@ -9604,3 +9604,19 @@ lib suite `810 passed; 0 failed`.
 `c638a4e38` added to `PurchaseOrder` / `CreatePurchaseOrderArgs`, so the mobile test target did not compile at
 HEAD; the two `PurchaseOrder` literals and one `CreatePurchaseOrderArgs` literal now pass `location_id: None`
 (the canonical default location, ADR-18/ADR-19).
+
+## `CLI-IMPORT-SALES-BEFORE-CUSTOMERS-01` — import ran the sales arm before the customers arm, so a sale linked to its own package customer died on the FK (FIXED 2026-12-23 `00e960854`)
+
+**Defect.** `run_import_kasirpkg` ran `// ── Sales` before `// ── Customers`; `sales.customer_id` is a real
+`REFERENCES customers(id)` FK (`PRAGMA foreign_key_list(sales)` lists it), so a package whose sale names a customer that
+the SAME package carries failed with `FOREIGN KEY constraint failed` (SQLite 787) and rolled the whole import back.
+Reproduced with a demo store: `kasir export --types all` then `kasir import` on a fresh migrated store exited 1 on the
+FK error; importing `customers` first and then the same sales package succeeded (64 sales).
+
+**Fix.** The customers arm now runs before the sales arm in `run_import_kasirpkg`, so the FK target exists before the
+sale inserts. The products arm, which needs categories, already ran after categories.
+
+**Proof.** `kasirpkg_import_applies_customers_before_sales_that_reference_them`
+(`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`): RED before the reorder (`FOREIGN KEY constraint failed`), GREEN
+after. Binary probe: a demo `--types all` package imports 137 records cleanly. `cargo test -p kasirmu-cli --lib` -> 206
+passed; clippy clean.
