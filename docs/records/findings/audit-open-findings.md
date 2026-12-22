@@ -9091,3 +9091,11 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 **Proof.** The category-delete binary run above shows the single prefix; `cargo test -p kasirmu-cli --lib` → 199 passed; clippy clean.
 
 **Commit:** `9cbf82495` — fix(cli): stop printing Error twice in error mappings.
+
+## `LOYALTY-EARN-FIXTURE-STALE-01` — a startup fixture still described a sale the guard must refuse (FIXED 2026-12-22 round 72)
+
+**What was wrong.** Round 34 (`LOYALTY-EARN-BELIEVES-CALLER-TOTAL-01`) moved the earn handler onto the sale row: the customer and the total printed on the event must be the ones the sale froze, or the event is refused. `platform/startup/src/event_handlers_tests.rs::loyalty_earn_creates_account_and_earns_points` still inserted a sale with **no `customer_id`** and **`total_minor` 0**, then fired an event claiming `cust-loyal` and 1000 — so the handler correctly refused it and the test panicked with `validation error on customer_id: sale does not belong to this customer`. It stayed hidden because round 34 verified `kasirmu-core` loyalty tests, not the startup crate that consumes the handler.
+
+**Fix.** The fixture now inserts the sale a real checkout would have frozen: `customer_id = 'cust-loyal'`, `total_minor = 1000`, `subtotal_minor = 1000`, with the reason in a comment. `platform-startup --lib` 104 passed; clippy clean.
+
+**Whole-workspace evidence.** With the fixture repaired and the one dirty area excluded (another lane's uncommitted `apps/cloud-server/src/webhooks*.rs`), `cargo nextest run --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --no-fail-fast -E 'not (package(kasirmu-cloud) and test(webhooks))'` reports **11029 run, 11029 passed, 69 skipped** (199.9s) — the first fully green workspace pass this session, and the strongest statement yet that HEAD is healthy outside that lane's working tree.
