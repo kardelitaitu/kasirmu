@@ -7689,3 +7689,13 @@ same "client decides the value" shape therefore survives on the checkout door, b
 entry's need for a sale ceiling — `base_total_minor_is_believed_without_re_derivation` in
 `tests/integration/loyalty.rs` pins the current behaviour and is the test to delete when the
 value is bounded.
+
+## CLI-RESTORE-STAGED-DEBRIS-01 — every successful restore left staged-file sidecars in the store's directory (`CLOSED 2026-12-22`, landed in `6e5e4715b`, added 2026-12-22 round 2)
+
+**Defect.** `restore_from` stages the candidate as `live.db.restore-<uuid>` and snapshots the live store as `live.db.pre-restore.db.tmp-<uuid>`, then runs `verify_file` on each — a read-only OPEN of a WAL-mode file, which still creates `<path>-shm` / `<path>-wal` beside it. Only the main file was renamed or removed, so a successful restore ALWAYS left four sidecars behind (`live.db.restore-<uuid>-shm`/`-wal`, `live.db.pre-restore.db.tmp-<uuid>-shm`/`-wal`). Measured on the built binary after a normal `backup` → `restore` cycle.
+
+**Fix.** `remove_sidecars(path)` removes a staged or temporary file's `-wal`/`-shm` before it is renamed and on every failure/rollback path (in both `restore_from` and `snapshot_live_database`).
+
+**Proof.** `recovery_successful_restore_leaves_no_staged_or_snapshot_sidecars` in `crates/kasirmu-core/src/db/recovery_inline_tests.rs` — RED listed the four debris files; GREEN after, with the pre-restore snapshot still present. `cargo test -p kasirmu-core --lib recovery` → 22 passed; clippy clean; rustfmt clean; binary run after the fix shows no `.tmp-` or `.restore-` files.
+
+**Commit:** `6e5e4715b` — fix(core): remove staged restore sidecars after a successful swap (2 files, +51).

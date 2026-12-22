@@ -6648,3 +6648,7 @@ inputs needed to choose are not in scope here:
 
 Pinning instead of patching is the deliberate move: a "fix" guessed at the wrong mode would trade one wrong
 receipt for another, and the tests make the next lane change them on purpose.
+
+## 2026-12-22 — CLI-RESTORE-STAGED-DEBRIS-01
+
+**Restore left its staged sidecars behind.** `verify_file` opens the staged copy and the temporary snapshot in WAL mode, creating `-shm`/`-wal` beside each; only the main files were renamed or deleted. `remove_sidecars` now cleans them before rename and on every failure path. RED named the four files; GREEN 22/22 in the recovery module. Commit `6e5e4715b`.
