@@ -24,6 +24,7 @@
  * default. A third caller has to state its tenders; it cannot inherit one
  * site's answer by accident.
  */
+import { allocateProportionally } from './receiptTaxAllocation';
 import { courseLabel, type CartLine, type Money } from '@/types/domain';
 import type { PaymentDto, PrintSalesReceiptArgs, SaleDetail } from '@/api/sales';
 import type { ActiveMarketProfile } from '@/api/regional';
@@ -237,12 +238,21 @@ export function buildPreCheckoutBillReceipt({
     : undefined;
   const taxRegime = marketProfile?.tax_regime ?? undefined;
 
+  const perLineTax = allocateProportionally(
+    taxAmount && taxAmount.minor_units > 0 ? taxAmount.minor_units : 0,
+    cartLines.map((line) => line.unit_price.minor_units * line.qty),
+  );
+
   return {
     date: new Date().toISOString(),
     receiptNumber: billNumber ?? (tableNumber ? `CHECK-${tableNumber.trim()}` : `BILL-${Date.now().toString().slice(-6)}`),
-    items: cartLines.map((line) => {
-      const lineTax = taxAmount && cartLines.length > 0 && taxAmount.minor_units > 0
-        ? { minorUnits: Math.round(taxAmount.minor_units / cartLines.length), currency: cartCurrency }
+    items: cartLines.map((line, index) => {
+      // BILL-LINE-TAX-EVEN-SPLIT-01: proportional to the line's own gross and
+      // exactly summing to the printed tax. Dividing by the line COUNT both
+      // mis-stated every line and dropped the rounding residue.
+      const share = perLineTax?.[index] ?? 0;
+      const lineTax = taxAmount && share > 0
+        ? { minorUnits: share, currency: cartCurrency }
         : undefined;
       const note = formatReceiptLineNote(line.modifiers, line.note);
       return {

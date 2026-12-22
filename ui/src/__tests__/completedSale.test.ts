@@ -307,6 +307,50 @@ describe('buildPreCheckoutBillReceipt', () => {
   });
 });
 
+describe('buildPreCheckoutBillReceipt — per-line tax', () => {
+  // BILL-LINE-TAX-EVEN-SPLIT-01 (round 97): the bill used to stamp EVERY line
+  // with round(totalTax / lineCount), so two lines of very different prices
+  // carried the same tax and the sum of the line taxes missed the printed total
+  // by the rounding residue. These two cases pin the two halves of the law:
+  // proportional to the line's own gross, and summing to the tax exactly.
+  it('allocates tax in proportion to each line gross, not evenly', () => {
+    const lines: CartLine[] = [
+      makeCartLine('Coffee', 1, 10000),
+      makeCartLine('Laptop', 1, 990000),
+    ];
+    const bill = buildPreCheckoutBillReceipt({
+      billNumber: 'BILL-008',
+      cartLines: lines,
+      cartCurrency: 'IDR',
+      subtotal: makeMoney(1000000),
+      total: makeMoney(1110000),
+      taxAmount: makeMoney(110000),
+      tableNumber: 'Table 5',
+    });
+    const taxes = (bill.items ?? []).map((i) => i.taxAmount?.minorUnits);
+    expect(taxes).toEqual([1100, 108900]);
+  });
+
+  it('makes the per-line taxes sum to the printed tax total', () => {
+    const lines: CartLine[] = [
+      makeCartLine('Mie', 1, 33333),
+      makeCartLine('Teh', 1, 33333),
+      makeCartLine('Kopi', 1, 33334),
+    ];
+    const bill = buildPreCheckoutBillReceipt({
+      billNumber: 'BILL-009',
+      cartLines: lines,
+      cartCurrency: 'IDR',
+      subtotal: makeMoney(100000),
+      total: makeMoney(101000),
+      taxAmount: makeMoney(1000),
+      tableNumber: 'Table 6',
+    });
+    const taxes = (bill.items ?? []).map((i) => i.taxAmount?.minorUnits ?? 0);
+    expect(taxes.reduce((a, b) => a + b, 0)).toBe(1000);
+  });
+});
+
 describe('formatReceiptLineNote', () => {
   it('combines modifier names and note with pipe separator', () => {
     expect(formatReceiptLineNote([{ modifierName: 'Extra Cheese' }], 'Less salt')).toBe('Extra Cheese | Less salt');
