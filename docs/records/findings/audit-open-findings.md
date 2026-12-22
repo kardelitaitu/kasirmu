@@ -7436,7 +7436,7 @@ was already right, which is what made the lone-cash arithmetic the suspect). Ful
 documented in `PaymentModal.tsx`: `splitComplete` requires the rows to sum to the payable exactly
 (`useTenderMath.ts:184`), so a split cannot produce change at all.
 
-## `RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01` — a short read-back prints SUBTOTAL == TOTAL beside TAX (OPEN, recorded 2026-12-22 round 101)
+## `RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01` — a short read-back printed SUBTOTAL == TOTAL beside TAX (FIXED 2026-12-23 round 102, `a1c30ddb0`)
 
 **Where.** `ui/src/features/sales/payment/completedSale.ts::buildCompletedSaleReceipt`, the subtotal
 fallback added for the 2026-10-09 tablet incident: `subtotal: completedSale?.subtotal ?? { total }`, while
@@ -7454,11 +7454,16 @@ equivalent:
 - omit the tax line whenever the subtotal was derived — arithmetically safe, but drops a line a VAT/GST
   receipt may be required to carry, on exactly the degraded receipts this fallback exists for.
 
-Guessing would replace one wrong receipt with another class of wrong receipt. The honest next step is to
-pass the mode (`cartTaxExclusive`, already computed at `ui/src/features/sales/PosScreen.tsx:953` and
-`ui/src/features/retail/RetailPosScreen.tsx:1290`) into this builder, and only then choose. Until that
-lands, the behaviour is pinned by a characterisation test that must be changed deliberately:
-`completedSale.test.ts`, `CHARACTERISES the subtotal fallback …`.
+Guessing would replace one wrong receipt with another class of wrong receipt, so the mode was threaded
+through instead (`a1c30ddb0`): `cartTaxExclusive` (already `taxState.hasExclusive ?? false` in
+`PosScreen`/`RetailPosScreen`) is now a `PaymentModalProps` field (`payment/types.ts`) passed into both
+`buildCompletedSaleReceipt` call sites, and `CompletedSaleReceiptInput.taxExclusive` makes the fallback
+`total - tax` in the exclusive model (clamped at 0) and `total` in the inclusive one. Omitted means
+inclusive, which is the mode the old behaviour was right for. The characterisation became two real
+assertions — `subtracts the tax from the fallback subtotal when the cart is EXCLUSIVE` (10 000 from an
+11 000 total with 1 000 tax) and `keeps the fallback subtotal equal to the total when the cart is
+INCLUSIVE` (11 000) — and both receipt call sites now list `cartTaxExclusive` in their dependency arrays,
+which the lint rule caught the moment the prop became readable inside them.
 
 ## `RECEIPT-UNVERIFIED-PAYMENTS-01` — an under-total tender prints a paid-looking receipt (OPEN, recorded 2026-12-22 round 101)
 

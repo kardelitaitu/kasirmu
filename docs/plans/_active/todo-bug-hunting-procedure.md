@@ -3499,3 +3499,14 @@ Next unit: close the first one properly — thread `cartTaxExclusive` (already c
 `PosScreen.tsx:953` and `RetailPosScreen.tsx:1290`) through `PaymentModal` into
 `buildCompletedSaleReceipt`, then make the subtotal fallback mode-aware and flip the characterisation test
 into a real assertion.
+
+### Round 102 (2026-12-23) — the tax mode reaches the receipt
+
+`RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01` FIXED (`a1c30ddb0`): `cartTaxExclusive` threaded
+`PosScreen`/`RetailPosScreen` -> `PaymentModal` -> `buildCompletedSaleReceipt`, fallback now
+`total - tax` when exclusive. Full UI suite 846 files / 13 488 passed; three cross-file citations the
+edit displaced were re-pointed.
+
+Next unit: `RECEIPT-UNVERIFIED-PAYMENTS-01` is the last OPEN receipt finding. The piece it needs is a
+decision, not a mechanism: is a partially paid COMPLETED sale printable as-is (status quo), and if not,
+which field carries the shortfall — `outstandingBalance` already exists for pay-later. Ask, then build.

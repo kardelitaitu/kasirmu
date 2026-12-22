@@ -6652,3 +6652,22 @@ receipt for another, and the tests make the next lane change them on purpose.
 ## 2026-12-22 — CLI-RESTORE-STAGED-DEBRIS-01
 
 **Restore left its staged sidecars behind.** `verify_file` opens the staged copy and the temporary snapshot in WAL mode, creating `-shm`/`-wal` beside each; only the main files were renamed or deleted. `remove_sidecars` now cleans them before rename and on every failure path. RED named the four files; GREEN 22/22 in the recovery module. Commit `6e5e4715b`.
+
+## Round 102 (2026-12-23, ~00:04 +07) — the receipt's subtotal fallback learned the tax mode
+
+Closed `RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01` by threading the mode instead of guessing it
+(`a1c30ddb0`): `cartTaxExclusive` is now a `PaymentModalProps` field, passed to both
+`buildCompletedSaleReceipt` call sites, and `CompletedSaleReceiptInput.taxExclusive` chooses between
+`total - tax` (exclusive, clamped at 0) and `total` (inclusive). The round-101 characterisation became two
+real assertions.
+
+Two things this round is worth remembering for:
+- The lint rule caught the moment the prop became READ inside two callbacks (`react-hooks/exhaustive-deps`
+  on `cartTaxExclusive`, both sites). That is the rule doing exactly the job it exists for — a value read
+  by a memoized callback that the array does not list.
+- Editing `PaymentModal.tsx` shifted line numbers under three CROSS-FILE citations, and
+  `featureCommentPaths.test.ts` failed on all three on the first full run
+  (`ScaleIndicator.css:2` -> `RetailPosScreen.tsx:2237`, `useLocalPaymentRails.ts:177` -> `PaymentModal.tsx:2439`,
+  `app-error.ts:200` -> `PaymentModal.tsx:1236`). All three were re-pointed to the line that holds what
+  they name (2258, 2660, 302). The gate is the reason a comment citation in this repo can be trusted at
+  all, and it earned its keep this round.
