@@ -8988,3 +8988,23 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 **Fix.** Trim the four target fields at the single write boundary all callers share (`update_pg_sync_settings_data`). A password is deliberately NOT trimmed — a credential is stored byte-for-byte, because trimming it would silently change the secret. `None` (clear) keeps its meaning.
 
 **Evidence.** `crates/kasirmu-bridge/src/sync_tests.rs::a_padded_pg_target_is_stored_trimmed` was RED first (`left: Some("  db.example.com ")`, `right: Some("db.example.com")`) and covers host, port, dbname, user and the password-stays-verbatim rule. After: bridge `sync::` 45 passed, `platform-sync pg_daemon` 60 passed, rustfmt clean.
+
+## CLI-SALE-GET-FORMAT-01 — `sale get --format yaml` silently rendered text (FIXED `876f64bb3`)
+
+**Defect.** `run_sale_get` treated anything other than the literal `json` as text, so a script requesting an unsupported format (`--format yaml`) got the text renderer with exit 0 — no error, no signal that the requested format does not exist.
+
+**Fix.** `run_sale_get` now refuses `text`/`json`-only before touching the store: `unknown format '<format>' for sale get; expected one of: text, json`.
+
+**Proof.** `run_sale_get_refuses_an_unknown_format` (`crates/kasirmu-cli/src/commands_tests.rs`) — RED: the call returned `Ok(())`; GREEN after. Binary run `kasir --db … sale get abc --format yaml` → exit 1 with the message. `cargo test -p kasirmu-cli --lib` → 196 passed; clippy clean.
+
+**Commit:** `876f64bb3` — fix(cli): refuse an unknown --format on sale get.
+
+## CLI-CATEGORY-CONFLICT-FIELD-01 — a duplicate category id was reported as a duplicate name (FIXED `75b093429`)
+
+**Defect.** Both unique keys on `categories` (`id` PRIMARY KEY, `name` UNIQUE) raise `ConstraintViolation`, and `create_category` reported every one as `Conflict { entity: "category", field: "name" }` — `category create dup First` followed by `category create dup Second` said "category already exists (name)" when the id was the duplicate and the name was free.
+
+**Fix.** `create_category` inspects the SQLite extended code: `SQLITE_CONSTRAINT_PRIMARYKEY` maps to `field: "id"`, everything else to `field: "name"`.
+
+**Proof.** `create_category_duplicate_id_reports_the_id_not_the_name` (`crates/kasirmu-core/src/db/products_tests.rs`) — RED: field was `"name"`; GREEN after. `cargo test -p kasirmu-core --lib create_category` → 5 passed; clippy clean.
+
+**Commit:** `75b093429` — fix(core): report a category id conflict as an id conflict.

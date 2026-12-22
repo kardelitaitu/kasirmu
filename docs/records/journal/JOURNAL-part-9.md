@@ -7111,3 +7111,7 @@ Two subagents ran in parallel over surfaces this hunt had never opened — purch
 auth/sync API — and returned eleven further findings, now queued in the register with their call chains traced. The PO
 queue starts with `received_qty` never written by the receive path the screen actually uses, and the cloud queue starts
 with sale reads that are tenant-scoped by RLS alone in a server that allows RLS to be inert.
+
+## 2026-12-23 — CLI-SALE-GET-FORMAT-01 / CLI-CATEGORY-CONFLICT-FIELD-01
+
+`sale get --format yaml` fell through to the text renderer and exited 0; `run_sale_get` now refuses anything but `text` / `json` before touching the store. `create_category` reported a duplicate PRIMARY KEY as a duplicate `name`; it now maps `SQLITE_CONSTRAINT_PRIMARYKEY` to `field: "id"`. Both landed with RED-then-GREEN tests; CLI lib 196 passed, core create_category tests 5 passed.
