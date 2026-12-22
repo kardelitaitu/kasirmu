@@ -581,6 +581,31 @@ fn cli3_phc_validation_rejects_non_argon2_algorithm() {
 // ── CLI-4: restore removes WAL sidecars before copy ───────────────
 
 #[test]
+fn restore_refuses_a_connection_without_a_file_on_disk() {
+    // The retired fallback assumed a cwd `kasir.db` when `conn.path()` was
+    // empty (in-memory or temporary database): the restore "succeeded" by
+    // swapping a file the caller never opened, and reported replacement of a
+    // database that stayed untouched in memory.
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-memory");
+    let backup_path = dir.path().join("backup.db");
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
+            .unwrap();
+    }
+    let conn = Connection::open_in_memory().unwrap();
+    let err = super::run_restore(conn, backup_path.to_str().unwrap())
+        .expect_err("restore must refuse an in-memory database");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("in-memory") || rendered.contains("no file"),
+        "the refusal must explain the connection has no file: {rendered}"
+    );
+    // Nothing may have been written into the working directory either.
+    assert!(!dir.path().join("kasir.db").exists());
+}
+
+#[test]
 fn restore_removes_wal_sidecars_and_replaces_database() {
     let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore");
     let db_path = dir.path().join("live.db");
