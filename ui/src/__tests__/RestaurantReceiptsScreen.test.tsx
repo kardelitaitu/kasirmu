@@ -27,6 +27,7 @@ beforeEach(() => {
 });
 
 const mockIsManager = vi.hoisted(() => ({ current: true }));
+const setSettingScopedMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
@@ -48,6 +49,7 @@ vi.mock('@/api/settings', async (importOriginal) => {
   return {
     ...actual,
     getUserPreferencesScoped: vi.fn().mockResolvedValue({}),
+    setSettingScoped: setSettingScopedMock,
     setUserPreferencesScoped: vi.fn().mockResolvedValue(undefined),
     getReceiptSettingsScoped: vi.fn().mockResolvedValue({ showTableNumber: false }),
     setReceiptSettingsScoped: vi.fn().mockResolvedValue(undefined),
@@ -237,15 +239,12 @@ describe('RestaurantReceiptsScreen — toggles & tax', () => {
     // `foundation::format_minor`, and the printer's own cases assert the ungrouped
     // string (`receipt_tests.rs`: IDR 4_450_000 -> "4450000" under every separator).
     //
-    // `ReceiptConfig` (:98-117) has NO grouping field, so this toggle cannot reach the
-    // printer — grouping is a preview-only effect, i.e. a control that makes the preview
-    // LESS faithful to the paper. `currency.thousands_separator` exists
-    // (platform/core/src/settings/keys.rs:71) but no formatter reads it.
-    //
-    // Pinned rather than changed because removing a merchant-visible effect is a product
-    // call (the same open question as the three dead toggles, round 27). What this case
-    // guarantees is that the divergence cannot disappear SILENTLY: changing the toggle's
-    // behaviour fails here and forces the comment above to be revisited.
+    // This comment is now the opposite of the truth it used to record. D6 gave
+    // `ReceiptConfig` a grouping field (receipt.rs:193) and `crates/kasirmu-bridge/src/
+    // hardware.rs:441-460` reads `currency.thousands_separator`; the only thing missing
+    // was THIS screen writing that key — it persisted `resto_rcpt_thousands_sep`, a
+    // localStorage key with zero Rust readers (RESTO-RCPT-GROUPING-TOGGLE-INERT-01).
+    // The toggle now writes the store setting, so it reaches the paper.
     const user = userEvent.setup();
     await renderScreen();
 
@@ -254,6 +253,13 @@ describe('RestaurantReceiptsScreen — toggles & tax', () => {
     expect(screen.getByText('109.000')).toBeInTheDocument();
     // The paper would print this, whatever the toggle says:
     expect(screen.queryByText('109000')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /save/i }));
+    expect(setSettingScopedMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'currency.thousands_separator',
+      'dot',
+    );
   });
 
   it('does NOT append fractional units for IDR, whatever Show Decimals says', async () => {
