@@ -103,6 +103,18 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
         );
     }
 
+    // CLI-SEED-DEMO-ZERO-DAYS-01: `--days 0` is accepted by clap (u32) and the
+    // sales loop `0..days` is empty, so the command seeded 35 products and 35
+    // inventory rows but zero sales, printed "0 sales over 0 days", and exited
+    // 0 — a "demo store" with nothing to demo. The history window is a
+    // required positive count, not optional; refuse before touching the
+    // database so the run leaves nothing behind.
+    if args.days == 0 {
+        anyhow::bail!(
+            "seed-demo --days must be at least 1 (0 would seed products but no sales history). Nothing was read, migrated or written."
+        );
+    }
+
     // Disable FK checks during bulk seeding for performance and to avoid
     // ordering issues. Demo data is self-consistent; FKs will be checked
     // when re-enabled at the end.

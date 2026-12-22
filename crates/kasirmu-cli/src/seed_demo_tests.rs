@@ -511,3 +511,35 @@ fn seed_demo_can_be_run_twice_without_orphan_inventory_or_fk_failure() {
         .unwrap();
     assert!(sales > 0);
 }
+
+#[test]
+fn seed_demo_refuses_zero_days_and_writes_nothing() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("zero-days.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 0,
+    };
+
+    let err = run_seed_demo(&conn, &args).expect_err("--days 0 must be refused");
+    assert!(
+        err.to_string().contains("--days must be at least 1"),
+        "unexpected message: {err}"
+    );
+
+    let products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        products, 0,
+        "nothing may be seeded when zero days is refused"
+    );
+    assert_eq!(sales, 0);
+}
