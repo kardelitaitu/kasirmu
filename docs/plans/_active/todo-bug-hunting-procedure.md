@@ -3748,3 +3748,11 @@ grouping; 41 EOD tests green; typecheck + lint clean; IPC parity OK.
 
 **Note.** Rust rounds on this host need `/opt/homebrew/bin` and the toolchain bin on PATH for both `cargo` and the
 pre-commit hook.
+
+## Round 122 — fixture drift becomes a compile error (`a8fb8570b`)
+
+**Fixed (class, not instance).** `satisfies` on the analytics/EOD fixtures; `makeEodReport` now takes
+`Partial<EodReport>` over a `satisfies EodReport` base. Proven by removing `currency` from two fixtures →
+`TS2741 … required in type 'TopProductRow'` / `'SalesByHourRow'`; 150 tests green; typecheck + lint clean.
+
+**Recorded** as `FIXTURE-CURRENCY-DRIFT-01` in the register with all four incidents.

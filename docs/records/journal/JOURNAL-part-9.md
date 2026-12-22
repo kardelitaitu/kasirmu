@@ -7000,3 +7000,18 @@ exactly that, and the comment was right — the shape, not the arithmetic, was t
   `export PATH="/opt/homebrew/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"` fixes it, and the
   SAME export is required for the pre-commit hook's step 9 (a commit without it fails inside the hook with the same
   sccache message, and the commit does not land).
+
+## Round 122 — turning a repeated repair into a compiler rule (2026-12-23)
+
+Four times in eight rounds a test fixture lacked a field its component had started reading. Twice the failure
+appeared as an error inside an unrelated card, once as an empty legend in a passing test. The repair was always one
+line, which is exactly why it kept recurring.
+
+This round the fixtures are typed: `satisfies TopProductRow[]`, `satisfies SalesByHourRow` (inside
+`EOD_BASE ... satisfies EodReport`), `satisfies PaymentMethodRow[]`. Deleting a `currency` field now produces
+`TS2741: Property 'currency' is missing … but required in type 'SalesByHourRow'` — the failure moved from "a suite
+somewhere went red" to "this line does not compile".
+
+**The generalisable part:** a bug whose fix is one line and whose recurrence is four gets a *guard*, not a fifth
+fix. Hunting the class is worth more than hunting the instance — and the guard has to live where the mistake is
+made (the literal), not where it is felt (the assertion).

@@ -8683,3 +8683,25 @@ site is covered by typecheck only — the decision lives in the tested pure modu
 - **Fixture drift again:** `EodReportScreen.test.tsx`'s hourly rows had no `currency`; repaired in the same commit.
 - **Compatibility note.** `EodReport.hourly_breakdown` JSON and the CLI `sales-by-hour` CSV gain one field/column.
   Both are additive; the CLI has no header assertion, and the bridge serializes the row as-is.
+
+## FIXTURE-CURRENCY-DRIFT-01 — the test fixtures predated the currency their component reads (FIXED 2026-12-23, `a8fb8570b`)
+
+**Evidence — four incidents in eight rounds, three of them red suites far from the cause:**
+- Round 108 made `TopItemsCard` read `fmtIn(r.currency)`; `mockGetTopProducts` and `mockGetMenuEngineering` in
+  `ui/src/__tests__/AnalyticsScreen.test.tsx` never grew the field. The suite then threw
+  `TypeError: Currency code is required with currency style` inside `TopItemsCard`, breaking six `layout shell`
+  tests with a stack that never mentioned a fixture. Repaired round 117 (`82d6755cd`).
+- Round 119's `PaymentsCard` grouping dropped rows without a code, so `mockGetPaymentMethodBreakdown` produced an
+  EMPTY legend — a green-looking card with no data — until the fixture was repaired.
+- Round 121's EOD hourly rows had no `currency`, so the new per-currency strip rendered nothing.
+- Each time the fix was one line in a test, and each time the next fixture written by hand could repeat it.
+
+**Root cause.** `vi.fn(() => Promise.resolve([{…}]))` infers `unknown`-ish row types; the component's API type is
+not consulted, so a missing required field is not a compile error.
+
+**Fix.** Fixtures are typed at the literal with `satisfies`: `topProductRows`, `hourlyHeatmapRows`,
+`menuEngineeringRows`, `paymentMethodRows` in `AnalyticsScreen.test.tsx`; `paymentMethodRows` in
+`paymentsCardCurrency.test.tsx`; and the EOD factory became `EOD_BASE ... satisfies EodReport` with
+`makeEodReport(overrides: Partial<EodReport>)`. Proven by deleting `currency` from two fixtures:
+`error TS2741: Property 'currency' is missing ... but required in type 'TopProductRow'` and
+`... required in type 'SalesByHourRow'`. All three suites: 150 tests green.
