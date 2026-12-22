@@ -308,7 +308,7 @@ pub async fn create_tax_rate(
             // ever read.
             //
             // They cannot run inside core's transaction: `create_tax_rate_scoped`
-            // opens and commits its own (`crates/kasirmu-core/src/db/tax/scopes.rs:68`),
+            // opens and commits its own (`crates/kasirmu-core/src/db/tax/scopes.rs:64`),
             // and a second BEGIN on the same connection dies with "cannot start a
             // transaction within a transaction" — the shape that broke staff
             // creation with a profile (`create_user_in_tx`). So the failure path
