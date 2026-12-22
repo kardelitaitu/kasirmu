@@ -260,36 +260,45 @@ func normalizeBundleID(bundle string) string {
 // lookup compares the record ID, which registerMachine sets to the machine
 // fingerprint, so it matches the same value as the machine_id field.
 //
+// A failed seat query returns an error, not "zero seats". The previous
+// `machines, _ :=` read treated an unreadable tenant_machines collection as an
+// empty one and admitted the activation, so a misconfigured or failing lookup
+// turned the tier limit off. Callers answer 500 and keep the activation
+// unconsumed rather than guessing that no seats are occupied.
+//
 // Shared by the re-activation and first-activation paths so the limit logic
 // (and its error text) can never drift apart.
-func machineLimitExceeded(app core.App, tenantID, machineID, tier string, max int) string {
+func machineLimitExceeded(app core.App, tenantID, machineID, tier string, max int) (string, error) {
 	if max <= 0 {
-		return ""
+		return "", nil
 	}
 	// Only UNREVOKED machines occupy a seat (SCHEMA.md: "a revoked machine no
 	// longer counts against the seat quota"). The predicate is `= null`, not
 	// SQL's `IS NULL`, which PocketBase's filter parser rejects outright —
 	// quota_effect.go documents both traps.
-	machines, _ := app.FindRecordsByFilter(
+	machines, err := app.FindRecordsByFilter(
 		"tenant_machines",
 		"tenant_id = {:tenant_id} && revoked_at = null",
 		"", 0, 0,
 		map[string]any{"tenant_id": tenantID},
 	)
+	if err != nil {
+		return "", fmt.Errorf("failed to read machine registrations for tenant %q: %w", tenantID, err)
+	}
 	if len(machines) < max {
-		return ""
+		return "", nil
 	}
 	// Check if the machine being registered is already one of this
 	// tenant's machines (re-activation case).
 	for _, m := range machines {
 		if m.Id == machineID {
-			return ""
+			return "", nil
 		}
 	}
 	return fmt.Sprintf(
 		"machine limit reached (%d machines allowed on %s tier). Upgrade to add more.",
 		max, tier,
-	)
+	), nil
 }
 
 // registerMachine upserts the tenant_machines record for an activation:
@@ -440,7 +449,14 @@ func handleReactivation(
 	// renewal is correctly subject to the lower tier's limits.
 	rTier := subRecord.GetString("tier_key")
 	rMax := maxMachinesForTier(rTier)
-	if msg := machineLimitExceeded(app, tenant.Id, req.MachineID, rTier, rMax); msg != "" {
+	msg, limitErr := machineLimitExceeded(app, tenant.Id, req.MachineID, rTier, rMax)
+	if limitErr != nil {
+		log.Printf("Re-activation machine-limit read failed (tenant_id=%q): %v", tenant.Id, limitErr)
+		return true, e.JSON(http.StatusInternalServerError, map[string]any{
+			"error": "failed to verify the machine seat limit; try again shortly",
+		})
+	}
+	if msg != "" {
 		return true, e.JSON(http.StatusConflict, map[string]any{
 			"error": msg,
 		})
@@ -863,7 +879,14 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 			tierForLimit = trialTier
 		}
 		maxMachines := maxMachinesForTier(tierForLimit)
-		if msg := machineLimitExceeded(app, tenantID, req.MachineID, tierForLimit, maxMachines); msg != "" {
+		msg, limitErr := machineLimitExceeded(app, tenantID, req.MachineID, tierForLimit, maxMachines)
+		if limitErr != nil {
+			log.Printf("Activation machine-limit read failed (tenant_id=%q): %v", tenantID, limitErr)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "failed to verify the machine seat limit; try again shortly",
+			})
+		}
+		if msg != "" {
 			return e.JSON(http.StatusConflict, map[string]any{
 				"error": msg,
 			})

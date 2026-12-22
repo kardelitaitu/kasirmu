@@ -2380,7 +2380,12 @@ func TestActivateHandler_MissingTenantsCollection(t *testing.T) {
 	}
 }
 
+// TestActivateHandler_MissingMachinesCollection pins the fail-closed direction:
+// the seat-limit query cannot answer when tenant_machines is missing, and the
+// activation must not treat that as "zero seats used". It answers 500 and
+// leaves the key unused so the caller can retry once the collection exists.
 func TestActivateHandler_MissingMachinesCollection(t *testing.T) {
+	resetRateLimiters()
 	app, se := setupDirectAppWithoutCollection(t, map[string]bool{"tenant_machines": true})
 	defer app.Cleanup()
 
@@ -2401,11 +2406,54 @@ func TestActivateHandler_MissingMachinesCollection(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 (machine registration is non-fatal), got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when the seat query fails, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "signed_payload") {
-		t.Errorf("expected successful activation with signed_payload, got: %s", rec.Body.String())
+	if strings.Contains(rec.Body.String(), "signed_payload") {
+		t.Errorf("a failed seat read must not mint a subscription: %s", rec.Body.String())
+	}
+	key, err := app.FindFirstRecordByData("license_keys", "key", "OZ-MISCFG-KEY02")
+	if err != nil {
+		t.Fatalf("find key: %v", err)
+	}
+	if status := key.GetString("status"); status != "unused" {
+		t.Fatalf("the activation must leave the key unused on a seat-read failure, got %q", status)
+	}
+}
+
+// TestActivateHandler_ReactivationMissingMachinesCollection pins the
+// fail-closed direction on the re-activation arm too: the seat query fails, so
+// the handler answers 500 instead of returning the cached subscription.
+func TestActivateHandler_ReactivationMissingMachinesCollection(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectAppWithoutCollection(t, map[string]bool{"tenant_machines": true})
+	defer app.Cleanup()
+
+	seedTenant(t, app, "reusemiscfg0001", "reusemiscfgkey01", "active")
+	seedSubscription(t, app, "reusemiscfg0001", "pro", "active")
+	seedActivatedLicenseKey(t, app, "OZ-REAC-MISCFG01", "pro", "activated",
+		"2099-12-31 23:59:59.000Z", "reusemiscfg0001")
+
+	body := strings.NewReader(`{
+		"key": "OZ-REAC-MISCFG01",
+		"email": "reusemiscfg0001@example.com",
+		"machine_id": "reacmiscfgmach1"
+	}`)
+	req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer reusemiscfgkey01")
+	rec := httptest.NewRecorder()
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux failed: %v", err)
+	}
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when the re-activation seat query fails, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "signed_payload") {
+		t.Errorf("a failed seat read must not return the cached subscription: %s", rec.Body.String())
 	}
 }
 
