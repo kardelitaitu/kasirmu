@@ -3229,4 +3229,11 @@ resolve, resolved", which is a floor, not a certificate.
 
 **Commit.** `e3de27e8a` — fix(core): route refund audit rows through the hash chain (3 files, +130/−33).
 
+**The fix re-pointed my own citations.** `check-comment-citations.mjs` went red on one
+coordinate this round's added lines had shifted — `refunds_tests.rs:2132` pointed at
+`refunds.rs:589`, now a blank line after `5e287684f` moved the qty reader into
+`refunds/credit.rs`. Re-pointed to `refunds/credit.rs:84-98` and the historical
+coordinate kept in the docstring: `d6d570f87`, gate now **0 findings** (1382 citations,
+116 unresolvable).
+
 **Next unit.** `platform/sync/src/queue/appliers.rs:683` stays unchained by design decision, not oversight: replay stamps the event's own backdated timestamp, which the `(created_at, id)` chain cannot represent — it needs a ruling (reject backdated entries, or walk by insertion order). Otherwise `TOP-PIN-01` still needs the owner.
