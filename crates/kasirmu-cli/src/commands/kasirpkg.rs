@@ -382,6 +382,31 @@ fn decode_import_row<T: serde::de::DeserializeOwned>(
         .with_context(|| format!("decoding {arm} row {row} of the import package"))
 }
 
+/// Require the target store to carry the schema the import writes into.
+///
+/// The read lanes refuse a `--db` path they would have to create, but an
+/// empty SQLite file (or a stray SQLite database) passes that check; the
+/// import then fails on the first table it touches with `no such table:
+/// categories`. Checking `settings` — present in every migrated store and
+/// absent from an empty file — names the real problem up front.
+fn require_migrated_store(conn: &Connection) -> Result<()> {
+    let present: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
+        [],
+        |row| row.get(0),
+    )?;
+    if present == 0 {
+        let path = conn
+            .path()
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "<unknown path>".to_string());
+        anyhow::bail!(
+            "the database at {path} is not a migrated kasir.mu store (no settings table); import writes into an existing migrated store and never creates the schema. Run `kasir migrate --db {path}` (or point --db at a real store) and retry. Nothing was imported."
+        );
+    }
+    Ok(())
+}
+
 /// Import data from an encrypted .kasirpkg file.
 pub(crate) fn run_import_kasirpkg(
     conn: &Connection,
@@ -418,6 +443,18 @@ pub(crate) fn run_import_kasirpkg(
         println!("Settings:   {}", settings.len());
     }
     println!();
+
+    // CLI-IMPORT-UNMIGRATED-STORE-01: an import into a file that exists but
+    // has not been migrated (an empty SQLite database, or any other SQLite
+    // file) died with `no such table: categories` / "Error code 1: SQL error
+    // or missing database", while `--dry-run` exited 0 because it never
+    // touches a table. Refuse the non-dry-run import BEFORE the transaction
+    // opens, naming the missing schema instead of the first table the
+    // payload happens to hit; `--dry-run` keeps printing the package
+    // metadata (it is a read of the package, not of the target).
+    if !dry_run {
+        require_migrated_store(conn)?;
+    }
 
     if dry_run {
         println!("Dry-run mode — no data written.");

@@ -1814,3 +1814,53 @@ fn kasirpkg_export_refuses_to_write_over_a_sidecar_of_the_live_database() {
         .unwrap();
     assert!(n > 0);
 }
+
+// CLI-IMPORT-UNMIGRATED-STORE-01: importing into an empty SQLite file (or a
+// non-kasirmu SQLite file) passed the path guard — it exists as a file — and
+// then died with `no such table: categories` inside the transaction, while
+// `--dry-run` on the same store exited 0.
+
+#[test]
+fn kasirpkg_import_refuses_an_unmigrated_store_with_an_explicit_message() {
+    let (path, _dir) = package_for(&first_import_payload());
+    let target = kasirmu_test_support::tempdir();
+    let db_path = target.path().join("empty.db");
+    let conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch("CREATE TABLE unrelated (a INTEGER);")
+        .unwrap();
+
+    let tables_before: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("an unmigrated target must be refused before the transaction opens");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("not a migrated kasir.mu store") && rendered.contains("settings"),
+        "the refusal must name the missing schema: {rendered}"
+    );
+    assert!(
+        !rendered.contains("no such table"),
+        "the raw SQL error must not be the first thing the operator sees: {rendered}"
+    );
+    let tables_after: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        tables_before, tables_after,
+        "the refused import must write nothing"
+    );
+
+    // Dry-run still prints the package metadata and writes nothing: it reads
+    // the package, not the target schema.
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, true)
+        .expect("dry-run must stay a package read even against an unmigrated store");
+}
