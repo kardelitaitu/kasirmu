@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a defect or regression in kasir.mu v0.0.42
+about: Report a defect or regression in kasir.mu v0.0.43
 title: '[BUG]: '
 labels: ['bug', 'triage']
 assignees: ''
@@ -25,7 +25,7 @@ assignees: ''
 
 ### Environment
 - **Platform:** [Desktop Windows x64 / Tablet Android 13]
-- **App Version:** 0.0.42
+- **App Version:** 0.0.43
 - **Mode:** [Online / Offline]
 - **Store / Terminal ID:** `default` / `pos-term-1`
 
