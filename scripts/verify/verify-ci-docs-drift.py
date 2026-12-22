@@ -518,6 +518,33 @@ def ci_steps_inside_claimed_job(
     return out
 
 
+def bare_ci_pairs(gates: list[dict]) -> list[str]:
+    """Active gates that name a CI job but no step inside it.
+
+    A `ci` mapping with a workflow and a job but no `steps`/`step` asserts that the
+    job exists and says nothing about what it runs, so `ci_steps_inside_claimed_job`
+    has no claim to grade. That is legitimate for a gate whose evidence is a command
+    the step runs from a variable (a cargo/npm job); it is also exactly what a
+    forgotten step annotation looks like. The two are indistinguishable from the
+    record alone, so this stays INFORMATIONAL -- but it is reported on every run, so
+    the remainder is a number a reader can see rather than prose in a register.
+    """
+    out: list[str] = []
+    for g in gates:
+        if g.get("status") == "retired":
+            continue
+        ci = g.get("ci")
+        if not isinstance(ci, dict):
+            continue
+        wf, job = ci.get("workflow"), ci.get("job")
+        if not (isinstance(wf, str) and isinstance(job, str)):
+            continue
+        if ci.get("steps") or ci.get("step"):
+            continue
+        out.append(f"{g['id']} ({wf}#{job})")
+    return out
+
+
 def unrecorded_active_gates(gates: list[dict]) -> list[str]:
     """Active gates that name no CI job and give no reason why not.
 
@@ -1168,6 +1195,22 @@ def self_test() -> int:
         check("current gates.json claims no step its job does not run",
               ci_steps_inside_claimed_job(full), [])
 
+        print("\n  bare_ci_pairs")
+        bare = lambda steps_key, **kw: [dict({"id": "g", "label": "G",
+                                              "status": "required",
+                                              "ci": {"workflow": "dev-ci.yml",
+                                                     "job": "static-gates", **steps_key}}, **kw)]
+        check("a record with ci.steps is not a bare pair",
+              bare_ci_pairs(bare({"steps": ["A"]})), [])
+        check("a record with the singular ci.step is not a bare pair",
+              bare_ci_pairs(bare({"step": "A"})), [])
+        check("a workflow/job pair with no step is listed",
+              len(bare_ci_pairs(bare({}))), 1)
+        check("a retired bare pair is exempt",
+              bare_ci_pairs(bare({}, status="retired")), [])
+        check("a record with no ci mapping is not this check's business",
+              bare_ci_pairs([dict({"id": "g", "status": "required"})]), [])
+
         print("\n  unrecorded_active_gates")
         # Control: the manifest as it stands answers every active gate with either a
         # job or a reason.
@@ -1657,6 +1700,7 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
     # `orphans`: an orphan is a step the manifest never saw, this is a gate the manifest
     # claims to track while recording nothing about whether anything enforces it.
     unrecorded = unrecorded_active_gates(gates)
+    bare_pairs = bare_ci_pairs(gates)
     # Gates whose ci mapping NAMES a workflow/job that cannot run. The schema rules above
     # cannot express this: a well-formed mapping to a retired job still passes every one.
     dangling = dangling_ci_refs(gates)
@@ -2054,6 +2098,13 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
         for j in undocumented:
             print(f"    {j}")
         print()
+        print()
+    if bare_pairs:
+        print(
+            f"  note: {len(bare_pairs)} gate record(s) name a CI job but no step it "
+            f"runs (informational):"
+        )
+        print("    " + ", ".join(bare_pairs))
         print()
     if sh_uncatalogued or ui_uncatalogued:
         extras = sh_uncatalogued + [f"[check:all] {x}" for x in ui_uncatalogued]
