@@ -395,6 +395,17 @@ impl Store<'_> {
                        AND (
                          (?1 != '' AND s.customer_id = ?1)
                          OR (?2 != '' AND p.gateway_reference = ?2)
+                         -- CREDIT-LIMIT-ANONYMOUS-BYPASS-01: a sale with neither a
+                         -- customer id nor a name matched NO branch above, so the
+                         -- outstanding total was 0 every time and a configured ceiling
+                         -- could be exceeded one anonymous sale at a time. Anonymous
+                         -- credit now shares one bucket, which is what the ceiling
+                         -- means when there is nobody to attribute it to.
+                         OR (
+                           ?1 = '' AND ?2 = ''
+                           AND COALESCE(s.customer_id, '') = ''
+                           AND COALESCE(p.gateway_reference, '') = ''
+                         )
                        )",
                     rusqlite::params![cust_id, cust_name],
                     |row| row.get(0),

@@ -325,6 +325,45 @@ fn credit_tender(amount_minor: i64, customer_name: Option<&str>) -> Vec<crate::P
     }]
 }
 
+/// CREDIT-LIMIT-ANONYMOUS-BYPASS-01. The outstanding-credit query matched on
+/// `s.customer_id` or the credit split's `gateway_reference`. With NEITHER set it
+/// matched no row at all, so `outstanding_minor` was 0 on every anonymous credit sale
+/// and a configured ceiling could be exceeded indefinitely — one sale at a time, each
+/// one individually under the limit.
+#[test]
+fn credit_checkout_applies_the_limit_to_anonymous_credit_sales() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "CREDIT-SKU-ANON");
+    crate::Settings::set_credit_enabled(&conn, true).unwrap();
+    crate::Settings::set_credit_max_limit(&conn, 5000).unwrap();
+
+    let complete = |total: i64| {
+        let mut sale = single_line_sale("CREDIT-SKU-ANON", Some("cashier-1"));
+        sale.total = price(total);
+        s.complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[],
+            &credit_tender(total, None),
+            "cashier-1",
+            None,
+            &[],
+            false,
+        )
+    };
+
+    complete(3000).expect("the first anonymous credit sale is within the ceiling");
+    let err = complete(3000).unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "credit_limit", "got: {message}");
+            assert!(message.contains("credit limit exceeded"), "got: {message}");
+        }
+        other => panic!("expected a credit_limit refusal, got {other:?}"),
+    }
+}
+
 #[test]
 fn credit_checkout_rejects_when_credit_facility_is_disabled() {
     let conn = fresh();
