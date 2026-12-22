@@ -2324,7 +2324,7 @@ six multi-write survivor fns, three test-only seeds, two correct `is_autocommit(
 one already cleared. `INSERT OR REPLACE` census (11 sites) clean apart from a latent near-miss in
 `tenant_subscription` (omits `api_key`; nothing writes it yet). Five checkers run and green. No defect,
 so no fix: the round's deliverable is the measurement, recorded as a register entry + journal note.
-Commit COMMIT89.
+Commit `cc37263be`.
 
 Next unit (recorded, not owner design): move the hunt off the transaction vein. The two shapes left
 untried this session are (a) the UI/TypeScript surface, where no behavior gate exists and `npm run test`
