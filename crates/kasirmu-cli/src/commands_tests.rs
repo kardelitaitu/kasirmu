@@ -245,6 +245,24 @@ fn run_sale_get_not_found() {
 }
 
 #[test]
+fn run_sale_get_refuses_an_unknown_format() {
+    // CLI-SALE-GET-FORMAT-01: `--format yaml` fell through the `format ==
+    // "json"` branch to the text renderer, so a machine consumer asking for a
+    // format the CLI does not emit silently got text with exit 0. Only text
+    // and json are documented formats; anything else is a usage error.
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let err =
+        run_sale_get(&store, "some-id", "yaml").expect_err("an unknown --format must be refused");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("unknown format") && rendered.contains("yaml"),
+        "the refusal must name the bad format and the valid ones: {rendered}"
+    );
+    assert!(rendered.contains("text") && rendered.contains("json"));
+}
+
+#[test]
 fn run_sale_get_not_found_json() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);

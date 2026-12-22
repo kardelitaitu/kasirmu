@@ -75,6 +75,13 @@ pub(crate) fn sale_date_prefix(created_at: &str) -> &str {
 
 /// Print one sale (text or JSON).
 pub(crate) fn run_sale_get(store: &Store<'_>, id: &str, format: &str) -> Result<()> {
+    // CLI-SALE-GET-FORMAT-01: `--format yaml` fell through the `format ==
+    // "json"` check to the text renderer and exited 0, so a script asking for
+    // an unsupported format silently got text. Refuse before touching the
+    // store; the two documented formats are the whole vocabulary.
+    if format != "text" && format != "json" {
+        anyhow::bail!("unknown format '{format}' for sale get; expected one of: text, json");
+    }
     match store.get_sale(id).context("looking up sale")? {
         Some(sale) => {
             if format == "json" {
