@@ -69,7 +69,9 @@ admin key when one is configured, but the desktop path is not excluded outright.
 ⁴ ADR-66: the tenant must be Pro or above — below that the handler answers 403
 `plan_gate_exceeded`, not a read-tier denial. An admin kill switch turns both write
 routes into 503 `kill_switch_active`; while shadow mode is on, `pull` returns an empty
-revision list rather than an error.
+revision list rather than an error. If either rollout-control setting cannot be read,
+the route answers 500 `rollout_control_check_failed` instead of falling back to
+"off" — the brake is not treated as released on an unreadable `settings` table.
 GETs on JWT routes are additionally gated by read-tier permissions (spec 0047).
 The three `memos` routes were added by the 2026-09-07 cloud-read ruling and were absent
 from this table until 08-09-26 — the same four-day gap that hit docs/guides/developer/EXTENDING.md

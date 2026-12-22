@@ -19,6 +19,7 @@ use axum::{
 };
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -263,43 +264,71 @@ pub fn resolved_topology_signing_key(api_secret: &str) -> (String, Vec<u8>) {
 
 // ── Rollout Controls: Kill Switch & Shadow Mode (Phase 5) ─────────────
 
+/// Parse the on/off vocabulary shared by both rollout controls.
+fn setting_flag_is_on(value: &str) -> bool {
+    value == "1" || value.eq_ignore_ascii_case("true")
+}
+
+/// Read a rollout-control flag from the runtime `settings` table, falling back
+/// to the environment only when the key is ABSENT.
+///
+/// A read FAILURE is propagated, never mapped to `false`. Both controls are
+/// safety brakes: an unreadable `settings` table used to take the env fallback,
+/// which meant a missing row and a broken table were indistinguishable — the
+/// kill switch read as "off" and let plan/publish proceed, and shadow mode read
+/// as "off" and handed terminals the revisions an operator had meant to
+/// withhold. The first defined env var wins, matching the original precedence.
+fn rollout_control_flag(
+    db: &rusqlite::Connection,
+    key: &str,
+    env_names: &[&str],
+) -> Result<bool, CoreError> {
+    let stored: Option<String> = db
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![key],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    if let Some(v) = stored {
+        return Ok(setting_flag_is_on(&v));
+    }
+    let from_env = env_names.iter().find_map(|name| std::env::var(name).ok());
+    Ok(from_env.is_some_and(|v| setting_flag_is_on(&v)))
+}
+
 /// Check if the centralized web authoring kill switch is active (Phase 5).
 ///
 /// Checks runtime `settings` table (`topology:kill_switch`) with fallback to env vars.
 /// When active, web plan and publish endpoints immediately return 503 Service Unavailable,
 /// disabling web publishing without requiring an emergency terminal update.
-pub fn is_topology_web_authoring_disabled(db: &rusqlite::Connection) -> bool {
-    db.query_row(
-        "SELECT value FROM settings WHERE key = 'topology:kill_switch'",
-        [],
-        |r| r.get::<_, String>(0),
+///
+/// Returns `Err` when the flag cannot be read: the callers answer 500 rather than
+/// treating uncertainty as "switch off" (fail-open on an emergency brake).
+pub fn is_topology_web_authoring_disabled(db: &rusqlite::Connection) -> Result<bool, CoreError> {
+    rollout_control_flag(
+        db,
+        "topology:kill_switch",
+        &[
+            "OZ_TOPOLOGY_WEB_AUTHORING_DISABLED",
+            "KASIRMU_TOPOLOGY_WEB_AUTHORING_DISABLED",
+        ],
     )
-    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-    .unwrap_or_else(|_| {
-        std::env::var("OZ_TOPOLOGY_WEB_AUTHORING_DISABLED")
-            .or_else(|_| std::env::var("KASIRMU_TOPOLOGY_WEB_AUTHORING_DISABLED"))
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false)
-    })
 }
 
 /// Check if shadow mode rollout is active (Phase 5).
 ///
 /// Checks runtime `settings` table (`topology:shadow_mode`) with fallback to env vars.
 /// When active, web authoring evaluates and validates plans without syncing revisions to terminals.
-pub fn is_topology_shadow_mode_active(db: &rusqlite::Connection) -> bool {
-    db.query_row(
-        "SELECT value FROM settings WHERE key = 'topology:shadow_mode'",
-        [],
-        |r| r.get::<_, String>(0),
+///
+/// Returns `Err` when the flag cannot be read: the pull handler answers 500 rather
+/// than handing terminals revisions while shadow mode is undetermined.
+pub fn is_topology_shadow_mode_active(db: &rusqlite::Connection) -> Result<bool, CoreError> {
+    rollout_control_flag(
+        db,
+        "topology:shadow_mode",
+        &["OZ_TOPOLOGY_SHADOW_MODE", "KASIRMU_TOPOLOGY_SHADOW_MODE"],
     )
-    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-    .unwrap_or_else(|_| {
-        std::env::var("OZ_TOPOLOGY_SHADOW_MODE")
-            .or_else(|_| std::env::var("KASIRMU_TOPOLOGY_SHADOW_MODE"))
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false)
-    })
 }
 
 // ── Multi-Store Eligibility Gate ───────────────────────────────────────
@@ -428,17 +457,30 @@ pub async fn topology_plan_handler(
     let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
 
     // 0. Kill switch check (Phase 5)
+    // An unreadable setting is a failed check, not an inactive switch: the
+    // handler refuses the request while the emergency brake is undetermined.
     {
         let db = state.db.lock().await;
-        if is_topology_web_authoring_disabled(&db) {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "error": "kill_switch_active",
-                    "message": "Centralized topology web authoring is temporarily disabled by administrative kill switch"
-                })),
-            )
-                .into_response();
+        match is_topology_web_authoring_disabled(&db) {
+            Ok(false) => {}
+            Ok(true) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(serde_json::json!({
+                        "error": "kill_switch_active",
+                        "message": "Centralized topology web authoring is temporarily disabled by administrative kill switch"
+                    })),
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                tracing::error!(error = %e, tenant_id, "failed to read the topology kill switch");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({"error": "rollout_control_check_failed"})),
+                )
+                    .into_response();
+            }
         }
     }
 
@@ -564,17 +606,30 @@ pub async fn topology_publish_handler(
     let org_id = body.org_id.as_deref().unwrap_or("");
 
     // 0. Kill switch check (Phase 5)
+    // An unreadable setting refuses the publish: an emergency brake that cannot
+    // be read must not be treated as released.
     {
         let db = state.db.lock().await;
-        if is_topology_web_authoring_disabled(&db) {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "error": "kill_switch_active",
-                    "message": "Centralized topology web authoring is temporarily disabled by administrative kill switch"
-                })),
-            )
-                .into_response();
+        match is_topology_web_authoring_disabled(&db) {
+            Ok(false) => {}
+            Ok(true) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(serde_json::json!({
+                        "error": "kill_switch_active",
+                        "message": "Centralized topology web authoring is temporarily disabled by administrative kill switch"
+                    })),
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                tracing::error!(error = %e, tenant_id, "failed to read the topology kill switch");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({"error": "rollout_control_check_failed"})),
+                )
+                    .into_response();
+            }
         }
     }
 
@@ -892,16 +947,29 @@ pub async fn topology_pull_handler(
     let db = state.db.lock().await;
 
     // In shadow mode (Phase 5), terminals do not pull/apply revisions
-    if is_topology_shadow_mode_active(&db) {
-        return (
-            StatusCode::OK,
-            Json(TopologyPullResponse {
-                branch_id: query.branch_id,
-                tenant_id: tenant_id.to_string(),
-                revisions: Vec::new(),
-            }),
-        )
-            .into_response();
+    match is_topology_shadow_mode_active(&db) {
+        Ok(true) => {
+            return (
+                StatusCode::OK,
+                Json(TopologyPullResponse {
+                    branch_id: query.branch_id,
+                    tenant_id: tenant_id.to_string(),
+                    revisions: Vec::new(),
+                }),
+            )
+                .into_response();
+        }
+        Ok(false) => {}
+        Err(e) => {
+            // Shadow mode's contract is that terminals do not apply revisions.
+            // An unreadable flag must not read as "off" and hand out revisions.
+            tracing::error!(error = %e, tenant_id, "failed to read topology shadow mode");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "rollout_control_check_failed"})),
+            )
+                .into_response();
+        }
     }
     let mut stmt = match db.prepare_cached(
         "SELECT id, branch_id, revision, base_revision, change_note, diagram,
