@@ -8225,6 +8225,33 @@ RED as a 15 s timeout when the guard is disabled), and
 `cursor_stalled_is_true_only_for_a_repeated_non_null_cursor`. platform-sync 513 lib + 15
 integration suites, clippy clean.
 
+## PUSH-BUDGET-COLLAPSES-ON-LARGE-BACKLOG-01 — the stamp margin was charged against the whole backlog, so a big queue became one request per item (`FIXED 2026-12-22`, found 2026-12-22 round 48)
+
+**Status: FIXED** — measured, fixed, regressed.
+
+**Defect.** Both shipped push paths (engine `lib.rs`, SQLite daemon `daemon_tick.rs`) computed
+their batching budget as `MAX_BATCH_BYTES - transport_margin_per_item(stamps) * pending.len() -
+TRANSPORT_MARGIN_BASE_BYTES` — charging the per-item stamp growth against the WHOLE backlog
+rather than against the items actually batched. `MAX_BATCH_BYTES` is 64 KiB and
+`STAMP_GROWTH_BYTES` 128, so a stamping transport hit a zero budget at ≈ 504 queued items, and
+`build_batches` then emitted ONE ITEM PER BATCH: every item its own authenticated HTTP POST,
+exactly when a reconnect makes the queue largest. Measured with 600 stamped items: the old
+accounting sent **600 push requests**; the per-item accounting sends **13**.
+
+**Fix.** `build_batches_with_margin(items, max_bytes, per_item_margin)` charges the margin inside
+the chunk loop (`estimate_item_bytes + margin` per item); `build_batches` delegates with a zero
+margin, and `push_batch_budget()` is `MAX_BATCH_BYTES - TRANSPORT_MARGIN_BASE_BYTES` — no backlog
+term. Both push paths call `build_batches_with_margin(&pending, push_batch_budget(),
+transport_margin_per_item(stamps))`. An oversize single item still becomes its own batch (the
+`!current.is_empty()` guard), so no drop and no zero-progress loop.
+
+**Regression tests.** `engine_batches_a_large_backlog_instead_of_one_request_per_item` (600
+stamped items against a counting mock — RED with the old accounting: "must batch, not send one
+request per item (sent 600)"; the first version of this test was VACUOUS because an unstamped
+engine has a zero margin, so it now stamps) and
+`build_batches_charges_the_margin_per_item_not_per_backlog` (2000 items → no drop/dup, under 200
+batches). platform-sync 515 lib + 15 integration suites, clippy clean.
+
 ---
 
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
