@@ -84,6 +84,7 @@ fn purchase_order_dto_debug() {
             order_date: "2025-01-01".into(),
             expected_date: "2025-01-15".into(),
             received_date: None,
+            location_id: None,
             subtotal_minor: 50000,
             tax_minor: 5000,
             total_minor: 55000,
@@ -112,6 +113,7 @@ fn purchase_order_dto_serialize() {
             order_date: "2025-02-01".into(),
             expected_date: "2025-02-15".into(),
             received_date: None,
+            location_id: None,
             subtotal_minor: 100000,
             tax_minor: 10000,
             total_minor: 110000,
@@ -241,6 +243,7 @@ fn create_purchase_order_args_debug() {
         supplier_id: "S1".into(),
         expected_date: None,
         notes: None,
+        location_id: None,
         lines: vec![],
     };
     let d = format!("{args:?}");

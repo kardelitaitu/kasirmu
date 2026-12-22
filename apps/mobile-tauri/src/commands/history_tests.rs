@@ -487,6 +487,55 @@ async fn export_sales_by_hour_scoped_requires_reports_export() {
     );
 }
 
+/// MIXED-CURRENCY GUARD (mirror of bridge `EOD-MIXED-CURRENCY-SUM-01`).
+///
+/// The sheet cannot add a USD sale to an IDR sale, so the headline is ONE
+/// currency's slice: the largest by completed-sales total (IDR 500 000 beats
+/// USD 5 000 here — the same fixture the bridge test uses). Before the repair
+/// `total_revenue` was 505 000, a number true in no currency, and the payment
+/// breakdown carried two unlabelled cash rows.
+#[tokio::test]
+async fn export_eod_report_scoped_does_not_sum_across_currencies() {
+    let (mut state, _dir) = history_state();
+    mint(&mut state, GRANTED_TOKEN, "user-full", "role-full");
+    {
+        let conn = state.db_manager.open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            r#"INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, created_at) VALUES
+                ('eod-usd', 5000, 'USD', 1, 'completed', 'user-full', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                ('eod-idr', 500000, 'IDR', 1, 'completed', 'user-full', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                ('eod-void-usd', 7000, 'USD', 1, 'voided', 'user-full', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+               INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at) VALUES
+                ('p-eod-usd', 'eod-usd', 'cash', 5000, 'USD', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                ('p-eod-idr', 'eod-idr', 'cash', 500000, 'IDR', strftime('%Y-%m-%dT%H:%M:%fZ','now'));"#,
+        )
+        .unwrap();
+    }
+    let app = mock_app(state);
+    let report = export_eod_report_scoped(GRANTED_TOKEN.into(), app.state())
+        .await
+        .expect("granted session must get its report");
+
+    assert_eq!(
+        report.currency, "IDR",
+        "headline = the largest currency slice"
+    );
+    assert_eq!(
+        report.total_revenue, 500000,
+        "the USD sale must not be added"
+    );
+    assert_eq!(report.total_sales, 1, "one IDR sale, not two sales");
+    assert!(
+        report.payment_breakdown.iter().all(|r| r.total == 500000),
+        "breakdown leaked a non-headline currency: {:?}",
+        report.payment_breakdown
+    );
+    assert_eq!(
+        report.void_count, 0,
+        "the voided USD sale must not be claimed by an IDR sheet"
+    );
+}
 #[tokio::test]
 async fn export_eod_report_scoped_requires_reports_export() {
     let (mut state, _dir) = history_state();

@@ -199,6 +199,29 @@ pub struct PaymentBreakdown {
     pub total: i64,
 }
 
+/// The currency a mixed-currency EOD sheet headlines.
+///
+/// Mirrors the desktop bridge's rule (`EOD-MIXED-CURRENCY-SUM-01`): the
+/// currency with the LARGEST completed-sales total wins, and an exact tie falls
+/// to the alphabetically first code so the choice is deterministic rather than
+/// query-order dependent. A store that trades one currency gets that currency
+/// back and nothing changes. An empty day keeps the historical "USD" default.
+fn headline_currency(daily: &[DailySummaryRow]) -> String {
+    use std::collections::BTreeMap;
+
+    let mut totals: BTreeMap<&str, i64> = BTreeMap::new();
+    for row in daily {
+        *totals.entry(row.currency.as_str()).or_default() += row.total_minor;
+    }
+    totals
+        .iter()
+        .max_by(|(a_code, a_total), (b_code, b_total)| {
+            a_total.cmp(b_total).then_with(|| b_code.cmp(a_code))
+        })
+        .map(|(code, _)| (*code).to_string())
+        .unwrap_or_else(|| "USD".into())
+}
+
 /// Fetch the full EOD (End-of-Day) report for today.
 #[command]
 pub async fn export_eod_report(state: State<'_, AppState>) -> Result<EodReport, AppError> {
@@ -217,9 +240,19 @@ pub async fn export_eod_report(state: State<'_, AppState>) -> Result<EodReport, 
     let breakdown = store.export_eod_breakdown()?;
     let voids = store.export_eod_voids()?;
 
-    // Payment breakdown - the same rows the totals are summed from.
+    // MIXED-CURRENCY GUARD (mirror of the bridge's
+    // EOD-MIXED-CURRENCY-SUM-01 repair): a sheet cannot add a USD sale to an
+    // IDR sale, so every headline figure below is the FIRST sale's currency's
+    // slice, and the other currencies are simply not claimed. Before this,
+    // `total_revenue` summed all currencies and the payment breakdown carried
+    // one row per (method, currency) with no currency label.
+    let currency = headline_currency(&daily);
+
+    // Payment breakdown - the same rows the totals are summed from, in the
+    // headline currency only.
     let payment_rows: Vec<PaymentBreakdown> = breakdown
         .iter()
+        .filter(|r| r.currency == currency)
         .map(|r| PaymentBreakdown {
             method: r.payment_method.clone(),
             count: r.sale_count,
@@ -229,15 +262,33 @@ pub async fn export_eod_report(state: State<'_, AppState>) -> Result<EodReport, 
 
     // Discount stats - a slice of the same completed sales, so discount_total
     // is bounded by total_revenue by construction.
-    let discount_count: i64 = breakdown.iter().map(|r| r.discount_count).sum();
-    let discount_total: i64 = breakdown.iter().map(|r| r.discount_total_minor).sum();
+    let discount_count: i64 = breakdown
+        .iter()
+        .filter(|r| r.currency == currency)
+        .map(|r| r.discount_count)
+        .sum();
+    let discount_total: i64 = breakdown
+        .iter()
+        .filter(|r| r.currency == currency)
+        .map(|r| r.discount_total_minor)
+        .sum();
 
-    let total_sales = daily.len() as i64;
-    let total_revenue: i64 = daily.iter().map(|r| r.total_minor).sum();
-    let currency = daily
-        .first()
-        .map(|r| r.currency.clone())
-        .unwrap_or_else(|| "USD".into());
+    let total_sales = daily.iter().filter(|r| r.currency == currency).count() as i64;
+    let total_revenue: i64 = daily
+        .iter()
+        .filter(|r| r.currency == currency)
+        .map(|r| r.total_minor)
+        .sum();
+    let void_count: i64 = voids
+        .iter()
+        .filter(|v| v.currency == currency)
+        .map(|v| v.void_count)
+        .sum();
+    let void_total: i64 = voids
+        .iter()
+        .filter(|v| v.currency == currency)
+        .map(|v| v.void_total_minor)
+        .sum();
 
     drop(db);
 
@@ -246,8 +297,8 @@ pub async fn export_eod_report(state: State<'_, AppState>) -> Result<EodReport, 
         total_revenue,
         currency,
         payment_breakdown: payment_rows,
-        void_count: voids.void_count,
-        void_total: voids.void_total_minor,
+        void_count,
+        void_total,
         discount_count,
         discount_total,
         hourly_breakdown: hourly,
@@ -426,9 +477,19 @@ pub async fn export_eod_report_scoped(
     let breakdown = store.export_eod_breakdown()?;
     let voids = store.export_eod_voids()?;
 
-    // Payment breakdown - the same rows the totals are summed from.
+    // MIXED-CURRENCY GUARD (mirror of the bridge's
+    // EOD-MIXED-CURRENCY-SUM-01 repair): a sheet cannot add a USD sale to an
+    // IDR sale, so every headline figure below is the FIRST sale's currency's
+    // slice, and the other currencies are simply not claimed. Before this,
+    // `total_revenue` summed all currencies and the payment breakdown carried
+    // one row per (method, currency) with no currency label.
+    let currency = headline_currency(&daily);
+
+    // Payment breakdown - the same rows the totals are summed from, in the
+    // headline currency only.
     let payment_rows: Vec<PaymentBreakdown> = breakdown
         .iter()
+        .filter(|r| r.currency == currency)
         .map(|r| PaymentBreakdown {
             method: r.payment_method.clone(),
             count: r.sale_count,
@@ -438,15 +499,33 @@ pub async fn export_eod_report_scoped(
 
     // Discount stats - a slice of the same completed sales, so discount_total
     // is bounded by total_revenue by construction.
-    let discount_count: i64 = breakdown.iter().map(|r| r.discount_count).sum();
-    let discount_total: i64 = breakdown.iter().map(|r| r.discount_total_minor).sum();
+    let discount_count: i64 = breakdown
+        .iter()
+        .filter(|r| r.currency == currency)
+        .map(|r| r.discount_count)
+        .sum();
+    let discount_total: i64 = breakdown
+        .iter()
+        .filter(|r| r.currency == currency)
+        .map(|r| r.discount_total_minor)
+        .sum();
 
-    let total_sales = daily.len() as i64;
-    let total_revenue: i64 = daily.iter().map(|r| r.total_minor).sum();
-    let currency = daily
-        .first()
-        .map(|r| r.currency.clone())
-        .unwrap_or_else(|| "USD".into());
+    let total_sales = daily.iter().filter(|r| r.currency == currency).count() as i64;
+    let total_revenue: i64 = daily
+        .iter()
+        .filter(|r| r.currency == currency)
+        .map(|r| r.total_minor)
+        .sum();
+    let void_count: i64 = voids
+        .iter()
+        .filter(|v| v.currency == currency)
+        .map(|v| v.void_count)
+        .sum();
+    let void_total: i64 = voids
+        .iter()
+        .filter(|v| v.currency == currency)
+        .map(|v| v.void_total_minor)
+        .sum();
 
     drop(db);
 
@@ -455,8 +534,8 @@ pub async fn export_eod_report_scoped(
         total_revenue,
         currency,
         payment_breakdown: payment_rows,
-        void_count: voids.void_count,
-        void_total: voids.void_total_minor,
+        void_count,
+        void_total,
         discount_count,
         discount_total,
         hourly_breakdown: hourly,
