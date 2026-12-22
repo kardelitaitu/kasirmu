@@ -3186,3 +3186,17 @@ resolve, resolved", which is a floor, not a certificate.
 **Commit.** `074dddf08` — fix(mobile): reset the LAN reconnect ladder instead of only growing it (4 files, +151/−3).
 
 **Next unit.** The third named lead stays open and is cheap: `apps/mobile-tauri/src/commands/updater.rs:956` ignores `file.flush()` before a Range resume (the SHA-256 check at `:975` covers corruption, but a resume from a byte count the file does not actually hold is worth a Red test). Beyond it, the register's `TOP-PIN-01` needs the owner's ruling before any code moves — do not start it.
+
+### Round 79 (executed 2026-12-22) — the tax-rate snapshot carried eleven of the twelve columns the client reads
+
+**Harvest.** Round 78's named lead (`apps/mobile-tauri/src/commands/updater.rs:956`, an ignored `flush()` before a Range resume) was refuted on inspection: the resume offset comes from `tokio::fs::metadata(&part_path).len()`, and `tokio::fs::File::flush` buffers nothing, so the ignored error is inert. The round moved to the pull path and compared the cloud projection's key set against the client wire struct's fields.
+
+**Red.** Extended `apps/cloud-server/src/sync_store_tests.rs:227` with a hub rate authored `rounding_mode = 'truncate'`; observed `left: Null, right: "truncate"`. Both `sqlite_snapshot_tax_rates` and `pg_snapshot_tax_rates` emitted 11 of `SnapshotTaxRate`'s 12 fields, and the miss was the E1 statutory rounding directive — which the client defaults to `""` and `upsert_tax_rates` then writes over the branch's value unconditionally on every pull.
+
+**Green.** Both backends select and emit `rounding_mode`, empty sentinel included.
+
+**Verify.** `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 430 passed / 0 failed; scoped clippy `-D warnings` clean; `rustfmt --edition 2024 --check` clean on the three touched files. The PG half is compile-verified only (PG integration tests are gated on `OZ_TEST_PG_URL`).
+
+**Commit.** `9920ffb31` — fix(cloud): carry the statutory rounding mode in the tax-rate snapshot (3 files, +52/−4).
+
+**Next unit.** The durable guard for this class: a test that the cloud projection's key set equals `SnapshotTaxRate`'s field list, so the next producer that forgets a column fails instead of flattening silently. Then the register's `TOP-PIN-01` still needs the owner's ruling before any code moves.

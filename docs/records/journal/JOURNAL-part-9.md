@@ -6245,3 +6245,29 @@ Two defects, one cause — the wait was "how many times round the loop" rather t
 **Commit:** `074dddf08` — fix(mobile): reset the LAN reconnect ladder instead of only growing it (4 files, +151/−3, two new files).
 
 **Remaining risks / follow-ups:** the tablet now reconnects in ≤5 s after a healthy session and ≤30 s under repeated flapping — but a flap is still only detected by session *duration*, which is a heuristic: a peer that stays connected and silent for 31 s then drops counts as healthy and resets. That is the right direction for a store LAN (a long connection is genuine evidence), but it means a crash-looping desktop whose sessions last just over the threshold will be retried at the base cadence. No test covers the daemon loop itself — only the rule it calls.
+
+### Round 79 — the snapshot carried eleven of twelve tax-rate columns
+
+Round 78 left `apps/mobile-tauri/src/commands/updater.rs:956` as the named lead. Reading the resume path to judge reachability killed it in one pass: `initial_offset` is re-derived from `tokio::fs::metadata(&part_path).len()`, so no flush outcome can desync a Range resume, and `tokio::fs::File::flush` does not buffer anything (`write_all` already reached the OS). The ignored error is inert.
+
+That left the round in the pull path, where the mirror-check is mechanical: count the cloud projection's keys against the client struct's fields.
+
+```
+cloud-server  sqlite_snapshot_tax_rates / pg_snapshot_tax_rates : 11 keys
+kasirmu-core  SnapshotTaxRate (sync_pull.rs:100-162)            : 12 fields
+difference   : rounding_mode
+```
+
+Missing, not benign. The client field is `#[serde(default)] String`, so an absent key lands as `""` — "no directive, store preference applies". And `upsert_tax_rates` writes `rounding_mode = excluded.rounding_mode` **unconditionally** on conflict (`sync_pull.rs:428`), precisely so a scope removed at the hub clears at the branch. The skip-and-warn guard above it refuses values outside `'' | half_up | truncate`, and `""` is inside the alphabet, so nothing stops the write.
+
+A hub rate authored `truncate` (a statutory requirement for that rate) therefore reaches a branch as `""` and **the branch's own correct value is overwritten with the store preference on every pull**. That is the failure D64 binding condition (a) was written to prevent, stated in the comment on the very field that was not being sent: *"so a hub-authored mode reaches branches instead of landing `''` silently"*.
+
+The typed producer already got this right — `platform/sync/src/pg_transport.rs:678-712` selects the column and maps a NULL to the empty sentinel. The cloud server's hand-built `serde_json::json!` twins are the path that drifted, because nothing relates their key sets to the struct at compile time.
+
+**Red → Green.** Extended `apps/cloud-server/src/sync_store_tests.rs:227` first — a second hub rate with `rounding_mode = 'truncate'`, asserting the truncating rate carries `"truncate"` and the plain one carries `""` explicitly. Observed Red: `left: Null, right: "truncate"`. Added the column to both projections and both SELECTs; Green. `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 430 passed / 0 failed; scoped clippy `-D warnings` clean; `rustfmt --edition 2024 --check` clean.
+
+**Commit:** `9920ffb31` — fix(cloud): carry the statutory rounding mode in the tax-rate snapshot (3 files, +52/−4).
+
+**Second refuted lead:** `SnapshotProduct.is_active`'s `default_true` looked like "a retired product re-appears after a pull", but both backends always emit the key, so absence cannot occur in a shipped payload.
+
+**Remaining risks / follow-ups:** the PostgreSQL half of the fix is compile-verified only (the PG integration tests are gated on `OZ_TEST_PG_URL`). And nothing yet relates a producer's key set to `SnapshotTaxRate`'s field list, so the next producer that forgets a column flattens silently again — a key-set equality test is the durable guard, recorded and not built.
