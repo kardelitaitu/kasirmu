@@ -686,3 +686,95 @@ fn restore_removes_wal_sidecars_and_replaces_database() {
     assert_eq!(value, "backup");
     // No explicit cleanup: `dir` is a ScratchDir and removes itself on drop.
 }
+
+// ── CLI-READ-GHOST-01: a read lane must not create the database ──────
+
+/// A read/inspection lane pointed at a path that does not exist must refuse
+/// BEFORE opening anything: `open_db` would create a ghost database (and its
+/// sidecars), and the very next statement would report "no such table" about
+/// a file the command itself had just made.
+#[test]
+fn read_lanes_refuse_a_missing_database_and_create_nothing() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-read-ghost");
+    let path = dir.path().join("typo.db");
+    assert!(!path.exists(), "precondition: fresh dir has no db");
+
+    let commands: Vec<Command> = vec![
+        Command::Product(ProductArgs {
+            action: ProductAction::List,
+        }),
+        Command::Category(CategoryArgs {
+            action: CategoryAction::List,
+        }),
+        Command::Inventory(InventoryArgs {
+            action: InventoryAction::Get {
+                sku: "SKU-1".to_string(),
+            },
+        }),
+        Command::Sale(SaleArgs {
+            action: SaleAction::List,
+        }),
+        Command::Customer(CustomerArgs {
+            action: CustomerAction::List,
+        }),
+        Command::User(UserArgs {
+            action: UserAction::List,
+        }),
+        Command::ExportCsv {
+            kind: "daily-summary".to_string(),
+        },
+        Command::Backup {
+            output: "backup.db".to_string(),
+        },
+        Command::Export {
+            output: "pkg.kasirpkg".to_string(),
+            types: "all".to_string(),
+            password: "secret".to_string(),
+        },
+    ];
+
+    for command in &commands {
+        let err = match super::open_for_command(command, path.to_str().unwrap()) {
+            Ok(_) => panic!("{} must refuse a missing database", command_label(command)),
+            Err(e) => e,
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("typo.db"),
+            "{}: refusal must name the path: {msg}",
+            command_label(command)
+        );
+        assert!(
+            msg.contains("never creates one") || msg.contains("would have to create"),
+            "{}: refusal must say the create is the reason: {msg}",
+            command_label(command)
+        );
+        assert!(
+            !path.exists(),
+            "{}: refused call must not create the database",
+            command_label(command)
+        );
+        for sidecar in ["typo.db-wal", "typo.db-shm"] {
+            assert!(
+                !dir.path().join(sidecar).exists(),
+                "{}: no {sidecar} may be created beside a refused path",
+                command_label(command)
+            );
+        }
+    }
+}
+
+fn command_label(command: &Command) -> &'static str {
+    match command {
+        Command::Product(_) => "product",
+        Command::Category(_) => "category",
+        Command::Inventory(_) => "inventory",
+        Command::Sale(_) => "sale",
+        Command::Customer(_) => "customer",
+        Command::User(_) => "user",
+        Command::ExportCsv { .. } => "export-csv",
+        Command::Backup { .. } => "backup",
+        Command::Export { .. } => "export",
+        _ => "other",
+    }
+}
