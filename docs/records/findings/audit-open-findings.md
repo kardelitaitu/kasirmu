@@ -8835,12 +8835,12 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
    printer reads `currency.thousands_separator` (`hardware.rs:441-460`, which defaults IDR to Dot). Default preview
    therefore shows `109000` where an IDR store's paper prints `109.000`. `RestaurantReceiptsScreen.test.tsx:232-256`
    pins the divergence with a comment that is factually stale ("ReceiptConfig has NO grouping field" — false since D6).
-3. **PREVIEW-CURRENCY-PREFIX-01** (symbol half FIXED 2026-12-23, `58ece6135`; units half OPEN) — `formatPrice`
-   prefixed `${currency} ` while the renderer prefixes `currency_symbol()`, so an SGD store previewed `SGD 85255` for a
-   receipt that prints `$852.55`. The preview now mirrors the renderer's table arm for arm
-   (`receiptCurrencySymbol`, guarded by a test that parses `receipt.rs`). **Still open:** amounts are treated as MAJOR
-   units here and MINOR units by the renderer, so a non-IDR store's sample is a different magnitude; and `fraction` is
-   still `'0'.repeat(n)`, so real cents never appear. Both are sample-content decisions, not formatter bugs.
+3. **PREVIEW-CURRENCY-PREFIX-01** (symbol FIXED 2026-12-23 `58ece6135`; units FIXED 2026-12-23 `b3173ec58`) — `formatPrice`
+   prefixed `${currency} ` and read its input as MAJOR units, while the renderer prefixes `currency_symbol()` and reads
+   MINOR units. An SGD store previewed `SGD 85255` for a receipt that prints `$852.55` — wrong symbol AND 100× the amount.
+   The preview now mirrors the renderer arm for arm (`receiptCurrencySymbol`, guarded by a test that parses `receipt.rs`)
+   and divides by the currency's exponent, printing the real remainder. `fractionDigits` can no longer shorten the fraction
+   below the exponent. See `PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01` for the remaining sample-content question.
 4. **PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01** (`receiptLogic.ts:197-198`) — the sample's cash is 100.000 against a 109.000
    total, and `Math.max(0, cash - total)` prints `Change 0` for an underpaid sale. Product call: either raise the note
    or label it honestly.

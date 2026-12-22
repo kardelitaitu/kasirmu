@@ -7073,3 +7073,19 @@ difference is a space after the symbol, documented in the formatter itself.
 
 **Lesson.** When the same question is answered in three places, the fix is not to pick a winner — it is to make two of
 them read from the third and fail loudly when they disagree.
+
+## Round 127 — the preview was reading money a hundred times too large (2026-12-23)
+
+`PREVIEW-CURRENCY-MAJOR-UNITS-01`. Every `Money` in this app is minor units; the thermal renderer divides by the currency
+exponent before printing; the preview printed the integer as if it were a major-unit decimal. For IDR — exp 0, the default
+screen — that is invisible. For USD or SGD every line of the document a merchant checks the paper against was 100× out, and
+the fraction was always `00`, because it was `'0'.repeat(n)` rather than the remainder.
+
+`formatPrice` now divides, prints the real remainder, and lets the currency's exponent decide whether a fraction exists at all:
+a caller asking for zero decimals on USD would otherwise print `$ 852` for $852.55, which is not a shorter number but a wrong
+one. The `fractionDigits` parameter is retained and ignored, with `void fractionDigits` and a comment, rather than quietly
+changing every call site.
+
+**Lesson.** "It looks right on my machine" has a currency-shaped hole: the default fixture currency (IDR, exp 0) makes
+major/minor confusion undetectable, and 149 call sites of the *correct* formatter sat next to the one preview that wasn't.
+Probe a formatter with an exp-2 currency before believing it.

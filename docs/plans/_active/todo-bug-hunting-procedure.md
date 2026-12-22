@@ -3784,3 +3784,10 @@ from `settings.store.thousandsSeparator`; cache only seeds when the store is sil
 Rust arms. 47 + 88 tests green; typecheck + lint clean.
 
 **Still open:** preview amounts are major units where the renderer uses minor (§3 of the round-124 audit entries).
+
+## Round 127 — preview amounts read as minor units (`b3173ec58`)
+
+**Fixed.** `formatPrice` divides by the currency exponent, prints the real fraction, and never shortens it below the printer's
+exponent. 135 receipt/screen/sidebar/settings tests green; typecheck + lint clean.
+
+**Still open:** `PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01` (sample cash < total) and the renderer's missing discount/service lines.
