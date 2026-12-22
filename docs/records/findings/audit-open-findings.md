@@ -8520,3 +8520,16 @@ site is covered by typecheck only — the decision lives in the tested pure modu
   and split so the money is asserted per code.
 - RED: reverting the cell formatter to `fmt(cell.minor)` fails the new assertion
   `expect(tip).toContain('IDR')`; 185 tests green with the fix.
+
+### Amendment round 119 — the payment-method mix is per currency (`1a74f35ac`)
+
+- `PaymentsCard` (`ui/src/features/analytics/cards/PaymentsCard.tsx`) reduced the whole `PaymentMethodRow[]` into one
+  `total`, then took each method's share of it. Rows are per `(method, currency)` (the API type says so in as many
+  words), so the total was true in no currency AND the largest-remainder percentages divided rupiah by dollars.
+- Groups now follow `groupRowsByCurrency`: one stacked bar, one legend and one 100 % per currency, a joined KPI
+  when there is more than one, and no delta chip in that case.
+- RED: collapsing the grouping fails `expected [ 'IDR' ] to deeply equal [ 'USD', 'IDR' ]`. New test
+  `ui/src/__tests__/paymentsCardCurrency.test.tsx` also asserts the mixed 60 000 never appears.
+- Fixture drift again (second time this family): `mockGetPaymentMethodBreakdown` and the rounding test's override
+  rows carried no `currency`, so the card grouped to zero and the screen test saw an empty legend. Rows repaired;
+  the 100 % assertion now exercises the real grouping.

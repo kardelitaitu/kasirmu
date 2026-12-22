@@ -3715,3 +3715,13 @@ clean.
 
 **Lesson.** A doc comment that names the bug ("every key sums … the per-cell tooltips") plus a test that pins the
 sum is how an intentional-looking defect survives review. The comment was the confession; the test was the alibi.
+
+## Round 119 — payment mix per currency (`1a74f35ac`)
+
+**Fixed.** `PaymentsCard` groups rows per currency (`groupRowsByCurrency`): one bar, one legend, one 100 % each;
+KPI joined when multi; delta withheld. New `paymentsCardCurrency.test.tsx`; the screen's rounding test and its
+payment fixture carry `currency` now. RED: `expected [ 'IDR' ] to deeply equal [ 'USD', 'IDR' ]`; 109 tests green;
+typecheck + eslint clean.
+
+**Open.** `REPORT-MIXED-CURRENCY-SUMS-01` still names `analytics-data.ts:669-694` (read next) and
+`HOURLY-EXPORT-MIXED-CURRENCY-01` (`SalesByHourRow` has no currency — a shape change, backend).

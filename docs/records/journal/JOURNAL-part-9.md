@@ -6954,3 +6954,14 @@ in the busiest/quietest lines above the grid.
   comment that says it is an intensity basis and must not be rendered.
 - The test that pinned the mixed cell (`{minor: 150, orders: 3, level: 4}` for USD 100 + IDR 50) was the reason
   the defect looked intended — it now asserts the two codes separately and says why `minor` may still be 150.
+
+## Round 119 — the payment mix divided dollars by rupiah (2026-12-23)
+
+`PaymentsCard` summed every `(method, currency)` row into one total and computed each method's share of it. The
+money and the percentages were both wrong in the same way: a figure true in no currency, and a "largest payment
+method" that could be decided by comparing a dollar method against a rupiah one.
+
+- One stacked bar, legend and percentage set per currency; KPI joins totals when multi; delta withheld.
+- RED: `expected [ 'IDR' ] to deeply equal [ 'USD', 'IDR' ]`.
+- The screen fixtures had drifted again (no `currency` on the payment rows), which is how the card grouped to
+  nothing — the test caught it only after the new test forced the shape.
