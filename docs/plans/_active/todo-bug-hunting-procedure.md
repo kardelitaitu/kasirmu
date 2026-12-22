@@ -3819,3 +3819,11 @@ struct, and the DTO carries both fields (bridge test pins the JSON keys). Core 3
 once, second receive refused). Core 3814 passed.
 
 **Still queued:** receive ignores the location picker; free-text SKU; receive+payable unatomic; the six cloud findings.
+
+## Round 132 — Square webhook freshness (`818bab213`)
+
+**Fixed.** `CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01`: ±300 s window, RFC 3339 parse, unparseable = reject. Two fixtures moved
+from a frozen date to `now`. Cloud suite 443 passed (+3 +2).
+
+**Cloud queue still open:** sale reads unscoped under inert RLS; missing tenant claim → `"default"`; terminal-hijack upsert;
+XFF-keyed mint throttle; read gate fails open.

@@ -8978,7 +8978,8 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 3. `CLOUD-TERMINAL-HIJACK-01` (MED) — `sync_terminals` upserts `ON CONFLICT(terminal_id)` rewriting `tenant_id` and the
    secret (`routes/terminals.rs:196-204`, `pg/terminals.rs:41-47`); `admin_key_authorised` returns `true` when
    `OZ_ADMIN_KEY` is unset (`routes/tokens.rs:101-134`).
-4. `CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01` (MED) — `verify_square_signature` never compares the timestamp to now
+4. `CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01` (MED) — FIXED 2026-12-23 (`818bab213`): Square now enforces the same ±300 s
+   window as Stripe, parsing the RFC 3339 header and rejecting an unparseable one. (Was:) never compares the timestamp to now
    (`webhooks.rs:504-527`) while the Stripe twin rejects `|Δ| > 300` (`:460-473`); with the dedup row written AFTER the
    side effect (`:782-822`) a replayed delivery re-finalises a sale.
 5. `CLOUD-RATELIMIT-XFF-KEYED-01` (MED-LOW, edge-dependent) — the 30/min mint bucket keys on the first

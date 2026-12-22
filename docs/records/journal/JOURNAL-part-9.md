@@ -7146,3 +7146,18 @@ containment fix for the IPC surface rather than a change to any button.
 
 **Lesson.** A status column with a CHECK constraint is a vocabulary, not a state machine. The constraint stops typos; only a
 transition rule stops the two sequences that both look legal one step at a time.
+
+## Round 132 — a captured Square delivery never expired (2026-12-23)
+
+`CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01`. Square signs `<url>.<body>.<timestamp>`; the verifier used the timestamp as an HMAC
+preimage component and never compared it to now. A captured delivery was a bearer request with an unlimited lifetime, and
+the dedup row that would otherwise bound it is written AFTER the side effect — so a delivery that 5xx'd between enqueueing
+the finalisation and recording the dedup row could be replayed until someone pruned the table. The Stripe twin has enforced
+±300 s since CS-2; Square now matches, including rejecting an unparseable timestamp rather than treating it as unclocked.
+
+Two test fixtures had to move with it: both hard-coded `2026-07-01T12:00:00Z`, which the fix would have silently expired
+the same day it landed. A signature test with a frozen clock is a test that ages badly — it now builds "now".
+
+**Lesson.** The freshness check is not about the HMAC; it is about the difference between "authentic" and "current". Every
+webhook verifier needs both, and the pair of tests (fresh passes, correctly-signed-but-stale fails) is the cheapest way to
+keep them together.
