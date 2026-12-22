@@ -914,6 +914,18 @@ pub fn reverse_loyalty_on_refund(
     let txn_id = format!("loyalty-reversal-{refund_id}");
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let description = format!("Reversed {deduct} points for refund on sale");
+    // The reversal is a two-write unit: the ledger row is the replay TOKEN and
+    // the account update is the EFFECT. The caller (refunds.rs step 2b) treats
+    // a reversal failure as non-fatal and COMMITS the surrounding transaction,
+    // so writing the token first left it behind on a failed effect: the ledger
+    // claimed the points back, the balance did not move, and the deterministic
+    // id then blocked every retry as a "replay" (measured 2026-12-22,
+    // LOYALTY-REVERSAL-ORPHAN-TOKEN-01). A savepoint makes the pair atomic
+    // inside the caller's transaction: no effect → no token.
+    conn.execute_batch("SAVEPOINT loyalty_reversal")?;
+    let rollback_savepoint = |conn: &rusqlite::Connection| {
+        let _ = conn.execute_batch("ROLLBACK TO loyalty_reversal; RELEASE loyalty_reversal");
+    };
     match conn.execute(
         "INSERT INTO loyalty_transactions (id, account_id, sale_id, points, txn_type, description, created_at)
          VALUES (?1, ?2, ?3, ?4, 'refund_reversal', ?5, ?6)",
@@ -923,14 +935,34 @@ pub fn reverse_loyalty_on_refund(
         Err(rusqlite::Error::SqliteFailure(ref code, _))
             if code.code == rusqlite::ErrorCode::ConstraintViolation =>
         {
-            // Replay of the same refund id: the first reversal stands.
-            return Ok(None);
+            // Only a row carrying THIS id is the replay of the same refund.
+            // Any other constraint failure is a real error and must surface.
+            let replay = conn
+                .query_row(
+                    "SELECT 1 FROM loyalty_transactions WHERE id = ?1",
+                    params![txn_id],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            rollback_savepoint(conn);
+            if replay {
+                // Replay of the same refund id: the first reversal stands.
+                return Ok(None);
+            }
+            return Err(CoreError::Db(rusqlite::Error::SqliteFailure(
+                *code,
+                None,
+            )));
         }
-        Err(e) => return Err(e.into()),
+        Err(e) => {
+            rollback_savepoint(conn);
+            return Err(e.into());
+        }
     }
 
     // Balance floors at zero; lifetime drops and the tier recomputes.
-    conn.execute(
+    if let Err(e) = conn.execute(
         "UPDATE loyalty_accounts
          SET points = MAX(points - ?1, 0),
              lifetime_points = MAX(lifetime_points - ?1, 0),
@@ -940,11 +972,18 @@ pub fn reverse_loyalty_on_refund(
              updated_at = ?2
          WHERE id = ?3",
         params![deduct, now, account_id],
-    )?;
+    ) {
+        rollback_savepoint(conn);
+        return Err(e.into());
+    }
 
     // MSL-4: keep the customers.loyalty_points projection in step. Phase 5 P5.3:
     // through the core-owned crm surface (the account-keyed shape).
-    crate::db::Store::project_loyalty_points_for_account_in_tx(conn, &account_id)?;
+    if let Err(e) = crate::db::Store::project_loyalty_points_for_account_in_tx(conn, &account_id) {
+        rollback_savepoint(conn);
+        return Err(e);
+    }
+    conn.execute_batch("RELEASE loyalty_reversal")?;
 
     Ok(Some(LoyaltyTransaction {
         id: txn_id,

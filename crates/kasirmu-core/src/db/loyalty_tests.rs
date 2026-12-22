@@ -1230,3 +1230,80 @@ fn earn_points_believes_the_sale_row_not_the_caller_total() {
     let big = s.earn_points("cust-1", "sale-big", 100_000).unwrap();
     assert_eq!(big.points, 10_000);
 }
+
+/// A reversal is TWO writes: the ledger row (the replay token) and the
+/// account update (the effect). The refund path treats a reversal failure as
+/// non-fatal and commits the surrounding transaction, so a token written
+/// before a failed effect survived the failure — the ledger claimed the points
+/// back, the balance did not move, and the deterministic
+/// `loyalty-reversal-{refund_id}` id then swallowed every retry as a replay
+/// (measured 2026-12-22, LOYALTY-REVERSAL-ORPHAN-TOKEN-01). A savepoint makes
+/// the pair atomic inside the caller's transaction: no effect → no token, and
+/// a repaired retry still applies.
+#[test]
+fn a_failed_reversal_leaves_no_token_and_does_not_poison_the_retry() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
+    store(&conn).earn_points("cust-1", "sale-1", 1000).unwrap();
+    conn.execute(
+        "CREATE TRIGGER boom BEFORE UPDATE ON loyalty_accounts BEGIN SELECT RAISE(ABORT, 'boom'); END",
+        [],
+    )
+    .unwrap();
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let failed =
+        super::super::loyalty::reverse_loyalty_on_refund(&tx, "sale-1", "refund-1", 1000, 1000);
+    assert!(
+        failed.is_err(),
+        "the aborted update must surface as an error"
+    );
+    tx.commit().unwrap();
+
+    let tokens: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM loyalty_transactions WHERE txn_type = 'refund_reversal'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tokens, 0, "no effect must mean no replay token");
+    assert_eq!(
+        store(&conn)
+            .get_loyalty_account("cust-1")
+            .unwrap()
+            .unwrap()
+            .account
+            .points,
+        100,
+        "the balance is untouched by the failed reversal"
+    );
+
+    // The retry after the blocker clears is NOT eaten as a replay.
+    conn.execute("DROP TRIGGER boom", []).unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let applied =
+        super::super::loyalty::reverse_loyalty_on_refund(&tx, "sale-1", "refund-1", 1000, 1000)
+            .unwrap();
+    tx.commit().unwrap();
+    assert!(applied.is_some(), "the repaired reversal must apply");
+    assert_eq!(
+        store(&conn)
+            .get_loyalty_account("cust-1")
+            .unwrap()
+            .unwrap()
+            .account
+            .points,
+        0,
+        "the reversal deducted the award"
+    );
+
+    // A genuine replay of the same refund id still returns Ok(None).
+    let tx = conn.unchecked_transaction().unwrap();
+    let replay =
+        super::super::loyalty::reverse_loyalty_on_refund(&tx, "sale-1", "refund-1", 1000, 1000)
+            .unwrap();
+    tx.commit().unwrap();
+    assert!(replay.is_none(), "an exact replay must not deduct twice");
+}
