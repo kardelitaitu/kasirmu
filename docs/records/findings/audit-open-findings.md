@@ -1069,6 +1069,16 @@ still reported`; forcing the membership predicate to `False` fails `a renamed st
 too. Green: `python3.12 scripts/verify/verify-ci-docs-drift.py` → `0 drift item(s)`;
 `--self-test` → 57 ok / 0 failed.
 
+**Correction, same day: `c34b1ca05` was not the end of it.** That first cut read every
+`name:`-shaped line in the job body as a declared step, including ones inside a `run: |`
+block -- and all four live workflows carry such lines (`dev-ci.yml`, `release.yml`,
+`android.yml`, `website.yml`). A record naming one of those decoys would have graded
+green while enforcing nothing, i.e. the very failure this section is about, recreated one
+level down. Fixed in `f5a099630`: the body is walked structurally, and everything indented
+deeper than a `key: |` / `key: >` line is text, never a step. Proven by the self-test case
+`a name: line inside a run block is not a declared step`, which dies the moment that skip is
+removed, beside a case proving a quoted step name still resolves (59 ok / 0 failed).
+
 **Still open from GI-5:** the second half of its own text is unchanged — `verify-ftl-orphans.py`
 `--staged-only` has no CI representation by construction (CI runs `--self-test` and `--census`,
 `dev-ci.yml:332, 339`). GI-5 stays OPEN; this note records that its most checkable leg can no
