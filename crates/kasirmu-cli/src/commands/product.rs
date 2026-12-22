@@ -39,7 +39,7 @@ pub(crate) fn run_product(conn: &Connection, args: ProductArgs) -> Result<()> {
             &sku,
             &name,
             price,
-            &currency,
+            currency.as_deref(),
             category_id.as_deref(),
             barcode.as_deref(),
         ),
@@ -155,17 +155,10 @@ pub(crate) fn run_product_update(
     sku: &str,
     name: &str,
     price_minor: i64,
-    currency_code: &str,
+    currency_code: Option<&str>,
     category_id: Option<&str>,
     barcode: Option<&str>,
 ) -> Result<()> {
-    let currency = Currency::from_str(currency_code)
-        .with_context(|| format!("invalid currency code: {currency_code}"))?;
-    let money = Money {
-        minor_units: price_minor,
-        currency,
-    };
-
     // Treat empty strings passed via --category-id or --barcode as None
     // so the caller can clear a previously-set value — but ONLY when the
     // flag is present. An OMITTED flag (`None`) means "leave alone": the
@@ -177,6 +170,25 @@ pub(crate) fn run_product_update(
     let current = store
         .get_product(sku)
         .context("looking up product before update")?;
+
+    // CLI-PRODUCT-UPDATE-CURRENCY-01: an omitted `--currency` means "leave it
+    // alone", the same rule the category and barcode flags obey. The clap
+    // default ("USD") re-denominated every non-USD product on a plain edit —
+    // 15000 IDR became 15000 USD — and the money unit is the field no warning
+    // can undo. With the flag present, the explicit value wins.
+    let currency = match currency_code {
+        Some(code) => {
+            Currency::from_str(code).with_context(|| format!("invalid currency code: {code}"))?
+        }
+        None => match current.as_ref() {
+            Some(p) => p.product.price.currency,
+            None => anyhow::bail!("Product not found: {sku}"),
+        },
+    };
+    let money = Money {
+        minor_units: price_minor,
+        currency,
+    };
     let cat = match category_id {
         Some("") => None,
         Some(id) => Some(id),

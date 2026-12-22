@@ -208,9 +208,11 @@ pub enum ProductAction {
         name: String,
         /// New price in minor units.
         price: i64,
-        /// ISO-4217 currency code (default: USD).
-        #[arg(long, default_value = "USD")]
-        currency: String,
+        /// ISO-4217 currency code (default: the product's current currency).
+        /// Omitted means "leave alone" — a default of USD here re-denominated
+        /// every non-USD product on a plain name/price edit.
+        #[arg(long)]
+        currency: Option<String>,
         /// New category id (or empty to clear).
         #[arg(long)]
         category_id: Option<String>,

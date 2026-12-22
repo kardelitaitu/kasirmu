@@ -811,7 +811,7 @@ fn product_update_with_omitted_optional_flags_keeps_category_and_barcode() {
         .unwrap();
 
     // Plain edit: name and price only, no category/barcode flags.
-    run_product_update(&store, "SKU-1", "Widget v2", 600, "USD", None, None).unwrap();
+    run_product_update(&store, "SKU-1", "Widget v2", 600, Some("USD"), None, None).unwrap();
 
     let p = store.get_product("SKU-1").unwrap().unwrap();
     assert_eq!(p.product.name, "Widget v2");
@@ -828,7 +828,16 @@ fn product_update_with_omitted_optional_flags_keeps_category_and_barcode() {
     );
 
     // Explicit empty still clears, as the clap help promises.
-    run_product_update(&store, "SKU-1", "Widget v2", 600, "USD", Some(""), Some("")).unwrap();
+    run_product_update(
+        &store,
+        "SKU-1",
+        "Widget v2",
+        600,
+        Some("USD"),
+        Some(""),
+        Some(""),
+    )
+    .unwrap();
     let p = store.get_product("SKU-1").unwrap().unwrap();
     assert_eq!(
         p.product.category_id, None,
@@ -837,11 +846,113 @@ fn product_update_with_omitted_optional_flags_keeps_category_and_barcode() {
     assert_eq!(p.product.barcode, None, "explicit empty clears barcode");
 }
 
+// ── CLI-PRODUCT-UPDATE-CURRENCY-01: an omitted --currency must not rewrite
+//    the money unit. The category/barcode fix above taught the command layer
+//    that omitted ≠ empty; `--currency` kept a clap `default_value = "USD"`,
+//    so a plain edit of an IDR product silently re-denominated its price.
+
+/// Parse the way the binary parses (`kasir product update …` with NO
+/// `--currency` flag) and run the command through the real dispatcher. The
+/// product is priced in IDR; the plain edit must leave it in IDR.
+#[test]
+fn product_update_without_currency_flag_keeps_the_products_currency() {
+    use crate::cli::{Cli, Command};
+
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    store
+        .create_product(
+            "SKU-IDR",
+            "Kopi",
+            Money {
+                minor_units: 15000,
+                currency: Currency::from_str("IDR").unwrap(),
+            },
+            None,
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+
+    let cli = Cli::try_parse_from([
+        "kasir",
+        "product",
+        "update",
+        "SKU-IDR",
+        "Kopi Susu",
+        "18000",
+    ])
+    .expect("a plain update parses without --currency");
+    let args = match cli.command {
+        Some(Command::Product(args)) => args,
+        other => panic!("expected product args, got {other:?}"),
+    };
+    run_product(&conn, args).unwrap();
+
+    let p = store.get_product("SKU-IDR").unwrap().unwrap();
+    assert_eq!(p.product.name, "Kopi Susu");
+    assert_eq!(p.product.price.minor_units, 18000);
+    assert_eq!(
+        std::str::from_utf8(&p.product.price.currency.0).unwrap(),
+        "IDR",
+        "omitting --currency must not re-denominate the price (IDR → USD)"
+    );
+}
+
+/// The explicit flag still wins, and an explicit empty is a parse error
+/// rather than a silent currency change.
+#[test]
+fn product_update_with_explicit_currency_switches_it() {
+    use crate::cli::{Cli, Command};
+
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    store
+        .create_product(
+            "SKU-IDR2",
+            "Teh",
+            Money {
+                minor_units: 8000,
+                currency: Currency::from_str("IDR").unwrap(),
+            },
+            None,
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+
+    let cli = Cli::try_parse_from([
+        "kasir",
+        "product",
+        "update",
+        "SKU-IDR2",
+        "Teh",
+        "8000",
+        "--currency",
+        "USD",
+    ])
+    .expect("an explicit --currency parses");
+    let args = match cli.command {
+        Some(Command::Product(args)) => args,
+        other => panic!("expected product args, got {other:?}"),
+    };
+    run_product(&conn, args).unwrap();
+
+    let p = store.get_product("SKU-IDR2").unwrap().unwrap();
+    assert_eq!(
+        std::str::from_utf8(&p.product.price.currency.0).unwrap(),
+        "USD",
+        "an explicit --currency must switch the unit"
+    );
+}
+
 #[test]
 fn product_update_missing_sku_without_optional_flags_still_reports_not_found() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
-    let err = run_product_update(&store, "NOPE", "X", 100, "USD", None, None)
+    let err = run_product_update(&store, "NOPE", "X", 100, Some("USD"), None, None)
         .expect_err("an unknown SKU must fail");
     assert!(
         format!("{err:#}").contains("Product not found"),
