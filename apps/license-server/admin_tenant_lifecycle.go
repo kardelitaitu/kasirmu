@@ -15,6 +15,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -175,8 +176,18 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 			}
 			// Email is the tenant's primary lookup — a collision would
 			// silently merge two accounts' views.
-			dupes, _ := app.FindRecordsByFilter("tenants", "email = {:email}", "", 1, 0,
+			//
+			// The lookup error is NOT treated as "no duplicate": a failed
+			// read cannot prove the address is free, and continuing would
+			// either let the save hit the unique index for a misleading
+			// "update failed" or, if that index is ever dropped, merge two
+			// accounts. Fail closed with a 500 and change nothing.
+			dupes, dupErr := app.FindRecordsByFilter("tenants", "email = {:email}", "", 1, 0,
 				map[string]any{"email": email})
+			if dupErr != nil {
+				log.Printf("/admin/tenants/%s (patch): email uniqueness lookup failed: %v", tenant.Id, dupErr)
+				return e.JSON(http.StatusInternalServerError, map[string]any{"error": "failed to check email uniqueness"})
+			}
 			if len(dupes) > 0 {
 				return e.JSON(http.StatusConflict, map[string]any{"error": "email already in use"})
 			}
@@ -511,10 +522,18 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 
 		// Conflict: stacking a manual grant on an active subscription
 		// would shadow it (subscriptionSummary returns the latest record).
+		//
+		// The lookup error is NOT "no active subscription": proceeding on a
+		// failed read would stack a second active subscription and shadow
+		// the existing one. Fail closed with a 500 and write nothing.
 		subs, subErr := app.FindRecordsByFilter("subscriptions",
 			"tenant_id = {:tid}", "-starts_at", 1, 0,
 			map[string]any{"tid": tenant.Id})
-		if subErr == nil && len(subs) > 0 && subs[0].GetString("status") == "active" {
+		if subErr != nil {
+			log.Printf("/admin/tenants/%s/grant-subscription: active-subscription lookup failed: %v", tenant.Id, subErr)
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "failed to check for an active subscription"})
+		}
+		if len(subs) > 0 && subs[0].GetString("status") == "active" {
 			return e.JSON(http.StatusConflict, map[string]any{"error": "active subscription exists; use renew or tier-override"})
 		}
 
@@ -640,42 +659,67 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusForbidden, map[string]any{"error": "the admin tenant cannot be deleted"})
 		}
 
-		// 1. Devices.
-		machines, _ := app.FindRecordsByFilter("tenant_machines", "tenant_id = {:tid}", "", 0, 0,
-			map[string]any{"tid": tenant.Id})
-		machinesDeleted := 0
-		for _, m := range machines {
-			if app.Delete(m) == nil {
+		// The whole cascade runs in ONE transaction, and every read and write
+		// error aborts it. Before this, three FindRecordsByFilter errors were
+		// discarded and per-row Delete/Save failures were counted past, so a
+		// failed read looked like "this tenant has no devices/subscriptions/
+		// keys": those rows were left attached to a deleted tenant (the schema
+		// sets cascadeDelete:false on all three), and the response still said
+		// deleted. Rolling the transaction back leaves the tenant and its
+		// rows consistent, and the operator can retry.
+		var machinesDeleted, subsDeleted, keysUnlinked int
+		txErr := app.RunInTransaction(func(txApp core.App) error {
+			// 1. Devices.
+			machines, err := txApp.FindRecordsByFilter("tenant_machines", "tenant_id = {:tid}", "", 0, 0,
+				map[string]any{"tid": tenant.Id})
+			if err != nil {
+				return fmt.Errorf("reading tenant_machines: %w", err)
+			}
+			for _, m := range machines {
+				if err := txApp.Delete(m); err != nil {
+					return fmt.Errorf("deleting device %s: %w", m.GetString("machine_id"), err)
+				}
 				machinesDeleted++
 			}
-		}
-		// 2. Subscriptions (signed payloads die with the tenant).
-		subs, _ := app.FindRecordsByFilter("subscriptions", "tenant_id = {:tid}", "", 0, 0,
-			map[string]any{"tid": tenant.Id})
-		subsDeleted := 0
-		for _, s := range subs {
-			if app.Delete(s) == nil {
+			// 2. Subscriptions (signed payloads die with the tenant).
+			subs, err := txApp.FindRecordsByFilter("subscriptions", "tenant_id = {:tid}", "", 0, 0,
+				map[string]any{"tid": tenant.Id})
+			if err != nil {
+				return fmt.Errorf("reading subscriptions: %w", err)
+			}
+			for _, s := range subs {
+				if err := txApp.Delete(s); err != nil {
+					return fmt.Errorf("deleting subscription %s: %w", s.Id, err)
+				}
 				subsDeleted++
 			}
-		}
-		// 3. License keys: clear the relation, KEEP the rows — minted keys
-		// are the financial audit trail for real payments.
-		keys, _ := app.FindRecordsByFilter("license_keys", "activated_by = {:tid}", "", 0, 0,
-			map[string]any{"tid": tenant.Id})
-		keysUnlinked := 0
-		for _, k := range keys {
-			k.Set("activated_by", "")
-			if app.Save(k) == nil {
+			// 3. License keys: clear the relation, KEEP the rows — minted keys
+			// are the financial audit trail for real payments.
+			keys, err := txApp.FindRecordsByFilter("license_keys", "activated_by = {:tid}", "", 0, 0,
+				map[string]any{"tid": tenant.Id})
+			if err != nil {
+				return fmt.Errorf("reading license_keys: %w", err)
+			}
+			for _, k := range keys {
+				k.Set("activated_by", "")
+				if err := txApp.Save(k); err != nil {
+					return fmt.Errorf("unlinking license key %s: %w", k.Id, err)
+				}
 				keysUnlinked++
 			}
-		}
-		// 4. Web sessions (the tenant's dashboard logins die immediately).
-		sessionsDropped := webOtpStore.deleteSessionsForTenant(tenant.Id)
-		// 5. The tenant record itself.
-		if err := app.Delete(tenant); err != nil {
-			log.Printf("/admin/tenants/%s (delete): tenant delete failed: %v", tenant.Id, err)
+			// 4. The tenant record itself.
+			if err := txApp.Delete(tenant); err != nil {
+				return fmt.Errorf("deleting tenant: %w", err)
+			}
+			return nil
+		})
+		if txErr != nil {
+			log.Printf("/admin/tenants/%s (delete): cascade rolled back: %v", tenant.Id, txErr)
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "delete failed"})
 		}
+		// 5. Web sessions (the tenant's dashboard logins die immediately).
+		// In-memory, so it runs only after the transaction committed.
+		sessionsDropped := webOtpStore.deleteSessionsForTenant(tenant.Id)
 		log.Printf("/admin/tenants/%s (delete): tenant %q deleted by admin — machines=%d subs=%d keys_unlinked=%d sessions=%d (reason: %q)",
 			tenant.Id, tenant.GetString("email"), machinesDeleted, subsDeleted, keysUnlinked, sessionsDropped, safePrefix(req.Reason, 200))
 		return e.JSON(http.StatusOK, map[string]any{
