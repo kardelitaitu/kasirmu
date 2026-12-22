@@ -642,8 +642,9 @@ continuously.
 
 **Live status (re-read 2026-12-22 round 74):** `GI-1` CLOSED (gates.json notes carry their dated
 correction and the `ci` keys agree — see its bullet); `GI-3` CLOSED in rounds 13–14. `GI-2` MITIGATED
-(figures are now declared a date-stamped sample; nothing still refreshes them automatically). `GI-4`
-through `GI-6` remain as written below, each owned by the file it names.
+(figures are now declared a date-stamped sample; nothing still refreshes them automatically). `GI-4` through
+`GI-6` were NOT re-read in round 74 and stand as previously recorded, each owned by the file it
+names.
 
 **Status:** SIX OPEN findings, recorded as a register entry and a request, not as a repair — every one
 of them sits in a path another session owns, so the owner is named **by file** (no `CODEOWNERS` is
