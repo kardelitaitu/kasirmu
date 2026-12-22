@@ -14,6 +14,7 @@
 //! Invariant: each applier assumes it is already inside the caller transaction,
 //! so it takes `&Transaction`/`&Connection` and must never commit.
 
+use kasirmu_core::AuditEntry;
 use kasirmu_core::db::Store;
 use kasirmu_core::error::CoreError;
 use kasirmu_core::offline::OfflineQueueItem;
@@ -679,24 +680,41 @@ pub(super) fn apply_refund_with_sale_in_tx(
         );
     }
 
-    tx.execute(
-        "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at)
-         VALUES (?1, ?2, 'sale.refund', 'sale', ?3, ?4, 'success', ?5)",
-        rusqlite::params![
-            uuid::Uuid::now_v7().to_string(),
-            payload.processed_by,
-            payload.sale_id,
-            serde_json::json!({
-                "refund_id": payload.id,
-                "reason": payload.reason,
-                "total_minor": payload.total_minor,
-                "currency": payload.currency,
-                "line_count": payload.lines.len(),
-                "origin": "sync",
-            })
-            .to_string(),
-            payload.created_at,
-        ],
+    // REFUND-AUDIT-UNCHAINED-01, sync half: through the chain writer, not a
+    // hand-rolled eight-column INSERT. That shape left `hash = ''`, and
+    // `VERIFY_AUDIT_CHAIN_SQL` walks `WHERE hash != ''` — so on every terminal
+    // that receives this refund, the audit record of a money event was SKIPPED
+    // by the verifier rather than failed by it. The originator's half was
+    // repaired in `e3de27e8a`; `platform/sync/tests/refund_audit_chain.rs`
+    // drives this dispatch and fails without the chain.
+    //
+    // CHAIN ORDERING INVARIANT: the chain links in `(created_at, id)` order,
+    // and this transaction has already written rows stamped `now` (the stock
+    // adjustments above). `payload.created_at` was minted on the originator,
+    // microseconds or minutes earlier, so carrying it here would sort this
+    // entry BEHIND those rows and report tampering on an honest refund. `new()`
+    // stamps the entry at the moment it is written — the order the chain
+    // understands, and the idiom the originator uses.
+    Store::log_audit_in_tx(
+        tx,
+        &AuditEntry::new(
+            payload.processed_by.clone(),
+            "sale.refund",
+            Some("sale"),
+            Some(payload.sale_id.clone()),
+            Some(
+                serde_json::json!({
+                    "refund_id": payload.id,
+                    "reason": payload.reason,
+                    "total_minor": payload.total_minor,
+                    "currency": payload.currency,
+                    "line_count": payload.lines.len(),
+                    "origin": "sync",
+                })
+                .to_string(),
+            ),
+            "success",
+        ),
     )?;
     Ok(())
 }
