@@ -6803,3 +6803,55 @@ Measured on the built binary before the fix: each of the nine read/backup/export
 **Sabotage.** Disabling the receipt check (`if already && false`) fails the loop test (1/2); restoring it passes 2/2. `cargo nextest run -p platform-sync` → **528 passed, 28 skipped**; clippy `-D warnings` and `rustfmt --check` clean.
 
 **Not a finding.** The loop behaved as its comments claim on the first measured run — this entry exists so a future round does not measure it again, and so the next change to the rewind (e.g. preserving `cursor`) meets a test.
+
+## HW-MIGRATION-CLEANUP-UNCONDITIONAL-01 — a failed hardware-settings migration deleted the only copy (`FIXED 2026-12-22`, round 85, added 2026-12-22 round 85)
+
+**Was:** `get_hardware_settings` (`crates/kasirmu-bridge/src/settings.rs`) migrates the pre-ADR #22 terminal profile on the first read that misses the `hardware_profiles` row. It writes the JSON profile file, then the canonical row, then — under the comment *"Clean up old SQLite keys after successful migration"* — removes the five legacy `settings` keys (`printer.connection`, `printer.device_path`, `printer.paper_size`, `scanner.device_id`, `scanner.input_mode`). **Only the comment was gated on success.** Both writes above it are best-effort (`if let Err(e) = … warn!` and carry on), and the five deletions ran unconditionally, so a migration whose row never landed still deleted the keys — and with no row and no file, those keys were the only copy of the terminal's printer and scanner configuration. The next read then returned `TerminalProfile::default()`: a POS terminal silently reset to "no printer", with one `warn!` as the trace. The comment said "after successful migration"; the code never checked that the migration succeeded.
+
+**Found by:** the round-54 transaction detector, not by reading. `python3.12 scripts/db/check-write-transactions.py` reports 90 doors in `crates/kasirmu-core/src/db`, 22 in `rest`, and flags `shape: multi` (an atomicity gap) on 12 of them. This door (`crates/kasirmu-bridge/src/settings.rs:386`, two writes in one fn, no transaction) was triaged by call traffic — a settings read on every POS startup.
+
+**Detector triage (kept so the next round does not repeat it).** Of the 12 multi-write doors, two are false positives by contract: `create_user_in_tx`/`update_user_in_tx` (`crates/kasirmu-core/src/db/staff.rs:580`, `:694`) are documented "the caller must already hold one on this connection", and their public wrappers `create_user`/`update_user` open `self.conn.unchecked_transaction()` **before** the writes and commit after — the detector cannot see `unchecked_transaction`, which is why `tx-param` reads 0 in that family. The other nine remain untriaged: `apps/cloud-server/src/webhooks.rs:796`/`:811` (`record_event_processed`), `crates/kasirmu-api/src/routes/tax_rates.rs:304`/`:320` (`create_tax_rate`), `crates/kasirmu-bridge/src/workspaces.rs:147`/`:160` (`repair_store_db_from_global_rows`), and the two staff ones above. `create_tax_rate` is the next candidate worth a round: its post-INSERT `tenant_id` and `rounding_mode` stamps are `warn!`-only, so a crash between them leaves a tax rate that a snapshot cannot scope.
+
+**Red:** `hw_failed_migration_keeps_the_legacy_keys` (`crates/kasirmu-bridge/src/settings_tests.rs`) seeds the legacy key as the only copy and makes the canonical INSERT impossible with a `CHECK (schema_version < 0)` on a recreated table (readable-but-empty, so the read path still runs). HEAD: `left: None, right: Some("/only/copy")` — the key was gone.
+
+**Fix:** the INSERT's outcome is captured (`let canonical_row_written = match conn.execute(…) { Ok(_) => true, Err(e) => { warn!(…); false } }`) and the cleanup is wrapped in `if canonical_row_written`. The JSON file is deliberately not part of the condition: it is a convenience copy, never the authority (`hw_db_row_wins_over_json_file` pins that a row beats the file), and if the file is stale the row still overwrote it on the same pass.
+
+**Both directions are pinned:** `hw_failed_migration_keeps_the_legacy_keys` (a failed row write leaves the keys) and `hw_successful_migration_removes_the_legacy_keys` (a landed row removes all five), so "never clean up" cannot pass.
+
+**Verification:** `cargo test -p kasirmu-bridge --lib` — FULL-SUITE-RESULT-PLACEHOLDER. `cargo clippy -p kasirmu-bridge --all-targets -- -D warnings` clean; `rustfmt --check` clean on both files.
+
+**Commit:** COMMIT-PLACEHOLDER
+
+## CLI-PRODUCT-UPDATE-WIPE-01 — plain `product update` wiped the category and barcode it was not asked to touch (`CLOSED 2026-12-22`, landed in `293c9e31e`, added 2026-12-22 round 2)
+
+**Defect.** `run_product_update` collapsed an OMITTED `--category-id`/`--barcode` and an explicit EMPTY one into the same `None`, then handed `None` to `Store::update_product`, which writes its `Option` straight into the UPDATE (`products_crud.rs:626`, `category_id = ?4, barcode = ?5`). A plain `kasir product update SKU Name Price` therefore cleared the product's category and barcode. clap help documents the empty string as the clear spelling, so the omitted flag had to mean "leave alone".
+
+**Fix.** Resolve an omitted flag from the current row: `None` (omitted) → the stored value; `Some("")` → `None` (clear); `Some(id)` → `id`. The extra `get_product` only runs on update, and a missing SKU still reports NotFound before any write.
+
+**Proof.** `product_update_with_omitted_optional_flags_keeps_category_and_barcode` in `crates/kasirmu-cli/src/commands_tests.rs` (RED: `an omitted --category-id must not wipe the category left: None right: Some("cat-1")`; GREEN after), plus `product_update_missing_sku_without_optional_flags_still_reports_not_found`. `cargo test -p kasirmu-cli --lib` 183 passed; clippy clean; fmt clean.
+
+**Commit:** `293c9e31e` — fix(cli): keep category and barcode when product update omits those flags (2 files, +94/−3).
+
+## CLI-CUSTOMER-SPENT-MINOR-01 — `customer get` printed lifetime spend as raw minor units (`CLOSED 2026-12-22`, landed in `db06f3b94`, added 2026-12-22 round 2)
+
+**Defect.** `customer get` printed `Spent:   12345 USD` for a customer who had spent $123.45 (`total_spent_minor` is an `i64` count of minor units, per the repo's Money rule). The stored currency is a free-form column, so the fix had to handle an invalid code without panicking.
+
+**Fix.** `format_customer_spent(total_spent_minor, currency)` in `crates/kasirmu-cli/src/commands/customer.rs`: parse the currency and render through `kasirmu_core::format_minor`, falling back to `"<minor> <code>"` for an unparseable code.
+
+**Proof.** `customer_spent_formats_minor_units_using_the_stored_currency` pins USD/IDR/KWD and the `"US"` fallback. `cargo test -p kasirmu-cli --lib` 184 passed; clippy clean; fmt clean.
+
+**Commit:** `db06f3b94` — fix(cli): format customer lifetime spend from minor units (2 files, +35/−1).
+
+## CLI-UPDATE-CURRENCY-01 — a plain `product update` re-denominated a non-USD product, and the sibling fix in the same hour missed it (`CLOSED 2026-12-22`, landed in `7f3c5cec6`, added 2026-12-22 round 16)
+
+**Trigger.** The lane's `293c9e31e` ("keep category and barcode when product update omits those flags") landed at 22:17; auditing one commit later asked the obvious next question — which other `Update` field has a clap default that writes a plausible value.
+
+**Defect.** `kasir product update <sku> <name> <price>` with no `--currency` flag parsed `currency: String` with `#[arg(long, default_value = "USD")]` (`crates/kasirmu-cli/src/cli.rs:210-213`), so an IDR product edited for a new name and price was written back as **USD** at the same minor units — 15 000 IDR became 15 000 USD, a silent re-denomination of a money value. The lane's fix had established the rule it violated ("an OMITTED flag means leave alone") two fields above, and its test called `run_product_update(..., "USD", ...)` directly, so the clap default never appeared in the test.
+
+**Measured (Red).** A test that goes through the real parser and dispatcher — `Cli::try_parse_from(["kasir","product","update","SKU-IDR","Kopi Susu","18000"])` → `Command::Product` → `run_product` — failed on `IDR != USD`. That is the shape the binary actually runs; the lane's direct-call test could not see it.
+
+**Fix.** `currency: Option<String>` with no default; the dispatch passes `currency.as_deref()`; `run_product_update` takes `Option<&str>` and resolves an omitted flag from the current row's `price.currency` (`7f3c5cec6`). An explicit `--currency USD` still switches the unit; a missing product still answers `Product not found`. `Create` keeps its USD default — there is no current row to preserve, and creation needs a unit.
+
+**Evidence.** New `product_update_without_currency_flag_keeps_the_products_currency` (parse → dispatch → row is IDR/18000) and `product_update_with_explicit_currency_switches_it` (flag still wins). Sabotage: replacing the preserve arm with `Currency::from_str("USD")` fails the first test; restoring passes. `cargo test -p kasirmu-cli` → **186 passed**; clippy `-D warnings` clean; rustfmt clean.
+
+**Lesson.** The category/barcode fix taught the command layer a rule and left the layer above it (clap's default) violating the same rule. A default that is a legal value is invisible to the function-level test and to the storage validation — the sibling lane's own comment names the pattern for defaults generally, and it applied one layer up.
