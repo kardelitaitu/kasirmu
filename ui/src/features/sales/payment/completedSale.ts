@@ -213,7 +213,28 @@ export function buildCompletedSaleReceipt({
       ? { tax: { minorUnits: completedSale.taxTotal.minor_units, currency: cartCurrency } }
       : {}),
     total: { minorUnits: saleTotal?.minor_units ?? fallbackTotalMinor, currency: cartCurrency },
-    payments,
+    // PRINTED-CASH-TENDER-UNDERSTATED-01 (round 100): a caller passes the amount
+    // APPLIED to the sale, and the renderer prints `CASH <amount>` directly above
+    // `CHANGE: <change>` (crates/kasirmu-hal/src/drivers/receipt.rs:713-727). A
+    // 47_000 bill tendered with 50_000 therefore printed `CASH 47_000` /
+    // `CHANGE 3_000` — change out of a payment that does not contain it.
+    //
+    // The trade, not the applied amount, is what a payment line has to show, so the
+    // excess is added back here: tendered === applied + change by construction
+    // (useTenderMath.ts:188-195, change = tendered - total, only on the cash path).
+    // Split rows and gateway sales carry `change: null` and pass through untouched,
+    // and their amounts still sum to the total.
+    payments: payments.map((payment) =>
+      payment.change && payment.change.minorUnits > 0
+        ? {
+            ...payment,
+            amount: {
+              minorUnits: payment.amount.minorUnits + payment.change.minorUnits,
+              currency: payment.amount.currency,
+            },
+          }
+        : payment,
+    ),
     ...(tableNumber ? { tableNumber } : {}),
     ...(taxIdLabel ? { taxIdLabel } : {}),
     ...(taxRegime ? { taxRegime } : {}),

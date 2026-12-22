@@ -116,6 +116,47 @@ describe('buildCompletedSaleReceipt', () => {
     expect(receipt.items).toHaveLength(1);
   });
 
+  it('prints the CASH TENDER, not the applied amount, when there is change', () => {
+    // PRINTED-CASH-TENDER-UNDERSTATED-01 (round 100). The caller passes the amount
+    // APPLIED to the sale, and the renderer prints `CASH <amount>` immediately above
+    // `CHANGE: <change>` (crates/kasirmu-hal/src/drivers/receipt.rs:713-727). With
+    // both as passed, a 47_000 bill tendered with 50_000 printed `CASH 47_000` and
+    // `CHANGE 3_000` — change out of a payment that does not contain it.
+    const receipt = buildCompletedSaleReceipt({
+      saleId: 'sale-uuid-1234',
+      saleTotal: makeMoney(47000),
+      completedSale: makeSaleDetail({ total: makeMoney(47000) }),
+      cartLines: [makeCartLine('Item', 1, 47000)],
+      cartCurrency: 'IDR',
+      fallbackTotalMinor: 47000,
+      payments: [
+        {
+          method: 'CASH',
+          amount: { minorUnits: 47000, currency: 'IDR' },
+          change: { minorUnits: 3000, currency: 'IDR' },
+        },
+      ],
+    });
+    expect(receipt.payments?.[0]?.amount.minorUnits).toBe(50000);
+    expect(receipt.payments?.[0]?.change?.minorUnits).toBe(3000);
+  });
+
+  it('leaves a split tender row alone (no change to add)', () => {
+    const receipt = buildCompletedSaleReceipt({
+      saleId: 'sale-uuid-1234',
+      saleTotal: makeMoney(47000),
+      completedSale: makeSaleDetail({ total: makeMoney(47000) }),
+      cartLines: [makeCartLine('Item', 1, 47000)],
+      cartCurrency: 'IDR',
+      fallbackTotalMinor: 47000,
+      payments: [
+        { method: 'CASH', amount: { minorUnits: 20000, currency: 'IDR' }, change: null },
+        { method: 'CARD', amount: { minorUnits: 27000, currency: 'IDR' }, change: null },
+      ],
+    });
+    expect((receipt.payments ?? []).map((p) => p.amount.minorUnits)).toEqual([20000, 27000]);
+  });
+
   it('omits the per-line tax column ENTIRELY when the read-back is short', () => {
     // RECEIPT-SHORT-READBACK-TAX-01 (round 99). A read-back with fewer lines than
     // the cart used to hand tax to the lines it happened to cover and none to the
