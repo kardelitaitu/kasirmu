@@ -144,9 +144,27 @@ def _stamp_dates(text: str) -> list:
     return out
 
 
+INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+FENCED_CODE_RE = re.compile(r"^```.*?^```", re.S | re.M)
+
+
+def _without_code(text: str) -> str:
+    """The text with fenced and inline code removed.
+
+    A footer is a CLAIM about the page; a phrase inside backticks is an EXAMPLE of
+    the convention. Measured 2026-12-22: audit-open-findings.md's own prose quotes
+    `last audited 26-09-26 by DSH` while documenting the comment-citation gate, and
+    the unanchored regex read that example as the machine-read footer -- reporting
+    the register as under-reporting its audit against a footer that is not its
+    footer. Stripping code first keeps a real blockquote footer (which is never in
+    backticks) readable and stops an example from impersonating one.
+    """
+    return INLINE_CODE_RE.sub("", FENCED_CODE_RE.sub("", text))
+
+
 def _footer_dates(text: str) -> list:
     out = []
-    for dd, mm, yy in FOOTER_RE.findall(text):
+    for dd, mm, yy in FOOTER_RE.findall(_without_code(text)):
         try:
             out.append(_dt.date(2000 + int(yy), int(mm), int(dd)))
         except ValueError:
@@ -217,6 +235,11 @@ CLASSIFY_CASES = (
     ("stamp alone has nothing machine-read", "Audit stamp: 2026-10-01", "", "stamp_only"),
     ("footer alone has no stamp behind it", "", "> last audited 01-10-26 by x", "footer_only"),
     ("neither is not a claim at all", "", "", None),
+    # A quoted example is not the page's footer (the audit-open-findings shape).
+    ("a footer quoted in code does not count", "Audit stamp: 2026-10-05",
+     "prose quoting `last audited 01-10-26 by x`", "stamp_only"),
+    ("a real footer AFTER a quoted one still counts", "Audit stamp: 2026-10-05",
+     "prose quoting `last audited 01-10-26 by x`\n\n> last audited 05-10-26 by y", "equal"),
     (
         "newest stamp governs when a doc carries two",
         "Audit stamp: 2026-09-01\nAudit stamp: 2026-10-05",
