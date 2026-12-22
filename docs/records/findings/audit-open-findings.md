@@ -9381,6 +9381,24 @@ needs no change because the headline it already prints is now a real number.
 Sabotage: restoring the cross-currency sum (`breakdown.iter().map(total).sum()`) fails it with `left: 505000, right: 500000`.
 `kasirmu-bridge` **1640 passed / 0 failed**; clippy `--all-targets -D warnings` clean; `cargo fmt --check` clean.
 
+## `GIFT-CARD-TOPUP-IGNORES-EXPIRY-01` — an expired card accepted a top-up the redemption path would never release (FIXED `a44e83494`)
+
+Two money paths over one stored-value row answered the expiry question differently.
+`redeem_gift_card` refuses a card past its `expiry_date` (`Validation{field:"expiry_date"}`);
+`top_up_gift_card` never read the column. Nothing sets a card's status to `expired` — it stays
+`active` — so an out-of-date card accepted a top-up, took the customer's money onto its balance,
+and the card's own redemption path then refused to release any of it. (`issue_gift_card` also
+accepts an already-past expiry date, so the card can be born unusable; left unchanged — the
+money-moving refusal is the one that mattered.)
+
+Fix: the check is now `refuse_expired_card`, called from both money paths, so the question has
+one answer. A companion test (`top_up_on_a_card_that_expires_later_still_works`) guards against
+over-broadening it.
+
+Evidence: `top_up_on_an_expired_card_is_refused` — red at `unwrap_err` on `Ok`; green after the
+shared guard with the balance unchanged at 5000. Mutation proof: deleting the top-up call re-reds
+it. Full core lib **3835 passed**.
+
 ## `CLI-IMPORT-UNMIGRATED-STORE-01` — import into an unmigrated SQLite file failed with `no such table: categories` (FIXED 2026-12-23 `e7206c425`)
 
 **Defect.** `kasir import <pkg> --db empty.sqlite` (or any non-kasir SQLite file) opened the file, passed the existing-path
