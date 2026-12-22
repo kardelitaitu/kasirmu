@@ -43,10 +43,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("currencies::set_default_currency", "no_session_resolution"),
     ("data::export_data_without_session", "no_session_resolution"),
     ("features::list_all_features", "no_session_resolution"),
-    (
-        "features::list_all_features_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("health::ping", "no_session_resolution"),
     ("health::version", "no_session_resolution"),
     (
@@ -211,18 +207,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     (
-        "promotions::get_promotion_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "promotions::get_sale_promotions_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "promotions::list_promotions_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
         "scale::list_scale_devices_scoped",
         "resolves_session_names_no_permission",
     ),
@@ -358,7 +342,13 @@ pub const REGISTERED_TOTAL: usize = 437;
 /// session and name no permission, so both join class 2 and the partition
 /// holds: `51 + 46 = 97`. Reason recorded in
 /// `docs/records/journal/JOURNAL-part-8.md`.
-pub const DEBT_CEILING: usize = 97;
+/// Lowered from 97 to 93 by the shell-parity ports of 2026-12-23 (`9f2940ddb`
+/// onward): `features::list_all_features_scoped` and the three
+/// `promotions::*` reads stopped being authenticate-then-assume when their
+/// bodies became `kasirmu_bridge::features` / `kasirmu_bridge::promotions`
+/// shims, whose files name `permissions::`. Four rows left the ledger with
+/// them and the class-2 pin fell by the same four: `51 + 42 = 93`.
+pub const DEBT_CEILING: usize = 93;
 
 /// Lowered from 89 by T11: `settings::set_hardware_settings` shed its row by deletion,
 /// not by gating. Its only argument beyond the DTO was a renderer-supplied `user_id` --
@@ -412,7 +402,10 @@ pub const NO_SESSION_RESOLUTION: usize = 51;
 /// `offline::offline_queue_status_summary_scoped` (2026-10-08), the same pass
 /// that raised `DEBT_CEILING` to 97: `51 + 46 = 97`. Both resolve a session
 /// and name no permission, mirroring their ungated bridge twins.
-pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 46;
+/// 46 -> 42 with the shell-parity ports (2026-12-23): the four names above
+/// still resolve a session, so they leave THIS class rather than class 1;
+/// the partition holds at `51 + 42 = 93`.
+pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 42;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
 pub const UNSOURCED: usize = 0;
