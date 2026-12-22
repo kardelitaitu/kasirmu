@@ -7227,3 +7227,19 @@ whose GET is admin-key gated inside its handler). Proved by mutation — renamin
 
 **Lesson.** A static permission map and the router it protects drift the moment nobody compares them. The comparison is
 cheap; the drift is invisible until it is an incident.
+
+## 2026-12-23 — round 137: a tenant-less token is refused, not defaulted
+
+`routes/mod.rs:42` coalesces the missing `tenant_id` claim to `"default"` through a helper forty-odd routes call, so the
+queued audit's suggested fix site — the helper — cannot tell "no tenant is fine" from "no tenant is a bug". The surface
+can. `kasirmu-local-api` mints and reads token without a tenant deliberately; the cloud surface does neither.
+
+So the shared router gained `auth::require_tenant_claim_middleware`, layered inside auth and ahead of the read gate: 403
+`tenant_claim_required` when a token carries no tenant and `SingleTenantSurface` is absent. Three pins, one per surface
+× claim combination, and 51 fixtures that minted claim-less tokens now mint `Some("default")` — the claim a real client
+carries, which also makes those tests exercise the scoped path instead of a path no deployment serves.
+
+**Lesson.** A coalescing helper thirty routes call is not a fix site; it is the symptom. Find the boundary that knows the
+difference between surfaces and refuse there — the readers stay one line.
+
+Tests: API lib 397 passed; kasirmu-cloud 445 passed; kasirmu-local-api 28 passed.

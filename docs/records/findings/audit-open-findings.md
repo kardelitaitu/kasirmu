@@ -9005,10 +9005,15 @@ already read `None` as "difference 0", so completion was the inconsistent half.
    tenant boundary no longer depends on RLS being enforced. (Was:) `GET /api/v1/sales/{id}` and `PATCH …/status` filter by `id` alone
    (`crates/kasirmu-api/src/pg/sales.rs:460-466`, `:624`, `:644-646`); isolation is RLS only, and the server itself permits
    inert RLS (`apps/cloud-server/src/main.rs:516`, `:519-526` `OZ_ALLOW_INERT_RLS=1`).
-2. `CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01` (HIGH) — a token minted without `tenant_id` stays `None` (`auth.rs:330`,
-   `routes/tokens.rs:324-329`) and every reader coalesces it to the literal `"default"`
-   (`sync_api.rs:536,679,844,1024`, `routes/{memos,products,sales,plans}.rs`), which `terminals.rs:149-161` lets anyone
-   register as an ordinary tenant id. Absent scope becomes granted scope.
+2. `CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01` (HIGH) — FIXED 2026-12-23 (`487a76fff`): the shared router now
+   REFUSES the request instead of defaulting it — `auth::require_tenant_claim_middleware` answers 403
+   `tenant_claim_required` for a token with no tenant unless `SingleTenantSurface` is installed (only
+   `kasirmu-local-api/src/lib.rs:300` installs it, so the embedded surface keeps reading claim-less tokens). Pinned by
+   `a_tenantless_token_is_refused_by_a_multi_tenant_surface` / `a_scoped_token_still_reads_on_a_multi_tenant_surface` /
+   `a_tenantless_token_still_reads_on_a_single_tenant_surface`; the 51 fixtures that minted claim-less tokens now mint
+   `Some("default")`, the claim a real client carries. (Was:) a token minted without `tenant_id` stays `None`
+   (`auth.rs:330`, `routes/tokens.rs:324-329`) and every reader coalesced it to `"default"`
+   (`sync_api.rs:536,679,844,1024`, `routes/{memos,products,sales,plans}.rs`).
 3. `CLOUD-TERMINAL-HIJACK-01` (MED) — FIXED 2026-12-23 (`e1271dd14`): both stores now update only when the row already
    belongs to the same tenant (`IS` / `IS NOT DISTINCT FROM`, so legacy NULL rows still rotate) and answer **409
    `terminal_id_in_use`** otherwise, instead of rebinding the row and replacing its secret. (Was:) `sync_terminals`
