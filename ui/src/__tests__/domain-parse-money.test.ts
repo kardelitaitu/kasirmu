@@ -114,6 +114,26 @@ describe('parseMoneyInput across all currencies', () => {
       expect(parseMoneyInput('5.12', 'KWD')).toBe(5120);
       expect(parseMoneyInput('5.1234', 'KWD')).toBeNull();
     });
+
+    // MONEY-PARSE-EXP3-GROUPING-01, pinned rather than repaired because the
+    // repair is a MONEY semantics ruling, not a code choice. The SAME typed
+    // string means different amounts depending on the currency's exponent:
+    //   "1,234"  KWD -> 1234 minor (read as 1.234, comma = decimal)
+    //   "1,234"  USD -> null      (the same shape is refused)
+    //   "1,234"  IDR -> 1234 minor (read as grouping, comma = thousands)
+    // A KWD till expecting an en-US grouped integer therefore books 1.234 KWD
+    // where the cashier meant 1,234 KWD -- 1000x under. Two comma groups are
+    // unambiguous and are read as grouping on every exponent.
+    it('reads a single comma group at exponent 3 as a decimal fraction', () => {
+      expect(parseMoneyInput('1,234', 'KWD')).toBe(1234);
+      expect(parseMoneyInput('5,123', 'KWD')).toBe(5123);
+      expect(parseMoneyInput('1,234.5', 'KWD')).toBe(1234500);
+    });
+
+    it('reads two or more comma groups as thousands separators', () => {
+      expect(parseMoneyInput('1,234,567', 'KWD')).toBe(1234567000);
+      expect(parseMoneyInput('1.234,56', 'KWD')).toBe(1234560);
+    });
   });
 });
 

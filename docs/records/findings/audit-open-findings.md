@@ -6638,3 +6638,28 @@ Round 79 fixed the instance; round 80 made the class mechanical. All three snaps
 **Not fixed, and why.** `platform/sync/src/queue/appliers.rs:683` stays unchained. Replay writes a remote event with the event's own (backdated) timestamp, which is exactly the case the `(created_at, id)` ordering cannot represent: chaining it would break the chain at its own row, and the current invisibility is at least not a false tamper alarm. It needs a decision — reject backdated entries, or make the walk order by insertion — before it can be repaired, and neither belongs in this round.
 
 **The invariant, stated once:** the chain is only consistent if entries are inserted in non-decreasing `(created_at, id)` order. Every writer must stamp `created_at` at write time; a caller-supplied historical timestamp cannot be chained as-is. Both refund writers now obey it.
+
+## MONEY-PARSE-EXP3-GROUPING-01 — the same typed "1,234" is three different amounts, and on a three-decimal till it is 1000x under the grouping intent (`OBSERVATION 2026-12-22`, added 2026-12-22 round 9)
+
+**Defect.** `parseMoneyInput` decides what a single comma means from the *currency's exponent*, not from a locale rule ([domain.ts](ui/src/types/domain.ts):471-487). `threePlaceCommaGroups` matches any `1-3 digits + (,ddd)+`; `looksCommaGrouped` then requires `exp === 0 || multiCommaGroup`, and the fallback branch treats a lone comma as a decimal point (`:481`). So one string, three readings:
+
+| typed | KWD (exp 3) | USD (exp 2) | IDR (exp 0) |
+|---|---|---|---|
+| `1,234` | **1 234 minor** — read as 1.234 KWD | `null` — refused | 1 234 minor — read as grouping |
+| `12,345` | 12 345 minor — 12.345 KWD | `null` | 12 345 minor |
+| `1,234,567` | 1 234 567 000 minor — grouping | 123 456 700 minor — grouping | 1 234 567 minor — grouping |
+| `1.234,56` | 1 234 560 minor — grouping+dot-decimal | — | — |
+| `1,234.56` | 1 234 560 minor — grouping+dot-decimal | — | — |
+
+A cashier on a KWD till who types an en-US grouped integer (`1,234` for 1 234 KWD) books **1.234 KWD — 1000x under**. USD, given the identical ambiguity, refuses; IDR, where a fraction is unrepresentable, reads grouping. The inconsistency is the finding: the *same* input shape is safe on one currency and dangerous on another, and nothing in the UI says which reading a given till uses.
+
+**Measured, not eyeballed** — `npx vitest run src/__tests__/domain-parse-money.test.ts` drives these twelve inputs through the real function. The readings are now pinned by two tests in the KWD block (`reads a single comma group at exponent 3 as a decimal fraction`, `reads two or more comma groups as thousands separators`) that name this finding id, so a future change to the rule fails a test instead of silently re-pricing the till.
+
+**Why this is an OBSERVATION and not a repair.** Both readings are legitimate populations: French/European tills type `5,123` meaning 5.123 KWD and would gain nothing from a change; en-US/Indonesian tills group with commas (or, in Indonesian convention, with dots — `1.234` is grouping there and a decimal for KWD, which the parser also cannot distinguish). The repair is a money-semantics decision with a real loser either way, and the freeze window permits critical fixes, not semantic rulings. Two options:
+
+1. **Refuse the ambiguous shape on every exponent > 0** — `1,234` becomes `null` for KWD exactly as it is for USD. Consistent, fail-closed, and the operator sees "invalid amount" instead of a plausible wrong number. Costs European users a decimal form they use today; they would type `5.123` instead, which already parses correctly.
+2. **Detect grouping from the input locale** — strip a lone comma group as thousands on every exponent (freely reversible: a European user can still type `5.123`). Risks the opposite 1000x error on a French till, which is why option 1 is the safer default.
+
+Recommendation: **option 1**, because the failure mode it leaves is a refusal rather than a wrong price, and the repo's own rule for money is that an unrepresentable reading fails rather than guesses. Not implemented — it needs the owner's ruling because it changes what a European KWD user can type.
+
+**Nothing else is affected.** `formatMoneyInput` and `minorUnitsToInputString` are exponent-aware and round-trip (pinned by the same suite: `formatMoneyInput(5123,'KWD') === '5.123'`, `(5120) === '5.120'`). The Rust side never parses operator text: `Money` is constructed from integer minor units or `from_major` with the exponent (`foundation/src/money.rs:183`), so this ambiguity lives entirely in the UI entry path.
