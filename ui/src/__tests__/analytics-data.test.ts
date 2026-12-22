@@ -692,10 +692,12 @@ describe('loaders — raw rows mapped to card shapes', () => {
     });
     // The backend GROUP BYs completed sales per day (no zero-fill), so a
     // day without sales has no row — the axis must still cover it as 0.
+    // Every bucket now carries the row's currency (REP-06): the loader keeps
+    // the currency dimension instead of summing it away.
     expect(buckets).toEqual([
-      { label: '07-27', value: 1000 },
-      { label: '07-28', value: 0 },
-      { label: '07-29', value: 3000 },
+      { label: '07-27', value: 1000, currency: 'USD' },
+      { label: '07-28', value: 0, currency: 'USD' },
+      { label: '07-29', value: 3000, currency: 'USD' },
     ]);
   });
 
@@ -708,15 +710,15 @@ describe('loaders — raw rows mapped to card shapes', () => {
       workspace: 'retail', granularity: 'weekly', from: '2026-07-20', to: '2026-07-26', sessionToken: 's',
     });
     // Range Mon 07-20 → Sun 07-26 covers the week starting 07-20 only.
-    expect(buckets).toEqual([{ label: '07-20', value: 5000 }]);
+    expect(buckets).toEqual([{ label: '07-20', value: 5000, currency: 'USD' }]);
 
     // A two-week range (through Sun 08-02) adds the empty week 07-27.
     const two = await loadRevenue({
       workspace: 'retail', granularity: 'weekly', from: '2026-07-20', to: '2026-08-02', sessionToken: 's',
     });
     expect(two).toEqual([
-      { label: '07-20', value: 5000 },
-      { label: '07-27', value: 0 },
+      { label: '07-20', value: 5000, currency: 'USD' },
+      { label: '07-27', value: 0, currency: 'USD' },
     ]);
   });
 
@@ -729,8 +731,8 @@ describe('loaders — raw rows mapped to card shapes', () => {
       workspace: 'retail', granularity: 'monthly', from: '2026-07-01', to: '2026-08-31', sessionToken: 's',
     });
     expect(buckets).toEqual([
-      { label: '07', value: 7000 },
-      { label: '08', value: 0 },
+      { label: '07', value: 7000, currency: 'USD' },
+      { label: '08', value: 0, currency: 'USD' },
     ]);
   });
 
@@ -821,10 +823,10 @@ describe('loaders — raw rows mapped to card shapes', () => {
     // Bare "MM-DD" week-start labels could repeat across years — the year
     // must show once the range spans calendar years.
     expect(buckets).toEqual([
-      { label: '12-29/25', value: 500 },
-      { label: '01-05/26', value: 0 },
-      { label: '01-12/26', value: 900 },
-      { label: '01-19/26', value: 0 },
+      { label: '12-29/25', value: 500, currency: 'USD' },
+      { label: '01-05/26', value: 0, currency: 'USD' },
+      { label: '01-12/26', value: 900, currency: 'USD' },
+      { label: '01-19/26', value: 0, currency: 'USD' },
     ]);
   });
 
@@ -839,10 +841,10 @@ describe('loaders — raw rows mapped to card shapes', () => {
     });
     // Bare "MM" labels would collide across years — the year must show.
     expect(buckets).toEqual([
-      { label: '11/25', value: 1000 },
-      { label: '12/25', value: 0 },
-      { label: '01/26', value: 3000 },
-      { label: '02/26', value: 0 },
+      { label: '11/25', value: 1000, currency: 'USD' },
+      { label: '12/25', value: 0, currency: 'USD' },
+      { label: '01/26', value: 3000, currency: 'USD' },
+      { label: '02/26', value: 0, currency: 'USD' },
     ]);
   });
 

@@ -21,6 +21,20 @@ export interface RevenueTrendChartProps {
 }
 
 export function RevenueTrendChart({ data, prev, compare, expanded, fmt, getString }: RevenueTrendChartProps) {
+  // REP-06: buckets carry their own currency, so one currency gets one line.
+  // Drawing them as a single series plotted IDR and USD on the same axis, and
+  // the tooltip formatted every point in one code.
+  const groups = useMemo(() => {
+    const byCode = new Map<string, Bucket[]>();
+    for (const bucket of data ?? []) {
+      const code = bucket.currency ?? '';
+      const list = byCode.get(code);
+      if (list) list.push(bucket);
+      else byCode.set(code, [bucket]);
+    }
+    return [...byCode.entries()];
+  }, [data]);
+  const multi = groups.length > 1;
   const option = useMemo(() => (data ? ({
     grid: { left: 8, right: 8, top: 12, bottom: 0, containLabel: true },
     tooltip: { trigger: 'axis' as const, valueFormatter: (v: unknown) => fmt(Number(v)) },
@@ -30,20 +44,22 @@ export function RevenueTrendChart({ data, prev, compare, expanded, fmt, getStrin
     },
     yAxis: { type: 'value' as const, show: false },
     series: [
-      {
-        name: getString('analytics-card-revenue'),
-        type: 'line' as const, data: data.map((d) => d.value),
+      ...groups.map(([code], index) => ({
+        name: multi && code
+          ? `${getString('analytics-card-revenue')} (${code})`
+          : getString('analytics-card-revenue'),
+        type: 'line' as const, data: groups[index]![1].map((d) => d.value),
         smooth: true, symbol: 'circle', symbolSize: 4,
-        itemStyle: { color: CHART_ACCENT }, areaStyle: { opacity: 0.12 }, lineStyle: { width: 2 },
-      },
-      ...(compare && prev.length ? [{
+        itemStyle: { color: CHART_ACCENT }, areaStyle: { opacity: multi ? 0 : 0.12 }, lineStyle: { width: 2 },
+      })),
+      ...(compare && !multi && prev.length ? [{
         name: getString('analytics-card-prev'),
         type: 'line' as const, data: alignPrevBuckets(data, prev),
         smooth: true, symbol: 'none',
         itemStyle: { color: CHART_PREV }, lineStyle: { width: 1.5, color: CHART_PREV, type: 'dashed' as const },
       }] : []),
     ],
-  }) : null), [data, prev, compare, fmt, getString]);
+  }) : null), [data, prev, compare, fmt, getString, groups, multi]);
   if (!option) return null;
   return <ReactEChartsCore echarts={echarts} option={option} style={{ height: chartHeight('revenue', expanded) }} notMerge />;
 }

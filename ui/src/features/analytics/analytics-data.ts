@@ -59,6 +59,12 @@ import type { Granularity, WorkspaceView } from './utils/dateRangePresets';
 export interface Bucket {
   label: string;
   value: number;
+  /**
+   * ISO-4217 code this bucket is denominated in, when the loader kept the
+   * currency dimension (REP-06). A bucket without one is a legacy/workspace
+   * aggregate and must not be added to a bucket that has one.
+   */
+  currency?: string;
 }
 
 /** One row of a ranked list (top products, staff, discount codes, …). */
@@ -640,15 +646,24 @@ function bucketKeys(g: Granularity, from: string, to: string): string[] {
 export async function loadRevenue(q: AnalyticsQuery): Promise<Bucket[]> {
   const g = bucketGranularity(q.granularity, q.from, q.to);
   const rows = await revenueRows(g, q);
-  // Sum per raw key — the backend can emit one row per (day, currency).
+  // One bucket per (key, currency). The backend emits one row per
+  // (day/week/month, currency) (REP-06); summing them per key and stamping the
+  // result with one code produced a point that was true in no currency, and
+  // the line chart drew IDR and USD under the same axis.
+  const currencies = [...new Set(rows.map((r) => r.currency).filter((c): c is string => !!c))];
   const byKey = new Map<string, number>();
   for (const r of rows) {
-    byKey.set(rowKey(r), (byKey.get(rowKey(r)) ?? 0) + r.total_minor);
+    const key = `${rowKey(r)}\u0000${r.currency ?? ''}`;
+    byKey.set(key, (byKey.get(key) ?? 0) + r.total_minor);
   }
-  return bucketKeys(g, q.from, q.to).map((key) => ({
-    label: revenueLabel(g, key, rangeSpansYears(q)),
-    value: byKey.get(key) ?? 0,
-  }));
+  const codes = currencies.length > 0 ? currencies : [undefined];
+  return bucketKeys(g, q.from, q.to).flatMap((key) =>
+    codes.map((code) => ({
+      label: revenueLabel(g, key, rangeSpansYears(q)),
+      value: byKey.get(`${key}\u0000${code ?? ''}`) ?? 0,
+      ...(code ? { currency: code } : {}),
+    })),
+  );
 }
 
 /**
