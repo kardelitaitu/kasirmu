@@ -8895,6 +8895,16 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
 
 **Also affected.** `ui/src/features/restaurant/screens/RestaurantReceiptsScreen.tsx:916` and `ui/src/features/tables/TableManagementScreen.tsx:713` build their own reprint args from the same detail shape; both inherit the same fabrication whenever a sale had more than one tender.
 
+**Ledger side is correct and now pinned (round 65).** The rows a reprint would need are written as a
+single tender of the TRADE on the common cash path — `complete_sale_scoped` synthesises a one-element
+split at the sale's total (`crates/kasirmu-bridge/src/pos/checkout.rs:913-921`), never at the note
+handed over — and one row per method on the split path (`:904-911` + `sales_checkout.rs:885-936`).
+Two tests pin it: `pos_tests.rs::a_single_cash_tender_records_its_trade_not_the_note_handed_over`
+(a 3.50 cash sale tendered 50.00 records 3.50; sabotaging the synthesis to use `tendered_minor` reddens
+it with `("cash", 5000)`) and `::a_split_tender_records_one_payment_row_per_method` (cash 200 + card
+150 on a 350 sale → exactly those two rows). So the drawer expectation (which sums
+`payments.amount_minor`, `shifts.rs:239-262`) is right, and the reprint fix has sound data to read.
+
 ### Fix round 128 — the sample bill is actually paid (`73c703072`)
 
 - **RED.** `computeReceiptPreview(...).change` was `0` in all four sample tests (`// 100.000 - 109.000 floors at zero`) —
