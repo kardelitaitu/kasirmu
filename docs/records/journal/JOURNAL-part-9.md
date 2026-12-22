@@ -7466,3 +7466,11 @@ reported success while the hook's `rustfmt --check --edition 2024` could not fin
 ## 2026-12-23 — round 8 (cont.): export-csv unknown-kind message
 
 `CLI-EXPORT-CSV-UNKNOWN-KIND-01`. `run_export` printed the unknown-kind refusal in the handler and returned an Err the shell printed again; now one error naming the kind and the two valid kinds. Test `run_export_csv_unknown_kind_names_the_valid_kinds_once`; CLI lib 207 passed. Commit `180ffb28b`.
+
+## 2026-12-23 — round 77: a corrupt assignment was a promotion
+
+`ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01`. Unparsable `scope_mode`/`scope_type` collapsed to
+`None`, and `None` means "legacy user, not scope-restricted" — the role comment called that
+fail-closed, but for scope it removes the only restriction. Split the state into
+missing/corrupt/loaded; the three gates deny a corrupt row. Core 3841, bridge auth 82.
+Commit `b8ceeddf9`.

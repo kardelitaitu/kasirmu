@@ -9381,6 +9381,29 @@ needs no change because the headline it already prints is now a real number.
 Sabotage: restoring the cross-currency sum (`breakdown.iter().map(total).sum()`) fails it with `left: 505000, right: 500000`.
 `kasirmu-bridge` **1640 passed / 0 failed**; clippy `--all-targets -D warnings` clean; `cargo fmt --check` clean.
 
+## `ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01` — a corrupt assignment released its scope (FIXED `b8ceeddf9`)
+
+`assignment_for_user` mapped an unparsable `scope_mode` or `scope_type` to `None`, and all
+three authorization gates document `None` as "legacy user, not scope-restricted" (spec 0048
+ruling 5). For the ROLE that mapping is fail-closed; for SCOPE it is fail-OPEN: a corrupt row
+skipped the resource-coverage check entirely, leaving the role's permission set as the only
+limit between a branch-scoped user and every location in the org.
+
+Fix: `assignment_state_for_user` keeps the distinction (`None` / `Corrupt(reason)` /
+`Loaded`), `assignment_for_authorization` refuses `Corrupt` with `PermissionDenied`, and the
+three gates (`require_permission`, `require_permission_scoped`,
+`require_permission_for_resource`) load through it. Diagnostics keep `None` — their `None` is
+"no verdict", not "no restriction".
+
+Evidence: `a_corrupt_scope_mode_does_not_release_a_scoped_assignment` — a location-scoped
+assignment denies `loc-2`, then with `scope_mode='branch'` written under
+`PRAGMA ignore_check_constraints` it ALSO denied (red before the change: allowed).
+Full core lib **3841 passed**; bridge auth **82 passed**.
+
+Unchanged on purpose: a genuinely missing row still means "not scope-restricted", which is a
+product ruling (documented at `db/assignments.rs`, the four stricter session gates) and not a
+repair to smuggle into a corruption fix.
+
 ## `ROLE-GRANTS-CORRUPT-FAILOPEN-01` — an unreadable permission blob read as "grants nothing sensitive" (FIXED `2c0c8c579`)
 
 `role_grants_sensitive` parsed `roles.permissions` with `serde_json::from_str(...).unwrap_or_default()`.
