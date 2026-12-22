@@ -3530,3 +3530,14 @@ inside a guard, not a missing guard. `as i64` on a prorated money quotient wrapp
 Next unit: the auditor's second suspect (`refunds.rs:338-339`, the documented per-line `+1` tolerance) stays
 OUT of scope — it is documented as intentional and the sale-level bound caps it. The better follow-up is the
 same class elsewhere: grep every `as i64` / `as i32` on a value derived from a division, in `crates/`.
+
+### Round 105 — CLOUD-BOM-COST-NOT-FROZEN-01 (fixed), two twins recorded OPEN
+
+The PG-vs-SQLite sweep paid: a documented "mirrors the frozen cost snapshot" comment that had been half-true.
+Fixed with a batched BOM query and proven RED against the live dev Postgres. Two more divergences recorded OPEN
+(`CLOUD-SALE-VALIDATION-GAP-01`, `REPORT-DAY-BUCKET-DIVERGENCE-01`) because each ends in a policy decision.
+
+Next unit: the PG sale-cost lookup's remaining asymmetry — SQLite's `WHERE sku = ?1` has no tenant filter
+(`crates/kasirmu-core/src/db/sales.rs:237-240`) while PG filters by tenant (`pg/sales.rs:146-147`). On a file
+carrying two tenants' identical SKU the local terminal freezes the FIRST row's cost with no ORDER BY. That is a
+local defect to pin, and it is reachable only under the per-tenant unique rebuild.

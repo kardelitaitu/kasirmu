@@ -6708,3 +6708,25 @@ Module 61/61, clippy `-D warnings` clean, the Rust doc-path citation gate clean 
 
 Lesson worth keeping: the auditor ranked this "low impact, CRM only" and it still flipped the sign of a money
 column. Impact ranking is not a reason to skip a sign bug — the direction of a clamp is the whole contract.
+
+## Round 105 (2026-12-23, ~00:25 +07) — the cloud froze NULL for every composed dish
+
+A subagent compared the PG layer against its SQLite twin operation by operation. The find: PG's `create_sale`
+carries a doc comment claiming it mirrors the frozen `cost_minor` snapshot — and `CLOUD-BOM-COST-NOT-FROZEN-01`
+shows it mirrors half of it. The `products.cost_minor > 0` path is there; the BOM fallback that a composed dish
+depends on is not, even though `product_recipes` exists in the PG schema.
+
+Measured against the live dev Postgres, not argued: ingredient 1500, recipe 3x, dish cost 0, sale of 3 dishes —
+`sale_lines.cost_minor` came back **NULL** where the terminal freezes **4500**. Cloud COGS reads 0 for the line,
+the terminal reads 13 500, and neither is obviously "the" number to a reader of either report.
+
+Fix `a20222879`: one batched query over the uncosted SKUs (never per-line — debt O-H11), same `> 0` rule as the
+local writer. RED first against the real server (`left: None, right: Some(4500)`), GREEN after; api lib 390
+passed, clippy with `--features pg-tests` clean.
+
+Two further divergences recorded OPEN rather than patched, because both end in a policy call, not a code call:
+`CLOUD-SALE-VALIDATION-GAP-01` (PG accepts the negative tip and out-of-range discount the local writer refuses)
+and `REPORT-DAY-BUCKET-DIVERGENCE-01` (store-local day vs `created_at::date`; one sale, two days).
+
+Lesson: a doc comment that says "mirrors X" is a CLAIM to test, not a description. This one was half-true for
+months and every reader trusted it.

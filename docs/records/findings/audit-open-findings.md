@@ -7888,3 +7888,62 @@ one-unit line, two 400 refunds — the second is refused with `exceeds the 1 sol
 receipted by `sync_applied_items.effect_key`. Sale-line identity (`claimed_sku`, owner/sale
 membership) on the originator is a separate check; the appliers now bound money AND refilled
 units, which were the two unbounded effects.
+
+---
+
+## CLOUD-BOM-COST-NOT-FROZEN-01 — the cloud froze NULL cost for every recipe-composed dish (FIXED `a20222879`)
+
+**Found:** 2026-12-23, round 105, by a subagent comparing `crates/kasirmu-api/src/pg/**` against its SQLite
+twin, then proven RED against the live dev Postgres (`127.0.0.1:15432`).
+
+**Class:** twin omission. The PG writer's own doc comment (`crates/kasirmu-api/src/pg/sales.rs:32-37`) claims it
+mirrors `Store::create_sale` "including … the frozen `cost_minor` snapshot", and it does — halved. It mirrors the
+`products.cost_minor > 0` half and silently omits the BOM half.
+
+**Trigger.** A composed dish (e.g. a restaurant item built from ingredients) carries `cost_minor = 0`; its cost
+lives in `product_recipes`. `crates/kasirmu-core/src/db/sales.rs:255-274` snapshots
+`SUM(pr.quantity_required * p.cost_minor)` in that case. PG (`crates/kasirmu-api/src/pg/sales.rs:159`) applied
+only `Some(cost).filter(|&v| v > 0)` and never read `product_recipes` — although the table exists in the PG
+schema (`20260813_init.pg.sql`, `product_recipes` column catalog at `:1142-1147`).
+
+**Measured (live PG).** Ingredient cost 1500, recipe `3 × FLOUR`, dish `BREAD` cost 0, sale of 3 dishes:
+`SELECT cost_minor FROM sale_lines` returned **NULL** where the local terminal freezes **4500**. The cloud COGS
+report (`SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty)`) therefore reported 0 for the line while the
+terminal reported 13 500 — the same sale, two profit numbers, decided by which layer wrote the row.
+
+**Fix.** One batched query (never one per line — debt O-H11) over the still-uncosted SKUs of the sale:
+`JOIN product_recipes … GROUP BY p.sku`, then `entry.0 = Some(bom)` when `bom > 0` — the same "0 means no cost
+known" rule the local writer applies.
+
+**Regression test.** `pg_integration_sale_line_freezes_bom_cost_for_a_recipe_product`
+(`crates/kasirmu-api/src/pg_tests.rs`), proven RED at `left: None, right: Some(4500)` against the live server,
+GREEN after. `cargo test -p kasirmu-api --lib` 390 passed, 19 ignored; clippy `--all-targets --features pg-tests`
+clean.
+
+---
+
+## CLOUD-SALE-VALIDATION-GAP-01 — the cloud writer accepts charges the local writer refuses (OPEN, recorded 2026-12-23 round 105)
+
+**Evidence.** `validate_sale_charges` (`crates/kasirmu-core/src/db/sales_crud.rs:106-130`) rejects a negative
+`tip_minor`/`service_charge_minor` and an out-of-range `discount_percent`; the documented consequence is a USD
+10.00 cart settling at a stored total of 200 (`:98-99`). PG `create_sale`
+(`crates/kasirmu-api/src/pg/sales.rs:38-68`) checks `qty`, `line_total`, `tax`, `total/subtotal/tax_total` and
+`tendered` for negativity — and nothing else.
+
+**Why it is not fixed here.** Accept/reject parity is a policy question at the API boundary (a 4xx shape, and
+whether the cloud should re-derive the total rather than trust the payload) — the same family as the OPEN
+`PGSQL-NO-ENFORCEMENT-01`. Recorded so the gap is not mistaken for parity.
+
+---
+
+## REPORT-DAY-BUCKET-DIVERGENCE-01 — the same sale lands on different days in the two report engines (OPEN, recorded 2026-12-23 round 105)
+
+**Evidence.** The local revenue report passes the primary location's UTC offset into SQLite's `DATE(...)`
+(`crates/kasirmu-core/src/db/reports/revenue.rs:331-343`), the cloud twin uses `created_at::date`
+(`apps/cloud-server/src/email_pg/analytics.rs:184`) and ignores the store's zone. A sale at
+`2026-12-01T18:30:00Z` in a +07:00 store buckets to 2026-12-02 locally and 2026-12-01 in the cloud, so one
+day's `total_minor` differs by the whole sale.
+
+**Why it is not fixed here.** Choosing which zone a cloud report *should* use (store-local vs UTC vs the
+viewer's) is an owner decision: the local behaviour is the store's day, the cloud's is the server's. Recorded
+with the concrete pair rather than guessed at.
