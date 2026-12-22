@@ -7015,3 +7015,17 @@ somewhere went red" to "this line does not compile".
 **The generalisable part:** a bug whose fix is one line and whose recurrence is four gets a *guard*, not a fifth
 fix. Hunting the class is worth more than hunting the instance — and the guard has to live where the mistake is
 made (the literal), not where it is felt (the assertion).
+
+## Round 123 — the sample receipt did not add up (2026-12-23)
+
+`computeReceiptPreview` rounds its three sample lines for display, then computed the subtotal from the *unrounded*
+exact figures. At 10% both roundings land on the same number and nobody noticed; at 11% the rows read 98.199 over a
+subtotal of 98.198, and total-then-tax drifted a second unit to 109.001 against a printed 109.000.
+
+The fix is one line of arithmetic and one honest sentence in the doc comment: the subtotal is the sum of the rows the
+customer can see. Statutory tax keeps its own base (the unrounded net), which is what the tax authority cares about;
+the subtotal is what the reader checks with a finger on the paper.
+
+**Lesson.** When a UI shows an aggregate next to its parts, the aggregate must be computed FROM the rendered parts.
+Any second derivation is a place for a unit to appear or vanish, and it will be invisible exactly where the two
+happen to agree.

@@ -3756,3 +3756,10 @@ pre-commit hook.
 `TS2741 … required in type 'TopProductRow'` / `'SalesByHourRow'`; 150 tests green; typecheck + lint clean.
 
 **Recorded** as `FIXTURE-CURRENCY-DRIFT-01` in the register with all four incidents.
+
+## Round 123 — receipt preview rows vs subtotal (`4a07f0fa8`)
+
+**Fixed.** `computeReceiptPreview` sums the ROUNDED rows for the subtotal line (RED: `expected 98198 to be 98199` at
+11% PPN). 27 receiptLogic tests + 26 screen tests green; typecheck + lint clean.
+
+**Recorded** as `PREVIEW-ROWS-DO-NOT-ADD-UP-01`.

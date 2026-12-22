@@ -8721,3 +8721,36 @@ not consulted, so a missing required field is not a compile error.
 `makeEodReport(overrides: Partial<EodReport>)`. Proven by deleting `currency` from two fixtures:
 `error TS2741: Property 'currency' is missing ... but required in type 'TopProductRow'` and
 `... required in type 'SalesByHourRow'`. All three suites: 150 tests green.
+
+## PREVIEW-ROWS-DO-NOT-ADD-UP-01 — the restaurant receipt preview's lines sum to a different subtotal (FIXED 2026-12-23, `4a07f0fa8`)
+
+**Evidence.** `ui/src/features/restaurant/screens/receiptLogic.ts:168` `computeReceiptPreview` printed three rows
+from `itemPrices = exact.map(Math.round)` but printed the subtotal as `Math.round(exactSubtotal)` — the rounded sum of
+the UNROUNDED lines. At 11% PPN (the default Indonesian rate) the sample reads:
+
+| row | printed |
+|---|---|
+| Nasi Goreng 1x | 31.532 |
+| Es Teh 2x | 28.829 |
+| Ayam Bakar 1x | 37.838 |
+| **SUM OF ROWS** | **98.199** |
+| subtotal line | **98.198** |
+| tax | 10.802 |
+| total | 109.000 (= 98.198 + 10.802) |
+| rows + tax | **109.001** |
+
+The document's own arithmetic is off by one, on the sample receipt a merchant is shown to decide how their receipts
+will look. At 10% the two roundings happen to agree (99.091), which is why every existing test passed.
+
+**RED.** New test in `ui/src/__tests__/receiptLogic.test.ts`: `expect(r.subtotal).toBe(lineSum)` →
+`AssertionError: expected 98198 to be 98199`.
+
+**Fix.** `subtotal` is now the sum of the ROUNDED rows the customer can see; tax stays derived from the unrounded net
+subtotal per the documented statutory rule; `total = subtotal + tax`. The 10% and 0% expectations are unchanged
+(99.091 / 109.000), which is itself evidence the change only touched the disagreeing case. `receiptLogic.test.ts`
+**27 passed**; the three suites that render the screen (`receiptPreviewPrintAgreement`, `WorkspaceRestaurantPosSettings`,
+`loadFailureSeedsBaseline`) **26 passed**; typecheck + lint clean.
+
+**Class.** This is the same shape as D6/`HOURLY-EXPORT-MIXED-CURRENCY-01`: the paper shows one set of numbers and
+derives another set from a different base, so they can disagree. A receipt's rows must be the base its subtotal is
+summed from — never a parallel calculation.
