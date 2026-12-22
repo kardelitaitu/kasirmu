@@ -3418,3 +3418,17 @@ coordinate kept in the docstring: `d6d570f87`, gate now **0 findings** (1382 cit
 **Commit.** `35219e35e` — test(core): pin the PG unique-index scoping the tenant ruling requires (+71).
 
 **Next unit.** The migration needs the owner's go (§E6), and `TOP-PIN-01` needs the same. Unread remainder: the tablet updater's durability gap (`flush` without `sync_all` before the rename, `let _ =` on every cleanup — reachable only by fault injection, so a weak Red) and the advisory transaction census at register :2238, which is the only named work item with a measurable deliverable that needs no ruling.
+
+### Round 95 (2026-12-22) — the gate suite, and the red it hid
+
+Hunt in the UI money path returned null (`parseMoneyInput` refuses ambiguous shapes rather than
+misreading them; `convertMinorUnits` is BigInt with explicit half-up). Fallback instrument: run every
+`scripts/verify/*.py` + `scripts/checks/*.py` with real exit codes. Five reds were invocation-only
+(`cargo` missing from PATH, missing `--range`, missing recorded command). The sixth was a real red —
+`verify-core-size.py`, +146 in the db budget — repaired by `f9e33440c` with a named attribution, and
+the limit of that attribution written into the file.
+
+Next unit: run the five invocation-red checkers exactly as `scripts/check.sh` invokes them, and either
+prove them green that way or record them as broken invocations — a checker that only works when a
+human types its arguments is a checker the CI lane is not running. Then take the next OPEN register
+entry with a reachable path.
