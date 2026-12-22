@@ -75,7 +75,7 @@ construction — that path is meant to succeed.
 - `foundation/src/inventory_tests.rs:307` — `inventory_new_rejects_negative_qty`
 - `foundation/src/inventory_proptests.rs:167` — `inventory_rejects_negative_qty_at_construction` (property: any `qty` in `i64::MIN..0` panics)
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_overselling_the_same_stock_contain_the_overspend` (two partitioned devices sell 30 of 50 each; the pair converges at 20, having REFUSED the other's duplicate deduction)
-- `crates/kasirmu-core/src/db/products_tests.rs:2753` — `negative_stock_event_fires_when_allow_negative_enabled` (pins the OPT-IN path, so the conditional clause above is tested rather than merely documented)
+- `crates/kasirmu-core/src/db/products_tests.rs:2827` — `negative_stock_event_fires_when_allow_negative_enabled` (pins the OPT-IN path, so the conditional clause above is tested rather than merely documented)
 
 ---
 
@@ -125,7 +125,7 @@ admitting an unbounded one.
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_cannot_refund_more_than_was_sold`
 
 **Scope note.** `platform/sync` deliberately does NOT re-derive these bounds when
-replaying a refund (`platform/sync/src/queue/appliers.rs:598-603`, the
+replaying a refund (`platform/sync/src/queue/appliers.rs:615-620`, the
 `apply_refund_with_sale_in_tx` docstring): a partially-replicated
 history would reject legitimate items. The bound is the originator's, and the
 converged pair must not compound it — which is what the adversarial test asserts.

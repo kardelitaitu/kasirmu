@@ -139,7 +139,7 @@ Re-derived and unchanged:
   `platform/startup/src/event_handlers.rs:446`.
 - The refund reversal still runs inside the refund transaction via
   `reverse_loyalty_on_refund`
-  at `crates/kasirmu-core/src/db/loyalty.rs:789`.
+  at `crates/kasirmu-core/src/db/loyalty.rs:848`.
 - `every_module_manifest_is_registered` still guards the "defined but never registered" bug
   this page describes, at
      `platform/startup/src/startup_tests.rs:65` (`every_module_manifest_is_registered`).
