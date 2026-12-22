@@ -3,6 +3,7 @@ import { requiredLocalized } from '@/components';
 import { Localized, useLocalization } from '@fluent/react';
 import { exportDailySummaryScoped, type DailySummaryRow } from '@/api/sales';
 import { formatMoney, type Money } from '@/types/domain';
+import { joinPerCurrency, sumRowsByCurrency } from '@/utils/moneyByCurrency';
 import { Skeleton } from '@/components/Skeleton';
 import TierLockedFeature from '@/components/TierLockedFeature';
 import { useSubscription } from '@/contexts/SubscriptionContext';
@@ -50,10 +51,21 @@ export default function DailyTotalWidget() {
 
   useEffect(() => { load(); }, [load]);
 
-  const dailyTotal = summary.reduce((acc, r) => acc + r.total_minor, 0);
+  // One total per currency. `summary` holds one row per sale, each with its OWN
+  // currency, so `reduce` into a single number and stamping it with the first
+  // row's code printed IDR 100 000 + USD 5 000 as one "Rp 105.000" -- the KPI
+  // most likely to be read as the day's takings.
+  // A blank currency on a row is not a denomination to invent -- but it is real
+  // money, so it is attributed to the first code the day actually used (USD when
+  // the day used none), which is the fallback this tile always had.
+  const fallbackCode = summary.find((r) => r.currency)?.currency ?? 'USD';
+  const dailyTotals = sumRowsByCurrency(
+    summary.map((r) => ({ total_minor: r.total_minor, currency: r.currency || fallbackCode })),
+  );
   const totalSales = summary.length;
   const totalItems = summary.reduce((acc, r) => acc + r.line_count, 0);
-  const currency = summary[0]?.currency ?? 'USD';
+  const formatTotal = (minor: number, code: string) =>
+    formatMoney({ minor_units: minor, currency: code } as Money);
 
   // C2.2: Free tier sees a blurred teaser with upgrade CTA (§3, §6).
   //
@@ -135,7 +147,7 @@ export default function DailyTotalWidget() {
             <span className="reporting-widget-kpi-label">Daily Total</span>
           </Localized>
           <span className="reporting-widget-kpi-value reporting-widget-kpi-value--primary">
-            {formatMoney({ minor_units: dailyTotal, currency } as Money)}
+            {dailyTotals.length > 0 ? joinPerCurrency(dailyTotals, formatTotal) : formatTotal(0, 'USD')}
           </span>
         </div>
         <div className="reporting-widget-kpi">

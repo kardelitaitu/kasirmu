@@ -11,19 +11,19 @@ describe('dashboard category totals', () => {
       { currency: 'IDR', total_minor: 20_000 },
     ]);
     expect(sums).toEqual([
-      { currency: 'IDR', totalMinor: 120_000 },
-      { currency: 'USD', totalMinor: 5_000 },
+      { currency: 'IDR', total_minor: 120_000 },
+      { currency: 'USD', total_minor: 5_000 },
     ]);
     // 105000 was the false mixed total the donut used to print.
-    expect(sums.map((s) => s.totalMinor)).not.toContain(105_000);
+    expect(sums.map((s) => s.total_minor)).not.toContain(105_000);
   });
 
   it('labels each currency with its own formatter and joins them', () => {
     expect(
       joinPerCurrency(
         [
-          { currency: 'IDR', totalMinor: 120_000 },
-          { currency: 'USD', totalMinor: 5_000 },
+          { currency: 'IDR', total_minor: 120_000 },
+          { currency: 'USD', total_minor: 5_000 },
         ],
         format,
       ),
