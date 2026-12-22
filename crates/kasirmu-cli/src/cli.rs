@@ -277,11 +277,18 @@ pub enum InventoryAction {
         /// Product SKU.
         sku: String,
     },
-    /// Adjust stock for a product by SKU (e.g. +10 to restock, -3 to sell).
+    /// Adjust stock for a product by SKU (e.g. `+10` to restock, `-3` to sell).
     Adjust {
         /// Product SKU.
         sku: String,
         /// Signed delta (e.g. +10 or -3).
+        ///
+        /// `allow_hyphen_values` is required: without it clap parsed the
+        /// documented `-3` as an unknown flag and exited 2 ("unexpected
+        /// argument '-3' found … to pass '-3' as a value, use '--'"), so the
+        /// primary use — a negative adjustment — only worked with a `--`
+        /// separator the help never mentioned.
+        #[arg(allow_hyphen_values = true)]
         delta: i64,
     },
 }

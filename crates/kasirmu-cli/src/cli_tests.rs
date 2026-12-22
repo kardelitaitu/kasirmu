@@ -278,6 +278,27 @@ fn cli_parse_inventory_adjust() {
     ));
 }
 
+/// CLI-INVENTORY-ADJUST-NEGATIVE-FLAG-01: the documented form `inventory
+/// adjust <sku> -3` was rejected by clap at exit 2 ("unexpected argument
+/// '-3' found … use '--'"), although the help text says "-3 to sell". Negative
+/// deltas are the primary use; both `-3` and the `-- -3` alias must parse to
+/// the signed value.
+#[test]
+fn cli_parse_inventory_adjust_negative_delta() {
+    let bare: [&str; 5] = ["oz", "inventory", "adjust", "SKU-001", "-3"];
+    let separated: [&str; 6] = ["oz", "inventory", "adjust", "SKU-001", "--", "-3"];
+    for argv in [&bare[..], &separated[..]] {
+        let cli =
+            Cli::try_parse_from(argv).expect("negative delta must parse without the -- workaround");
+        match cli.command {
+            Some(Command::Inventory(InventoryArgs {
+                action: InventoryAction::Adjust { delta, .. },
+            })) => assert_eq!(delta, -3),
+            _ => panic!("expected inventory adjust"),
+        }
+    }
+}
+
 /// C12b: the surface an operator actually types. Defaults must be the safe
 /// ones — a report that silently returns everything on a big store is not.
 #[test]
