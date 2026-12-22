@@ -317,7 +317,13 @@ pub(super) fn sqlite_snapshot_products(
             ("notes", "notes"),
             ("unit", "unit"),
         ] {
-            if let Ok(Some(v)) = row.get::<_, Option<String>>(*col) {
+            // **SNAP-OPTIONAL-DECODE-01.** An unreadable optional column must
+            // fail the snapshot, not vanish: `.ok()` here dropped the decode
+            // error, so a corrupt/typed-wrong `barcode`/`category_id` produced
+            // a product snapshot with the field silently absent — the terminal
+            // then treated the product as having no barcode or no category,
+            // and the snapshot still reported success.
+            if let Some(v) = row.get::<_, Option<String>>(*col)? {
                 m.insert(key.to_string(), serde_json::Value::String(v));
             }
         }

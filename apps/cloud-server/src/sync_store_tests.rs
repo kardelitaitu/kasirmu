@@ -3202,3 +3202,99 @@ async fn pg_integration_anchor_and_high_water_decode_failures_are_errors() {
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
         .await;
 }
+
+/// A product snapshot must not silently omit an optional column whose decode
+/// fails. Before SNAP-OPTIONAL-DECODE-01 the SQLite arm used
+/// `if let Ok(Some(v)) = row.get::<_, Option<String>>(*col)`, so a corrupt
+/// `barcode`/`category_id` produced a product snapshot with the field absent
+/// and a 200 response — the terminal then treated the product as having no
+/// barcode or no category instead of the snapshot failing (SYNC-10).
+#[tokio::test]
+async fn sqlite_snapshot_fails_when_an_optional_product_column_cannot_be_decoded() {
+    let conn = fresh_db();
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id) \
+                 VALUES ('p-opt', 'SKU-OPT', 'Optional Column', 100, 'USD', 'tenant-opt')",
+                [],
+            )
+            .unwrap();
+        // Invalid UTF-8 BLOB in a TEXT-affinity column: SQLite keeps it a
+        // BLOB, so `Option<String>` decoding fails.
+        guard
+            .execute("UPDATE products SET barcode = x'FF' WHERE id = 'p-opt'", [])
+            .unwrap();
+    }
+
+    let store = SyncStore::sqlite(conn);
+    let err = store
+        .snapshot_all("tenant-opt")
+        .await
+        .expect_err("an undecodable optional product column must fail the snapshot");
+    let text = format!("{err:?}");
+    assert!(
+        text.contains("products") || text.contains("decode"),
+        "the snapshot error must name the failed decode, got: {text}"
+    );
+}
+
+/// The Postgres twin of the optional-column decode guard: an unreadable
+/// `barcode` must fail `snapshot_all`, not come back with the key omitted.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_snapshot_fails_when_an_optional_product_column_cannot_be_decoded() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable");
+    };
+    let tenant = format!("pg-snap-opt-{}", uuid::Uuid::now_v7());
+
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(
+                "ALTER TABLE products ALTER COLUMN barcode DROP DEFAULT; \
+                 ALTER TABLE products ALTER COLUMN barcode TYPE INTEGER USING NULL;",
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, barcode) \
+                 VALUES ($1, $2, 'Optional Column', 100, 'USD', $3, 12345)",
+                &[
+                    &format!("p-opt-{tenant}"),
+                    &format!("SKU-OPT-{tenant}"),
+                    &tenant,
+                ],
+            )
+            .await
+            .unwrap();
+    }
+
+    let store = SyncStore::postgres(pool.clone());
+    let err = store
+        .snapshot_all(&tenant)
+        .await
+        .expect_err("an undecodable optional product column must fail the PG snapshot");
+    assert!(!err.is_empty(), "expected a decode error, got empty string");
+
+    drop(pool);
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let config = tokio_postgres::Config::from_str(&url).unwrap();
+    let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let admin = deadpool_postgres::Pool::builder(mgr)
+        .max_size(1)
+        .build()
+        .unwrap();
+    let client = admin.get().await.unwrap();
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
+}

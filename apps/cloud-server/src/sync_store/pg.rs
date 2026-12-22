@@ -351,7 +351,12 @@ pub(super) async fn pg_snapshot_products(
             ("notes", "notes"),
             ("unit", "unit"),
         ] {
-            if let Ok(Some(v)) = row.try_get::<_, Option<String>>(*col) {
+            // Same rule as the SQLite arm: an unreadable optional column is a
+            // snapshot failure, not a silently omitted field.
+            if let Some(v) = row
+                .try_get::<_, Option<String>>(*col)
+                .map_err(|e| e.to_string())?
+            {
                 m.insert(key.to_string(), serde_json::Value::String(v));
             }
         }
