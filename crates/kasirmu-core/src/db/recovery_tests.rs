@@ -225,3 +225,75 @@ fn recovery_directory_destination_is_a_typed_error() {
     );
     assert!(destination.is_dir(), "the directory must be left alone");
 }
+
+/* ── backup onto its own source ─────────────────────────────────── */
+
+/// A file-backed, fully migrated database that a test can open a Store on.
+fn file_store_db(scratch: &Scratch, name: &str) -> (std::path::PathBuf, Connection) {
+    let db_path = scratch.join(name);
+    let mut conn = Connection::open(&db_path).unwrap();
+    migrations::run(&mut conn).unwrap();
+    (db_path, conn)
+}
+
+#[test]
+fn recovery_backup_refuses_the_live_database_as_its_destination() {
+    let scratch = Scratch::new("self-target");
+    let (db_path, conn) = file_store_db(&scratch, "live.db");
+    let s = store(&conn);
+    s.set_setting(MARKER, "only-copy").unwrap();
+
+    let err = s
+        .backup(&db_path.to_string_lossy())
+        .expect_err("a backup onto the live database must be refused");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("same") || msg.contains("live database"),
+        "the refusal must name the real cause: {msg}"
+    );
+    assert_eq!(
+        verified_marker(&db_path),
+        "only-copy",
+        "the live database must still hold its rows after the refusal"
+    );
+    assert!(
+        !scratch.join("live.1.db").exists(),
+        "a refused backup must not rotate the live database out from under its connection"
+    );
+    let leftovers: Vec<String> = scratch
+        .entries()
+        .into_iter()
+        .filter(|n| n.contains(".tmp-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "temp files left behind: {leftovers:?}"
+    );
+}
+
+#[test]
+fn recovery_backup_refuses_a_relative_alias_of_the_live_database() {
+    let scratch = Scratch::new("self-target-alias");
+    let (db_path, conn) = file_store_db(&scratch, "live.db");
+    let s = store(&conn);
+    s.set_setting(MARKER, "only-copy").unwrap();
+
+    // The same file reached through a different spelling must be refused too:
+    // a textual comparison of the two strings alone would let `./live.db`
+    // through and rotate the live file anyway.
+    let alias = db_path
+        .parent()
+        .unwrap()
+        .join(".")
+        .join(db_path.file_name().unwrap());
+    let err = s
+        .backup(&alias.to_string_lossy())
+        .expect_err("an alias of the live database is the live database");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("same") || msg.contains("live database"),
+        "the refusal must name the real cause: {msg}"
+    );
+    assert_eq!(verified_marker(&db_path), "only-copy");
+    assert!(!scratch.join("live.1.db").exists());
+}
