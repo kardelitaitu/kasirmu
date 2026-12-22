@@ -1952,6 +1952,12 @@ step "commit subjects self-test" "$PYTHON scripts/verify/verify-commit-subjects.
 # Gate: scripts/gates.json -> "release-workflow".
 step "release workflow validation" "$PYTHON scripts/verify/verify-release-workflow.py" "$PYTHON" scripts/verify/verify-release-workflow.py
 step "release workflow self-test" "$PYTHON scripts/verify/verify-release-workflow.py --self-test" "$PYTHON" scripts/verify/verify-release-workflow.py --self-test
+# The three copies of the ISO-4217 minor-unit exponent (rust map, UI map, SQL
+# seeds) are documented as "must stay in sync" in foundation/src/money.rs with
+# nothing grading them against each other: verify-no-hardcoded-money-format.py
+# polices formatting call sites, not the exponent value.
+step "money exponent parity" "$PYTHON scripts/verify/verify-money-exponent-parity.py" "$PYTHON" scripts/verify/verify-money-exponent-parity.py
+step "money exponent parity self-test" "$PYTHON scripts/verify/verify-money-exponent-parity.py --self-test" "$PYTHON" scripts/verify/verify-money-exponent-parity.py --self-test
 
 # ── Docker build smoke test (optional: --docker-dry-run) ──────────────────
 if [ "${1:-}" = "--docker-dry-run" ]; then

@@ -472,3 +472,21 @@ not when the checklist above is full.
     (`verify-root-policy.py`, `check-docs-budget.py`, `check-dead-refs.py`,
     `verify-ci-docs-drift.py`, `check-audit-stamps.py`, `check-cite-lines.py`) and
     `git status --porcelain` after the commit.
+  - **New gate, freeze-legal test hardening: `money-exponent-parity`.** `foundation/src/money.rs`
+    documents that the UI's `MINOR_UNIT_EXPONENT` map and the SQL seeds "must stay in sync" with
+    `Currency::minor_unit_exponent`, and nothing graded the three copies against each other:
+    `verify-no-hardcoded-money-format.py` polices *formatting* call sites, not the exponent value, so
+    a currency added on one side would render 100x (or 10x for a three-decimal currency) wrong with
+    every gate green. `scripts/verify/verify-money-exponent-parity.py` now parses the Rust match arms
+    and its `_ =>` default, the TypeScript object and its `?? 2` default, and every seeded row in
+    `20260813_init.sql`, its generated `.pg.sql` and the CLI's `init-db` block, then compares all
+    three. Wired as check.sh steps **245/246** (both PASS, `all checks passed`), recorded in
+    `scripts/gates.json` with `runners.check.sh` and **no `ci` block** — it runs locally only, and
+    claiming a workflow step it does not have is the false-coverage shape `verify-gate-completeness.py`
+    exists to catch. Measured on the live tree: 12 Rust entries + default 2, 12 UI entries + default 2,
+    39 seeded currencies, all agreeing. The self-test caught two of my own parser bugs before it ever
+    graded the tree (an arm regex that required a `|` and so skipped every single-code arm, and a
+    closing-brace regex tied to column 0), which is why it drips fixtures instead of trusting the
+    live files; live-fire sabotage (JPY 0 → 2 in `ui/src/types/domain.ts`) exits 1 naming JPY, and
+    restoring exits 0. `verify-gate-completeness.py`, `check-gate-runners.py` and
+    `verify-ci-docs-drift.py` are all green with the new record.
