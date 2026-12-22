@@ -7974,3 +7974,34 @@ dropping a legacy local cost would silently zero a margin).
 **Regression test.** `a_multi_tenant_file_freezes_the_cost_of_the_sale_s_own_tenant`
 (`crates/kasirmu-core/src/db/sales_tests.rs`). `db::sales` 208/208, full core lib **3802 passed**, 1 ignored;
 clippy `--all-targets` clean.
+
+## SYNC-FORGED-MOVEMENT-WEDGES-REBUILD-01 — one wire-minted ledger delta could stall a terminal's sync loop forever (`FIXED 2026-12-22`, found 2026-12-22 round 38)
+
+**Status: FIXED** in `1f8005b2c` — measured, fixed, regressed.
+
+**Defect.** The `stock.movement` applier inserts a full ledger row (`insert_stock_movement_in_tx`)
+with no bound on `delta`, and `stock_movements` is deliberately unconstrained (the append-only
+ledger). The daemon rebuilds the materialised rollups after every pull and retains its anchor on
+failure, so a derived row that cannot be written wedges the loop. Measured: a product with no
+local `inventory` row plus a replicated movement of `-5` applied (`applied: true`), then
+`rebuild_stock_summary()` returned `CHECK constraint failed: qty >= 0` — the anchor is retained
+and the same rebuild fails on every tick. The 20261012 backstop trigger refuses a negative write
+to a location with no `allow_negative_stock` binding for the same reason.
+
+**Blast radius.** A forged or out-of-order negative movement stalls the device's sync loop until
+an operator repairs stock — a remote DoS on a POS terminal, and it also breaks any legitimate
+out-of-order merge whose deductions land before an opening movement.
+
+**Fix.** The rebuild's derived statements now FLOOR the aggregate instead of aborting:
+`stock_summary.qty` clamps to 0 unless the location has an `allow_negative_stock` binding (the
+shipped opt-in keeps its legitimate negative), and `inventory.qty` clamps unconditionally (its
+CHECK has no carve-out). The ledger keeps its truth, so the C12 variance report still sees the
+drift; only the cache is floored.
+
+**Regression test.** `a_negative_ledger_aggregate_floors_the_rollup_instead_of_wedging_the_rebuild`
+(`crates/kasirmu-core/src/db/products_stock_adjust_tests.rs`): a `-5` movement against a product
+with no inventory row now rebuilds (aggregate 0, no derived row negative, ledger still `-5`);
+proven RED without the floors (`CHECK constraint failed: qty >= 0`).
+`a_forged_negative_movement_against_stocked_inventory_keeps_the_stock` pins the healed sibling
+shape (50 survives a `-999999` movement). `casirmu-core` 3,802 passed / 1 ignored, clippy
+`-D warnings` clean.
