@@ -165,7 +165,7 @@ pub(crate) type DeltaCounts = Vec<(&'static str, usize)>;
 /// spelling of, or `None` when the shared predicate says it is no credential
 /// key at all.
 ///
-/// Membership is [`is_secret_setting_key`]'s call — the same predicate the write
+/// Membership is `is_secret_setting_key`'s call — the same predicate the write
 /// funnel and the raw read-back use — so this tool never develops its own
 /// opinion of what a credential key is, and never in a second language: there
 /// is deliberately no SQL `LOWER`/`TRIM` here, because the deny list lives in
@@ -262,7 +262,7 @@ pub(crate) fn resolve_credential_name(stored: &str) -> CredentialName {
 /// Reads only the `key` column and a count — never `value` — so the scan
 /// itself cannot echo a credential.
 ///
-/// Membership is decided by the shared [`is_secret_setting_key`] predicate, not
+/// Membership is decided by the shared `is_secret_setting_key` predicate, not
 /// by an exact compare against a deny-list constant: the ledger's `key` column
 /// is bare TEXT under SQLite BINARY collation, so a row stored as
 /// `STRIPE.API_KEY` or `"stripe.api_key "` is a distinct row that an exact
@@ -352,7 +352,7 @@ pub(crate) fn format_resembling_names(rows: &ScopedCounts) -> Vec<String> {
 /// transaction.
 ///
 /// Enumerates the spellings actually stored, asks [`canonical_credential_key`]
-/// (and through it [`is_secret_setting_key`]) about each, and deletes by bound
+/// (and through it `is_secret_setting_key`) about each, and deletes by bound
 /// parameter against the STORED spelling — so every row the scan counted is a
 /// row this removes, including `STRIPE.API_KEY` and `"stripe.api_key "`. No SQL
 /// `LOWER`/`TRIM` in the `WHERE`: the match happens in Rust, once, through the

@@ -20,7 +20,7 @@ use super::Store;
 /// update — the previous create-only, name-only asymmetry was COR-12
 /// class). Rules (PROMO-8):
 /// - `name` must not be blank; `promo_type` must parse as a
-///   [`PromotionType`]
+///   [`crate::promotion::PromotionType`]
 /// - `value_minor` must not be negative; for `percentage` and
 ///   `buy_x_get_y` it is a percent and must be `1..=100`
 /// - `min_order_minor` must not be negative

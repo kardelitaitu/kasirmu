@@ -91,7 +91,7 @@ fn importable_settings_row(row: &serde_json::Value) -> Option<(&str, &str)> {
     }
 }
 
-/// Serialize one export arm into the JSON array [`KasirpkgPayload`] carries —
+/// Serialize one export arm into the JSON array [`kasirmu_core::kasirpkg::KasirpkgPayload`] carries —
 /// or fail, naming the arm.
 ///
 /// O-M50. The arms used to read
