@@ -7061,3 +7061,15 @@ local cache only fills in when the store says nothing. The test that used to *pi
 **Lesson.** "Inert control" is usually two writers and one reader. Before calling a toggle a product question, grep for
 the key the consumer actually reads — this one was recorded as a product call for four rounds while the missing line
 was a single `setSettingScoped`.
+
+## Round 126 — three symbol tables, one receipt (2026-12-23)
+
+`formatMoney` (149 call sites) maps SGD→`S$`. The thermal renderer maps SGD→`$`. The receipt preview mapped SGD→the raw
+code, `SGD `. Three answers for one currency, on the surface whose job is to show what the paper will say.
+
+The preview now uses the renderer's table, and a test parses that table out of `receipt.rs` so the next currency added
+to the printer shows up as a failing preview test rather than as a divergence discovered on paper. The one remaining
+difference is a space after the symbol, documented in the formatter itself.
+
+**Lesson.** When the same question is answered in three places, the fix is not to pick a winner — it is to make two of
+them read from the third and fail loudly when they disagree.

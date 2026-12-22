@@ -3777,3 +3777,10 @@ total now 109.000 (was 109.001), truncate 9.908 (was 9.909). RED: `expected 1080
 **Fixed.** Save writes `currency.thousands_separator` (dot for IDR / comma otherwise / none); initial state derives
 from `settings.store.thousandsSeparator`; cache only seeds when the store is silent. RED: the save never wrote the key.
 101 tests green; typecheck clean; exhaustive-deps gate at 0.
+
+## Round 126 — preview symbols from the printer's table (`58ece6135`)
+
+**Fixed (symbol half).** `receiptCurrencySymbol` mirrors `currency_symbol` (receipt.rs:403-421); parity test parses the
+Rust arms. 47 + 88 tests green; typecheck + lint clean.
+
+**Still open:** preview amounts are major units where the renderer uses minor (§3 of the round-124 audit entries).
