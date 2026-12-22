@@ -170,6 +170,21 @@ function commentScan(relPath, text) {
  * stamp -- an `AS OF` plus a commit-ish anywhere in the comment block ABOVE, which is
  * the round-37 discovery (the stamp often sits one line BELOW the citation).
  */
+/**
+ * Does the citation carry this gate's OWN pragma — on its line or either
+ * neighbour? Split out of [`isHistorical`] so the UNRESOLVABLE branch can consult
+ * it too. A citation whose target is deliberately outside this tree (a vendored
+ * crate's source, a generated file) is a decision about a real citation, not a
+ * claim about the past, and before this split it could not be marked at all: it
+ * sat in the unresolved count forever with no way to say why.
+ */
+function hasPragma(lines, idx) {
+  for (let k = Math.max(0, idx - 1); k <= Math.min(lines.length - 1, idx + 1); k += 1) {
+    if ((lines[k] || '').includes(PRAGMA)) return true;
+  }
+  return false;
+}
+
 function isHistorical(lines, flags, idx) {
   const citeLine = (lines[idx - 1] || '') + ' ' + (lines[idx] || '');
   if (HIST_VERBS.test(citeLine)) return true;
@@ -179,9 +194,7 @@ function isHistorical(lines, flags, idx) {
   for (let k = lo; k <= hi; k += 1) {
     if (HIST_STAMP.test(lines[k] || '')) return true;
   }
-  for (let k = Math.max(0, idx - 1); k <= Math.min(lines.length - 1, idx + 1); k += 1) {
-    if ((lines[k] || '').includes(PRAGMA)) return true;
-  }
+  if (hasPragma(lines, idx)) return true;
   const block = [];
   for (let up = idx - 1; up >= 0 && block.length < 14; up -= 1) {
     const tr = (lines[up] || '').trim();
@@ -255,6 +268,8 @@ function analyse(root) {
     citations += 1;
     const resolved = resolveTarget(row.file, row.target, pathSet);
     if (resolved === null) {
+      const citing = scan.get(row.file);
+      if (citing && hasPragma(citing.lines, row.line - 1)) { exempt += 1; continue; }
       unresolved += 1;
       unresolvedRows.push({ file: row.file, line: row.line, target: row.target });
       continue;
@@ -436,6 +451,20 @@ function selfTest() {
   git(r, ['commit', '-m', 'gitlink target']);
   rows.push(want('a target with no readable blob is counted', analyse(r).unreadable, 1));
   fs.rmSync(r, { recursive: true, force: true });
+  // 13. an unresolvable target that carries this gate's OWN pragma is a decision
+  // about a real citation, not a gap -- and before the split it could not be said.
+  r = makeFixture({
+    't/pragma.rs': lines('// comment-citation: allow: names the vendored crate, which is not this tree', '// see nowhere.rs:12', 'pub fn a() {}'),
+  });
+  got = analyse(r);
+  rows.push(want('a pragma on an unresolvable target keeps it out of the gap count', got.unresolved, 0));
+  rows.push(want('and counts it as exempt', got.exempt, 1));
+  fs.rmSync(r, { recursive: true, force: true });
+  // 14. the ratchet, tested against the decision itself rather than through a repo
+  // of 151 fixtures.
+  rows.push(want('the ratchet reds one over baseline', ratchetVerdict({ unresolved: UNRESOLVED_BASELINE + 1, unresolvedRows: [] }).code, 1));
+  rows.push(want('and stays green at baseline', ratchetVerdict({ unresolved: UNRESOLVED_BASELINE, unresolvedRows: [] }).code, 0));
+  rows.push(want('and asks for a lower baseline under it', ratchetVerdict({ unresolved: 0, unresolvedRows: [] }).lines.length, 1));
   for (const c of cleanup) fs.rmSync(c, { recursive: true, force: true });
   const pass = rows.filter((x) => x.ok).length;
   for (const row of rows) {
@@ -445,7 +474,57 @@ function selfTest() {
       console.log('FAIL ' + row.label + ' got ' + row.got + ' want ' + row.expect);
     }
   }
+  if (pass === rows.length) {
+    console.log('SELF-TEST OK (' + rows.length + ' cases: graded classes, exemption vocabulary, the HEAD round trip, the unresolved listing, the unreadable-target count, the pragma escape and the ratchet)');
+  }
   return pass === rows.length ? 0 : 1;
+}
+
+/**
+ * The recorded size of the UNRESOLVABLE set, and the ratchet that keeps it from
+ * growing. Measured 2026-12-22 at HEAD `b8ebd8e52`: 151 citations whose target the
+ * resolver cannot turn into a path -- 89 an ambiguous basename (`lib.rs` alone has
+ * 40 candidates), the rest naming nothing this tree has. None is a finding; all are
+ * ungraded, and the count is where a regression hides: round 73 watched it grow to
+ * 152 from a concurrent commit that added one vendored-crate path, with nothing to
+ * say so.
+ *
+ * LOWER this whenever a citation is qualified or marked, and carry the new number
+ * here. RAISE it only with the reason beside the number -- a raise without one is
+ * exactly the drift this line exists to stop.
+ */
+const UNRESOLVED_BASELINE = 151;
+
+/**
+ * The ratchet verdict for one census. `code` is what the gate should exit with
+ * (1 = the set grew), `lines` is what to print -- empty at baseline, the normal case.
+ */
+function ratchetVerdict(res) {
+  if (res.error) return { code: 0, lines: [] };
+  const n = res.unresolved;
+  if (n > UNRESOLVED_BASELINE) {
+    const fresh = (res.unresolvedRows || [])
+      .slice(0, 20)
+      .map((r) => '    ' + r.file + ':' + r.line + ' -> ' + r.target);
+    return {
+      code: 1,
+      lines: [
+        'comment-citations: RATCHET RED -- the unresolvable set grew to ' + n + ', recorded baseline ' + UNRESOLVED_BASELINE + '.',
+        '  Every row below is a citation nothing grades. Qualify it to a path this tree has, mark it',
+        '  `' + PRAGMA + ': <reason>` when it deliberately names something outside the tree, or raise',
+        '  UNRESOLVED_BASELINE (with the reason beside the number):',
+      ].concat(fresh),
+    };
+  }
+  if (n < UNRESOLVED_BASELINE) {
+    return {
+      code: 0,
+      lines: [
+        'comment-citations: ratchet -- ' + n + ' unresolvable, below the recorded baseline of ' + UNRESOLVED_BASELINE + '; lower UNRESOLVED_BASELINE to ' + n + ' in this file.',
+      ],
+    };
+  }
+  return { code: 0, lines: [] };
 }
 
 /**
@@ -453,7 +532,7 @@ function selfTest() {
  * `unresolvedRows` (file, line, target for every citation the resolver could not
  * turn into a path) so the unresolvable set can be censused without patching this
  * file; --root <dir> grades another checkout. No flag grades this repo. Exit 0
- * clean, 1 findings,
+ * clean, 1 findings OR an unresolvable set that grew past `UNRESOLVED_BASELINE`,
  * 2 the census could not run (a git failure or an empty population) -- an empty scan
  * must never read as a pass.
  */
@@ -463,11 +542,7 @@ function main() {
   const selfFlag = argv.indexOf('--self-test') >= 0;
   const rootFlag = argv.indexOf('--root');
   const root = rootFlag >= 0 && argv[rootFlag + 1] ? argv[rootFlag + 1] : process.cwd();
-  if (selfFlag) {
-    const code = selfTest();
-    if (code === 0) console.log('SELF-TEST OK (13 cases: graded classes, exemption vocabulary, the HEAD round trip, the unresolved listing, the unreadable-target count)');
-    return code;
-  }
+  if (selfFlag) return selfTest();
   let res;
   try {
     res = analyse(root);
@@ -476,13 +551,15 @@ function main() {
     console.log('utility: reads HEAD, never the working tree -- a dirty file is not graded yet');
     return 2;
   }
+  const rv = ratchetVerdict(res);
   if (asJson) {
-    console.log(JSON.stringify({ scanned: res.scanned, citations: res.citations, unresolved: res.unresolved, unresolvedRows: res.unresolvedRows, unreadable: res.unreadable, exempt: res.exempt, findings: res.findings }, null, 2));
+    console.log(JSON.stringify({ scanned: res.scanned, citations: res.citations, unresolved: res.unresolved, unresolvedRows: res.unresolvedRows, unreadable: res.unreadable, exempt: res.exempt, findings: res.findings, ratchet: { baseline: UNRESOLVED_BASELINE, unresolved: res.unresolved, ok: rv.code === 0 } }, null, 2));
   } else {
     console.log(report(res));
+    for (const line of rv.lines) console.log(line);
   }
   if (res.error) return 2;
-  return res.findings.length === 0 ? 0 : 1;
+  return Math.max(res.findings.length === 0 ? 0 : 1, rv.code);
 }
 
 /**
