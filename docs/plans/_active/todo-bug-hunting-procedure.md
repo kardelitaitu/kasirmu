@@ -3088,3 +3088,17 @@ the three coordinates were caught without anyone editing the checker.
 summary line and never graded. A census of those (what shape is unresolvable, and how many are
 reachable at all) is the next unit; until then this gate's green means "every citation it could
 resolve, resolved", which is a floor, not a certificate.
+
+### Round 72 (executed 2026-12-22) — the unresolvable citation set, and two notes describing deleted files
+
+**Harvest.** Round 71's follow-up named the gate's blind spot: 157 citations the checker cannot resolve, therefore never grades. A census (a patched COPY of the checker in a mirrored dir — the tracked checker is never edited) split them: 89 ambiguous basename, 63 no such file, 5 other. Eight were real defects.
+
+**Red.** `check-cite-lines` went red on `docs/operations/pilot-merchant-onboarding.md` (`seed_demo.rs:308` → `:325`) mid-round, on a doc no lane had touched: another commit had moved the seed code. `check-comment-citations` was green throughout, because it grades HEAD and the unfollowable citations inflate its "unresolvable" counter instead of failing.
+
+**Green.** Six coordinates re-derived and qualified (`seed_demo.rs:325-329`; `crates/kasirmu-core/migrations/20260813_init.sql:1204` and `:310`; `docs/plans/_done/done-plan-payment-resilience-design.md:265`; `ui/src/app/tablet/TabletAppShell.tsx:190-205`/`:255`); two citations deleted along with the files they named (`VariantManagementScreen.tsx`, `ProductManagementScreen.tsx`, both removed 2026-10-25 by `dfce5752d`/`2078454cb`); three notes corrected, including a SUPERSEDED header on `docs/records/audits/archived-product-screen-still-graded.md`.
+
+**Verify.** Proven in a detached worktree before the commit (gate exit 0, 1,385 citations, 151 unresolvable), then at HEAD: comment-citations exit 0 + self-test 10/10, cite-lines 513/513 OK 0 drifted, dead-refs and docs-budget exit 0.
+
+**Commit.** `05d3921ea` — docs(cites): re-point citations that named drifted lines or deleted files (9 files, +38/−19).
+
+**Next unit.** The 151 that remain are structural, not sloppy: 89 ambiguous basenames need a per-citation decision about which file was meant, 63 name nothing at HEAD (mostly fixtures). Do not batch them. A cheaper adjacent unit: give the checker a mode that LISTs unresolved targets, so the next hunt does not need a patched copy in `/tmp`.
