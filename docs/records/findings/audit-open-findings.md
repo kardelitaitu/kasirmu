@@ -9008,3 +9008,11 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 **Proof.** `create_category_duplicate_id_reports_the_id_not_the_name` (`crates/kasirmu-core/src/db/products_tests.rs`) — RED: field was `"name"`; GREEN after. `cargo test -p kasirmu-core --lib create_category` → 5 passed; clippy clean.
 
 **Commit:** `75b093429` — fix(core): report a category id conflict as an id conflict.
+
+## `TABLET-RECEIPT-OMITS-BALANCE-DUE-01` — the tablet printed a short-tendered sale as settled (FIXED 2026-12-22 round 69)
+
+**What was wrong.** Round 62 taught the desktop and bridge receipt paths to carry a `balance_due` marker, but the tablet has its **own** copy of `PrintSalesReceiptArgs` (`apps/mobile-tauri/src/commands/hardware.rs:63`) and its own `SalesReceipt` initialiser (`:462`). Neither knew the field. Serde ignores unknown keys by default, so the UI's `balanceDue` was silently dropped on the tablet and the same under-tendered sale printed with no `BALANCE DUE` line, i.e. looking settled — the exact defect round 62 fixed, still live one shell over.
+
+**Fix.** The tablet args now declare `#[serde(default)] pub balance_due: Option<MoneyDto>` and the initialiser forwards `args.balance_due.map(|b| b.to_money()).transpose()?`, so both shells print identical paper.
+
+**And it caught a HEAD-unbuildable regression.** Adding a field to `kasirmu_hal::drivers::receipt::SalesReceipt` in round 62 broke `cargo check -p kasirmu-mobile` with `E0063: missing field \`balance_due\`` (`apps/mobile-tauri/src/commands/hardware.rs:462`). It survived because pre-commit step 9 compiles **only the crates a commit stages** (AGENTS.md §2) and the staging named bridge/HAL/UI — the downstream app was not in the set. `bash scripts/check.sh` found it at its workspace-clippy step, which is the same class of failure step 9 was added for (HEAD sits unbuildable while every content gate is green). After the fix: `cargo clippy --workspace --all-targets -- -D warnings` exits 0 and `kasirmu-mobile --lib` is 809 passed.
