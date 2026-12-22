@@ -664,6 +664,15 @@ reproduce; each correction is inline, in the bullet that carries it.
   pattern search and `test-shadow-copies` is the instance the summary missed. Mechanically: 4 records
   match `local[- ]only|no ci key` and carry a `ci` key; 3 still state the falsehood (11:36 +07).
   Owner: `scripts/gates.json`.
+
+  **CLOSED 2026-12-22 (round 74), by reading the file.** All three records still carry their `ci` key
+  (each names `dev-ci.yml#static-gates`) and each note now ends "(Corrected 2026-09-20, closing the
+  note half of GI-1.)" — measured with the JSON parsed, not grepped:
+  `gates.json` -> `scoped-coverage` ci=True/correction=True, `topology-parity` ci=True/correction=True,
+  `test-shadow-copies` ci=True/correction=True. The paragraph above is the historical measurement; the
+  "3 still state the falsehood" count is stale by the file's own dated correction. What remains in this
+  record is the method lesson: a `_note` and a `ci` key in one object can disagree, and CI (the workflow
+  call site) is the half that settles it.
 - **GI-2 — the same file's numbers are prose, and no code can refresh them.** `gates.json:128` quotes
   "Measured on the current tree: 406 UI command strings; desktop 400 registered / 28 unregistered
   references / 5 unregistered fns; tablet 283 registered / 142 unregistered references". The gate
@@ -681,6 +690,14 @@ reproduce; each correction is inline, in the bullet that carries it.
   it polices that a note exists and not that its numbers are true (11:48 +07). **A number written into
   prose cannot be refreshed by the code it describes; it can only be re-typed, which is why it rots.**
   Owner: `scripts/gates.json`.
+
+  **MITIGATED 2026-12-22 (round 74).** The mitigation this finding argued for is in the file: the
+  `ipc-parity` note now says of its figures "Measured 2026-12-22 (re-derive with `python3.12
+  scripts/verify/verify-ipc-parity.py`, read its `info[desktop]` / `info[tablet]` lines; the figures
+  below are a date-stamped sample, not a constant)" and supersedes the prior sample explicitly. The
+  structural half is unchanged and is why this is not CLOSED: still no code refreshes the numbers, and
+  `verify-ci-docs-drift.py` still only polices that a note exists (`:264`). Anyone reading a figure
+  must run the checker to refresh it.
 - **GI-3 — `--staged-only` is one flag name carrying three semantics, and only one of the three reads
   what a commit will contain.** Measured 11:43 +07, on working copies clean at that minute.
   `scripts/verify-ftl-orphans.py` builds its verdict from `staged_diff()` at `:117-121`, which shells
