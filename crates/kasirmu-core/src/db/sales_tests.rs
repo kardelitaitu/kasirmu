@@ -1161,6 +1161,42 @@ fn export_sales_by_hour_counts_only_completed_sales() {
     );
 }
 
+#[test]
+fn export_sales_by_hour_keeps_currencies_apart() {
+    // HOURLY-EXPORT-MIXED-CURRENCY-01: `sales.currency` is per sale, so one hour
+    // can hold takings in two denominations. Summing them produced a bar labelled
+    // in the workspace currency that was true in neither.
+    let conn = fresh();
+    let s = store(&conn);
+    let cart = make_cart();
+
+    let first = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&first).unwrap();
+    conn.execute(
+        "UPDATE sales SET status = 'completed', currency = 'IDR' WHERE id = ?1",
+        rusqlite::params![first.id],
+    )
+    .unwrap();
+
+    let second = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&second).unwrap();
+    conn.execute(
+        "UPDATE sales SET status = 'completed', currency = 'USD' WHERE id = ?1",
+        rusqlite::params![second.id],
+    )
+    .unwrap();
+
+    let rows = s.export_sales_by_hour().unwrap();
+    assert_eq!(
+        rows.len(),
+        2,
+        "one row per (hour, currency) — two denominations in one hour are two bars, not one sum"
+    );
+    let mut codes: Vec<&str> = rows.iter().map(|r| r.currency.as_str()).collect();
+    codes.sort_unstable();
+    assert_eq!(codes, vec!["IDR", "USD"]);
+}
+
 // ── Status transition edge cases ─────────────────────────────
 
 #[test]

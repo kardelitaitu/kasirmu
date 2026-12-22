@@ -94,9 +94,15 @@ pub struct DailySummaryRow {
 pub struct SalesByHourRow {
     /// Hour of day (0–23).
     pub hour: i64,
-    /// Total value of all sales in this hour, in minor units.
+    /// ISO-4217 code these takings are denominated in.
+    ///
+    /// HOURLY-EXPORT-MIXED-CURRENCY-01: `sales.currency` is per sale, so one hour
+    /// can hold two denominations. Rows are one per `(hour, currency)`; a consumer
+    /// that sums across them is adding rupiah to dollars (REP-06).
+    pub currency: String,
+    /// Total value of all sales in this hour AND currency, in minor units.
     pub total_minor: i64,
-    /// Number of sales transacted in this hour.
+    /// Number of sales transacted in this hour AND currency.
     pub sale_count: i64,
 }
 
@@ -394,24 +400,25 @@ impl Store<'_> {
     /// one completed + one voided + one pending sale all in the same hour gave
     /// `sale_count` 3, `total_minor` 3450 against a header of 1150).
     ///
-    /// Known limit, unchanged here: the rows carry no currency, so a store that
-    /// took two currencies in one hour sums their minor units into one number.
-    /// Expressing that properly changes this row type and the bars that consume
-    /// it, so it is recorded (`HOURLY-EXPORT-MIXED-CURRENCY-01`) rather than
-    /// done in the same change that fixes the status filter.
+    /// One row per `(hour, currency)` (HOURLY-EXPORT-MIXED-CURRENCY-01): the
+    /// sales table stores a currency per sale, so an hour that took two
+    /// denominations produces two rows rather than one mixed sum. Counts are
+    /// per row, i.e. the orders paid in that currency during that hour.
     pub fn export_sales_by_hour(&self) -> Result<Vec<SalesByHourRow>, CoreError> {
         let tz = self.tz_modifier();
         let mut stmt = self.conn.prepare(&format!(
             "SELECT CAST(strftime('%H', created_at, '{tz}') AS INTEGER) AS hour,
+                    currency,
                     SUM(total_minor) AS total_minor, COUNT(*) AS sale_count
              FROM sales
              WHERE status = 'completed'
                AND DATE(created_at, '{tz}') = DATE('now', '{tz}')
-             GROUP BY hour ORDER BY hour",
+             GROUP BY hour, currency ORDER BY hour, currency",
         ))?;
         let rows = stmt.query_map([], |row| {
             Ok(SalesByHourRow {
                 hour: row.get("hour")?,
+                currency: row.get("currency")?,
                 total_minor: row.get("total_minor")?,
                 sale_count: row.get("sale_count")?,
             })
