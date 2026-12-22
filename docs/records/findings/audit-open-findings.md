@@ -7291,6 +7291,15 @@ and no stock deducted; discount 101 refused; a positive tip still settles. Prove
 removing the door guard. `sales::` 207 passed, `loyalty` 59 passed, clippy `-D warnings`
 clean.
 
+**Coverage extended round 73 to the shortfall door.** That door inserts the sale row
+directly and had no negative-charge test at all. Three tests now lock it
+(`sales_lifecycle_tests.rs::shortfall_door_refuses_a_negative_tip_before_any_write`,
+`::shortfall_door_refuses_a_negative_service_charge`,
+`::shortfall_door_still_settles_a_positive_tip`); the first also asserts NO sale row and NO
+audit row were written, so the guard is proven to fire before the first insert. Both
+refusal tests were proven RED by commenting the guard out, then restored (`git diff` on
+`sales_lifecycle.rs` empty). `sales::` 214 passed, clippy clean.
+
 **Residual (unchanged).** An oversized POSITIVE tip is still believed — same class as
 `LOYALTY-SPEND-BASE-TRUST-01`: the sign is now bounded, the magnitude is not.
 
