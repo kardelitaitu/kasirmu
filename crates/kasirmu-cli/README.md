@@ -9,7 +9,7 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | Command | Description |
 |---------|-------------|
 | `kasir migrate` | Apply pending SQL migrations |
-| `kasir init-db [--preset <preset>]` | Seed DB with settings, feature presets (simple-retail, restaurant, full-store, custom), 39 currencies, the built-in role presets (`Store::seed_default_roles`), and an admin user |
+| `kasir init-db [--preset <preset>]` | Seed DB with settings, feature presets (simple-retail, restaurant, full-store, custom), 39 currencies, the built-in role presets (`Store::seed_default_roles`), and an admin user, applying pending migrations first when the database is empty (CLI-INIT-DB-NEEDS-MIGRATE-01) |
 | `kasir product list\|get\|create\|update\|delete` | Full product CRUD (SKU, name, price in minor units, category, barcode) |
 | `kasir category list\|get\|create\|delete` | Category CRUD (id, name, hex colour) |
 | `kasir inventory get\|adjust` | Stock query by SKU; signed-delta adjustment |

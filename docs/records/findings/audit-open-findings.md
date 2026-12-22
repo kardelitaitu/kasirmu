@@ -6940,3 +6940,21 @@ unless the canonical path is adopted wholesale. Recorded, not started.
 ### Cleared, not a finding: `repair_store_db_from_global_rows` (`crates/kasirmu-bridge/src/workspaces.rs:147`/`:160`)
 
 Triaged and dismissed in the same round. It is the detector's other remaining `multi` door, and it is not an atomicity gap: every statement is `INSERT OR IGNORE` keyed on the global row's id, so a partial pass is idempotent and self-healing on the next boot; the function's contract is explicitly per-row reporting ("Every failure is REPORTED, never swallowed" — its own doc), and a parent-row failure is already named in the warn as the reason the instances below will be rejected. Wrapping it in one transaction would change a repair nobody can observe into a repair that either fully lands or none does — a behaviour change with no caller able to see it, which is exactly what round 54's plan warned against for dormant code. Recorded so the next round does not re-measure it.
+
+## CLI-INIT-DB-NEEDS-MIGRATE-01 — `init-db` was documented as a provisioning lane but died on a fresh database and left the ghost behind (`CLOSED 2026-12-22`, landed in `d9c00b6e5`, added 2026-12-22 round 19)
+
+**Evidence (measured 2026-12-22).** On a genuinely empty `--db` path, `kasir init-db` printed `seeding database with preset: simple-retail` and then failed
+with `no such table: settings`, leaving a 4 KiB file at the path. That contradicts two places in the CLI's own text: `open_for_command` says
+`migrate`, `init-db`, `restore` and `seed-demo` "legitimately PROVISION a database on first run" (`crates/kasirmu-cli/src/commands/mod.rs:196-199`), and
+`open_store_for_credential_deltas`'s guard message lists `init-db` among the lanes that "do create". The real prerequisite — `kasir migrate` first — was
+documented nowhere, so the failure was an ordering trap that also left a half-provisioned ghost.
+
+**Fix (`d9c00b6e5`).** `run_init_db` now checks `sqlite_master` for the `settings` table and applies pending migrations when it is absent, then seeds; an
+already-migrated store pays one lookup. `run_init_db` takes `&mut Connection` accordingly (`commands/mod.rs` run() binds `let mut conn`). Evidence:
+`init_db_provisions_a_fresh_store` opens a bare in-memory connection (no migrations) and asserts `Ok` + `SETUP_COMPLETE == "true"` + ≥3 roles; sabotage —
+disabling the migration branch makes it fail with the same `no such table: settings`, restoring it passes. `cargo test -p kasirmu-cli` → **189 passed**;
+clippy `-D warnings` + rustfmt clean.
+
+**Residual.** The provisioning gate (`open_db`) still creates the file before any SQL runs, so a *failed* migration still leaves an empty file rather than a
+removed one; `migrate` has the same shape and was left alone.
+
