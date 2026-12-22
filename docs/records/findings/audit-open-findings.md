@@ -7857,3 +7857,34 @@ An unrepresentable conversion means "the whole lifetime spend is refunded", neve
 **Regression test.** `a_base_currency_conversion_cannot_wrap_into_a_credit`
 (`crates/kasirmu-core/src/db/refunds_tests.rs`) — proven RED at `left: 1500, right: 0`. Module 61/61, clippy
 `-D warnings` clean, `check-rust-doc-paths.py` clean.
+
+## REMOTE-REFUND-QUANTITY-NO-CAP-01 — one sale line could be refunded again and again (`FIXED 2026-12-22`, found 2026-12-22 round 37)
+
+**Status: FIXED** in `329506081` — measured, fixed, regressed.
+
+**Defect.** The round-36 parity fix capped a replicated refund's MONEY against the sale, but
+`create_refund`'s step 0b — the per-line QUANTITY cap, aggregated per `sale_line_id` — was still
+not mirrored. Two remote refunds of one unit each against a ONE-unit sale line both applied:
+400 + 400 of a 1,000 sale is under the money cap, so the units were refunded twice (stock
+49 → 51, two `refunds` rows). A corrupt peer could refill stock indefinitely at
+`qty = 1` per refund while staying under the money cap.
+
+**Fix.** `apply_refund_with_sale_in_tx` aggregates `requested` units per `sale_line_id` over
+the payload and, for every line the terminal actually holds, compares
+`already + requested` against `sale_lines.qty` (refusals: `field: "refund_line.qty"` for the
+cap and for a non-positive qty). A missing `sale_lines` row is SKIPPED, not refused, because
+sale lines never travel through sync — a peer's sale arrives as a row only, so an absent line
+means "not verifiable here"; the money cap still bounds every unverifiable refund. The
+superseded `refund_effects` test that pinned the old clamping behaviour now asserts the
+refusal instead (a refused refund moves no counter).
+
+**Regression test.** `a_remote_refund_cannot_exceed_the_units_sold` (`platform/sync/src/queue_tests.rs`):
+one-unit line, two 400 refunds — the second is refused with `exceeds the 1 sold`, stock stays
+50 and only one `refunds` row exists; a negative `qty` line is refused with
+`refund_line.qty`. Proven red by neutralising the cap (`applied: true`). `platform-sync`
+504 passed + all integration suites, clippy `-D warnings` clean, `cargo fmt --all` clean.
+
+**Left alone on purpose.** The ABSENT-SALE branch still cannot run any of these checks and is
+receipted by `sync_applied_items.effect_key`. Sale-line identity (`claimed_sku`, owner/sale
+membership) on the originator is a separate check; the appliers now bound money AND refilled
+units, which were the two unbounded effects.
