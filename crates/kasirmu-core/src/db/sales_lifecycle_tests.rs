@@ -744,3 +744,91 @@ fn the_inventory_seam_owns_the_read_sql() {
         );
     }
 }
+
+// ── Two doors, one stock ledger. A fully-refunded completed sale is the state
+//    closest to a double credit: the refund already returned the units, and a
+//    void that also "reversed" them would mint stock. `void_sale` is guarded to
+//    ACTIVE sales only — this pins that boundary, because relaxing it would be
+//    a silent stock-duplication bug rather than an error.
+
+#[test]
+fn voiding_a_refunded_completed_sale_is_refused_and_stock_stays_put() {
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    let loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    let usd: Currency = "USD".parse().unwrap();
+    let money = |m: i64| Money {
+        minor_units: m,
+        currency: usd,
+    };
+
+    conn.execute_batch("INSERT INTO products (id, sku, name, price_minor, currency, product_type) VALUES ('pp-1', 'PEN-1', 'Pen', 500, 'USD', 'retail');")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('pp-1', ?1, 10)",
+        rusqlite::params![loc],
+    )
+    .unwrap();
+
+    let mut cart = Cart::new(usd);
+    cart.add_line(CartLine::new(Sku::new("PEN-1"), 1, money(500)))
+        .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    sale.user_id = Some("u1".into());
+    s.complete_sale_deduction_with_locations(
+        &sale,
+        None,
+        &[crate::inventory::LocationId::from(loc)],
+        &[crate::PaymentSplitArg {
+            method: "cash".into(),
+            amount_minor: 500,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        }],
+        "u1",
+        None,
+        &[],
+    )
+    .unwrap();
+
+    let qty = || -> i64 {
+        conn.query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 'pp-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(qty(), 9, "the sale deducted one unit");
+
+    let refund = crate::Refund::new(
+        &sale.id,
+        money(500),
+        "returned",
+        "",
+        "u1",
+        vec![crate::RefundLine::new(
+            &sale.lines[0].id,
+            "PEN-1",
+            1,
+            money(500),
+            money(500),
+        )],
+    );
+    s.create_refund(&refund).expect("refund");
+    assert_eq!(qty(), 10, "the refund returned the unit");
+
+    let err = s
+        .void_sale(&sale.id, "u1", "after the refund")
+        .expect_err("a completed sale must not be voidable");
+    let is_status_validation =
+        matches!(err, CoreError::Validation { field, .. } if field == "status");
+    assert!(is_status_validation, "expected a status Validation");
+    assert_eq!(
+        qty(),
+        10,
+        "a refused void must not credit stock a second time"
+    );
+}
