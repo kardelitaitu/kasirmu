@@ -315,6 +315,13 @@ impl Store<'_> {
         use crate::inventory_transaction::InventoryTransactionId;
         use crate::sale_deduction::{Shortfall, StockDeduction};
 
+        // NEGATIVE-CHARGE-UNDERCHARGE-01: every public door funnels here, so the
+        // surcharge sign check sits at this choke point rather than in each
+        // wrapper. The charge fields are ADDED to the total before the payment
+        // coverage check, so a negative tip or service charge is a client-
+        // authored undercharge (measured: a 1000 cart settled at 200).
+        crate::db::sales::validate_sale_charges(sale)?;
+
         // MONEY-03 follow-up: a negative line qty would record a negative
         // ledger total AND credit stock (the deduction delta is `-qty`, which
         // is positive when qty is negative). CartLine asserts qty > 0, but this

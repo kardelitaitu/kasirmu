@@ -992,3 +992,145 @@ fn a_negative_client_base_total_cannot_reduce_lifetime_spend() {
         "once the basis falls back to the sale total, the award is a normal positive earn"
     );
 }
+
+// ── NEGATIVE-CHARGE-UNDERCHARGE-01. `tip_minor`/`service_charge_minor` are
+//    ADDED to the collectible total (`compute_sale_tax_for_location`) and are
+//    client-supplied on the checkout args. Before the guard a negative tip was
+//    a discount the cashier never granted: measured, a 1000-minor cart with
+//    tip -500 and service -300 settled at a stored total of 200. The doors now
+//    refuse the sign, and the tax step that turns it into a total refuses first.
+
+#[test]
+fn negative_surcharges_cannot_reduce_the_amount_collected() {
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    let loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    let usd: Currency = "USD".parse().unwrap();
+
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES ('nc-1', 'NC-1', 'Item', 1000, 'USD', 'retail');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('nc-1', ?1, 10)",
+        rusqlite::params![loc],
+    )
+    .unwrap();
+
+    let cart = || {
+        let mut cart = Cart::new(usd);
+        cart.add_line(CartLine::new(
+            Sku::new("NC-1"),
+            1,
+            Money {
+                minor_units: 1000,
+                currency: usd,
+            },
+        ))
+        .unwrap();
+        cart
+    };
+
+    // 1. The tax step (which ADDS the charges) refuses the sign.
+    let mut sale = Sale::from_cart(&cart()).unwrap();
+    sale.tip_minor = -500;
+    let err = s
+        .compute_sale_tax_for_location(&mut sale, &[], crate::tax_rate::RoundingMode::HalfUp, None)
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "tip_minor"),
+        "the tax step must refuse a negative tip, got {err:?}"
+    );
+
+    // 2. The settlement door refuses it as well, even when the split covers the
+    //    unadjusted cart total, and nothing is persisted or deducted.
+    let mut sale = Sale::from_cart(&cart()).unwrap();
+    sale.tip_minor = -500;
+    sale.service_charge_minor = -300;
+    let err = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[crate::inventory::LocationId::from(loc)],
+            &[crate::PaymentSplitArg {
+                method: "cash".into(),
+                amount_minor: 1000,
+                gateway_reference: None,
+                gateway_status: None,
+                gateway_response: None,
+                idempotency_key: None,
+            }],
+            "u1",
+            None,
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "tip_minor"),
+        "the settlement door must refuse a negative tip, got {err:?}"
+    );
+
+    let sales_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sales_rows, 0, "a refused sale persists no row");
+    let stock: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 'nc-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stock, 10, "a refused sale deducts no stock");
+
+    // 3. Discount percent is documented 0-100; outside the range is refused.
+    let mut sale = Sale::from_cart(&cart()).unwrap();
+    sale.discount_percent = 101;
+    let err = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[crate::inventory::LocationId::from(loc)],
+            &[crate::PaymentSplitArg {
+                method: "cash".into(),
+                amount_minor: 1000,
+                gateway_reference: None,
+                gateway_status: None,
+                gateway_response: None,
+                idempotency_key: None,
+            }],
+            "u1",
+            None,
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "discount_percent"),
+        "an out-of-range discount must be refused, got {err:?}"
+    );
+
+    // 4. A non-negative tip still settles (the guard is a sign check, not a ban).
+    let mut sale = Sale::from_cart(&cart()).unwrap();
+    sale.tip_minor = 500;
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale,
+        None,
+        &[crate::inventory::LocationId::from(loc)],
+        &[crate::PaymentSplitArg {
+            method: "cash".into(),
+            amount_minor: 1000,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        }],
+        "u1",
+        None,
+        &[],
+        false,
+    )
+    .expect("a positive tip must keep settling");
+}

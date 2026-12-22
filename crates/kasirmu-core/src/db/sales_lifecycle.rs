@@ -240,6 +240,11 @@ impl Store<'_> {
         checkout_applications: &[crate::PromotionApplication],
         stock_locations: &[crate::inventory::LocationId],
     ) -> Result<crate::sale_deduction::CompleteSaleResult, CoreError> {
+        // NEGATIVE-CHARGE-UNDERCHARGE-01: this door also inserts the sale row
+        // directly; a negative tip/service charge would otherwise be stored and
+        // would reduce the amount collected without a grant.
+        crate::db::sales::validate_sale_charges(sale)?;
+
         use crate::inventory_transaction::InventoryTransactionId;
         use crate::sale_deduction::ResolvedShortfall;
 

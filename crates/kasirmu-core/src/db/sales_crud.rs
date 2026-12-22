@@ -87,6 +87,47 @@ fn validate_sale_money(sale: &Sale) -> Result<(), CoreError> {
             message: format!("tendered amount must be non-negative, got {tendered}"),
         });
     }
+    validate_sale_charges(sale)?;
+    Ok(())
+}
+
+/// NEGATIVE-CHARGE-UNDERCHARGE-01: the surcharge fields are ADDED to the sale
+/// total on the way in (`compute_sale_tax_for_location`: `total + tip + service`),
+/// so a negative value is not a quirk — it is a discount the cashier never
+/// granted, applied to the amount the customer is asked to pay. Measured
+/// before this guard: a USD 10.00 cart with `tip_minor = -500` and
+/// `service_charge_minor = -300` settled at a stored total of 200. Both fields
+/// are non-negative by definition, and `discount_percent` is documented 0-100;
+/// the range check keeps a wrapped or hand-edited percentage out of reporting.
+///
+/// Shared by every settlement door: the legacy deduction door and the
+/// shortfall-resolution door insert the sale row directly and never pass
+/// through [`validate_sale_money`], so each calls this at its entry.
+pub(crate) fn validate_sale_charges(sale: &Sale) -> Result<(), CoreError> {
+    if sale.tip_minor < 0 {
+        return Err(CoreError::Validation {
+            field: "tip_minor",
+            message: format!("tip must be non-negative, got {}", sale.tip_minor),
+        });
+    }
+    if sale.service_charge_minor < 0 {
+        return Err(CoreError::Validation {
+            field: "service_charge_minor",
+            message: format!(
+                "service charge must be non-negative, got {}",
+                sale.service_charge_minor
+            ),
+        });
+    }
+    if !(0..=100).contains(&sale.discount_percent) {
+        return Err(CoreError::Validation {
+            field: "discount_percent",
+            message: format!(
+                "discount percent must be between 0 and 100, got {}",
+                sale.discount_percent
+            ),
+        });
+    }
     Ok(())
 }
 
