@@ -9459,3 +9459,22 @@ phase as the unknown-token refusal.
 **Proof.** Extended `kasirpkg_export_refuses_unknown_types_instead_of_writing_an_empty_package`; binary probe prints
 `duplicate --types value(s): products; list each type once` and leaves no package file. `cargo test -p kasirmu-cli --lib`
 -> 205 passed; clippy clean.
+
+## `EOD-VOID-CURRENCY-MIX-01` — the void line added different currencies together (CLOSED 2026-12-23 round 86)
+
+**Measured.** A day with a voided USD 7 000 sale and a voided IDR 900 000 sale reported a single
+`void_total: 907000` — the third instance of the mixed-currency family (`EOD-MIXED-CURRENCY-SUM-01` sales totals,
+`EOD-RECEIVABLE-CURRENCY-MIX-01` collections, this one voids). `export_eod_voids` selected
+`COUNT(*), SUM(total_minor) ... WHERE status='voided'` with no `GROUP BY currency`, and the row type had no currency
+field at all — the one aggregate the sheet prints as a single line was the one query that could not tell currencies apart.
+
+**Fix (`705331ea6`).** `EodVoidRow` gained `currency` and `export_eod_voids` returns `Vec<EodVoidRow>` grouped by it
+(`ORDER BY void_total_minor DESC, currency` for determinism). `build_eod_report` merges the void rows into the same
+per-currency slices as the sales — a currency that was only ever voided still gets a slice, so its money cannot vanish —
+and `EodCurrencyTotal` gained `void_count` / `void_total_minor` (`#[serde(default)]`). `EodReport.void_count`/
+`void_total` now describe the headline currency, the same rule as the revenue.
+
+**Evidence.** The extended `eod_report_does_not_sum_across_currencies` asserts `void_count == 1`, `void_total == 900 000`
+and the USD slice carrying 7 000; sabotage (summing every void row into the headline) fails it with `left: 907000,
+right: 900000`. Core `sales::` 214 passed; bridge `history::` 22 passed; clippy `--all-targets -D warnings` clean;
+FULL workspace `nextest` **11 082 passed / 69 skipped**. UI type gained the two optional fields (`dfae1a3ce`).
