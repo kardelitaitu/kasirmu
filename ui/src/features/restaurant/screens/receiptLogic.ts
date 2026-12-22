@@ -155,45 +155,67 @@ export interface ReceiptPreviewResult {
 /**
  * Compute the thermal-preview sample totals.
  *
- * The three sample unit prices (35.000 / 16.000 / 42.000) are netted to
- * `100/(100+rate)` when tax is shown. Quantities (1 / 2 / 1) are then applied, so
- * `itemPrices` holds LINE TOTALS — exactly the convention the real receipt uses
- * (`completedSale.ts:132` and `:221` both compute `unit_price.minor_units * qty`).
- * The preview labels its rows by those same quantities, so a row reading `2x` now
- * carries twice the unit figure. subtotal is the SUM OF THE ROUNDED ROWS — the
- * figure the paper itself adds up to — while tax is derived from the unrounded net
- * subtotal and rounded per the rounding mode, and the grand total is
- * subtotal + tax. Rounding the unrounded sum instead made a receipt whose rows read
- * 31.532 + 28.829 + 37.838 (98.199) sit above a subtotal line of 98.198 at 11% PPN;
- * at 10% the two agree, which is why the divergence went unnoticed. With tax hidden,
- * gross prices are used and the subtotal is the rounded gross line sum. Change is
- * floored at zero.
+ * The three sample unit prices (35.000 / 16.000 / 42.000) carry quantities
+ * (1 / 2 / 1), so `itemPrices` holds LINE TOTALS — the convention the real
+ * receipt uses (`completedSale.ts:132`, `:221` both compute
+ * `unit_price.minor_units * qty`).
+ *
+ * With tax shown, each line's tax is extracted with the DB's own inclusive
+ * formula (`gross * bps / (10_000 + bps)`, `sales.rs:752-779`, rounded per the
+ * configured mode) and the displayed row is the net remainder — so
+ * `Σ rows + Σ tax` reproduces the gross total exactly at every rate, which is
+ * what the customer paid. With tax hidden, gross lines are shown and the total
+ * is their sum. Change is floored at zero.
  */
 export const computeReceiptPreview = ({
   taxRatePercent,
   showTax,
   taxRoundingMode,
 }: ReceiptPreviewInput): ReceiptPreviewResult => {
-  const taxMultiplier = showTax ? 100 / (100 + taxRatePercent) : 1;
   // The quantities the preview's own labels assert: 1x / 2x / 1x.
   const QUANTITIES: [number, number, number] = [1, 2, 1];
-  const item1Exact = 35000 * taxMultiplier * QUANTITIES[0];
-  const item2Exact = 16000 * taxMultiplier * QUANTITIES[1];
-  const item3Exact = 42000 * taxMultiplier * QUANTITIES[2];
-
-  const itemPrices: [number, number, number] = [
-    Math.round(item1Exact),
-    Math.round(item2Exact),
-    Math.round(item3Exact),
+  const GROSS_UNITS: [number, number, number] = [35000, 16000, 42000];
+  const grossLines: [number, number, number] = [
+    GROSS_UNITS[0] * QUANTITIES[0],
+    GROSS_UNITS[1] * QUANTITIES[1],
+    GROSS_UNITS[2] * QUANTITIES[2],
   ];
+  const grossTotal = grossLines[0] + grossLines[1] + grossLines[2];
 
-  const exactSubtotal = item1Exact + item2Exact + item3Exact;
-  // The paper must add up: the subtotal line is the sum of the ROUNDED rows the
-  // customer can see, not a second rounding of the invisible exact figures.
+  // PREVIEW-TOTAL-DRIFTS-FROM-GROSS-01: the tax is extracted PER LINE with the
+  // same formula the DB uses — `compute_line_tax(base, bps, inclusive=true)`
+  // = `base * bps / (10_000 + bps)` (kasirmu-core/src/db/sales.rs:752-779) — and
+  // the line's net is the remainder. Rounding the aggregate instead made
+  // `subtotal + tax` miss the gross total by a unit at 11% (98.199 + 10.802 =
+  // 109.001 for a 109.000 sale). Because every figure is derived from the same
+  // per-line split, `subtotal + tax` now always equals what the customer paid.
+  const bps = Math.round(taxRatePercent * 100);
+  const divisor = 10_000 + bps;
+  const extract = (gross: number): number => {
+    const numerator = gross * bps;
+    return taxRoundingMode === 'truncate'
+      ? Math.floor(numerator / divisor)
+      : Math.round(numerator / divisor);
+  };
+  const taxPerLine: [number, number, number] = [
+    extract(grossLines[0]),
+    extract(grossLines[1]),
+    extract(grossLines[2]),
+  ];
+  // Net rows are the displayed figures when tax is shown (the preview's
+  // documented inclusive mode, see docs/records/audits/two-samples-two-tax-modes.md).
+  const itemPrices: [number, number, number] = showTax
+    ? [
+        grossLines[0] - taxPerLine[0],
+        grossLines[1] - taxPerLine[1],
+        grossLines[2] - taxPerLine[2],
+      ]
+    : [grossLines[0], grossLines[1], grossLines[2]];
   const subtotal = itemPrices.reduce((sum, price) => sum + price, 0);
-  const rawTax = showTax ? exactSubtotal * (taxRatePercent / 100) : 0;
-  const tax = taxRoundingMode === 'truncate' ? Math.floor(rawTax) : Math.round(rawTax);
-  const total = showTax ? subtotal + tax : subtotal;
+  const tax = showTax ? taxPerLine.reduce((sum, t) => sum + t, 0) : 0;
+  // Inclusive pricing never adds tax on top: the total IS the gross, and the
+  // tax line reports the part already inside it.
+  const total = showTax ? subtotal + tax : grossTotal;
   const cash = 100000;
   const change = Math.max(0, cash - total);
 

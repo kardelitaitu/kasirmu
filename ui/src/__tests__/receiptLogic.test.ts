@@ -200,11 +200,29 @@ describe('computeReceiptPreview', () => {
     expect(r.total).toBe(lineSum + r.tax);
   });
 
-  it('applies truncate rounding on the same tax figure', () => {
+  it('extracts the tax per line the way the DB does, so the total is what the customer pays', () => {
+    // PREVIEW-TOTAL-DRIFTS-FROM-GROSS-01. The DB computes an inclusive rate per
+    // LINE: `tax_i = round(gross_i * bps / (10000 + bps))` (sales.rs:752-779) and
+    // the line's net is the remainder, which is why `subtotal + tax` always lands
+    // on the gross total. Rounding the aggregate instead printed
+    // 98.199 + 10.802 = 109.001 for a 109.000 sale.
+    const r = computeReceiptPreview({ taxRatePercent: 11, showTax: true, taxRoundingMode: 'half_up' });
+    // Per line: 35.000 -> 3.468 tax / 31.532 net; 32.000 -> 3.171 / 28.829;
+    // 42.000 -> 4.162 / 37.838. (The previous aggregate rounding said 10.802.)
+    expect(r.tax).toBe(3468 + 3171 + 4162);
+    expect(r.itemPrices).toEqual([35000 - 3468, 32000 - 3171, 42000 - 4162]);
+    expect(r.subtotal + r.tax).toBe(109000);
+    expect(r.total).toBe(109000);
+  });
+
+  it('applies truncate rounding PER LINE on the inclusive extraction', () => {
     const r = computeReceiptPreview({ taxRatePercent: 10, showTax: true, taxRoundingMode: 'truncate' });
-    // rawTax = 9909.09... -> truncated 9909
-    expect(r.tax).toBe(9909);
-    expect(r.total).toBe(99091 + 9909);
+    // Per line, floor(gross * 1000 / 11000): 3181 + 2909 + 3818 = 9908 — the
+    // aggregate truncation that used to be applied here said 9909, which is why
+    // the receipt could not add up. Total stays the gross either way.
+    expect(r.tax).toBe(3181 + 2909 + 3818);
+    expect(r.subtotal + r.tax).toBe(109000);
+    expect(r.total).toBe(109000);
   });
 
   it('handles a 0% tax rate (net = gross)', () => {
