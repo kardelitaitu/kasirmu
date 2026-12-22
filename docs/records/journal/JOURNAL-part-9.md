@@ -6769,3 +6769,20 @@ goes in with file:line and the verified-clean list beside it.
 ## 2026-12-23 — CLI-INITDB-RESETS-LIVE-STORE-01
 
 **`init-db` reset a live store.** Re-running `kasir init-db` on a seeded merchant store overwrote `store.name`/`currency.default` and re-applied the preset with exit 0. The command now refuses when the store is already initialised (setup complete or a store name is set). RED: second run returned `Ok`; GREEN 193/193. Commit `be3dec251`.
+
+## Round 108 (2026-12-23, ~00:41 +07) — the card that ranked revenue labelled USD as Rp
+
+The cheapest member of last round's mixed-currency family, because it needs no policy: the row already carries a
+currency, so the fix is to use it. `TopProductRow` and `MenuEngineeringRow` both say "Format with THIS code,
+never the workspace default" — and `TopItemsCard` was calling the workspace-currency `short()`.
+
+RED first, and the number is absurd in the right way: a USD 50.00 row under an IDR workspace rendered
+"IDR 5K · 7×", a 100x understatement. Fix `0d67dd43b` uses `fmtIn(row.currency)`; the test pins a real
+`CurrencyProvider` to IDR so the assertion exercises real formatting, and I proved it red by reverting the card
+in place rather than trusting the green.
+
+Two type errors on the way (the query type wants `'retail'`, `'custom'`, and a non-null `sessionToken`) — cheap
+to fix, and worth noting that the test harness forces the type rather than `as any`.
+
+Deliberately did NOT add a blanket convention check ("no card may call short()"): several cards legitimately
+format a workspace-currency aggregate. The guard would be false somewhere, which is worse than no guard.

@@ -8115,7 +8115,7 @@ into one number stamped with a single currency — a wrong total, not a styling 
   currency at `:170` — IDR 100 000 + USD 5 000 prints "Rp 105.000" on paper.
 - `ui/src/features/analytics/analytics-data.ts:643-647` buckets by day only; `RevenueCard.tsx:27,39` and
   `RevenueTrendChart.tsx:26` then sum the buckets into a workspace-currency KPI.
-- `ui/src/features/analytics/cards/TopItemsCard.tsx:28,30,33`, `PaymentsCard.tsx:29`,
+- `ui/src/features/analytics/cards/PaymentsCard.tsx:29`,
   `DashboardScreen.tsx:356,374,388`, `DailyTotalWidget.tsx:53,56`, `RevenueLineChartWidget.tsx:81-84,127-133`,
   `CategoryPieChartWidget.tsx:122-129`, `HourlyHeatmapWidget.tsx:124-131`, `analytics-data.ts:447-477` and
   `:669-694` (AOV blended before `Math.round`), `DebtRemindersCard.tsx:93,108`.
@@ -8137,3 +8137,33 @@ would change printed totals, so the list is recorded with file:line.
 **Proof.** `init_db_refuses_to_reseed_an_already_initialised_store` in `crates/kasirmu-cli/src/commands_tests.rs` — RED: the second run returned `Ok` and reset the name/currency; GREEN after, leaving both untouched. `cargo test -p kasirmu-cli --lib` → 193 passed; clippy clean; rustfmt clean.
 
 **Commit:** `be3dec251` — fix(cli): refuse to re-seed an already initialised store (2 files, +59).
+
+**Update (round 108):** `TopItemsCard.tsx` no longer belongs on this list —
+`REPORT-ROW-FORMAT-WORKSPACE-CURRENCY-01` fixed it by formatting each row with `fmtIn(row.currency)`.
+The remaining paths above still reduce or format per-currency rows under one label.
+
+---
+
+## REPORT-ROW-FORMAT-WORKSPACE-CURRENCY-01 — a card formatted a USD row with the workspace currency (FIXED `0d67dd43b`)
+
+**Found:** 2026-12-23, round 108, from the previous round's mixed-currency sweep — the cheapest member of the
+family, because it needs no conversion policy: the row already carries its currency.
+
+**Class:** wrong formatter, against a documented contract. `ui/src/api/reports.ts:58-69` (`TopProductRow`) and
+`:546-557` (`MenuEngineeringRow`) both carry `currency`, the latter with the instruction in as many words:
+"Format with THIS code, never the workspace default — that is what previously labelled a USD row as Rp."
+
+**Trigger.** `TopItemsCard` built both row labels with `short()` from `useMoney()`, which formats in the
+WORKSPACE currency. `short(5000)` under an IDR workspace reads 5000 IDR minor units — 3 digits, where the row
+meant USD 50.00 with 2.
+
+**Measured.** One row `{currency: 'USD', total_minor: 5000}` under `CurrencyProvider fallback="IDR"` rendered
+**"IDR 5K · 7×"** (RED) and now renders **"$50.00 · 7×"** — a 100× understatement, on the card whose job is
+ranking revenue.
+
+**Fix.** `fmtIn(row.total_minor, row.currency)` / `fmtIn(row.total_revenue_minor, row.currency)` — `fmtIn` is the
+hook's REP-06 formatter, added for exactly this and already used by the cards listed as clean below.
+
+**Regression test.** `ui/src/__tests__/topItemsCardCurrency.test.tsx` — real `CurrencyProvider` pinned to IDR,
+rows injected by mocking the card's data hook, asserting `$50.00` and the absence of `IDR 5K`. Proven RED by
+reverting the card in place (found "IDR 5K · 7×"). Vitest 1/1, `npm run typecheck` and `npm run lint` clean.

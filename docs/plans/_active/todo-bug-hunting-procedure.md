@@ -3561,3 +3561,14 @@ pre-existing test had been pinning the bug — corrected in the same commit.
 Next unit: the cheapest member of the mixed-currency family to fix without a policy call is a PRINTED total that
 has no rate dependency — `SalesReportScreen.tsx:321-338` + `:170` can print one row per currency instead of
 summing, which is strictly more correct and needs no conversion decision.
+
+### Round 108 — REPORT-ROW-FORMAT-WORKSPACE-CURRENCY-01 (fixed)
+
+Fixed the exemplar of the mixed-currency family (row carries a currency, so no policy needed), with a real
+provider in the test and a proven RED. Remaining members of `REPORT-MIXED-CURRENCY-SUMS-01` are the ones that
+need a per-currency bucket or a conversion decision.
+
+Next unit: `SalesReportScreen.tsx:321-338` — the PRINTED report still sums every row into one `totalMinor` and
+stamps it with `revenueTotals[0].currency`. Unlike the cards, the print path takes a receipt body, so the fix is
+to print one line per currency (the receipt already renders arbitrary items) and total in the FIRST currency
+only when a single currency is present — the shape the printer can actually honour.
