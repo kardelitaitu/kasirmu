@@ -96,6 +96,19 @@ export function formatReceiptLineNote(
  *    degrades to a receipt built from the cart instead of a hole, and
  *    `taxAmount` is spread conditionally so an untaxed line never carries
  *    `taxAmount: undefined`.
+ *
+ *    WHY POSITIONAL IS THE CORRECT KEY HERE, verified 2026-12-22 (round 98) rather
+ *    than assumed: `foundation/src/sales.rs:186-195` numbers the sale lines
+ *    `i + 1` while enumerating `cart.lines()`, so `line_position` IS the cart
+ *    order; both readers order by it (`crates/kasirmu-core/src/db/sales_crud.rs:594`
+ *    on SQLite, `crates/kasirmu-api/src/pg/sales.rs:548` on Postgres); the shell
+ *    hands this function `lineItemsInCartCurrency`, which maps `lineItems` 1:1 and
+ *    does not sort (`useTenderMath.ts:168-178`); and the one sort in this file is
+ *    in `buildKitchenChitReceipt` (course order), which prints no tax column.
+ *    Keying by SKU instead would be a REGRESSION, not a fix: a cart may legally
+ *    hold the same SKU twice (different modifiers, different notes) and the
+ *    read-back carries no client line id to disambiguate them, so index is the
+ *    only key that cannot merge two lines.
  *  - `subtotal` prefers the read-back but `total` never does — `total` is the
  *    authoritative `saleResult.total` with the client estimate behind it. That
  *    asymmetry is the original behaviour of BOTH copies, kept exactly as found.

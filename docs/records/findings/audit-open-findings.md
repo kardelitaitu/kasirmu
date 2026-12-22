@@ -7364,6 +7364,16 @@ defect — but it pairs the cart line and the read-back line POSITIONALLY, which
 behaviour of both copies it was extracted from and is worth revisiting if a short read-back ever
 lands out of order.
 
+**Follow-up, round 98 (2026-12-22): the positional pairing was REFUTED as a hazard, by evidence.**
+`foundation/src/sales.rs:186-195` numbers each sale line `i + 1` while enumerating `cart.lines()`, so
+`line_position` is the cart order; both readers order by it (`crates/kasirmu-core/src/db/sales_crud.rs:594`
+SQLite, `crates/kasirmu-api/src/pg/sales.rs:548` Postgres); the shell hands the receipt
+`lineItemsInCartCurrency`, which maps `lineItems` 1:1 without sorting (`useTenderMath.ts:168-178`); and
+the file's one sort is in `buildKitchenChitReceipt` (course order), which prints no tax column. Keying by
+SKU would be a regression — a cart may hold the same SKU twice with different modifiers and the read-back
+carries no client line id. The chain is now recorded at the pairing site in `completedSale.ts` so the next
+reader does not re-derive it, or "fix" it.
+
 ## PROMO-CLAMP-CEILING — a promotion cannot drive the payable total below zero (`VERIFIED 2026-12-22`, added 2026-12-22 round 30)
 
 **Status: VERIFIED, no defect.**

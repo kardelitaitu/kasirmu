@@ -3455,3 +3455,15 @@ Next unit: the completed-sale receipt's POSITIONAL pairing (`completedSale?.line
 `cartLines[i]`, `completedSale.ts`) — a short or reordered read-back attaches one line's tax to another.
 Prove or refute that the read-back order is guaranteed to match the cart order; if it is not, make the
 pairing explicit rather than positional.
+
+### Round 98 (2026-12-22) — positional pairing verified, not a defect
+
+Chain traced end to end: `line_position = cart index + 1` (`foundation/src/sales.rs:186-195`), both
+readers order by it, `lineItemsInCartCurrency` does not sort, and the only sort in the file is the
+kitchen chit's course order. SKU-keying would be a regression (duplicate SKUs). Rationale recorded at the
+site; no behaviour change.
+
+Next unit: the tax column's OTHER half — a completed sale whose read-back has FEWER lines than the cart
+(a partially materialized sale). Today the trailing lines get no tax at all, so the printed column sums
+SHORT of the printed total without saying so. Either pin that degradation as a test or make the receipt
+state the shortfall.

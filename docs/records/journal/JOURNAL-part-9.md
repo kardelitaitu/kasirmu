@@ -6587,3 +6587,18 @@ existed. Full UI suite after: 846 files, 13_482 passed.
 The sibling is not defective and I checked rather than assumed: `buildCompletedSaleReceipt` reads each
 line's tax from the sale read-back, so it never invents a share. Its positional pairing of cart line and
 read-back line is recorded in the register as worth a look, not as a finding.
+
+## Round 98 (2026-12-22, ~23:41 +07) — the positional pairing was not a defect
+
+Took round 97's hand-off: `buildCompletedSaleReceipt` pairs `cartLines[i]` with
+`completedSale.lines[i]` and takes only that line's tax from the read-back. Traced the whole chain rather
+than guessing, and every link holds: `foundation/src/sales.rs:186-195` assigns `line_position = i + 1`
+while enumerating `cart.lines()`, so position IS cart order; both readers order by it
+(`sales_crud.rs:594`, `pg/sales.rs:548`); `lineItemsInCartCurrency` maps `lineItems` 1:1 and does not
+sort (`useTenderMath.ts:168-178`); the file's only sort is `buildKitchenChitReceipt`'s course order,
+which prints no tax column.
+
+So this round's finding is a REFUTATION, recorded where it will be re-derived next time: the rationale
+(and the reason keying by SKU would be a regression — duplicate SKUs with different modifiers are legal,
+and the read-back has no client line id) now sits at the pairing site in `completedSale.ts`. No code
+behaviour changed; `completedSale.test.ts` 21/21, lint clean.
