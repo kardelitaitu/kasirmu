@@ -465,6 +465,11 @@ def ci_steps_inside_claimed_job(
     line inside a `run: |` block is a step. Records
     with no `ci.steps` make no claim and are skipped.
 
+    Both spellings are graded: `ci.steps` (the list, the normal form) and `ci.step`
+    (the singular, used by five records). The singular field was previously read only
+    by the `advisory_at == "step"` path, so a rename inside its job was invisible
+    here -- a claim nobody graded, which is the defect this function exists for.
+
     `texts` maps workflow file name -> content so the self-test never touches
     .github/. Default None reads the live tree.
     """
@@ -484,7 +489,11 @@ def ci_steps_inside_claimed_job(
         if not isinstance(ci, dict):
             continue
         wf, job, steps = ci.get("workflow"), ci.get("job"), ci.get("steps")
-        if not (isinstance(wf, str) and isinstance(job, str) and isinstance(steps, list)):
+        if not (isinstance(wf, str) and isinstance(job, str)):
+            continue
+        if steps is None:
+            steps = []  # a singular `ci.step` record carries no list
+        elif not isinstance(steps, list):
             continue
         text = texts.get(wf)
         if text is None:
@@ -492,12 +501,17 @@ def ci_steps_inside_claimed_job(
         declared = declared_step_names(text, job)
         if declared is None:
             continue
+        claims: list[tuple[str, str]] = []
         for step in steps:
-            if not isinstance(step, str) or not step.strip():
-                continue
-            if step.strip().strip("\"'") not in declared:
+            if isinstance(step, str) and step.strip():
+                claims.append(("ci.steps", step.strip()))
+        single = ci.get("step")
+        if isinstance(single, str) and single.strip():
+            claims.append(("ci.step", single.strip()))
+        for field, step in claims:
+            if step.strip("\"'") not in declared:
                 out.append(
-                    f"gate '{g['id']}': ci.steps names '{step}', but no step in "
+                    f"gate '{g['id']}': {field} names '{step}', but no step in "
                     f"{wf}#{job} carries that name -- it was either renamed or "
                     f"moved to another job"
                 )
@@ -1139,6 +1153,17 @@ def self_test() -> int:
         # rule then goes deaf for any record naming that decoy.
         check("a name: line inside a run block is not a declared step",
               len(ci_steps_inside_claimed_job(step_rec(["decoy-not-a-step"]), STEP_DOCS)), 1)
+        def single_rec(step, job="static-gates"):
+            return [dict({"id": "g", "label": "G", "status": "required",
+                          "ci": {"workflow": "dev-ci.yml", "job": job,
+                                 "step": step}})]
+
+        check("a singular ci.step the claimed job runs resolves",
+              ci_steps_inside_claimed_job(
+                  single_rec("Rendered artifacts are tracked"), STEP_DOCS), [])
+        check("a renamed singular ci.step is reported",
+              len(ci_steps_inside_claimed_job(
+                  single_rec("Rendered artifacts were tracked"), STEP_DOCS)), 1)
         # Control: the manifest as it stands makes no such claim.
         check("current gates.json claims no step its job does not run",
               ci_steps_inside_claimed_job(full), [])
