@@ -341,9 +341,13 @@ pub const NON_EXPORTABLE_DEVICE_KEYS: &[&str] =
 /// WHY THEY ARE REFUSED. `RemoteSync` decides by EXCLUSION over an OPEN
 /// namespace (`raw.rs`, `IngestPolicyKind::admits`), so it can only refuse names
 /// its author thought to name - while the applied key is the payload's own
-/// string, read verbatim at platform/sync/src/queue.rs:525-536 and written
-/// through a bare INSERT into the GLOBAL identity database (queue.rs:397 ->
-/// daemon_tick.rs:292). Nothing signs or MACs an item (queue.rs:10-12: the
+/// string, read verbatim at platform/sync/src/queue.rs:489-498 and written
+/// through `Settings::set_with_policy(.., IngestPolicy::RemoteSync)`, i.e.
+/// through the same exclusion gate. (This sentence used to name a bare INSERT
+/// into the global identity database at queue.rs:397 -> daemon_tick.rs:292;
+/// that sink is gone and those coordinates point at unrelated code now, while
+/// the argument it supported — exclusion decides, the payload names the key —
+/// is unchanged.) Nothing signs or MACs an item (queue.rs:10-12: the
 /// sender is not an authority), so any peer in the tenant, or the server
 /// operator, can name these six today. The sharpest is not spelled like a
 /// secret at all: crates/kasirmu-core/src/sync_auth.rs:72 sends
