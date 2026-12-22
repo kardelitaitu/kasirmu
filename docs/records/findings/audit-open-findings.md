@@ -7704,3 +7704,45 @@ value is bounded.
 **Proof.** `recovery_successful_restore_leaves_no_staged_or_snapshot_sidecars` in `crates/kasirmu-core/src/db/recovery_inline_tests.rs` — RED listed the four debris files; GREEN after, with the pre-restore snapshot still present. `cargo test -p kasirmu-core --lib recovery` → 22 passed; clippy clean; rustfmt clean; binary run after the fix shows no `.tmp-` or `.restore-` files.
 
 **Commit:** `6e5e4715b` — fix(core): remove staged restore sidecars after a successful swap (2 files, +51).
+
+## LOYALTY-REVERSAL-ORPHAN-TOKEN-01 — a failed reversal left a permanent "already reversed" marker (`FIXED 2026-12-22`, found 2026-12-22 round 35)
+
+**Status: FIXED** in `c1fa28e92` — measured, fixed, regressed.
+
+**Defect.** `reverse_loyalty_on_refund` (`crates/kasirmu-core/src/db/loyalty.rs:848`) is two
+writes: the `loyalty_transactions` row `loyalty-reversal-{refund_id}` — which doubles as the
+replay TOKEN — and the `loyalty_accounts` update, which is the EFFECT. The INSERT came first
+and the UPDATE (plus the `customers.loyalty_points` projection) ran after it with no
+savepoint. The refund path (`crates/kasirmu-core/src/db/refunds.rs:428`) treats a reversal
+failure as non-fatal and COMMITS the surrounding transaction, so a failed effect left the
+token behind. Measured by aborting the account UPDATE with a trigger: the call returned an
+error and, after the enclosing commit, `refund_reversal` rows = `1` while the account balance
+had not moved.
+
+**Blast radius.** A ledger that says the points came back over a balance that never changed,
+and — worse — the deterministic id now answers every retry as "replay of the same refund"
+(`Ok(None)`), so the reversal can NEVER be applied afterwards and the sale's reversal
+headroom is permanently consumed. A transient failure became a silent, unfixable
+under-reversal.
+
+**Fix.** A SQL `SAVEPOINT loyalty_reversal` wraps token + effect + projection: any failure
+rolls back to the savepoint (no token, no partial balance), and only a fully applied reversal
+releases it. The replay branch was also narrowed: a `ConstraintViolation` is treated as a
+replay ONLY when a row carrying exactly `loyalty-reversal-{refund_id}` exists; any other
+constraint failure propagates instead of being swallowed as "already reversed".
+
+**Regression test.** `a_failed_reversal_leaves_no_token_and_does_not_poison_the_retry`
+(`crates/kasirmu-core/src/db/loyalty_tests.rs`): with a trigger aborting the account update,
+the call errors, ZERO reversal rows survive the caller's commit, and the balance is untouched;
+after the trigger is dropped the same refund id applies normally (balance 100 → 0); an exact
+replay afterwards still returns `None` and does not deduct twice. Proven red by removing the
+savepoint rollbacks (`left: 1, right: 0`). `refunds` 68 passed, `loyalty` 62 passed, clippy
+`-D warnings` clean.
+
+**Also re-read on this path, no defect found.** The proportional arithmetic (i128 round-half-up,
+no floats), the cumulative cap `earned_points - already_reversed`, the `deduct <= 0` early
+return that keeps a negative from running `MAX(x - deduct, 0)` the wrong way, and the
+spend-side twin `reverse_customer_spend_on_refund` (single UPDATE, negative clamped at source,
+`e29c7b050`) all hold. Voiding is not a second door: `void_sale` refuses anything not `Active`
+(pinned by round 26's test), so a completed sale's loyalty effects can only move through
+refunds.
