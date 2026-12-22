@@ -271,7 +271,7 @@ async fn qris_charge_handler(
     // collapsing `tenant-A/sale-1` and `tenant-AB/sale1` onto one key. Tenant is
     // prefixed because `sale_id` is device-generated and only unique per tenant.
     // **Blank counts as ABSENT, and this is load-bearing** (design doc §8 row 4,
-    // `payment-resilience-design.md:220`). `Some("")` is `Some`, so a plain
+    // `docs/plans/_done/done-plan-payment-resilience-design.md:265`). `Some("")` is `Some`, so a plain
     // `unwrap_or_else` on the `Option` would let a blank body field through — and
     // the driver then sanitises it to an empty `order_id` and mints a FRESH one
     // (`drivers/qris.rs:347-351`), restoring exactly the double-charge hole this

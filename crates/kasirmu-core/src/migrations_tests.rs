@@ -2821,7 +2821,7 @@ fn migration_registry_matches_filesystem() {
 #[test]
 fn loyalty_multiplier_backfill_from_legacy_real_column() {
     let conn = fresh();
-    // Pre-migration schema, verbatim from init.sql:310.
+    // Pre-migration schema, verbatim from crates/kasirmu-core/migrations/20260813_init.sql:310.
     conn.execute_batch(
         "CREATE TABLE loyalty_tiers (
             id          TEXT PRIMARY KEY,

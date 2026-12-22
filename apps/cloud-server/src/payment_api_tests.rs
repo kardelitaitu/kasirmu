@@ -538,7 +538,7 @@ async fn charge_derives_a_stable_gateway_key_when_the_caller_sends_none() {
 
 /// A BLANK `idempotency_key` still dedupes: the retry reuses one gateway key.
 ///
-/// **This is the design doc's §8 row 4** (`payment-resilience-design.md:220`), and
+/// **This is the design doc's §8 row 4** (`docs/plans/_done/done-plan-payment-resilience-design.md:265`), and
 /// the doc calls it *"**yes** — this is the production hole"*.
 ///
 /// **The hole was narrower than a missing derivation and wider than it looked.**

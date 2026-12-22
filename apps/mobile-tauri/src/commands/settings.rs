@@ -793,8 +793,8 @@ pub async fn set_setting_scoped(
 /// `ui/src/features/settings/workspace-cards/WorkspaceRestaurantPosSettings.tsx:114`,
 /// `WorkspaceKdsSettings.tsx:136` and `WorkspaceInventorySettings.tsx:97` — and
 /// the tablet mounts the same `WorkspaceSettingsModal` the desktop shell does
-/// (`ui/src/frontend/shell/tablet/TabletAppShell.tsx:71-91` registers the F10
-/// route, `:125` renders it). Before this command existed, those three cards
+/// (`ui/src/app/tablet/TabletAppShell.tsx:190-205` registers the F10
+/// route, `:255` renders it). Before this command existed, those three cards
 /// could not save on a tablet at all. The name was registered on desktop and
 /// absent here, which is why `scripts/ipc-parity-allowlist.json` carried it
 /// (T4-4 in `.agents/reviews/done-todo-refactor-oz-pos-app-agents-3.md`).

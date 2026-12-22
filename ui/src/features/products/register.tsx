@@ -18,13 +18,16 @@ export function registerProductsFeature() {
   // ── ARCHIVED: 'inventory' route ────────────────────────────────
   // ProductManagementScreen was the old global inventory page.
   // Replaced by WarehouseConsole (features/warehouse/), registered at
-  // route 'warehouse'. Files kept in features/products/ for reference but no
-  // longer registered as a navigable route.
+  // route 'warehouse'. The page and its `:variant` child are GONE, not parked:
+  // `dfce5752d` (2026-10-25) deleted ProductManagementScreen.tsx/.css and its
+  // 24-case test, and `2078454cb` deleted VariantManagementScreen.tsx and its
+  // test the same day. Nothing under features/products/ survives for reference;
+  // only the `.product-mgmt*` class names remain in ui/src/theme/components.css.
   //
-  // CORRECTED 2026-10-25 (round 162): this note and the banner in
-  // ProductManagementScreen.tsx:2 both named `WarehouseScreen`, which DOES NOT
-  // EXIST -- `git ls-files 'ui/src/features/**/WarehouseScreen*'` is empty. The
-  // successor is WarehouseConsole.tsx, registered by warehouse/register.tsx:8.
+  // CORRECTED 2026-10-25 (round 162): this note and the deleted page's banner
+  // both named `WarehouseScreen`, which DOES NOT EXIST -- `git ls-files
+  // 'ui/src/features/**/WarehouseScreen*'` is empty. The successor is
+  // WarehouseConsole.tsx, registered by warehouse/register.tsx:8.
   // A dead note pointing at a phantom file is worse than no note: it reads as a
   // resolved question.
 
