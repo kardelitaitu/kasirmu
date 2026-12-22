@@ -6088,3 +6088,39 @@ it as "code is free". Proven by `TestAdminGetTenant_DeviceListReadFailureIs500` 
 `TestGenerateEnterpriseCode_UniquenessLookupFailureIs500AndMintsNothing` in the same
 `admin_lifecycle_failclosed_test.go`; controlled RED against HEAD returned 200 with an empty
 device list and 200 with a minted code respectively.
+
+## IMGDROP-01 — a failed image body read was cached as a valid 0-byte file, and a pre-existing 0-byte file never healed (`CLOSED 2026-12-22`, added 2026-12-22 round 18)
+
+**Was:** `apps/mobile-tauri/src/image_download.rs` (`ImageDownloadManager::run_cycle`). The
+per-hash GET handled a successful status with `let bytes = r.bytes().await.unwrap_or_default();`
+and returned `(h, Some(bytes.to_vec()))`, so a mid-body disconnect, a connection reset, or an
+empty 200 was written atomically as a 0-byte `{hash}.webp` and counted in the LRU. Because the
+missing set is computed as "referenced hashes minus files present on disk", that 0-byte file
+was present forever: the image was never re-fetched, the tablet rendered a broken image on
+every product still pointing at that hash, and the module's own "self-healing" claim held only
+for status-level failures. A 0-byte file left by an earlier cycle had the same effect.
+
+**Fix:** (1) the body read now returns `None` on a read error OR an empty body, so the hash
+stays missing and is retried next cycle; (2) the missing-set scan counts only `.webp` files
+with `metadata().len() > 0`, so a 0-byte cache file is treated as absent and re-downloaded.
+
+**Proven by** three new tests in `apps/mobile-tauri/src/image_download_tests.rs`, all RED on
+pre-fix `HEAD` and green after:
+- `run_cycle_does_not_cache_an_empty_body` — a 200 with `Content-Length: 0` must leave no file
+  and no LRU entry (pre-fix: file cached).
+- `run_cycle_does_not_cache_a_truncated_body` — `Content-Length: 1000` with 4 bytes then close
+  must leave no file (pre-fix: 0-byte file cached).
+- `run_cycle_retries_a_zero_byte_cached_file` — a pre-existing 0-byte `.webp` must be
+  re-downloaded and replaced (pre-fix: the cycle never contacted the server; bounded 5 s wait
+  makes that case fail with "the cycle never asked the server for the zero-byte hash").
+
+**Re-derive, verbatim:**
+
+```bash
+cd apps/mobile-tauri && cargo test -p kasirmu-mobile --lib -- image_download::tests
+cargo check -p kasirmu-mobile --all-targets
+```
+
+**Remaining risk / follow-up:** none beyond the empty-body class; the cloud `GET /api/v1/images/{hash}`
+already returns non-empty WebP bytes, so a server-side empty 200 is not expected in practice —
+the guard is for transport failures.

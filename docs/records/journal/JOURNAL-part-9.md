@@ -5731,3 +5731,23 @@ an empty device list and 200 with a minted code, restored green.
 **Test counts:** targeted `GOTOOLCHAIN=go1.25.0 go test -run
 'DeviceListReadFailure|UniquenessLookupFailure' -count=1 ./...` → ok; full suite result in the
 commit; `gofmt -l .` clean. No push.
+
+## 2026-12-22 — IMGDROP-01: tablet image download no longer caches an empty body
+
+**Problem:** `ImageDownloadManager::run_cycle` (apps/mobile-tauri/src/image_download.rs) read every
+successful image body with `r.bytes().await.unwrap_or_default()`, so a mid-body disconnect or
+empty 200 wrote a 0-byte `{hash}.webp` into the cache. The missing set is "referenced hashes
+minus files present on disk", so that file was never retried — the tablet kept a broken image
+forever. A 0-byte file left by an earlier cycle had the same effect.
+
+**Solution:** the body read now yields `None` on a read error or empty body (retry next cycle),
+and the missing-set scan counts only files with `len() > 0`. Three tests added to
+`image_download_tests.rs` with a one-shot local HTTP server: empty 200, truncated body, and a
+pre-existing 0-byte file re-downloaded. All three RED on HEAD and green after.
+
+**Commit:** `c94316172` — fix(mobile): do not cache an empty or truncated image body
+(2 files, +169/−2).
+
+**Test counts:** `cd apps/mobile-tauri && cargo test -p kasirmu-mobile --lib -- image_download::tests`
+→ 11 passed / 0 failed; `cargo check -p kasirmu-mobile --all-targets` finished; `rustfmt --check`
+clean on both files. No push.
