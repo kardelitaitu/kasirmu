@@ -6172,3 +6172,29 @@ The banner also stopped being hand-maintained: `selfTest()` now prints its own r
 **Commits:** `ae9df61a8` — docs(cites): exempt dated audit stamps and qualify three bridge citations (3 files, +35/−12); `cd3c120e5` — docs(operations): re-point the runbook restore citation at the prints it names (1 file, +1/−1).
 
 **Remaining risks / follow-ups:** 137 left — 79 ambiguous basenames dominate, and they need a human decision per cite (which `lib.rs`?), not a regex. The 20 "reachable only from another root" are the cheapest next slice: each is a `bridge/…`- or `ui/…`-prefixed path that simply needs its `crates/kasirmu-bridge/src/…` or `ui/src/…` prefix.
+
+## 2026-12-22 — CITE-ARCHIVE-COORDINATES-01: the unresolvable bucket was hiding seven dead coordinates
+
+**Problem.** Round 75's next unit was the 20 citations "reachable only from another root" — paths like `todo-global-saas-1.md` that name a document this tree has. Qualifying all 20 was supposed to be mechanical. It was, and then the gate graded them for the first time: **7 of the 20 were wrong**. Five pointed past EOF and two at a blank line, because every archive move in this repo's history condensed or relocated the target document and the coordinate stayed:
+
+| Citation | Target now | Cited |
+|---|---|---|
+| `crates/kasirmu-bridge/src/topology/topology_revision_tests.rs:253` | `.agents/archived/done-todo-global-saas-1.md` (41 lines) | `:186` |
+| `crates/kasirmu-core/migrations/20260923_fiscal_numbering.sql:5` | same | `:229` |
+| `crates/kasirmu-core/migrations/20260924_local_payment_methods.sql:23` | `.agents/archived/done-todo-global-saas-2.md` (42 lines) | `:2579` |
+| `crates/kasirmu-core/src/db/payment_methods.rs:14` | same | `:2579` |
+| `crates/kasirmu-core/src/db/shifts_tests.rs:104` | `crates/kasirmu-core/migrations/20260813_init.sql` | blank line |
+| `foundation/src/lib.rs:9` | `docs/records/audits/2026-08/…crates-audit.md` (66 lines) | `:1147-1148` |
+| `ui/src/test-setup.ts:155` | `docs/plans/_backlog/0.0.36-backlog.md` (37 lines) | `:2159` |
+
+**The lesson is about the bucket, not the citations.** "Unresolvable" reads like a category of harmless noise — the comment cites a filename, the resolver cannot pick among 40 `lib.rs`, nobody is misled. It is not harmless: a citation in that bucket has never been graded, so a coordinate that is provably wrong looks exactly like one that is merely ambiguous. Making 20 of them resolvable is what turned 7 of them into findings. The bucket was the hiding place.
+
+**Solution.** Two different repairs, chosen per case rather than uniformly:
+- 13 resolved cleanly to a real line once prefixed — e.g. `init.sql` → `crates/kasirmu-core/migrations/20260813_init.sql`, `ui/features/inventory/LocationPicker.tsx` → `ui/src/features/inventory/LocationPicker.tsx`, `docs/archived/…` → `docs/records/superseded/…`.
+- 7 had no correct coordinate to restore, so the coordinate was **dropped and the document kept**. The target docs are stubs now (41, 42, 66 and 37 lines) and the cited lines are gone; a line number there would be a fabrication, while naming the document still lets a reader open it. `locations.rs:272`'s `done-todo-open-debt-program.md:109` was checked first — the phrase it described ("Debug upgrades bootstrap-Free") does not appear anywhere in that 944-line file, so it was rewritten away when the plan was archived, not merely moved.
+
+**Verification.** Worktree census: `citations 1388 → 1381` (the 7 coordinate-less references stopped being citations), `unresolved 137 → 117`, `exempt 157 → 160`, `findings 7 → 0` — every one of the 7 was repaired, none suppressed. Baseline lowered `137 → 117` (79 ambiguous basename, 38 no-such-file). At `3ed726e1f`: gate exit 0, no ratchet line; `check-cite-lines.py` "no graded citation is on the wrong line"; `check-docs-budget.py` OK. Seventeen files touched, +25/−26, comments and doc-strings only.
+
+**Commit:** `3ed726e1f` — docs(cites): qualify 20 single-referent citations and drop 7 dead coordinates.
+
+**Remaining risks / follow-ups:** the 117 still hide any wrong coordinate among them. The 79 ambiguous basenames are the largest unexamined group, and the only way to shrink it is per-citation human judgement about which `lib.rs` was meant — the ratchet keeps the population from growing while that happens.

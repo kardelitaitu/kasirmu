@@ -3144,3 +3144,17 @@ resolve, resolved", which is a floor, not a certificate.
 **Commits.** `ae9df61a8` (3 files, +35/−12), `cd3c120e5` (1 file, +1/−1).
 
 **Next unit.** The 20 citations "reachable only from another root" — each is a `bridge/…` or `ui/…` path missing its `crates/kasirmu-bridge/src/` or `ui/src/` prefix, so they are mechanical and each one is a real coordinate a reader can follow. Lower the baseline with each batch.
+
+### Round 76 (executed 2026-12-22) — 20 prefixes qualified, 7 dead coordinates exposed: the unresolvable bucket is a hiding place
+
+**Harvest.** Round 75's next unit: the 20 citations reachable only from another root, mechanically prefixable.
+
+**Red.** The first measurement after qualifying them all reported `findings 7` — five past-EOF and two blank-target, into archived documents that had been condensed to 37-66 lines. The gate had never graded them, because before the prefix they were unresolvable.
+
+**Green.** 13 qualified to real lines; 7 had their coordinate dropped and their document kept (searched `locations.rs`'s subject phrase first — it no longer exists in the 944-line target). Baseline `137 → 117`.
+
+**Verify.** Census `1381 citations / 160 historical / 117 unresolvable / 0 findings`; gate exit 0 and silent at `3ed726e1f`; `check-cite-lines.py` clean; `check-docs-budget.py` OK.
+
+**Commit.** `3ed726e1f` — docs(cites): qualify 20 single-referent citations and drop 7 dead coordinates (17 files, +25/−26).
+
+**Next unit.** The 79 ambiguous basenames cannot be regex-fixed — each needs a judgement about which `lib.rs`/`state.rs` was meant. Cheapest first: the ones whose citing file is IN the same directory as exactly one candidate (e.g. `crates/kasirmu-core/src/db/*` citing `state.rs`), where the local sibling is almost certainly the referent.
