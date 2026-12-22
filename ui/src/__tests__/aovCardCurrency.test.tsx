@@ -6,7 +6,6 @@
  * across 7 orders, an average that is true in no currency. The trend slice now
  * carries `totalsByCurrency`; this asserts the card spends it.
  */
-import { screen } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import analyticsFtl from '@/locales/analytics.ftl?raw';

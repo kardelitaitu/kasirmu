@@ -3,6 +3,7 @@ import {
   exportEodReport,
   exportEodReportScoped,
   type EodReport,
+  type SalesByHourRow,
 } from '@/api/sales';
 import { closeShiftScoped, listShiftsScoped, type ShiftDto } from '@/api/shifts';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -25,6 +26,46 @@ import './EodReportScreen.css';
 /**
  * Format human-readable payment method label, localized when available.
  */
+/** One currency's slice of the printed HOURLY BREAKDOWN. */
+interface PrintHourlyGroup {
+  currency: string;
+  rows: SalesByHourRow[];
+  peak: number;
+  money: (minor: number) => string;
+  showCode: boolean;
+}
+
+/**
+ * Split hourly rows per currency for the printed sheet.
+ *
+ * Rows are one per `(hour, currency)` (HOURLY-EXPORT-MIXED-CURRENCY-01); each
+ * group keeps its own peak for the bar scale and its own money formatter, so a
+ * two-currency day prints two labelled blocks instead of one mixed column.
+ * A row with a blank code is dropped — an unattributed amount must not inherit
+ * a denomination.
+ */
+export function printHourlyGroups(
+  rows: SalesByHourRow[],
+  format: (minor: number, currency: string) => string,
+): PrintHourlyGroup[] {
+  const groups = new Map<string, SalesByHourRow[]>();
+  for (const row of rows) {
+    const code = row.currency?.trim();
+    if (!code) continue;
+    const existing = groups.get(code);
+    if (existing) existing.push(row);
+    else groups.set(code, [row]);
+  }
+  const showCode = groups.size > 1;
+  return [...groups.entries()].map(([currency, groupRows]) => ({
+    currency,
+    rows: groupRows,
+    peak: Math.max(...groupRows.map((r) => r.total_minor), 1),
+    money: (minor: number) => format(minor, currency),
+    showCode,
+  }));
+}
+
 export function formatPaymentMethodLabel(
   method: string,
   l10n?: { getString: (id: string) => string | null },
@@ -467,17 +508,20 @@ export default function EodReportScreen() {
         body += sep;
       }
 
-      // Hourly breakdown (condensed).
-      if (r.hourly_breakdown.length > 0) {
+      // Hourly breakdown (condensed) — one block per currency. Rows are per
+      // (hour, currency) since HOURLY-EXPORT-MIXED-CURRENCY-01; a single block
+      // would print rupiah and dollars as one column of takings.
+      for (const group of printHourlyGroups(r.hourly_breakdown, (m, code) => formatMoney({ minor_units: m, currency: code }))) {
+        if (r.hourly_breakdown.length === 0) break;
         body += line('  HOURLY BREAKDOWN');
+        if (group.showCode) body += line(`  ${group.currency}`);
         body += line('');
-        const peak = Math.max(...r.hourly_breakdown.map((h) => h.total_minor), 1);
         for (let hour = 0; hour < 24; hour++) {
-          const h = r.hourly_breakdown.find((r) => r.hour === hour);
+          const h = group.rows.find((row) => row.hour === hour);
           if (h) {
-            const barLen = Math.round((h.total_minor / peak) * 12);
+            const barLen = Math.round((h.total_minor / group.peak) * 12);
             const bar = '█'.repeat(Math.max(barLen, 1));
-            body += line(`${String(hour).padStart(2)}:00 ${bar.padEnd(14)} ${money(h.total_minor).padStart(10)}`);
+            body += line(`${String(hour).padStart(2)}:00 ${bar.padEnd(14)} ${group.money(h.total_minor).padStart(10)}`);
           }
         }
         body += sep;
@@ -544,9 +588,15 @@ export default function EodReportScreen() {
         rows.push([t('eod-summary-piutang-collections'), money(r.receivable_collections_total ?? 0)]);
       }
 
-      // Hourly breakdown
+      // Hourly breakdown — each row formatted in its OWN code
+      // (HOURLY-EXPORT-MIXED-CURRENCY-01); the report-level `money` would stamp
+      // a second currency's takings with the first one's symbol.
       for (const h of r.hourly_breakdown) {
-        rows.push([t('eod-csv-row-hour', { hour: String(h.hour).padStart(2, '0') }), money(h.total_minor)]);
+        const code = h.currency?.trim() || r.currency;
+        rows.push([
+          t('eod-csv-row-hour', { hour: String(h.hour).padStart(2, '0') }),
+          code === r.currency ? money(h.total_minor) : formatMoney({ minor_units: h.total_minor, currency: code }),
+        ]);
       }
 
       // ── Cash reconciliation ─────────────────────────────────────────────
@@ -651,10 +701,24 @@ export default function EodReportScreen() {
   const currency = report?.currency ?? 'USD';
   const money = (minor: number) => formatMoney({ minor_units: minor, currency });
 
-  // Find the peak hour for the hourly bar chart.
-  const peakHourSales = report
-    ? Math.max(...report.hourly_breakdown.map((h) => h.total_minor), 1)
-    : 1;
+  // HOURLY-EXPORT-MIXED-CURRENCY-01: rows are per (hour, currency), so the bars
+  // are drawn once per currency — one 24-hour strip each, formatted in its own
+  // code. Summing them produced a bar that was true in neither denomination.
+  const hourlyGroups = (() => {
+    const groups = new Map<string, SalesByHourRow[]>();
+    for (const row of report?.hourly_breakdown ?? []) {
+      const code = row.currency?.trim();
+      if (!code) continue;
+      const existing = groups.get(code);
+      if (existing) existing.push(row);
+      else groups.set(code, [row]);
+    }
+    return [...groups.entries()].map(([code, rows]) => ({
+      currency: code,
+      rows,
+      peak: Math.max(...rows.map((h) => h.total_minor), 1),
+    }));
+  })();
 
   return (
     <div className="eod-report">
@@ -962,9 +1026,14 @@ export default function EodReportScreen() {
                 </Localized>
               ) : (
                 <div className="eod-report-hourly-chart" aria-label={l10n.getString('eod-hourly-chart-aria')}>
-                  {Array.from({ length: 24 }, (_, hour) => {
-                    const h = report.hourly_breakdown.find((r) => r.hour === hour);
-                    const barPct = h ? Math.round((h.total_minor / peakHourSales) * 100) : 0;
+                  {hourlyGroups.map((group) => (
+                    <div key={group.currency} data-testid="eod-hourly-group" data-currency={group.currency}>
+                      {hourlyGroups.length > 1 && (
+                        <p className="eod-report-hourly-currency">{group.currency}</p>
+                      )}
+                      {Array.from({ length: 24 }, (_, hour) => {
+                    const h = group.rows.find((r) => r.hour === hour);
+                    const barPct = h ? Math.round((h.total_minor / group.peak) * 100) : 0;
                     return (
                       <div key={hour} className="eod-report-hour-bar-row" aria-label={
                         h
@@ -988,6 +1057,8 @@ export default function EodReportScreen() {
                       </div>
                     );
                   })}
+                    </div>
+                  ))}
                 </div>
               )}
             </Card>

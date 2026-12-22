@@ -904,8 +904,11 @@ export interface DailySummaryRow {
 }
 
 /** A row in the sales-by-hour breakdown. */
+/** One hour's takings in ONE currency (HOURLY-EXPORT-MIXED-CURRENCY-01). */
 export interface SalesByHourRow {
   hour: number;
+  /** ISO-4217 code — rows are one per (hour, currency), never a mixed sum. */
+  currency: string;
   total_minor: number;
   sale_count: number;
 }
