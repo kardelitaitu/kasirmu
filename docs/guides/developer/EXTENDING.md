@@ -1,14 +1,14 @@
 <!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 1 minor) · Supersedes the 2026-10-11 stamp below, kept verbatim. Re-derived against the tree this pass.
      MAJOR — §3.2's endpoint map was missing the three ADR-66 topology routes, which are live in the router and already declared in the OpenAPI spec:
-     `topology_plan_handler` (`crates/kasirmu-api/src/routes/topology.rs:423`) behind `POST /api/v1/topology/plan`,
-     `topology_publish_handler` (`crates/kasirmu-api/src/routes/topology.rs:556`) behind `POST /api/v1/topology/publish`,
+     `topology_plan_handler` (`crates/kasirmu-api/src/routes/topology.rs:452`) behind `POST /api/v1/topology/plan`,
+     `topology_publish_handler` (`crates/kasirmu-api/src/routes/topology.rs:598`) behind `POST /api/v1/topology/publish`,
      `topology_pull_handler` (`crates/kasirmu-api/src/routes/topology.rs:883`) behind `GET /api/v1/topology/revisions/pull`.
      Found by diffing every route literal in `crates/kasirmu-api/src/lib.rs` against the table's rows — the cheap check the section itself recommends and evidently nobody runs.
      This is the SECOND occurrence of one class: the `memos` routes drifted the same way in 2026-09 and the note under the table says so. The note now records the repeat.
-     Wrote the three rows from the handlers, not from the spec: the Pro+ gate is `check_tenant_multi_store_eligibility` (`crates/kasirmu-api/src/routes/topology.rs:311`),
-     the kill switch is `is_topology_web_authoring_disabled` (`crates/kasirmu-api/src/routes/topology.rs:271`),
-     shadow mode is `is_topology_shadow_mode_active` (`crates/kasirmu-api/src/routes/topology.rs:290`),
-     and the conflict code `topology_revision_conflict` is a real 409 carrying `current_revision` (`crates/kasirmu-api/src/routes/topology.rs:690`).
+     Wrote the three rows from the handlers, not from the spec: the Pro+ gate is `check_tenant_multi_store_eligibility` (`crates/kasirmu-api/src/routes/topology.rs:340`),
+     the kill switch is `is_topology_web_authoring_disabled` (`crates/kasirmu-api/src/routes/topology.rs:308`),
+     shadow mode is `is_topology_shadow_mode_active` (`crates/kasirmu-api/src/routes/topology.rs:326`),
+     and the conflict code `topology_revision_conflict` is a real 409 carrying `current_revision` (`crates/kasirmu-api/src/routes/topology.rs:747`).
      MINOR — §2.1 named the pre-rebrand alias as THE production origin. `LICENSE_API_URL` (`website/wrangler.toml:67`) is `https://license.kasir.mu`; both names answer (probed this pass, HTTP 200 on `/api/v1/health` for each), and the runbook's service table already calls one canonical and the other an alias. The line now leads with the canonical name.
      VERIFIED AND LEFT ALONE — §1's Tauri-IPC tuple (527 distinct / 510 desktop / 437 tablet / 420 both, re-measured independently this pass by parsing both `generate_handler!` blocks).
      VERIFIED AND LEFT ALONE — `kasir` as the CLI binary name (`crates/kasirmu-cli/Cargo.toml:11`).
