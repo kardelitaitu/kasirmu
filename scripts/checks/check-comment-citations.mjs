@@ -504,17 +504,23 @@ function selfTest() {
 
 /**
  * The recorded size of the UNRESOLVABLE set, and the ratchet that keeps it from
- * growing. Measured 2026-12-22: **117** citations whose target the resolver cannot
- * turn into a path -- 79 an ambiguous basename (`lib.rs` alone has 40 candidates)
+ * growing. Measured 2026-12-22: **116** citations whose target the resolver cannot
+ * turn into a path -- 78 an ambiguous basename (`lib.rs` alone has 40 candidates)
  * and 38 naming nothing this tree has. None is a finding; all are ungraded, and the
  * count is where a regression hides: round 73 watched it grow to 152 from a
  * concurrent commit, with nothing to say so.
+ *
+ * The heuristic that looked like it would clear this bucket was measured and does
+ * not work -- see CITE-AMBIGUOUS-HEURISTIC-01 in the register before proposing one:
+ * 1 of 6 same-crate candidates was the right referent, and no directory-qualified
+ * target has a unique suffix (the same `pos/checkout.rs` path exists in both the
+ * bridge and the tablet app). Each row here needs a human read.
  *
  * LOWER this whenever a citation is qualified or marked, and carry the new number
  * here. RAISE it only with the reason beside the number -- a raise without one is
  * exactly the drift this line exists to stop.
  */
-const UNRESOLVED_BASELINE = 117;
+const UNRESOLVED_BASELINE = 116;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with
