@@ -49,12 +49,7 @@ pub(crate) fn run_sale_list(store: &Store<'_>) -> Result<()> {
             SaleStatus::Completed => "done",
             SaleStatus::Voided => "voided",
         };
-        let date_str = s.created_at.as_str();
-        let date_str = if date_str.len() > 10 {
-            &date_str[..10]
-        } else {
-            date_str
-        };
+        let date_str = sale_date_prefix(s.created_at.as_str());
         println!(
             "{:<40} {:>10} {:>6}  {:>10}  {}",
             s.id, total_str, s.line_count, status_str, date_str
@@ -62,6 +57,20 @@ pub(crate) fn run_sale_list(store: &Store<'_>) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// The display prefix of a sale's `created_at` for the list view.
+///
+/// The column is free-form TEXT (not a constrained timestamp), so `&s[..10]`
+/// PANICKED on any row whose tenth BYTE falls inside a multibyte character —
+/// `abcdefgh1é9` crashed the whole `sale list` command with exit 101. Take up
+/// to ten characters (the same visual width for ASCII RFC-3339 values, and
+/// never a mid-codepoint split for the rest).
+pub(crate) fn sale_date_prefix(created_at: &str) -> &str {
+    match created_at.char_indices().nth(10) {
+        Some((byte_idx, _)) => &created_at[..byte_idx],
+        None => created_at,
+    }
 }
 
 /// Print one sale (text or JSON).

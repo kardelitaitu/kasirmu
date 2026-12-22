@@ -1097,3 +1097,16 @@ fn customer_spent_formats_minor_units_using_the_stored_currency() {
     // and the value is still reported as minor units with its code.
     assert_eq!(format_customer_spent(12345, "US"), "12345 US");
 }
+
+// ── CLI-SALE-LIST-UTF8-SLICE-01: `created_at` is free-form TEXT ─────
+
+#[test]
+fn sale_list_date_prefix_never_panics_on_a_multibyte_boundary() {
+    // "abcdefgh1é9": byte 10 falls INSIDE 'é' (bytes 9..11), which made the
+    // retired `&date_str[..10]` panic the whole `sale list` command.
+    assert_eq!(sale_date_prefix("abcdefgh1é9"), "abcdefgh1é");
+    // Ordinary RFC-3339 rows keep the YYYY-MM-DD prefix.
+    assert_eq!(sale_date_prefix("2026-12-22T11:00:00.000Z"), "2026-12-22");
+    assert_eq!(sale_date_prefix("2026-12-22"), "2026-12-22");
+    assert_eq!(sale_date_prefix(""), "");
+}
