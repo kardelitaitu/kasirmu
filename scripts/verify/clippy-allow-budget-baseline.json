@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "package": "kasirmu-core",
+  "scope": "crates/kasirmu-core/src/",
+  "dedupe": "lint,file,line,column",
+  "counts": {
+    "clippy::case_sensitive_file_extension_comparisons": 2,
+    "clippy::cast_possible_truncation": 15,
+    "clippy::cast_possible_wrap": 14,
+    "clippy::cast_precision_loss": 31,
+    "clippy::cast_sign_loss": 13,
+    "clippy::doc_markdown": 539,
+    "clippy::format_push_string": 23,
+    "clippy::if_not_else": 1,
+    "clippy::implicit_hasher": 2,
+    "clippy::items_after_statements": 46,
+    "clippy::match_same_arms": 39,
+    "clippy::match_wildcard_for_single_variants": 6,
+    "clippy::missing_errors_doc": 850,
+    "clippy::missing_panics_doc": 1,
+    "clippy::must_use_candidate": 194,
+    "clippy::needless_pass_by_value": 11,
+    "clippy::similar_names": 15,
+    "clippy::too_many_lines": 43,
+    "clippy::unnecessary_wraps": 1,
+    "clippy::unreadable_literal": 28,
+    "clippy::used_underscore_binding": 14,
+    "clippy::wildcard_imports": 16
+  },
+  "total_diagnostics": 1904,
+  "unique_locations": 1871
+}
