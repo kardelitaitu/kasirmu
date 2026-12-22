@@ -7326,6 +7326,44 @@ reproduction, and fails against the unconditional SQL it replaced; say so rather
 a single-connection harness can produce the interleave. Verified: `db::purchase_orders` 37/37,
 `db::stock_counts` 27/27.
 
+## `BILL-LINE-TAX-EVEN-SPLIT-01` — the pre-checkout bill divided the tax by the line COUNT (FIXED 2026-12-22 round 97, `26bedb384`)
+
+**Where.** `ui/src/features/sales/payment/completedSale.ts::buildPreCheckoutBillReceipt`, the
+per-line `taxAmount` it stamped onto every cart line:
+`{ minorUnits: Math.round(taxAmount.minor_units / cartLines.length), currency: cartCurrency }`.
+Both call sites are live: `ui/src/features/tables/TableManagementScreen.tsx:704` and
+`ui/src/features/sales/PosScreen.tsx:1081` — the dining-table bill/check printed before payment.
+
+**Why it is a defect.** Two failures from one expression, both measured before the fix:
+- **Every line carried the same tax**, because the divisor was the line count rather than the
+  line's own gross. Measured: lines of 10_000 and 990_000 with 110_000 tax printed 55_000 each —
+  the coffee carried the laptop's tax, a 50x error on that line (its true share is 1_100).
+- **The column did not sum to the printed total.** Measured: 1_000 tax over three equal lines is
+  333 + 333 + 333 = **999**, while the same receipt printed `tax: 1_000` three lines above. One
+  minor unit vanished per bill, and a customer who adds the column up finds the discrepancy.
+
+**Fix.** `ui/src/features/sales/payment/receiptTaxAllocation.ts::allocateProportionally` — shares
+proportional to each line's own gross, allocated by largest remainder so the shares sum EXACTLY to
+the printed tax, with ties broken toward the later line so equal weights reproduce the last-row rule
+`./splitDistribution.ts` already documents. The multiplication and division happen in BigInt (a 9e15
+bill times a 1e7 weight is 9e22, which a Number cannot hold exactly), and a non-monetary weight is
+treated as zero rather than throwing, because this runs inside the bill-print path where a throw means
+no bill at all. The column is still omitted per line when the tax is 0.
+
+**Tests.** `receiptTaxAllocation.test.ts` pins the allocator directly (proportional share, exact sum,
+equal-weight last-row parity with `distributeEvenly`, all-zero weights, the 4_450_001/2 case that is
+past the float-safe range, non-monetary weights, empty/non-positive total). The two cases in
+`ui/src/__tests__/completedSale.test.ts` pin it from the rendered bill and were RED against the old
+expression first (`expected [1100, 108900]`, received `[55000, 55000]`; sum `999` vs `1000`).
+Verified: `npx vitest run` → 846 files, 13_482 passed, 3 skipped, 1 todo; `npm run typecheck` and
+`npm run lint` clean.
+
+**Sibling checked, not fixed.** `buildCompletedSaleReceipt` takes each line's tax from the
+`completedSale.lines[i].tax_amount` read-back instead of inventing one, so it does not share this
+defect — but it pairs the cart line and the read-back line POSITIONALLY, which is the original
+behaviour of both copies it was extracted from and is worth revisiting if a short read-back ever
+lands out of order.
+
 ## PROMO-CLAMP-CEILING — a promotion cannot drive the payable total below zero (`VERIFIED 2026-12-22`, added 2026-12-22 round 30)
 
 **Status: VERIFIED, no defect.**

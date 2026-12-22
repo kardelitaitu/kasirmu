@@ -3444,3 +3444,14 @@ Next unit: hunt where the round-95/96 sweeps found no gate at all — the UI sid
 `check-write-transactions.py` or the core-size ratchet, and `ui/src/features/sales/payment/` is where
 money strings are parsed and rounded. Concretely: prove or refute that every `parseMinorUnits` call site
 passes a currency-derived exponent, then pick the first one that does not.
+
+### Round 97 (2026-12-22) — bill line tax was an even split
+
+`buildPreCheckoutBillReceipt` divided the tax by the line COUNT: wrong per line, and the column missed
+the printed total by the residue. Fixed in `26bedb384` with a largest-remainder allocator; both halves
+pinned from the rendered bill. Full UI suite 846 files / 13 482 passed.
+
+Next unit: the completed-sale receipt's POSITIONAL pairing (`completedSale?.lines?.[i]` against
+`cartLines[i]`, `completedSale.ts`) — a short or reordered read-back attaches one line's tax to another.
+Prove or refute that the read-back order is guaranteed to match the cart order; if it is not, make the
+pairing explicit rather than positional.

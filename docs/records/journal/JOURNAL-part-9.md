@@ -6570,3 +6570,20 @@ be a 100x money bug, so it is worth knowing it is absent.
 **Backup onto its own source split the store.** `Store::backup` rotates the old destination to generation 1 and renames the snapshot over it; when the destination is the live database, the open connection keeps writing to the retired inode while readers open the new file. `destination_is_source` now refuses the live path (canonicalized, so `./live.db` and symlinks too) before writing. RED: both tests returned `Ok(())`; GREEN 21/21 in the recovery module. Commit `082f77b33`.
 
 **Restore's same-path guard was textual.** `candidate == db_path` let `./live.db` through, and the restore snapshotted the live DB, deleted its WAL and renamed a copy over itself. `same_file` canonicalizes both sides; RED tests assert the live bytes are unchanged and no pre-restore snapshot appears. Commit `a2b3a8778`.
+
+## Round 97 (2026-12-22, ~23:35 +07) — the bill split its tax by the line count
+
+`BILL-LINE-TAX-EVEN-SPLIT-01`, found by taking round 96's hand-off into the UI payment surface and
+asking what each printed number is derived from. `buildPreCheckoutBillReceipt` stamped every line with
+`Math.round(totalTax / lineCount)`: a 10_000 and a 990_000 line with 110_000 tax both printed 55_000
+(the coffee carrying the laptop's tax), and 1_000 tax over three equal lines summed to 999 against a
+printed 1_000. Both measured, both now pinned.
+
+`26bedb384`: new `receiptTaxAllocation.ts::allocateProportionally` (largest remainder, BigInt, ties to
+the later line so equal weights match `distributeEvenly`), wired into the bill. Red first: the two new
+cases in `ui/src/__tests__/completedSale.test.ts` failed against the old expression before the module
+existed. Full UI suite after: 846 files, 13_482 passed.
+
+The sibling is not defective and I checked rather than assumed: `buildCompletedSaleReceipt` reads each
+line's tax from the sale read-back, so it never invents a share. Its positional pairing of cart line and
+read-back line is recorded in the register as worth a look, not as a finding.
