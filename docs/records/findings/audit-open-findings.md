@@ -1079,6 +1079,18 @@ deeper than a `key: |` / `key: >` line is text, never a step. Proven by the self
 `a name: line inside a run block is not a declared step`, which dies the moment that skip is
 removed, beside a case proving a quoted step name still resolves (59 ok / 0 failed).
 
+**End-to-end, not just unit fixtures.** Driving the real manifest through the rule with one
+record's `ci.steps` extended by a bogus name returns exactly one finding -- `gate 'ftl-orphans':
+ci.steps names 'Bogus step name', but no step in dev-ci.yml#i18n carries that name` -- and the
+unmutated record returns none.
+
+**The bare-pair leg was measured for mechanical fill and refused it.** Of the 72 active records
+that name a `ci` job with no `ci.steps`, only 2 carry a `self_test` naming a script path, and
+neither resolves to a single step in its job (one matches several); the other 71 name no script
+at all. There is therefore no trustworthy field to derive 70 step names from, and writing
+guesses into the manifest would manufacture exactly the false coverage this section is about.
+That leg stays a manual pass over 72 records, not a script.
+
 **Still open from GI-5:** the second half of its own text is unchanged — `verify-ftl-orphans.py`
 `--staged-only` has no CI representation by construction (CI runs `--self-test` and `--census`,
 `dev-ci.yml:332, 339`). GI-5 stays OPEN; this note records that its most checkable leg can no
