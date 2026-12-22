@@ -6958,3 +6958,20 @@ clippy `-D warnings` + rustfmt clean.
 **Residual.** The provisioning gate (`open_db`) still creates the file before any SQL runs, so a *failed* migration still leaves an empty file rather than a
 removed one; `migrate` has the same shape and was left alone.
 
+## CHECKOUT-BLIND-ON-LEGACY-STOCK-01 — availability read `stock_summary` only, so a store whose stock lived in the legacy table listed it and refused to sell it (`CLOSED 2026-12-22`, landed in `36cbd5688`, added 2026-12-22 round 20)
+
+**Evidence (measured 2026-12-22).** `stock_at_locations` (`crates/kasirmu-core/src/db/sales_checkout.rs:22-60`) read
+`SELECT COALESCE(qty, 0) FROM stock_summary …` and nothing else, while the product list COALESCEs onto legacy `inventory.qty`
+(`products_crud.rs:60`) and `adjust_stock_at_location_with_reason` reads through `legacy_aware_location_qty`
+(`products_stock_adjusting/adjust.rs:102`). With one `inventory` row (qty 5) and no `stock_summary` rows — the shape `kasir seed-demo` writes
+(65 products, 35 inventory rows, 0 summary rows, measured on `/tmp/r20/sd2.db`) — the availability read returned **0**: the till shows a shortfall
+for stock the catalog says the store owns.
+
+**Fix (`36cbd5688`).** At the canonical default location the read now routes through `legacy_aware_location_qty`; other locations keep the
+summary-only read, because legacy `inventory` holds ONE aggregate row per product and applying it at every route location would multiply the
+same quantity. Evidence: `availability_sees_stock_that_only_the_legacy_table_holds` failed `left: 0, right: 5` before the fix and passes after;
+`db::sales` 202 passed, `db::products` 163 passed; clippy `-D warnings` + rustfmt clean.
+
+**Residual.** The route-order fallback means a legacy store attributes its whole aggregate to the default location — the same documented guess
+`legacy_aware_location_qty` already makes and logs. Not changed here.
+
