@@ -847,3 +847,27 @@ fn statutory_tax_rate_bps_unmapped_returns_none() {
         None
     );
 }
+
+#[test]
+fn load_active_market_profile_propagates_a_rail_decode_failure() {
+    // A rail row exists and is enabled, but its `rail_code` holds an invalid
+    // UTF-8 BLOB (a TEXT-affinity column keeps a BLOB as a BLOB). The pre-fix
+    // body dropped the `String` decode error with `filter_map(Result::ok)` and
+    // returned a profile whose whitelist silently omitted the rail. The read
+    // failure must propagate instead.
+    let conn = crate::migrations::fresh_db();
+    profile_seed(&conn);
+    conn.execute_batch(
+        "INSERT INTO local_payment_methods
+             (id, tenant_id, scope_type, scope_id, rail_code, label, is_enabled, parameters, created_at, updated_at)
+         VALUES ('lpm-bad', 'default', 'location', 'loc-profile', x'FF', 'Bad', 1, '{}',
+                 '2026-10-02T00:00:00.000Z', '2026-10-02T00:00:00.000Z')",
+    )
+    .unwrap();
+
+    let err = load_active_market_profile(&conn, "loc-profile").unwrap_err();
+    assert!(
+        matches!(err, crate::CoreError::Db(_)),
+        "a rail decode failure must fail the profile read, got: {err:?}"
+    );
+}
