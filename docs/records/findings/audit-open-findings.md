@@ -9381,6 +9381,24 @@ needs no change because the headline it already prints is now a real number.
 Sabotage: restoring the cross-currency sum (`breakdown.iter().map(total).sum()`) fails it with `left: 505000, right: 500000`.
 `kasirmu-bridge` **1640 passed / 0 failed**; clippy `--all-targets -D warnings` clean; `cargo fmt --check` clean.
 
+## `ASSIGNMENT-CORRUPT-RENDERS-AS-GLOBAL-01` — an unreadable assignment displayed as the widest scope (FIXED `c429ec74b`)
+
+The staff list reads a batched assignment map and renders `None` as global all/all (the
+documented legacy-user shape). The map OMITS rows whose scope columns cannot be read — so a
+row the gates DENY appeared to the admin as global access. Missing and unreadable are opposite
+facts; the display collapsed them into the more reassuring one.
+
+Fix: `list_assignments_map_with_corrupt` returns the map plus the unreadable ids, and
+`list_staff_scoped` renders those users through `assignment_dto_unreadable()` —
+`scope_mode = "unreadable"`, `scope_type = "unreadable"`, both `*_all` false, empty lists.
+Nothing about such a row renders as wider than it is. A later edit path cannot silently
+rewrite it either: `parse_scope_mode` rejects `"unreadable"` with a typed error.
+
+Evidence: `scoped_list_staff_marks_an_unreadable_assignment_as_such` — cashier's row corrupted
+through `PRAGMA ignore_check_constraints` reports `unreadable`, owner keeps `global`.
+Mutation-checked: with the branch removed the test fails `left: "global"`, i.e. the old lie.
+Core lib **3842 passed**; bridge lib **1646 passed**.
+
 ## `ASSIGNMENT-CORRUPT-BRANCH-SCOPE-WIDENS-01` — `!= "list"` meant "every branch" (FIXED `022fca359`)
 
 The same family as `ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01`, one layer down. `branches_all` and
@@ -9822,3 +9840,17 @@ equals the shell module name. `currencies` and `exchange_rates` are both served 
 
 `features` (552 lines) and `promotions` (233 lines) still duplicate `kasirmu_bridge::features` /
 `kasirmu_bridge::promotions`; port them the same way when unfrozen.
+
+## `CLI-SALE-STATUS-DONE-ALIAS-01` — `sale list` printed `done` but `sale update-status <id> done` refused it (FIXED 2026-12-23 `62d53e157`)
+
+**Defect.** `sale list` renders the short status word `done` for a completed sale, while `run_sale_update_status`
+accepted only `pending`, `active`, `completed`, `voided`. A user copying the word from the list got
+`Error: invalid status 'done'; expected one of: pending, active, completed, voided` (exit 1) for a status the CLI itself
+prints.
+
+**Fix.** `run_sale_update_status` normalises `done` to `completed` before `SaleStatus::from_stored_str`, and the refusal
+message names `completed (or done)`.
+
+**Proof.** `run_sale_update_status_accepts_the_done_alias_the_list_prints` (`crates/kasirmu-cli/src/commands_tests.rs`);
+binary probe `sale update-status s-active done` -> `Sale s-active status updated to Completed`, exit 0; `done ` with a
+trailing space still refused. CLI lib 210 passed; clippy clean.

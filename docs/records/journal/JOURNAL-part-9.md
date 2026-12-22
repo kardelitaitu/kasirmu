@@ -7489,3 +7489,15 @@ as org-wide. Core 3842. Commit `022fca359`.
 ## 2026-12-23 — round 9 (cont.): sale-line tax_rate FK on import
 
 `CLI-IMPORT-SALE-TAX-RATE-FK-01`. `sale_lines.tax_rate_id` references `tax_rates(id)`, which is not an exported arm; importing a package whose line named `tax-ppn-11` into a freshly migrated store died `FOREIGN KEY constraint failed`. The sales import arm now keeps a rate the target carries or nulls a dangling one and reports the count after commit. Test `kasirpkg_import_nulls_a_sale_line_tax_rate_the_target_store_lacks` (RED before, GREEN after); CLI lib 209 passed. Commit `d0977f277`.
+
+## 2026-12-23 — round 10: sale update-status done alias
+
+`CLI-SALE-STATUS-DONE-ALIAS-01`. `sale list` prints `done` but `sale update-status <id> done` failed with invalid status; the handler now maps `done` -> `completed` and the error names `completed (or done)`. Test `run_sale_update_status_accepts_the_done_alias_the_list_prints`; CLI lib 210 passed. Commit `62d53e157`.
+
+## 2026-12-23 — round 80: the list showed a denied row as org-wide
+
+`ASSIGNMENT-CORRUPT-RENDERS-AS-GLOBAL-01`. The batched map drops unreadable rows and `None`
+renders as global all/all, so a corrupt assignment looked like a promotion to whoever was
+reading the staff screen — while the gates deny it. The map now reports the unreadable ids and
+the DTO says `unreadable` with every scope flag false. Mutation-checked (`left: "global"`).
+Core 3842, bridge 1646. Commit `c429ec74b`.
