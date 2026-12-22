@@ -37,6 +37,7 @@ import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { isoDaysAgo, isoToday } from '@/features/analytics/analytics-data';
 import { DebtRemindersCard } from './DebtRemindersCard';
 import './DashboardScreen.css';
+import { joinPerCurrency, shareWithinCurrency, sumRowsByCurrency } from './dashboardCategoryTotals';
 
 echarts.use([
   BarChart, LineChart, PieChart, HeatmapChart,
@@ -371,7 +372,10 @@ function DashboardScreenContent() {
     // fill — read the theme foreground color into a concrete value here so it
     // only re-reads when the donut inputs change (not on every render).
     const fgColor = getComputedStyle(document.documentElement).getPropertyValue('--color-fg').trim() || '#111';
-    const total = categoryBreakdown.reduce((s, c) => s + c.total_minor, 0);
+    // Per currency, never one mixed number: rows are per (category, currency)
+    // (REP-06), so summing them under the workspace currency printed a total
+    // that added IDR minor units to USD minor units.
+    const categorySums = sumRowsByCurrency(categoryBreakdown);
     return {
       tooltip: { trigger: 'item' as const, valueFormatter: (val: unknown) => fmtCurrency(Number(val), currency, numLocale) },
       legend: { orient: 'vertical' as const, right: 0, top: 'middle', textStyle: { fontSize: 11 } },
@@ -384,8 +388,11 @@ function DashboardScreenContent() {
         emphasis: { label: { show: true, fontWeight: 'bold' } },
         data: categoryBreakdown.map((c) => ({ value: c.total_minor, name: c.category_name })),
       }],
-      graphic: total > 0 ? [{ type: 'text' as const, left: '24%', top: 'middle',
-        style: { text: fmtShort(total, currency, numLocale), textAlign: 'center' as const, fill: fgColor, fontSize: 14, fontWeight: 'bold' } }] : undefined,
+      graphic: categorySums.length > 0 ? [{ type: 'text' as const, left: '24%', top: 'middle',
+        style: {
+          text: joinPerCurrency(categorySums, (minor, code) => fmtShort(minor, code, numLocale)),
+          textAlign: 'center' as const, fill: fgColor, fontSize: 14, fontWeight: 'bold',
+        } }] : undefined,
     };
   }, [categoryBreakdown, currency, l10n, numLocale]);
 
@@ -571,9 +578,11 @@ function DashboardScreenContent() {
                   <span className="dashboard-category-detail-name">{selectedCategory}</span>
                   <span className="dashboard-category-detail-pct">
                     {(() => {
-                      const cat = categoryBreakdown.find((c) => c.category_name === selectedCategory);
-                      const total = categoryBreakdown.reduce((s, c) => s + c.total_minor, 0);
-                      return cat && total > 0 ? `${((cat.total_minor / total) * 100).toFixed(1)}%` : '';
+                      // Share WITHIN the category's own currency: dividing a USD
+                      // category by a total that also held IDR produced a
+                      // percentage of a sum in no currency at all.
+                      const pct = shareWithinCurrency(categoryBreakdown, selectedCategory);
+                      return pct === null ? '' : `${pct.toFixed(1)}%`;
                     })()}
                   </span>
                   <button type="button" className="dashboard-category-detail-clear" onClick={() => setSelectedCategory(null)}
