@@ -3651,3 +3651,89 @@ async fn daemon_telemetry_heartbeat_stress_queue_retry_intervals_and_metrics() {
         );
     }
 }
+
+// ── Auth-refresh retry: resume at the failed batch, never re-upload ────
+
+/// A 401 mid-backlog must retry the batches that had not completed. The old
+/// retry re-sent EVERY batch, so acknowledged items were uploaded again and
+/// counted a second time in `last_pushed` (the server's duplicate-id rejection
+/// keeps data correct, so the harm is wasted upload + a lying counter).
+#[tokio::test]
+async fn push_retry_after_401_resends_only_the_unfinished_batches() {
+    use crate::test_helpers::spawn_scripted_auth_server;
+
+    let (server_url, state) = spawn_scripted_auth_server().await;
+    let db = setup_db();
+    let db_clone = db.clone();
+    let url = server_url.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        Settings::set_sync_enabled(&conn, true).unwrap();
+        Settings::set_sync_server_url(&conn, &url).unwrap();
+        for i in 0..5 {
+            // ~4 KB payloads: with the 64 KiB transport budget that is two items
+            // per batch, so five items make THREE batches and the 401 lands on
+            // the second one.
+            store
+                .enqueue_offline(
+                    "settings.update",
+                    &format!(r#"{{"key":"k{i}","value":"{}"}}"#, "x".repeat(4000)),
+                )
+                .unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    let daemon = SyncDaemon::with_interval(Duration::from_millis(100));
+    daemon.start(db.clone()).await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let pushes = state.pushes.lock().unwrap().len();
+        let pending = daemon.status().await.pending_count;
+        if pushes >= 4 && pending == 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "daemon never drained the backlog (pushes={pushes}, pending={pending})"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let pushes = state.pushes.lock().unwrap().clone();
+    assert_eq!(pushes.len(), 4, "one 401 plus two retried batches");
+    assert_eq!(
+        state.tokens.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the key is refreshed exactly once"
+    );
+
+    // No item may be uploaded twice by a SUCCESSFUL request. The 401'd request
+    // never landed, so its items legitimately repeat in the retry — that is the
+    // resume working. An acknowledged batch appearing again would mean the old
+    // send-everything behaviour.
+    let rejected = state.rejected.lock().unwrap().clone();
+    let accepted: Vec<&String> = pushes
+        .iter()
+        .zip(rejected.iter())
+        .filter(|(_, was_rejected)| !**was_rejected)
+        .flat_map(|(ids, _)| ids.iter())
+        .collect();
+    let distinct: std::collections::HashSet<&String> = accepted.iter().copied().collect();
+    assert_eq!(
+        accepted.len(),
+        distinct.len(),
+        "an acknowledged item was re-uploaded by the retry: {pushes:?}"
+    );
+    assert_eq!(
+        distinct.len(),
+        5,
+        "every queued item reached the server once"
+    );
+
+    daemon.stop().await;
+    wait_for_stopped(&daemon).await;
+}

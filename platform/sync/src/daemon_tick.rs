@@ -133,6 +133,11 @@ struct PushRunOutcome {
     /// than pattern-matching on message text. Later failures are only logged —
     /// a repeat is rarely the new information.
     error: Option<SyncError>,
+    /// Index of the batch whose REQUEST failed (transport-level), when one did.
+    /// The auth-refresh retry resumes at this batch: earlier batches are
+    /// already committed and counted, so re-sending them would re-upload
+    /// acknowledged items and make `pushed` count them twice.
+    failed_at: Option<usize>,
 }
 
 /// Push one cycle's backlog as a sequence of independently-committed batches.
@@ -177,6 +182,7 @@ async fn push_batches(
     let mut run = PushRunOutcome {
         pushed: 0,
         error: None,
+        failed_at: None,
     };
     let total_batches = batches.len();
     for (idx, batch) in batches.into_iter().enumerate() {
@@ -213,6 +219,7 @@ async fn push_batches(
                 if run.error.is_none() {
                     run.error = Some(e);
                 }
+                run.failed_at = Some(idx);
                 break;
             }
         }
@@ -222,6 +229,9 @@ async fn push_batches(
 
 /// ADR sync-auth-hardening P1/P4: refresh the persisted API key and retry
 /// the push exactly once after an `AuthExpired` rejection.
+///
+/// `batches` are the batches that had NOT completed (the caller resumes at the
+/// failed index), so acknowledged items are never re-uploaded or double-counted.
 ///
 /// `batches` must already be split (see [`push_batches`]). Returns
 /// `(pushed, error)`: `pushed` counts the outcomes accepted by the retry's
@@ -441,8 +451,14 @@ pub(super) async fn run_tick(
                     // An explicit `invalid_token` is a config problem and must
                     // not be masked by a refresh.
                     if let SyncError::AuthExpired = e {
+                        // Resume at the batch whose request failed: the batches
+                        // before it committed and were counted, so re-sending
+                        // them would re-upload acknowledged items and add them
+                        // to `pushed` a second time.
+                        let resume_at = run.failed_at.unwrap_or(0);
+                        let remaining: Vec<_> = batches.into_iter().skip(resume_at).collect();
                         let (retry_pushed, retry_err) =
-                            push_retry_after_auth_refresh(db, cfg, batches).await;
+                            push_retry_after_auth_refresh(db, cfg, remaining).await;
                         // Batches before the failing one are already committed
                         // and counted, so the retry ADDS to `pushed` — it never
                         // replaces it (that would drop acknowledged items).
