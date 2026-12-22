@@ -8144,8 +8144,11 @@ into one number stamped with a single currency — a wrong total, not a styling 
   currency (`salesReportPrint.ts`); see `REPORT-PRINT-SUMMED-CURRENCIES-01`.
 - `ui/src/features/analytics/analytics-data.ts:643-647` buckets by day only; `RevenueCard.tsx:27,39` and
   `RevenueTrendChart.tsx:26` then sum the buckets into a workspace-currency KPI.
+- `ui/src/features/reports/DashboardScreen.tsx` — FIXED in round 110 (`b9c8a10a2`): the category donut's centre
+  total sums per currency and the selected-category share divides by its own currency's total
+  (`dashboardCategoryTotals.ts::sumRowsByCurrency` / `shareWithinCurrency`).
 - `ui/src/features/analytics/cards/PaymentsCard.tsx:29`,
-  `DashboardScreen.tsx:356,374,388`, `DailyTotalWidget.tsx:53,56`, `RevenueLineChartWidget.tsx:81-84,127-133`,
+  `DailyTotalWidget.tsx:53,56`, `RevenueLineChartWidget.tsx:81-84,127-133`,
   `CategoryPieChartWidget.tsx:122-129`, `HourlyHeatmapWidget.tsx:124-131`, `analytics-data.ts:447-477` and
   `:669-694` (AOV blended before `Math.round`), `DebtRemindersCard.tsx:93,108`.
 - Verified clean in the same pass: `ui/src/types/domain.ts`, `ui/src/features/reports/revenueTotals.ts`,
@@ -8166,6 +8169,9 @@ would change printed totals, so the list is recorded with file:line.
 **Proof.** `init_db_refuses_to_reseed_an_already_initialised_store` in `crates/kasirmu-cli/src/commands_tests.rs` — RED: the second run returned `Ok` and reset the name/currency; GREEN after, leaving both untouched. `cargo test -p kasirmu-cli --lib` → 193 passed; clippy clean; rustfmt clean.
 
 **Commit:** `be3dec251` — fix(cli): refuse to re-seed an already initialised store (2 files, +59).
+
+**Update (round 110):** `DashboardScreen.tsx` no longer belongs on this list — the category donut and the
+selected-category share are per-currency now (`b9c8a10a2`).
 
 **Update (round 108):** `TopItemsCard.tsx` no longer belongs on this list —
 `REPORT-ROW-FORMAT-WORKSPACE-CURRENCY-01` fixed it by formatting each row with `fmtIn(row.currency)`.

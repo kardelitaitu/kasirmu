@@ -6800,3 +6800,20 @@ a single-currency period is unchanged. The decision lives in a tested pure modul
 A process note worth keeping: my first attempt ran `prettier --write` on the screen and reformatted 757 lines of
 a file nobody had touched — I restored it from `HEAD` and re-applied the edit surgically (36/23 lines). Formatting
 a file you are not otherwise rewriting turns a reviewable diff into noise, and the restore was cheap.
+
+## Round 110 (2026-12-23, ~00:45 +07) — the donut that added rupiah to dollars
+
+I had written down "the header still shows `revenueTotals[0]` as the total" as the next unit; reading the render
+refuted it — `SalesReportScreen.tsx:601-603` already joins every currency, so the header was never wrong. The
+screen that *is* wrong is the dashboard's category donut: rows are per `(category, currency)`
+(`CategoryBreakdownRow.currency`, `ui/src/api/reports.ts:96-104`), and the centre total reduced them into one
+number formatted in the workspace currency — IDR 100 000 + USD 5 000 rendered as one "Rp 105K".
+
+The centre total now sums per currency and joins the labels (`sumRowsByCurrency` / `joinPerCurrency`), and the
+selected-category share divides by its own currency's total (`shareWithinCurrency`) instead of a mixed
+denominator that produced 24.7% where 25% was the truth. Both live in a tested pure module; the discriminating
+case asserts that the old mixed denominator gives a different answer, so the test cannot pass by arithmetic
+coincidence. `fix(ui)` `b9c8a10a2`, 146/6, 6 tests green, typecheck and eslint clean.
+
+Lesson: verify the assumption before the next unit — the first ten minutes of this round were spent refuting my
+own previous note, which is cheaper than fixing a non-defect.
