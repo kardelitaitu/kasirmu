@@ -2682,3 +2682,106 @@ fn partial_refund_recipe_sale_restores_proportional_ingredient_stock() {
         "partial refund of 1 dish must restore exactly 10 ingredient units"
     );
 }
+
+// ── Exponent hardening: a 3-exponent currency through the refund guard.
+//    The over-refund bound compares MINOR units against the sale's own total,
+//    so a rescale anywhere in this path would loosen or tighten it silently.
+
+fn kwd() -> Currency {
+    "KWD".parse().unwrap()
+}
+
+fn kwd_price(minor: i64) -> Money {
+    Money {
+        minor_units: minor,
+        currency: kwd(),
+    }
+}
+
+fn seed_completed_kwd_sale(conn: &Connection) {
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+            ('kwd-p1', 'DINAR', 'Dinar', 1234, 'KWD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO stock_summary (item_id, location_id, qty) VALUES
+            ('kwd-p1', '01926b3a-0000-7000-8000-000000000001', 0)
+            ON CONFLICT(item_id, location_id) DO UPDATE SET qty = 0;
+         INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at,
+                            deduction_locations) VALUES
+            ('kwd-sale-1', 1234, 'KWD', 1, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+             '{\"version\":1,\"lines\":[{\"sale_line_id\":\"kwd-sl-1\",\"sku\":\"DINAR\",\"deductions\":[{\"location_id\":\"01926b3a-0000-7000-8000-000000000001\",\"qty\":1}]}]}');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES
+            ('kwd-sl-1', 'kwd-sale-1', 'DINAR', 1, 1234, 1234, 'KWD', 1);",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_three_exponent_refund_stays_in_minor_units_and_credits_stock() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_completed_kwd_sale(&conn);
+
+    let refund = Refund::new(
+        "kwd-sale-1",
+        kwd_price(1234),
+        "full refund",
+        "",
+        "user-1",
+        vec![crate::RefundLine::new(
+            "kwd-sl-1",
+            "DINAR",
+            1,
+            kwd_price(1234),
+            kwd_price(1234),
+        )],
+    );
+    s.create_refund(&refund).unwrap();
+
+    let (total, currency): (i64, String) = conn
+        .query_row(
+            "SELECT total_minor, currency FROM refunds WHERE sale_id = 'kwd-sale-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(total, 1234, "1.234 KWD must be stored as 1234 minor units");
+    assert_eq!(currency, "KWD");
+
+    let refunded = s.total_refunded_for_sale("kwd-sale-1").unwrap();
+    assert_eq!(refunded.minor_units, 1234);
+    assert_eq!(refunded.currency, kwd());
+    assert_eq!(
+        foundation::money::format_minor(refunded.minor_units, kwd()),
+        "1.234"
+    );
+
+    let credited: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 'kwd-p1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(credited, 1, "the refunded unit must return to stock");
+
+    // The over-refund guard is a MINOR-unit bound against the sale total; a
+    // second full refund must still be refused in this currency.
+    let second = Refund::new(
+        "kwd-sale-1",
+        kwd_price(1),
+        "again",
+        "",
+        "user-1",
+        vec![crate::RefundLine::new(
+            "kwd-sl-1",
+            "DINAR",
+            1,
+            kwd_price(1),
+            kwd_price(1),
+        )],
+    );
+    assert!(
+        s.create_refund(&second).is_err(),
+        "a sale refunded in full cannot be refunded again"
+    );
+}
