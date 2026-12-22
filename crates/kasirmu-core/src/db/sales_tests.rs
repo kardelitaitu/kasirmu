@@ -3486,6 +3486,52 @@ fn void_sale_credits_back_to_original_deduction_source() {
     assert_eq!(loaded.status, SaleStatus::Voided);
 }
 
+/// A multi-tenant file must freeze the sale's OWN tenant's cost.
+///
+/// `UNIQUE (tenant_id, sku)` (the 20260831 per-tenant unique rebuild) makes two
+/// tenants' identical SKU legal in one file, and `insert_sale_line` is handed the
+/// sale's tenant — but the product lookup filtered on `sku` alone, so the FIRST
+/// row the planner returned won. There was no ORDER BY either, so which tenant's
+/// cost got frozen was whichever row the b-tree yielded, and the margin was
+/// permanently attributed to the wrong tenant. The PG writer filters by tenant
+/// (`crates/kasirmu-api/src/pg/sales.rs`), so the two layers disagreed as well.
+#[test]
+fn a_multi_tenant_file_freezes_the_cost_of_the_sale_s_own_tenant() {
+    let conn = fresh();
+    let s = store(&conn);
+    // Same sku, two tenants, different costs. 'default' sorts/inserts first, so
+    // a sku-only lookup can only ever find its 1200.
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type, cost_minor, tenant_id) \
+         VALUES ('prod-cost-a', 'LATTE', 'House Latte', 500, 'USD', 'retail', 1200, 'default')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type, cost_minor, tenant_id) \
+         VALUES ('prod-cost-b', 'LATTE', 'House Latte', 500, 'USD', 'retail', 2500, 'tenant-b')",
+        [],
+    )
+    .unwrap();
+
+    let sale = make_single_line_sale("LATTE", 1, 500);
+    s.create_sale_for_tenant(&sale, "tenant-b")
+        .expect("create_sale_for_tenant");
+
+    let frozen: Option<i64> = conn
+        .query_row(
+            "SELECT cost_minor FROM sale_lines WHERE sale_id = ?1",
+            rusqlite::params![sale.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        frozen,
+        Some(2500),
+        "tenant-b's sale must freeze tenant-b's cost (2500), never the first row's (1200)"
+    );
+}
+
 #[test]
 fn void_pending_sale_with_recipe_restores_ingredient_stock() {
     let conn = fresh();

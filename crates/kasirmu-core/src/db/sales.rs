@@ -234,9 +234,19 @@ fn insert_sale_line(
     // `products.cost_minor` is `NOT NULL DEFAULT 0` — 0 means "cost not
     // set". Normalize it to NULL so an unset snapshot can never shadow a
     // later-set product cost in the reporting COALESCE fallback.
+    // Tenant-scoped, like the PG writer (`crates/kasirmu-api/src/pg/sales.rs`):
+    // `UNIQUE (tenant_id, sku)` lets two tenants hold the same SKU in one file,
+    // and a sku-only lookup froze whichever row the planner returned first — no
+    // ORDER BY, so the wrong tenant's cost could be snapshotted for good. The
+    // ordering keeps a file written before tenancy working (a same-tenant row
+    // always wins; a legacy file with only a foreign-tenant row still resolves
+    // rather than losing its cost) while making the choice deterministic.
     let (cost_minor, product_id, product_name, category_id) = match tx.query_row(
-        "SELECT cost_minor, id, name, category_id FROM products WHERE sku = ?1",
-        params![line.sku],
+        "SELECT cost_minor, id, name, category_id FROM products \
+          WHERE sku = ?1 \
+          ORDER BY (tenant_id = ?2) DESC, id \
+          LIMIT 1",
+        params![line.sku, tenant_id],
         |row| {
             Ok((
                 row.get::<_, i64>(0)?,
