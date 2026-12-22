@@ -164,145 +164,21 @@ pub async fn export_sales_by_hour(
 }
 
 // ── EOD (End-of-Day) Report ──────────────────────────────────────
-
-#[derive(Debug, Serialize)]
-/// Eodreport.
-pub struct EodReport {
-    /// Total Sales.
-    pub total_sales: i64,
-    /// Total Revenue.
-    pub total_revenue: i64,
-    /// ISO-4217 currency code.
-    pub currency: String,
-    /// Payment Breakdown.
-    pub payment_breakdown: Vec<PaymentBreakdown>,
-    /// Void Count.
-    pub void_count: i64,
-    /// Void Total.
-    pub void_total: i64,
-    /// Discount Count.
-    pub discount_count: i64,
-    /// Discount Total.
-    pub discount_total: i64,
-    /// Hourly Breakdown.
-    pub hourly_breakdown: Vec<SalesByHourRow>,
-}
-
-#[derive(Debug, Serialize)]
-/// Paymentbreakdown.
-pub struct PaymentBreakdown {
-    /// Method.
-    pub method: String,
-    /// Count.
-    pub count: i64,
-    /// Total amount in minor currency units.
-    pub total: i64,
-}
-
-/// The currency a mixed-currency EOD sheet headlines.
-///
-/// Mirrors the desktop bridge's rule (`EOD-MIXED-CURRENCY-SUM-01`): the
-/// currency with the LARGEST completed-sales total wins, and an exact tie falls
-/// to the alphabetically first code so the choice is deterministic rather than
-/// query-order dependent. A store that trades one currency gets that currency
-/// back and nothing changes. An empty day keeps the historical "USD" default.
-fn headline_currency(daily: &[DailySummaryRow]) -> String {
-    use std::collections::BTreeMap;
-
-    let mut totals: BTreeMap<&str, i64> = BTreeMap::new();
-    for row in daily {
-        *totals.entry(row.currency.as_str()).or_default() += row.total_minor;
-    }
-    totals
-        .iter()
-        .max_by(|(a_code, a_total), (b_code, b_total)| {
-            a_total.cmp(b_total).then_with(|| b_code.cmp(a_code))
-        })
-        .map(|(code, _)| (*code).to_string())
-        .unwrap_or_else(|| "USD".into())
-}
+//
+// ONE shape, ONE builder. The tablet used to carry its own copies of both the
+// DTO and the aggregation; the copy drifted (it summed currencies until round
+// 89, EOD-MOBILE-MIXED-CURRENCY-SUM-01). Both shells now re-export the bridge's
+// types and call `kasirmu_bridge::history::build_eod_report`, so the tablet
+// sheet cannot disagree with the desktop sheet again.
+pub use kasirmu_bridge::history::{EodReport, PaymentBreakdown};
 
 /// Fetch the full EOD (End-of-Day) report for today.
 #[command]
 pub async fn export_eod_report(state: State<'_, AppState>) -> Result<EodReport, AppError> {
     let db = state.db.lock().await;
-    let store = Store::new(&db);
-
-    let daily = store.export_daily_summary()?;
-    let hourly = store.export_sales_by_hour()?;
-
-    // C5b: every money figure below comes from a Store query that shares ONE
-    // day definition with export_daily_summary above - the store-local business
-    // date (REP-03), completed sales only. They used to be built here from bare
-    // date(created_at) = date('now') clauses, which is the UTC day even for a
-    // +07:00 store, so the header and the body of one sheet could describe two
-    // different days. Mirrors the desktop bridge (C5).
-    let breakdown = store.export_eod_breakdown()?;
-    let voids = store.export_eod_voids()?;
-
-    // MIXED-CURRENCY GUARD (mirror of the bridge's
-    // EOD-MIXED-CURRENCY-SUM-01 repair): a sheet cannot add a USD sale to an
-    // IDR sale, so every headline figure below is the FIRST sale's currency's
-    // slice, and the other currencies are simply not claimed. Before this,
-    // `total_revenue` summed all currencies and the payment breakdown carried
-    // one row per (method, currency) with no currency label.
-    let currency = headline_currency(&daily);
-
-    // Payment breakdown - the same rows the totals are summed from, in the
-    // headline currency only.
-    let payment_rows: Vec<PaymentBreakdown> = breakdown
-        .iter()
-        .filter(|r| r.currency == currency)
-        .map(|r| PaymentBreakdown {
-            method: r.payment_method.clone(),
-            count: r.sale_count,
-            total: r.total_minor,
-        })
-        .collect();
-
-    // Discount stats - a slice of the same completed sales, so discount_total
-    // is bounded by total_revenue by construction.
-    let discount_count: i64 = breakdown
-        .iter()
-        .filter(|r| r.currency == currency)
-        .map(|r| r.discount_count)
-        .sum();
-    let discount_total: i64 = breakdown
-        .iter()
-        .filter(|r| r.currency == currency)
-        .map(|r| r.discount_total_minor)
-        .sum();
-
-    let total_sales = daily.iter().filter(|r| r.currency == currency).count() as i64;
-    let total_revenue: i64 = daily
-        .iter()
-        .filter(|r| r.currency == currency)
-        .map(|r| r.total_minor)
-        .sum();
-    let void_count: i64 = voids
-        .iter()
-        .filter(|v| v.currency == currency)
-        .map(|v| v.void_count)
-        .sum();
-    let void_total: i64 = voids
-        .iter()
-        .filter(|v| v.currency == currency)
-        .map(|v| v.void_total_minor)
-        .sum();
-
+    let report = kasirmu_bridge::history::build_eod_report(&db)?;
     drop(db);
-
-    Ok(EodReport {
-        total_sales,
-        total_revenue,
-        currency,
-        payment_breakdown: payment_rows,
-        void_count,
-        void_total,
-        discount_count,
-        discount_total,
-        hourly_breakdown: hourly,
-    })
+    Ok(report)
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
@@ -456,90 +332,10 @@ pub async fn export_eod_report_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<EodReport, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::REPORTS_EXPORT).await?;
-    let conn_arc = state.resolve_store(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
-
-    let daily = store.export_daily_summary()?;
-    let hourly = store.export_sales_by_hour()?;
-
-    // C5b: every money figure below comes from a Store query that shares ONE
-    // day definition with export_daily_summary above - the store-local business
-    // date (REP-03), completed sales only. They used to be built here from bare
-    // date(created_at) = date('now') clauses, which is the UTC day even for a
-    // +07:00 store, so the header and the body of one sheet could describe two
-    // different days. Mirrors the desktop bridge (C5).
-    let breakdown = store.export_eod_breakdown()?;
-    let voids = store.export_eod_voids()?;
-
-    // MIXED-CURRENCY GUARD (mirror of the bridge's
-    // EOD-MIXED-CURRENCY-SUM-01 repair): a sheet cannot add a USD sale to an
-    // IDR sale, so every headline figure below is the FIRST sale's currency's
-    // slice, and the other currencies are simply not claimed. Before this,
-    // `total_revenue` summed all currencies and the payment breakdown carried
-    // one row per (method, currency) with no currency label.
-    let currency = headline_currency(&daily);
-
-    // Payment breakdown - the same rows the totals are summed from, in the
-    // headline currency only.
-    let payment_rows: Vec<PaymentBreakdown> = breakdown
-        .iter()
-        .filter(|r| r.currency == currency)
-        .map(|r| PaymentBreakdown {
-            method: r.payment_method.clone(),
-            count: r.sale_count,
-            total: r.total_minor,
-        })
-        .collect();
-
-    // Discount stats - a slice of the same completed sales, so discount_total
-    // is bounded by total_revenue by construction.
-    let discount_count: i64 = breakdown
-        .iter()
-        .filter(|r| r.currency == currency)
-        .map(|r| r.discount_count)
-        .sum();
-    let discount_total: i64 = breakdown
-        .iter()
-        .filter(|r| r.currency == currency)
-        .map(|r| r.discount_total_minor)
-        .sum();
-
-    let total_sales = daily.iter().filter(|r| r.currency == currency).count() as i64;
-    let total_revenue: i64 = daily
-        .iter()
-        .filter(|r| r.currency == currency)
-        .map(|r| r.total_minor)
-        .sum();
-    let void_count: i64 = voids
-        .iter()
-        .filter(|v| v.currency == currency)
-        .map(|v| v.void_count)
-        .sum();
-    let void_total: i64 = voids
-        .iter()
-        .filter(|v| v.currency == currency)
-        .map(|v| v.void_total_minor)
-        .sum();
-
-    drop(db);
-
-    Ok(EodReport {
-        total_sales,
-        total_revenue,
-        currency,
-        payment_breakdown: payment_rows,
-        void_count,
-        void_total,
-        discount_count,
-        discount_total,
-        hourly_breakdown: hourly,
-    })
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::history::export_eod_report_scoped(&ctx, &session_token)
+        .await
+        .map_err(Into::into)
 }
 
 /// Stamp a DJP-approved NSFP onto a completed sale.

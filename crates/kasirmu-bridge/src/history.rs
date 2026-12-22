@@ -482,7 +482,11 @@ pub async fn export_eod_report_scoped(
 }
 
 /// Shared business logic for building an EOD report from a connection.
-fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeError> {
+///
+/// `pub` since the 2026-12-23 shell-parity repair: the tablet's unscoped
+/// `export_eod_report` used to carry its own copy of this builder, and the copy
+/// drifted (it summed currencies until round 89). One builder, two shells.
+pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeError> {
     let store = Store::new(db);
 
     // C5: every money figure below comes from a `Store` query that shares ONE

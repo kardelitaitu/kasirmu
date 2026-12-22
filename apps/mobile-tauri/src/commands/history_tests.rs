@@ -261,6 +261,11 @@ fn eod_report_debug() {
         discount_count: 10,
         discount_total: 25000,
         hourly_breakdown: vec![],
+        receivable_collections_count: 0,
+        receivable_collections_total: 0,
+        receivable_breakdown: vec![],
+        totals_by_currency: vec![],
+        mixed_currency: false,
     };
     let d = format!("{report:?}");
     assert!(d.contains("100"));
@@ -283,6 +288,11 @@ fn eod_report_serialize() {
         discount_count: 5,
         discount_total: 10000,
         hourly_breakdown: vec![],
+        receivable_collections_count: 0,
+        receivable_collections_total: 0,
+        receivable_breakdown: vec![],
+        totals_by_currency: vec![],
+        mixed_currency: false,
     };
     let json = serde_json::to_value(&report).unwrap();
     assert_eq!(json["total_sales"], 50);
