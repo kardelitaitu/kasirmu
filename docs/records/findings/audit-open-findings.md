@@ -8005,3 +8005,37 @@ proven RED without the floors (`CHECK constraint failed: qty >= 0`).
 `a_forged_negative_movement_against_stocked_inventory_keeps_the_stock` pins the healed sibling
 shape (50 survives a `-999999` movement). `casirmu-core` 3,802 passed / 1 ignored, clippy
 `-D warnings` clean.
+
+## PULL-CURSOR-POISON-01 — one unparseable delivery stamp blinded a tenant's entire pull stream (`FIXED 2026-12-22`, found 2026-12-22 round 39)
+
+**Status: FIXED** in `d786b79b9` — measured, fixed, regressed.
+
+**Defect.** The pull cursor is `(created_at, id)` compared as TEXT, and
+`restamp_against_mark` (`apps/cloud-server/src/sync_store.rs:253`) kept any
+`created_at` that did not parse as RFC 3339 verbatim (`clamp_future_stamp` only parses
+to clamp FUTURE stamps). A device can push an item whose envelope stamp is
+`"not-a-timestamp"` or `"zzz"` — the wire is not a validator — and that row becomes
+`MAX(created_at)` for the tenant (`sync_store/tenant.rs:161`): every real RFC 3339 stamp
+sorts BELOW `"zzz"` as text, so `WHERE created_at > $since` returns nothing for every
+peer, permanently, until the row is deleted. A second variant: a non-parseable MARK
+(the already-poisoned high-water) made `stamp_after` fall back to `Utc::now()`, which
+rendered a stamp still sorting below the mark, so each later batch was stored and never
+delivered — the poison compounded.
+
+**Blast radius.** Every device in the tenant loses all pull delivery (sales, refunds,
+settings, stock movements). Cloud-side, nothing fails: the push answers `Accepted` and
+the row is durable. Only the absence of effects on terminals surfaces it.
+
+**Fix.** An unparseable envelope stamp is relay metadata with no business meaning the
+server can honour (every applier reads `payload.created_at`), so it is REPLACED:
+`stamp_after(previous)` when a mark exists, otherwise one tick below the delivery
+ceiling. A mark that does not parse is treated as no mark, so a batch is never stamped
+below it. Existing poisoned rows still need an out-of-band repair; the guard stops new
+ones.
+
+**Regression test.** `restamp_replaces_a_malformed_stamp_instead_of_storing_it`,
+`restamp_places_a_malformed_stamp_after_a_valid_mark`,
+`restamp_treats_a_malformed_mark_as_no_mark` (`apps/cloud-server/src/sync_store_tests.rs`);
+each proven RED by removing the corresponding branch (stamp parse → 2 fail; mark
+sanitisation → 1 fail). `kasirmu-cloud` 437 passed / 46 ignored, clippy `-D warnings`
+clean.
