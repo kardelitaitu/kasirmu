@@ -45,7 +45,7 @@ fn apply(conn: &rusqlite::Connection) -> Store<'_> {
 #[test]
 fn applied_refund_audit_row_carries_a_chain_hash() {
     let conn = setup();
-    let store = apply(&conn);
+    apply(&conn);
 
     let (rows, hash): (i64, String) = conn
         .query_row(
