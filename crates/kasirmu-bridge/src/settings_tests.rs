@@ -2386,6 +2386,114 @@ async fn hw_legacy_settings_seed_a_missing_row() {
     );
 }
 
+/// The pre-ADR #22 migration deletes the legacy settings keys, and its own
+/// comment scopes that to "after successful migration" — but nothing checked
+/// that the migration succeeded.
+///
+/// The three writes are: the JSON profile file, the canonical
+/// `hardware_profiles` row, and then the five legacy `settings` keys. The first
+/// two are best-effort (`warn!` and carry on), so the cleanup ran even when BOTH
+/// had failed — and with the row and the file absent, those keys were the only
+/// copy of the terminal's printer and scanner configuration. One failed
+/// migration therefore reset a POS terminal's hardware settings to defaults,
+/// permanently, with a `warn!` as the only trace.
+///
+/// The canonical row is what makes the cleanup safe: once it exists the keys are
+/// redundant. The test makes that write impossible with a CHECK the row cannot
+/// satisfy, which is the shape a disk-full or locked-database failure takes for
+/// the caller — the migration did not land, so the keys must survive.
+#[tokio::test]
+async fn hw_failed_migration_keeps_the_legacy_keys() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = crate::testing::TestBridge::new().with_terminal_id("t-legacy-keep");
+    let ctx = tb.ctx();
+
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('printer.device_path', '/only/copy')",
+            [],
+        )
+        .unwrap();
+        // Readable-but-empty, and impossible to write: the read path still works,
+        // the canonical INSERT cannot.
+        conn.execute_batch(
+            "DROP TABLE hardware_profiles;
+             CREATE TABLE hardware_profiles (
+               terminal_id TEXT PRIMARY KEY,
+               profile_json TEXT NOT NULL,
+               schema_version INTEGER NOT NULL CHECK (schema_version < 0),
+               updated_at TEXT NOT NULL);",
+        )
+        .unwrap();
+    }
+
+    let got = get_hardware_settings(&ctx, &base).await.unwrap();
+    assert_eq!(
+        got.printer_device_path, "/only/copy",
+        "the caller still reads the legacy value on this pass"
+    );
+
+    let conn = ctx.db.lock().await;
+    let survived: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'printer.device_path'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap();
+    assert_eq!(
+        survived.as_deref(),
+        Some("/only/copy"),
+        "a migration that did not reach the canonical row must leave the only copy of the \
+         setting in place — deleting it resets the terminal's printer to defaults"
+    );
+}
+
+/// The other direction of the gate: once the canonical row lands, the legacy keys
+/// ARE removed, so `hw_failed_migration_keeps_the_legacy_keys` cannot be satisfied
+/// by simply never cleaning up.
+#[tokio::test]
+async fn hw_successful_migration_removes_the_legacy_keys() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = crate::testing::TestBridge::new().with_terminal_id("t-legacy-gone");
+    let ctx = tb.ctx();
+
+    {
+        let conn = ctx.db.lock().await;
+        for (key, value) in [
+            ("printer.connection", "usb"),
+            ("printer.device_path", "/from/legacy"),
+            ("printer.paper_size", "80mm"),
+            ("scanner.device_id", "scan-1"),
+            ("scanner.input_mode", "keyboard"),
+        ] {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, value],
+            )
+            .unwrap();
+        }
+    }
+
+    let got = get_hardware_settings(&ctx, &base).await.unwrap();
+    assert_eq!(got.printer_device_path, "/from/legacy");
+
+    let conn = ctx.db.lock().await;
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM settings WHERE key IN ('printer.connection', 'printer.device_path', 'printer.paper_size', 'scanner.device_id', 'scanner.input_mode')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        remaining, 0,
+        "a landed row makes the legacy keys redundant — they must be removed"
+    );
+}
+
 /// TODO 4e: a present but unreadable row does NOT fall back to the file — the row
 /// stays authoritative, and the caller gets defaults instead of a superseded file.
 #[tokio::test]

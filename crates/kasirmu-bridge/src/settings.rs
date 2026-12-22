@@ -383,33 +383,45 @@ pub async fn get_hardware_settings(
             "failed to save migrated hardware settings to JSON — will retry"
         );
     }
-    if let Err(e) = conn.execute(
+    // Whether the canonical row landed gates the cleanup below: the JSON file is a
+    // convenience copy, not the authority (`hw_db_row_wins_over_json_file`), so a
+    // failed DB write means the migration did NOT happen.
+    let canonical_row_written = match conn.execute(
         "INSERT OR REPLACE INTO hardware_profiles (terminal_id, profile_json, schema_version, updated_at)
          VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
         rusqlite::params![&terminal_id, &json, profile.schema_version],
     ) {
-        tracing::warn!(
-            terminal_id = %terminal_id,
-            error = %e,
-            "failed to save migrated hardware settings to DB — will retry next read"
-        );
-    }
-
-    // Clean up old SQLite keys after successful migration.
-    let hw_keys = [
-        "printer.connection",
-        "printer.device_path",
-        "printer.paper_size",
-        "scanner.device_id",
-        "scanner.input_mode",
-    ];
-    for key in hw_keys {
-        if let Err(e) = Settings::remove(&conn, key) {
+        Ok(_) => true,
+        Err(e) => {
             tracing::warn!(
-                key,
+                terminal_id = %terminal_id,
                 error = %e,
-                "failed to remove orphaned SQLite hardware setting"
+                "failed to save migrated hardware settings to DB — will retry next read"
             );
+            false
+        }
+    };
+
+    // Clean up old SQLite keys after successful migration — gated on the row. The
+    // keys are the only copy of these settings; deleting them after a failed write
+    // reset the terminal's printer and scanner to defaults with a `warn!` as the
+    // only trace. Keeping them means the next read retries the migration.
+    if canonical_row_written {
+        let hw_keys = [
+            "printer.connection",
+            "printer.device_path",
+            "printer.paper_size",
+            "scanner.device_id",
+            "scanner.input_mode",
+        ];
+        for key in hw_keys {
+            if let Err(e) = Settings::remove(&conn, key) {
+                tracing::warn!(
+                    key,
+                    error = %e,
+                    "failed to remove orphaned SQLite hardware setting"
+                );
+            }
         }
     }
 
