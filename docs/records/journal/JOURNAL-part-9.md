@@ -6817,3 +6817,21 @@ coincidence. `fix(ui)` `b9c8a10a2`, 146/6, 6 tests green, typecheck and eslint c
 
 Lesson: verify the assumption before the next unit — the first ten minutes of this round were spent refuting my
 own previous note, which is cheaper than fixing a non-defect.
+
+## Round 111 (2026-12-23, ~00:49 +07) — the daily total that added rupiah to dollars
+
+Refuted my own next-unit note first: `loadAov` (`ui/src/features/analytics/analytics-data.ts:678-700`) already
+sums per raw `(bucket, currency)` key, rounds once, and returns true range totals so the KPI is weighted — the
+double-rounding I predicted is not there.
+
+The real member was `DailyTotalWidget`. Its rows are one per SALE, each with its own currency
+(`DailySummaryRow.currency`, `ui/src/api/sales.ts:897-904`), and it reduced all of them into one number stamped
+with `summary[0].currency`. Proven RED by reverting the render in place: the widget printed **"Rp 105.000"** for
+IDR 100 000 + USD 5 000. It now joins one label per currency.
+
+One regression caught by the existing suite, worth recording: my first version skipped blank-currency rows (the
+right rule for report rows, where the code is authoritative), which made `falls back to USD when currency is
+empty string` fail — real money was being dropped to satisfy a naming rule. The widget now attributes a blank
+code to the day's first real currency (USD when there is none), and the shared helper keeps skipping blanks so
+the reports callers stay strict. `fix(ui)` `309f87d39`, 13 widget tests + 6 helper tests green, typecheck and
+eslint clean.

@@ -3604,3 +3604,22 @@ Next unit: `REPORT-MIXED-CURRENCY-SUMS-01` still lists the analytics cards and w
 each needs the bucket-or-convert ruling, which is the owner's. A non-money alternative for the next round: the
 `analytics-data.ts:669-694` AOV blends before `Math.round`, which is a pure double-rounding defect independent of
 the currency ruling (per-currency AOVs rounded, then averaged, ≠ the average rounded once).
+
+### Round 111 — REPORT-MIXED-CURRENCY-SUMS-01 (DailyTotalWidget member fixed)
+
+**Refuted first:** round 110's "next unit" (AOV double rounding at `analytics-data.ts:669-694`) does not exist —
+`loadAov` sums per raw `(bucket, currency)` key before rounding and returns `total_minor` / `total_orders` for
+the weighted KPI. Someone fixed it before me; the register entry should not be trusted as a to-do list without a read.
+
+**Fixed (`309f87d39`):** `DailyTotalWidget` — rows are one per sale with their own currency
+(`ui/src/api/sales.ts:897-904`); the widget reduced them into one number stamped with `summary[0].currency`.
+RED proof (render reverted in place) printed "Rp 105.000" for IDR 100 000 + USD 5 000. Now per currency via the
+shared `ui/src/utils/moneyByCurrency.ts` (which absorbed the round-110 helpers so the sales feature no longer
+imports from `features/reports`). Blank-currency rows are attributed to the day's first real code — the existing
+suite caught that skipping them silently dropped money.
+
+Next unit: the analytics cards still on the list (`PaymentsCard.tsx:29`, `RevenueLineChartWidget.tsx:81-84,127-133`,
+`CategoryPieChartWidget.tsx:122-129`, `HourlyHeatmapWidget.tsx:124-131`, `DebtRemindersCard.tsx:93,108`,
+`analytics-data.ts:447-477`) mostly need the bucket-or-convert ruling, BUT the ones that merely SUM rows already
+carrying a currency have the same plain answer as the last three rounds: group per currency and label each group.
+Triage each with one read: if the surface reduces `currency`-bearing rows, it is fixable without the ruling.
