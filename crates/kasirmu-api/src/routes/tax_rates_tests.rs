@@ -240,6 +240,82 @@ async fn create_tax_rate_refuses_a_rate_above_the_device_ceiling() {
 }
 
 /// The update door shares the same bound as the create door.
+/// The update arm has the same post-commit stamp as the create arm, and the same
+/// lie when it fails: `update_tax_rate_scoped` commits its own transaction, then
+/// the hub-authored `rounding_mode` is written with `warn!`-and-carry-on, and the
+/// route answers 200 either way. The operator sets a mode, the hub says OK, and
+/// the branch keeps rounding by its own preference.
+///
+/// The trigger is `BEFORE UPDATE OF rounding_mode` on purpose: a plain
+/// `BEFORE UPDATE ON tax_rates` would also catch the store's own UPDATE and
+/// prove nothing about the stamp. The assertions are the rollback, not just the
+/// status — a 500 that left the rename behind would be a different bug.
+#[tokio::test]
+async fn update_tax_rate_fails_when_the_mode_stamp_fails_and_reverts_the_row() {
+    let app_state = state();
+    let created = create_tax_rate(
+        State(app_state.clone()),
+        HeaderMap::new(),
+        Extension(claims(None)),
+        Json(body()),
+    )
+    .await
+    .into_response();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let bytes = to_bytes(created.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let id = json["id"].as_str().expect("created id").to_owned();
+
+    {
+        let db = app_state.db.lock().await;
+        db.execute_batch(
+            "CREATE TRIGGER refuse_mode_stamp BEFORE UPDATE OF rounding_mode ON tax_rates
+             BEGIN SELECT RAISE(ABORT, 'mode refused'); END;",
+        )
+        .unwrap();
+    }
+
+    let update = UpdateTaxRateRequest {
+        name: "VAT 12%".into(),
+        rate_bps: 1200,
+        is_default: true,
+        is_inclusive: false,
+        legal_entity_id: None,
+        location_id: None,
+        effective_from: None,
+        effective_to: None,
+        rounding_mode: Some("truncate".into()),
+    };
+    let response = update_tax_rate(
+        State(app_state.clone()),
+        HeaderMap::new(),
+        Extension(claims(None)),
+        axum::extract::Path(id.clone()),
+        Json(update),
+    )
+    .await
+    .into_response();
+    assert_eq!(
+        response.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "a mode that did not land must not be reported as saved"
+    );
+
+    let db = app_state.db.lock().await;
+    let (name, mode): (String, String) = db
+        .query_row(
+            "SELECT name, coalesce(rounding_mode, '') FROM tax_rates WHERE id = ?1",
+            rusqlite::params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        name, "VAT 10%",
+        "the failed stamp must roll the rename back, not report 500 over a committed edit"
+    );
+    assert_eq!(mode, "", "the row must keep the mode it had");
+}
+
 #[tokio::test]
 async fn update_tax_rate_refuses_a_rate_above_the_device_ceiling() {
     let app_state = state();

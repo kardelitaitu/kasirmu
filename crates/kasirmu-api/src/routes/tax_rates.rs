@@ -416,7 +416,16 @@ pub async fn update_tax_rate(
     }
 
     let db = state.db.lock().await;
-    if let Err(e) = check_scope_target_sqlite(&db, tenant_id, &write.scope) {
+    // One transaction over the ownership check, the update and the mode stamp —
+    // the same reason as the create arm: `update_tax_rate_scoped` commits before
+    // it returns, so a stamp that failed afterwards could only be reported over a
+    // row that already changed. Every early return drops `tx`, which is the
+    // rollback. `_in_tx` exists for exactly this (round 87's create-arm split).
+    let tx = match db.unchecked_transaction() {
+        Ok(tx) => tx,
+        Err(e) => return store_error_response(CoreError::Internal(format!("tax rate tx: {e}"))),
+    };
+    if let Err(e) = check_scope_target_sqlite(&tx, tenant_id, &write.scope) {
         return store_error_response(e);
     }
     // The hub shares one database: the row must belong to THIS tenant before
@@ -426,7 +435,7 @@ pub async fn update_tax_rate(
     // above. `.unwrap_or(None)` mapped every `rusqlite::Error` to `None`, so a
     // broken query failed this comparison and the caller was told the tax rate
     // does not exist -- while it does, and the database is the thing failing.
-    let owner: Option<String> = match db.query_row(
+    let owner: Option<String> = match tx.query_row(
         "SELECT tenant_id FROM tax_rates WHERE id = ?1 AND is_active = 1",
         rusqlite::params![id],
         |row| row.get(0),
@@ -443,8 +452,8 @@ pub async fn update_tax_rate(
         });
     }
 
-    let store = Store::new(&db);
-    match store.update_tax_rate_scoped(
+    match Store::update_tax_rate_scoped_in_tx(
+        &tx,
         &id,
         &body.name,
         body.rate_bps,
@@ -458,7 +467,7 @@ pub async fn update_tax_rate(
             // boundary-validated in resolve_write, and '' is a no-op that
             // leaves the column at its store-preference default.
             if let Some(mode) = body.rounding_mode.as_deref().filter(|m| !m.is_empty())
-                && let Err(e) = db.execute(
+                && let Err(e) = tx.execute(
                     "UPDATE tax_rates SET rounding_mode = ?1 WHERE id = ?2",
                     rusqlite::params![mode, id],
                 )
@@ -467,8 +476,16 @@ pub async fn update_tax_rate(
                     tenant_id = tenant_id,
                     tax_rate_id = %id,
                     error = %e,
-                    "failed to stamp rounding_mode on tax rate — hub-authored mode may not reach branches"
+                    "failed to stamp rounding_mode on tax rate — rolling the update back"
                 );
+                return store_error_response(CoreError::Internal(format!(
+                    "stamping rounding_mode on tax rate {id} failed: {e}"
+                )));
+            }
+            if let Err(e) = tx.commit() {
+                return store_error_response(CoreError::Internal(format!(
+                    "committing tax rate {id} failed: {e}"
+                )));
             }
             (StatusCode::OK, Json(rate)).into_response()
         }
