@@ -7161,3 +7161,17 @@ the same day it landed. A signature test with a frozen clock is a test that ages
 **Lesson.** The freshness check is not about the HMAC; it is about the difference between "authentic" and "current". Every
 webhook verifier needs both, and the pair of tests (fresh passes, correctly-signed-but-stale fails) is the cheapest way to
 keep them together.
+
+## Round 133 — registering a terminal you do not own (2026-12-23)
+
+`CLOUD-TERMINAL-HIJACK-01`. `sync_terminals` keyed its upsert on the bare `terminal_id` and updated `tenant_id` and
+`secret_hash` unconditionally. Registering an id another tenant owns therefore moved that row into the caller's tenant and
+replaced the victim's secret — the victim's next client-credentials mint 401'd, and the attacker held a terminal whose JWT
+carried the victim's id. Gated only by the single global operator key, which is open when `OZ_ADMIN_KEY` is unset.
+
+Both stores now make the update conditional on the row belonging to the same tenant (`IS` in SQLite,
+`IS NOT DISTINCT FROM` in PG, so legacy NULL-tenant rows still rotate), and zero rows changed returns **409
+`terminal_id_in_use`**. The same tenant rotating its own secret still works — pinned in the same test.
+
+**Lesson.** `ON CONFLICT` answers "the row exists"; it says nothing about "and it is yours". Every upsert keyed on a
+client-supplied identifier needs the ownership predicate in the SQL, not in a comment.

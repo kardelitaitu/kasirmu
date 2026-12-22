@@ -3827,3 +3827,8 @@ from a frozen date to `now`. Cloud suite 443 passed (+3 +2).
 
 **Cloud queue still open:** sale reads unscoped under inert RLS; missing tenant claim → `"default"`; terminal-hijack upsert;
 XFF-keyed mint throttle; read gate fails open.
+
+## Round 133 — terminal hijack closed (`e1271dd14`)
+
+**Fixed.** `CLOUD-TERMINAL-HIJACK-01` on both stores (SQLite + PG): ownership predicate in the upsert, 409 on a foreign id,
+same-tenant rotation preserved. API 393 + cloud 443 passed.

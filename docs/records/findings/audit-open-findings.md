@@ -8975,7 +8975,10 @@ already read `None` as "difference 0", so completion was the inconsistent half.
    `routes/tokens.rs:324-329`) and every reader coalesces it to the literal `"default"`
    (`sync_api.rs:536,679,844,1024`, `routes/{memos,products,sales,plans}.rs`), which `terminals.rs:149-161` lets anyone
    register as an ordinary tenant id. Absent scope becomes granted scope.
-3. `CLOUD-TERMINAL-HIJACK-01` (MED) — `sync_terminals` upserts `ON CONFLICT(terminal_id)` rewriting `tenant_id` and the
+3. `CLOUD-TERMINAL-HIJACK-01` (MED) — FIXED 2026-12-23 (`e1271dd14`): both stores now update only when the row already
+   belongs to the same tenant (`IS` / `IS NOT DISTINCT FROM`, so legacy NULL rows still rotate) and answer **409
+   `terminal_id_in_use`** otherwise, instead of rebinding the row and replacing its secret. (Was:) `sync_terminals`
+   upserts `ON CONFLICT(terminal_id)` rewriting `tenant_id` and the
    secret (`routes/terminals.rs:196-204`, `pg/terminals.rs:41-47`); `admin_key_authorised` returns `true` when
    `OZ_ADMIN_KEY` is unset (`routes/tokens.rs:101-134`).
 4. `CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01` (MED) — FIXED 2026-12-23 (`818bab213`): Square now enforces the same ±300 s
