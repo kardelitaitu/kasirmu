@@ -9032,3 +9032,13 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 **Same round, the rustdoc gate (step 12).** `RUSTDOCFLAGS="-D warnings"` was red for two crate-private intra-doc links: one introduced by round 67's public `validate_sale_charges` doc (`sales_crud.rs:105`, pointing at private `validate_sale_money`) and one pre-existing in `crates/kasirmu-core/src/db/tax/scopes.rs:89` pointing at `pub(crate) Store::create_user_in_tx`. Both became plain code spans; `cargo doc --workspace --no-deps` with `-D warnings` is now rc 0 (`174abe17d`'s neighbours: `8ce0e77e9`, `c2294d0fb`).
 
 **Matrix state after the fixes.** Steps 1-58 PASS with the PG container up (earlier runs died at 12 and 59). Step 59 then stopped on `kasirmu-core db::purchase_orders::tests::po_cannot_be_marked_received_without_receiving`, which belongs to another lane's **uncommitted** `purchase_orders.rs` work in this shared tree — not a HEAD defect and not touched here.
+
+## CLI-INVENTORY-ZERO-DELTA-01 — `inventory adjust SKU 0` wrote a zero-delivery movement and reported success (FIXED `a51204c74`)
+
+**Defect.** `run_inventory_adjust` accepted `delta == 0`, wrote a zero-delta `stock_movements` row, printed `Stock restocked for SKU (delta: +0) — new qty: N` and exited 0 — a hand adjustment that changes nothing, indistinguishable from a real one in the ledger.
+
+**Fix.** The handler refuses a zero delta before opening the store write: `inventory adjust needs a non-zero delta for <sku> (positive restocks, negative removes); got 0 — nothing was changed`.
+
+**Proof.** `run_inventory_adjust_zero_delta_is_refused` (`crates/kasirmu-cli/src/commands_tests.rs`) — RED: the handler returned `Ok(())` and wrote a movement; GREEN after, qty unchanged and movement count unchanged. `cargo test -p kasirmu-cli --lib` → 197 passed; clippy clean; binary run exits 1 with the message.
+
+**Commit:** `a51204c74` — fix(cli): refuse a zero-delta inventory adjustment.

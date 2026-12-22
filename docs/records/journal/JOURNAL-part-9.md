@@ -7128,3 +7128,7 @@ declared them required, so the client computed `short_qty` from `undefined`.
 
 **Lesson.** Two functions implementing one domain verb that disagree about which columns a receipt writes is not a missing
 line — it is a missing invariant. The same test now walks both halves: the re-read row, and the wire the screen sees.
+
+## 2026-12-23 — CLI-INVENTORY-ZERO-DELTA-01 (`a51204c74`)
+
+`inventory adjust SKU 0` wrote a zero-delta stock movement and printed "Stock restocked … new qty: N" with exit 0. Refused up front in `run_inventory_adjust`; the test pins quantity and movement count unchanged. CLI lib 197 passed.
