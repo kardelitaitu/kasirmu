@@ -359,6 +359,48 @@ impl Store<'_> {
         sale_id: &str,
         total_minor: i64,
     ) -> Result<LoyaltyTransaction, CoreError> {
+        // The IPC earns against a caller-chosen sale and a caller-computed
+        // total. Points are stored value (100 points = 100 minor units when
+        // redeemed), so the total must come from the SALE ROW, not from the
+        // renderer: before this guard a renderer could name a 1.00 sale and
+        // pass `total_minor = 100_000`, earning 10,000 redeemable points
+        // (measured 2026-12-22, EAR-01). The completion path is unaffected:
+        // it calls `earn_points_with_conn` directly, where the total is the
+        // server-re-derived one.
+        let (sale_customer_id, sale_total_minor, sale_status): (Option<String>, i64, String) = self
+            .conn
+            .query_row(
+                "SELECT customer_id, total_minor, status FROM sales WHERE id = ?1",
+                params![sale_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound {
+                    entity: "sale",
+                    id: sale_id.to_owned(),
+                },
+                other => CoreError::Db(other),
+            })?;
+        if sale_customer_id.as_deref() != Some(customer_id) {
+            return Err(CoreError::Validation {
+                field: "customer_id",
+                message: "sale does not belong to this customer".into(),
+            });
+        }
+        if sale_status != "completed" {
+            return Err(CoreError::Validation {
+                field: "sale_id",
+                message: "points can only be earned on a completed sale".into(),
+            });
+        }
+        if total_minor != sale_total_minor {
+            return Err(CoreError::Validation {
+                field: "total_minor",
+                message: format!(
+                    "earn total {total_minor} does not match the sale total {sale_total_minor}"
+                ),
+            });
+        }
         let tx = self.conn.unchecked_transaction()?;
         match earn_points_with_conn(&tx, customer_id, sale_id, total_minor) {
             Ok(Some(t)) => {

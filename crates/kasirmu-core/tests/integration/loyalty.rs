@@ -104,7 +104,7 @@ fn create_account_nonexistent_customer_fails() {
 fn earn_points_bronze_tier_default_rate() {
     let conn = setup();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1", 1000);
+    seed_customer_sale(&conn, "sale-1", "cust-1", 1000);
 
     let txn = store(&conn).earn_points("cust-1", "sale-1", 1000).unwrap();
 
@@ -121,7 +121,7 @@ fn earn_points_bronze_tier_default_rate() {
 fn earn_points_silver_tier_higher_multiplier() {
     let conn = setup();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1", 1000);
+    seed_customer_sale(&conn, "sale-1", "cust-1", 1000);
 
     // Create account, then manually upgrade to Silver.
     store(&conn)
@@ -143,7 +143,7 @@ fn earn_points_silver_tier_higher_multiplier() {
 fn earn_points_gold_tier() {
     let conn = setup();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1", 2000);
+    seed_customer_sale(&conn, "sale-1", "cust-1", 2000);
 
     store(&conn)
         .get_or_create_loyalty_account("cust-1")
@@ -163,7 +163,7 @@ fn earn_points_gold_tier() {
 fn earn_points_platinum_tier() {
     let conn = setup();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1", 5000);
+    seed_customer_sale(&conn, "sale-1", "cust-1", 5000);
 
     store(&conn)
         .get_or_create_loyalty_account("cust-1")
@@ -183,7 +183,7 @@ fn earn_points_platinum_tier() {
 fn earn_points_too_small_fails() {
     let conn = setup();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1", 1);
+    seed_customer_sale(&conn, "sale-1", "cust-1", 1);
 
     // 1 * 10 / 100 * 1.0 = 0.1 → rounds to 0 → error.
     let err = store(&conn).earn_points("cust-1", "sale-1", 1).unwrap_err();
@@ -225,7 +225,7 @@ fn tier_auto_upgrades_when_lifetime_points_exceed_threshold() {
     .unwrap();
 
     // Earn 10 more points to cross a tier threshold.
-    seed_sale(&conn, "sale-cross", 100);
+    seed_customer_sale(&conn, "sale-cross", "cust-1", 100);
     store(&conn)
         .earn_points("cust-1", "sale-cross", 100)
         .unwrap();
@@ -242,7 +242,7 @@ fn tier_auto_upgrades_when_lifetime_points_exceed_threshold() {
 fn redeem_points_returns_discount_value() {
     let conn = setup();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1", 5000);
+    seed_customer_sale(&conn, "sale-1", "cust-1", 5000);
     // The redemption target sale must belong to the customer AND have a
     // total >= the redemption value (audit-open-findings: redemption cannot exceed the
     // sale total).
@@ -329,8 +329,8 @@ fn redeem_no_account_fails() {
 fn get_loyalty_account_includes_tier_and_transactions() {
     let conn = setup();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1", 1000);
-    seed_sale(&conn, "sale-2", 2000);
+    seed_customer_sale(&conn, "sale-1", "cust-1", 1000);
+    seed_customer_sale(&conn, "sale-2", "cust-1", 2000);
 
     store(&conn).earn_points("cust-1", "sale-1", 1000).unwrap();
 
@@ -420,8 +420,8 @@ fn list_loyalty_accounts_sorted_by_lifetime_points() {
     let conn = setup();
     seed_customer(&conn, "cust-1", "Alice");
     seed_customer(&conn, "cust-2", "Bob");
-    seed_sale(&conn, "sale-1", 1000);
-    seed_sale(&conn, "sale-2", 5000);
+    seed_customer_sale(&conn, "sale-1", "cust-1", 1000);
+    seed_customer_sale(&conn, "sale-2", "cust-2", 5000);
 
     store(&conn).earn_points("cust-1", "sale-1", 1000).unwrap();
     store(&conn).earn_points("cust-2", "sale-2", 5000).unwrap();

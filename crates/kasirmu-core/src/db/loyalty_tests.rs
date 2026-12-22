@@ -67,7 +67,7 @@ fn get_or_create_returns_existing() {
 fn earn_points_creates_transaction() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
     let txn = store(&conn).earn_points("cust-1", "sale-1", 1000).unwrap();
     assert_eq!(txn.txn_type, "earn");
     assert_eq!(txn.points, 100); // 1000 * 10 / 100 * 1.0
@@ -81,7 +81,7 @@ fn earn_points_creates_transaction() {
 fn earn_points_is_idempotent_for_replayed_sale() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
     let first = store(&conn).earn_points("cust-1", "sale-1", 1000).unwrap();
     let second = store(&conn).earn_points("cust-1", "sale-1", 1000).unwrap();
 
@@ -93,13 +93,31 @@ fn earn_points_is_idempotent_for_replayed_sale() {
 }
 
 #[test]
-fn earn_points_is_idempotent_even_when_replay_total_differs() {
+fn a_replayed_earn_with_a_different_total_is_refused() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
     let first = store(&conn).earn_points("cust-1", "sale-1", 1000).unwrap();
-    let second = store(&conn).earn_points("cust-1", "sale-1", 9999).unwrap();
 
+    // The sale row is the truth for the earn basis (EAR-01). A retry that
+    // claims a different total is a caller bug, and answering it with the
+    // earlier award would hide which number actually reached the ladder.
+    let err = store(&conn)
+        .earn_points("cust-1", "sale-1", 9999)
+        .unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "total_minor");
+            assert!(
+                message.contains("9999") && message.contains("1000"),
+                "{message}"
+            );
+        }
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+
+    // The identical retry stays idempotent.
+    let second = store(&conn).earn_points("cust-1", "sale-1", 1000).unwrap();
     assert_eq!(first.id, second.id);
     assert_eq!(first.points, second.points);
 }
@@ -130,7 +148,7 @@ fn update_tier_rejects_invalid_values() {
 fn earn_points_with_silver_multiplier() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
     // Create account first, then bump to Silver (1.25x multiplier).
     store(&conn)
         .get_or_create_loyalty_account("cust-1")
@@ -331,8 +349,8 @@ fn list_loyalty_accounts_ordered_by_points() {
     seed_customer(&conn, "cust-1", "Alice");
     seed_customer(&conn, "cust-2", "Bob");
     seed_customer(&conn, "cust-3", "Charlie");
-    seed_sale(&conn, "sale-1");
-    seed_sale(&conn, "sale-2");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 5000);
+    seed_sale_for_customer(&conn, "sale-2", Some("cust-2"), 10000);
 
     let s = store(&conn);
     // Create accounts
@@ -365,7 +383,7 @@ fn list_loyalty_accounts_empty() {
 fn earn_points_validation_zero_total() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 0);
     store(&conn)
         .get_or_create_loyalty_account("cust-1")
         .unwrap();
@@ -379,7 +397,7 @@ fn earn_points_validation_zero_total() {
 fn earn_points_small_total_rounds_to_one() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 9);
     store(&conn)
         .get_or_create_loyalty_account("cust-1")
         .unwrap();
@@ -397,7 +415,7 @@ fn earn_points_small_total_rounds_to_one() {
 fn earn_points_tiny_total_rounds_to_zero() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 4);
     store(&conn)
         .get_or_create_loyalty_account("cust-1")
         .unwrap();
@@ -411,7 +429,7 @@ fn earn_points_tiny_total_rounds_to_zero() {
 fn earn_points_no_integer_truncation_for_sub_dollar_amounts() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 155);
     store(&conn)
         .get_or_create_loyalty_account("cust-1")
         .unwrap();
@@ -437,9 +455,9 @@ fn earn_points_no_integer_truncation_for_sub_dollar_amounts() {
 fn earn_points_multiple_sub_dollar_amounts_stack_correctly() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
-    seed_sale(&conn, "sale-2");
-    seed_sale(&conn, "sale-3");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 155);
+    seed_sale_for_customer(&conn, "sale-2", Some("cust-1"), 249);
+    seed_sale_for_customer(&conn, "sale-3", Some("cust-1"), 99);
     let s = store(&conn);
     s.get_or_create_loyalty_account("cust-1").unwrap();
 
@@ -515,7 +533,7 @@ fn update_tier_not_found() {
 fn earn_points_updates_tier_automatically() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 2000);
     seed_sale(&conn, "sale-2");
 
     let s = store(&conn);
@@ -535,9 +553,9 @@ fn earn_points_updates_tier_automatically() {
 fn earn_points_multiple_stacked() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
-    seed_sale(&conn, "sale-2");
-    seed_sale(&conn, "sale-3");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
+    seed_sale_for_customer(&conn, "sale-2", Some("cust-1"), 2000);
+    seed_sale_for_customer(&conn, "sale-3", Some("cust-1"), 3000);
 
     let s = store(&conn);
     s.get_or_create_loyalty_account("cust-1").unwrap();
@@ -987,7 +1005,7 @@ fn earn_points_22_50_at_1_4x_tier_earns_32() {
     // tier "1 point per dollar, 1.4× bonus", $22.50 sale.
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 2250);
     let s = store(&conn);
     s.get_or_create_loyalty_account("cust-1").unwrap();
     s.update_tier("tier-bronze", "Bronze", 0, 1, 1_400_000, "#cd7f32")
@@ -1003,7 +1021,7 @@ fn earn_points_22_50_at_1_4x_tier_earns_32() {
 fn a_db_failure_in_the_tier_formula_probe_is_not_a_silent_default_rate() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
     let s = store(&conn);
     s.get_or_create_loyalty_account("cust-1").unwrap();
 
@@ -1037,7 +1055,7 @@ fn a_db_failure_in_the_tier_formula_probe_is_not_a_silent_default_rate() {
 fn a_db_failure_in_the_customer_probe_is_not_reported_as_not_found() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
     let s = store(&conn);
 
     // Same forced-fault idiom. `.unwrap_or(false)` made "the customers table
@@ -1067,7 +1085,7 @@ fn a_db_failure_in_the_customer_probe_is_not_reported_as_not_found() {
 fn reverse_loyalty_on_refund_propagates_db_error_when_reading_earn_row() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");
-    seed_sale(&conn, "sale-1");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
     let s = store(&conn);
     s.get_or_create_loyalty_account("cust-1").unwrap();
     let txn = s.earn_points("cust-1", "sale-1", 1000).unwrap();
@@ -1147,4 +1165,68 @@ fn a_second_redemption_of_a_different_amount_on_the_same_sale_is_refused() {
         .unwrap();
     assert_eq!(retry.0.id, first.0.id);
     assert_eq!(retry.1, 200);
+}
+
+#[test]
+fn earn_points_believes_the_sale_row_not_the_caller_total() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_customer(&conn, "cust-2", "Bob");
+    seed_sale_for_customer(&conn, "sale-cheap", Some("cust-1"), 100);
+    seed_sale_for_customer(&conn, "sale-big", Some("cust-1"), 100_000);
+    seed_sale_for_customer(&conn, "sale-pending", Some("cust-1"), 500);
+    seed_sale_for_customer(&conn, "sale-other", Some("cust-2"), 500);
+    conn.execute(
+        "UPDATE sales SET status = 'pending' WHERE id = 'sale-pending'",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+
+    // A caller naming a 1.00 sale while passing 100_000 used to earn 10,000
+    // redeemable points (measured 2026-12-22, EAR-01) because the total was
+    // taken from the caller. The sale row is the only accepted basis.
+    let err = s.earn_points("cust-1", "sale-cheap", 100_000).unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "total_minor");
+            assert!(
+                message.contains("100000") && message.contains("100"),
+                "{message}"
+            );
+        }
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+    let points_after_refusal = s
+        .get_loyalty_account("cust-1")
+        .unwrap()
+        .map_or(0, |details| details.account.points);
+    assert_eq!(
+        points_after_refusal, 0,
+        "the refused mint must not credit points"
+    );
+
+    // A completed sale with a matching total still earns.
+    let txn = s.earn_points("cust-1", "sale-cheap", 100).unwrap();
+    assert_eq!(txn.points, 10);
+
+    // An unknown sale is NotFound, a pending sale is refused, and another
+    // customer's sale is refused — the three ways the row can disagree.
+    assert!(matches!(
+        s.earn_points("cust-1", "sale-missing", 500),
+        Err(CoreError::NotFound { entity, .. }) if entity == "sale"
+    ));
+    assert!(matches!(
+        s.earn_points("cust-1", "sale-pending", 500),
+        Err(CoreError::Validation { field, .. }) if field == "sale_id"
+    ));
+    assert!(matches!(
+        s.earn_points("cust-1", "sale-other", 500),
+        Err(CoreError::Validation { field, .. }) if field == "customer_id"
+    ));
+
+    // And the big sale is not redeemable for more than its own total once
+    // minted correctly: 100_000 total earns 10_000 points.
+    let big = s.earn_points("cust-1", "sale-big", 100_000).unwrap();
+    assert_eq!(big.points, 10_000);
 }
