@@ -83,7 +83,19 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
             return;
         }
     };
-    let earn_total = base_total_minor.unwrap_or(total_minor);
+    // The earn basis must never REDUCE a customer's recorded spend. `base_total_minor`
+    // is client-supplied and unvalidated (see the doc block above), so a negative
+    // value from a buggy or hostile client used to accrue `total_spent_minor + -X`
+    // here — a silent downward write to a CRM balance, on the same path that is
+    // supposed to only add to it. LOYALTY-01 already stops non-positive points
+    // (`earn_points_with_conn` returns None), but the spend accrual below had no
+    // such floor. A non-positive base is therefore not believed at all and the
+    // server-re-derived sale total is used instead; `max(0)` keeps a corrupt total
+    // from reaching the ledger as a debit.
+    let earn_total = match base_total_minor {
+        Some(base) if base > 0 => base,
+        _ => total_minor.max(0),
+    };
     // CRM-06: accrue lifetime spend in the SAME base-currency amount the
     // award uses, through the core-owned crm surface (Phase 5 P5.3):
     // `Store::accrue_lifetime_spend_in_tx` in `db/customers.rs` is the single

@@ -905,3 +905,90 @@ fn the_pending_then_finalize_lane_accrues_lifetime_spend_once() {
     s.finalize_sale(&sale.id).unwrap();
     assert_eq!(spent(), 1000, "a retried finalize must not double-accrue");
 }
+
+// ── LOYALTY-SPEND-NEGATIVE-BASE-01. `base_total_minor` is client-supplied and
+//    the server does not re-derive it; before this guard a negative value flew
+//    straight into `total_spent_minor + ?`, so one crafted checkout could run a
+//    customer's recorded spend DOWNWARD (or to zero) through the path whose only
+//    job is to add to it. Points were already floored (earn_points returns None
+//    for a non-positive award); spend was not. Pins the floor: a non-positive
+//    base is not believed, and the server-re-derived total is the basis instead.
+
+#[test]
+fn a_negative_client_base_total_cannot_reduce_lifetime_spend() {
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    let loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    let usd: Currency = "USD".parse().unwrap();
+
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES ('nb-1', 'NB-1', 'Item', 1000, 'USD', 'retail');
+         INSERT INTO customers (id, name, notes, created_at, updated_at) \
+         VALUES ('nb-cust', 'Neg Customer', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('nb-1', ?1, 10)",
+        rusqlite::params![loc],
+    )
+    .unwrap();
+
+    let mut cart = Cart::new(usd);
+    cart.add_line(CartLine::new(
+        Sku::new("NB-1"),
+        1,
+        Money {
+            minor_units: 1000,
+            currency: usd,
+        },
+    ))
+    .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    sale.customer_id = Some("nb-cust".into());
+    sale.user_id = Some("u1".into());
+    sale.base_total_minor = Some(-1000);
+
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale,
+        None,
+        &[crate::inventory::LocationId::from(loc)],
+        &[crate::PaymentSplitArg {
+            method: "cash".into(),
+            amount_minor: 1000,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        }],
+        "u1",
+        None,
+        &[],
+        false,
+    )
+    .expect("the door accepts the row; the value is bounded where it is used");
+    s.finalize_sale(&sale.id).unwrap();
+
+    let spent: i64 = conn
+        .query_row(
+            "SELECT COALESCE(total_spent_minor, 0) FROM customers WHERE id = 'nb-cust'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        spent, 1000,
+        "a negative base_total must not reduce lifetime spend: the sale total is the basis"
+    );
+    let earns: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM loyalty_transactions WHERE txn_type = 'earn'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        earns, 1,
+        "once the basis falls back to the sale total, the award is a normal positive earn"
+    );
+}
