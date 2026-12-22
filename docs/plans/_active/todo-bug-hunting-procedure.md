@@ -3832,3 +3832,8 @@ XFF-keyed mint throttle; read gate fails open.
 
 **Fixed.** `CLOUD-TERMINAL-HIJACK-01` on both stores (SQLite + PG): ownership predicate in the upsert, 409 on a foreign id,
 same-tenant rotation preserved. API 393 + cloud 443 passed.
+
+## Round 134 — sale reads scoped by tenant (`d4ea3c0bf`)
+
+**Fixed.** `CLOUD-SALE-ID-UNSCOPED-01`: four statements gained `AND tenant_id = $n`. No offline RED (PG arm is
+DB-backed); API 393 + cloud 443 passed.

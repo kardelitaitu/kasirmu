@@ -8968,7 +8968,9 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 
 ### Queue — cloud auth/sync audit (subagent `cloud-authz-auditor`, 2026-12-23)
 
-1. `CLOUD-SALE-ID-UNSCOPED-01` (HIGH, conditional) — `GET /api/v1/sales/{id}` and `PATCH …/status` filter by `id` alone
+1. `CLOUD-SALE-ID-UNSCOPED-01` (HIGH, conditional) — FIXED 2026-12-23 (`d4ea3c0bf`): all four statements now carry
+   `AND tenant_id = $n` (the read, the status pre-read, the compare-and-swap UPDATE and the lost-race re-read), so the
+   tenant boundary no longer depends on RLS being enforced. (Was:) `GET /api/v1/sales/{id}` and `PATCH …/status` filter by `id` alone
    (`crates/kasirmu-api/src/pg/sales.rs:460-466`, `:624`, `:644-646`); isolation is RLS only, and the server itself permits
    inert RLS (`apps/cloud-server/src/main.rs:516`, `:519-526` `OZ_ALLOW_INERT_RLS=1`).
 2. `CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01` (HIGH) — a token minted without `tenant_id` stays `None` (`auth.rs:330`,

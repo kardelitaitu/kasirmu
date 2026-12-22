@@ -7179,3 +7179,18 @@ client-supplied identifier needs the ownership predicate in the SQL, not in a co
 ## 2026-12-23 — CLI-SEED-DEMO-NO-SLICE-01 (`f7093f99c`)
 
 A bare `kasir seed-demo` printed "No slice selected" and still migrated + wrote the opening-stock ledger, exiting 0; setup-dev.ps1 reported "Demo data loaded" for it. Refused in `open_for_command` before the DB is opened and again in `run_seed_demo`; setup-dev.ps1 now calls `seed-demo --all`. CLI lib 199 passed.
+
+## Round 134 — the reads that trusted RLS (2026-12-23)
+
+`CLOUD-SALE-ID-UNSCOPED-01`. `get_sale` and `update_sale_status` set `oz.tenant_id` and then filtered by `id` alone, so the
+tenant boundary existed only if RLS was live — and the server documents two configurations where it is not (owner-connected
+dev DBs; `OZ_ALLOW_INERT_RLS=1`, which logs "tenant isolation NOT enforced"). In those, a tenant-A token could read and void
+a tenant-B sale by id. All four statements now carry `AND tenant_id = $n`, matching the sibling product read
+(`pg/products.rs:596`).
+
+No RED test: the PG arm has no offline harness — its integration tests are `#[ignore]`d behind a live database — so this
+round's evidence is the suite plus the fact that the predicate is in the statement, the same place `pg/products.rs` already
+puts it. Recorded rather than glossed over.
+
+**Lesson.** A middleware setting a GUC is a policy, not an access control: when the policy can be switched off, every
+statement that identifies a row must also identify its owner.
