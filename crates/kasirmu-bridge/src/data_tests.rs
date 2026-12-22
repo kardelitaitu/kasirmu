@@ -1797,9 +1797,9 @@ fn export_data_propagates_a_failed_feature_read() {
  * bridge-scoped follow-up; these cases are that follow-up.
  *
  * The revoked-tenant escape hatch raised on this body is why the UI half is
- * pinned in the same change: `RevokedScreen.tsx` asked for an `inventory` arm
- * that has never existed, and the lenient matcher is the only reason the screen
- * appeared to work. Refusing unknown tokens without removing that token would
+ * pinned in the same change: the revoked-tenant screen asked for an `inventory`
+ * arm that has never existed, and the lenient matcher is the only reason the
+ * screen appeared to work. Refusing unknown tokens without removing that token would
  * have turned a silent omission into a hard refusal on the one path ADR #58 §2.6
  * exists to keep open.
  */
