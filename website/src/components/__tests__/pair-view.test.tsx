@@ -45,6 +45,11 @@ describe('PairView', () => {
   let activeRoot: Root | null = null;
 
   beforeEach(() => {
+    // Pin the build-time fallback so the suite is hermetic: the deploy workflow
+    // sets PUBLIC_LICENSE_API_URL at the workflow level, and without this the
+    // "absent" cases below would still see a configured API and never render
+    // the not-configured notice (auth-form/signup-form tests do the same).
+    (import.meta.env as Record<string, unknown>).PUBLIC_LICENSE_API_URL = TEST_API;
     window.__OZ_CONFIG__ = { licenseApiUrl: TEST_API };
     sessionStorage.clear();
     window.history.replaceState({}, '', '/en/pair');
@@ -61,6 +66,7 @@ describe('PairView', () => {
 
   it('renders not-configured message when licenseApiUrl is absent', async () => {
     delete window.__OZ_CONFIG__;
+    (import.meta.env as Record<string, unknown>).PUBLIC_LICENSE_API_URL = '';
     const { container, root } = await renderPairView();
     activeRoot = root;
 
@@ -71,6 +77,7 @@ describe('PairView', () => {
     // URL-gated like the account and auth islands: hydrating before a slow
     // config must not leave the unavailable notice standing.
     delete window.__OZ_CONFIG__;
+    (import.meta.env as Record<string, unknown>).PUBLIC_LICENSE_API_URL = '';
     mockFetch((url) => {
       if (url.includes('/__oz/session')) return okJson({ token: 'mock-token-123' });
       return okJson({});
