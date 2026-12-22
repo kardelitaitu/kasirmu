@@ -103,7 +103,7 @@ fn validate_sale_money(sale: &Sale) -> Result<(), CoreError> {
 /// Shared by every settlement door: the legacy deduction door and the
 /// shortfall-resolution door insert the sale row directly and never pass
 /// through [`validate_sale_money`], so each calls this at its entry.
-pub(crate) fn validate_sale_charges(sale: &Sale) -> Result<(), CoreError> {
+pub fn validate_sale_charges(sale: &Sale) -> Result<(), CoreError> {
     if sale.tip_minor < 0 {
         return Err(CoreError::Validation {
             field: "tip_minor",

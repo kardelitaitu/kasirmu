@@ -67,6 +67,18 @@ pub async fn create_sale(pool: &Pool, tenant_id: &str, sale: &Sale) -> Result<()
         ));
     }
 
+    // NEGATIVE-CHARGE-UNDERCHARGE-01, cloud half (round 67). `sale.total` is
+    // computed as `lines + tip + service` on the way in, so a negative tip or
+    // service charge is a discount no cashier granted — the customer is asked
+    // for less and the stored total agrees with the discount. The local ledger
+    // refuses this at EVERY settlement door via `validate_sale_charges`
+    // (crates/kasirmu-core/src/db/sales_checkout.rs:323,
+    // sales_lifecycle.rs:246); this writer used to accept it, so a direct cloud
+    // client could book a sale no till could produce and reconciliation would
+    // trust the row. Share the rule rather than restating it — a copy is what
+    // drifts.
+    kasirmu_core::validate_sale_charges(sale).map_err(|e| PgError::Validation(e.to_string()))?;
+
     let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
     let tx = client
         .transaction()
@@ -670,3 +682,7 @@ pub async fn update_sale_status(
         None => Err(PgError::NotFound),
     }
 }
+
+#[cfg(test)]
+#[path = "sales_tests.rs"]
+mod tests;
