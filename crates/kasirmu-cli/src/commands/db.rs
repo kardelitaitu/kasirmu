@@ -22,15 +22,31 @@ pub(crate) fn run_migrate(mut conn: Connection) -> Result<()> {
 }
 
 /// Seed the database with default settings and a feature preset.
+///
+/// Every write lands in ONE transaction (started below and committed at the
+/// end): the settings, feature rows, currencies, preset roles and admin user
+/// are one unit of work. The retired code issued them as separate autocommit
+/// statements / their own transactions, so a failure at the admin-user insert
+/// — the last write — left a database marked setup-complete with roles and
+/// currencies seeded and NO admin user to log in with. `Settings::save_features`
+/// cannot be used here because it opens its own transaction; the in-tx form
+/// `set_batch_with_policy(&tx, .., TrustedLocal)` writes the same rows inside
+/// the caller's transaction.
 pub(crate) fn run_init_db(conn: &Connection, args: &InitDbArgs) -> Result<()> {
     eprintln!("seeding database with preset: {}", args.preset);
 
-    let store = Store::new(conn);
+    // One transaction for the whole init: a failed step must leave nothing
+    // behind, not a half-initialised store. Everything below writes through
+    // `tx` (which derefs to `&Connection`), and the single commit is last.
+    let tx = conn
+        .unchecked_transaction()
+        .context("starting init-db transaction")?;
+    let store = Store::new(&tx);
 
     // --- Default settings ---
-    Settings::set_store_name(conn, "My Store").context("setting store name")?;
-    Settings::set_default_currency(conn, "USD").context("setting default currency")?;
-    Settings::set(conn, kasirmu_core::settings::keys::SETUP_COMPLETE, "true")
+    Settings::set_store_name(&tx, "My Store").context("setting store name")?;
+    Settings::set_default_currency(&tx, "USD").context("setting default currency")?;
+    Settings::set(&tx, kasirmu_core::settings::keys::SETUP_COMPLETE, "true")
         .context("marking setup complete")?;
 
     // --- Feature preset ---
@@ -46,14 +62,20 @@ pub(crate) fn run_init_db(conn: &Connection, args: &InitDbArgs) -> Result<()> {
     };
 
     let feature_count = registry.count();
-    store
-        .save_features(&registry)
-        .context("saving feature flags")?;
+    // In-tx form of `Settings::save_features` (which opens its own
+    // transaction and would be a nested BEGIN here). TrustedLocal because
+    // init-db owns the database it is provisioning.
+    kasirmu_core::Settings::set_batch_with_policy(
+        &tx,
+        &registry.to_settings_rows(),
+        kasirmu_core::settings::IngestPolicy::TrustedLocal,
+    )
+    .context("saving feature flags")?;
     eprintln!("  enabled {feature_count} feature(s)");
 
     // --- ISO-4217 Currencies ---
     eprintln!("  seeding currencies...");
-    conn.execute_batch(
+    tx.execute_batch(
         "INSERT OR IGNORE INTO currencies (code, numeric_code, name, minor_exponent, symbol) VALUES
             ('USD', '840', 'US Dollar',               2, '$'),
             ('EUR', '978', 'Euro',                    2, '\u{20ac}'),
@@ -116,12 +138,14 @@ pub(crate) fn run_init_db(conn: &Connection, args: &InitDbArgs) -> Result<()> {
     let default_admin_pin = "1234";
     let admin_pin_hash = kasirmu_core::auth::hash_pin(default_admin_pin)
         .map_err(|e| anyhow::anyhow!("hashing default admin PIN: {e}"))?;
-    conn.execute(
+    tx.execute(
         "INSERT OR IGNORE INTO users (id, username, pin_hash, display_name, role_id) VALUES (?1, ?2, ?3, ?4, ?5)",
         rusqlite::params!["user-admin", "admin", admin_pin_hash, "Admin", "role-owner"],
     )
     .context("seeding admin user")?;
     eprintln!("  NOTE: default admin PIN is '1234' — change it immediately after first login.");
+
+    tx.commit().context("committing init-db transaction")?;
 
     eprintln!("database initialised successfully");
     Ok(())

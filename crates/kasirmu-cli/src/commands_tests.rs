@@ -505,6 +505,40 @@ fn run_init_db_custom() {
 }
 
 #[test]
+fn run_init_db_is_one_transaction() {
+    // `run_init_db` writes settings, feature rows, roles and the admin user as
+    // separate autocommit statements / their own transactions. A failure at the
+    // last write (the admin user insert) therefore left a database that is
+    // marked setup-complete, has seeded roles and currencies, and has NO admin
+    // user to log in with — a first-run lockout from a half-init.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "CREATE TRIGGER init_db_refuse_admin BEFORE INSERT ON users \
+         BEGIN SELECT RAISE(ABORT, 'admin user insert refused'); END;",
+    )
+    .unwrap();
+    let args = InitDbArgs {
+        preset: "simple-retail".into(),
+    };
+
+    let err = run_init_db(&conn, &args).expect_err("a refused admin insert must fail init-db");
+    assert!(
+        !format!("{err:#}").is_empty(),
+        "init-db must report the refused write"
+    );
+
+    for table in ["settings", "roles", "users"] {
+        let rows: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("counting {table}: {e}"));
+        assert_eq!(
+            rows, 0,
+            "{table} kept {rows} row(s) from an init-db that failed — init-db is not atomic"
+        );
+    }
+}
+
+#[test]
 fn run_init_db_seeds_every_builtin_role_preset() {
     // `db init` used to seed a hand-written three-row role table: only owner,
     // manager and staff, with grants that already differed from the presets,
