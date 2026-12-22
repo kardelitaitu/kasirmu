@@ -1089,7 +1089,14 @@ that name a `ci` job with no `ci.steps`, only 2 carry a `self_test` naming a scr
 neither resolves to a single step in its job (one matches several); the other 71 name no script
 at all. There is therefore no trustworthy field to derive 70 step names from, and writing
 guesses into the manifest would manufacture exactly the false coverage this section is about.
-That leg stays a manual pass over 72 records, not a script.
+That leg is therefore not derivable from `self_test`; it stays a judgment call per record.
+**Same day, partially done anyway, from a sounder field:** a record whose LABEL is contained
+in a step name inside its claimed job now names that step in `ci.steps` (`bdd39a90c`).
+Containment is evidence rather than a guess, and the checker then typed every inserted name
+against the workflow: 51 names across 34 records, and the manifest went from 55 to **89 of
+127 active records** carrying a graded step, `0 drift item(s)` on the first run. The 38 that
+remain bare include the 5 whose `ci` block uses the singular `step` (the `advisory_at ==
+"step"` path), which this rule deliberately does not touch.
 
 **Still open from GI-5:** the second half of its own text is unchanged — `verify-ftl-orphans.py`
 `--staged-only` has no CI representation by construction (CI runs `--self-test` and `--census`,
@@ -6445,3 +6452,15 @@ Consequence on a real tablet: the command reports an identity the device never p
 **Trap for the next hunter — the two checkers read different trees.** `check-comment-citations` grades the committed HEAD blob (verify in a worktree or post-commit); `check-cite-lines` grades the WORKING TREE, and it is what surfaced finding 1 — it went red mid-round on a doc nobody had touched, because another lane's commit had moved the seed code underneath it. Running only the HEAD-reading gate misses that class entirely.
 
 **Remaining risk / follow-up:** the remaining 151 unresolvable citations are structural — 89 are ambiguous basenames (`staff.rs`, `lib.rs`, `settings.rs` with 26/40/8 candidates) that need a decision about which file was meant, and 63 name nothing at HEAD (mostly another checker's fixtures `one.rs`…`nine.rs`/`ghost.rs`, plus archived plan docs). Qualification is per-citation work; batch-fixing is guessing.
+
+## CITE-DETECTOR-SILENT-DROP-01 — a citation whose target has no readable blob was counted and then filed in no bucket (`CLOSED 2026-12-22`, landed in `cccfb4264`, added 2026-12-22 round 73)
+
+**Defect.** In `scripts/checks/check-comment-citations.mjs`, `analyse()` resolved each citation to a HEAD path and then read that path's blob. When the blob could not be read — a gitlink (`cat-file --batch` answers `commit`, not `blob`), or a failed batch read — the loop did a bare `continue`. The citation had already incremented `citations`, so it appeared on the gate's summary line and in **none of its parts**: not `exempt`, not `unresolved`, not a finding. The summary then read as coverage of something nothing had graded.
+
+**Red.** A throwaway repo with one gitlink (`git update-index --add --cacheinfo 160000,<sha>,t/sub.rs`) and one comment citing `t/sub.rs:1`, graded by the pre-fix checker: `{"scanned":2,"citations":1,"unresolved":0,"exempt":0,"findings":[]}`, **exit 0** — indistinguishable from a clean pass.
+
+**Fix.** That shape is now counted as `unreadable` and reported on its own line when non-zero (the summary line is unchanged where the count is 0). Same change: `--json` carries `unresolvedRows` (`file`/`line`/`target`) so the unresolvable set can be censused without copying and patching the checker — which is how this defect was found in the first place.
+
+**Proof.** Self-test 10 → **13 cases**, all passing, including `a target with no readable blob is counted = 1`; banner updated to name all thirteen. On this repo `--json` lists exactly 151 unresolved rows matching the independent `/tmp` census target-for-target (`crates/reg.rs` 12, `license.rs` 6, `state.rs` 4) with `unreadable: 0`. Gate at HEAD: exit 0, unchanged counts (1,385 citations / 136 historical / 151 unresolvable) — additive. `check-auditor-selftests.sh` exit 0; `verify-selftest-sweep.py` "17 self-test(s) across 17 checker(s)". No consumer parses the JSON (`scripts/check.sh:1368-1369`, `dev-ci.yml:1961-1963`), so added keys cannot break a caller.
+
+**Remaining risk / follow-up:** `unreadable` has **no live instance** — this repo has no gitlink in scope — so that branch rests on the fixture alone. And the checker still does not FAIL on unresolved growth: the number is visible, not policed.
