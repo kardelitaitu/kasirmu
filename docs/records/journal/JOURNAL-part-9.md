@@ -6614,3 +6614,7 @@ against a printed tax total of 1 000.
 as the cart, and otherwise only the total tax prints. That is a removal of a claim, not an invention of a
 number — the same rule round 97 applied when it refused to spread the bill's residue arbitrarily. Red
 first (the 550 line), then 22/22 in the file and 846 files / 13 483 tests green across the UI.
+
+## 2026-12-22 — CLI-SALE-LIST-UTF8-SLICE-01
+
+**Sale list panicked on a multibyte date.** `&date_str[..10]` split a free-form `created_at` mid-codepoint (`abcdefgh1é9`) and killed the command with exit 101. `sale_date_prefix` now slices ten characters. RED-on-binary: panic trace at `sale.rs:54`; GREEN: 191/191. Commit `fead681a7`.

@@ -7553,3 +7553,13 @@ SQL bound.
 **Also cleared in the same sweep.** Nothing else changed on the payment paths; the
 payables twin already carries both the `checked_add` guard and the identical bounded
 `UPDATE`, so it needs no new test.
+
+## CLI-SALE-LIST-UTF8-SLICE-01 — `sale list` panicked on a free-form `created_at` that split a multibyte character (`CLOSED 2026-12-22`, landed in `fead681a7`, added 2026-12-22 round 2)
+
+**Defect.** `run_sale_list` printed the date prefix with `&date_str[..10]`, a byte slice. `sales.created_at` is free-form TEXT (not a constrained timestamp), so a row whose value was `abcdefgh1é9` — byte 10 inside `é` (bytes 9..11) — panicked the whole command: `end byte index 10 is not a char boundary; it is inside 'é'`, exit 101, no rows printed. Measured on the built binary against a seeded database.
+
+**Fix.** `sale_date_prefix(created_at)` in `crates/kasirmu-cli/src/commands/sale.rs` takes the first ten CHARACTERS via `char_indices().nth(10)` (identical for ASCII RFC-3339 values, never a mid-codepoint split otherwise).
+
+**Proof.** `sale_list_date_prefix_never_panics_on_a_multibyte_boundary` in `crates/kasirmu-cli/src/commands_tests.rs` pins the multi-byte prefix, ordinary RFC-3339, the 10-char string and the empty string. `cargo test -p kasirmu-cli --lib` → 191 passed; clippy clean; rustfmt clean.
+
+**Commit:** `fead681a7` — fix(cli): never panic on a multibyte created_at in sale list (2 files, +28/−6).
