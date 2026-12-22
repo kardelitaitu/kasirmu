@@ -13,7 +13,7 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | `kasir product list\|get\|create\|update\|delete` | Full product CRUD (SKU, name, price in minor units, category, barcode) |
 | `kasir category list\|get\|create\|delete` | Category CRUD (id, name, hex colour) |
 | `kasir inventory get\|adjust` | Stock query by SKU; signed-delta adjustment |
-| `kasir sale list\|get [--format text\|json]\|update-status` | Sale listing, detail view, status transitions (pending, active, completed, voided) |
+| `kasir sale list\|get [--format text\|json]\|update-status` | Sale listing, detail view, status transitions. `update-status … voided` routes through the lifecycle `void_sale` (audit row + KDS cancellation + sync outbox); the other transitions are a maintenance status flip with no lifecycle effects |
 | `kasir customer list\|get\|create` | Customer CRUD (name, email, phone, notes) |
 | `kasir user list\|get\|create` | User CRUD (username, pin_hash, display_name, role_id) |
 | `kasir backup --output <path>` | Online SQLite backup to a file |
