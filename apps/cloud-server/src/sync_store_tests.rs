@@ -307,6 +307,79 @@ async fn sqlite_snapshot_carries_tax_rate_scope_and_window() {
     );
 }
 
+/// The tax-rate projection must carry exactly the keys the wire contract
+/// declares — no more, no fewer.
+///
+/// SYNC-ROUNDING-DROPPED-01 was found by counting keys by hand: both
+/// `sqlite_snapshot_tax_rates` and `pg_snapshot_tax_rates` emitted eleven of
+/// `SnapshotTaxRate`'s twelve fields, and the missing one was the E1 statutory
+/// rounding directive — which the client silently defaults to `""` and then
+/// writes over the branch's own value on every pull. Counting by hand is not a
+/// guard. This test derives the expected key set from the typed struct the
+/// cloud server already depends on (`platform_sync::transport`), so a field
+/// that exists on the contract and not in the projection fails HERE instead of
+/// flattening at a branch.
+#[tokio::test]
+async fn sqlite_tax_rate_projection_carries_every_contract_field() {
+    let contract_keys: std::collections::BTreeSet<String> = {
+        let sample = platform_sync::transport::SnapshotTaxRate {
+            id: "tax-keys".into(),
+            name: "Key Set Probe".into(),
+            rate_bps: 0,
+            is_default: false,
+            is_inclusive: false,
+            created_at: None,
+            updated_at: None,
+            legal_entity_id: None,
+            location_id: None,
+            effective_from: None,
+            effective_to: None,
+            rounding_mode: String::new(),
+        };
+        match serde_json::to_value(&sample).expect("the typed rate serializes") {
+            serde_json::Value::Object(map) => map.keys().cloned().collect(),
+            other => panic!("expected a JSON object, got {other:?}"),
+        }
+    };
+
+    let conn = fresh_db();
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, tenant_id) \
+                 VALUES ('tax-keys', 'Key Set Probe', 0, 0, 0, 'tenant-keys')",
+                [],
+            )
+            .unwrap();
+    }
+
+    let store = SyncStore::sqlite(conn);
+    let (_, tax_rates, _) = store.snapshot_all("tenant-keys").await.unwrap();
+    assert_eq!(tax_rates.len(), 1);
+    let emitted: std::collections::BTreeSet<&str> = tax_rates[0]
+        .as_object()
+        .expect("a tax row is a JSON object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+
+    let missing: Vec<&str> = contract_keys
+        .iter()
+        .filter(|key| !emitted.contains(key.as_str()))
+        .map(String::as_str)
+        .collect();
+    let extra: Vec<&str> = emitted
+        .iter()
+        .copied()
+        .filter(|key| !contract_keys.contains(*key))
+        .collect();
+    assert!(
+        missing.is_empty() && extra.is_empty(),
+        "projection drifted from the wire contract: missing {missing:?}, unexpected {extra:?}"
+    );
+}
+
 /// Duplicate-id detection for the Postgres path keys on SQLSTATE 23505,
 /// not on the error message (unlike SQLite's "UNIQUE" substring).
 #[tokio::test]
