@@ -816,3 +816,92 @@ fn a_three_exponent_currency_settles_in_its_own_minor_units() {
         .unwrap();
     assert_eq!(paid, 1234, "the tender row must stay in KWD minor units");
 }
+
+// ── The production two-step lane, end to end. The legacy settlement door
+//    commits the sale as `pending` and the caller finalizes it; LOY-06 hangs
+//    the loyalty award and the customer's lifetime-spend accrual on that
+//    transition (`finalize_sale`). Nothing pinned the seam between the two:
+//    the door alone MUST accrue nothing (it returns a pending sale that a
+//    reaper could still void), and the finalize MUST accrue exactly once even
+//    when the caller retries.
+
+#[test]
+fn the_pending_then_finalize_lane_accrues_lifetime_spend_once() {
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    let loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    let usd: Currency = "USD".parse().unwrap();
+
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES ('ff-1', 'FF-1', 'Item', 1000, 'USD', 'retail');
+         INSERT INTO customers (id, name, notes, created_at, updated_at) \
+         VALUES ('ff-cust', 'Lane Customer', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('ff-1', ?1, 10)",
+        rusqlite::params![loc],
+    )
+    .unwrap();
+
+    let mut cart = Cart::new(usd);
+    cart.add_line(CartLine::new(
+        Sku::new("FF-1"),
+        2,
+        Money {
+            minor_units: 500,
+            currency: usd,
+        },
+    ))
+    .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    sale.customer_id = Some("ff-cust".into());
+    sale.user_id = Some("u1".into());
+
+    let res = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[crate::inventory::LocationId::from(loc)],
+            &[crate::PaymentSplitArg {
+                method: "cash".into(),
+                amount_minor: 1000,
+                gateway_reference: None,
+                gateway_status: None,
+                gateway_response: None,
+                idempotency_key: None,
+            }],
+            "u1",
+            Some("term-1"),
+            &[],
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        res.status,
+        SaleStatus::Pending,
+        "the settlement door hands back a pending sale for the caller to finalize"
+    );
+
+    let spent = || -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(total_spent_minor, 0) FROM customers WHERE id = 'ff-cust'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        spent(),
+        0,
+        "an unfinalized (still pending) sale must not accrue lifetime spend"
+    );
+
+    s.finalize_sale(&sale.id).unwrap();
+    assert_eq!(spent(), 1000, "finalize accrues the sale total");
+
+    // A retried finalize is a no-op: `WHERE status = 'pending'` matches nothing.
+    s.finalize_sale(&sale.id).unwrap();
+    assert_eq!(spent(), 1000, "a retried finalize must not double-accrue");
+}
