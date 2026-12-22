@@ -125,21 +125,33 @@ fn two_partial_refunds_reverse_the_award_and_the_spend_exactly() {
 
 #[test]
 fn a_refund_beyond_the_sale_total_cannot_drive_the_counters_negative() {
-    // The sync lane replays a refund the ORIGINATOR accepted and deliberately
-    // does not re-derive the over-refund bounds (see the doc comment on
-    // `apply_refund_with_sale_in_tx`). So the counters must clamp at zero on
-    // their own: points and lifetime spend go to 0 and stay there, while the
-    // unit credit still happens — the stock effect is the applier's own duty.
+    // Since the money cap is re-derived on arrival, an over-sized refund is
+    // REFUSED before it touches any counter — nothing to clamp. This test used
+    // to assert the clamp because the applier trusted the wire; the refusal is
+    // the stronger guarantee the class now carries.
     let conn = setup();
     let store = Store::new(&conn);
     let queue = SyncQueue::new();
 
     apply(&store, &queue, &payload("ref-a", 400, 2));
-    apply(&store, &queue, &payload("ref-over", 5000, 1));
+    let before = effects(&conn);
 
-    assert_eq!(
-        effects(&conn),
-        (3, 0, 0),
-        "an over-sized refund clamps points and spend at 0 rather than          running them negative"
+    let enqueued = queue
+        .enqueue(&store, "refund_sale", &payload("ref-over", 5000, 1))
+        .unwrap();
+    let item = queue
+        .list_pending(&store)
+        .unwrap()
+        .into_iter()
+        .find(|i| i.id == enqueued.id)
+        .expect("the enqueued item must be pending");
+    let err = queue
+        .apply_remote(&store, &item)
+        .expect_err("a refund beyond the refundable balance must be refused");
+    let text = format!("{err:?}");
+    assert!(
+        text.contains("field: \"total\""),
+        "the refusal must name the refundable balance, got: {text}"
     );
+    assert_eq!(effects(&conn), before, "a refused refund moves no counter");
 }

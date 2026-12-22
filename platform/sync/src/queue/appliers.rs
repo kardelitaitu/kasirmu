@@ -672,6 +672,59 @@ pub(super) fn apply_refund_with_sale_in_tx(
             ),
         });
     }
+    // ORIGINATOR PARITY (create_refund step 0b): the per-line QUANTITY cap.
+    // The money cap above bounds VALUE, never UNITS: a sale line that sold N
+    // units can be refunded over and over in units while each refund stays
+    // priced low enough to keep the running money total under the sale total,
+    // and every one of those credits stock again. Measured 2026-12-22 before
+    // this guard: two remote refunds of one unit each on a ONE-unit sale line
+    // left stock at 51 (sold 1 of 50) with two refunds rows totalling 800 of
+    // the 1,000 sale — the money cap never fired. The units are aggregated per
+    // `sale_line_id` first, exactly like the originator: one refund carrying
+    // two lines for the same sale line counts as their sum.
+    let mut requested_qty: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    for line in &payload.lines {
+        if line.qty <= 0 {
+            return Err(CoreError::Validation {
+                field: "refund_line.qty",
+                message: format!(
+                    "refund line {} carries a non-positive qty ({})",
+                    line.id, line.qty
+                ),
+            });
+        }
+        *requested_qty.entry(line.sale_line_id.as_str()).or_insert(0) += line.qty;
+    }
+    for (sale_line_id, requested) in &requested_qty {
+        let sold_qty: Option<i64> = tx
+            .query_row(
+                "SELECT qty FROM sale_lines WHERE id = ?1 AND sale_id = ?2",
+                rusqlite::params![sale_line_id, payload.sale_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        // Sale lines never travel through sync: a peer's sale arrives as a row
+        // only, so an absent line means "not verifiable here", not "invalid".
+        // The money cap above still bounds every unverifiable refund.
+        let Some(sold_qty) = sold_qty else {
+            continue;
+        };
+        let already: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(rl.qty), 0) FROM refund_lines rl
+             JOIN refunds r ON r.id = rl.refund_id
+             WHERE r.sale_id = ?1 AND rl.sale_line_id = ?2",
+            rusqlite::params![payload.sale_id, sale_line_id],
+            |row| row.get(0),
+        )?;
+        if already + requested > sold_qty {
+            return Err(CoreError::Validation {
+                field: "refund_line.qty",
+                message: format!(
+                    "refund of {requested} unit(s) on sale line {sale_line_id} exceeds the {sold_qty} sold (already refunded {already})"
+                ),
+            });
+        }
+    }
     tx.execute(
         "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at, tenant_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",

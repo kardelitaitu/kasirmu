@@ -2867,6 +2867,15 @@ fn apply_remote_atomic_refund_reverses_spend_for_any_status_and_never_mints_a_sa
     store
         .conn()
         .execute(
+            "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, \
+                                     line_position, tax_minor, store_id) \
+             VALUES ('sl-1', 'sale-pending-1', 'COFFEE', 1, 350, 1000, 'USD', 1, 0, NULL)",
+            [],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
             "INSERT INTO customers (id, name, notes, total_spent_minor, created_at, updated_at) \
              VALUES ('cust-1', 'Alice', '', 1000, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
             [],
@@ -3479,4 +3488,74 @@ fn a_remote_refund_above_the_sale_or_in_another_currency_is_refused() {
         .apply_remote_atomic_full(&store, &second)
         .expect_err("400 + 700 exceeds the 1,000 sale");
     assert!(matches!(err, CoreError::Validation { field, .. } if field == "total"));
+}
+
+/// The money cap never bounded UNITS. Two remote refunds of one unit each on
+/// a ONE-unit sale line each stayed under the sale total (400 + 400 < 1,000),
+/// so both applied and stock went 49 → 51 — one unit more than was ever sold
+/// (measured 2026-12-22, REMOTE-REFUND-QUANTITY-NO-CAP-01). The originator's
+/// `create_refund` refuses that second unit; this arm now does too.
+#[test]
+fn a_remote_refund_cannot_exceed_the_units_sold() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-qty-1", 1);
+    deduct_one_coffee(&store);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+    let queue = SyncQueue::new();
+
+    let first = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-q1", "sale-qty-1", 400),
+    );
+    assert!(
+        queue
+            .apply_remote_atomic_full(&store, &first)
+            .unwrap()
+            .applied
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+
+    let second = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-q2", "sale-qty-1", 400).replace("rl-1", "rl-2"),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &second)
+        .expect_err("the second unit does not exist to refund");
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "refund_line.qty");
+            assert!(message.contains("exceeds the 1 sold"), "{message}");
+        }
+        other => panic!("expected the quantity cap to refuse, got {other:?}"),
+    }
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "a refused refund must not credit stock"
+    );
+    let rows: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM refunds WHERE sale_id = 'sale-qty-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "only the in-bounds refund is recorded");
+
+    // A non-positive unit count is refused at the same door (the wire is not
+    // a validator; a negative qty would DEBIT stock).
+    let negative = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-q3", "sale-qty-1", 100)
+            .replace("rl-1", "rl-3")
+            .replace("\"qty\":1", "\"qty\":-1"),
+    );
+    assert!(matches!(
+        queue.apply_remote_atomic_full(&store, &negative),
+        Err(CoreError::Validation { field, .. }) if field == "refund_line.qty"
+    ));
 }
