@@ -62,7 +62,7 @@ export default function RevokedScreen() {
       await exportDataWithoutSession({
         // The four arms that exist. `inventory` was never one of them: stock lives
         // on the product rows (`stock_qty`), so it travels inside `products`, and
-        // the bridge now REFUSES a token that names no arm (BR-EXPORT-TYPES-UNKNOWN-01) rather than
+        // the bridge now REFUSES a token that names no arm (BRIDGE-EXPORT-TYPES-UNKNOWN-01) rather than
         // dropping it — a list carrying a phantom arm would fail this export
         // outright, on the one screen a locked-out merchant has left.
         types: ['sales', 'products', 'customers', 'settings'],

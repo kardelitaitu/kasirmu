@@ -100,7 +100,7 @@ describe('RevokedScreen — the revoked merchant can still get their data out', 
     // The four types are the promise's shape: a merchant locked out of selling
     // must still recover sales, products, customers and settings. Stock travels
     // inside the product rows, which is why there is no `inventory` arm — and the
-    // bridge now refuses a token that names no arm (BR-EXPORT-TYPES-UNKNOWN-01), so asking for one
+    // bridge now refuses a token that names no arm (BRIDGE-EXPORT-TYPES-UNKNOWN-01), so asking for one
     // would fail this export instead of quietly omitting it.
     expect(mockExport).toHaveBeenCalledWith({
       types: ['sales', 'products', 'customers', 'settings'],
