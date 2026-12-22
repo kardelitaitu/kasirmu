@@ -7390,3 +7390,23 @@ since `redeem_refuses_when_the_idempotency_read_errors_instead_of_double_redeemi
 (a decode failure propagates instead of reading as "no prior redemption"), and the balance
 decrement is an atomic conditional `UPDATE ... WHERE current_balance_minor >= ?1`
 (PA-01). The defect here was the third layer: what a *successful* replay is allowed to claim.
+
+## CLI-BACKUP-SELF-TARGET-01 — `backup` onto its own live database rotated the live file out and returned success (`CLOSED 2026-12-22`, landed in `082f77b33`, added 2026-12-22 round 2)
+
+**Defect.** `Store::backup` writes a verified snapshot, then promotes it by rotating the old destination to generation 1 and renaming the snapshot over the destination. When the destination IS the live database (`kasir --db live.db backup -o live.db`), the old live file is moved to `live.1.db` and the snapshot replaces `live.db`. The open connection that ran `backup` still points at the retired inode, so later writes go to `live.1.db` while new readers see `live.db` — one store split into two, with the command reporting `backup complete` and exit 0. Measured on the built binary: after the self-backup, a product created on `--db live.db` existed in `live.db` while `live.1.db` held the older set.
+
+**Fix.** `Store::destination_is_source` compares the destination with `conn.path()` by canonicalized path (and canonicalized parent + file name when the destination does not exist yet), so `./live.db`, an absolute spelling and a symlink are all refused with a `CoreError::Validation` naming the live database before anything is written or rotated.
+
+**Proof.** `recovery_backup_refuses_the_live_database_as_its_destination` and `recovery_backup_refuses_a_relative_alias_of_the_live_database` in `crates/kasirmu-core/src/db/recovery_tests.rs` — both RED at HEAD (returned `Ok(())` and rotated `live.1.db`), GREEN after. `cargo test -p kasirmu-core --lib recovery` → 21 passed (the module grew by the two new tests after the restore fix below); clippy `-p kasirmu-core --lib -- -D warnings` clean; rustfmt 2024 clean; `backup_restore` integration tests still pass.
+
+**Commit:** `082f77b33` — fix(core): refuse backup onto the live database file (2 files, +131).
+
+## CLI-RESTORE-SELF-ALIAS-01 — `restore` accepted an alias of the live database as its backup (`CLOSED 2026-12-22`, landed in `a2b3a8778`, added 2026-12-22 round 2)
+
+**Defect.** `restore_from` guarded the self-restore with `candidate == db_path`, a string comparison. `kasir --db live.db restore -i ./live.db` passed it, snapshotted the live database to `live.db.pre-restore.db`, deleted the `-wal`/`-shm` sidecars (destroying any uncheckpointed commits), and renamed a copy of the live file over itself. Measured on the built binary before the fix: the restore reported `restore complete` and left `live.db.pre-restore.db` plus `.tmp-*` sidecar files behind.
+
+**Fix.** `same_file(a, b)` in `crates/kasirmu-core/src/db/recovery.rs` canonicalizes both paths (falling back to canonical parent + file name), and `restore_from` refuses with a `CoreError::Validation` naming the real cause: `candidate and destination are the same file`.
+
+**Proof.** `recovery_refuses_a_candidate_that_is_an_alias_of_the_live_database` and `recovery_refuses_a_destination_spelled_differently_from_the_same_file` in `crates/kasirmu-core/src/db/recovery_inline_tests.rs` — both RED before (`Ok(CandidateReport)`), GREEN after, and both assert the live bytes stay identical and no pre-restore snapshot appears. `cargo test -p kasirmu-core --lib recovery` → 21 passed; clippy clean; rustfmt clean; end-to-end binary run refuses the alias with exit 1.
+
+**Commit:** `a2b3a8778` — fix(core): refuse a restore whose candidate aliases the live database (2 files, +88/−2).

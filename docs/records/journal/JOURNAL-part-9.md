@@ -6564,3 +6564,9 @@ One drift check done on the way, negative: the UI exponent table (`ui/src/types/
 the canonical Rust one (`foundation/src/money.rs:97-103`) agree exactly — 7 zero-exponent currencies
 (IDR JPY KRW VND CLP ISK HUF), 5 three-exponent (KWD OMR BHD JOD TND), default 2. A mismatch there would
 be a 100x money bug, so it is worth knowing it is absent.
+
+## 2026-12-22 — CLI-BACKUP-SELF-TARGET-01 and CLI-RESTORE-SELF-ALIAS-01
+
+**Backup onto its own source split the store.** `Store::backup` rotates the old destination to generation 1 and renames the snapshot over it; when the destination is the live database, the open connection keeps writing to the retired inode while readers open the new file. `destination_is_source` now refuses the live path (canonicalized, so `./live.db` and symlinks too) before writing. RED: both tests returned `Ok(())`; GREEN 21/21 in the recovery module. Commit `082f77b33`.
+
+**Restore's same-path guard was textual.** `candidate == db_path` let `./live.db` through, and the restore snapshotted the live DB, deleted its WAL and renamed a copy over itself. `same_file` canonicalizes both sides; RED tests assert the live bytes are unchanged and no pre-restore snapshot appears. Commit `a2b3a8778`.
