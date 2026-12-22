@@ -8332,6 +8332,16 @@ clean.
 
 **Tests.** `pg_enabled_with_no_host_surfaces_a_status_error` (RED: `last_error: None`); `enabling_pg_sync_without_a_target_is_refused` (RED: `unwrap_err()` on `Ok`); `enabling_pg_sync_with_an_invalid_port_is_refused` (`abc`/`70000`/`0` refused; blank allowed; disabled saves unaffected). Sabotage (drop the guard call) → both bridge tests red. platform-sync 548 (including the new test) and bridge sync tests 42, clippy clean.
 
+## SYNC-WRITER-GUARD-01 — every sync-settings writer is pinned to the shared target rule (`PINNED 2026-12-22`, round 57)
+
+**Why.** Rounds 55 and 56 found the same shape twice: a UI writer sending a pair the backend refuses (sync enabled + blank URL), each with a generic toast and a guaranteed-refused IPC. Two accidents of one shape are an invariant, so it is now graded at the source level.
+
+**Test.** `ui/src/features/settings/__tests__/syncWritersGuard.test.ts` walks `ui/src`, skips `__tests__` and `/api/`, and requires every module that references `updateSyncSettingsScoped` to also reference `syncTargetProblem`; a second case pins the walk to exactly the two known writers (`useDataSyncDraft.ts`, `useSettingsSave.ts`) so a broken scan cannot pass silently. Sabotage: a temporary third writer importing the IPC without the guard turns the first case red (verified).
+
+**Measured, no fix needed (round 57 investigation):**
+- The PG refusal (`validate_pg_target`) has NO UI writer — `updatePgSyncSettingsScoped` appears only in `ui/src/api/offline.ts`, its contract test and `ui/src/dev-mock`; the UI cannot construct an enabled-without-target PG pair today.
+- "Test Connection", "Sync Now" and "Request Token" act on the PERSISTED settings, not the draft. That is by design and is shown in-UI by `settings-sync-resolved-origin` ("Server in use: { $origin }"), so an edited URL does not silently change what those buttons test.
+
 ## SETTINGS-SAVE-REFUSED-SYNC-LOOKS-PARTIAL-01 — a guaranteed-refused sync pair was sent and reported as a partial save (`FIXED 2026-12-22`, found 2026-12-22 round 56)
 
 **Symptom.** With sync enabled and the URL cleared, the Settings page's Save still fired the write. The backend refused it, and the fan-out counted that refusal among its failed tasks: a receipt edited in the same save reported `settings-save-partial` ("some changes could not be saved"), even though the receipt had saved — and nothing on screen named the URL.
