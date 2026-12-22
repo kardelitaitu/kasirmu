@@ -6354,3 +6354,13 @@ Using `AuditEntry::new` for both refund rows fixes it: the entry takes the write
 
 **Measurement worth keeping:** the detector now has a second confirmed hit and a 10/12 suspect precision on its `multi` list. Of the remaining nine, the two `_in_tx` doors are contract false positives and `webhooks.rs::record_event_processed` writes `ON CONFLICT DO NOTHING` twice for two backends in one fn (also a false positive — the branches are exclusive). The surviving candidates are `workspaces.rs::repair_store_db_from_global_rows` and `tax_rates.rs::update_tax_rate`, both of which now deserve the same trigger-injection Red.
 
+## 2026-12-22 — the rollback that round 86 could not offer
+
+**Problem, restated:** the hub's tax-rate POST had to write a row and two columns core's signature has no parameter for. Core's plain authoring door commits before returning, so the stamps ran after the commit — a failure could only be compensated by deleting the row, which is what round 86 shipped.
+
+**Solution:** `create_tax_rate_scoped_in_tx(tx, …)` — the same body, validations included, writing on a caller-owned `rusqlite::Transaction`. The public `create_tax_rate_scoped` became open → call → commit, so its signature and every call site stayed put; the hub route opens the transaction, calls the `_in_tx` door, stamps both columns on the same transaction and commits, and each early return drops `tx` as the rollback.
+
+**The design decision that shaped it:** the first draft made `_in_tx` a method on `Store` using `self.conn`, which cannot reach `clear_tier_default` — that helper takes `&Transaction` (its parameter is what keeps the clear and the insert in one unit). Passing the transaction as an argument instead of inferring it from `self` is both what the helper needs and what makes the call site's ownership obvious. The validations live in `_in_tx`, not only in the wrapper, because a caller holding its own transaction would otherwise reach the INSERT unchecked.
+
+**Verification:** the round-86 trigger-injected test passes unchanged (500, no row) — now via rollback. `kasirmu-api --lib` 389 passed / 18 ignored; `kasirmu-core --lib` full suite green; clippy `-D warnings` on both crates; rustfmt clean. The compensating delete (`discard_tax_rate`) is deleted, so the crash window the round-86 entry named is closed rather than documented.
+

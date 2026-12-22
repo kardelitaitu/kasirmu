@@ -2288,6 +2288,20 @@ stamps join the store's transaction and the compensating delete disappears. Afte
 multi-write suspects: `crates/kasirmu-bridge/src/workspaces.rs:147`/`:160` and `tax_rates.rs`'s
 `update_tax_rate`.
 
+### Round 87 (executed 2026-12-22) — close the window round 86 documented
+
+Added `create_tax_rate_scoped_in_tx(tx, …)` to `crates/kasirmu-core/src/db/tax/scopes.rs`; the public
+`create_tax_rate_scoped` is now open → call → commit (signature unchanged, ~10 call sites untouched). The
+hub route opens `db.unchecked_transaction()`, calls the `_in_tx` door, stamps `tenant_id` and
+`rounding_mode` on the same transaction, commits; early returns drop `tx`. `discard_tax_rate` (round 86's
+compensating delete) is gone. The trigger-injected Red passes unchanged via rollback. `kasirmu-core --lib`
+and `kasirmu-api --lib` (389/18 ignored) green; clippy clean on both. Commit `9a30eb793`.
+
+Next unit (recorded, not owner design): the two remaining multi-write suspects from the round-54 detector —
+`crates/kasirmu-bridge/src/workspaces.rs:147`/`:160` (`repair_store_db_from_global_rows`) and
+`crates/kasirmu-api/src/routes/tax_rates.rs`'s `update_tax_rate` — both now have the same trigger-injection
+Red recipe and, where core is involved, the `_in_tx` pattern to copy.
+
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
 four hold, and each is a command or an artifact, not a claim (AGENTS.md §7.4; a bulk
 classification is not an acceptance):

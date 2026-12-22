@@ -6864,13 +6864,24 @@ Measured on the built binary before the fix: each of the nine read/backup/export
 
 **Red:** `create_tax_rate_fails_when_the_tenant_stamp_fails_and_leaves_no_row` (`crates/kasirmu-api/src/routes/tax_rates_tests.rs`) installs `CREATE TRIGGER refuse_tenant_stamp BEFORE UPDATE ON tax_rates BEGIN SELECT RAISE(ABORT, 'stamp refused'); END` — the INSERT succeeds, the stamp cannot — then asserts the response is 500 **and** that no row named `VAT 10%` survives. HEAD: `left: 201, right: 500`.
 
-**The fix this is NOT, and why it is recorded.** The first attempt wrapped insert + stamps in `db.unchecked_transaction()` with `Store::new(&tx)`. Three existing tests went red with a masked `{"error":"internal error"}`; instrumentation showed none of the new error paths fired, so the failure was inside the store call: `create_tax_rate_scoped` opens and commits **its own** transaction (`crates/kasirmu-core/src/db/tax/scopes.rs:64`), so the nested `BEGIN` dies with "cannot start a transaction within a transaction" — the exact shape `staff.rs` documents for `create_user_in_tx`. That is what the 500s were. A true rollback would need a `_in_tx` variant added to core; ~10 call sites (bridge `tax.rs:341`, nine core tests) make that a refactor, not this round.
+**The fix this is NOT, and why it is recorded.** The first attempt wrapped insert + stamps in `db.unchecked_transaction()` with `Store::new(&tx)`. Three existing tests went red with a masked `{"error":"internal error"}`; instrumentation showed none of the new error paths fired, so the failure was inside the store call: `create_tax_rate_scoped` opens and commits **its own** transaction (`crates/kasirmu-core/src/db/tax/scopes.rs:66`), so the nested `BEGIN` dies with "cannot start a transaction within a transaction" — the exact shape `staff.rs` documents for `create_user_in_tx`. That is what the 500s were. A true rollback would need a `_in_tx` variant added to core; ~10 call sites (bridge `tax.rs:341`, nine core tests) make that a refactor, not this round.
 
 **Fix shipped (compensating, not atomic):** the stamp outcome is checked, and on failure the row this request created is deleted by id (`discard_tax_rate`, logged at `error!` if the delete itself fails) before answering **500** with a `CoreError::Internal`. The honest limit: the row is committed by core before the stamps can run, so there is a real window in which a crash leaves the unscopable row; the delete closes the ordinary failure path, not a power cut. The next unit is the `_in_tx` variant that closes the window.
 
 **Verification:** `cargo test -p kasirmu-api --lib` — 389 passed, 0 failed, 18 ignored (pre-existing); the tax-rate route module 30/30. `cargo clippy -p kasirmu-api --all-targets -- -D warnings` clean; `rustfmt --check` clean on both files.
 
 **Commit:** `467f147f5`
+
+**Window closed 2026-12-22 (round 87).** `create_tax_rate_scoped_in_tx` now exists in core
+(`crates/kasirmu-core/src/db/tax/scopes.rs`): it takes `tx: &rusqlite::Transaction` and does the
+validations, the tier-default clear and the INSERT on it, with no BEGIN of its own. The public
+`create_tax_rate_scoped` is a thin wrapper — open, call, commit — so its signature and all ~10
+call sites are unchanged. The hub route opens `db.unchecked_transaction()`, calls the `_in_tx` door,
+stamps `tenant_id` and `rounding_mode` on the same transaction, and commits; every early return drops
+`tx`, which is the rollback. `discard_tax_rate` (the compensating delete) is gone. The trigger-injected
+Red still passes unchanged — 500 and no row — but now because the insert rolled back, not because a
+second statement removed it. `cargo test -p kasirmu-core --lib` and `-p kasirmu-api --lib` (389) green;
+clippy `-D warnings` on both crates clean.
 
 ## CLI-SALE-VOID-LOCAL-ONLY-01 — the CLI's void was a local status flip: no audit row, no kitchen cancellation, no sync row (`CLOSED 2026-12-22`, landed in `f0bf130df`, added 2026-12-22 round 17)
 
