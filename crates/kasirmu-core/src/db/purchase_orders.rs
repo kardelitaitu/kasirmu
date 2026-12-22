@@ -267,7 +267,7 @@ impl Store<'_> {
         }
 
         // PO-FREE-TEXT-SKU-01. A line's SKU is free text in the form
-        // (`PurchaseOrderForm.tsx`) and receiving resolves it with
+        // (the purchase-order form screen) and receiving resolves it with
         // `product_id_by_sku(...)?.ok_or_else(NotFound)` (`inventory/adjust.rs`). Nothing
         // can edit a line afterwards, so one wrong character used to make the PO
         // permanently unreceivable — and because receiving is all-or-nothing, it blocked
