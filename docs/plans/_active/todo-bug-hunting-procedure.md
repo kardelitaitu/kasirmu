@@ -3791,3 +3791,8 @@ Rust arms. 47 + 88 tests green; typecheck + lint clean.
 exponent. 135 receipt/screen/sidebar/settings tests green; typecheck + lint clean.
 
 **Still open:** `PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01` (sample cash < total) and the renderer's missing discount/service lines.
+
+## Round 128 — the sample bill is paid (`73c703072`)
+
+**Fixed.** `PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01`: cash 100.000 → 120.000, change 0 → 11.000, four assertions moved. 99 tests
+green; typecheck + lint clean.

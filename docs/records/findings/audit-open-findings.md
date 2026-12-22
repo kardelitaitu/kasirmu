@@ -8841,9 +8841,10 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
    The preview now mirrors the renderer arm for arm (`receiptCurrencySymbol`, guarded by a test that parses `receipt.rs`)
    and divides by the currency's exponent, printing the real remainder. `fractionDigits` can no longer shorten the fraction
    below the exponent. See `PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01` for the remaining sample-content question.
-4. **PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01** (`receiptLogic.ts:197-198`) — the sample's cash is 100.000 against a 109.000
-   total, and `Math.max(0, cash - total)` prints `Change 0` for an underpaid sale. Product call: either raise the note
-   or label it honestly.
+4. **PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01** — FIXED 2026-12-23 (`73c703072`). The sample tendered Rp 100.000 against a
+   Rp 109.000 bill, so every preview printed `Change Rp 0` — a document whose headline says the customer underpaid. The
+   tender is now Rp 120.000 (change Rp 11.000), which is what a completed sale prints.
+   (`receiptLogic.ts:271`, the `cash` constant.)
 
 ### Fix round 125 — the toggle writes the key the printer reads (`b8fc30246`)
 
@@ -8893,3 +8894,11 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
 **Why this is not fixed in this round.** The data exists (`payments` table; `Store::list_payments_for_sale`, `crates/kasirmu-core/src/db/payments.rs:136-150`) but no IPC surface exposes it: `SaleDetail` (`ui/src/api/sales.ts:583-628`) carries `paymentMethod`/`tenderedMinor` only, and `list_payments_for_sale` has no bridge caller (only `crates/kasirmu-core/tests/integration/corruption_recovery.rs:207`). Fixing the paper means adding a read path — a feature, frozen until 2026-12-31 — then rebuilding `handleReprint` from real tenders (and the receivable block from the open balance). Until then the honest options are: hide Reprint for split/credit sales, or stamp the copy `REPRINT — tenders shown as recorded at checkout time are unavailable`. Neither is a call this lane should make unilaterally.
 
 **Also affected.** `ui/src/features/restaurant/screens/RestaurantReceiptsScreen.tsx:916` and `ui/src/features/tables/TableManagementScreen.tsx:713` build their own reprint args from the same detail shape; both inherit the same fabrication whenever a sale had more than one tender.
+
+### Fix round 128 — the sample bill is actually paid (`73c703072`)
+
+- **RED.** `computeReceiptPreview(...).change` was `0` in all four sample tests (`// 100.000 - 109.000 floors at zero`) —
+  the `Math.max(0, cash - total)` guard doing its job on a sample that underpaid by Rp 9.000.
+- **Fix.** `const cash = 120000` (a plausible tender: Rp 100.000 + Rp 20.000), change Rp 11.000; the doc comment on
+  `ReceiptPreviewResult.change` now says why the number must clear the total.
+- **Verified.** 99 receipt/screen tests green; typecheck + lint clean.

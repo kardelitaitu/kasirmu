@@ -7089,3 +7089,12 @@ changing every call site.
 **Lesson.** "It looks right on my machine" has a currency-shaped hole: the default fixture currency (IDR, exp 0) makes
 major/minor confusion undetectable, and 149 call sites of the *correct* formatter sat next to the one preview that wasn't.
 Probe a formatter with an exp-2 currency before believing it.
+
+## Round 128 — a sample document showing an underpaid bill (2026-12-23)
+
+`PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01`. The preview tendered Rp 100.000 against a Rp 109.000 total, so `Math.max(0, …)`
+correctly printed `Change Rp 0` — and the document a merchant uses to check their paper showed a customer who had not
+finished paying. The clamp was right; the sample was wrong. Tender raised to Rp 120.000, change Rp 11.000.
+
+**Lesson.** A demo fixture is part of the contract: it teaches the operator what the receipt will look like. One that
+cannot be paid is a bug report waiting to be filed against the wrong component.
