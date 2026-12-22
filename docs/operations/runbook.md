@@ -1822,7 +1822,7 @@ kasir --db "$DB" restore --input "/path/to/kasir.db.backup.db"
 ```
 
 It prints the candidate's verdict reason and the pre-restore snapshot path
-(`crates/kasirmu-cli/src/commands/backup.rs:88-95`). It uses the **same** validator and the
+(`crates/kasirmu-cli/src/commands/backup.rs:105-108`). It uses the **same** validator and the
 same swap as the boot path — one `validate_candidate`, one `restore_from` — so every verdict in
 §11.4 applies identically. What it does *not* do is use `<db>.restore-request.json`: it performs
 the swap directly, which is why the app must be closed.
