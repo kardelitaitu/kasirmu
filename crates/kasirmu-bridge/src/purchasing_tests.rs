@@ -355,12 +355,29 @@ fn create_purchase_order_args_deserialize_full() {
 }
 
 #[test]
+fn create_purchase_order_args_carry_an_optional_receiving_location() {
+    // PO-RECEIVE-IGNORES-LOCATION-01: the field is additive, so an older caller
+    // (no key at all) still deserializes — and therefore still gets the canonical
+    // default location rather than an error.
+    let bare: CreatePurchaseOrderArgs =
+        serde_json::from_str(r#"{"po_number":"PO-003","supplier_id":"sup-1","lines":[]}"#).unwrap();
+    assert_eq!(bare.location_id, None);
+
+    let located: CreatePurchaseOrderArgs = serde_json::from_str(
+        r#"{"po_number":"PO-004","supplier_id":"sup-1","location_id":"loc-b","lines":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(located.location_id.as_deref(), Some("loc-b"));
+}
+
+#[test]
 fn create_purchase_order_args_debug() {
     let args = CreatePurchaseOrderArgs {
         po_number: "P1".into(),
         supplier_id: "S1".into(),
         expected_date: None,
         notes: None,
+        location_id: None,
         lines: vec![],
     };
     let d = format!("{args:?}");

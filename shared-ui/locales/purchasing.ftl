@@ -201,3 +201,6 @@ vendor-bills-error-writeoff-failed = Could not write off this vendor debt
 vendor-bills-error-create-failed = Could not record this vendor bill
 vendor-bills-title-writeoff = Write off debt?
 
+
+po-form-location-label = Receiving location
+po-form-location-default = Main location (default)

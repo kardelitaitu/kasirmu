@@ -193,3 +193,6 @@ vendor-bills-error-writeoff-failed = Hutang pemasok gagal dihapuskan
 vendor-bills-error-create-failed = Tagihan pemasok gagal dicatat
 vendor-bills-title-writeoff = Hapus hutang?
 
+
+po-form-location-label = Lokasi penerimaan
+po-form-location-default = Lokasi utama (bawaan)

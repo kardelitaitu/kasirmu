@@ -1700,3 +1700,82 @@ fn set_purchase_order_location_refuses_an_order_whose_stock_already_moved() {
         }
     ));
 }
+
+#[test]
+fn creating_a_po_at_a_location_writes_it_and_the_receipt_lands_there() {
+    // PO-RECEIVE-IGNORES-LOCATION-01, the writer half: the location is written in the
+    // SAME INSERT as the order, so an order pointing at a location the table does not
+    // know cannot exist, and rejecting an unknown one needs no second statement.
+    let conn = fresh();
+    seed_location(&conn, "loc-b", "Store B");
+    seed_supplier(&conn);
+    seed_product(&conn);
+    let lines = vec![CreatePoLineInput {
+        sku: "SKU-001".into(),
+        product_name: "Widget".into(),
+        qty: 4,
+        unit_cost_minor: 1000,
+    }];
+    let po = store(&conn)
+        .create_purchase_order_at(
+            "PO-AT-B",
+            "sup-po",
+            "2025-02-01",
+            "",
+            None,
+            &lines,
+            Some("loc-b"),
+        )
+        .unwrap();
+    assert_eq!(po.order.location_id, Some("loc-b".to_string()));
+
+    store(&conn)
+        .update_po_status(&po.order.id, "approved")
+        .unwrap();
+    store(&conn).receive_purchase_order(&po.order.id).unwrap();
+    assert_eq!(
+        stock_at(&conn, "loc-b"),
+        4,
+        "the four units arrive at Store B"
+    );
+    assert_eq!(
+        stock_at(&conn, crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID),
+        10,
+        "the main store keeps what it had"
+    );
+}
+
+#[test]
+fn creating_a_po_at_an_unknown_location_writes_nothing() {
+    let conn = fresh();
+    seed_supplier(&conn);
+    seed_product(&conn);
+    let lines = vec![CreatePoLineInput {
+        sku: "SKU-001".into(),
+        product_name: "Widget".into(),
+        qty: 1,
+        unit_cost_minor: 1000,
+    }];
+    let err = store(&conn)
+        .create_purchase_order_at(
+            "PO-BAD-LOC",
+            "sup-po",
+            "",
+            "",
+            None,
+            &lines,
+            Some("loc-nowhere"),
+        )
+        .unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "location_id");
+            assert!(message.contains("loc-nowhere"), "{message}");
+        }
+        other => panic!("expected a validation error, got {other:?}"),
+    }
+    let pos: i64 = conn
+        .query_row("SELECT count(*) FROM purchase_orders", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(pos, 0, "a refused creation writes no order");
+}

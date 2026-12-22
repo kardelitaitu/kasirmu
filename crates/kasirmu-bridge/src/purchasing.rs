@@ -265,6 +265,10 @@ pub struct CreatePurchaseOrderArgs {
     pub expected_date: Option<String>,
     /// Notes.
     pub notes: Option<String>,
+    /// Location the receipt lands at; omit for the canonical default (PO-RECEIVE-
+    /// IGNORES-LOCATION-01). Must exist in `inventory_locations`.
+    #[serde(default)]
+    pub location_id: Option<String>,
     /// Lines.
     pub lines: Vec<PoLineInput>,
 }
@@ -456,13 +460,14 @@ pub async fn create_purchase_order(
             unit_cost_minor: l.unit_cost_minor,
         })
         .collect();
-    let po = Store::new(&db).create_purchase_order(
+    let po = Store::new(&db).create_purchase_order_at(
         args.po_number.trim(),
         &args.supplier_id,
         args.expected_date.as_deref().unwrap_or_default(),
         args.notes.as_deref().unwrap_or_default(),
         None,
         &lines,
+        args.location_id.as_deref(),
     )?;
     Ok(PurchaseOrderDto::from(po))
 }
@@ -733,13 +738,14 @@ pub async fn create_purchase_order_scoped(
             unit_cost_minor: l.unit_cost_minor,
         })
         .collect();
-    let po = Store::new(&db).create_purchase_order(
+    let po = Store::new(&db).create_purchase_order_at(
         args.po_number.trim(),
         &args.supplier_id,
         args.expected_date.as_deref().unwrap_or_default(),
         args.notes.as_deref().unwrap_or_default(),
         None,
         &lines,
+        args.location_id.as_deref(),
     )?;
     Ok(PurchaseOrderDto::from(po))
 }

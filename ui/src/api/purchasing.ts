@@ -103,6 +103,8 @@ export interface CreatePurchaseOrderArgs {
   supplier_id: string;
   expected_date?: string;
   notes?: string;
+  /** Location the receipt lands at; omit for the canonical default location. */
+  location_id?: string;
   lines: PoLineInput[];
 }
 

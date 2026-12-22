@@ -173,11 +173,62 @@ impl Store<'_> {
         created_by: Option<&str>,
         lines: &[CreatePoLineInput],
     ) -> Result<PurchaseOrderWithLines, CoreError> {
+        self.create_purchase_order_at(
+            po_number,
+            supplier_id,
+            expected_date,
+            notes,
+            created_by,
+            lines,
+            None,
+        )
+    }
+
+    /// Create a purchase order whose receipt lands at `location_id`.
+    ///
+    /// `None` keeps the canonical default location (the behaviour of every caller
+    /// that does not care). The location is validated here and written in the SAME
+    /// INSERT as the order, so an order can never exist pointing at a location the
+    /// table does not know — and a store other than the default names its own
+    /// location once, instead of moving stock after every delivery.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Validation`] for an empty po_number, a negative quantity or cost,
+    /// an unknown SKU (PO-FREE-TEXT-SKU-01), or an unknown location.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_purchase_order_at(
+        &self,
+        po_number: &str,
+        supplier_id: &str,
+        expected_date: &str,
+        notes: &str,
+        created_by: Option<&str>,
+        lines: &[CreatePoLineInput],
+        location_id: Option<&str>,
+    ) -> Result<PurchaseOrderWithLines, CoreError> {
         if po_number.trim().is_empty() {
             return Err(CoreError::Validation {
                 field: "po_number",
                 message: "PO number must not be empty".into(),
             });
+        }
+
+        if let Some(loc) = location_id {
+            let known: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM inventory_locations WHERE id = ?1",
+                    params![loc],
+                    |r| r.get(0),
+                )
+                .ok();
+            if known.is_none() {
+                return Err(CoreError::Validation {
+                    field: "location_id",
+                    message: format!("unknown location `{loc}`"),
+                });
+            }
         }
 
         let id = uuid::Uuid::now_v7().to_string();
@@ -253,8 +304,8 @@ impl Store<'_> {
         tx.execute(
             "INSERT INTO purchase_orders (id, po_number, supplier_id, status, order_date,
                                           expected_date, subtotal_minor, tax_minor, total_minor,
-                                          notes, created_by, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 'draft', ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11)",
+                                          notes, created_by, created_at, updated_at, location_id)
+             VALUES (?1, ?2, ?3, 'draft', ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 id,
                 po_number.trim(),
@@ -266,7 +317,8 @@ impl Store<'_> {
                 notes,
                 created_by,
                 now,
-                now
+                now,
+                location_id
             ],
         )?;
 
@@ -324,10 +376,7 @@ impl Store<'_> {
                 tax_minor: 0,
                 total_minor: subtotal,
                 notes: notes.to_owned(),
-                // A PO created through this door names no location; a store that is not
-                // the default sets it with `set_purchase_order_location` before sending
-                // it for approval, and both receive paths then honour it.
-                location_id: None,
+                location_id: location_id.map(std::borrow::ToOwned::to_owned),
                 created_by: created_by.map(std::borrow::ToOwned::to_owned),
                 created_at: now.clone(),
                 updated_at: now,
