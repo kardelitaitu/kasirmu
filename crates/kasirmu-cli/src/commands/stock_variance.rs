@@ -80,8 +80,8 @@ pub(crate) const LONG_HELP: &str = concat!(
 /// command would have to CREATE before `open_db` gets the chance to do it.
 ///
 /// The footgun is the same one `open_store_for_credential_deltas` documents, and
-/// it is worse for a report: `--db` defaults to `./kasir.db` in the CURRENT
-/// directory and `Connection::open` CREATES a missing path, so a mistyped
+/// it is worse for a report: `--db` defaults to `var/kasir.db` relative
+/// to the working directory and `Connection::open` CREATES a missing path, so a mistyped
 /// database would open as an empty file, every variance count would come back
 /// zero, and the operator would read that as "the ledger reconciles" — a clean
 /// bill of health about a file the command itself had just made.
@@ -93,7 +93,7 @@ pub(crate) const LONG_HELP: &str = concat!(
 pub(crate) fn open_store_for_stock_variance(path: &str) -> Result<Connection> {
     if !Path::new(path).is_file() {
         anyhow::bail!(
-            "kasir stock-variance reads an existing store and never creates one: no database exists at {path}. --db defaults to ./kasir.db in the CURRENT directory, so a mistyped or relative path lands here as a file that is not there, and a variance report over an empty file would read as a clean ledger rather than as a missing database. Take a copy of a live store and run against the copy: kasir backup --output <copy.db>, then kasir stock-variance --db <copy.db>. Nothing was created, read, or written."
+            "kasir stock-variance reads an existing store and never creates one: no database exists at {path}. --db defaults to var/kasir.db relative to the working directory, so a mistyped or relative path lands here as a file that is not there, and a variance report over an empty file would read as a clean ledger rather than as a missing database. Take a copy of a live store and run against the copy: kasir backup --output <copy.db>, then kasir stock-variance --db <copy.db>. Nothing was created, read, or written."
         );
     }
     crate::commands::open_db(path)
