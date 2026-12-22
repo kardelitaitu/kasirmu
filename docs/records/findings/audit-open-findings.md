@@ -8981,3 +8981,10 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 6. `CLOUD-READ-GATE-FAILS-OPEN-01` (LOW, latent) — `read_tiers.rs:238-242` bypasses when claims are absent and `:255-259`
    bypasses any `(method, path)` missing from `READ_KEY_MAP`.
 
+## `PG-PADDED-TARGET-STORED-01` — the PG settings writer stores a target the validator approved, padding and all (FIXED 2026-12-22 round 68)
+
+**What was wrong.** `validate_pg_target` (`crates/kasirmu-bridge/src/sync.rs:244-281`) trims before its presence checks and before parsing the port, but `update_pg_sync_settings_data` (`:288-308`) wrote `host`/`port`/`dbname`/`user` verbatim — the PG twin of `SYNC-PADDED-URL-STORED-VERBATIM-01` fixed in round 63. The daemon then reads those strings and hands them to the transport as the connection target (`platform/sync/src/pg_daemon.rs:309-340`), so `" db.example.com "` and `" 5432 "` are a permanent connect/parse failure on a target Settings calls configured. Port is the sharper half: the transport parses it as a number, so surrounding whitespace is a guaranteed parse failure on a value the guard already accepted.
+
+**Fix.** Trim the four target fields at the single write boundary all callers share (`update_pg_sync_settings_data`). A password is deliberately NOT trimmed — a credential is stored byte-for-byte, because trimming it would silently change the secret. `None` (clear) keeps its meaning.
+
+**Evidence.** `crates/kasirmu-bridge/src/sync_tests.rs::a_padded_pg_target_is_stored_trimmed` was RED first (`left: Some("  db.example.com ")`, `right: Some("db.example.com")`) and covers host, port, dbname, user and the password-stays-verbatim rule. After: bridge `sync::` 45 passed, `platform-sync pg_daemon` 60 passed, rustfmt clean.
