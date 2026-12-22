@@ -3,6 +3,7 @@ import { Localized } from '@fluent/react';
 import { Card } from '@/components/Card';
 import { listReceivablesScoped, getArAgingReportScoped, type Receivable } from '@/api/receivables';
 import { listPayablesScoped, getApAgingReportScoped, type PayableDto } from '@/api/payables';
+import { joinPerCurrency, sumRowsByCurrency } from '@/utils/moneyByCurrency';
 import { formatMoney } from '@/types/domain';
 import { buildCsv, downloadCsv } from './csv';
 import { isTabletShell } from '@/utils/shellKind';
@@ -90,14 +91,21 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
   const recDueSoon = activeRecs.filter(
     (r) => !r.isOverdue && r.dueDate && r.dueDate >= todayStr && r.dueDate <= threeDaysFromNow,
   );
-  const recTotalMinor = activeRecs.reduce((sum, r) => sum + (r.balance?.minor_units ?? 0), 0);
+  // One outstanding total per currency. Each receivable carries its own balance
+  // currency, so a single `reduce` stamped with the workspace code reported a sum
+  // of rupiah and dollars as if it were rupiah.
+  const recTotals = sumRowsByCurrency(
+    activeRecs.map((r) => ({ total_minor: r.balance.minor_units, currency: r.balance.currency })),
+  );
 
   const activePays = payables.filter((p) => p.status === 'open' || p.status === 'partial');
   const payOverdue = activePays.filter((p) => p.is_overdue);
   const payDueSoon = activePays.filter(
     (p) => !p.is_overdue && p.due_date && p.due_date >= todayStr && p.due_date <= threeDaysFromNow,
   );
-  const payTotalMinor = activePays.reduce((sum, p) => sum + (p.balance?.minor_units ?? 0), 0);
+  const payTotals = sumRowsByCurrency(
+    activePays.map((p) => ({ total_minor: p.balance.minor_units, currency: p.balance.currency })),
+  );
 
   const isAllHealthy =
     recOverdue.length === 0 &&
@@ -106,6 +114,8 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
     payDueSoon.length === 0;
 
   const fmt = (minor: number) => formatMoney({ minor_units: minor, currency });
+  const fmtTotals = (sums: ReturnType<typeof sumRowsByCurrency>) =>
+    sums.length > 0 ? joinPerCurrency(sums, (minor, code) => formatMoney({ minor_units: minor, currency: code })) : fmt(0);
 
   const handleExportArAging = async () => {
     try {
@@ -226,8 +236,8 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
           </div>
 
           <div className="dashboard-debt-panel-outstanding">
-            <Localized id="dashboard-outstanding" vars={{ amount: fmt(recTotalMinor) }}>
-              <span>Outstanding: {fmt(recTotalMinor)}</span>
+            <Localized id="dashboard-outstanding" vars={{ amount: fmtTotals(recTotals) }}>
+              <span>Outstanding: {fmtTotals(recTotals)}</span>
             </Localized>
           </div>
 
@@ -305,8 +315,8 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
           </div>
 
           <div className="dashboard-debt-panel-outstanding">
-            <Localized id="dashboard-outstanding" vars={{ amount: fmt(payTotalMinor) }}>
-              <span>Outstanding: {fmt(payTotalMinor)}</span>
+            <Localized id="dashboard-outstanding" vars={{ amount: fmtTotals(payTotals) }}>
+              <span>Outstanding: {fmtTotals(payTotals)}</span>
             </Localized>
           </div>
 
