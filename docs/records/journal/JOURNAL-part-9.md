@@ -5939,3 +5939,17 @@ still converts the error to `None` but now counts/logs it through `anchor_check_
 finished; rustfmt clean; `verify-core-size.py` 41631/41631; docs budget OK.
 
 **Commit:** `8f7524e7b` — fix(cloud): fail closed on postgres anchor and high-water decode errors (2 files, +117/−2).
+
+## 2026-12-22 — SETUP-LOCATION-FAILOPEN-01: legacy backfill failed closed on a location read
+
+**Problem:** `backfill_legacy_provisioning` guarded the FK with `.ok().flatten().is_some()`; a broken `locations` read looked like an
+absent row, and the backfill persisted `location_id = NULL` for good (written once, never overwritten).
+
+**Solution:** the guard propagates with `?` — an absent row still gives `None`, a read error fails the call before any row is written.
+
+**Tests:** `legacy_backfill_propagates_a_location_read_failure` renames `locations.address`; controlled RED showed the old code
+returned `Provisioned { location_id: None, .. }` instead of `Err`.
+
+**Verification:** bridge `setup_tests` 11 passed; `cargo check -p kasirmu-bridge --all-targets --all-features` finished; rustfmt clean.
+
+**Commit:** `c30205144` — fix(setup): propagate a failed location read in the legacy backfill (2 files, +47/−4).
