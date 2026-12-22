@@ -21,16 +21,16 @@
 //!   local-API secret is exactly 64 lowercase hex characters (valid base64, decodes past
 //!   the 12 + 16 bar), so gating on shape would brick every existing install. The
 //!   exception is bounded by a POSITIVE test of the legacy shape (see the doc on
-//!   [`get_local_api_secret`] and its sibling [`decrypt_local_api_secret_or_legacy`]).
-//! - The two JSON-blob families — `smtp_config.password` (in [`Store::get_smtp_config`],
-//!   via [`crate::crypto::decrypt_smtp_at_rest`]) and the credential fields inside
-//!   `cloud_export_config` (in [`unseal_cloud_export_credentials`], via
-//!   [`crate::crypto::decrypt_cloud_export_secret`]) — use branch-tolerant decryptors with
+//!   `get_local_api_secret` and its sibling `decrypt_local_api_secret_or_legacy`).
+//! - The two JSON-blob families — `smtp_config.password` (in `Store::get_smtp_config`,
+//!   via `kasirmu_crypto::decrypt_smtp_at_rest`) and the credential fields inside
+//!   `cloud_export_config` (in `unseal_cloud_export_credentials`, via
+//!   `kasirmu_crypto::decrypt_cloud_export_secret`) — use branch-tolerant decryptors with
 //!   format-gated legacy passthrough, for the same reason.
 //!
 //! **The one gap worth naming — the machine-bound API key path.** The portable families
 //! above derive through the static/install master-key machinery; the machine-bound API key
-//! (`license.api_key`, decrypted via [`crate::crypto::decrypt_api_key`] with a machine id)
+//! (`license.api_key`, decrypted via `kasirmu_crypto::decrypt_api_key` with a machine id)
 //! is a different derivation. Its reads on the license path
 //! (`crates/kasirmu-bridge/src/license.rs`) use `unwrap_or_else(|e| { warn; value })`,
 //! which is the pre-upgrade passthrough shape — fail-open on a decrypt failure. That is

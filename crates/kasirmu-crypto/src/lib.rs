@@ -100,7 +100,7 @@ fn derive_key(domain: &[u8], machine_id: &str) -> [u8; 32] {
 /// database. It protects against opportunistic database inspection
 /// only — it is obfuscation, NOT confidentiality. Deployments that
 /// need real at-rest confidentiality set [`MASTER_KEY_ENV`] (`KASIRMU_MASTER_KEY`;
-/// the legacy `OZ_MASTER_KEY` is still read) — see [`derive_portable_key`];
+/// the legacy `OZ_MASTER_KEY` is still read) — see [`derive_static_key`];
 /// a keyring-backed master key was
 /// deliberately NOT adopted because it would break the documented
 /// cross-machine portability of these fields.

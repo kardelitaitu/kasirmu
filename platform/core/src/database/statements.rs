@@ -3,17 +3,17 @@
 //! The migration runner's drift re-apply has to reason about SQL text before it
 //! can decide anything about a statement, and this module owns that text layer:
 //!
-//! * **Splitting** — [`split_statements`] turns a script into statements, with a
+//! * **Splitting** — `split_statements` turns a script into statements, with a
 //!   scanner that knows the four places a `;` can hide (a `--` comment, a
 //!   `/* */` comment, a quoted literal or identifier, and a `CREATE TRIGGER`
 //!   body). The split is lossless, so a fragment cannot be silently dropped.
-//! * **Tokens** — [`tokenize`] and [`canonical_ddl`] give a comparable form of a
+//! * **Tokens** — `tokenize` and `canonical_ddl` give a comparable form of a
 //!   statement, used here and exposed to the runner only through
-//!   [`is_significant`], which says whether a fragment has any effect at all.
+//!   `is_significant`, which says whether a fragment has any effect at all.
 //!
 //! The layer is pure: it opens no connection, reads no catalogue and keeps no
 //! state. The two proofs that decide whether a statement's effect has already
-//! landed — or would not land at all — live in [`super::proofs`], which consumes
+//! landed — or would not land at all — live in `super::proofs`, which consumes
 //! this module's tokens and parsers.
 
 // ── Statement splitting ──────────────────────────────────────────
