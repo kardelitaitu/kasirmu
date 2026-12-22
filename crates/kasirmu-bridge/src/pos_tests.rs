@@ -1501,6 +1501,163 @@ async fn settle_replay_cart(
     .await
 }
 
+/// The tender ledger, pinned: one payments row per tender, and the row carries
+/// the TRADE allocated to it — never the cash tendered. A 3.50 cash sale handed
+/// a 50.00 note must record 3.50, or the shift report (which sums
+/// `payments.amount_minor`, `crates/kasirmu-core/src/db/shifts.rs:239-262`) adds
+/// the customer's change to the drawer expectation and flags the cashier short
+/// by exactly that change.
+#[tokio::test]
+async fn a_single_cash_tender_records_its_trade_not_the_note_handed_over() {
+    let bridge = replay_guard_bridge();
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("REPLAY-COFFEE"),
+            qty: 1,
+            unit_price_minor: 350,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    let sale = settle_replay_cart(&bridge, "replay-tok", started.cart_id, None)
+        .await
+        .unwrap();
+
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let rows: Vec<(String, i64)> = db
+        .prepare("SELECT method, amount_minor FROM payments WHERE sale_id = ?1")
+        .unwrap()
+        .query_map(rusqlite::params![sale.sale_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![("cash".to_string(), 350)],
+        "one tender, the trade, not the 5000 note"
+    );
+}
+
+/// A split sale with two tenders writes two rows and their sum IS the sale
+/// total — the property `validate_payment_splits_cover_total` checks below the
+/// total (over-tender is legal and is change), and the one the reprint path will
+/// one day read back.
+#[tokio::test]
+async fn a_split_tender_records_one_payment_row_per_method() {
+    let bridge = replay_guard_bridge();
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("REPLAY-COFFEE"),
+            qty: 1,
+            unit_price_minor: 350,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    let sale = complete_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        CompleteSaleScopedArgs {
+            cart_id: started.cart_id,
+            payment_method: "cash".into(),
+            tendered_minor: None,
+            customer_id: None,
+            payment_splits: Some(vec![
+                kasirmu_core::PaymentSplitArg {
+                    method: "cash".into(),
+                    amount_minor: 200,
+                    gateway_reference: None,
+                    gateway_status: None,
+                    gateway_response: None,
+                    idempotency_key: None,
+                },
+                kasirmu_core::PaymentSplitArg {
+                    method: "card".into(),
+                    amount_minor: 150,
+                    gateway_reference: None,
+                    gateway_status: None,
+                    gateway_response: None,
+                    idempotency_key: None,
+                },
+            ]),
+            customer_name: None,
+            serial_numbers: None,
+            base_currency: None,
+            base_total_minor: None,
+            tender_rate_millionths: None,
+            tip_minor: None,
+            service_charge_minor: None,
+            promotion_ids: None,
+            attempt_id: None,
+            tax_estimated: None,
+            document_kind: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let mut rows: Vec<(String, i64)> = db
+        .prepare(
+            "SELECT method, amount_minor FROM payments WHERE sale_id = ?1 ORDER BY amount_minor",
+        )
+        .unwrap()
+        .query_map(rusqlite::params![sale.sale_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![("card".to_string(), 150), ("cash".to_string(), 200)],
+        "every tender keeps its own row and its own amount"
+    );
+}
+
 #[tokio::test]
 async fn stale_attempt_id_on_a_different_cart_settles_a_new_sale() {
     // settle with att-x, void it, settle a DIFFERENT cart with att-x.
