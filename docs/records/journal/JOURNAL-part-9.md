@@ -6943,3 +6943,14 @@ USD and one in IDR became a point that was true in neither.
   `mockGetMenuEngineering` never gained the `currency` field that round 108's `TopItemsCard` started reading.
   Fixed in `82d6755cd`. Reading a red suite as "my change broke it" would have hidden a fixture that had been
   failing for nine rounds.
+
+## Round 118 — heatmap tooltips printed a sum of two currencies (2026-12-23)
+
+`heatTotals` sums every row for a cell key, and the file's own comment admitted it — listing "the per-cell
+tooltips" among the things that sum. A cell holding USD 1.00 and IDR 50.00 rendered as "$51.00" in its tooltip and
+in the busiest/quietest lines above the grid.
+
+- Cells now carry `totalsByCurrency`; the tooltip and both insight lines join per currency. `minor` stays, with a
+  comment that says it is an intensity basis and must not be rendered.
+- The test that pinned the mixed cell (`{minor: 150, orders: 3, level: 4}` for USD 100 + IDR 50) was the reason
+  the defect looked intended — it now asserts the two codes separately and says why `minor` may still be 150.

@@ -3706,3 +3706,12 @@ the intensity reduction may be correct as-is while the KPI that reads its total 
 **Open.** The remaining `REPORT-MIXED-CURRENCY-SUMS-01` members (`heatTotals` at
 `ui/src/features/analytics/analytics-data.ts:447-477` and the AR/AP aging UI consumers) still mix; `loadAov`'s
 range totals were fixed in round 108 and are the model to copy.
+
+## Round 118 — heatmap cells per currency (`3906ee929`)
+
+**Fixed.** `HeatCell.totalsByCurrency`; `AnalyticsHeatmap` formats `fmtIn` per code in tooltips and insights;
+`minor` re-documented as the intensity basis. RED by reverting the formatter; 185 tests green, typecheck + eslint
+clean.
+
+**Lesson.** A doc comment that names the bug ("every key sums … the per-cell tooltips") plus a test that pins the
+sum is how an intentional-looking defect survives review. The comment was the confession; the test was the alibi.

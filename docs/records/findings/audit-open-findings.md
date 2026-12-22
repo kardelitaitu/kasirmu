@@ -8481,3 +8481,18 @@ site is covered by typecheck only — the decision lives in the tested pure modu
   (`mockGetTopProducts`, `mockGetMenuEngineering`) predate round 108's switch of that card to `fmtIn` and carried no
   `currency`. Both suites now pass (184 tests). This is fixture drift, not a product defect: the API types already
   require the code, so the card's `fmtIn(r.currency)` call is correct and the fixtures were the stale side.
+
+### Amendment round 118 — the analytics heatmap's cells read per currency (`3906ee929`)
+
+- `heatTotals` (`ui/src/features/analytics/analytics-data.ts`) sums per cell key across currencies; the doc comment
+  called that "the single aggregation rule behind the intensity levels, the busiest-time insight, and the per-cell
+  tooltips" — and the last of those three was the defect. `AnalyticsHeatmap` printed `cell.minor` (a sum of codes)
+  under the workspace code in the busiest line, the quietest line and every cell tooltip.
+- The cell now keeps both: `minor` is documented as the INTENSITY basis only (levels, peak/low selection), and
+  `totalsByCurrency: CurrencySum[]` is the renderable money. `AnalyticsHeatmap` formats through a new `fmtIn`
+  prop (`joinPerCurrency`), wired from `AnalyticsScreen`, which builds it from the same Fluent locale as `fmt`.
+- Keeping the cross-currency sum for intensity is deliberate and now says so: a heat level compares magnitudes
+  inside one grid, it is not an amount. The existing test that asserted a mixed `{minor: 150}` cell was retitled
+  and split so the money is asserted per code.
+- RED: reverting the cell formatter to `fmt(cell.minor)` fails the new assertion
+  `expect(tip).toContain('IDR')`; 185 tests green with the fix.
