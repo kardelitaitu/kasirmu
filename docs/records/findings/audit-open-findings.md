@@ -9264,8 +9264,15 @@ adjustment is a feature this door never had. Pinned by
    `workspace_inventory_locations.allow_negative_stock` only when `terminal_id` is `Some`; `inventory.rs:567`,
    `stock_counts.rs:690`/`:706` and `stock_transfers.rs:561`/`:701`/`:827` pass `None`, so an opted-in location still
    refuses. Fail-closed (no corruption) but it fights the documented opt-in.
-3. `STOCK-DELTA-QTY-MISMATCH-01` (LOW) — `inventory.rs:540-569` applies `line.delta` without checking it against
-   `line.qty`; `qty=5, delta=-500` records a session that disagrees with the movement.
+3. `STOCK-DELTA-QTY-MISMATCH-01` (LOW) — **REFUTED 2026-12-23 (`b0775c9f6`), with the misreading repaired.** `qty`
+   and `delta` are independent by DESIGN: `qty` records what was counted/scanned and `delta` what the stock then
+   changes by. The repo's own fixture pins it (`inventory_tests.rs` "multi-line + barcode": counted 10, adjusted −5), so a
+   strict `delta == ±qty` rule would have destroyed a legitimate count session — a first attempt at exactly that broke
+   the fixture and was reverted. What WAS wrong is the two field docs ("positive magnitude of change" / "signed delta
+   adjustment" read as the same number); they now say the two are independent and that `0` means record-only. The
+   second half of the suspect was real and is fixed: a `qty <= 0` used to surface as a bare `CoreError::Db` from the
+   schema's `CHECK (qty > 0)`; it is now a named `Validation{field:"qty"}` raised before the header row, pinned by
+   `a_zero_quantity_line_is_refused_by_name_not_by_the_schema_check` (mutation-proved red).
 4. `LOCATION-DEACTIVATE-MISSES-LEGACY-01` (LOW) — `inventory.rs:270-281` counts only `stock_summary` when refusing to
    deactivate a location holding stock; an upgraded store whose stock lives only in `inventory` can deactivate it.
 

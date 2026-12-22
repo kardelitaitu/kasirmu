@@ -7345,3 +7345,23 @@ are not, and the entry says which.
 
 Tests: core 3827 passed; core integration PO 14 passed; kasirmu-bridge 1639 passed (full, 1051s); UI form + screen 41
 passed; typecheck clean.
+
+## 2026-12-23 — round 142: a suspect that turned out to be a documentation defect
+
+The stock audit's LOW suspect said `create_inventory_transaction` applies `line.delta` without checking it against
+`line.qty`, so `qty: 5, delta: -500` records a session that disagrees with the movement. I implemented the obvious rule —
+`delta == 0 or |delta| == qty` — and the repo's own fixture refused it: counted 10, adjusted −5. That is a normal count
+(what is on the shelf versus what the stock then changes by), and the fields are independent by design.
+
+So the rule was reverted, not shipped. What was genuinely wrong is that the two doc comments ("positive magnitude of
+change", "signed delta adjustment") read as though they describe the same number, which is how the auditor — and I, for
+one edit — read them. They now state the independence and what `delta: 0` means.
+
+The suspect's second half was real and cheap: `qty <= 0` surfaced as a bare `CoreError::Db` from the schema's
+`CHECK (qty > 0)`. It is now a named `Validation{field:"qty"}`, raised before the header row, so a refused call writes no
+session. Mutation-proved red (the disabled guard produced `Db(... FOREIGN KEY constraint failed)` instead).
+
+**Lesson.** A README-shaped half-truth costs a hunter an implementation attempt. When a schema or an API has two
+adjacent numeric fields, the doc has to say how they relate OR that they do not — silence invites the wrong invariant.
+
+Tests: core 3828 passed.
