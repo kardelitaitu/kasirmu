@@ -636,9 +636,9 @@ struct HealthResponse {
     /// "no_protected_tables"), plus "not_applicable" on SQLite and "unknown"
     /// when the catalog could not be read.
     ///
-    /// A report only: the policies are enabled on 29 tenant tables, but a
-    /// superuser or a table owner bypasses them, so their presence is not the
-    /// same claim as their effect.
+    /// A report only: the policies are enabled on every table in
+    /// `EXPECTED_RLS_TABLES` (31 today), but a superuser or a table owner
+    /// bypasses them, so their presence is not the same claim as their effect.
     rls_posture: &'static str,
     /// Counts behind `rls_posture`, read on the same client as the ping.
     /// `None` on SQLite, or when the catalog read failed — the verdict already
