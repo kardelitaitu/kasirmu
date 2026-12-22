@@ -7,6 +7,7 @@
 //! and it only runs when a LAN server was configured.
 
 use crate::LAN_CLIENT_HANDLE;
+use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
 use crate::state::AppState;
 use tauri::{Emitter, Manager};
 
@@ -58,7 +59,12 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     // and broadcasts them to the WebView via Tauri events.
     let lan_app_handle = app_handle.clone();
     platform_startup::spawn_daemon("tablet lan client", async move {
-        let mut backoff_check = std::time::Duration::from_secs(5);
+        // LAN-RECONNECT-BACKOFF-01: the wait is decided by `lan_backoff`, not by
+        // a counter that only ever grew. It used to double on every pass --
+        // including passes where no peer was configured, which is not a failure
+        // -- and never reset, so after a few desktop restarts the tablet sat on
+        // a 30-second reconnect cadence for the life of the process.
+        let mut backoff = LAN_BACKOFF_BASE;
         loop {
             let config_opt = if let Some(state) = lan_app_handle.try_state::<AppState>() {
                 let db = state.db.lock().await;
@@ -84,6 +90,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 None
             };
 
+            let had_config = config_opt.is_some();
+            let attempt_started = std::time::Instant::now();
             if let Some(config) = config_opt {
                 let (client_handle, mut rx) = kasirmu_lan::start_lan_client(config);
                 if let Ok(mut guard) = LAN_CLIENT_HANDLE.write() {
@@ -297,8 +305,11 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 }
             }
 
-            tokio::time::sleep(backoff_check).await;
-            backoff_check = std::cmp::min(backoff_check * 2, std::time::Duration::from_secs(30));
+            // A session that lasted decides the next wait: healthy resets the
+            // ladder, a flap doubles it, and "nothing configured" holds it at the
+            // base so a later configuration is picked up within seconds.
+            backoff = reconnect_delay(backoff, had_config, attempt_started.elapsed());
+            tokio::time::sleep(backoff).await;
         }
     });
     Ok(())

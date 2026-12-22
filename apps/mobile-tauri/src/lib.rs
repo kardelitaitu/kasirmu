@@ -31,6 +31,9 @@ mod setup_lan;
 pub mod commands;
 /// Single error type for every Tauri command.
 pub mod error;
+/// The LAN client's reconnect ladder, kept out of `setup_lan` so it is testable.
+mod lan_backoff;
+
 /// Tablet image download manager daemon (spec 0046b §3.7) — keeps the
 /// local image cache (`$APPCACHE/images/`) in sync with the catalog.
 mod image_download;
