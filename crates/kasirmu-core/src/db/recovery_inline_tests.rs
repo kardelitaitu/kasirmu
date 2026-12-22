@@ -618,16 +618,28 @@ fn recovery_pre_restore_snapshot_carries_uncheckpointed_wal_frames() {
     live_db(&candidate, "candidate");
 
     // Reproduce the crash state: WAL mode, auto-checkpoint off, one commit that
-    // only the sidecar holds. The connection stays open, as a dying process
-    // leaves the main file and the -wal on disk together.
-    let wal_conn = Connection::open(&live).unwrap();
-    wal_conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-    wal_conn
-        .pragma_update(None, "wal_autocheckpoint", 0)
-        .unwrap();
-    Store::new(&wal_conn)
-        .set_setting("restore.latest", "uncheckpointed")
-        .unwrap();
+    // only the sidecar holds. The connection is then closed with NO_CKPT_ON_CLOSE
+    // so the uncheckpointed frames stay in the -wal sidecar; a crashed process
+    // releases its file handles too, so the restore can remove the sidecar.
+    // Holding the connection open here made `restore_from` fail on Windows
+    // (os error 32 deleting a file another handle had open), where macOS's
+    // unlink of an open file hid the defect.
+    {
+        let wal_conn = Connection::open(&live).unwrap();
+        wal_conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        wal_conn
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .unwrap();
+        wal_conn
+            .set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .unwrap();
+        Store::new(&wal_conn)
+            .set_setting("restore.latest", "uncheckpointed")
+            .unwrap();
+    }
 
     let wal = sidecar_path(&live, "-wal");
     assert!(
