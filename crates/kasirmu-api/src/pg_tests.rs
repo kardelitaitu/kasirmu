@@ -699,7 +699,12 @@ async fn pg_integration_rest_rls_non_owner() {
              GRANT SELECT, INSERT, UPDATE, DELETE ON products, sales, users,\n\
                  tax_rates, tenant_plans, sync_terminals, roles,\n\
                  sale_lines, categories, inventory, stock_movements,\n\
-                 stock_summary, product_images, image_refs TO oz_rest_probe;",
+                 stock_summary, product_images, image_refs,\n\
+                 sale_idempotency TO oz_rest_probe;\n\
+             -- create_sale resolves a composed product's cost through\n\
+             -- product_recipes (`sales.rs:198`); without this grant every\n\
+             -- sale with an uncosted line failed as a restricted role.\n\
+             GRANT SELECT ON product_recipes TO oz_rest_probe;",
         )
         .await
         .expect("probe role setup should succeed");
