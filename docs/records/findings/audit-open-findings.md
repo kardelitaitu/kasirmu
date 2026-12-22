@@ -9637,3 +9637,16 @@ sale inserts. The products arm, which needs categories, already ran after catego
 (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`): RED before the reorder (`FOREIGN KEY constraint failed`), GREEN
 after. Binary probe: a demo `--types all` package imports 137 records cleanly. `cargo test -p kasirmu-cli --lib` -> 206
 passed; clippy clean.
+
+## `CLI-EXPORT-CSV-UNKNOWN-KIND-01` — unknown `export-csv` kind printed its refusal twice (FIXED 2026-12-23 `180ffb28b`)
+
+**Defect.** `run_export` (`crates/kasirmu-cli/src/commands/backup.rs`) `eprintln!`-ed `unknown export kind '<kind>'` +
+`available kinds: daily-summary, sales-by-hour` and then returned an `Err` with the first sentence again; the shell
+printed both, so the same message appeared twice and the available kinds only once (in the manual eprintln, not the
+error).
+
+**Fix.** The unknown-kind arm returns one error: `unknown export kind '<kind>'; available kinds: daily-summary,
+sales-by-hour`, printed once by the shell.
+
+**Proof.** `run_export_csv_unknown_kind_names_the_valid_kinds_once` (`commands_tests.rs`); binary probe prints one line.
+`cargo test -p kasirmu-cli --lib` -> 207 passed; clippy clean.

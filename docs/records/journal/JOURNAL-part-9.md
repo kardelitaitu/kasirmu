@@ -7462,3 +7462,7 @@ incomplete profile take a management role. Fail-closed now: an unreadable blob r
 `2c0c8c579`. Hook note: the pre-commit rustfmt step needs a PATH that carries the toolchain
 (`$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin`), because `cargo fmt -p` had already
 reported success while the hook's `rustfmt --check --edition 2024` could not find the binary.
+
+## 2026-12-23 — round 8 (cont.): export-csv unknown-kind message
+
+`CLI-EXPORT-CSV-UNKNOWN-KIND-01`. `run_export` printed the unknown-kind refusal in the handler and returned an Err the shell printed again; now one error naming the kind and the two valid kinds. Test `run_export_csv_unknown_kind_names_the_valid_kinds_once`; CLI lib 207 passed. Commit `180ffb28b`.
