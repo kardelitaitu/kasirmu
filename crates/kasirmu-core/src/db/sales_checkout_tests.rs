@@ -694,3 +694,43 @@ fn checkout_snapshots_bom_cost_for_recipe_product() {
         "sale line cost_minor must snapshot the BOM recipe cost of 1500"
     );
 }
+
+// ── CHECKOUT-BLIND-ON-LEGACY-STOCK-01: the availability read consulted
+//    `stock_summary` ONLY, while the product list COALESCEs onto legacy
+//    `inventory.qty` and the adjust path reads legacy-aware. A store whose
+//    stock lives in the legacy table therefore listed stock and refused to
+//    sell it. The demo seeder writes exactly that shape (inventory rows, no
+//    summary rows), so the state is one `kasir seed-demo` away.
+
+#[test]
+fn availability_sees_stock_that_only_the_legacy_table_holds() {
+    let conn = fresh();
+    let pid = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES (?1, 'LEGACY', 'Legacy', 1000, 'USD', 'retail')",
+        rusqlite::params![pid],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO inventory_locations (id, name, type) VALUES (?1, 'Default', 'store')",
+        rusqlite::params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+    // The legacy shape: an inventory row and NOTHING in stock_summary.
+    conn.execute(
+        "INSERT INTO inventory (product_id, qty, updated_at) VALUES (?1, 5, '2026-12-22T00:00:00.000Z')",
+        rusqlite::params![pid],
+    )
+    .unwrap();
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let loc = crate::inventory::LocationId::from(crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID);
+    let availability = stock_at_locations(&tx, &pid, &[loc]).unwrap();
+
+    assert_eq!(
+        availability[0].qty_available, 5,
+        "the availability read must see legacy inventory stock, or the till \
+         refuses a sale of stock the product list says the store owns"
+    );
+}
