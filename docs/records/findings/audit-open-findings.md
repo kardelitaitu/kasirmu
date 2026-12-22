@@ -6855,3 +6855,19 @@ Measured on the built binary before the fix: each of the nine read/backup/export
 **Evidence.** New `product_update_without_currency_flag_keeps_the_products_currency` (parse → dispatch → row is IDR/18000) and `product_update_with_explicit_currency_switches_it` (flag still wins). Sabotage: replacing the preserve arm with `Currency::from_str("USD")` fails the first test; restoring passes. `cargo test -p kasirmu-cli` → **186 passed**; clippy `-D warnings` clean; rustfmt clean.
 
 **Lesson.** The category/barcode fix taught the command layer a rule and left the layer above it (clap's default) violating the same rule. A default that is a legal value is invisible to the function-level test and to the storage validation — the sibling lane's own comment names the pattern for defaults generally, and it applied one layer up.
+
+## TAXRATE-STAMP-SILENT-PARTIAL-01 — a tax rate no till could ever read was reported as created (`FIXED 2026-12-22`, round 86, added 2026-12-22 round 86)
+
+**Was:** `POST /api/v1/tax-rates` on the SQLite lane created the row through core's `create_tax_rate_scoped` (which commits its own transaction), then stamped two columns with separate statements — `tenant_id` from the JWT, and the hub-authored `rounding_mode` (E1-9) — each `if let Err(e) = … tracing::warn!`. Both stamps are load-bearing, and the code says so in its own comments: the branch snapshot filter is `WHERE tenant_id = ?`, so an unstamped row never reaches a till, and an unstamped mode leaves branches on their own preference. On failure the handler still answered **201**: the operator saw "saved", the list showed the rate, and no branch ever received it. The PG lane is not affected — `crate::pg::create_tax_rate_scoped(pool, tenant_id, …)` takes the tenant up front.
+
+**Found by:** round 54's detector, triaged in round 85 and named as the next candidate. `python3.12 scripts/db/check-write-transactions.py` flags this fn as `shape: multi` (two writes, no transaction evidence).
+
+**Red:** `create_tax_rate_fails_when_the_tenant_stamp_fails_and_leaves_no_row` (`crates/kasirmu-api/src/routes/tax_rates_tests.rs`) installs `CREATE TRIGGER refuse_tenant_stamp BEFORE UPDATE ON tax_rates BEGIN SELECT RAISE(ABORT, 'stamp refused'); END` — the INSERT succeeds, the stamp cannot — then asserts the response is 500 **and** that no row named `VAT 10%` survives. HEAD: `left: 201, right: 500`.
+
+**The fix this is NOT, and why it is recorded.** The first attempt wrapped insert + stamps in `db.unchecked_transaction()` with `Store::new(&tx)`. Three existing tests went red with a masked `{"error":"internal error"}`; instrumentation showed none of the new error paths fired, so the failure was inside the store call: `create_tax_rate_scoped` opens and commits **its own** transaction (`crates/kasirmu-core/src/db/tax/scopes.rs:68`), so the nested `BEGIN` dies with "cannot start a transaction within a transaction" — the exact shape `staff.rs` documents for `create_user_in_tx`. That is what the 500s were. A true rollback would need a `_in_tx` variant added to core; ~10 call sites (bridge `tax.rs:341`, nine core tests) make that a refactor, not this round.
+
+**Fix shipped (compensating, not atomic):** the stamp outcome is checked, and on failure the row this request created is deleted by id (`discard_tax_rate`, logged at `error!` if the delete itself fails) before answering **500** with a `CoreError::Internal`. The honest limit: the row is committed by core before the stamps can run, so there is a real window in which a crash leaves the unscopable row; the delete closes the ordinary failure path, not a power cut. The next unit is the `_in_tx` variant that closes the window.
+
+**Verification:** `cargo test -p kasirmu-api --lib` — 389 passed, 0 failed, 18 ignored (pre-existing); the tax-rate route module 30/30. `cargo clippy -p kasirmu-api --all-targets -- -D warnings` clean; `rustfmt --check` clean on both files.
+
+**Commit:** `467f147f5`

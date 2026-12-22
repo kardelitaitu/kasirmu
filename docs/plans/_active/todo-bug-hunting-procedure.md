@@ -2273,6 +2273,21 @@ Next unit (recorded, not owner design): the nine untriaged `multi` doors, ranked
 `rounding_mode` stamps are `warn!`-only, so a crash between them leaves a row a snapshot cannot scope).
 
 
+### Round 86 (executed 2026-12-22) — a created rate no till could read
+
+Triaged the next multi-write door from round 85's register note. `create_tax_rate` (SQLite lane) created
+the row, then stamped `tenant_id` and `rounding_mode` with `warn!`-only statements, and answered 201 either
+way — a rate the branch snapshot (`WHERE tenant_id = ?`) never carries. Red first (`left: 201, right: 500`,
+trigger-injected), then an attempted transactional fix that DIED on a nested BEGIN (`scopes.rs:68` commits
+its own tx; three existing tests red with a masked 500), then the shipped fix: compensating delete + 500,
+with the crash window named in the code. Commit `467f147f5`; `cargo test -p kasirmu-api --lib` 389 passed /
+18 ignored; clippy and rustfmt clean.
+
+Next unit (recorded, not owner design): `create_tax_rate_scoped_in_tx` in core + the ~10 call sites, so the
+stamps join the store's transaction and the compensating delete disappears. After that, the two remaining
+multi-write suspects: `crates/kasirmu-bridge/src/workspaces.rs:147`/`:160` and `tax_rates.rs`'s
+`update_tax_rate`.
+
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
 four hold, and each is a command or an artifact, not a claim (AGENTS.md §7.4; a bulk
 classification is not an acceptance):
