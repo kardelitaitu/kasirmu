@@ -7452,3 +7452,13 @@ a time. Anonymous credit now shares one bucket. Red test first (second 3000 sale
 ## 2026-12-23 — round 8: import order (sales before customers)
 
 `CLI-IMPORT-SALES-BEFORE-CUSTOMERS-01`. `run_import_kasirpkg` inserted sales before customers, but `sales.customer_id` is a FK to `customers(id)`; a `--types all` demo package failed `FOREIGN KEY constraint failed` on a fresh store. Moved the customers arm before the sales arm. Test `kasirpkg_import_applies_customers_before_sales_that_reference_them` (RED before, GREEN after); CLI lib 206 passed; `--types all` probe imported 137 records. Commit `00e960854`.
+
+## 2026-12-23 — round 77: the guard that could not read its own question
+
+`ROLE-GRANTS-CORRUPT-FAILOPEN-01`. `role_grants_sensitive` used `unwrap_or_default()` on the role's
+permission JSON, so corruption read as "no sensitive grants" and `assign_role_guarded` let an
+incomplete profile take a management role. Fail-closed now: an unreadable blob refuses with
+`Validation{field:"role"}`. Red test proved the escape first; core lib 3840 passed. Commit
+`2c0c8c579`. Hook note: the pre-commit rustfmt step needs a PATH that carries the toolchain
+(`$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin`), because `cargo fmt -p` had already
+reported success while the hook's `rustfmt --check --edition 2024` could not find the binary.

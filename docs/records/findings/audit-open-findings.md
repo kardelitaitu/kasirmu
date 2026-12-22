@@ -9381,6 +9381,23 @@ needs no change because the headline it already prints is now a real number.
 Sabotage: restoring the cross-currency sum (`breakdown.iter().map(total).sum()`) fails it with `left: 505000, right: 500000`.
 `kasirmu-bridge` **1640 passed / 0 failed**; clippy `--all-targets -D warnings` clean; `cargo fmt --check` clean.
 
+## `ROLE-GRANTS-CORRUPT-FAILOPEN-01` — an unreadable permission blob read as "grants nothing sensitive" (FIXED `2c0c8c579`)
+
+`role_grants_sensitive` parsed `roles.permissions` with `serde_json::from_str(...).unwrap_or_default()`.
+A corrupt or legacy blob therefore produced an EMPTY grant set, so the answer to "does this role
+grant anything sensitive?" became "no" — the allow direction, on the guard whose entire job is to
+deny. `assign_role_guarded` would then hand a management role to a user whose profile is incomplete,
+which is exactly the ADR #35 D6 case it exists to block. The same `unwrap_or_default` on the
+permission READ path is fail-closed (empty grants deny), which is why the defect stayed invisible.
+
+Fix: an unparseable grant set is refused with `Validation{field:"role"}` naming the role and the
+parse error, and the assignment is not written.
+
+Evidence: `assign_role_guarded_refuses_to_treat_an_unreadable_grant_set_as_harmless` — seeds a
+role that grants `staff:read` + `staff:read_identity`, corrupts the stored blob, and asserts the
+refusal AND that the user keeps the role they had (red before: the assignment succeeded). The
+sibling `assign_role_guarded_denies_incomplete_profile` still passes. Full core lib **3840 passed**.
+
 ## `CREDIT-LIMIT-ANONYMOUS-BYPASS-01` — the credit ceiling was never applied to a sale with no customer (FIXED `de164f9b9`)
 
 The outstanding-credit query in `sales_checkout.rs` attributed existing balance by exactly two
