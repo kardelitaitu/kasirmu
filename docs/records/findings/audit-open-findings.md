@@ -7374,6 +7374,30 @@ SKU would be a regression — a cart may hold the same SKU twice with different 
 carries no client line id. The chain is now recorded at the pairing site in `completedSale.ts` so the next
 reader does not re-derive it, or "fix" it.
 
+## `RECEIPT-SHORT-READBACK-TAX-01` — a short read-back printed a tax column that summed short (FIXED 2026-12-22 round 99, `38f615b64`)
+
+**Where.** `ui/src/features/sales/payment/completedSale.ts::buildCompletedSaleReceipt`, the per-line
+`taxAmount` it took from `completedSale.lines?.[i]`.
+
+**Why it is a defect.** The pairing is positional (verified the round before: `line_position` is the cart
+order), but nothing required the read-back to COVER the cart. With fewer read-back lines than cart lines,
+the covered lines printed a tax and the trailing ones printed none, while the same receipt still printed
+the full `tax` total from `completedSale.taxTotal`. Measured: a 2-line cart with a 1-line read-back
+carrying 550 printed one line at 550 and one at nothing against a printed total of 1 000 — a column that
+looks complete, sums to 550, and is 450 short. The customer who adds the column up finds the difference,
+and nothing on the paper says the column is partial.
+
+**Fix.** All-or-nothing: the column prints only when `completedSale.lines.length >= cartLines.length`;
+otherwise every line omits `taxAmount` and only the total tax prints. A partial column invites arithmetic
+that fails, so no column is the honest degradation. Nothing is invented — the fix removes a claim rather
+than filling a gap, which is the same rule round 97 applied when it refused to spread the bill's residue
+arbitrarily.
+
+**Test.** `ui/src/__tests__/completedSale.test.ts`: a 2-line cart against a 1-line read-back carrying 550
+must give `[undefined, undefined]` for `items[].taxAmount` while `tax.minorUnits` stays 1 000. RED first
+against the old expression (one line at 550). Full UI suite after: 846 files, 13 483 passed, 3 skipped,
+1 todo; `npm run typecheck` clean.
+
 ## PROMO-CLAMP-CEILING — a promotion cannot drive the payable total below zero (`VERIFIED 2026-12-22`, added 2026-12-22 round 30)
 
 **Status: VERIFIED, no defect.**

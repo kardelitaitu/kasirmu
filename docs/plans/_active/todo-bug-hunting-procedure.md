@@ -3467,3 +3467,13 @@ Next unit: the tax column's OTHER half — a completed sale whose read-back has 
 (a partially materialized sale). Today the trailing lines get no tax at all, so the printed column sums
 SHORT of the printed total without saying so. Either pin that degradation as a test or make the receipt
 state the shortfall.
+
+### Round 99 (2026-12-22) — the short read-back printed a short column
+
+All-or-nothing per-line tax in `buildCompletedSaleReceipt` (`38f615b64`): a read-back that covers fewer
+lines than the cart no longer prints a partial column. Red first, then the full UI suite green.
+
+Next unit: the same builder's `payments` are assembled by the CALLER (two sites in `PaymentModal.tsx`),
+and neither derives the printed change from the read-back. Check what a printed receipt shows when the
+tender was split — `change` is passed as `null` for gateway sales and computed by the caller for cash;
+whether that number can disagree with the sale's own `tendered_minor`/`total` is the question.

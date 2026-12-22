@@ -6602,3 +6602,15 @@ So this round's finding is a REFUTATION, recorded where it will be re-derived ne
 (and the reason keying by SKU would be a regression — duplicate SKUs with different modifiers are legal,
 and the read-back has no client line id) now sits at the pairing site in `completedSale.ts`. No code
 behaviour changed; `completedSale.test.ts` 21/21, lint clean.
+
+## Round 99 (2026-12-22, ~23:46 +07) — the tax column now prints only when it is whole
+
+`RECEIPT-SHORT-READBACK-TAX-01`. Round 98 proved the positional pairing is sound; this round asked what
+happens when the read-back does not COVER the cart, and the answer was a column that looks complete and
+sums short: a 2-line cart with a 1-line read-back carrying 550 printed one taxed line and one untaxed one
+against a printed tax total of 1 000.
+
+`38f615b64` makes the column all-or-nothing: it prints only when the read-back has at least as many lines
+as the cart, and otherwise only the total tax prints. That is a removal of a claim, not an invention of a
+number — the same rule round 97 applied when it refused to spread the bill's residue arbitrarily. Red
+first (the 550 line), then 22/22 in the file and 846 files / 13 483 tests green across the UI.
