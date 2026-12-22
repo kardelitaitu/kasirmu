@@ -213,6 +213,39 @@ impl Store<'_> {
                 })?;
         }
 
+        // PO-FREE-TEXT-SKU-01. A line's SKU is free text in the form
+        // (`PurchaseOrderForm.tsx`) and receiving resolves it with
+        // `product_id_by_sku(...)?.ok_or_else(NotFound)` (`inventory/adjust.rs`). Nothing
+        // can edit a line afterwards, so one wrong character used to make the PO
+        // permanently unreceivable — and because receiving is all-or-nothing, it blocked
+        // the PO's OTHER lines too. Refuse at creation, where the operator can still fix
+        // the number and where the error can name the line.
+        for line in lines {
+            if line.sku.trim().is_empty() {
+                return Err(CoreError::Validation {
+                    field: "sku",
+                    message: "a purchase-order line needs a SKU".into(),
+                });
+            }
+            let known: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM products WHERE sku = ?1",
+                    params![line.sku.trim()],
+                    |r| r.get(0),
+                )
+                .ok();
+            if known.is_none() {
+                return Err(CoreError::Validation {
+                    field: "sku",
+                    message: format!(
+                        "unknown SKU `{}` — create the product first; receiving cannot stock an item the catalog does not have",
+                        line.sku.trim()
+                    ),
+                });
+            }
+        }
+
         let tx = self.conn.unchecked_transaction()?;
 
         tx.execute(

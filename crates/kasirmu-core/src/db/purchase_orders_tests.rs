@@ -18,6 +18,16 @@ fn seed_supplier(conn: &Connection) -> String {
     "sup-po".into()
 }
 
+fn seed_second_product(conn: &Connection) {
+    // `create_po_multiple_lines` names a second SKU; creation now refuses a line
+    // whose SKU the catalog cannot resolve (PO-FREE-TEXT-SKU-01).
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at, price_updated_at) VALUES (?1, ?2, ?3, 2000, 'USD', ?4, ?4, ?4)",
+        params!["prod-po-2", "SKU-002", "Gadget", "2025-01-01T00:00:00.000Z"],
+    )
+    .unwrap();
+}
+
 fn seed_product(conn: &Connection) {
     conn.execute(
         "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at, price_updated_at) VALUES (?1, ?2, ?3, 1000, 'USD', ?4, ?4, ?4)",
@@ -47,6 +57,7 @@ fn seed_product(conn: &Connection) {
 fn create_po_with_lines() {
     let conn = fresh();
     seed_supplier(&conn);
+    seed_product(&conn);
     let lines = vec![CreatePoLineInput {
         sku: "SKU-001".into(),
         product_name: "Widget".into(),
@@ -66,6 +77,7 @@ fn create_po_with_lines() {
 fn get_po() {
     let conn = fresh();
     let sid = seed_supplier(&conn);
+    seed_product(&conn);
     let lines = vec![CreatePoLineInput {
         sku: "SKU-001".into(),
         product_name: "Widget".into(),
@@ -87,6 +99,7 @@ fn get_po() {
 fn list_pos() {
     let conn = fresh();
     let sid = seed_supplier(&conn);
+    seed_product(&conn);
     let lines = vec![CreatePoLineInput {
         sku: "SKU-001".into(),
         product_name: "Widget".into(),
@@ -490,6 +503,8 @@ fn po_receive_nonexistent_id() {
 fn create_po_multiple_lines() {
     let conn = fresh();
     seed_supplier(&conn);
+    seed_product(&conn);
+    seed_second_product(&conn);
 
     let lines = vec![
         CreatePoLineInput {
@@ -638,6 +653,7 @@ fn create_po_subtotal_accumulation_overflow_rejected() {
 fn create_po_with_notes() {
     let conn = fresh();
     seed_supplier(&conn);
+    seed_product(&conn);
 
     let lines = vec![CreatePoLineInput {
         sku: "SKU-001".into(),
@@ -1311,7 +1327,7 @@ fn receive_refuses_a_receipt_whose_sum_would_overflow() {
     // only refuses a NEGATIVE qty.
     let huge = i64::MAX;
     let lines = vec![CreatePoLineInput {
-        sku: "prod-po".into(),
+        sku: "SKU-001".into(),
         product_name: "Ordered".into(),
         qty: huge,
         unit_cost_minor: 0,
@@ -1518,4 +1534,47 @@ fn the_receive_update_is_conditional_on_approved() {
         again, 0,
         "a second transition of the same row must change nothing"
     );
+}
+
+#[test]
+fn creating_a_po_with_an_unknown_sku_is_refused_before_it_can_wedge_receiving() {
+    // PO-FREE-TEXT-SKU-01. The form's SKU field is free text, and receiving resolves
+    // it with `product_id_by_sku(...)?.ok_or_else(NotFound)` — all-or-nothing, so one
+    // mistyped line used to make the whole PO permanently unreceivable with no way to
+    // edit the line. Creation is the last point where the operator can still fix it.
+    let conn = fresh();
+    seed_supplier(&conn);
+    seed_product(&conn);
+
+    let lines = vec![CreatePoLineInput {
+        sku: "SKU-0O1".into(), // letter O, not zero — the classic typo
+        product_name: "Widget".into(),
+        qty: 5,
+        unit_cost_minor: 1000,
+    }];
+    let err = store(&conn)
+        .create_purchase_order("PO-TYPO", "sup-po", "2025-02-01", "", None, &lines)
+        .unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "sku");
+            assert!(
+                message.contains("SKU-0O1"),
+                "the error names the bad line: {message}"
+            );
+        }
+        other => panic!("expected a validation error, got {other:?}"),
+    }
+
+    // Nothing was written — a refused PO must not leave a half-drafted row behind.
+    let pos: i64 = conn
+        .query_row("SELECT count(*) FROM purchase_orders", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(pos, 0, "a refused creation writes no purchase order");
+    let lines: i64 = conn
+        .query_row("SELECT count(*) FROM purchase_order_lines", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(lines, 0, "and no lines");
 }
