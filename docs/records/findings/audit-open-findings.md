@@ -9146,6 +9146,26 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 
 **Commit:** `c5df1bd72` — fix(cli): validate restore candidate before creating a ghost database.
 
+## CLI-INVENTORY-ADJUST-NEGATIVE-FLAG-01 — `inventory adjust SKU -3` was rejected as an unknown flag (FIXED `391a0296e`)
+
+**Defect.** The help text documented `-3` as the negative form ("e.g. +10 to restock, -3 to sell"), but clap treated `-3` as an unknown short flag: `inventory adjust SKU-001 -3` exited 2 with "unexpected argument '-3' found … to pass '-3' as a value, use '--'". Every script that used the documented form had to know an undocumented `--` workaround.
+
+**Fix.** `InventoryAction::Adjust`'s `delta` carries `#[arg(allow_hyphen_values = true)]`; the `--` form still parses as before.
+
+**Proof.** `cli_parse_inventory_adjust_negative_delta` (`crates/kasirmu-cli/src/cli_tests.rs`) — RED: `try_parse_from(["oz","inventory","adjust","SKU-001","-3"])` returned `Err(UnknownArgument)`; GREEN after, `delta == -3` through both spellings. `cargo test -p kasirmu-cli --lib` → 201 passed; binary run prints "Stock sold for SKU1 (delta: -3)". clippy/rustfmt clean.
+
+**Commit:** `391a0296e` — fix(cli): accept a negative inventory-adjust delta without the -- workaround.
+
+## CLI-CATEGORY-COLOUR-VALIDATION-01 — category create/update stored any string as a colour (FIXED `11409ea5e`)
+
+**Defect.** `Store::create_category` and `update_category` validated id/name but never `colour`, while the category UI's CAT-09 comment claimed client-side validation mirrored "the backend's authoritative rules (non-empty name, unique ID, valid colour)". Measured: `kasir category create c3 Bad zzz` stored `zzz` and exited 0, and an empty colour stored `""` — both invalid CSS in every category chip/palette render, with no backend refusal.
+
+**Fix.** New `validate_category_colour` in `crates/kasirmu-core/src/db/products_categories.rs` accepts only `#RGB` / `#RRGGBB` (the short form every existing fixture and palette uses), returning `CoreError::Validation { field: "colour", … }`; called from both `create_category` and `update_category` before any write.
+
+**Proof.** `create_category_rejects_a_non_hex_colour` and `update_category_rejects_a_non_hex_colour_and_keeps_the_row` (`crates/kasirmu-core/src/db/products_tests.rs`) — RED: the insert returned `Ok(Category { colour: "" … })`; GREEN after, 9 bad forms refused on `field: "colour"`, `#fff`/`#10b981` still accepted, and the refused update keeps `#06b6d4`. `cargo test -p kasirmu-core --lib` → 3825 passed / 1 ignored; bridge categories 19 passed; CLI lib 201 passed; `cargo clippy -p kasirmu-core --lib -- -D warnings` clean; binary run now exits 1 with "colour must be a hex colour like #RGB or #RRGGBB, got 'zzz'".
+
+**Commit:** `11409ea5e` — fix(core): reject a non-hex category colour on create and update.
+
 ## CLI-ERROR-DOUBLE-PREFIX-01 — CLI error mappings printed "Error: Error: …" (FIXED `9cbf82495`)
 
 **Defect.** Nine `_ =>` arms in the CLI's `run_*` handlers wrapped an already-formatted `CoreError` in `anyhow!("Error: {e}")`, and `main` prints `Error: {e}` too, so fallback errors rendered `Error: Error: validation error on id: …`.

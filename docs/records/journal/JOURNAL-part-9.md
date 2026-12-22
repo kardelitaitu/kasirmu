@@ -7287,3 +7287,10 @@ PO form) still pass.
 
 **Lesson.** When a fix removes the trigger but not the shape, the ledger entry must say which one it removed. A
 "FIXED" that quietly means "this particular path can no longer reach it" reads the next hunter's diligence as a lie.
+
+
+## 2026-12-23 — round 5: negative stock adjustment flag and category colour validation
+
+`CLI-INVENTORY-ADJUST-NEGATIVE-FLAG-01`. The help text says `inventory adjust <sku> -3`, but clap read `-3` as an unknown flag and exited 2. `delta` now carries `allow_hyphen_values = true`; both the bare and `--` spellings parse. Test `cli_parse_inventory_adjust_negative_delta`; CLI lib 201 passed. Commit `391a0296e`.
+
+`CLI-CATEGORY-COLOUR-VALIDATION-01`. The UI's CAT-09 comment claimed the backend validates colour; core did not. `create_category c3 Bad zzz` stored `zzz`, empty stored `""`. `validate_category_colour` (`#RGB` / `#RRGGBB`) now runs in create and update before any write. Tests `create_category_rejects_a_non_hex_colour`, `update_category_rejects_a_non_hex_colour_and_keeps_the_row`; core lib 3825 passed, bridge categories 19, CLI lib 201. Commit `11409ea5e`.
