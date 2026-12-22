@@ -1087,3 +1087,64 @@ fn reverse_loyalty_on_refund_propagates_db_error_when_reading_earn_row() {
         "expected CoreError::Db, got {err:?}"
     );
 }
+
+/// The replay key `(account, sale, 'redeem')` is single-use: the partial
+/// unique index makes a second INSERT impossible, yet the pre-INSERT lookup
+/// used to return the earlier transaction whatever amount the caller asked
+/// for. A retry asking for 300 after 200 points had been burned got `Ok`
+/// with the 200-point transaction — the redemption the caller requested never
+/// happened and nothing said so. Same defect class as
+/// `GIFT-CARD-REDEEM-AMOUNT-REPLAY-01` (fixed the same day on the gift-card
+/// path); this pins the loyalty twin so the two value-loss paths refuse
+/// alike. An EXACT replay must stay idempotent — it is the retry the guard
+/// exists to make safe.
+#[test]
+fn a_second_redemption_of_a_different_amount_on_the_same_sale_is_refused() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_sale_for_customer(&conn, "sale-earn", Some("cust-1"), 5000);
+    seed_sale_for_customer(&conn, "sale-redeem", Some("cust-1"), 1000);
+    store(&conn)
+        .earn_points("cust-1", "sale-earn", 5000)
+        .unwrap();
+
+    let first = store(&conn)
+        .redeem_points("cust-1", 200, "sale-redeem")
+        .unwrap();
+    assert_eq!(first.1, 200);
+
+    let err = store(&conn)
+        .redeem_points("cust-1", 300, "sale-redeem")
+        .unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "points", "the conflict names the requested amount");
+            assert!(
+                message.contains("already redeemed 200"),
+                "message must name the existing amount: {message}"
+            );
+            assert!(
+                message.contains("300"),
+                "message must name the requested amount: {message}"
+            );
+        }
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+    assert_eq!(
+        store(&conn)
+            .get_loyalty_account("cust-1")
+            .unwrap()
+            .unwrap()
+            .account
+            .points,
+        300,
+        "the refused replay must not burn points"
+    );
+
+    // An exact replay is still idempotent: same transaction, same discount.
+    let retry = store(&conn)
+        .redeem_points("cust-1", 200, "sale-redeem")
+        .unwrap();
+    assert_eq!(retry.0.id, first.0.id);
+    assert_eq!(retry.1, 200);
+}

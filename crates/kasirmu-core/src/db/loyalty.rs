@@ -449,7 +449,24 @@ impl Store<'_> {
         if let Some(existing) =
             self.get_loyalty_transaction_for_sale(&account.id, sale_id, "redeem")?
         {
-            return Ok((existing.clone(), existing.points.saturating_abs()));
+            // The key `(account, sale, 'redeem')` is single-use (the INSERT
+            // below is guarded by the same uniqueness), so a second redemption
+            // can only be honoured if it asks for the SAME amount. Returning
+            // the earlier transaction for a different request told the caller
+            // `Ok` for a redemption that never happened — the gift-card
+            // `GIFT-CARD-REDEEM-AMOUNT-REPLAY-01` (2026-12-22) fix made the
+            // same refusal; let the two value-loss paths agree.
+            let already = existing.points.saturating_abs();
+            if already != points {
+                return Err(CoreError::Validation {
+                    field: "points",
+                    message: format!(
+                        "loyalty points already redeemed {already} for sale {sale_id}; \
+                         a second redemption of {points} is not possible on the same sale"
+                    ),
+                });
+            }
+            return Ok((existing.clone(), already));
         }
 
         if account.points < points {
