@@ -734,3 +734,85 @@ fn availability_sees_stock_that_only_the_legacy_table_holds() {
          refuses a sale of stock the product list says the store owns"
     );
 }
+
+// ── Exponent hardening on the settlement path. The UI's money-input sweep
+//    (ui/src/__tests__/domain-parse-money.test.ts) cannot reach this layer;
+//    a 3-exponent currency going through cart → sale → settlement → payments
+//    is where a hardcoded /100 would show up.
+
+#[test]
+fn a_three_exponent_currency_settles_in_its_own_minor_units() {
+    let conn = fresh();
+    let kwd: Currency = "KWD".parse().unwrap();
+    let pid = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES (?1, 'DINAR', 'Dinar', 1234, 'KWD', 'retail')",
+        rusqlite::params![pid],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO inventory_locations (id, name, type) VALUES (?1, 'Default', 'store')",
+        rusqlite::params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, 3)",
+        rusqlite::params![pid, crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+
+    let mut cart = Cart::new(kwd);
+    cart.add_line(CartLine::new(
+        Sku::new("DINAR"),
+        1,
+        Money {
+            minor_units: 1234,
+            currency: kwd,
+        },
+    ))
+    .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    sale.user_id = Some("cashier-1".to_owned());
+
+    let s = store(&conn);
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale,
+        None,
+        &[],
+        &[crate::PaymentSplitArg {
+            method: "cash".into(),
+            amount_minor: 1234,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        }],
+        "cashier-1",
+        None,
+        &[],
+        false,
+    )
+    .unwrap();
+
+    let stored = s.get_sale(&sale.id).unwrap().unwrap();
+    assert_eq!(
+        stored.total.minor_units, 1234,
+        "the sale total is 1.234 KWD"
+    );
+    assert_eq!(stored.total.currency, kwd);
+    assert_eq!(
+        foundation::money::format_minor(stored.total.minor_units, kwd),
+        "1.234",
+        "the display form of a 3-exponent total must keep three decimals"
+    );
+
+    let paid: i64 = conn
+        .query_row(
+            "SELECT SUM(amount_minor) FROM payments WHERE sale_id = ?1",
+            rusqlite::params![sale.id.as_str()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(paid, 1234, "the tender row must stay in KWD minor units");
+}
