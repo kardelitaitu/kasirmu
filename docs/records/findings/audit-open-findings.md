@@ -8288,6 +8288,16 @@ clean.
 
 **Tests.** `co_expired_key_recovers_the_expired_anchor` (`platform/sync/src/daemon_tests.rs`): the mock answers 410 on pull and 401 on the snapshot until `POST /api/v1/tokens` has been hit; asserts exactly one mint, two snapshot attempts, the anchor advanced to the server's `oldest_available`, and no status error. Sabotage (report the 401 instead of refreshing) → mints 0, test red. platform-sync 517 lib + 15 suites, clippy clean.
 
+## BLANK-MIGRATION-URL-DISABLES-SYNC-01 — an empty ADR #11 redirect target turned sync off silently (`FIXED 2026-12-22`, found 2026-12-22 round 51)
+
+**Symptom.** A server answering the ADR #11 redirect with `{"error":"server_migrated","new_url":""}` (misconfigured deployment, or any server bug) left the device syncing nothing: the tick persisted `""` as the sync server URL, and every later tick saw an empty `server_url` and skipped push and pull without recording an error. The backlog grew, the terminal looked idle, and nothing pointed at the cause.
+
+**Mechanism.** `parse_server_migrated` (`platform/sync/src/transport.rs`) returned `Some("")` for a blank `new_url`; `persist_migration_url` (`platform/sync/src/daemon_tick.rs`) wrote whatever it was given via `Settings::set_sync_server_url`, which does not validate.
+
+**Fix.** The parser now requires a non-blank target (`filter(|s| !s.trim().is_empty())`), so a blank redirect falls through to the ordinary transport error the operator can see; and `persist_migration_url` refuses a blank target as a belt, so no future caller can clobber the configured server.
+
+**Tests.** `parse_server_migrated_rejects_a_blank_new_url` (empty and whitespace bodies → `None`; RED: `left: Some("")`) and `a_blank_migration_url_never_overwrites_the_configured_server` (mock 421s both endpoints with an empty `new_url`; asserts the configured URL survives, the error is visible, and the next tick still contacts the server — two hits). platform-sync 519 lib + 15 suites, clippy clean.
+
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
 
 **Found:** 2026-12-23, round 107, by a subagent auditing the report money path, then proven RED.
