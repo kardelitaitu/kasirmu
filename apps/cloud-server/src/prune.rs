@@ -198,16 +198,60 @@ pub fn start_prune_loop_pg(pool: deadpool_postgres::Pool) {
         info!("prune loop (Postgres) started (interval = 1 hour)");
 
         // Run immediately on startup so old data doesn't accumulate.
-        run_prune_cycle_pg(&pool).await;
+        if let Err(e) = run_prune_cycle_pg(&pool).await {
+            error!(error = %e, "prune cycle (Postgres) failed");
+        }
 
         let mut interval = tokio::time::interval(Duration::from_secs(3600));
         interval.tick().await;
 
         loop {
             interval.tick().await;
-            run_prune_cycle_pg(&pool).await;
+            if let Err(e) = run_prune_cycle_pg(&pool).await {
+                error!(error = %e, "prune cycle (Postgres) failed");
+            }
         }
     });
+}
+
+/// Scope the transaction to the dedicated BYPASSRLS discovery role when the
+/// session user is a member of it.
+///
+/// Post-cutover the app connects as `oz_app` (FORCE RLS) and the prune is a
+/// global maintenance task that must see and delete rows across ALL tenants.
+/// The role already has SELECT, DELETE on offline_queue and sent_reports
+/// (granted by the cutover script 2d).
+///
+/// Both steps fail closed: a membership query that could not run is not
+/// "not a member", and a `SET LOCAL ROLE` that was refused is not "unscoped
+/// is fine". A failed membership check used to be `.unwrap_or(false)`, so a
+/// database fault or missing grant silently ran the sweep unscoped — where
+/// RLS hides every row, the prune deletes nothing, and the only symptom is a
+/// flat retention counter. Returning `Err` lets the caller log and retry on
+/// the next hourly tick instead of pretending the cycle succeeded.
+async fn scope_to_discovery_role(
+    tx: &tokio_postgres::Transaction<'_>,
+    phase: &str,
+) -> Result<(), String> {
+    let is_discovery_member: bool = tx
+        .query_one(
+            "SELECT EXISTS(
+                SELECT 1 FROM pg_roles r
+                JOIN pg_auth_members m ON m.roleid = r.oid
+                WHERE r.rolname = 'oz_email_discovery'
+                  AND m.member = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+             )",
+            &[],
+        )
+        .await
+        .map_err(|e| format!("{phase}: membership check failed: {e}"))?
+        .get(0);
+    if is_discovery_member {
+        tx.execute("SET LOCAL ROLE oz_email_discovery", &[])
+            .await
+            .map_err(|e| format!("{phase}: failed to scope to oz_email_discovery: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Execute a single Postgres prune cycle:
@@ -216,92 +260,59 @@ pub fn start_prune_loop_pg(pool: deadpool_postgres::Pool) {
 /// 2. delete `sent_reports` claims older than the same horizon — the dedup
 ///    table grows one row per (tenant, period) forever, and a claim is only
 ///    useful while a crash-recovery retry window could still collide.
-async fn run_prune_cycle_pg(pool: &deadpool_postgres::Pool) {
+///
+/// Fails closed: every acquire, membership, scope, select, delete and commit
+/// error is returned as `Err`, so the loop can log it and retry on the next
+/// tick. Answering `Ok` after a failed step used to make an unscoped or
+/// aborted sweep indistinguishable from a successful empty one.
+async fn run_prune_cycle_pg(pool: &deadpool_postgres::Pool) -> Result<(), String> {
     let cutoff = retention_cutoff();
     let mut queue_deleted: usize = 0;
 
     loop {
-        let mut client = match pool.get().await {
-            Ok(c) => c,
-            Err(e) => {
-                error!(error = %e, "prune (pg): failed to acquire connection");
-                break;
-            }
-        };
-
-        // Post-cutover the app connects as oz_app (FORCE RLS). The prune
-        // is a global maintenance task (deletes across ALL tenants), so it
-        // must bypass the per-tenant policy. Mirror the active_tenants_pg
-        // pattern: check oz_email_discovery membership and SET LOCAL ROLE.
-        // The role already has SELECT, DELETE on offline_queue and
-        // sent_reports (granted by the cutover script 2d + this round).
-        let tx = match client.transaction().await {
-            Ok(t) => t,
-            Err(e) => {
-                error!(error = %e, "prune (pg): failed to begin transaction");
-                break;
-            }
-        };
-        let is_discovery_member: bool = tx
-            .query_one(
-                "SELECT EXISTS(
-                    SELECT 1 FROM pg_roles r
-                    JOIN pg_auth_members m ON m.roleid = r.oid
-                    WHERE r.rolname = 'oz_email_discovery'
-                      AND m.member = (SELECT oid FROM pg_roles WHERE rolname = current_user)
-                 )",
-                &[],
-            )
+        let mut client = pool
+            .get()
             .await
-            .map(|r| r.get::<_, bool>(0))
-            .unwrap_or(false);
-        if is_discovery_member
-            && let Err(e) = tx.execute("SET LOCAL ROLE oz_email_discovery", &[]).await
-        {
-            error!(error = %e, "prune (pg): failed to set role");
-            break;
-        }
+            .map_err(|e| format!("failed to acquire connection: {e}"))?;
+
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("offline_queue: failed to begin transaction: {e}"))?;
+        scope_to_discovery_role(&tx, "offline_queue").await?;
 
         // Select up to 500 old IDs in a stable order — runs inside the
         // transaction scoped to the discovery role, so RLS is bypassed.
-        let ids: Vec<String> = match tx
+        let ids: Vec<String> = tx
             .query(
                 "SELECT id FROM offline_queue WHERE created_at < $1 ORDER BY id LIMIT $2",
                 &[&cutoff, &PRUNE_BATCH_SIZE],
             )
             .await
-        {
-            Ok(rows) => rows.iter().map(|r| r.get(0)).collect(),
-            Err(e) => {
-                error!(error = %e, "prune (pg): failed to select batch");
-                break;
-            }
-        };
+            .map_err(|e| format!("offline_queue: failed to select batch: {e}"))?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
 
         if ids.is_empty() {
             // Commit the idle transaction so the next iteration (or the
             // sent_reports sweep) starts fresh.
-            let _ = tx.commit().await;
+            tx.commit()
+                .await
+                .map_err(|e| format!("offline_queue: failed to commit idle transaction: {e}"))?;
             break;
         }
 
         // Delete the batch inside the same transaction.
-        let deleted = match tx
+        let deleted = tx
             .execute("DELETE FROM offline_queue WHERE id = ANY($1)", &[&ids])
             .await
-        {
-            Ok(count) => count,
-            Err(e) => {
-                error!(error = %e, "prune (pg): batch delete failed");
-                break;
-            }
-        };
+            .map_err(|e| format!("offline_queue: batch delete failed: {e}"))?;
 
         // Commit the batch and release the role/GUC.
-        if let Err(e) = tx.commit().await {
-            error!(error = %e, "prune (pg): commit failed");
-            break;
-        }
+        tx.commit()
+            .await
+            .map_err(|e| format!("offline_queue: commit failed: {e}"))?;
 
         queue_deleted += deleted as usize;
         metrics::PRUNE_QUEUE_DELETED_TOTAL.inc_by(deleted as f64);
@@ -312,48 +323,23 @@ async fn run_prune_cycle_pg(pool: &deadpool_postgres::Pool) {
 
     // Age out `sent_reports` claims. Single DELETE — the table is small.
     let sent_reports_deleted: usize = {
-        let mut client = match pool.get().await {
-            Ok(c) => c,
-            Err(e) => {
-                error!(error = %e, "prune (pg): failed to acquire connection for sent_reports sweep");
-                return;
-            }
-        };
-        let tx = match client.transaction().await {
-            Ok(t) => t,
-            Err(e) => {
-                error!(error = %e, "prune (pg): sent_reports begin failed");
-                return;
-            }
-        };
-        let is_discovery_member: bool = tx
-            .query_one(
-                "SELECT EXISTS(
-                    SELECT 1 FROM pg_roles r
-                    JOIN pg_auth_members m ON m.roleid = r.oid
-                    WHERE r.rolname = 'oz_email_discovery'
-                      AND m.member = (SELECT oid FROM pg_roles WHERE rolname = current_user)
-                 )",
-                &[],
-            )
+        let mut client = pool
+            .get()
             .await
-            .map(|r| r.get::<_, bool>(0))
-            .unwrap_or(false);
-        if is_discovery_member {
-            let _ = tx.execute("SET LOCAL ROLE oz_email_discovery", &[]).await;
-        }
-        let count = match tx
+            .map_err(|e| format!("sent_reports: failed to acquire connection: {e}"))?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("sent_reports: failed to begin transaction: {e}"))?;
+        scope_to_discovery_role(&tx, "sent_reports").await?;
+        let count = tx
             .execute("DELETE FROM sent_reports WHERE sent_at < $1", &[&cutoff])
             .await
-        {
-            Ok(c) => c as usize,
-            Err(e) => {
-                error!(error = %e, "prune (pg): sent_reports sweep failed");
-                0
-            }
-        };
-        let _ = tx.commit().await;
-        count
+            .map_err(|e| format!("sent_reports: sweep failed: {e}"))?;
+        tx.commit()
+            .await
+            .map_err(|e| format!("sent_reports: commit failed: {e}"))?;
+        count as usize
     };
     if sent_reports_deleted > 0 {
         metrics::PRUNE_SENT_REPORTS_DELETED_TOTAL.inc_by(sent_reports_deleted as f64);
@@ -366,6 +352,7 @@ async fn run_prune_cycle_pg(pool: &deadpool_postgres::Pool) {
             "prune cycle (Postgres) completed"
         );
     }
+    Ok(())
 }
 #[cfg(test)]
 #[path = "prune_tests.rs"]
