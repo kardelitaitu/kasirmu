@@ -7194,3 +7194,7 @@ puts it. Recorded rather than glossed over.
 
 **Lesson.** A middleware setting a GUC is a policy, not an access control: when the policy can be switched off, every
 statement that identifies a row must also identify its owner.
+
+## 2026-12-23 — CLI-CATEGORY-DELETE-FK-01 / CLI-ERROR-DOUBLE-PREFIX-01 (`23dda3c53`, `9cbf82495`)
+
+`category delete` on a referenced category surfaced as `database error: FOREIGN KEY constraint failed`; `delete_category` now returns a validation error naming the referencing product count and leaves both rows. The nine CLI fallback mappings that wrapped `CoreError` in `anyhow!("Error: {e}")` printed `Error: Error:` through `main`'s own prefix; removed. CLI lib 199 passed, core delete_category tests 5 passed.

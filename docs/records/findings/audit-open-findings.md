@@ -9069,3 +9069,23 @@ already read `None` as "difference 0", so completion was the inconsistent half.
 **Proof.** `seed_demo_without_a_slice_refuses_and_writes_nothing` (`crates/kasirmu-cli/src/seed_demo_tests.rs`) and `seed_demo_without_a_slice_refuses_before_opening_a_database` (`crates/kasirmu-cli/src/commands_tests.rs`) — RED: the bare run returned `Ok(())` and wrote a movement; GREEN after, store untouched and no `--db` file created. Binary run exits 1 with the message and creates nothing. `cargo test -p kasirmu-cli --lib` → 199 passed; clippy clean.
 
 **Commit:** `f7093f99c` — fix(cli): refuse seed-demo with no slice before opening the database.
+
+## CLI-CATEGORY-DELETE-FK-01 — `category delete` on an in-use category leaked a raw FK error (FIXED `23dda3c53`)
+
+**Defect.** `Store::delete_category` issued the DELETE directly; with products referencing the category the foreign key raised `Db("FOREIGN KEY constraint failed")`, printed by the CLI as `Error: Error: database error: FOREIGN KEY constraint failed` — a storage fault indistinguishable from an I/O failure. The documented door for unlinking first is `delete_category_with_unlink`.
+
+**Fix.** `delete_category` now counts referencing products first and returns `CoreError::Validation { field: "id", message: "category <id> is still referenced by N product(s); unlink them first …" }`; the category and product rows are untouched.
+
+**Proof.** `delete_category_in_use_is_a_validation_error_and_keeps_both_rows` (`crates/kasirmu-core/src/db/products_tests.rs`) — RED: `Db(FOREIGN KEY constraint failed)`; GREEN after, both rows survive. `cargo test -p kasirmu-cli --lib` → 199 passed; core clippy clean; binary run now names the referencing count.
+
+**Commit:** `23dda3c53` — fix(core): report an in-use category delete as a validation error.
+
+## CLI-ERROR-DOUBLE-PREFIX-01 — CLI error mappings printed "Error: Error: …" (FIXED `9cbf82495`)
+
+**Defect.** Nine `_ =>` arms in the CLI's `run_*` handlers wrapped an already-formatted `CoreError` in `anyhow!("Error: {e}")`, and `main` prints `Error: {e}` too, so fallback errors rendered `Error: Error: validation error on id: …`.
+
+**Fix.** The nine mappings lost their redundant `"Error: "` prefix across `catalog.rs`, `customer.rs`, `product.rs`, `sale.rs`, `user.rs` (each `_ => anyhow::anyhow!("{e}")`).
+
+**Proof.** The category-delete binary run above shows the single prefix; `cargo test -p kasirmu-cli --lib` → 199 passed; clippy clean.
+
+**Commit:** `9cbf82495` — fix(cli): stop printing Error twice in error mappings.
