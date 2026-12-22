@@ -7642,3 +7642,50 @@ payables twin already carries both the `checked_add` guard and the identical bou
 **Proof.** `sale_list_date_prefix_never_panics_on_a_multibyte_boundary` in `crates/kasirmu-cli/src/commands_tests.rs` pins the multi-byte prefix, ordinary RFC-3339, the 10-char string and the empty string. `cargo test -p kasirmu-cli --lib` → 191 passed; clippy clean; rustfmt clean.
 
 **Commit:** `fead681a7` — fix(cli): never panic on a multibyte created_at in sale list (2 files, +28/−6).
+
+## LOYALTY-EARN-BELIEVES-CALLER-TOTAL-01 — points minted from a client-chosen total (`FIXED 2026-12-22`, found 2026-12-22 round 34)
+
+**Status: FIXED** in `a7bb6fc0b` — measured, fixed, regressed.
+
+**Defect.** `Store::earn_points` (`crates/kasirmu-core/src/db/loyalty.rs:356`) took the earn
+basis from its `total_minor` argument and never read the sale row. The IPC
+(`earn_loyalty_points_scoped`, bridge `loyalty.rs:125`) passes that argument straight through
+from the renderer. Points are stored value — `redeem_points` converts 100 points into 100
+minor units of discount — so the caller decided how much value to mint. Measured before the
+fix: a completed sale worth `1.00` (`total_minor = 100`) earned `10,000` points when the
+caller passed `total_minor = 100_000`, and those points redeemed straight back into a `50.00`
+discount on a larger sale.
+
+**Blast radius.** A renderer holding any valid session could mint redeemable credit from thin
+air, bounded only by its own arithmetic. No shipped UI calls `earnLoyaltyPoints` today, so the
+exposure is a registered Tauri command rather than a screen, but the command is reachable by
+`invoke` and the core method offered no guard of its own.
+
+**Fix.** `earn_points` now reads `sales.customer_id/status/total_minor` first and refuses
+unless the sale exists, belongs to the customer, is `completed`, and its total equals the
+argument — a mismatch is `Validation { field: "total_minor" }` naming both numbers. The
+completion path is deliberately untouched: it calls the private `earn_points_with_conn`
+directly with the server-re-derived total, so no order-taking behaviour changed.
+
+**Replay semantics, changed on purpose.** `earn_points_is_idempotent_even_when_replay_total_differs`
+asserted that a retry with a different total returned the first award — exactly the
+silent-substitution shape fixed for gift cards and points redemption in rounds 31/32. It is
+now `a_replayed_earn_with_a_different_total_is_refused`; the identical retry stays idempotent.
+
+**Regression test.** `earn_points_believes_the_sale_row_not_the_caller_total`
+(`crates/kasirmu-core/src/db/loyalty_tests.rs`): a 1.00 sale with a 100,000 claim is refused
+and credits nothing; the honest 100 earns 10; an unknown sale is `NotFound { sale }`; a
+`pending` sale and another customer's sale are refused; the correctly-seeded 1,000.00 sale
+still earns 10,000. Proven red by neutralising the total comparison. Fixtures that had been
+seeding sales with totals unrelated to their earn calls were corrected: 28 seed rewrites in
+`loyalty_tests.rs`, 11 in `tests/integration/loyalty.rs` (earn sales now carry the owning
+customer, which the old fixtures never needed). Core lib 3,796 passed; core integration 557
+passed; loyalty 61 passed; clippy `-D warnings` clean.
+
+**Residual, unchanged and still open.** The completion path keeps its documented
+currency-motivated trust of `base_total_minor` for BOTH the spend accrual and the points basis
+(`LOYALTY-SPEND-BASE-TRUST-01`, `crates/kasirmu-core/src/db/sales_lifecycle.rs:30-70`). The
+same "client decides the value" shape therefore survives on the checkout door, behind that
+entry's need for a sale ceiling — `base_total_minor_is_believed_without_re_derivation` in
+`tests/integration/loyalty.rs` pins the current behaviour and is the test to delete when the
+value is bounded.
