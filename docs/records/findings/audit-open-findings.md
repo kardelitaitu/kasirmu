@@ -8252,6 +8252,30 @@ engine has a zero margin, so it now stamps) and
 `build_batches_charges_the_margin_per_item_not_per_backlog` (2000 items → no drop/dup, under 200
 batches). platform-sync 515 lib + 15 integration suites, clippy clean.
 
+## PUSH-RETRY-REUPLOADS-ACKED-BATCHES-01 — the 401 retry re-sent every batch, re-uploading acknowledged items and double-counting them (`FIXED 2026-12-22`, found 2026-12-22 round 49)
+
+**Status: FIXED** — measured, fixed, regressed.
+
+**Defect.** On an `AuthExpired` mid-backlog the SQLite daemon refreshed the key once and retried
+"the push (every batch)" — the full batch list, including batches whose items had already been
+committed and marked synced. Data stayed correct (the server answers duplicate ids as
+`Rejected`, and that is classified as already-synced), but every acknowledged item was uploaded a
+second time, and `run.pushed += results.len()` counted those duplicate outcomes again, so
+`last_pushed` reported more items than the queue held. Measured on a 3-batch fixture with the 401
+landing on batch 2: old retry sent four requests with batch 1 repeated in an accepted request.
+
+**Fix.** `PushRunOutcome` gains `failed_at: Option<usize>` (the index of the batch whose request
+failed); the retry resumes at that index (`batches.into_iter().skip(resume_at)`) and its doc now
+says so. Acknowledged batches are neither re-uploaded nor counted twice.
+
+**Regression tests.** `push_retry_after_401_resends_only_the_unfinished_batches` (new
+`test_helpers::spawn_scripted_auth_server`: accepts request 1, 401s request 2 with
+`{"error":"token_expired"}` — the refresh-once classifier, NOT `invalid_token` — mints
+`fresh-key` at `POST /api/v1/tokens`, accepts the rest; asserts 4 requests, exactly one token
+mint, no id repeated across accepted requests, all 5 ids landed once). RED when the retry is
+sabotaged back to sending every batch. platform-sync 516 lib + 15 integration suites, clippy
+clean.
+
 ---
 
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
