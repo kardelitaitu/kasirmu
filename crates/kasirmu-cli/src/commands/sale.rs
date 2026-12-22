@@ -123,7 +123,20 @@ pub(crate) fn run_sale_update_status(store: &Store<'_>, id: &str, status_str: &s
         )
     })?;
 
-    let sale = store.update_sale_status(id, to).map_err(|e| match &e {
+    // CLI-SALE-VOID-LOCAL-ONLY-01: `update_sale_status` is a bare status flip.
+    // For a VOID that is the wrong door — the lifecycle's `void_sale` is what
+    // writes the `sale.void` audit row, cancels the kitchen tickets, and
+    // enqueues the `void_sale` outbox item that carries the void to the other
+    // terminals. Going through the status verb produced a sale that looked
+    // voided on this till and stayed live everywhere else, with no audit trail.
+    // The user/reason pair matches the `system` precedent the store's own
+    // reaper path uses for a non-human actor.
+    let sale = if to == SaleStatus::Voided {
+        store.void_sale(id, "system", "cli status override")
+    } else {
+        store.update_sale_status(id, to)
+    }
+    .map_err(|e| match &e {
         CoreError::NotFound { .. } => anyhow::anyhow!("Sale not found: {id}"),
         CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
         _ => anyhow::anyhow!("Error: {e}"),

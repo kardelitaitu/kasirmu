@@ -94,6 +94,65 @@ fn run_user_list_empty() {
 
 // ── Get commands on non-existent data ──────────────────────────────
 
+// ── CLI-SALE-VOID-LOCAL-ONLY-01: a void through the status verb must be the
+//    SAME void the lifecycle writes — audit row, KDS cancellation, and the
+//    outbox row that carries it to other terminals. `update_sale_status` is a
+//    bare status flip, so the CLI used to produce a local-only void.
+
+fn seed_active_sale_for_void(conn: &Connection) {
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency)
+             VALUES ('p1','COFFEE','Coffee',350,'USD');
+         INSERT INTO inventory (product_id, qty, updated_at)
+             VALUES ('p1', 2, '2026-12-22T11:00:00.000Z');
+         INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES ('sale-1','u1','active',1050,'cash','USD',1,1050,0,
+                     '2026-12-22T11:00:00.000Z','2026-12-22T11:00:00.000Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+             VALUES ('l1','sale-1','COFFEE',3,350,1050,'USD',0);",
+    )
+    .unwrap();
+}
+
+#[test]
+fn sale_void_through_the_status_verb_writes_the_lifecycle_effects() {
+    use kasirmu_core::SaleStatus;
+
+    let conn = setup_in_memory_db();
+    seed_active_sale_for_void(&conn);
+    let store = make_store(&conn);
+
+    run_sale_update_status(&store, "sale-1", "voided").unwrap();
+
+    let sale = store.get_sale("sale-1").unwrap().unwrap();
+    assert_eq!(sale.status, SaleStatus::Voided);
+
+    let audit: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'sale.void'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        audit, 1,
+        "a void is a lifecycle event: it must leave the sale.void audit row          the store's void_sale writes"
+    );
+
+    let outbox: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE action = 'void_sale'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        outbox, 1,
+        "a void must be enqueued for the other terminals; a status flip that          never syncs leaves the other tills believing the sale is live"
+    );
+}
+
 #[test]
 fn run_product_get_not_found() {
     let conn = setup_in_memory_db();
