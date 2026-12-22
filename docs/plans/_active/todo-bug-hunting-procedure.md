@@ -2366,6 +2366,18 @@ tautology — which is now the round's named rule: whatever the repair delegates
 green on this machine before the repair counts as done. **BR-S1 still holds the filename at
 `todo-`**, alongside SC-2, SC-3 and HAL-MOJIBAKE-01.
 
+### Round 90 (executed 2026-12-22) — the money path was already mined
+
+Cross-table money invariants, read-only: over-refund bound in-tx (COR-25), quantity bound from
+`deduction_locations`, refund currency match (COR-26), split-even exact by construction, cash
+sufficiency gated in the shell, and the split-tender exponent pair dimensionally consistent
+(`tenderedMinor` only read when base === charge currency). One absence found and deliberately NOT
+fixed: core has no `tendered >= total` guard, because `tendered_minor` is the cash portion of a
+mixed tender (`sales_crud.rs:82-89`). Register entry pinned with a "do not add this" note.
+
+Second null round in a row. Next unit is a NEW shape, not this surface: read-then-write TOCTOU
+inside a transaction (no census measures it).
+
 ### Round 55 (executed 2026-12-14) - bug hunt: the image push counter lost updates, and the census that found it graded 17 phantom doors
 
 **IMG-WORKER-RACE-01 + TOOLING-CWTFQPARAM-01, both closed at 780f03387 / 79071b245.**

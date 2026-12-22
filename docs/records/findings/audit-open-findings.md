@@ -7037,3 +7037,40 @@ kasirmu-cli` → **190 passed**; clippy `-D warnings` + rustfmt clean.
 **Residual.** Demo SALES still write no `sale` movements — the ledger's opening balance is a level, not a history — so the demo store's ledger is exactly
 consistent but not trail-rich. Recorded, not changed.
 
+
+## Money path: guards re-measured, and one ABSENCE that is correct (`NO FINDING`, measured 2026-12-22 round 90)
+
+Read-only census, no change. Recorded because the next hunter will otherwise "fix" the
+one absence below into a bug.
+
+**Present and measured.** Over-refund money bound runs INSIDE the transaction and
+propagates cumulative-SUM read errors (`crates/kasirmu-core/src/db/refunds.rs:120-137`,
+COR-25); the quantity bound per sale line is enforced from `deduction_locations`, not
+from current stock (COR-19 family); the refund currency must match the sale's
+(`refunds.rs:41-44`, COR-26). Even split is exact by construction
+`base * count + remainder === total` with the remainder on the LAST row only
+(`ui/src/features/sales/payment/splitDistribution.ts`), and its negative domain is
+pinned as a case rather than left to a comment (`splitDistribution.test.ts`). Cash
+sufficiency is gated in the shell and the preview distinguishes "unparseable" from
+"insufficient" (`useTenderMath.ts:150-200`, `CashTenderPanel.tsx:160-170`).
+
+**The absence, and why it is not a defect.** `create_sale` validates `tendered_minor`
+as non-negative only (`crates/kasirmu-core/src/db/sales_crud.rs:82-89`) — it does not
+require `tendered >= total`, and no server-side guard exists anywhere in the tree
+(`grep -rn 'tendered < total|insufficient cash' crates apps platform` → 0). That reads
+like a money hole and is not one: `tendered_minor` is the CASH PORTION of a payment,
+not the paid total. A split that puts part of a sale on a card or a gift card leaves
+the cash row legitimately below `total_minor`, so the "obvious" guard would reject a
+valid mixed tender. The contract that the sale is fully covered lives in the tender
+rows the shell assembles, and core has no totality view of them.
+
+**What a future round should NOT do.** Do not add `tendered >= total` to
+`validate_sale`; it breaks card+cash splits. If totality needs a server-side guard, it
+belongs to a payment-totality check over the tender rows, which does not exist yet.
+
+**Note for the next unit.** Every vein this session mined to exhaustion — transaction
+doors, conn-param multi-writes, `INSERT OR REPLACE` column resets, refund/receipt
+chaining, tax-rate stamps, settings migration cleanup — came back hardened. The
+remaining register leads (TOP-PIN-01, TENANT-UNIQUE-01 migration) are owner-gated; the
+round-54 detector's remaining shape gap is read-then-write TOCTOU *inside* a
+transaction, which no census has measured.

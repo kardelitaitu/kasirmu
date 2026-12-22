@@ -6400,3 +6400,28 @@ result costs every round that re-does it.
 Round 85 found a real defect by trusting that shape's inverse; this round found nothing by trusting it
 forward. Both are the same instrument.
 
+
+## Round 90 (2026-12-22, ~22:43 +07) — the money path's guards, and the one absence that must NOT be fixed
+
+The plan's next unit was cross-table money invariants (sale total vs tender vs refund ledger).
+Measured, read-only, no change: over-refund money bound inside the tx with propagating SUM errors
+(`refunds.rs:120-137`, COR-25); per-line quantity bound from `deduction_locations`; refund currency
+must match the sale (`refunds.rs:41-44`, COR-26); even-split exact by construction with the remainder
+on the last row only (`splitDistribution.ts`), negative domain pinned; cash sufficiency gated in the
+shell with "unparseable" told apart from "insufficient" (`useTenderMath.ts:150-200`); and the
+split-tender comparison is dimensionally consistent — `tenderedMinor` (parsed at the base exponent)
+is read ONLY on the `cartCurrency === total.currency` path, so the re-parse at a different exponent
+cannot leak into `sufficient`.
+
+The one ABSENCE: `create_sale` validates `tendered_minor` as non-negative only
+(`sales_crud.rs:82-89`) and no server-side `tendered >= total` guard exists anywhere
+(`grep → 0`). That looks like a hole and is not one — `tendered_minor` is the CASH PORTION of a
+payment, not the paid total, so a card+cash split leaves it legitimately below the total and the
+"obvious" guard would reject a valid mixed tender. Recorded in the register with an explicit
+"do not add this" note, because the failure mode of the next hunter here is a fix that breaks splits.
+
+Second consecutive null round. The pattern is now the finding itself: every vein this session mined
+to exhaustion (transaction doors, conn-param multi-writes, INSERT OR REPLACE resets, receipt/refund
+chaining, tax-rate stamps, settings migration cleanup) was already hardened, and the two remaining
+register leads are owner-gated. The unpicked shape is read-then-write TOCTOU INSIDE a transaction,
+which no census in this repo has measured — that is the next unit, not another pass over this surface.
