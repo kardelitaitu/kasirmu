@@ -7426,3 +7426,16 @@ lock timing, is what refuses the second receive.
 `check-comment-citations.mjs`: 1392 citations, 0 unreachable. `check-citation-drift.mjs`,
 `check-rust-doc-paths.py`, `check-register-hygiene.py`, `check-chokepoints.py`: clean. Commit
 `2ce1d0b02`.
+
+## 2026-12-23 — round 75: a settlement that settled nothing
+
+`SETTLE-CREDIT-SILENT-NOOP-01`. The bridge's `settle_credit_scoped` discarded its UPDATE's row
+count, so unknown sale ids, non-credit sales and replays all reported success; a replay also moved
+`settled_at` forward and lost the first settlement time. Extracted `settle_credit_in_tx` with three
+ordered refusals and `AND settled_at IS NULL` on the write. Three tests (two red at `unwrap_err` on
+`Ok`, one red at a changed timestamp); bridge filter 3 passed; UI `RetailPosScreen.test.tsx` 43
+passed after the stale client comment was corrected. Commits `c9db9d249`, `1a91eeeb5`.
+
+Fixture lesson, recorded because it cost two attempts: the identity DB and the store DB are
+separate — `TestBridge::with_conn` replaces the former, `db_manager().open_store("default")` is the
+latter, and the permission gate reads the identity side.

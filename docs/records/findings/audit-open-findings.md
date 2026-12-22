@@ -9381,6 +9381,25 @@ needs no change because the headline it already prints is now a real number.
 Sabotage: restoring the cross-currency sum (`breakdown.iter().map(total).sum()`) fails it with `left: 505000, right: 500000`.
 `kasirmu-bridge` **1640 passed / 0 failed**; clippy `--all-targets -D warnings` clean; `cargo fmt --check` clean.
 
+## `SETTLE-CREDIT-SILENT-NOOP-01` — settling credit reported success for sales it never touched (FIXED `c9db9d249`)
+
+`settle_credit_scoped` ran `UPDATE payments SET settled_at = ?1 WHERE sale_id = ?2 AND method =
+'credit'` and threw away the row count. Three different situations therefore all answered success:
+an unknown sale id, a sale whose tender was not credit, and a replay of a settlement already made.
+The replay was worse than a no-op — it MOVED `settled_at` forward, so the payment record claimed
+the credit was cleared at a later time and the first settlement time was gone (the round-143
+last-write-wins shape, on a money record).
+
+The UPDATE now lives in `settle_credit_in_tx`, which distinguishes the cases: the sale must exist,
+it must carry a `credit` tender row, and only rows with `settled_at IS NULL` are written — so a
+replay is harmless and keeps the original timestamp.
+
+Evidence: `settle_credit_refuses_a_sale_that_does_not_exist` and
+`settle_credit_refuses_a_sale_with_no_credit_tender` (both red at `unwrap_err` on `Ok`),
+`settle_credit_keeps_the_first_settlement_time_on_replay` (red at a changed timestamp). Bridge lib
+filter 3 passed; UI `RetailPosScreen.test.tsx` 43 passed after the client comment was corrected,
+since the retired text asserted the backend does not refuse the replay.
+
 ## `PAYMENT-SPLIT-NON-CASH-OVERAGE-01` — a card leg above the bill was recorded as takings (FIXED `fda2ec4fd`)
 
 `validate_payment_splits_cover_total` (both completion doors, `sales_checkout.rs:691` and
