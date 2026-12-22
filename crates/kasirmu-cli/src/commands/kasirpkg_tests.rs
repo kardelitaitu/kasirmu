@@ -1714,3 +1714,61 @@ fn kasirpkg_import_names_the_missing_role_when_no_fallback_is_seeded() {
         "the refused import must roll back completely"
     );
 }
+
+// ── CLI-EXPORT-SELF-TARGET-01: export must not overwrite the store ───────
+
+/// A file-backed, migrated store with one seeded row, plus its temp-dir guard.
+fn file_backed_seeded_db(
+    tag: &str,
+) -> (
+    std::path::PathBuf,
+    Connection,
+    kasirmu_test_support::ScratchDir,
+) {
+    let dir = kasirmu_test_support::ScratchDir::new(&format!("kasirmu-cli-{tag}"));
+    let db_path = dir.path().join("live.db");
+    let mut conn = Connection::open(&db_path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    Settings::set(&conn, keys::STORE_NAME, "Warung Sedap").unwrap();
+    (db_path, conn, dir)
+}
+
+#[test]
+fn kasirpkg_export_refuses_to_write_over_the_live_database() {
+    // `kasir --db live.db export -o live.db --password …` wrote the encrypted
+    // package straight over the SQLite file, reported "exported to live.db
+    // (1125 bytes)" and exited 0. The store was destroyed and the next command
+    // failed with "file is not a database". The output guard must refuse before
+    // the store is read or a byte is written.
+    let (db_path, conn, _dir) = file_backed_seeded_db("export-self");
+    let before = std::fs::read(&db_path).unwrap();
+
+    let err = run_export_kasirpkg(&conn, db_path.to_str().unwrap(), "settings", PWD)
+        .expect_err("exporting over the live database must be refused");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.to_lowercase().contains("live database")
+            || rendered.to_lowercase().contains("same file"),
+        "the refusal must name the real cause: {rendered}"
+    );
+    assert_eq!(
+        std::fs::read(&db_path).unwrap(),
+        before,
+        "the live database must be byte-identical after the refusal"
+    );
+    // A relative alias of the same file must be refused too.
+    let alias = db_path
+        .parent()
+        .unwrap()
+        .join(".")
+        .join(db_path.file_name().unwrap());
+    let err = run_export_kasirpkg(&conn, alias.to_str().unwrap(), "settings", PWD)
+        .expect_err("an alias of the live database must be refused too");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.to_lowercase().contains("live database")
+            || rendered.to_lowercase().contains("same file"),
+        "{rendered}"
+    );
+    assert_eq!(std::fs::read(&db_path).unwrap(), before);
+}

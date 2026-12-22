@@ -201,6 +201,28 @@ pub(crate) fn run_export_kasirpkg(
 
     let wants = |name: &str| all_types || requested.iter().any(|r| r == name);
 
+    // CLI-EXPORT-SELF-TARGET-01: the package is written with `std::fs::write`,
+    // which truncates whatever is at `output` — and `--db live.db export -o
+    // live.db` pointed it at the SQLite store itself, overwriting the database
+    // with an encrypted package and exiting 0. Refuse BEFORE reading the store
+    // or encrypting anything, comparing canonicalized paths so `./live.db` and
+    // a symlink are caught too.
+    if let Some(source) = conn.path().filter(|p| !p.is_empty()) {
+        let source = std::path::Path::new(source);
+        let output = std::path::Path::new(output);
+        let same = source == output
+            || match (std::fs::canonicalize(source), std::fs::canonicalize(output)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            };
+        if same {
+            anyhow::bail!(
+                "export output '{}' is the same file as the live database; choose a different --output path — writing the package here would overwrite the store",
+                output.display()
+            );
+        }
+    }
+
     eprintln!("exporting data...");
 
     // Collect data from the database.
