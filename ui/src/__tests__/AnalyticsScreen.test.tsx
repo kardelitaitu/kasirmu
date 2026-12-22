@@ -157,8 +157,8 @@ const mockGetBasketSizeTrend = vi.fn((startDate?: string, _endDate?: string, _to
 });
 const mockGetCustomerSplit = vi.fn(() => Promise.resolve({ new_count: 30, returning_count: 70 }));
 const mockGetPaymentMethodBreakdown = vi.fn(() => Promise.resolve([
-  { payment_method: 'cash', total_minor: 600000, sale_count: 30 },
-  { payment_method: 'card', total_minor: 900000, sale_count: 45 },
+  { payment_method: 'cash', currency: 'USD', total_minor: 600000, sale_count: 30 },
+  { payment_method: 'card', currency: 'USD', total_minor: 900000, sale_count: 45 },
 ]));
 // The COLLECTION side of the same period. Required since `piutang-collections`
 // joined the retail grid: an unmocked loader returns `undefined`, and the card's
@@ -1180,9 +1180,9 @@ describe('AnalyticsScreen layout shell', () => {
     vi.useFakeTimers();
     // 1000/3000 = 33.3% each; independent rounding would total 99 (33+33+33).
     mockGetPaymentMethodBreakdown.mockResolvedValueOnce([
-      { payment_method: 'cash', total_minor: 1000, sale_count: 1 },
-      { payment_method: 'card', total_minor: 1000, sale_count: 1 },
-      { payment_method: 'qris', total_minor: 1000, sale_count: 1 },
+      { payment_method: 'cash', currency: 'USD', total_minor: 1000, sale_count: 1 },
+      { payment_method: 'card', currency: 'USD', total_minor: 1000, sale_count: 1 },
+      { payment_method: 'qris', currency: 'USD', total_minor: 1000, sale_count: 1 },
     ]);
     renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
     await flushRecalc();
