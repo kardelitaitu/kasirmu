@@ -7485,3 +7485,7 @@ Commit `b8ceeddf9`.
 unexpected value mean "all branches". `strict_scope_all` now accepts only `all`/`list`; the
 loader reports corrupt (deny) and the display projection drops the row rather than showing it
 as org-wide. Core 3842. Commit `022fca359`.
+
+## 2026-12-23 — round 9 (cont.): sale-line tax_rate FK on import
+
+`CLI-IMPORT-SALE-TAX-RATE-FK-01`. `sale_lines.tax_rate_id` references `tax_rates(id)`, which is not an exported arm; importing a package whose line named `tax-ppn-11` into a freshly migrated store died `FOREIGN KEY constraint failed`. The sales import arm now keeps a rate the target carries or nulls a dangling one and reports the count after commit. Test `kasirpkg_import_nulls_a_sale_line_tax_rate_the_target_store_lacks` (RED before, GREEN after); CLI lib 209 passed. Commit `d0977f277`.

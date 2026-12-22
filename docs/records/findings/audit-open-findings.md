@@ -9764,3 +9764,20 @@ longer matched the receipt.
 lines in the package), GREEN after (2 lines, sku/position preserved). Binary probe: demo store `export --types
 sales,customers` -> fresh store import -> source 30 sales / 87 lines, target 30 sales / 87 lines. `cargo test -p
 kasirmu-cli --lib` -> 208 passed; clippy clean.
+
+## `CLI-IMPORT-SALE-TAX-RATE-FK-01` — a sale line naming a tax rate the target store lacks aborted the whole import (FIXED 2026-12-23 `d0977f277`)
+
+**Defect.** `sale_lines.tax_rate_id` is a foreign key to `tax_rates(id)` and tax rates are NOT an exported arm — a demo
+store carries `tax-ppn-11`, a freshly migrated store has zero `tax_rates` rows. Importing a package whose sale line
+referenced that rate died with `FOREIGN KEY constraint failed` (SQLite 787) and rolled back every row. Reproduced: set a
+sale line's `tax_rate_id` to `tax-ppn-11` in a demo store, `export --types sales,customers`, import into a fresh migrated
+store -> FK error. (Plain demo exports escaped only because their sale lines carry `tax_rate_id = NULL`.)
+
+**Fix.** The sales import arm reads the target's `tax_rates` ids and, for each line of a new sale, keeps a reference the
+store carries or nulls a dangling one, counting the latter; a post-commit message reports the count (mirroring
+`products_without_category`). The recorded tax amount on the line is preserved.
+
+**Proof.** `kasirpkg_import_nulls_a_sale_line_tax_rate_the_target_store_lacks` (`kasirpkg_tests.rs`) — RED before (FK
+constraint failed), GREEN after (line present, rate null, tax_minor 10 kept). Binary probe: the same package now imports
+with the stderr note `4 sale line(s) imported WITHOUT a tax_rate_id`. `cargo test -p kasirmu-cli --lib` -> 209 passed;
+clippy clean.
