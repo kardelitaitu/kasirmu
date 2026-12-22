@@ -8830,7 +8830,7 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
    documented as the preview's chosen inclusive mode (`docs/records/audits/two-samples-two-tax-modes.md:19`), so
    changing it is a product decision, not a defect repair. Needs an owner ruling on which convention the sample should
    demonstrate.
-2. **RESTO-RCPT-GROUPING-TOGGLE-INERT-01** (`RestaurantReceiptsScreen.tsx:293,1186,1214`) — the Show Thousands
+2. **RESTO-RCPT-GROUPING-TOGGLE-INERT-01** (FIXED 2026-12-23, `b8fc30246`) — the Show Thousands
    Separator toggle defaults to false and persists `resto_rcpt_thousands_sep`, a key with **zero** Rust readers; the
    printer reads `currency.thousands_separator` (`hardware.rs:441-460`, which defaults IDR to Dot). Default preview
    therefore shows `109000` where an IDR store's paper prints `109.000`. `RestaurantReceiptsScreen.test.tsx:232-256`
@@ -8842,3 +8842,19 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
 4. **PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01** (`receiptLogic.ts:197-198`) — the sample's cash is 100.000 against a 109.000
    total, and `Math.max(0, cash - total)` prints `Change 0` for an underpaid sale. Product call: either raise the note
    or label it honestly.
+
+### Fix round 125 — the toggle writes the key the printer reads (`b8fc30246`)
+
+- **RED.** The screen test formerly titled *PINNED DIVERGENCE* asserted only the preview's own text; extended with
+  `expect(setSettingScopedMock).toHaveBeenCalledWith(anything, 'currency.thousands_separator', 'dot')` it failed
+  (`expected "vi.fn()" to be called with arguments`), proving the save path never wrote the printer's key.
+- **Fix.** The save now pushes `setSettingScoped(token, 'currency.thousands_separator', show ? (IDR ? 'dot' : 'comma')
+  : 'none')`; the initial toggle state is derived from `settings.store.thousandsSeparator` instead of hard-coded
+  `false`, and the localStorage cache only seeds it when the store row carries no value (the store is what the printer
+  reads, so a stale browser value must not win).
+- **Verified.** `RestaurantReceiptsScreen` + `receiptLogic` + `RestaurantPosSidebar` **101 passed**; typecheck clean;
+  the two hook-dependency warnings this change introduced were fixed by adding the new deps (the
+  `verify-exhaustive-deps.py` gate stays at `exhaustive-deps: 0, cap: 0`).
+- **Still true, unchanged:** the toggle's default is now the store's value, so an IDR store with no explicit key
+  (`currency.thousands_separator` absent → printer defaults to Dot for IDR) shows the ungrouped preview until the
+  operator saves once. Seeding `'dot'` on a fresh IDR store would close that gap and is deliberately not done here.

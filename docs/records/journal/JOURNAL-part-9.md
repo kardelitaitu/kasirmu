@@ -7047,3 +7047,17 @@ comments first.
 **Note for the next agent:** the shared tree contains an untracked `ui/src/__tests__/completedSaleReceiptBalance.test.ts`
 owned by another session that breaks `npm run typecheck` with a `Money` literal (`minorUnits` vs `minor_units`). Left
 untouched.
+
+## Round 125 — a toggle that saved into a key nothing reads (2026-12-23)
+
+The receipt screen's Show Thousands Separator switch persisted `resto_rcpt_thousands_sep` — a browser-local key. The
+printer, meanwhile, had been reading `currency.thousands_separator` since D6. So a merchant could turn grouping on,
+watch the preview group, print, and get the same ungrouped paper; the setting was real in exactly one place, the
+screen.
+
+The save now writes the printer's key, the initial state comes from the store rather than a hard-coded `false`, and the
+local cache only fills in when the store says nothing. The test that used to *pin the divergence* now asserts the write.
+
+**Lesson.** "Inert control" is usually two writers and one reader. Before calling a toggle a product question, grep for
+the key the consumer actually reads — this one was recorded as a product call for four rounds while the missing line
+was a single `setSettingScoped`.

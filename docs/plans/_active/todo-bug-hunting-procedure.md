@@ -3771,3 +3771,9 @@ total now 109.000 (was 109.001), truncate 9.908 (was 9.909). RED: `expected 1080
 69 combined suite tests green.
 
 **Also fixed.** The staff-line source probe no longer matches comments.
+
+## Round 125 — grouping toggle reaches the printer (`b8fc30246`)
+
+**Fixed.** Save writes `currency.thousands_separator` (dot for IDR / comma otherwise / none); initial state derives
+from `settings.store.thousandsSeparator`; cache only seeds when the store is silent. RED: the save never wrote the key.
+101 tests green; typecheck clean; exhaustive-deps gate at 0.
