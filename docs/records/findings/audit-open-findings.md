@@ -8703,9 +8703,15 @@ site is covered by typecheck only — the decision lives in the tested pure modu
 
 **Commit:** `caea7795b` — fix(core): guard backup and export against the live database sidecars (5 files, +112/−38).
 
-## CLI-CATEGORY-EMPTY-ID-01 — `category create ""` accepts an empty category id (OPEN 2026-12-23)
+## CLI-CATEGORY-EMPTY-ID-01 — `category create ""` accepted an empty category id (FIXED `2b7a67e04`)
 
-`create_category` (`crates/kasirmu-core/src/db/products_categories.rs:33`) validates only the name, never the id. The CLI ran `category create "" "Food" "#ff0000"` and created a category with an empty `id`; the row then cannot be referenced or updated by a predictable key. Candidate fix: reject empty / whitespace-only ids in core (and check the bridge caller `categories.rs:200`).
+**Defect.** `create_category` (`crates/kasirmu-core/src/db/products_categories.rs:33`) validated only the name, never the id; the CLI ran `category create "" "Food" "#ff0000"` and inserted a category with an empty primary key that cannot be addressed predictably.
+
+**Fix.** `create_category` refuses an empty / whitespace-only `id` with `CoreError::Validation { field: "id" }` before the insert; both `create_category` and `update_category` now validate the name the same way (update only had the name check).
+
+**Proof.** `create_category_empty_id` (`crates/kasirmu-core/src/db/products_tests.rs`) and `run_category_create_empty_id_is_refused` (`crates/kasirmu-cli/src/commands_tests.rs`) — RED: the insert succeeded / the CLI printed `Created category: Food ()`; GREEN after, with no row inserted. `cargo test -p kasirmu-cli --lib` → 195 passed.
+
+**Commit:** `2b7a67e04` — fix(core): reject an empty category id.
 
 ## FIXTURE-CURRENCY-DRIFT-01 — the test fixtures predated the currency their component reads (FIXED 2026-12-23, `a8fb8570b`)
 
