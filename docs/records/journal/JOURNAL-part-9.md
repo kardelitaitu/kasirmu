@@ -5970,3 +5970,19 @@ with a 665-byte archive.
 rustfmt clean; `verify-core-size.py` 41631/41631, longest 864.
 
 **Commit:** `949c6dbc0` — fix(diagnostics): fail the export when queue or audit reads fail (2 files, +79/−19).
+
+## 2026-12-22 — SNAP-OPTIONAL-DECODE-01: product snapshots failed closed on optional-column decode errors
+
+**Problem:** both `sqlite_snapshot_products` and `pg_snapshot_products` decoded the seven optional product columns with
+`if let Ok(Some(v)) = row.get::<_, Option<String>>(*col)`. A decode error became "no value", so the snapshot omitted the key
+and returned 200 — the terminal then saw a product with no barcode/category/store and kept syncing against the wrong baseline.
+
+**Solution:** both arms propagate (`?` on SQLite, `try_get(...).map_err(..)?` on PG); a real `NULL` still omits the key.
+
+**Tests:** `sqlite_snapshot_fails_when_an_optional_product_column_cannot_be_decoded` (invalid UTF-8 BLOB in `barcode`) and
+the PG twin (column altered to INTEGER); controlled RED showed both returned an object without the `barcode` key.
+
+**Verification:** feature-gated pair 2 passed; full bin suite 430 passed / 0 failed / 46 ignored; `cargo check
+-p kasirmu-cloud --all-targets` finished; rustfmt clean.
+
+**Commit:** `915247b83` — fix(sync): fail the product snapshot when an optional column cannot be decoded (3 files, +109/−2).
