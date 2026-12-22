@@ -7212,3 +7212,18 @@ loopback/private — which is exactly the behind-a-proxy shape the docstring des
 
 **Lesson.** A rate limiter is only as good as its key's provenance. "The proxy overwrites it" is a contract with a party the
 process cannot see; prefer the value the kernel handed you.
+
+## Round 136 — the gate that let an unmapped GET through (2026-12-23)
+
+`CLOUD-READ-GATE-FAILS-OPEN-01`. Two bypasses: a request with no claims passed, and any `(method, path)` missing from
+`READ_KEY_MAP` passed. The first is by construction — the auth middleware runs before this gate, so a claim-less request is
+a public route — but the second is a trap for whoever adds the next protected GET: no error, no log, just a read any scoped
+token can perform. The module's own comments record two omissions of exactly that shape shipping.
+
+There is now a detector: `every_get_route_is_gated_or_explicitly_public` parses the router source, collects GET routes, and
+fails on any that is neither mapped nor on a three-entry allowlist that states WHY (health, openapi.json, and settings,
+whose GET is admin-key gated inside its handler). Proved by mutation — renaming the categories entry made it name the route
+— and by a guard on the guard: an empty parse is a failure, not a pass, so a source reshape cannot make it blind.
+
+**Lesson.** A static permission map and the router it protects drift the moment nobody compares them. The comparison is
+cheap; the drift is invisible until it is an incident.

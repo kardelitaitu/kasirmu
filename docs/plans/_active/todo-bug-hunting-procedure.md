@@ -3842,3 +3842,8 @@ DB-backed); API 393 + cloud 443 passed.
 
 **Fixed.** `CLOUD-RATELIMIT-XFF-KEYED-01`: public `ConnectInfo` peer wins; forwarded hop only behind loopback/private peers;
 both servers install `ConnectInfo`. Cloud 445 + API 393 passed.
+
+## Round 136 — read-gate completeness detector (`1177bb82c`)
+
+**Added.** `every_get_route_is_gated_or_explicitly_public`: source-parsed completeness guard with a reasoned allowlist,
+mutation-proved. The absent-claims arm is documented as by-construction. API 394 passed.

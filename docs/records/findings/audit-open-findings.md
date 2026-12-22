@@ -8991,8 +8991,13 @@ already read `None` as "difference 0", so completion was the inconsistent half.
    `ConnectInfo` peer address now wins (unforgeable), the forwarded hop is used only behind a loopback/private peer, and
    both servers serve with `into_make_service_with_connect_info`. (Was:) the 30/min mint bucket keyed on the first
    `X-Forwarded-For` hop (`rate_limit.rs:426-447`), so rotation dodges it unless the edge strips the header.
-6. `CLOUD-READ-GATE-FAILS-OPEN-01` (LOW, latent) — `read_tiers.rs:238-242` bypasses when claims are absent and `:255-259`
-   bypasses any `(method, path)` missing from `READ_KEY_MAP`.
+6. `CLOUD-READ-GATE-FAILS-OPEN-01` (LOW, latent) — DETECTOR ADDED 2026-12-23 (`1177bb82c`): `every_get_route_is_gated_or_
+   explicitly_public` parses the router source and fails if a GET is neither in `READ_KEY_MAP` nor on a three-entry allowlist
+   with a stated reason (health, openapi.json, settings — the last handler-gated). Proved by mutation: renaming the
+   `/api/v1/categories` entry made it report `["/api/v1/categories"]`. The absent-claims arm (`:238-242`) is LEFT AS IS: the
+   auth middleware runs first, so a claim-less request is a public route by construction; the comment now says so. (Was:)
+   `read_tiers.rs:238-242` bypasses when claims are absent and `:255-259` bypasses any `(method, path)` missing from
+   `READ_KEY_MAP`.
 
 ## `PG-PADDED-TARGET-STORED-01` — the PG settings writer stores a target the validator approved, padding and all (FIXED 2026-12-22 round 68)
 
