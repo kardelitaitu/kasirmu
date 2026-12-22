@@ -8818,3 +8818,27 @@ the only match in the slice was prose.
 
 **Fix.** Comments are stripped from the slice before the probe. Proven by the suite going green with no change to the
 renderer, and by the pre-existing `:661` scoping rule (which already had to distinguish two formatters).
+
+## Restaurant receipt preview — findings recorded by the round-124 audit (OPEN, 2026-12-23)
+
+Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLogic.ts`, verified against
+`kasirmu-hal/src/drivers/receipt.rs` and `kasirmu-core/src/db/sales_tax.rs`. Ranked as the audit ranked them.
+
+1. **PREVIEW-ROWS-NET-VS-PAPER-GROSS-01** (`receiptLogic.ts:173-193`) — with Show Tax on, the preview's item rows are
+   NET (35.000 → 31.818) while the paper prints GROSS lines (`completedSale.ts:191-195` builds rows from
+   `unit_price × qty`; `sales_tax.rs:150` takes `line_total` as the subtotal). **Not fixed**: the net-row display is
+   documented as the preview's chosen inclusive mode (`docs/records/audits/two-samples-two-tax-modes.md:19`), so
+   changing it is a product decision, not a defect repair. Needs an owner ruling on which convention the sample should
+   demonstrate.
+2. **RESTO-RCPT-GROUPING-TOGGLE-INERT-01** (`RestaurantReceiptsScreen.tsx:293,1186,1214`) — the Show Thousands
+   Separator toggle defaults to false and persists `resto_rcpt_thousands_sep`, a key with **zero** Rust readers; the
+   printer reads `currency.thousands_separator` (`hardware.rs:441-460`, which defaults IDR to Dot). Default preview
+   therefore shows `109000` where an IDR store's paper prints `109.000`. `RestaurantReceiptsScreen.test.tsx:232-256`
+   pins the divergence with a comment that is factually stale ("ReceiptConfig has NO grouping field" — false since D6).
+3. **PREVIEW-CURRENCY-PREFIX-01** (`receiptLogic.ts:123-124`) — `formatPrice` prefixes `"Rp "`/`"SGD "` (with a space)
+   and treats amounts as MAJOR units, while the renderer uses `currency_symbol()` (no space) and MINOR units; a
+   non-IDR store previews `SGD 35,000.00` for a `$350.00` receipt. Also `fraction` is always `'0'.repeat(n)`, so real
+   cents can never appear (latent: no caller passes `fractionDigits > 0` today).
+4. **PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01** (`receiptLogic.ts:197-198`) — the sample's cash is 100.000 against a 109.000
+   total, and `Math.max(0, cash - total)` prints `Change 0` for an underpaid sale. Product call: either raise the note
+   or label it honestly.
