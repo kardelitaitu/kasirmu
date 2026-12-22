@@ -237,6 +237,11 @@ impl ImageDownloadManager {
                     && ft.is_file()
                     && let Some(name) = entry.file_name().to_str()
                     && let Some(hash) = name.strip_suffix(".webp")
+                    // A zero-byte file is not a cached image: an earlier
+                    // failed download could leave one behind (the body read
+                    // used to be `unwrap_or_default`), and counting it as
+                    // present would make the cache never self-heal.
+                    && entry.metadata().await.map(|m| m.len() > 0).unwrap_or(false)
                 {
                     present.insert(hash.to_owned());
                 }
@@ -275,8 +280,25 @@ impl ImageDownloadManager {
                             let resp = client.get(&url).bearer_auth(&bearer).send().await;
                             match resp {
                                 Ok(r) if r.status().is_success() => {
-                                    let bytes = r.bytes().await.unwrap_or_default();
-                                    (h, Some(bytes.to_vec()))
+                                    // A failed or empty body read is NOT a
+                                    // successful image. `unwrap_or_default`
+                                    // turned a mid-body disconnect into an
+                                    // empty byte slice, which was then written
+                                    // as a 0-byte `.webp` — and because the
+                                    // missing set is "referenced minus files
+                                    // present on disk", that file was never
+                                    // fetched again. Retry next cycle instead.
+                                    match r.bytes().await {
+                                        Ok(bytes) if !bytes.is_empty() => (h, Some(bytes.to_vec())),
+                                        Ok(_) => {
+                                            tracing::warn!(hash = %h, "image download: empty body, retrying next cycle");
+                                            (h, None)
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(hash = %h, error = %e, "image download: body read failed, retrying next cycle");
+                                            (h, None)
+                                        }
+                                    }
                                 }
                                 _ => (h, None), // 404/5xx/network → retry next cycle
                             }

@@ -256,3 +256,148 @@ async fn run_cycle_seeds_lru_from_existing_cache() {
     assert!(mgr.lru.len() == 1, "missing hash not downloaded");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+// ── Empty / truncated response bodies ────────────────────────────────
+//
+// `run_cycle` used to read the body with `unwrap_or_default()`, so a
+// mid-body disconnect wrote a 0-byte `<hash>.webp` and the missing set
+// ("referenced minus files present on disk") never retried it. Both cases
+// below serve a 200 whose body is empty or shorter than Content-Length and
+// require NO file to be cached, so the next cycle still sees the hash as
+// missing. Both are RED against the old `unwrap_or_default` body read.
+
+/// A minimal one-shot HTTP server. `response` is the raw bytes written after
+/// the request headers arrive; `close_early` lets a truncated body end the
+/// connection before Content-Length is satisfied.
+async fn one_shot_server(response: &'static [u8]) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let mut seen = Vec::new();
+        loop {
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            seen.extend_from_slice(&buf[..n]);
+            if seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let _ = socket.write_all(response).await;
+        let _ = socket.shutdown().await;
+    });
+    (url, handle)
+}
+
+async fn configure_sync_and_one_image(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+    server_url: &str,
+) {
+    let guard = db.lock().await;
+    let store = kasirmu_core::Store::new(&guard);
+    kasirmu_core::settings::Settings::set_sync_enabled(&guard, true).unwrap();
+    kasirmu_core::settings::Settings::set_sync_server_url(&guard, server_url).unwrap();
+    kasirmu_core::settings::Settings::set_sync_api_key(&guard, "sk-test").unwrap();
+    let product_id = uuid::Uuid::new_v4().to_string();
+    seed_product(&guard, &product_id);
+    store
+        .set_product_image(&product_id, 1, "eeeeeeeeeeeeeeee")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn run_cycle_does_not_cache_an_empty_body() {
+    let (url, server) = one_shot_server(
+        b"HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_one_image(&db, &url).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+    server.await.unwrap();
+
+    let path = tmp.join("images").join("eeeeeeeeeeeeeeee.webp");
+    assert!(
+        !path.exists(),
+        "an empty 200 body must not be cached as a valid image"
+    );
+    assert_eq!(mgr.lru.len(), 0, "nothing may enter the LRU");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_does_not_cache_a_truncated_body() {
+    // Content-Length promises 1000 bytes; only 4 arrive before the server
+    // closes. reqwest's body read fails — the image must stay missing.
+    let (url, server) = one_shot_server(
+        b"HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nRIFF",
+    )
+    .await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_one_image(&db, &url).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+    server.await.unwrap();
+
+    let path = tmp.join("images").join("eeeeeeeeeeeeeeee.webp");
+    assert!(
+        !path.exists(),
+        "a truncated body must not be cached as a valid image"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_retries_a_zero_byte_cached_file() {
+    // A 0-byte file left by an older build must not count as present: the
+    // cycle must still attempt the download (served here with a real body)
+    // and replace it.
+    let body = b"RIFFxxxxWEBP";
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    // Leak the composed response: one_shot_server takes a &'static slice.
+    let response: &'static [u8] = Box::leak(
+        [response.as_bytes().to_vec(), body.to_vec()]
+            .concat()
+            .into_boxed_slice(),
+    );
+    let (url, server) = one_shot_server(response).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let path = tmp.join("images").join("eeeeeeeeeeeeeeee.webp");
+    std::fs::write(&path, b"").unwrap();
+    configure_sync_and_one_image(&db, &url).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+    // A pre-fix cycle treats the 0-byte file as present and never contacts
+    // the server; bound the wait so that case fails fast instead of hanging.
+    let served = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    assert!(
+        served.is_ok(),
+        "the cycle never asked the server for the zero-byte hash"
+    );
+
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        body,
+        "a zero-byte cache file must be re-downloaded, not treated as present"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
