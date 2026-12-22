@@ -1,8 +1,6 @@
 //! Inventory management DB methods — locations CRUD, shifts, transaction logs, thresholds.
 /*
-last audited (date unknown) by DSH-Agent
-crate: kasirmu-core (inventory) | status: SAFE | lint: CLEAN
-findings: COR-11 FIXED (date unknown) — deactivate_inventory_location + shift-start guard queries now propagate DB errors (?) instead of unwrap_or(0), so a read error fails closed instead of satisfying the zero-stock/zero-transfer constraint. COR-13 FIXED 2026-10-04 — the 3 read mappers (list_inventory_transactions :577, get_inventory_transaction :611, and the staff/location/shift-window list at :782) previously coerced an unknown stored `type` via from_stored_str().unwrap_or(ManualAdjustment), relabelling a future-migration row as a manager override; they now surface inventory_transaction::ParseError, honouring the enum's documented 'fails LOUDLY' contract; positives: create_inventory_transaction writes header+lines+adjustments in ONE tx via the canonical adjust_stock_at_location_with_reason; set_stock_threshold distinguishes NoRows from real DB errors
+findings: COR-13 FIXED 2026-10-04 — the 3 read mappers (list_inventory_transactions :577, get_inventory_transaction :611, and the staff/location/shift-window list at :782) previously coerced an unknown stored `type` via from_stored_str().unwrap_or(ManualAdjustment), relabelling a future-migration row as a manager override; they now surface inventory_transaction::ParseError, honouring the enum's documented 'fails LOUDLY' contract; positives: create_inventory_transaction writes header+lines+adjustments in ONE tx via the canonical adjust_stock_at_location_with_reason; set_stock_threshold distinguishes NoRows from real DB errors
 next: none | perf: N/A
 */
 
