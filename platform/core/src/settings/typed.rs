@@ -369,10 +369,25 @@ impl Settings {
     }
 
     /// Get maximum credit limit in minor units (0 = no limit).
+    ///
+    /// # Errors
+    ///
+    /// `PlatformError::Internal` when the stored value is not an integer. It must NOT be
+    /// read as `0`: `0` is the value that means "no ceiling", so the silent fallback
+    /// (`CREDIT-LIMIT-UNREADABLE-MEANS-UNLIMITED-01`) turned one corrupt settings row into
+    /// unlimited credit for the whole store — silently, in the direction that extends
+    /// unsecured credit.
     pub fn get_credit_max_limit(conn: &Connection) -> Result<i64, PlatformError> {
-        Ok(Self::get(conn, keys::CREDIT_MAX_LIMIT)?
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0))
+        let Some(raw) = Self::get(conn, keys::CREDIT_MAX_LIMIT)? else {
+            return Ok(0);
+        };
+        raw.trim().parse::<i64>().map_err(|_| {
+            PlatformError::Internal(format!(
+                "setting '{}' holds {raw:?}, which is not an integer; refusing to read it as 0, \
+                 because 0 means no credit limit",
+                keys::CREDIT_MAX_LIMIT
+            ))
+        })
     }
 
     /// Set maximum credit limit in minor units.

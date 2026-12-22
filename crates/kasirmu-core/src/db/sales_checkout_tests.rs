@@ -364,6 +364,45 @@ fn credit_checkout_applies_the_limit_to_anonymous_credit_sales() {
     }
 }
 
+/// CREDIT-LIMIT-UNREADABLE-MEANS-UNLIMITED-01. The typed getter parsed the stored value
+/// with `unwrap_or(0)`, and `0` is the value that means "no ceiling". A single corrupt
+/// settings row therefore removed the credit ceiling for the whole store — silently, and
+/// in the direction that extends credit.
+#[test]
+fn credit_checkout_refuses_when_the_stored_limit_cannot_be_read() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "CREDIT-SKU-CORRUPT");
+    crate::Settings::set_credit_enabled(&conn, true).unwrap();
+    crate::Settings::set_credit_max_limit(&conn, 5000).unwrap();
+    // A hand edit, a migration, or an import writes something that is not an integer.
+    conn.execute(
+        "UPDATE settings SET value = '5,000' WHERE key = 'credit.max_limit'",
+        [],
+    )
+    .unwrap();
+
+    let mut sale = single_line_sale("CREDIT-SKU-CORRUPT", Some("cashier-1"));
+    sale.total = price(9_000_000);
+    let err = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[],
+            &credit_tender(9_000_000, Some("Customer C")),
+            "cashier-1",
+            None,
+            &[],
+            false,
+        )
+        .unwrap_err();
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("credit.max_limit") || message.contains("credit limit"),
+        "an unreadable limit must refuse the sale, not lift the ceiling: got {message}"
+    );
+}
+
 #[test]
 fn credit_checkout_rejects_when_credit_facility_is_disabled() {
     let conn = fresh();
