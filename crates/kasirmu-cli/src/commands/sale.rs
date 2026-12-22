@@ -133,9 +133,21 @@ pub(crate) fn run_sale_get(store: &Store<'_>, id: &str, format: &str) -> Result<
 
 /// Update a sale's status.
 pub(crate) fn run_sale_update_status(store: &Store<'_>, id: &str, status_str: &str) -> Result<()> {
-    let to = SaleStatus::from_stored_str(status_str).ok_or_else(|| {
+    // CLI-SALE-STATUS-DONE-ALIAS-01: `sale list` renders Completed as the
+    // word `done` (the Status column), but `sale update-status <id> done`
+    // rejected it with "invalid status 'done'; expected one of: pending,
+    // active, completed, voided" — the status token the list shows for the
+    // commonest terminal state could not be fed back to the status verb.
+    // Accept `done` as the same status as `completed`; `completed` stays
+    // valid, so every existing caller keeps working.
+    let normalized = if status_str == "done" {
+        "completed"
+    } else {
+        status_str
+    };
+    let to = SaleStatus::from_stored_str(normalized).ok_or_else(|| {
         anyhow::anyhow!(
-            "invalid status '{status_str}'; expected one of: pending, active, completed, voided"
+            "invalid status '{status_str}'; expected one of: pending, active, completed (or done), voided"
         )
     })?;
 

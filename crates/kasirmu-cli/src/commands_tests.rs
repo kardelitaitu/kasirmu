@@ -489,6 +489,25 @@ fn run_inventory_adjust_sell() {
 
 // ── Sale commands ─────────────────────────────────────────────────
 
+// ── CLI-SALE-STATUS-DONE-ALIAS-01: `sale list` prints Completed as `done`,
+//    but `sale update-status <id> done` was rejected as an invalid status.
+#[test]
+fn run_sale_update_status_accepts_the_done_alias_the_list_prints() {
+    let conn = setup_in_memory_db();
+    seed_active_sale_for_void(&conn);
+    let store = make_store(&conn);
+
+    run_sale_update_status(&store, "sale-1", "done").unwrap();
+
+    let sale = store.get_sale("sale-1").unwrap().unwrap();
+    assert_eq!(sale.status, SaleStatus::Completed);
+    let listed = sale.status.as_stored_str();
+    assert_eq!(
+        listed, "completed",
+        "stored status stays the canonical word"
+    );
+}
+
 #[test]
 fn run_sale_update_status_not_found() {
     let conn = setup_in_memory_db();
