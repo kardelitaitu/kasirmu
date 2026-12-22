@@ -2,8 +2,10 @@ package main
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -93,8 +95,18 @@ func handleGenerateEnterpriseCode(app core.App) func(e *core.RequestEvent) error
 			})
 		}
 
-		// Check for uniqueness
-		existing, _ := app.FindFirstRecordByData("enterprise_approvals", "code", code)
+		// Check for uniqueness. A missing row is `sql.ErrNoRows`; any OTHER
+		// lookup error (unreadable collection, bad field) must not be read
+		// as "code is free" — that would mint a duplicate that only the
+		// unique index catches later, or a duplicate at all if the index is
+		// ever dropped. Only not-found continues.
+		existing, lookupErr := app.FindFirstRecordByData("enterprise_approvals", "code", code)
+		if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
+			log.Printf("enterprise-admin: code uniqueness lookup failed: %v", lookupErr)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "failed to check code uniqueness",
+			})
+		}
 		if existing != nil {
 			return e.JSON(http.StatusConflict, map[string]any{
 				"error": "code already exists",

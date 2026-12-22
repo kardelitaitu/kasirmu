@@ -64,6 +64,15 @@ func (a *faultApp) FindRecordsByFilter(
 	return a.App.FindRecordsByFilter(collectionModelOrIdentifier, filter, sort, limit, offset, params...)
 }
 
+// FindFirstRecordByData applies the same failQuery fault so a handler's
+// first-row lookup is exercised through the wrapper too.
+func (a *faultApp) FindFirstRecordByData(collectionModelOrIdentifier any, key string, value any) (*core.Record, error) {
+	if a.failQuery != "" && collectionName(collectionModelOrIdentifier) == a.failQuery {
+		return nil, errInjectedFault
+	}
+	return a.App.FindFirstRecordByData(collectionModelOrIdentifier, key, value)
+}
+
 func (a *faultApp) Delete(model core.Model) error {
 	if a.failDelete != "" {
 		if rec, ok := model.(*core.Record); ok && rec != nil && rec.Collection() != nil && rec.Collection().Name == a.failDelete {
@@ -211,5 +220,61 @@ func TestAdminDeleteTenant_CascadeChildDeleteFailureRollsBackWholeCascade(t *tes
 	}
 	if findSubFor(t, app, tenantID) == nil {
 		t.Error("the subscription must survive the rollback")
+	}
+}
+
+func TestAdminGetTenant_DeviceListReadFailureIs500(t *testing.T) {
+	app, _ := dashboardMux(t)
+	defer app.Cleanup()
+	tenantID, _ := seedDashboardTenant(t, app, "getfail@test.com")
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	t.Setenv("OZ_ADMIN_EMAIL", lifecycleNonAdminEmail)
+
+	rec := httptest.NewRecorder()
+	e := requestEvent(
+		&faultApp{App: app, failQuery: "tenant_machines"},
+		http.MethodGet, tenantID, "", rec,
+	)
+	_ = handleAdminGetTenant(e.App)(e)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when the device list read fails, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body["error"] != "failed to load the tenant's devices" {
+		t.Errorf("unexpected error body: %s", rec.Body.String())
+	}
+	if _, present := body["devices"]; present {
+		t.Errorf("a failed device read must not answer with a device list: %s", rec.Body.String())
+	}
+}
+
+func TestGenerateEnterpriseCode_UniquenessLookupFailureIs500AndMintsNothing(t *testing.T) {
+	app, _ := dashboardMux(t)
+	defer app.Cleanup()
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+	rec := httptest.NewRecorder()
+	e := requestEvent(
+		&faultApp{App: app, failQuery: "enterprise_approvals"},
+		http.MethodPost, "", `{"custom_code":"FAILCLOSED-CODE-1","email":"lead@example.com"}`, rec,
+	)
+	// requestEvent's path is /tenants/{id}; rewrite it to the enterprise-codes route.
+	e.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/enterprise-codes",
+		strings.NewReader(`{"custom_code":"FAILCLOSED-CODE-1","email":"lead@example.com"}`))
+	e.Request.Header.Set("Authorization", lifecycleAdminKey)
+	_ = handleGenerateEnterpriseCode(e.App)(e)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when the code uniqueness lookup fails, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body["error"] != "failed to check code uniqueness" {
+		t.Errorf("unexpected error body: %s", rec.Body.String())
+	}
+	if _, err := app.FindFirstRecordByData("enterprise_approvals", "code", "FAILCLOSED-CODE-1"); err == nil {
+		t.Error("a code was minted despite the failed uniqueness lookup")
 	}
 }
