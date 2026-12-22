@@ -722,6 +722,44 @@ async fn sync_routes_reject_tenantless_tokens_through_the_cloud_router() {
     }
 }
 
+/// The payment router is merged into the combined cloud router and must apply
+/// the same tenant guard as the sync routes, so a layer reshuffle or a dropped
+/// `.layer(...)` fails here rather than in production.
+#[tokio::test]
+async fn payment_routes_reject_tenantless_tokens_through_the_cloud_router() {
+    let app = test_app();
+    let token = kasirmu_api::auth::create_token("test", Some(24), None, None)
+        .unwrap()
+        .token;
+    let routes = [
+        (
+            Method::POST,
+            "/api/payment/midtrans/qris",
+            r#"{"sale_id":"sale-1","amount_minor":1}"#,
+        ),
+        (Method::GET, "/api/payment/midtrans/order-1/status", ""),
+    ];
+
+    for (method, uri, body) in routes {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "{uri} must reject a tenantless JWT through the combined router"
+        );
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error"], "tenant_claim_required", "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn unknown_route_returns_401_or_404() {
     let app = test_app();

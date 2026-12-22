@@ -1,7 +1,7 @@
 use super::*;
 use axum::{
     body::Body,
-    http::{Request, StatusCode},
+    http::{Method, Request, StatusCode},
 };
 use http_body_util::BodyExt;
 use tower::ServiceExt;
@@ -85,6 +85,41 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+/// The payment router shares the sync/API tenant guard: a cryptographically
+/// valid token without a tenant claim is refused at the door with the shared
+/// 403 `tenant_claim_required` contract, before any handler runs. The state is
+/// deliberately processor-less, so reaching the handler would answer 503 — a
+/// 403 therefore proves the guard, not the handler, refused the request.
+#[tokio::test]
+async fn tenantless_token_is_refused_by_the_shared_guard() {
+    let router = payment_router(state_disabled());
+    let token = test_token(None);
+    for (method, uri, body) in [
+        (
+            Method::POST,
+            "/api/payment/midtrans/qris",
+            r#"{"sale_id":"sale-1","amount_minor":1}"#,
+        ),
+        (Method::GET, "/api/payment/midtrans/order-1/status", ""),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let resp = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "{uri} must be refused by the shared tenant guard"
+        );
+        let json = body_json(resp).await;
+        assert_eq!(json["error"], "tenant_claim_required", "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn charge_returns_qr_and_journals_issuance() {
     let mock = midtrans_mock().await;
@@ -145,8 +180,12 @@ async fn charge_requires_bearer_token() {
 
 #[tokio::test]
 async fn charge_requires_tenant_scoped_token() {
-    let mock = midtrans_mock().await;
-    let router = payment_router(state_for(&mock.uri()));
+    // The shared guard answers before the handler: 403 with the same body the
+    // sync/API surfaces use, not the handler's older 401. Covered end to end
+    // (both payment routes, combined router) by
+    // `tenantless_token_is_refused_by_the_shared_guard` and
+    // `payment_routes_reject_tenantless_tokens_through_the_cloud_router`.
+    let router = payment_router(state_for("http://unused.invalid"));
     let resp = router
         .oneshot(authed_post(
             "/api/payment/midtrans/qris",
@@ -155,7 +194,9 @@ async fn charge_requires_tenant_scoped_token() {
         ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "tenant_claim_required");
 }
 
 #[tokio::test]

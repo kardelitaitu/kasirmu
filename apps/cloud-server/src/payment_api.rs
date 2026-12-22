@@ -43,7 +43,7 @@ use axum::{
     routing::{get, post},
 };
 use foundation::{Currency, Money};
-use kasirmu_api::auth::{ApiTokenClaims, auth_middleware};
+use kasirmu_api::auth::{ApiTokenClaims, auth_middleware, require_tenant_claim_middleware};
 use kasirmu_payment::drivers::qris::QrisPaymentProcessor;
 use kasirmu_payment::types::PaymentRequest;
 use kasirmu_payment::{PaymentProcessor, PaymentProcessorRegistry};
@@ -147,7 +147,10 @@ pub(crate) fn build_qris_processor(
 
 /// Build the payment router. Middleware order mirrors `sync_router` minus
 /// the plan gate (payments are not a plan-gated surface in agents-1):
-/// auth_middleware → rate_limit_middleware → handler.
+/// auth_middleware → require_tenant_claim_middleware → rate_limit_middleware →
+/// handler. The tenant guard is shared with the sync and API surfaces so a
+/// tenantless token is refused once, with the same 403/`tenant_claim_required`
+/// contract, before any handler-specific 401 can answer.
 pub fn payment_router(state: PaymentState) -> Router {
     let rate_limiter = state.rate_limiter.clone();
     Router::new()
@@ -158,6 +161,7 @@ pub fn payment_router(state: PaymentState) -> Router {
         )
         .with_state(state)
         .layer(middleware::from_fn(rate_limit_middleware))
+        .layer(middleware::from_fn(require_tenant_claim_middleware))
         .layer(middleware::from_fn(auth_middleware))
         .layer(axum::Extension(rate_limiter))
 }
