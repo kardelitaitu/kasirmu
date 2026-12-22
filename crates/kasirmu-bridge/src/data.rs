@@ -56,8 +56,8 @@ pub use helpers::{exportable_settings_rows, gate_import_product_batch, gate_impo
 // The three path/size helpers are private to the data MODULE (not IPC surface),
 // so the command bodies below import them rather than re-exporting.
 use helpers::{
-    created_at_in_window, default_backup_path, export_date_window, human_size,
-    validate_contained_path,
+    EXPORT_ARMS, created_at_in_window, default_backup_path, export_date_window, human_size,
+    resolve_export_types, validate_contained_path,
 };
 
 // ── Commands ──────────────────────────────────────────────────────
@@ -331,8 +331,20 @@ async fn export_data_direct(
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
 
-    let all_types = args.types.is_empty() || args.types.iter().any(|t| t == "all");
-    let wants = |name: &str| all_types || args.types.iter().any(|t| t == name);
+    // BR-C7: `types` used to be matched arm-by-arm with a bare
+    // `any(|t| t == name)`, so a token naming no arm matched nothing and the
+    // command exported a package WITHOUT the requested collection while still
+    // returning success — indistinguishable from an empty one. It is resolved and
+    // validated once, here, and a token that names no arm is refused. The CLI twin
+    // (`crates/kasirmu-cli/src/commands/kasirpkg.rs`) closed the same class on
+    // 2026-12-22; this is the bridge half it recorded as a follow-up.
+    let requested = resolve_export_types(&args.types)?;
+    // `None` is the wildcard, so an ordinary export takes exactly the path it
+    // always did.
+    let wants = |name: &str| match requested.as_deref() {
+        None => true,
+        Some(arms) => arms.iter().any(|arm| arm == name),
+    };
 
     // BR-C3: `date_from` / `date_to` arrive over IPC and used to be read by
     // NOTHING, so an operator asking for "January only" got the whole database
@@ -431,25 +443,13 @@ async fn export_data_direct(
         None
     };
 
-    let mut data_types: Vec<String> = Vec::new();
-    if wants("products") {
-        data_types.push("products".into());
-    }
-    if wants("categories") {
-        data_types.push("categories".into());
-    }
-    if wants("sales") {
-        data_types.push("sales".into());
-    }
-    if wants("customers") {
-        data_types.push("customers".into());
-    }
-    if wants("users") {
-        data_types.push("users".into());
-    }
-    if wants("settings") {
-        data_types.push("settings".into());
-    }
+    // Built from the canonical arm list instead of six hand-written pushes, so the
+    // reported order cannot drift from the ordering `resolve_export_types` applies.
+    let data_types: Vec<String> = EXPORT_ARMS
+        .iter()
+        .filter(|arm| wants(arm))
+        .map(|arm| (*arm).to_string())
+        .collect();
 
     let payload = KasirpkgPayload {
         products,

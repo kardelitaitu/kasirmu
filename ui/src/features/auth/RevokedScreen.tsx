@@ -18,13 +18,13 @@
 //! enforcement, never after. §2.5 is already enforced in `create_session`
 //! (`crates/kasirmu-bridge/src/auth.rs`), which refuses a revoked tenant outright.
 
-import { useRef, useState } from 'react';
-import { useLocalization, Localized } from '@fluent/react';
-import { exportDataWithoutSession, pickExportPath } from '@/api/data';
-import { plainErrorMessage } from '@/utils/app-error';
-import { useToast } from '@/components/Toast';
-import StatusBar from '@/components/StatusBar';
-import './LicenseActivationScreen.css'; // reuse the auth-screen layout tokens
+import { useRef, useState } from "react";
+import { useLocalization, Localized } from "@fluent/react";
+import { exportDataWithoutSession, pickExportPath } from "@/api/data";
+import { plainErrorMessage } from "@/utils/app-error";
+import { useToast } from "@/components/Toast";
+import StatusBar from "@/components/StatusBar";
+import "./LicenseActivationScreen.css"; // reuse the auth-screen layout tokens
 
 /**
  * Full-screen gate rendered when `state === 'revoked'`.
@@ -60,22 +60,27 @@ export default function RevokedScreen() {
       }
 
       await exportDataWithoutSession({
-        types: ['sales', 'products', 'customers', 'inventory', 'settings'],
-        password: '',
+        // The four arms that exist. `inventory` was never one of them: stock lives
+        // on the product rows (`stock_qty`), so it travels inside `products`, and
+        // the bridge now REFUSES a token that names no arm (BR-C7) rather than
+        // dropping it — a list carrying a phantom arm would fail this export
+        // outright, on the one screen a locked-out merchant has left.
+        types: ["sales", "products", "customers", "settings"],
+        password: "",
         outputPath,
       });
 
       addToast({
-        type: 'success',
-        message: l10n.getString('auth-revoked-export-success'),
+        type: "success",
+        message: l10n.getString("auth-revoked-export-success"),
       });
     } catch (err) {
       // plainErrorMessage, never err.message: raw backend text must not reach a
       // user-facing toast (ERR-10). The FTL message keeps its substitution, so
       // this still reads "Export failed: <user-safe reason>".
       addToast({
-        type: 'error',
-        message: l10n.getString('auth-revoked-export-error', {
+        type: "error",
+        message: l10n.getString("auth-revoked-export-error", {
           message: plainErrorMessage(err),
         }),
       });
@@ -87,24 +92,39 @@ export default function RevokedScreen() {
 
   return (
     <div className="license-activation-container" data-testid="revoked-screen">
-      <div className="license-activation-layout" style={{ flexDirection: 'column', maxWidth: '36rem' }}>
+      <div
+        className="license-activation-layout"
+        style={{ flexDirection: "column", maxWidth: "36rem" }}
+      >
         <section
           className="license-activation-form"
           aria-labelledby="revoked-title"
-          style={{ width: '100%' }}
+          style={{ width: "100%" }}
         >
           <h1 id="revoked-title" className="license-form-title">
             <Localized id="auth-revoked-title">Account suspended</Localized>
           </h1>
 
-          <p style={{ marginBottom: 'var(--space-4)', color: 'var(--color-fg-muted)' }}>
+          <p
+            style={{
+              marginBottom: "var(--space-4)",
+              color: "var(--color-fg-muted)",
+            }}
+          >
             <Localized id="auth-revoked-message">
-              Your kasir.mu account has been suspended. You cannot log in or process
-              new sales. Your existing data is safe and can be exported below.
+              Your kasir.mu account has been suspended. You cannot log in or
+              process new sales. Your existing data is safe and can be exported
+              below.
             </Localized>
           </p>
 
-          <p style={{ marginBottom: 'var(--space-6)', color: 'var(--color-fg-muted)', fontSize: 'var(--text-sm)' }}>
+          <p
+            style={{
+              marginBottom: "var(--space-6)",
+              color: "var(--color-fg-muted)",
+              fontSize: "var(--text-sm)",
+            }}
+          >
             <Localized id="auth-revoked-contact">
               If you believe this is an error, please contact our support team.
             </Localized>
@@ -115,12 +135,15 @@ export default function RevokedScreen() {
             className="license-submit-button"
             onClick={handleExport}
             disabled={exporting}
-            aria-label={l10n.getString('auth-revoked-export-aria')}
+            aria-label={l10n.getString("auth-revoked-export-aria")}
           >
-            {exporting
-              ? <Localized id="auth-revoked-exporting">Exporting…</Localized>
-              : <Localized id="auth-revoked-export-button">Export my data</Localized>
-            }
+            {exporting ? (
+              <Localized id="auth-revoked-exporting">Exporting…</Localized>
+            ) : (
+              <Localized id="auth-revoked-export-button">
+                Export my data
+              </Localized>
+            )}
           </button>
         </section>
       </div>

@@ -1786,6 +1786,137 @@ fn export_data_propagates_a_failed_feature_read() {
     );
 }
 
+// ── BR-C7: an unknown `types` token is REFUSED, not silently dropped ──────
+
+/*
+ * `export_data_direct` read `types` with a bare `any(|t| t == name)` per arm, so
+ * every token that named no arm simply matched nothing: the command exported a
+ * package missing what the caller asked for and returned success beside it. The
+ * CLI twin closed this on 2026-12-22 (`crates/kasirmu-cli/src/commands/
+ * kasirpkg.rs`, finding CLI-EXPORT-TYPES-UNKNOWN-01) and recorded the mirror as a
+ * bridge-scoped follow-up; these cases are that follow-up.
+ *
+ * The revoked-tenant escape hatch raised on this body is why the UI half is
+ * pinned in the same change: `RevokedScreen.tsx` asked for an `inventory` arm
+ * that has never existed, and the lenient matcher is the only reason the screen
+ * appeared to work. Refusing unknown tokens without removing that token would
+ * have turned a silent omission into a hard refusal on the one path ADR #58 §2.6
+ * exists to keep open.
+ */
+
+use super::helpers::resolve_export_types;
+
+#[test]
+fn export_types_wildcard_is_an_absent_argument_or_the_single_all_token() {
+    assert!(
+        resolve_export_types(&[]).unwrap().is_none(),
+        "an ordinary export takes exactly the wildcard path it always did"
+    );
+    assert!(
+        resolve_export_types(&["all".to_string()])
+            .unwrap()
+            .is_none(),
+        "`all` is the wildcard token"
+    );
+    assert!(
+        resolve_export_types(&["  ALL ".to_string()])
+            .unwrap()
+            .is_none(),
+        "case and surrounding whitespace are ignored, as the CLI ignores them"
+    );
+}
+
+#[test]
+fn export_types_come_back_canonically_ordered_and_deduped() {
+    let arms = resolve_export_types(&[
+        "sales".to_string(),
+        "products".to_string(),
+        "Sales".to_string(),
+    ])
+    .unwrap()
+    .expect("three named arms are an explicit selection, not the wildcard");
+    assert_eq!(
+        arms,
+        vec!["products".to_string(), "sales".to_string()],
+        "the result must follow package order and repeat each arm once"
+    );
+}
+
+#[test]
+fn export_types_accept_a_comma_joined_element_as_the_cli_does() {
+    let arms = resolve_export_types(&["products, settings".to_string()])
+        .unwrap()
+        .expect("a comma-joined element is an explicit selection");
+    assert_eq!(
+        arms,
+        vec!["products".to_string(), "settings".to_string()],
+        "the CLI accepts this same text for --types, so the lanes must agree"
+    );
+}
+
+#[test]
+fn export_types_refuse_every_token_that_names_no_arm() {
+    // `inventory` is the token the revoked-tenant screen used to send and no arm
+    // ever matched; `product` is the singular typo; `""` and `"products,"` are the
+    // empty tokens a naive split leaves behind; and `all` beside a named arm is
+    // refused exactly as the CLI refuses `--types all,products` — a wildcard that
+    // also asks to widen is not a request this command can honour honestly.
+    for tokens in [
+        vec!["inventory".to_string()],
+        vec!["product".to_string()],
+        vec!["".to_string()],
+        vec!["products,".to_string()],
+        vec!["all".to_string(), "products".to_string()],
+    ] {
+        match resolve_export_types(&tokens) {
+            Err(BridgeError::Invalid(message)) => assert!(
+                message.contains("accepted types: all, products"),
+                "the refusal must list what IS accepted for {tokens:?}: {message}"
+            ),
+            other => panic!("{tokens:?} names no arm and must be refused, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn export_refuses_an_unknown_type_instead_of_writing_a_partial_package() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-unknown-type");
+    let out = dir.path().join("typo.oze");
+    let err = export_data_without_session(
+        &bridge.ctx(),
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            // `product` is the singular of a real arm — the exact typo class the
+            // CLI refused, and the one a caller is most likely to type.
+            types: vec!["products".into(), "product".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect_err("a token that names no arm must be refused, not skipped");
+    match err {
+        BridgeError::Invalid(message) => {
+            assert!(
+                message.contains("product"),
+                "the refusal must name the offending token: {message}"
+            );
+            assert!(
+                message.contains("products"),
+                "the refusal must list the accepted arms: {message}"
+            );
+        }
+        other => panic!("expected an Invalid refusal, got {other:?}"),
+    }
+    assert!(
+        !out.exists(),
+        "a refused export must write no package at all — a partial one reads as success"
+    );
+}
+
 // ── The import must resolve the categories its own package carries ──
 
 /// A package that CARRIES its categories must import into a store that has none.
