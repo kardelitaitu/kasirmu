@@ -1369,15 +1369,17 @@ fn receive_refuses_a_receipt_whose_sum_would_overflow() {
 ///
 /// WHAT IS GUARDED, verified rather than assumed:
 ///
-///   * Sequential. Both doors re-read the sale through `get_purchase_order` and
-///     refuse anything whose status is not `approved` (purchase_orders.rs:383,
-///     :465), so a second receive is refused and stock does not move twice. This
+///   * Sequential. Both doors re-read the order through `get_purchase_order` and
+///     refuse anything whose status is not `approved` (purchase_orders.rs:550,
+///     :672), so a second receive is refused and stock does not move twice. This
 ///     test is that guarantee.
-///   * Concurrent. The status UPDATE is UNGUARDED (`WHERE id = ?3`, no
-///     `AND status = 'approved'`, :402 and :480) and `unchecked_transaction()` is
-///     DEFERRED, so the transaction takes its write lock only at that UPDATE --
-///     after the guard read. That would allow a double receive across two
-///     connections.
+///   * Concurrent. Each status UPDATE is a compare-and-set carrying
+///     `AND status='approved'` (purchase_orders.rs:579, :704), so a second
+///     receive that read `approved` in the same window matches zero rows and is
+///     refused instead of adjusting the same lines twice. The transaction is
+///     still DEFERRED (`unchecked_transaction()`), so two connections can both
+///     pass the guard read -- the predicate in the statement is what closes the
+///     window, not the lock timing.
 ///
 /// The concurrent half is NOT reachable through the only caller:
 /// `purchasing::receive_purchase_order` holds `ctx.lock_global()` (a
