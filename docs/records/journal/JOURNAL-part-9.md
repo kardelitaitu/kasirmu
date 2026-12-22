@@ -5953,3 +5953,20 @@ returned `Provisioned { location_id: None, .. }` instead of `Err`.
 **Verification:** bridge `setup_tests` 11 passed; `cargo check -p kasirmu-bridge --all-targets --all-features` finished; rustfmt clean.
 
 **Commit:** `c30205144` — fix(setup): propagate a failed location read in the legacy backfill (2 files, +47/−4).
+
+## 2026-12-22 — DIAG-FAILOPEN-01: diagnostics export failed closed on queue and audit reads
+
+**Problem:** `export_diagnostics` swallowed `offline_queue` prepare/step/decode errors (`if let Ok`, `while let Ok`,
+`unwrap_or_default`), serialising a broken sync queue as all-zero counters, and turned a failed `audit_log` read into
+`totalEvents: 0, lastEventAt: null` — a clean-looking archive for the fault it exists to diagnose.
+
+**Solution:** every read propagates with `?`; the last-event read uses `.optional()?` to keep "no rows" distinct from a
+failed read.
+
+**Tests:** `export_diagnostics_fails_when_the_queue_read_fails` and `..._audit_read_fails`; controlled RED returned `Ok`
+with a 665-byte archive.
+
+**Verification:** diagnostics tests 12 passed; `cargo check -p kasirmu-bridge --all-targets --all-features` finished;
+rustfmt clean; `verify-core-size.py` 41631/41631, longest 864.
+
+**Commit:** `949c6dbc0` — fix(diagnostics): fail the export when queue or audit reads fail (2 files, +79/−19).

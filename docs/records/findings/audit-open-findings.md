@@ -6259,3 +6259,16 @@ Consequence on a real tablet: the command reports an identity the device never p
 **Proven** ([setup_tests.rs](crates/kasirmu-bridge/src/setup_tests.rs):853): `legacy_backfill_propagates_a_location_read_failure` plants the legacy dismissal, inserts a terminal bound to `loc-1`, then renames `locations.address` so the profile read fails. It requires `get_first_run_state` to return `Err` naming the broken column and `provisioning` to stay empty. Controlled RED against the old `.ok()` guard: the call returned `Provisioned { location_id: None, .. }`, i.e. the error became a successful NULL binding.
 
 **Verification.** `cargo test -p kasirmu-bridge --lib -- setup_tests` → 11 passed / 0 failed (includes the three pre-existing legacy-backfill legs); `cargo check -p kasirmu-bridge --all-targets --all-features` finished; `rustfmt --edition 2024 --check` clean on both files.
+
+## DIAG-FAILOPEN-01 — the diagnostics archive serialised failed queue and audit reads as "everything is fine" (`CLOSED 2026-12-22`, landed in `949c6dbc0`, added 2026-12-22 round 28)
+
+**Defect.** [diagnostics.rs](crates/kasirmu-bridge/src/diagnostics.rs) `export_diagnostics` gathered its sync and audit reports with guards that swallowed read errors:
+
+- the two `offline_queue` reads were wrapped in `if let Ok(mut stmt) = db.prepare(...)` and iterated with `while let Ok(Some(row)) = rows.next()`, with `row.get(..).unwrap_or_default()` / `.unwrap_or(0)` per column (pre-fix `:245-280`). A missing table, a broken statement or a column mismatch was silently dropped, serialising `pendingCount: 0, syncedCount: 0, failedCount: 0, recentFailures: []` — the exact "why is this terminal not syncing" question the archive exists to answer, answered "nothing is wrong";
+- the audit totals used `.unwrap_or(0)` and `.ok()`, so a failed `audit_log` read serialised as `totalEvents: 0, lastEventAt: null` — "no audit trail" instead of "could not read the audit trail".
+
+**Fix.** All six reads propagate: `db.prepare(...)?`, `stmt.query(...)?`, `rows.next()?`, `row.get(..)?`, and `query_row(...)?` for the audit count; the last-event read uses `.optional()?` so "no rows" (`Ok(None)`) stays distinct from a failed read (`Err`) ([diagnostics.rs](crates/kasirmu-bridge/src/diagnostics.rs):246-305).
+
+**Proven** ([diagnostics_tests.rs](crates/kasirmu-bridge/src/diagnostics_tests.rs):395, `:417`): `export_diagnostics_fails_when_the_queue_read_fails` and `export_diagnostics_fails_when_the_audit_read_fails` drop `offline_queue` / `audit_log` and require `Err` naming the table. Controlled RED against the old body: both calls returned `Ok`, having written a 665-byte archive with zero counters.
+
+**Verification.** `cargo test -p kasirmu-bridge --lib -- diagnostics` → 12 passed / 0 failed; `cargo check -p kasirmu-bridge --all-targets --all-features` finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` 41631/41631, longest 864.
