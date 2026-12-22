@@ -1934,6 +1934,42 @@ fn fail_closed_lan_server_psk_rejects_shaped_undecryptable_bytes() {
 // ciphertext — an unset key, an empty string — must keep reading exactly as
 // they did before the gate existed. Neither is an error.
 
+// One classifier for both LAN readers: the server's bind guard and the
+// tablet's client must not disagree about whether a key exists.
+
+#[test]
+fn lan_psk_state_calls_a_whitespace_only_key_unset() {
+    let conn = fresh();
+    seed_bare_row(&conn, keys::LAN_SERVER_PSK, "   ");
+    assert_eq!(
+        Settings::lan_psk_state(&conn),
+        LanPskState::Unset,
+        "a blank password is not a password: the bind guard must refuse an external bind \
+         and the tablet must not treat it as a key it failed to read"
+    );
+}
+
+#[test]
+fn lan_psk_state_calls_shaped_undecryptable_bytes_unreadable() {
+    let conn = fresh();
+    seed_bare_row(&conn, keys::LAN_SERVER_PSK, SHAPED_UNDECRYPTABLE);
+    assert_eq!(
+        Settings::lan_psk_state(&conn),
+        LanPskState::Unreadable,
+        "a present-but-corrupt credential must never read as 'not configured'"
+    );
+}
+
+#[test]
+fn lan_psk_state_returns_a_stored_key_untrimmed() {
+    let conn = fresh();
+    Settings::set_lan_server_psk(&conn, " hunter2 ").unwrap();
+    assert_eq!(
+        Settings::lan_psk_state(&conn),
+        LanPskState::Set(" hunter2 ".to_string())
+    );
+}
+
 #[test]
 fn fail_closed_leaves_unset_and_empty_values_reading_back_as_before() {
     let conn = fresh();

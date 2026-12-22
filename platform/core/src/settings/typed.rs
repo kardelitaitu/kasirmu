@@ -56,6 +56,24 @@ use super::{Settings, keys};
 use crate::error::PlatformError;
 use rusqlite::Connection;
 
+/// The three states a stored LAN pre-shared key can be in.
+///
+/// `Unset` and `Unreadable` are NOT interchangeable. An absent key is a
+/// legitimately unauthenticated store LAN (`LanClientConfig.psk = None` dials
+/// in CLEARTEXT by documentation), while a key that exists and will not decrypt
+/// is a credential integrity failure that must stop a reader rather than let it
+/// fall back to cleartext.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LanPskState {
+    /// No key saved, or one that is blank: the LAN is unauthenticated on purpose.
+    Unset,
+    /// The key exists but could not be decrypted under any known derivation.
+    Unreadable,
+    /// A usable key, returned exactly as stored (never trimmed: a key with
+    /// significant surrounding space must still match the server's bytes).
+    Set(String),
+}
+
 impl Settings {
     /// Get the store display name.
     pub fn get_store_name(conn: &Connection) -> Result<Option<String>, PlatformError> {
@@ -724,6 +742,24 @@ impl Settings {
             decrypt_or_fail_closed(keys::LAN_SERVER_PSK, &v, kasirmu_crypto::decrypt_lan_psk)
         })
         .transpose()
+    }
+
+    /// Classify the stored LAN pre-shared key for a reader that must not
+    /// confuse a corrupt key with an absent one.
+    ///
+    /// [`Self::get_lan_server_psk`] already distinguishes the two - `Ok(None)`
+    /// for "never set", `Err` for "present but undecryptable" - but every reader
+    /// had to reproduce the distinction by hand, and two of them disagreed: the
+    /// desktop shell filtered with `!s.is_empty()` (whitespace counted as a key)
+    /// while the tablet filtered with `!s.trim().is_empty()` (whitespace counted
+    /// as none). One classifier, used by both, is the only way the two halves of
+    /// a LAN handshake can agree on whether a key exists at all.
+    pub fn lan_psk_state(conn: &Connection) -> LanPskState {
+        match Self::get_lan_server_psk(conn) {
+            Ok(Some(v)) if !v.trim().is_empty() => LanPskState::Set(v),
+            Ok(_) => LanPskState::Unset,
+            Err(_) => LanPskState::Unreadable,
+        }
     }
 
     /// Set the LAN server pre-shared key (transparently encrypted at rest).

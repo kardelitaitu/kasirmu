@@ -8,8 +8,8 @@
 
 use crate::LAN_CLIENT_HANDLE;
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
-use crate::lan_psk::{StoredPsk, classify_stored_psk};
 use crate::state::AppState;
+use platform_core::settings::LanPskState;
 use tauri::{Emitter, Manager};
 
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -77,8 +77,10 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                     .ok()
                     .flatten()
                     .filter(|s| !s.trim().is_empty());
-                let psk =
-                    classify_stored_psk(platform_core::settings::Settings::get_lan_server_psk(&db));
+                // LAN-PSK-BLANK-01: one classifier, shared with the desktop's
+                // bind guard, so the two halves of the handshake cannot
+                // disagree about whether a key exists.
+                let psk = platform_core::settings::Settings::lan_psk_state(&db);
                 let terminal_id = state.terminal_id.lock().await.clone();
                 drop(db);
                 match psk {
@@ -87,7 +89,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                     // in cleartext off a credential that exists but cannot be
                     // read — the desktop's bind guard answers the same failure
                     // by refusing an external bind, and both sides must be loud.
-                    StoredPsk::Unreadable => {
+                    LanPskState::Unreadable => {
                         if !unreadable_psk_logged {
                             tracing::error!(
                                 "lan_client: the stored LAN pre-shared key exists but cannot be \
@@ -103,7 +105,10 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         unreadable_psk_logged = false;
                         server_addr.map(|addr| kasirmu_lan::LanClientConfig {
                             server_addr: addr,
-                            psk: psk.value(),
+                            psk: match psk {
+                                LanPskState::Set(v) => Some(v),
+                                _ => None,
+                            },
                             device_id: terminal_id,
                             station_ids: vec![],
                             want_queue: true,

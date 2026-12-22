@@ -40,12 +40,17 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         // way as an absent PSK -- external bind refused -- but LOUDLY,
         // because the operator must know the value is unreadable rather
         // than simply unset.
-        let psk = match platform_core::settings::Settings::get_lan_server_psk(&db) {
-            Ok(v) => v.filter(|s| !s.is_empty()),
-            Err(e) => {
+        // LAN-PSK-BLANK-01: the tablet classifies this same setting through
+        // `Settings::lan_psk_state`, so the server must too — otherwise a
+        // whitespace-only key counts as protection here and as "not configured"
+        // there, and an external bind stays up behind a blank password.
+        let psk = match platform_core::settings::Settings::lan_psk_state(&db) {
+            platform_core::settings::LanPskState::Set(v) => Some(v),
+            platform_core::settings::LanPskState::Unset => None,
+            platform_core::settings::LanPskState::Unreadable => {
                 tracing::error!(
-                    error = %e,
-                    "lan_server.psk could not be decrypted; treating it as unset and refusing any external bind"
+                    "lan_server.psk exists but could not be decrypted; treating it as unset and \
+                     refusing any external bind"
                 );
                 None
             }
