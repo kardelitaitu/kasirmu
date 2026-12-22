@@ -255,11 +255,32 @@ pub(super) fn restamp_against_mark(
     mark: Option<&str>,
     ceiling: chrono::DateTime<chrono::Utc>,
 ) -> Vec<OfflineQueueItem> {
-    let mut previous = mark.map(|stored| clamp_future_stamp(stored, ceiling));
+    // A mark that does not parse cannot order anything: comparing against it
+    // would stamp every later row BELOW it as text, so the whole batch would be
+    // stored and never delivered. Treat it as no mark at all — the pull cursor
+    // is repaired out of band, not by compounding it.
+    let mut previous = mark.and_then(|stored| {
+        chrono::DateTime::parse_from_rfc3339(stored)
+            .ok()
+            .map(|_| clamp_future_stamp(stored, ceiling))
+    });
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let mut item = item.clone();
-        let candidate = clamp_future_stamp(&item.created_at, ceiling);
+        // The cursor is a TEXT comparison, so a stamp that does not parse is a
+        // stamp that can WEDGE the tenant: MAX(created_at) returns it as the
+        // high-water mark, and every real RFC 3339 timestamp sorts below it, so
+        // no device pulls anything again. The wire is not a validator and the
+        // envelope stamp is relay metadata (every applier reads
+        // `payload.created_at`), so a malformed one is REPLACED rather than
+        // stored: it carries no business meaning this server can honour.
+        let candidate = match chrono::DateTime::parse_from_rfc3339(&item.created_at) {
+            Ok(_) => clamp_future_stamp(&item.created_at, ceiling),
+            Err(_) => match previous.as_deref() {
+                Some(floor) => stamp_after(floor),
+                None => stamp_after(&render_stamp(ceiling - chrono::Duration::seconds(1))),
+            },
+        };
         item.created_at = match previous.as_deref() {
             Some(floor) if candidate.as_str() <= floor => stamp_after(floor),
             _ => candidate,

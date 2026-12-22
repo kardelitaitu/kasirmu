@@ -3641,3 +3641,49 @@ async fn pg_push_stamps_above_a_mark_that_moved_under_the_lock() {
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
         .await;
 }
+
+fn restamp_item(created_at: &str) -> kasirmu_core::offline::OfflineQueueItem {
+    let mut item = kasirmu_core::offline::OfflineQueueItem::new("sale", "{}");
+    item.created_at = created_at.to_owned();
+    item
+}
+
+/// The pull cursor is a TEXT comparison, so a stamp that does not parse can
+/// become `MAX(created_at)` and sort ABOVE every real RFC 3339 timestamp —
+/// blinding the tenant's entire pull stream. Such a stamp is relay metadata,
+/// not business data, so the server replaces it rather than storing it.
+#[test]
+fn restamp_replaces_a_malformed_stamp_instead_of_storing_it() {
+    let ceiling = chrono::Utc::now() + chrono::Duration::seconds(300);
+    let out = restamp_against_mark(&[restamp_item("not-a-timestamp")], None, ceiling);
+    let stamp = &out[0].created_at;
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(stamp).is_ok(),
+        "a replaced stamp must parse, got {stamp}"
+    );
+}
+
+#[test]
+fn restamp_places_a_malformed_stamp_after_a_valid_mark() {
+    let ceiling = chrono::Utc::now() + chrono::Duration::seconds(300);
+    let mark = "2026-06-01T12:00:00Z";
+    let out = restamp_against_mark(&[restamp_item("zzz")], Some(mark), ceiling);
+    let stamp = &out[0].created_at;
+    assert!(
+        stamp.as_str() > mark,
+        "{stamp} must sort after the mark as text"
+    );
+    let parsed = chrono::DateTime::parse_from_rfc3339(stamp).expect("still RFC 3339");
+    assert!(parsed > chrono::DateTime::parse_from_rfc3339(mark).unwrap());
+}
+
+/// A mark that does not parse cannot order anything; comparing against it
+/// would stamp the batch BELOW it as text, so the rows would be stored and
+/// never delivered. It is treated as no mark at all.
+#[test]
+fn restamp_treats_a_malformed_mark_as_no_mark() {
+    let ceiling = chrono::Utc::now() + chrono::Duration::seconds(300);
+    let valid = "2026-06-01T12:00:00.123Z";
+    let out = restamp_against_mark(&[restamp_item(valid)], Some("zzz"), ceiling);
+    assert_eq!(out[0].created_at, valid, "a valid stamp is kept verbatim");
+}
