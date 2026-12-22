@@ -24,6 +24,7 @@ fn facts(role: &str, is_superuser: bool, forced: u32, total: u32) -> RlsFacts {
         expected_tables_present,
         tenant_scoped_policy_tables: expected_tables_present,
         rls_enabled_tables: expected_tables_present,
+        granted_tables: expected_tables_present,
     }
 }
 
@@ -100,7 +101,34 @@ fn superuser_is_reported_as_bypassed_even_when_every_table_is_forced() {
     );
 }
 
-/// The shipped shape: the role owns the tables and FORCE was never applied.
+/// A cutover that FORCEs RLS but does not GRANT a protected table to the
+/// application role fails closed at request time (permission denied), not
+/// silently. Counting reachable tables keeps the boot verdict honest: the
+/// schema is policy-complete yet unusable, so it must not read `enforced`.
+#[test]
+fn missing_table_grant_is_reported_as_incomplete_not_enforced() {
+    let mut facts = facts("oz_app", false, EXPECTED_TOTAL, EXPECTED_TOTAL);
+    facts.granted_tables = EXPECTED_TOTAL - 1;
+
+    let posture = RlsPosture::from_facts(&facts);
+    assert_eq!(
+        posture,
+        RlsPosture::IncompletePolicySet {
+            present: EXPECTED_TOTAL,
+            actual: EXPECTED_TOTAL,
+            expected: EXPECTED_TOTAL,
+        },
+        "one unreachable table must downgrade the verdict"
+    );
+    assert!(!posture.is_enforced());
+    assert_eq!(posture.as_str(), "incomplete_policy_set");
+    assert!(
+        posture.message("oz_app").contains("grants"),
+        "the message must point at the grant gap: {}",
+        posture.message("oz_app")
+    );
+}
+
 #[test]
 fn owner_without_force_is_reported_as_bypassed() {
     let posture = RlsPosture::from_facts(&facts("kasirmu", false, 0, EXPECTED_TOTAL));

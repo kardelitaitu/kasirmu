@@ -489,6 +489,11 @@ pub struct RlsFacts {
     pub tenant_scoped_policy_tables: u32,
     /// How many expected RLS tables have row-level security enabled.
     pub rls_enabled_tables: u32,
+    /// How many expected RLS tables the connection's role can actually read
+    /// (`has_table_privilege(..., 'SELECT')`). A cutover that FORCEs RLS but
+    /// forgets a `GRANT` fails closed at request time; counting it here keeps
+    /// the boot verdict from calling that state `enforced`.
+    pub granted_tables: u32,
 }
 
 /// Verdict on whether tenant isolation is in force for a connection.
@@ -556,6 +561,7 @@ impl RlsPosture {
             || total != expected
             || facts.rls_enabled_tables != expected
             || facts.tenant_scoped_policy_tables != expected
+            || facts.granted_tables != expected
         {
             return Self::IncompletePolicySet {
                 present: facts.expected_tables_present,
@@ -606,7 +612,8 @@ impl RlsPosture {
                 expected,
             } => format!(
                 "tenant isolation policy set is incomplete: {present} of {expected} expected \
-                 tenant tables carry the policy; {actual} tenant-policy tables are present"
+                 tenant tables carry the policy; {actual} tenant-policy tables are present — \
+                 check the policy set, RLS/FORCE, and the connection role's table grants"
             ),
             Self::BypassedByRoleAttribute { tables } => format!(
                 "tenant isolation BYPASSED: role {role:?} has BYPASSRLS and can bypass all \
@@ -678,7 +685,12 @@ SELECT
     (SELECT COUNT(*) FROM pg_class ec
      JOIN pg_namespace en ON en.oid = ec.relnamespace
      WHERE en.nspname = 'public' AND ec.relkind = 'r'
-       AND ec.relname = ANY($1) AND ec.relrowsecurity)
+       AND ec.relname = ANY($1) AND ec.relrowsecurity),
+    (SELECT COUNT(*) FROM pg_class ec
+     JOIN pg_namespace en ON en.oid = ec.relnamespace
+     WHERE en.nspname = 'public' AND ec.relkind = 'r'
+       AND ec.relname = ANY($1)
+       AND has_table_privilege(current_user, ec.oid, 'SELECT'))
 ";
 
 /// Read the tenant-isolation facts from the live schema on `client`.
@@ -700,6 +712,7 @@ pub async fn rls_facts(client: &deadpool_postgres::Client) -> Result<RlsFacts, D
         expected_tables_present: u32::try_from(row.get::<_, i64>(6)).unwrap_or(0),
         tenant_scoped_policy_tables: u32::try_from(row.get::<_, i64>(5)).unwrap_or(0),
         rls_enabled_tables: u32::try_from(row.get::<_, i64>(7)).unwrap_or(0),
+        granted_tables: u32::try_from(row.get::<_, i64>(8)).unwrap_or(0),
     })
 }
 

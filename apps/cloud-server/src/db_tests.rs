@@ -1683,6 +1683,10 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
             expected_policy_count
         );
         assert_eq!(facts.rls_enabled_tables as i64, expected_policy_count);
+        assert_eq!(
+            facts.granted_tables as i64, expected_policy_count,
+            "the connection role must hold SELECT on every protected table"
+        );
         assert_eq!(facts.forced_tables as i64, expected_policy_count);
         assert!(
             facts.forced_tables <= facts.protected_tables,
@@ -1725,6 +1729,7 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
         || facts.protected_tables != EXPECTED_RLS_TABLES.len() as u32
         || facts.tenant_scoped_policy_tables != EXPECTED_RLS_TABLES.len() as u32
         || facts.rls_enabled_tables != EXPECTED_RLS_TABLES.len() as u32
+        || facts.granted_tables != EXPECTED_RLS_TABLES.len() as u32
         || facts.forced_tables != EXPECTED_RLS_TABLES.len() as u32
     {
         RlsPosture::IncompletePolicySet {
@@ -1778,6 +1783,7 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
         expected_tables_present: 29,
         tenant_scoped_policy_tables: 29,
         rls_enabled_tables: 29,
+        granted_tables: 29,
     };
     let superuser_verdict = RlsPosture::from_facts(&probe(true, false, 29));
     let bypassrls_verdict = RlsPosture::from_facts(&probe(false, true, 29));
@@ -1792,6 +1798,7 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
         expected_tables_present: 0,
         tenant_scoped_policy_tables: 0,
         rls_enabled_tables: 0,
+        granted_tables: 0,
     });
     assert_eq!(
         superuser_verdict,
