@@ -625,11 +625,17 @@ fn apply_remote_atomic_transient_failure_burns_the_retry_budget() {
     let store = setup_store(&store_conn);
     seed_product_and_inventory(&store);
     let queue = SyncQueue::new();
+    // A malformed payload is PERMANENT (quarantined on the first attempt),
+    // so this budget test needs a genuinely transient failure: a Db-class
+    // FOREIGN KEY violation on the location. The product must exist, or the
+    // sku lookup answers NotFound first — which is permanent.
     let remote = OfflineQueueItem {
-        id: "remote-sale-malformed".into(),
-        action: "complete_sale".into(),
-        payload: "{not json".into(),
-        ..OfflineQueueItem::new("complete_sale", "{}")
+        id: "remote-stock-transient".into(),
+        action: "stock.adjusted".into(),
+        payload:
+            r#"{"sku":"COFFEE","delta":5,"location_id":"00000000-0000-0000-0000-000000000000"}"#
+                .into(),
+        ..OfflineQueueItem::new("stock.adjusted", "{}")
     };
 
     assert!(queue.apply_remote_atomic(&store, &remote).is_err());

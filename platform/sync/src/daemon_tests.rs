@@ -1063,9 +1063,16 @@ async fn spawn_poison_remote_mock_sync_server() -> String {
     let port = listener.local_addr().unwrap().port();
 
     async fn handle_pull(Json(_req): Json<serde_json::Value>) -> Json<PullResponse> {
-        // A malformed payload is CoreError::Internal (TRANSIENT): the item
-        // stays retryable until the three-attempt budget is spent.
-        let mut item = kasirmu_core::offline::OfflineQueueItem::new("complete_sale", "{not json");
+        // A malformed payload is PERMANENT now and quarantines on the first
+        // attempt — it cannot become parseable on a replay. This fixture needs
+        // the other budget, so it fails on a FOREIGN KEY violation (a Db
+        // error, hence transient) and stays retryable until the three
+        // attempts are spent. The product row exists so the sku lookup cannot
+        // answer NotFound first, which would be permanent too.
+        let mut item = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"P1","delta":5,"location_id":"00000000-0000-0000-0000-000000000000"}"#,
+        );
         item.id = "remote-poison-1".into();
         item.created_at = "2026-01-03T00:00:00.000Z".into();
         Json(PullResponse {
@@ -1105,6 +1112,16 @@ async fn daemon_does_not_skip_retryable_item_beside_dead_letter() {
             "INSERT INTO sync_remote_failures
                     (item_id, action, payload, attempts, last_error, dead_lettered)
                  VALUES ('remote-poison-dead', 'complete_sale', '{}', 3, 'permanent', 1)",
+            [],
+        )
+        .unwrap();
+        // The retry item fails on the location FOREIGN KEY (a Db error, so a
+        // transient one). Without the product row the sku lookup would answer
+        // NotFound instead — permanent, quarantined on the first attempt — and
+        // the fixture would stop being a retryable item at all.
+        conn.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency)
+                 VALUES ('P1', 'P1', 'Widget', 500, 'IDR')",
             [],
         )
         .unwrap();
@@ -1299,8 +1316,16 @@ async fn spawn_poison_remote_mock_server_with_two_items() -> String {
         dead.id = "remote-poison-dead".into();
         dead.created_at = "2026-01-03T00:00:00.000Z".into();
         // The retry item must fail TRANSIENTLY, or it would be
-        // quarantined on its first failure like the dead one below.
-        let mut retry = kasirmu_core::offline::OfflineQueueItem::new("complete_sale", "{not json");
+        // quarantined on its first failure like the dead one below. A
+        // malformed payload is NOT a transient failure — it is permanent and
+        // quarantined on the first attempt (SETTINGS-SYNC... round 13 made the
+        // refusal explicit). A FOREIGN KEY violation on the location is a Db
+        // error and therefore transient, which is the budget this fixture
+        // needs.
+        let mut retry = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"P1","delta":5,"location_id":"00000000-0000-0000-0000-000000000000"}"#,
+        );
         retry.id = "remote-poison-retry".into();
         retry.created_at = "2026-01-03T00:00:01.000Z".into();
         Json(PullResponse {
@@ -1337,6 +1362,12 @@ async fn daemon_retains_anchor_until_remote_item_is_dead_lettered() {
         let conn = db_setup.blocking_lock();
         Settings::set_sync_enabled(&conn, true).unwrap();
         Settings::set_sync_server_url(&conn, &url).unwrap();
+        conn.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency)
+                 VALUES ('P1', 'P1', 'Widget', 500, 'IDR')",
+            [],
+        )
+        .unwrap();
     })
     .await
     .unwrap();

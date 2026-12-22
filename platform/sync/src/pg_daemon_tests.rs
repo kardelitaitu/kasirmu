@@ -98,8 +98,17 @@ fn remote_poison_sale(id: &str) -> OfflineQueueItem {
 
 /// A payload the sale arm cannot deserialize: [CoreError::Internal], which is
 /// TRANSIENT, so it keeps the three-attempt retry budget.
-fn remote_transient_sale(id: &str) -> OfflineQueueItem {
-    let mut item = OfflineQueueItem::new("complete_sale", "{not json");
+fn remote_transient_item(id: &str) -> OfflineQueueItem {
+    // A malformed payload is PERMANENT (it cannot parse on a replay) and is
+    // quarantined on the first attempt. This helper must produce a TRANSIENT
+    // failure — the three-attempt budget — so it targets a FOREIGN KEY
+    // violation on the location, which is a Db error. The caller must have
+    // seeded the `COFFEE` product, or the sku lookup answers NotFound first
+    // and the failure becomes permanent.
+    let mut item = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"sku":"COFFEE","delta":5,"location_id":"00000000-0000-0000-0000-000000000000"}"#,
+    );
     item.id = id.into();
     item.created_at = "2026-01-01T00:00:00.000Z".into();
     item
@@ -250,10 +259,11 @@ fn apply_pulled_page_replay_is_idempotent() {
 #[test]
 fn apply_pulled_page_retains_anchor_on_retryable_failure() {
     let conn = migrations::fresh_db();
+    seed_product_and_inventory(&conn);
     let store = Store::new(&conn);
-    // A malformed payload is Internal (transient), so the item stays
+    // A Db failure (the location FOREIGN KEY) is transient, so the item stays
     // retryable after one attempt and the anchor is retained.
-    let page = vec![remote_transient_sale("pg-poison-1")];
+    let page = vec![remote_transient_item("pg-poison-1")];
 
     let new_since = apply_pulled_page(&store, &page, None, &noop_settings_sink());
     assert!(
@@ -670,9 +680,9 @@ fn apply_pulled_page_retains_anchor_when_a_page_item_is_retryable() {
     let conn = migrations::fresh_db();
     seed_product_and_inventory(&conn);
     let store = Store::new(&conn);
-    // A malformed payload is Internal (transient), so the item keeps its
-    // three-attempt budget and the page must not advance.
-    let page = vec![remote_transient_sale("pg-poison-movement")];
+    // A Db failure (the location FOREIGN KEY) is transient, so the item keeps
+    // its three-attempt budget and the page must not advance.
+    let page = vec![remote_transient_item("pg-poison-movement")];
 
     let outcome = apply_pulled_page(&store, &page, None, &noop_settings_sink());
     assert!(

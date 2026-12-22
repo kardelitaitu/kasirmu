@@ -731,9 +731,15 @@ async fn spawn_poison_engine_server() -> String {
         })
     }
     async fn handle_pull(Json(_req): Json<serde_json::Value>) -> Json<PullResponse> {
-        // A malformed payload is CoreError::Internal (TRANSIENT), so the
-        // engine keeps retrying it rather than quarantining on sight.
-        let mut item = kasirmu_core::offline::OfflineQueueItem::new("complete_sale", "{not json");
+        // A malformed payload is PERMANENT now (quarantined on the first
+        // attempt — it can never parse on a replay), so the transient fiction
+        // is a Db-class FOREIGN KEY violation on the location instead. The
+        // engine's store must carry the COFFEE product or the sku lookup
+        // would answer NotFound — also permanent.
+        let mut item = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"COFFEE","delta":5,"location_id":"00000000-0000-0000-0000-000000000000"}"#,
+        );
         item.id = "remote-engine-poison-1".into();
         item.created_at = "2026-01-03T00:00:00.000Z".into();
         Json(PullResponse {
@@ -757,7 +763,7 @@ async fn spawn_poison_engine_server() -> String {
 
 /// Engine-level dead-letter test (parity with the daemon's
 /// `daemon_retains_anchor_until_remote_item_is_dead_lettered`): a
-/// TRANSIENTLY failing remote item (a malformed payload -> Internal) must
+/// TRANSIENTLY failing remote item (a Db FOREIGN KEY violation) must
 /// retain the durable anchor while it is retryable, then allow the anchor
 /// to advance after the third failed attempt dead-letters it.
 #[tokio::test]
@@ -767,6 +773,15 @@ async fn engine_retains_anchor_until_remote_item_is_dead_lettered() {
 
     let server_url = spawn_poison_engine_server().await;
     let db = migrations::fresh_db();
+    // The poison payload targets a missing COFFEE product *location*; the
+    // product itself must exist so the failure lands on the FOREIGN KEY (Db,
+    // transient) and not on the sku lookup (NotFound, permanent).
+    db.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency)
+             VALUES ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD')",
+        [],
+    )
+    .unwrap();
     let store = Store::new(&db);
 
     let engine = SyncEngine::new(SyncConfig {
