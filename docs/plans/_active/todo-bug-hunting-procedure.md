@@ -3237,3 +3237,19 @@ coordinate kept in the docstring: `d6d570f87`, gate now **0 findings** (1382 cit
 116 unresolvable).
 
 **Next unit.** `platform/sync/src/queue/appliers.rs:683` stays unchained by design decision, not oversight: replay stamps the event's own backdated timestamp, which the `(created_at, id)` chain cannot represent — it needs a ruling (reject backdated entries, or walk by insertion order). Otherwise `TOP-PIN-01` still needs the owner.
+
+### Round 82 (executed 2026-12-22) — the tablet's LAN client silently downgraded to cleartext on a corrupt PSK
+
+**Harvest.** The plan's top named lead: the `setup_lan` pair. The tablet read the stored LAN key with `.ok().flatten()`, which turns "present but undecryptable" into "never configured". `LanClientConfig.psk = None` is documented as a **cleartext** connection, and the desktop treats the same failure as a loud integrity error that refuses an external bind. The tablet's answer was silence.
+
+**Red.** `setup_lan` is `#[cfg(not(test))]`, so the decision moved into a pinnable `apps/mobile-tauri/src/lan_psk.rs` first (registered beside `lan_backoff` for the same reason). `an_unreadable_psk_is_not_an_absent_psk` → `left: Unset, right: Unreadable`.
+
+**Green.** `Err` classifies `Unreadable`; the client refuses that pass (no config built, no cleartext dial) and logs once per streak. `value()` returns `None` for both `Unset` and `Unreadable`, so no branch can hand a corrupt credential a cleartext config.
+
+**Verify.** 810 mobile lib tests pass; scoped clippy `-D warnings` clean; `rustfmt --edition 2024 --check` clean; `cargo check -p kasirmu-mobile` compiles the `cfg(not(test))` module. Citation gate: 0 findings.
+
+**Commit.** `3697ffc1e` — fix(mobile): refuse the LAN client's cleartext fallback on an unreadable PSK (4 files, +153/−12, two new files).
+
+**Correction to round 81's closing note.** That entry said `platform/sync/src/queue/appliers.rs:683` stays unchained pending a ruling. The register now records it **closed in `e7cbbeaf5`** by the writer-time rule this lane established: stamp at write time rather than chaining the event's backdated timestamp. My note was right about the shape it described and is superseded, not contradicted.
+
+**Next unit.** `OBS-LAN-PSK-WHITESPACE-01` is the natural follow-up — one shared classifier, both readers, two pins — and it is the only remaining disagreement between the desktop and tablet halves of this pair. Beyond it: `TOP-PIN-01` still needs the owner's ruling, and the desktop/mobile `commands/updater.rs` pair has not been read as twins.

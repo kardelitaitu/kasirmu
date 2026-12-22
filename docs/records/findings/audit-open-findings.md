@@ -6669,3 +6669,32 @@ A cashier on a KWD till who types an en-US grouped integer (`1,234` for 1 234 KW
 Recommendation: **option 1**, because the failure mode it leaves is a refusal rather than a wrong price, and the repo's own rule for money is that an unrepresentable reading fails rather than guesses. Not implemented — it needs the owner's ruling because it changes what a European KWD user can type.
 
 **Nothing else is affected.** `formatMoneyInput` and `minorUnitsToInputString` are exponent-aware and round-trip (pinned by the same suite: `formatMoneyInput(5123,'KWD') === '5.123'`, `(5120) === '5.120'`). The Rust side never parses operator text: `Money` is constructed from integer minor units or `from_major` with the exponent (`foundation/src/money.rs:183`), so this ambiguity lives entirely in the UI entry path.
+
+## MOBILE-LAN-PSK-CLEARTEXT-01 — an unreadable PSK silently downgraded the tablet's LAN client to cleartext (`CLOSED 2026-12-22`, landed in `3697ffc1e`, added 2026-12-22 round 82)
+
+**Trigger.** The plan's own top named lead: the `setup_lan` pair, which the desktop and the tablet each implement. The tablet read the stored key through the typed getter and collapsed every failure into "unset":
+
+```rust
+let psk = platform_core::settings::Settings::get_lan_server_psk(&db)
+    .ok()                       // ← Err (present, undecryptable) becomes None
+    .flatten()
+    .filter(|s| !s.trim().is_empty());
+```
+
+**What the getter actually distinguishes** (`platform/core/src/settings/typed.rs:721-727`): `Ok(None)` is "the operator never set a key"; `Err` is "the key exists and `decrypt_or_fail_closed` refused to hand it back" — the helper exists precisely so a corrupt credential is not read as an absent one. `LanClientConfig.psk`'s own doc says `None` **"connects using cleartext"** (`crates/kasirmu-lan/src/client.rs:25-26`).
+
+**Defect.** A key that exists but cannot be decrypted made the tablet dial `psk: None`, i.e. in the clear, with **no log line at all** — indistinguishable from a store that never configured a PSK. Fails OPEN. The desktop answers the same failure the opposite way (`apps/desktop-tauri/src/setup_lan.rs:43-52`): it logs `tracing::error!` and refuses an external bind, with a comment explaining that swallowing the `Err` into `None` "would degrade an integrity failure into unconfigured". Two readers of one setting, opposite postures, and the tablet's was the quiet one.
+
+**Red, measured.** `setup_lan` is `#[cfg(not(test))]` (Tauri setup code), so the decision was first moved into a pinnable module — `apps/mobile-tauri/src/lan_psk.rs`, registered without the cfg gate beside `lan_backoff` for exactly the reason that module's comment gives. The first version of the classifier reproduced today's collapse; `an_unreadable_psk_is_not_an_absent_psk` failed `left: Unset, right: Unreadable` (2 passed, 1 failed).
+
+**Green.** `Err` now classifies as `StoredPsk::Unreadable`, and the client loop refuses that pass outright — no `LanClientConfig` is built, so no cleartext session can be attempted off a corrupt credential — logging `tracing::error!` once per unreadable streak (the ladder retries on the base cadence; a 2-second error line for the life of the process is how a real alert gets muted). `StoredPsk::value()` yields `None` for both `Unset` and `Unreadable`, so the refusal is structural rather than a missed branch.
+
+**Evidence (Red → Green).** Three pins in `apps/mobile-tauri/src/lan_psk_tests.rs`: unreadable ≠ absent (and yields no key), whitespace-only counts as unset, a readable key reaches the client **untrimmed**. `cargo test -p kasirmu-mobile --lib` → **810 passed, 0 failed**; `cargo clippy -p kasirmu-mobile --all-targets -- -D warnings` clean (the unused-`value()` warning in the test target was fixed by making the pins exercise it, not by an `allow`); `rustfmt --edition 2024 --check` clean; `cargo check -p kasirmu-mobile` compiles the `cfg(not(test))` module that actually runs.
+
+**Not changed on purpose.** An ABSENT key still dials cleartext — that is the documented behaviour for a loopback/unauthenticated store LAN, and refusing it would break every install that never set a PSK. Only "present but unreadable" refuses.
+
+**Remaining risk — OBS-LAN-PSK-WHITESPACE-01.** The desktop side reads the same setting as `.filter(|s| !s.is_empty())` — **no trim**. A whitespace-only key is therefore "configured" to the server (the external-bind guard passes, `bind = 0.0.0.0` stays) and "unset" to the client (which now trims). The two readers disagree about the same bytes, and the server ends up protected by a blank key. Fixing it needs one shared classifier plus a pin on both readers; recorded here rather than half-fixed.
+
+## OBS-LAN-PSK-WHITESPACE-01 — the desktop's PSK guard has no trim, so a blank key counts as protection (`OBSERVATION 2026-12-22`, added 2026-12-22 round 82)
+
+`apps/desktop-tauri/src/setup_lan.rs:47` filters the typed getter's value with `!s.is_empty()`, while the tablet's classifier (round 82) filters with `!s.trim().is_empty()`. For a stored value of `"   "` the server treats the LAN as keyed and keeps an external bind, and the client treats it as unkeyed and dials cleartext. Neither side is obviously right about a blank password, but they cannot both be; the safe reading is the client's (a blank key is no key), which makes the desktop's guard the one to change. Not started because it needs a shared helper and a pin on both readers — a one-line trim without a test would be an unverified change in a credential path.
