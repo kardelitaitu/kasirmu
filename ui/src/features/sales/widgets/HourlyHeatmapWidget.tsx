@@ -8,7 +8,7 @@ import CanvasHeatmap from '@/components/charts/CanvasHeatmap';
 import type { HeatmapCell } from '@/components/charts/CanvasHeatmap';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { useCurrency } from '@/contexts/CurrencyContext';
-import { minorUnitExponent } from '@/types/domain';
+import { fmtWidgetMoney } from './widgetMoney';
 import { groupRowsByCurrency } from '@/utils/moneyByCurrency';
 import { isoToday, isoDaysAgo } from '@/features/analytics/analytics-data';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
@@ -138,14 +138,7 @@ const { sessionToken: rawToken } = useWorkspace();
             summary={requiredLocalized(l10n, 'sales-dashboard-heatmap-summary', {
               count: String(grid.cells.filter((c) => c.value > 0).length),
             })}
-            formatValue={(v) =>
-              new Intl.NumberFormat('en', {
-                style: 'currency',
-                currency: grid.currency,
-                minimumFractionDigits: 0,
-                maximumFractionDigits: minorUnitExponent(grid.currency),
-              }).format(v / 10 ** minorUnitExponent(grid.currency))
-            }
+            formatValue={(v) => fmtWidgetMoney(v, grid.currency)}
             minHeight="140px"
           />
         </div>

@@ -8,7 +8,7 @@ import CanvasPieChart from '@/components/charts/CanvasPieChart';
 import type { PieSlice } from '@/components/charts/CanvasPieChart';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { useCurrency } from '@/contexts/CurrencyContext';
-import { minorUnitExponent } from '@/types/domain';
+import { fmtWidgetMoney } from './widgetMoney';
 import { groupRowsByCurrency } from '@/utils/moneyByCurrency';
 import { isoToday, isoDaysAgo } from '@/features/analytics/analytics-data';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
@@ -136,14 +136,7 @@ const { sessionToken: rawToken } = useWorkspace();
             summary={requiredLocalized(l10n, 'sales-dashboard-category-summary', {
               count: String(group.slices.length),
             })}
-            formatValue={(v) =>
-              new Intl.NumberFormat('en', {
-                style: 'currency',
-                currency: group.currency,
-                minimumFractionDigits: 0,
-                maximumFractionDigits: minorUnitExponent(group.currency),
-              }).format(v / 10 ** minorUnitExponent(group.currency))
-            }
+            formatValue={(v) => fmtWidgetMoney(v, group.currency)}
             minHeight="200px"
           />
         </div>

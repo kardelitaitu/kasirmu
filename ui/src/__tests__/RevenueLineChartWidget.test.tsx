@@ -123,8 +123,10 @@ describe('RevenueLineChartWidget', () => {
     await waitFor(() => {
       expect(screen.getByText('Revenue (14d)')).toBeInTheDocument();
     });
-    // $80.00 = (5000 + 3000) / 100
-    expect(screen.getByText('$80.00')).toBeInTheDocument();
+    // The label goes through the app-wide formatter (id-ID grouping), not a
+    // widget-local Intl call: 8000 minor units is "$ 80,00", the same string
+    // every other money label in the app produces for USD.
+    expect(screen.getByText('$ 80,00')).toBeInTheDocument();
   });
 
   it('renders title in success state', async () => {
@@ -149,12 +151,23 @@ describe('RevenueLineChartWidget', () => {
     expect(end).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
-  it('formats $0.00 when no data', async () => {
+  it('formats the zero total through the app-wide formatter', async () => {
     mockGetDailyRevenue.mockResolvedValue([]);
     render(<RevenueLineChartWidget />);
     await waitFor(() => {
-      expect(screen.getByText('$0.00')).toBeInTheDocument();
+      expect(screen.getByText('$ 0,00')).toBeInTheDocument();
     });
+  });
+
+  it('labels rupiah the way every other screen does (Rp 1.000, not IDR 1,000)', async () => {
+    mockGetDailyRevenue.mockResolvedValue([
+      { date: '2026-08-01', total_minor: 100000, currency: 'IDR' },
+    ]);
+    render(<RevenueLineChartWidget />);
+    await waitFor(() => {
+      expect(screen.getByText('Rp 100.000')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('IDR 100,000')).not.toBeInTheDocument();
   });
 
   // ── REP-03: the window is the STORE's, not UTC's ────────────────
@@ -240,8 +253,12 @@ describe('RevenueLineChartWidget currencies', () => {
     await waitFor(() => {
       const header = screen.getByText('Revenue (14d)').closest('.reporting-widget-header');
       const text = header?.textContent ?? '';
-      expect(text).toContain('IDR');
-      expect(text).toContain('$');
+      // Each currency keeps its own label (the REP-06 invariant) and each label
+      // is the app-wide one: rupiah as "Rp 100.000", not the widget-local
+      // "IDR 100,000" that WIDGET-IDR-INTL-LABEL-01 recorded.
+      expect(text).toContain('Rp 100.000');
+      expect(text).toContain('$ 50,00');
+      expect(text).not.toContain('IDR 100,000');
       expect(text).not.toMatch(/105[.,]000/);
     });
   });

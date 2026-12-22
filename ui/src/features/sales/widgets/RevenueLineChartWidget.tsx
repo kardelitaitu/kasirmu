@@ -8,21 +8,12 @@ import { Skeleton } from '@/components/Skeleton';
 import CanvasLineChart from '@/components/charts/CanvasLineChart';
 import type { LineChartPoint } from '@/components/charts/CanvasLineChart';
 import { useCurrency } from '@/contexts/CurrencyContext';
-import { minorUnitExponent } from '@/types/domain';
+import { fmtWidgetMoney } from './widgetMoney';
 import { groupRowsByCurrency, joinPerCurrency } from '@/utils/moneyByCurrency';
 import { isoToday, isoDaysAgo } from '@/features/analytics/analytics-data';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 
-/** Exponent-driven currency formatting for widget KPIs (shared by the canvas widgets). */
-function fmtWidgetMoney(minor: number, currency: string): string {
-  const exp = minorUnitExponent(currency);
-  return new Intl.NumberFormat('en', {
-    style: 'currency',
-    currency,
-    minimumFractionDigits: exp,
-    maximumFractionDigits: exp,
-  }).format(minor / 10 ** exp);
-}
+
 
 /** Canvas 2D revenue line chart widget for the reporting dashboard. */
 export default function RevenueLineChartWidget() {
@@ -149,14 +140,7 @@ const { sessionToken: rawToken } = useWorkspace();
               total: fmtWidgetMoney(s.totalMinor, s.currency),
               days: String(s.points.length),
             })}
-            formatValue={(v) =>
-              new Intl.NumberFormat('en', {
-                style: 'currency',
-                currency: s.currency,
-                minimumFractionDigits: 0,
-                maximumFractionDigits: minorUnitExponent(s.currency),
-              }).format(v / 10 ** minorUnitExponent(s.currency))
-            }
+            formatValue={(v) => fmtWidgetMoney(v, s.currency)}
             minHeight="200px"
           />
         </div>
