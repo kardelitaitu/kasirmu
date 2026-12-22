@@ -34,6 +34,38 @@ pub static SYNC_PUSHES_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
     c
 });
 
+/// Outbox entries that exhausted their delivery attempts. A dead letter is a
+/// webhook (or email) that will NEVER be delivered, and no admin route lists
+/// outbox rows — this counter and [`OUTBOX_DEAD_LETTER_ROWS`] are the only
+/// operator-visible signal that it happened.
+pub static OUTBOX_DEAD_LETTERED_TOTAL: LazyLock<CounterVec> = LazyLock::new(|| {
+    let c = CounterVec::new(
+        Opts::new(
+            "outbox_dead_lettered_total",
+            "Outbox entries that exhausted their delivery attempts",
+        ),
+        &["topic"], // email | webhook
+    )
+    .unwrap(); // SAFETY: static metric name/opts are compile-time constants; construction cannot fail
+    REGISTRY.register(Box::new(c.clone())).unwrap(); // SAFETY: static registration of a freshly-constructed metric cannot fail
+    c
+});
+
+/// Current number of outbox rows in the `dead_letter` state (all topics).
+///
+/// Refreshed at the end of every drain cycle (both backends): the counter
+/// above reports transitions, this reports the standing backlog an operator
+/// still has to clear by hand.
+pub static OUTBOX_DEAD_LETTER_ROWS: LazyLock<prometheus::IntGauge> = LazyLock::new(|| {
+    let g = prometheus::IntGauge::new(
+        "outbox_dead_letter_rows",
+        "Outbox rows currently dead-lettered",
+    )
+    .unwrap(); // SAFETY: static metric name/opts are compile-time constants; construction cannot fail
+    REGISTRY.register(Box::new(g.clone())).unwrap(); // SAFETY: static registration of a freshly-constructed metric cannot fail
+    g
+});
+
 /// Total number of anchor-expired responses returned to clients.
 pub static SYNC_ANCHOR_EXPIRED_TOTAL: LazyLock<Counter> = LazyLock::new(|| {
     let c = Counter::new(

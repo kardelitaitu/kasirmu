@@ -291,6 +291,20 @@ pub async fn drain_sqlite(
                 ],
             )
             .map_err(|e| format!("outbox update failed: {e}"))?;
+            if dead {
+                // A dead letter will NEVER be delivered and no admin route lists
+                // outbox rows: this line and the metrics are the only signal.
+                crate::metrics::OUTBOX_DEAD_LETTERED_TOTAL
+                    .with_label_values(&[&entry.topic])
+                    .inc();
+                tracing::error!(
+                    entry_id = %entry.id,
+                    topic = %entry.topic,
+                    attempts = new_attempts,
+                    last_error = %e,
+                    "outbox entry dead-lettered after exhausting its delivery attempts"
+                );
+            }
         } else {
             db.execute(
                 "UPDATE outbox SET status = 'delivered', attempts = ?1, last_error = NULL \
@@ -301,7 +315,22 @@ pub async fn drain_sqlite(
         }
         processed += 1;
     }
+    refresh_dead_letter_gauge(conn).await;
     Ok(processed)
+}
+
+/// Record the standing dead-letter backlog as a gauge (all topics).
+///
+/// Best effort: a metrics read must never fail a drain cycle.
+async fn refresh_dead_letter_gauge(conn: &SharedSqliteConn) {
+    let db = conn.lock().await;
+    if let Ok(count) = db.query_row(
+        "SELECT COUNT(*) FROM outbox WHERE status = 'dead_letter'",
+        [],
+        |row| row.get::<_, i64>(0),
+    ) {
+        crate::metrics::OUTBOX_DEAD_LETTER_ROWS.set(count);
+    }
 }
 
 /// Start the background outbox drainer for SQLite.
@@ -443,6 +472,18 @@ pub async fn drain_pg(
                 )
                 .await
                 .map_err(|e| format!("outbox update failed: {e}"))?;
+            if dead {
+                crate::metrics::OUTBOX_DEAD_LETTERED_TOTAL
+                    .with_label_values(&[&entry.topic])
+                    .inc();
+                tracing::error!(
+                    entry_id = %entry.id,
+                    topic = %entry.topic,
+                    attempts = new_attempts,
+                    last_error = %e,
+                    "outbox entry dead-lettered after exhausting its delivery attempts"
+                );
+            }
         } else {
             client
                 .execute(
@@ -453,6 +494,18 @@ pub async fn drain_pg(
                 .await
                 .map_err(|e| format!("outbox deliver update failed: {e}"))?;
         }
+    }
+    // Standing backlog, read after the commit of this cycle's outcomes.
+    if let Ok(client) = pool.get().await
+        && let Ok(row) = client
+            .query_one(
+                "SELECT COUNT(*) FROM outbox WHERE status = 'dead_letter'",
+                &[],
+            )
+            .await
+    {
+        let count: i64 = row.get(0);
+        crate::metrics::OUTBOX_DEAD_LETTER_ROWS.set(count);
     }
     Ok(count)
 }
