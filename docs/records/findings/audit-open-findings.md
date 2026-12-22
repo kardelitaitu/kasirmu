@@ -8605,3 +8605,17 @@ site is covered by typecheck only — the decision lives in the tested pure modu
   card to hand the chart a stable formatter and a per-series colour key, which is a chart-interface change.
 - RED: restoring the old KPI computation fails `expected 'IDR 0Average Order ValueCSV…' to contain '$50.00'`;
   the unit-level RED is the mixed division `{ label: '07-27', value: 8571 }` against the per-currency buckets.
+
+## CLI-BACKUP-EXPORT-SIDECAR-TARGET-01 — `backup -o live.db-wal` / `export -o live.db-wal` overwrote the live database sidecars (FIXED `caea7795b`)
+
+**Defect.** The live-database self-target guard compared only the main `--db` file, so pointing `backup -o live.db-wal` at the store's WAL rotated the real log to `live.1.db-wal` and wrote a full SQLite snapshot at `live.db-wal`, while `export -o live.db-wal` wrote the encrypted package over the live WAL and exited 0 — the next connection then failed with `disk I/O error`. Both sidecars (`-wal`, `-shm`) belong to the live store.
+
+**Fix.** One shared predicate `path_targets_live_database(live_db, path)` in `crates/kasirmu-core/src/db/recovery.rs` (main file + both sidecars, via the canonicalizing `same_file`); `Store::backup`'s `destination_is_source` and the CLI export guard in `crates/kasirmu-cli/src/commands/kasirpkg.rs` both call it.
+
+**Proof.** `recovery_backup_refuses_a_sidecar_of_the_live_database_as_its_destination` (`crates/kasirmu-core/src/db/recovery_tests.rs`) and `kasirpkg_export_refuses_to_write_over_a_sidecar_of_the_live_database` (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`) — RED: backup returned `Ok` and export wrote over the WAL; GREEN after the guard, WAL bytes untouched. `cargo test -p kasirmu-core --lib recovery` → 23 passed; `cargo test -p kasirmu-cli --lib` → 194 passed.
+
+**Commit:** `caea7795b` — fix(core): guard backup and export against the live database sidecars (5 files, +112/−38).
+
+## CLI-CATEGORY-EMPTY-ID-01 — `category create ""` accepts an empty category id (OPEN 2026-12-23)
+
+`create_category` (`crates/kasirmu-core/src/db/products_categories.rs:33`) validates only the name, never the id. The CLI ran `category create "" "Food" "#ff0000"` and created a category with an empty `id`; the row then cannot be referenced or updated by a predictable key. Candidate fix: reject empty / whitespace-only ids in core (and check the bridge caller `categories.rs:200`).

@@ -6981,3 +6981,7 @@ IDR 50 000 across 7 orders produced "8571", rendered `$85.71` — a number with 
   another. A logged render counter showed the card cycling with `data` still `false`, which is what a chart wrapper
   reacting to a fresh `fmt` closure on every render looks like. Rebuilding it with a single chart and a stable binding
   fixed it; the multi-series version is deferred with that evidence recorded rather than guessed at.
+
+## 2026-12-23 — CLI-BACKUP-EXPORT-SIDECAR-TARGET-01 (`caea7795b`)
+
+`backup -o live.db-wal` silently rotated the live WAL aside and put a database snapshot at the live `-wal` path; `export -o live.db-wal` wrote the package over the live WAL, exited 0, and the next connection failed with `disk I/O error`. The self-target guard now checks the main file and both sidecars through one shared `path_targets_live_database` predicate (core recovery + CLI export); two RED-then-GREEN tests pin backup and export refusals with the live bytes intact. Also recorded the open candidate `CLI-CATEGORY-EMPTY-ID-01` (empty category id accepted).
