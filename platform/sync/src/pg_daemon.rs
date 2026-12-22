@@ -500,6 +500,10 @@ impl PgSyncDaemon {
             // block forward progress, and it does: see after the loop, which
             // puts the anchor back.
             let mut tick_carried_movements = false;
+            // SYNC-09: whether a mid-pull operator rewind was seen this tick. A rewound
+            // tick never restores the in-memory anchor on a rebuild failure (that would
+            // clobber the rewind) — see rebuild_failure_restore.
+            let mut rewound_mid_pull = false;
             loop {
                 match transport
                     .pull_updates(pull_since.as_deref(), pull_cursor.as_deref())
@@ -564,13 +568,13 @@ impl PgSyncDaemon {
                             // is a spurious 'rewind detected'; it can never overwrite
                             // a live anchor with a stale one. Contrast the anchor READ
                             // at the top of the tick, which must error.
-                            let durable = store
-                                .get_sync_pull_state()
-                                .unwrap_or_default();
-                            let rewound = durable.since.as_deref()
-                                != prev_since.as_deref()
-                                || durable.cursor.as_deref()
-                                    != prev_cursor.as_deref();
+                            let durable = store.get_sync_pull_state().unwrap_or_default();
+                            let rewound = anchor_moved(
+                                durable.since.as_deref(),
+                                durable.cursor.as_deref(),
+                                prev_since.as_deref(),
+                                prev_cursor.as_deref(),
+                            );
                             if rewound {
                                 tracing::warn!(
                                     "pg sync daemon: operator rewind detected mid-pull — retaining rewound anchor for full re-pull"
@@ -587,12 +591,13 @@ impl PgSyncDaemon {
                                     "pg sync daemon: failed to persist pull anchor"
                                 );
                             }
-                            Some((new_since, page_carried_movements))
+                            Some((new_since, page_carried_movements, rewound))
                         })
                         .await;
                         match outcome {
-                            Ok(Some((new_since, page_carried_movements))) => {
+                            Ok(Some((new_since, page_carried_movements, page_rewound))) => {
                                 tick_carried_movements |= page_carried_movements;
+                                rewound_mid_pull |= page_rewound;
                                 pull_since = Some(new_since);
                                 pull_cursor = next_cursor;
                                 if pull_cursor.is_none() {
@@ -693,10 +698,21 @@ impl PgSyncDaemon {
             // the replay, so the next tick retries both the failed page(s) and
             // the derived-state rebuild — the same contract the per-page code
             // had ("a rebuild failure retains the anchor").
+            let (restore_since, restore_cursor) = rebuild_failure_restore(
+                rewound_mid_pull,
+                pull_since.as_deref(),
+                pull_cursor.as_deref(),
+            );
             if tick_carried_movements
                 && let Some(failure) =
-                    rebuild_tick_summary(db, pull_since.as_deref(), pull_cursor.as_deref()).await
+                    rebuild_tick_summary(db, restore_since.as_deref(), restore_cursor.as_deref())
+                        .await
             {
+                if rewound_mid_pull {
+                    tracing::warn!(
+                        "pg sync daemon: stock summary rebuild failed after an operator rewind — the rewind (NULL anchor) is retained; the next tick re-pulls everything"
+                    );
+                }
                 let msg = failure.message();
                 match failure {
                     TickRebuild::Restored => tracing::warn!(
@@ -1224,3 +1240,40 @@ fn apply_pulled_page(
 #[cfg(test)]
 #[path = "pg_daemon_tests.rs"]
 mod tests;
+
+/// Whether the durable pull anchor moved away from the pair a page was fetched
+/// with — an operator rewind (`requeue_remote_failure` nulls `since`) or any
+/// concurrent writer landing mid-page. Full-state comparison of both halves, so
+/// a moved anchor in either direction is detected.
+pub(crate) fn anchor_moved(
+    durable_since: Option<&str>,
+    durable_cursor: Option<&str>,
+    fetched_since: Option<&str>,
+    fetched_cursor: Option<&str>,
+) -> bool {
+    durable_since != fetched_since || durable_cursor != fetched_cursor
+}
+
+/// What the tick-end rebuild failure must restore the anchor to.
+///
+/// Normally the tick's captured (since, cursor): the pages committed ledger
+/// rows and advanced the anchor in their own transactions, so putting the anchor
+/// back forces the next tick to retry both the failed pages and the rebuild.
+///
+/// BUT when an operator rewind was detected mid-pull, the tick's in-memory
+/// anchor is ahead of the durable one and writing it back would CLOBBER the
+/// rewind — the requeued dead-lettered item would never be re-fetched, the exact
+/// SYNC-09 harm the mid-pull guard exists to prevent. In that case restore NULL
+/// (the operator's own value): the next tick is a full re-pull, which retries
+/// the rebuild too, and the idempotency ledger absorbs the replay.
+pub(crate) fn rebuild_failure_restore(
+    rewound_mid_pull: bool,
+    since: Option<&str>,
+    cursor: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    if rewound_mid_pull {
+        (None, None)
+    } else {
+        (since.map(str::to_owned), cursor.map(str::to_owned))
+    }
+}

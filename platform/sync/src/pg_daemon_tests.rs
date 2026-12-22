@@ -1748,3 +1748,67 @@ fn pg_apply_push_outcomes_truncated_results_leave_trailing_items_pending() {
         "an item with no outcome must stay pending, never inherit a neighbour's"
     );
 }
+
+// ── SYNC-09 mid-pull rewind vs the tick-end rebuild restore ────────────
+
+/// The mid-pull guard's predicate: the durable pair moving away from the pair
+/// the page was fetched with is what "an operator rewind landed" looks like.
+#[test]
+fn anchor_moved_detects_the_operator_rewind() {
+    assert!(
+        anchor_moved(None, None, Some("2026-01-01T00:00:00.000Z"), Some("c")),
+        "a NULL durable pair against a fetched pair is the rewind"
+    );
+    assert!(
+        anchor_moved(
+            Some("2026-01-01T00:00:00.000Z"),
+            Some("c2"),
+            Some("2026-01-01T00:00:00.000Z"),
+            Some("c")
+        ),
+        "a cursor-only move is also a concurrent writer"
+    );
+    assert!(
+        !anchor_moved(
+            Some("2026-01-01T00:00:00.000Z"),
+            Some("c"),
+            Some("2026-01-01T00:00:00.000Z"),
+            Some("c")
+        ),
+        "an unchanged pair is not a rewind"
+    );
+    assert!(
+        !anchor_moved(None, None, None, None),
+        "first sync, no rewind"
+    );
+}
+
+/// A rewound tick must NOT restore its own in-memory (advanced) anchor when the
+/// tick-end rebuild fails: that write would clobber the operator's rewind and
+/// the requeued dead-lettered item would never be re-fetched. Restoring NULL —
+/// the operator's own value — keeps the next tick a full re-pull, which retries
+/// the rebuild too.
+#[test]
+fn a_rewound_tick_does_not_restore_its_advanced_anchor_over_the_rewind() {
+    assert_eq!(
+        rebuild_failure_restore(
+            true,
+            Some("2026-02-01T00:00:00.000Z"),
+            Some("cursor-after-pages")
+        ),
+        (None, None),
+        "the rewind is the operator's intent and must survive the rebuild failure"
+    );
+    assert_eq!(
+        rebuild_failure_restore(
+            false,
+            Some("2026-02-01T00:00:00.000Z"),
+            Some("cursor-after-pages")
+        ),
+        (
+            Some("2026-02-01T00:00:00.000Z".into()),
+            Some("cursor-after-pages".into())
+        ),
+        "without a rewind, restoring the captured pair is what forces a retry"
+    );
+}
