@@ -7074,3 +7074,41 @@ chaining, tax-rate stamps, settings migration cleanup — came back hardened. Th
 remaining register leads (TOP-PIN-01, TENANT-UNIQUE-01 migration) are owner-gated; the
 round-54 detector's remaining shape gap is read-then-write TOCTOU *inside* a
 transaction, which no census has measured.
+
+## RECIPE-REFUND-CREDIT-PARITY — the refund of a recipe sale credits the ingredients and mints nothing (`VERIFIED 2026-12-22`, added 2026-12-22 round 25)
+
+**Status: VERIFIED, no defect** (test hardening delivered: `2e8f05989`).
+
+**The suspicion.** The refund JSON carries two stock records per dish line: the dish's
+own `deductions` (a fallback written even when the dish never decremented) and its
+`ingredients`. `refunds.rs` does not mention ingredients at all, so a full refund of a
+restaurant sale looked like it would credit phantom DISH stock and restore NO
+ingredient stock — a near-total refund inversion for every restaurant product.
+
+**The measurement.** Probe sale: `BURGER` (type `restaurant`) with recipe bun×1 + patty×1,
+bun/patty stock 10 each; one burger sold through the completion door; then one full
+refund. Recorded JSON contained `"tracks_inventory":false` on the dish line plus an
+`ingredients` array for both components. After the refund: **bun 10/10, patty 10/10, and
+no `stock_summary` row for `burger`** — ingredients restored, phantom skipped.
+
+**Why it is safe (the two guards the suspicion missed).** The crediting lives in
+`crates/kasirmu-core/src/db/refunds/credit.rs`, not in `refunds.rs`:
+`credit_refund_from_deduction_locations` credits `dl_line["ingredients"]` first
+(`:163`, full refund forward, partial refund reverse with `refund_qty × qty_per_unit`),
+and credits the dish itself only when `tracks_inventory` is true (`:246-247`) — so the
+fallback deduction on a non-tracking dish is inert by construction, on the refund side
+exactly as on the void side (`sales_lifecycle.rs:343` uses `needs_stock = tracks_inventory
+|| has_recipe`).
+
+**What was actually missing: the partial branch.** The pre-existing
+`refund_recipe_sale_restores_ingredient_stock` refunds a full line (forward loop). A
+partial refund takes the reverse branch, and nothing asserted that it credits
+`refund_qty × qty_per_unit` rather than the whole line. New test
+`partial_refund_of_a_recipe_sale_credits_only_the_refunded_units` pins: 2 dishes sold →
+40 ingredient units; 1 dish refunded → 45; the dish has no stock row. Proven red by
+crediting the whole line's ingredients (50 vs 45).
+
+**Lesson.** `grep <word> file.rs` proves where a word appears in THAT file, not where the
+behaviour lives. The refund path is a directory (`refunds.rs` + `refunds/credit.rs`);
+the first grep scanned one of the two files and produced a plausible, fully wrong
+finding. Measure before filing.
