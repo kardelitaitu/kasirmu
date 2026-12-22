@@ -6033,3 +6033,15 @@ returned `Ok` with `printer_device_path: "/file/should/not/seed"`.
 `verify-core-size.py` 41630/41631.
 
 **Commit:** `c38c67e66` — fix(settings): propagate a hardware profile read failure instead of re-seeding (2 files, +38/−1).
+
+## 2026-12-22 — CLI-EXPORT-TYPES-UNKNOWN-01: `kasir export` refuses unknown or empty `--types` names
+
+**Problem:** the CLI export parsed `--types` as a membership filter with no validation. An unknown name (typo), a known+unknown mix, or an empty value matched no arm, wrote an encrypted package with every arm empty and exited 0 — reading as a successful export of an empty store.
+
+**Solution:** trim/lowercase non-`all` input and check every token against the six known arm names before reading data or writing a file; unknown or empty tokens fail with the rejected value and accepted list in the message. `all` stays the wildcard.
+
+**Tests:** `kasirpkg_export_refuses_unknown_types_instead_of_writing_an_empty_package` covers unknown, mixed, and empty inputs and asserts no file is left behind; controlled RED returned `Ok` and wrote a 568-byte package.
+
+**Verification:** CLI lib tests 176 passed; clippy `-D warnings` clean; rustfmt clean; pre-commit nine-step gate passed.
+
+**Commit:** `371e52e10` — fix(cli): refuse unknown export types instead of writing an empty package (2 files, +89/−3).

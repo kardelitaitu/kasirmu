@@ -6312,3 +6312,15 @@ Consequence on a real tablet: the command reports an identity the device never p
 **Proven** ([settings_tests.rs](crates/kasirmu-bridge/src/settings_tests.rs):2493): `hw_profile_read_failure_is_not_a_missing_row` renames `hardware_profiles` to `hardware_profiles_away`, writes a JSON profile file, and requires `get_hardware_settings` to return `Err` naming the table. Controlled RED against the old `.ok()`: it returned `Ok(HardwareSettingsDto { printer_device_path: "/file/should/not/seed", .. })` — the JSON seed won over the broken DB read.
 
 **Verification.** `cargo test -p kasirmu-bridge --lib -- settings::settings_tests` → 68 passed / 0 failed; `cargo check -p kasirmu-bridge --all-targets` finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` 41630/41631, longest 864.
+
+## CLI-EXPORT-TYPES-UNKNOWN-01 — `kasir export --types` silently wrote an empty package for unknown or empty type names (`CLOSED 2026-12-22`, landed in `371e52e10`, added 2026-12-22 round 1)
+
+**Defect.** `run_export_kasirpkg` ([kasirpkg.rs](crates/kasirmu-cli/src/commands/kasirpkg.rs)) parsed `--types` as a pure membership filter (`wants = all_types || requested.iter().any(...)`, pre-fix `:158-168`) and never validated the names. A typo such as `--types product`, a mixed list `products,bogus`, or an empty `--types ""` matched no arm, wrote a valid encrypted package with every data arm empty, reported `Types:` as blank in the header, and exited 0 — indistinguishable from a valid export of an empty store. The same filter shape exists in the bridge (`crates/kasirmu-bridge/src/data.rs:334`), out of scope for this CLI entry.
+
+**Fix.** Non-`all` input is trimmed and lowercased, then every token is checked against the six known arm names (`products, categories, sales, customers, users, settings`); any unknown or empty token fails the command before any data is read or any file is written, naming the rejected value(s) and the accepted types. `all` (case/whitespace-insensitive) remains the only wildcard ([kasirpkg.rs](crates/kasirmu-cli/src/commands/kasirpkg.rs):163-199).
+
+**Proven** ([kasirpkg_tests.rs](crates/kasirmu-cli/src/commands/kasirpkg_tests.rs):764): `kasirpkg_export_refuses_unknown_types_instead_of_writing_an_empty_package` covers an unknown single value, a known+unknown mix, and empty/whitespace input, and requires `Err` naming the value plus no package file left behind. Controlled RED against the old filter: the call returned `Ok`, wrote a 568-byte package, and exited 0.
+
+**Verification.** `cargo test -p kasirmu-cli --lib` → 176 passed / 0 failed; `cargo test -p kasirmu-cli --lib kasirpkg` → 28 passed; `cargo clippy -p kasirmu-cli --all-targets -- -D warnings` finished; `rustfmt --edition 2024 --check` clean on both files.
+
+**Remaining risk / follow-up:** `kasirmu-bridge`'s `export_data_direct` still treats unknown `types` as a non-match (and `types: []` as all); the same validation should be mirrored there in a bridge-scoped change.
