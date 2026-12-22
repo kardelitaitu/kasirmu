@@ -1076,6 +1076,113 @@ async fn pg_integration_concurrent_adjust_stock() {
     ddl.release().await;
 }
 
+/// A recipe-composed product must freeze its BOM ingredient cost on the sale
+/// line, exactly as the SQLite `create_sale` does (its "Q5" block).
+///
+/// A dish carries `cost_minor = 0` — its cost lives in `product_recipes` — so
+/// the local terminal snapshots the ingredient sum, while the cloud used to
+/// snapshot NULL. The same sale then reported COGS 4500 locally and 0 in the
+/// cloud, i.e. gross profit differed by the dish's whole cost depending on
+/// which layer wrote the row.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_sale_line_freezes_bom_cost_for_a_recipe_product() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_bom_cost").await else {
+        eprintln!("PG BOM cost test skipped: throwaway_test_pool returned None ({url})");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+
+    let tenant = unique_id("t-bom");
+    let currency: Currency = "USD".parse().unwrap();
+    let price = |minor| Money {
+        minor_units: minor,
+        currency,
+    };
+
+    // Ingredient costs 1500/unit, the dish itself is uncosted, and the recipe
+    // needs 3 units — so the frozen per-unit cost is 4500.
+    create_product(&pool, &tenant, "FLOUR", "Flour", price(1000), None, None, 0)
+        .await
+        .expect("create ingredient");
+    create_product(&pool, &tenant, "BREAD", "Bread", price(9000), None, None, 0)
+        .await
+        .expect("create dish");
+    {
+        let client = pool.get().await.expect("client");
+        client
+            .execute(
+                "UPDATE products SET cost_minor = 1500 WHERE tenant_id = $1 AND sku = 'FLOUR'",
+                &[&tenant],
+            )
+            .await
+            .expect("cost the ingredient");
+        client
+            .execute(
+                "INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required) \
+                 SELECT $1, d.id, i.id, 3 FROM products d, products i \
+                  WHERE d.tenant_id = $2 AND d.sku = 'BREAD' \
+                    AND i.tenant_id = $2 AND i.sku = 'FLOUR'",
+                &[&unique_id("recipe"), &tenant],
+            )
+            .await
+            .expect("recipe row");
+    }
+
+    let mut sale = Sale::from_cart(&kasirmu_core::Cart::new(currency)).expect("from_cart");
+    sale.line_count = 1;
+    sale.total = price(27_000);
+    sale.subtotal = price(27_000);
+    sale.lines = vec![SaleLine {
+        id: unique_id("bom-line"),
+        sale_id: sale.id.clone(),
+        sku: "BREAD".into(),
+        qty: 3,
+        unit_price: price(9000),
+        line_total: price(27_000),
+        line_position: 1,
+        tax_amount: Money::zero(currency),
+        tax_rate_id: None,
+        tax_breakdown_json: None,
+        serial_number: None,
+        course: None,
+        modifiers_json: None,
+    }];
+    create_sale(&pool, &tenant, &sale)
+        .await
+        .expect("create_sale");
+
+    let client = pool.get().await.expect("client");
+    let frozen: Option<i64> = client
+        .query_one(
+            "SELECT cost_minor FROM sale_lines WHERE sale_id = $1",
+            &[&sale.id],
+        )
+        .await
+        .expect("read the frozen cost")
+        .get(0);
+    assert_eq!(
+        frozen,
+        Some(4500),
+        "the line must freeze the BOM ingredient cost (3 x 1500), not NULL: \
+         the local terminal freezes 4500, so NULL here makes the cloud report COGS 0"
+    );
+
+    let ddl = pg_ddl_guard(&url).await;
+    admin_pool
+        .get()
+        .await
+        .expect("cleanup admin client")
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway database should succeed");
+    ddl.release().await;
+}
+
 /// Two concurrent transitions of the same sale must not both validate
 /// against the same stale status: exactly one wins, the loser re-reads
 /// and reports the current state, and `version` bumps exactly once.

@@ -165,6 +165,46 @@ pub async fn create_sale(pool: &Pool, tenant_id: &str, sale: &Sale) -> Result<()
         }
     }
 
+    // Q5 parity with the SQLite `create_sale` ("If dish cost_minor is unset,
+    // compute and snapshot BOM ingredient cost"): a recipe-composed product
+    // carries no cost of its own, its cost lives in `product_recipes`. Without
+    // this the cloud froze NULL for every composed dish while the local terminal
+    // froze the ingredient sum, so the SAME sale reported different COGS and
+    // gross profit depending on which layer wrote the row (measured: 4500 vs 0).
+    // One batched query, never one per line (debt O-H11).
+    if !products.is_empty() {
+        let uncosted: Vec<String> = products
+            .iter()
+            .filter(|(_, (cost, ..))| cost.is_none())
+            .map(|(sku, _)| sku.clone())
+            .collect();
+        if !uncosted.is_empty() {
+            let rows = tx
+                .query(
+                    "SELECT p.sku, COALESCE(SUM(pr.quantity_required * ing.cost_minor), 0)::bigint \
+                       FROM products p \
+                       JOIN product_recipes pr ON pr.parent_product_id = p.id \
+                       JOIN products ing ON ing.id = pr.ingredient_product_id \
+                      WHERE p.tenant_id = $1 AND p.sku = ANY($2::text[]) \
+                      GROUP BY p.sku",
+                    &[&tenant_id, &uncosted],
+                )
+                .await
+                .map_err(|e| PgError::Db(e.to_string()))?;
+            for r in rows {
+                let sku: String = r.get(0);
+                let bom: i64 = r.get(1);
+                // Same rule as the local writer: a BOM total of 0 is "no cost
+                // known", so it stays NULL rather than becoming a frozen zero.
+                if bom > 0
+                    && let Some(entry) = products.get_mut(&sku)
+                {
+                    entry.0 = Some(bom);
+                }
+            }
+        }
+    }
+
     for line in &sale.lines {
         let line_cur = currency_str(&line.unit_price.currency)?;
         // The same values the per-line `query_opt(...).map(..).unwrap_or_default()`
