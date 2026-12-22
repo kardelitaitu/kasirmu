@@ -8068,6 +8068,35 @@ zeroes the gauge, drains a `max_attempts = 1` entry against a refusing deliverer
 `dead_letter` status, the retained reason, a counter delta and a non-zero gauge; proven RED with
 the instrumentation removed. `kasirmu-cloud` 438 passed / 46 ignored, clippy `-D warnings` clean.
 
+## RETENTION-EMPTY-QUEUE-SILENT-200-01 — an empty queue made a past-retention anchor look synchronised (`FIXED 2026-12-22`, found 2026-12-22 round 41)
+
+**Status: FIXED** in `94994feb7` — measured, fixed, regressed.
+
+**Defect.** `pull_handler` (`apps/cloud-server/src/sync_api.rs`) answered `410 anchor_expired` only
+when the tenant had a retained row older than the client's anchor. The anchor check required
+`oldest_created_at` to be `Some`, so a tenant whose queue was EMPTY skipped the check entirely and
+got `200` with zero items. But an empty queue can be the *result* of pruning: `prune.rs` deletes
+`offline_queue` rows older than 90 days regardless of status. A terminal that is away long enough
+for a peer's pushes to age out, with no pushes after the horizon, pulls into an empty queue, reads
+"nothing new", and advances its anchor — silently skipping the pruned pushes forever. Nothing on
+the terminal or the server records the gap.
+
+**Blast radius.** Silent missed effects on a long-offline terminal (seasonal or spare register);
+the terminal believes it is fully synchronised and keeps its stale local view.
+
+**Fix.** `prune::anchor_predates_retention` exposes the horizon rule and the pull endpoint now
+fails closed on the empty queue: an anchor that predates the 90-day horizon (or does not parse as
+RFC 3339) answers `410` with NO `oldest_available`. The client's `AnchorExpired` path then fetches
+the authoritative snapshot and clears its anchor, so the next pull is a full one — the recovery
+the client already had, now actually reachable. An empty queue with a fresh anchor still answers
+`200`: everything the client could be missing is inside the horizon, so "nothing new" is provable.
+
+**Regression tests** (`sync_api_tests.rs`):
+`pull_returns_410_when_the_queue_is_empty_and_the_anchor_predates_retention` (RED with the guard
+removed), `pull_succeeds_when_the_queue_is_empty_and_the_anchor_is_recent` (the non-spurious
+direction), `pull_returns_410_for_an_unparseable_anchor_when_the_queue_is_empty`.
+`kasirmu-cloud` 441 passed / 46 ignored, clippy `-D warnings` clean.
+
 ---
 
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
