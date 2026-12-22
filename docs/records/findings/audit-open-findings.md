@@ -9650,3 +9650,44 @@ sales-by-hour`, printed once by the shell.
 
 **Proof.** `run_export_csv_unknown_kind_names_the_valid_kinds_once` (`commands_tests.rs`); binary probe prints one line.
 `cargo test -p kasirmu-cli --lib` -> 207 passed; clippy clean.
+
+## ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01 — OPEN (policy + schema)
+
+**Status:** OPEN (2026-12-23, measured; not fixed — needs a currency decision plus a schema field).
+**Severity:** medium — the Staff Performance card ranks cashiers by a number that is a cross-currency addition.
+
+### Measurement
+
+Same migrated store, one cashier (`u-mix`) with USD 5 000 + USD 7 000 + IDR 500 000 completed sales in range,
+and one shift whose `total_sales_minor` is 505 000:
+
+| surface | value |
+|---|---|
+| `staff_analytics_summary` → `sale_total_minor` | 512 000 (USD 12 000 + IDR 500 000) |
+| `staff_analytics_summary` → `shift_sales_minor` | 505 000 |
+| `staff_analytics_daily` (2026-07-05) | 505 000 |
+
+The desktop path reaches this through `get_staff_analytics_scoped` → `ui/src/features/analytics/cards/StaffCard.tsx`,
+which sorts by `sale_total_minor` and formats with the store's default currency (`useMoney().short`), so the table
+orders one cashier's USD sales above another's IDR sales and prints both in Rp.
+
+### Why it is not fixed here
+
+The two halves need different things:
+
+- **Sales half is fixable now** — add the range's headline currency (largest completed-sales total, ties by code,
+  the `EOD-MIXED-CURRENCY-SUM-01` rule) and filter `analytics_sale_rows` to it; carry the code on the DTO so the
+  card can format with `fmtIn` (REP-06) instead of the store default.
+- **Shift half is blocked** — `analytics_shift_rows` reads `shifts.total_sales_minor`, and a shift has no currency
+  column at all (see `SHIFT-DRAWER-CURRENCY-MIX-01`). Filtering the sales half while leaving the shift column
+  mixed would make one row carry two different lies, which is worse than the current honest mixture.
+
+Both a headline filter and a per-shift currency are product decisions for the owner: the first silently drops the
+non-headline currencies from a *ranking* (acceptable on a sheet, questionable on a per-person score), the second is
+a schema change plus open-shift forms on two shells.
+
+### Candidate repair (when unfrozen)
+
+`Store::analytics_headline_currency(from, to)` + a `currency` parameter on both staff queries, then `StaffAnalyticsDto`
+/ `StaffAnalyticsDailyDto` gain `currency` and the card switches to `fmtIn`; shifts stay documented as mixed until
+`shifts.currency` exists.
