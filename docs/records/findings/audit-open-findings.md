@@ -9260,10 +9260,16 @@ adjustment is a feature this door never had. Pinned by
    negative. A location with `allow_negative_stock=1` can reach −1 via a sale, and one such SKU blocks the WHOLE count
    (rollback, stays `in_progress`). The DB forces the shape: `stock_adjustments.previous_qty CHECK (previous_qty >= 0)`
    (`20260813_init.sql:663`), so the repair is schema-side (clamp or NULL), not a Rust guard.
-2. `STOCK-ALLOW-NEGATIVE-IGNORED-01` (MED) — `products_stock_adjust/adjust.rs:221-236` reads
-   `workspace_inventory_locations.allow_negative_stock` only when `terminal_id` is `Some`; `inventory.rs:567`,
-   `stock_counts.rs:690`/`:706` and `stock_transfers.rs:561`/`:701`/`:827` pass `None`, so an opted-in location still
-   refuses. Fail-closed (no corruption) but it fights the documented opt-in.
+2. `STOCK-ALLOW-NEGATIVE-IGNORED-01` (MED) — **FIXED 2026-12-23 (`ec5d28f87`).** The terminal-less arm now asks the
+   SAME question the `stock_summary_qty_nonnegative_*` triggers ask, through
+   `inventory_seam::location_opted_into_negative_in_tx`: no binding → strict; an opted-in binding → allowed. Layer 1 was
+   stricter than Layer 2 for exactly the callers that pass `terminal_id: None` (`inventory.rs:567`,
+   `stock_counts.rs:690`/`:706`, `stock_transfers.rs:561`/`:701`/`:827`), so a back-office deduction was refused on a
+   location whose own binding had opted in — measured as `InsufficientStockAtLocation { requested_delta: -15,
+   available_qty: 10 }` under the old code and `-5` after. Pinned by
+   `a_back_office_deduction_honours_the_locations_negative_stock_opt_in` (mutation-proved red: restoring the old arm
+   reproduces that exact error), its strict counterpart `a_back_office_deduction_still_refuses_a_location_with_no_opt_in`,
+   and `location_opt_in_predicate_matches_the_trigger`.
 3. `STOCK-DELTA-QTY-MISMATCH-01` (LOW) — **REFUTED 2026-12-23 (`b0775c9f6`), with the misreading repaired.** `qty`
    and `delta` are independent by DESIGN: `qty` records what was counted/scanned and `delta` what the stock then
    changes by. The repo's own fixture pins it (`inventory_tests.rs` "multi-line + barcode": counted 10, adjusted −5), so a
