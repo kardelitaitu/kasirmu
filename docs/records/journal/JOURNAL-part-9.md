@@ -5920,3 +5920,22 @@ Controlled RED: old body answered 200 with an empty list.
 rustfmt clean; docs gates green; `verify-core-size.py` 41631/41631, longest 864.
 
 **Commit:** `da9a997e5` — fix(api): fail a topology pull when a revision row cannot be decoded (5 files, +79/−3).
+
+## 2026-12-22 — SYNC-PG-DECODE-FAILOPEN-01: Postgres anchor/high-water reads failed closed on decode errors
+
+**Problem:** `oldest_created_at` and `newest_created_at` Postgres arms ended in `try_get(...).ok().flatten()`, so a
+`created_at` decode failure looked like an empty queue. `newest_created_at` returning `Ok(None)` lets `restamp_for_delivery`
+store a row behind the tenant's real high-water mark (permanently invisible to peers), and the anchor path skipped the
+410 expiry check with no log and no counter — unlike the SQLite arm, which reports the skip.
+
+**Solution:** both arms match on the row and propagate `try_get` errors; only an absent row is `Ok(None)`. The anchor
+still converts the error to `None` but now counts/logs it through `anchor_check_skipped`; the high-water read returns `Err`.
+
+**Tests:** `sqlite_anchor_and_high_water_decode_failures_are_errors` (pin) and
+`pg_integration_anchor_and_high_water_decode_failures_are_errors` (live throwaway PG). Controlled RED on PG: counter
+0 instead of 1, high-water returned `Ok(None)`.
+
+**Verification:** feature-gated pair 2 passed; full bin suite 429 passed / 0 failed / 45 ignored; pre-commit compile
+finished; rustfmt clean; `verify-core-size.py` 41631/41631; docs budget OK.
+
+**Commit:** `8f7524e7b` — fix(cloud): fail closed on postgres anchor and high-water decode errors (2 files, +117/−2).

@@ -6236,3 +6236,16 @@ Consequence on a real tablet: the command reports an identity the device never p
 **Proven** ([topology_tests.rs](crates/kasirmu-api/src/routes/topology_tests.rs):890): `pull_fails_closed_when_a_revision_row_cannot_be_decoded` publishes revision 1, corrupts `contract_schema_version` to `'not-a-number'`, and requires 500 `database_error` with `revisions` null. Controlled RED against the old body: 200 with an empty list, test failed `left: 200 right: 500`.
 
 **Verification.** `cargo test -p kasirmu-api --lib` → 388 passed / 0 failed / 18 ignored; `cargo check -p kasirmu-api` (pre-commit step 9) finished; `rustfmt --edition 2024 --check` clean on both Rust files; `check-docs-budget` OK, `check-register-hygiene` OK, `verify-core-size.py` 41631/41631, longest 864.
+
+## SYNC-PG-DECODE-FAILOPEN-01 — Postgres anchor min-scan and high-water reads collapsed a row-decode failure into "empty queue" (`CLOSED 2026-12-22`, landed in `8f7524e7b`, added 2026-12-22 round 26)
+
+**Defect.** [tenant.rs](apps/cloud-server/src/sync_store/tenant.rs) `oldest_created_at` and `newest_created_at` both ended their Postgres arms in `row.and_then(|r| r.try_get::<_, Option<String>>(0).ok().flatten())` (pre-fix `:126`, `:179`). A row whose `created_at` could not decode looked exactly like an empty queue:
+
+- for the high-water mark, `newest_created_at` returned `Ok(None)` — so `restamp_for_delivery` treated the tenant as having no stored rows and let a backdated row be stored behind the real high-water mark, invisible to a peer that already pulled past it. Its own doc comment says the failure must be `Err`, "deliberately NOT collapsed into `None`".
+- for the anchor, the pull's P-1 check saw `None` and skipped the expiry test for a client behind a pruned horizon. Unlike SQLite (which routes decode errors through `anchor_check_skipped` and bumps `SYNC_ANCHOR_CHECK_SKIPPED_TOTAL`), the Postgres arm was silent: neither the count nor the counter moved.
+
+**Fix.** Both Postgres arms now match on the row and propagate `try_get` errors with `map_err(|e| e.to_string())`; only a genuinely absent row is `Ok(None)` (the anchor path still catches the error and reports it via `anchor_check_skipped`, the high-water path returns `Err`) ([tenant.rs](apps/cloud-server/src/sync_store/tenant.rs):130-135, `:191-196`).
+
+**Proven** ([sync_store_tests.rs](apps/cloud-server/src/sync_store_tests.rs):3117, `:3154`): `sqlite_anchor_and_high_water_decode_failures_are_errors` and `pg_integration_anchor_and_high_water_decode_failures_are_errors` replace `offline_queue` with an `INTEGER`/`BIGINT` `created_at` column, then require `oldest_created_at` → `None` **with** `SYNC_ANCHOR_CHECK_SKIPPED_TOTAL` incremented and `newest_created_at` → `Err`. Controlled RED against the old `.ok().flatten()` body on Postgres: the counter stayed at 0 instead of 1, and the high-water read returned `Ok(None)`. SQLite already satisfied both assertions (pins, not fixes).
+
+**Verification.** `cargo test -p kasirmu-cloud --bin kasirmu-cloud --features pg-tests -- anchor_and_high_water_decode_failures` → 2 passed; full `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 429 passed / 0 failed / 45 ignored; `cargo check -p kasirmu-cloud` (pre-commit step 9) finished; `rustfmt --edition 2024 --check` clean; `verify-core-size.py` 41631/41631, longest 864; `check-docs-budget` OK.
