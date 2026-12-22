@@ -670,12 +670,53 @@ pub async fn settle_credit_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let tx = db.unchecked_transaction()?;
+    settle_credit_in_tx(&tx, sale_id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Settle a credit sale's tender row inside an open transaction.
+///
+/// SETTLE-CREDIT-SILENT-NOOP-01: the statement used to carry no status predicate and
+/// its row count was discarded, so an unknown sale, a sale with no credit tender, and
+/// a replay all answered "settled". The replay also MOVED `settled_at` forward, losing
+/// the time the credit was actually cleared — the round-143 last-write-wins shape on a
+/// payment record.
+///
+/// The three cases are now distinguishable and ordered:
+/// 1. the sale must exist (a typo or a foreign id is not a settlement);
+/// 2. it must carry a `credit` tender row (settling a cash sale records nothing);
+/// 3. the UPDATE only touches rows still unsettled, so a replay keeps the first
+///    timestamp and returns success without rewriting history.
+fn settle_credit_in_tx(tx: &rusqlite::Transaction<'_>, sale_id: &str) -> Result<(), BridgeError> {
+    let sale_exists: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM sales WHERE id = ?1",
+        rusqlite::params![sale_id],
+        |row| row.get(0),
+    )?;
+    if sale_exists == 0 {
+        return Err(BridgeError::Invalid(format!(
+            "sale '{sale_id}' does not exist; nothing was settled"
+        )));
+    }
+
+    let credit_rows: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM payments WHERE sale_id = ?1 AND method = 'credit'",
+        rusqlite::params![sale_id],
+        |row| row.get(0),
+    )?;
+    if credit_rows == 0 {
+        return Err(BridgeError::Invalid(format!(
+            "sale '{sale_id}' has no credit tender to settle"
+        )));
+    }
+
     let now = chrono::Utc::now().to_rfc3339();
     tx.execute(
-        "UPDATE payments SET settled_at = ?1 WHERE sale_id = ?2 AND method = 'credit'",
+        "UPDATE payments SET settled_at = ?1
+         WHERE sale_id = ?2 AND method = 'credit' AND settled_at IS NULL",
         rusqlite::params![now, sale_id],
     )?;
-    tx.commit()?;
     Ok(())
 }
 

@@ -4,6 +4,7 @@
 //! EW1). The shell's `AppState::for_test` is replaced by the headless
 //! `TestBridge` harness ([`crate::testing`]); the conn-taking `run_*`
 use super::*;
+use crate::testing::TestBridge;
 use rusqlite::Connection;
 
 fn fresh_conn() -> Connection {
@@ -331,6 +332,118 @@ fn store_settings_dto_serialize() {
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["name"], "S");
     assert_eq!(json["currency"], "USD");
+}
+
+// ── Credit settlement ─────────────────────────────────
+
+/// Seed one completed sale plus a tender row so `settle_credit_scoped` has
+/// something real to claim, and one owner session that may write settings.
+fn credit_settlement_fixture(sale_id: &str, method: &str) -> (TestBridge, String) {
+    // Two databases: the identity DB holds the user and the role that grants
+    // settings.edit, the store DB holds the sale and its tender row.
+    let identity = fresh_conn();
+    Store::new(&identity).seed_default_roles().unwrap();
+    identity
+        .execute_batch(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+               VALUES ('u-1', 'rina', 'h', 'Rina', 'role-owner', 1, '2026-01-01', '2026-01-01');",
+        )
+        .expect("seeding the identity user");
+    let bridge = TestBridge::new().with_conn(identity);
+    {
+        let conn = bridge.db_manager().open_store("default").unwrap();
+        let conn = conn.lock().unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, created_at, updated_at)
+               VALUES ('{sale_id}', 25000, 'IDR', 1, 'completed', 'u-1', '2026-01-01', '2026-01-01');
+             INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+               VALUES ('pay-{sale_id}', '{sale_id}', '{method}', 25000, 'IDR', '2026-01-01');"
+        ))
+        .expect("seeding a completed sale");
+    }
+    bridge.sessions().write().unwrap().insert(
+        "tok".into(),
+        kasirmu_core::session::SessionContext::new(
+            "u-1".into(),
+            "role-owner".into(),
+            "term-1".into(),
+            "default".into(),
+            "inst-1".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+    (bridge, sale_id.to_string())
+}
+
+/// SETTLE-CREDIT-SILENT-NOOP-01. The UPDATE had no status predicate and its row
+/// count was discarded, so an unknown sale id, a sale with no credit tender, and a
+/// replay all reported success. The replay also MOVED `settled_at` forward and lost
+/// the original settlement time.
+#[tokio::test]
+async fn settle_credit_refuses_a_sale_that_does_not_exist() {
+    let (bridge, _) = credit_settlement_fixture("s-credit", "credit");
+    let err = settle_credit_scoped(&bridge.ctx(), "tok", "s-missing")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("does not exist"),
+        "an unknown sale must be named, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn settle_credit_refuses_a_sale_with_no_credit_tender() {
+    let (bridge, _) = credit_settlement_fixture("s-cash", "cash");
+    let err = settle_credit_scoped(&bridge.ctx(), "tok", "s-cash")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("no credit tender"),
+        "a non-credit sale must be refused, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn settle_credit_keeps_the_first_settlement_time_on_replay() {
+    let (bridge, sale_id) = credit_settlement_fixture("s-replay", "credit");
+    settle_credit_scoped(&bridge.ctx(), "tok", &sale_id)
+        .await
+        .unwrap();
+    let first: String = bridge
+        .db_manager()
+        .open_store("default")
+        .unwrap()
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE sale_id = ?1 AND method = 'credit'",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    // A second click is harmless and must not rewrite the record.
+    settle_credit_scoped(&bridge.ctx(), "tok", &sale_id)
+        .await
+        .unwrap();
+    let second: String = bridge
+        .db_manager()
+        .open_store("default")
+        .unwrap()
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE sale_id = ?1 AND method = 'credit'",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        first, second,
+        "the first settlement time must survive a replay"
+    );
 }
 
 #[test]
