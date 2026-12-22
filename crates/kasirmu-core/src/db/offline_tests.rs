@@ -2166,3 +2166,141 @@ fn the_sale_id_backfill_fills_only_well_formed_ids_and_never_garbage() {
         );
     }
 }
+
+// ── LAN CRDT delta replication ─────────────────────────────────
+
+fn crdt_item(id: &str, priority: SyncPriority) -> OfflineQueueItem {
+    let mut item = OfflineQueueItem::new("stock.adjusted", r#"{"sku":"COFFEE","qty_delta":-2}"#);
+    item.id = id.into();
+    item.tenant_id = "store-a".into();
+    item.created_at = "2026-12-22T10:00:00Z".into();
+    item.priority = priority;
+    item.origin_terminal_id = Some("tablet-a".into());
+    item.sale_id = Some("sale-9".into());
+    item
+}
+
+#[test]
+fn apply_crdt_delta_batch_persists_numeric_priority_and_source_identity() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    let critical = crdt_item("crdt-1", SyncPriority::Critical);
+    let low = crdt_item("crdt-2", SyncPriority::Low);
+    let inserted = s
+        .apply_crdt_delta_batch(&[critical.clone(), low.clone()])
+        .expect("the batch applies");
+    assert_eq!(inserted, 2, "two new rows are inserted");
+
+    // The stored column is the integer tier every other writer uses, not the
+    // lowercase string the old inline shells bound: SQLite would keep that as
+    // TEXT and the queue order (priority ASC) would put it after every number.
+    let stored: i32 = conn
+        .query_row(
+            "SELECT priority FROM offline_queue WHERE id = 'crdt-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, SyncPriority::Critical as i32);
+
+    let pending = s.list_pending_offline().unwrap();
+    let critical_row = pending.iter().find(|i| i.id == "crdt-1").unwrap();
+    assert_eq!(critical_row.priority, SyncPriority::Critical);
+    assert_eq!(critical_row.tenant_id, "store-a");
+    assert_eq!(critical_row.origin_terminal_id.as_deref(), Some("tablet-a"));
+    assert_eq!(critical_row.sale_id.as_deref(), Some("sale-9"));
+    assert_eq!(critical_row.status, OfflineQueueStatus::Pending);
+    assert_eq!(critical_row.retry_count, 0);
+
+    // A Critical replicated row must sort ahead of a lower-priority one.
+    assert_eq!(
+        s.list_pending_offline_for_push_bounded(10).unwrap()[0].id,
+        "crdt-1"
+    );
+}
+
+#[test]
+fn apply_crdt_delta_batch_is_idempotent_on_replay_and_does_not_clobber() {
+    let conn = fresh();
+    let s = store(&conn);
+    let item = crdt_item("crdt-replay", SyncPriority::Normal);
+    assert_eq!(s.apply_crdt_delta_batch(&[item.clone()]).unwrap(), 1);
+
+    // The local row syncs in between replays.
+    s.enqueue_offline(&item.action, &item.payload).unwrap();
+    conn.execute(
+        "UPDATE offline_queue SET status = 'synced', synced_at = '2026-12-22T10:05:00Z' WHERE id = 'crdt-replay'",
+        [],
+    )
+    .unwrap();
+
+    let replayed = s.apply_crdt_delta_batch(&[item]).unwrap();
+    assert_eq!(replayed, 0, "a replayed id is ignored, not re-pended");
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'crdt-replay'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "synced");
+}
+
+#[test]
+fn apply_crdt_delta_batch_rolls_back_and_reports_a_failed_insert() {
+    let conn = fresh();
+    let s = store(&conn);
+    // A trigger that fails for one id is the cleanest way to make the second
+    // row of a batch fail after the first was inserted.
+    conn.execute_batch(
+        "CREATE TRIGGER fail_on_boom BEFORE INSERT ON offline_queue
+         WHEN NEW.id = 'crdt-boom'
+         BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+    )
+    .unwrap();
+
+    let ok = crdt_item("crdt-ok", SyncPriority::Normal);
+    let boom = crdt_item("crdt-boom", SyncPriority::Normal);
+    let err = s
+        .apply_crdt_delta_batch(&[ok, boom])
+        .expect_err("a failed insert must be reported, not discarded");
+    assert!(err.to_string().contains("boom"), "unexpected error: {err}");
+
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM offline_queue", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        remaining, 0,
+        "the whole batch rolls back, no partial replica"
+    );
+}
+
+#[test]
+fn apply_crdt_delta_batch_reports_and_rolls_back_a_failed_commit() {
+    let conn = fresh();
+    let s = store(&conn);
+    // A deferred foreign key makes the INSERT succeed and the COMMIT fail: the
+    // old inline arms discarded the commit result, so this batch would have
+    // been reported as applied while SQLite rolled it back.
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         CREATE TABLE crdt_fk_probe (pid TEXT NOT NULL REFERENCES offline_queue(id)
+             DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER crdt_fk_probe_ins AFTER INSERT ON offline_queue
+         BEGIN INSERT INTO crdt_fk_probe(pid) VALUES (NEW.id || '-missing'); END;",
+    )
+    .unwrap();
+
+    let err = s
+        .apply_crdt_delta_batch(&[crdt_item("crdt-fk", SyncPriority::Normal)])
+        .expect_err("a failed commit must be reported");
+    assert!(
+        err.to_string().to_lowercase().contains("foreign key"),
+        "unexpected error: {err}"
+    );
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM offline_queue", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining, 0, "a failed commit leaves no replica behind");
+}

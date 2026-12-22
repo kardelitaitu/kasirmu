@@ -223,25 +223,15 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             kasirmu_lan::CrdtSyncEvent::DeltaBroadcast(delta),
                         ) => {
                             if let Some(state) = lan_app_handle.try_state::<AppState>() {
-                                let mut db = state.db.lock().await;
-                                if let Ok(tx) = db.transaction() {
-                                    for item in &delta.batch {
-                                        let _ = tx.execute(
-                                                        "INSERT OR IGNORE INTO offline_queue
-                                                         (id, action, payload, status, retry_count, tenant_id, created_at, priority, origin_terminal_id)
-                                                         VALUES (?1, ?2, ?3, 'pending', 0, ?4, ?5, ?6, ?7)",
-                                                        rusqlite::params![
-                                                            item.id,
-                                                            item.action,
-                                                            item.payload,
-                                                            item.tenant_id,
-                                                            item.created_at,
-                                                            item.priority.as_str(),
-                                                            item.origin_terminal_id,
-                                                        ],
-                                                    );
-                                    }
-                                    let _ = tx.commit();
+                                let db = state.db.lock().await;
+                                // One transaction for the batch, integer priority tier,
+                                // and a failed write is reported rather than dropped.
+                                let store = kasirmu_core::db::Store::new(&db);
+                                if let Err(e) = store.apply_crdt_delta_batch(&delta.batch) {
+                                    tracing::warn!(
+                                        error = %e,
+                                        "failed to apply a replicated CRDT delta batch"
+                                    );
                                 }
                             }
                             let _ = lan_app_handle.emit(

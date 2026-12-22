@@ -137,6 +137,7 @@ pub struct RemoteSyncFailure {
     pub dead_lettered: bool,
 }
 
+pub mod crdt;
 pub mod enqueue;
 pub mod remote;
 
