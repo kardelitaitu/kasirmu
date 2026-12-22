@@ -9230,10 +9230,14 @@ because qty/cost validation runs before the SKU resolution.
 before each create. 14/14 purchase-order integration tests green; full workspace `nextest`
 (`--exclude kasirmu-app --exclude kasirmu-mobile --exclude kasirmu-cloud`) reports 10 606 passed / 0 failed.
 
-**Same run, not a defect.** `kasirmu-cloud` does not compile on the working tree: `apps/cloud-server/src/main.rs:551`
-reads `crate::db::EXPECTED_RLS_TABLES` while the in-flight `apps/cloud-server/src/db.rs:428` declares it private
-(`E0603`). Every cloud-server file is dirty — that lane is mid-edit, so the breakage is theirs to finish, not a
-HEAD regression; it is why the workspace command above excludes the crate.
+**Same run, not a defect.** `kasirmu-cloud` did not compile on the working tree during that run: `apps/cloud-server/src/main.rs:551`
+read `crate::db::EXPECTED_RLS_TABLES` while the then-dirty `apps/cloud-server/src/db.rs:428` declared it private
+(`E0603`). Every cloud-server file was dirty — that lane was mid-edit, not a HEAD regression. **Resolved 2026-12-23
+round 84**: that lane landed (`8076a9793`) and the crate compiles; the crate's own suite is 452 passed / 63 skipped,
+and the FULL workspace run is now
+`cargo nextest run --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --no-fail-fast -E 'not (package(kasirmu-cloud) and test(webhooks))'`
+→ **11 062 tests run: 11 062 passed, 69 skipped** (218s). The `--exclude kasirmu-cloud` in the paragraph above is history,
+not guidance.
 
 ## `BRIDGE-ADJUST-ORPHAN-TX-01` — the "Adjust stock" command minted an inventory-transaction id it never inserted (FIXED 2026-12-23 round 140)
 
