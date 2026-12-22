@@ -7400,3 +7400,7 @@ empty aggregate row still passes — a correct guard must not turn into a wrong 
 ## 2026-12-23 — round 7: import into an unmigrated SQLite file
 
 `CLI-IMPORT-UNMIGRATED-STORE-01`. `kasir import pkg --db empty.sqlite` died in the transaction with `no such table: categories` while `--dry-run` exited 0. `require_migrated_store` now checks `sqlite_master` for `settings` before the transaction and refuses with a message naming the path and `kasir migrate --db`. Test `kasirpkg_import_refuses_an_unmigrated_store_with_an_explicit_message`; CLI lib 203 passed. Commit `e7206c425`.
+
+## 2026-12-23 — round 7 (cont.): seed-demo --days 0
+
+`CLI-SEED-DEMO-ZERO-DAYS-01`. `--days 0` seeded 35 products with zero sales and exited 0. `run_seed_demo` now refuses `days == 0` before touching the DB and `open_for_command` refuses before `open_db` (no ghost file/sidecars). Tests `seed_demo_refuses_zero_days_and_writes_nothing`, `seed_demo_with_zero_days_refuses_before_opening_a_database`; CLI lib 205 passed. Commits `fd8a4665b`, `cfbc868e3`. Also corrected README: portable settings predicate is `IngestPolicy::PortablePackage.admits(key)` (not `is_non_exportable_setting_key`), import requires a migrated store.

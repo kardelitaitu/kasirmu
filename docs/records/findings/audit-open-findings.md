@@ -9415,3 +9415,17 @@ it is a read of the package, not of the target.
 (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`) — RED: old path reached `no such table: categories`; GREEN: the
 message names "not a migrated kasir.mu store" and "Nothing was imported". `cargo test -p kasirmu-cli --lib` -> 203
 passed; clippy `-p kasirmu-cli --all-targets -D warnings` clean; binary probe confirms the message on an empty SQLite file.
+
+## `CLI-SEED-DEMO-ZERO-DAYS-01` — `seed-demo --days 0` seeded products with zero sales and exited 0 (FIXED 2026-12-23 `fd8a4665b` + `cfbc868e3`)
+
+**Defect.** `SeedDemoArgs.days` is `u32` with no minimum; `--days 0` made the sales loop (`0..days`) empty, so the command
+inserted 35 products and 35 inventory rows, printed `0 sales over 0 days`, and exited 0 — a demo store with nothing to
+demo. The run also created a fresh database at the `--db` path before refusing anything.
+
+**Fix.** `run_seed_demo` refuses `days == 0` before the database is touched (and before migrations), and
+`open_for_command` repeats the refusal before `open_db` so a mistyped `--db` creates neither the file nor WAL sidecars.
+
+**Proof.** `seed_demo_refuses_zero_days_and_writes_nothing` (`crates/kasirmu-cli/src/seed_demo_tests.rs`) and
+`seed_demo_with_zero_days_refuses_before_opening_a_database` (`commands_tests.rs`) — RED: `--days 0` returned Ok with 35
+products; GREEN after, no file created. `cargo test -p kasirmu-cli --lib` -> 205 passed; clippy clean; binary probe exits
+1 with no file in the directory.
