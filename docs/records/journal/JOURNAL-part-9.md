@@ -7404,3 +7404,7 @@ empty aggregate row still passes — a correct guard must not turn into a wrong 
 ## 2026-12-23 — round 7 (cont.): seed-demo --days 0
 
 `CLI-SEED-DEMO-ZERO-DAYS-01`. `--days 0` seeded 35 products with zero sales and exited 0. `run_seed_demo` now refuses `days == 0` before touching the DB and `open_for_command` refuses before `open_db` (no ghost file/sidecars). Tests `seed_demo_refuses_zero_days_and_writes_nothing`, `seed_demo_with_zero_days_refuses_before_opening_a_database`; CLI lib 205 passed. Commits `fd8a4665b`, `cfbc868e3`. Also corrected README: portable settings predicate is `IngestPolicy::PortablePackage.admits(key)` (not `is_non_exportable_setting_key`), import requires a migrated store.
+
+## 2026-12-23 — round 7 (cont.): duplicate export --types
+
+`CLI-EXPORT-DUPLICATE-TYPES-01`. `--types products,products` silently collapsed; now refused with the duplicate named before any write. Test extended in `kasirpkg_tests.rs`; CLI lib 205 passed. Commit `b422d1ee2`.

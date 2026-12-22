@@ -9447,3 +9447,15 @@ previous hardcoded fallback would have picked USD and then filtered out the very
 `eod_report_receivable_collections_stay_in_the_headline_currency` asserts 60 000 / 1 collection / breakdown sum equal to
 the total, and `eod_report_shows_collections_on_a_sales_free_day` asserts the IDR headline with zero sales. Sabotage:
 removing the filter reproduces `left: 60999`; `history::` 22 passed, clippy `--all-targets -D warnings` clean.
+
+## `CLI-EXPORT-DUPLICATE-TYPES-01` — duplicate `--types` tokens were silently collapsed (FIXED 2026-12-23 `b422d1ee2`)
+
+**Defect.** `kasir export --types products,products` (or any repeated known name) was accepted because each arm is a
+membership test; a copy-paste slip that repeats one token is indistinguishable from a forgotten third type.
+
+**Fix.** After unknown-token validation, `run_export_kasirpkg` rejects repeated tokens by name, in the same pre-write
+phase as the unknown-token refusal.
+
+**Proof.** Extended `kasirpkg_export_refuses_unknown_types_instead_of_writing_an_empty_package`; binary probe prints
+`duplicate --types value(s): products; list each type once` and leaves no package file. `cargo test -p kasirmu-cli --lib`
+-> 205 passed; clippy clean.
