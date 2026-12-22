@@ -601,10 +601,16 @@ async fn serve(
         .map_err(|e| format!("failed to bind port {port}: {e}"))?;
     info!(port, "kasir.mu cloud server listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown::shutdown_signal())
-        .await
-        .map_err(|e| format!("server exited with error: {e}"))?;
+    // `into_make_service_with_connect_info` installs `ConnectInfo<SocketAddr>` on
+    // every request, which the mint rate limiter reads to key on an unforgeable
+    // peer address instead of a client-supplied header (CLOUD-RATELIMIT-XFF-KEYED-01).
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown::shutdown_signal())
+    .await
+    .map_err(|e| format!("server exited with error: {e}"))?;
 
     // Drain in-flight connections with a grace period.
     // After the shutdown signal, axum stops accepting new connections

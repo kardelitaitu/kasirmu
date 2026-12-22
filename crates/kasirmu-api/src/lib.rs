@@ -514,9 +514,14 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .await
         .map_err(|e| format!("failed to bind API port {port}: {e}"))?;
     info!(port, "kasir.mu API server listening");
-    axum::serve(listener, router(state))
-        .await
-        .map_err(|e| format!("API server exited with error: {e}"))?;
+    // Peer address available to middleware that keys on the client
+    // (the mint rate limiter; see CLOUD-RATELIMIT-XFF-KEYED-01).
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .map_err(|e| format!("API server exited with error: {e}"))?;
     Ok(())
 }
 
