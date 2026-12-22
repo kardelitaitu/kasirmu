@@ -158,7 +158,14 @@ pub fn update_sync_settings_data(
     validate_sync_target(args.server_url.as_deref(), args.enabled)?;
     let tx = conn.unchecked_transaction()?;
     // Always update server URL (passing `null` or empty string clears it).
-    let url = args.server_url.as_deref().unwrap_or("");
+    //
+    // STORED AS THE VALIDATOR SAW IT (round 63): `validate_sync_target` trims
+    // before checking, so a pasted `" https://host "` passed the guard and was
+    // then written verbatim. The daemon builds `format!("{base}/api/sync/push")`,
+    // which reqwest refuses for a padded base — the install looked configured
+    // and failed every cycle, with the padding invisible in the field. Trim here,
+    // once, at the only boundary all three hosts write through.
+    let url = args.server_url.as_deref().unwrap_or("").trim();
     Settings::set_sync_server_url(&tx, url)?;
     // Only update API key if `Some(key)` was passed from the UI.
     // When `args.api_key` is `None` (the masked API field on the front-end was not modified),
@@ -318,10 +325,10 @@ pub fn resolve_sync_probe_url(
     allow_local_fallback: bool,
 ) -> Option<String> {
     if let Some(url) = candidate.filter(|url| !url.trim().is_empty()) {
-        return Some(url);
+        return Some(url.trim().to_string());
     }
     if let Some(url) = saved.filter(|url| !url.trim().is_empty()) {
-        return Some(url);
+        return Some(url.trim().to_string());
     }
 
     // Every caller still passes this flag in every profile; only the debug arm below

@@ -1212,3 +1212,41 @@ async fn store_linked_terminal_mints_token_when_server_url_configured() {
     );
     assert!(Settings::is_sync_enabled(&conn).unwrap());
 }
+
+/// A pasted URL that arrives with whitespace validates (the guard trims before
+/// checking) but used to be STORED verbatim, so `format!("{base}/api/sync/push")`
+/// produced a URL reqwest refuses on every cycle: the Settings screen says
+/// configured, the daemon fails forever, and the pasted string is what the
+/// field shows back — nothing tells the operator the space is the cause.
+/// The storage boundary has to keep the URL the guard actually approved.
+#[test]
+fn a_padded_server_url_is_stored_trimmed() {
+    let conn = crate::testing::temp_conn();
+    let args = UpdateSyncSettingsArgs {
+        server_url: Some("  https://sync.example.com/  ".into()),
+        api_key: None,
+        enabled: true,
+    };
+    update_sync_settings_data(&conn, &args).unwrap();
+
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap(),
+        Some("https://sync.example.com/".into()),
+        "the stored target must be the trimmed one the validator approved"
+    );
+}
+
+/// The debug health probe resolves the same stored string; padding there makes
+/// every probe a malformed-URL failure, so the indicator stays red on a target
+/// that is actually reachable.
+#[test]
+fn the_probe_url_is_trimmed_before_use() {
+    assert_eq!(
+        resolve_sync_probe_url(Some(" https://sync.example.com ".into()), None, false),
+        Some("https://sync.example.com".to_string())
+    );
+    assert_eq!(
+        resolve_sync_probe_url(None, Some("\thttps://saved.example.com\n".into()), false),
+        Some("https://saved.example.com".to_string())
+    );
+}

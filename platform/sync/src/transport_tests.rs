@@ -60,6 +60,20 @@ fn transport_strips_trailing_slash() {
     assert_eq!(transport.base_url, "http://localhost:3099");
 }
 
+/// A stored URL with surrounding whitespace (pasted, or saved before the
+/// storage boundary started trimming) used to reach `format!("{base}/api/...")`
+/// untouched: every request then failed to parse, so the daemon retried a
+/// malformed host forever while the Settings screen called it configured.
+#[test]
+fn transport_trims_surrounding_whitespace() {
+    let transport = SyncTransport::new("  http://localhost:3099  ", None);
+    assert_eq!(transport.base_url, "http://localhost:3099");
+    assert_eq!(
+        format!("{}/api/sync/push", transport.base_url),
+        "http://localhost:3099/api/sync/push"
+    );
+}
+
 #[test]
 fn transport_with_api_key() {
     let transport = SyncTransport::new("http://localhost:3099", Some("sk-test"));

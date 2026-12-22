@@ -345,7 +345,7 @@ impl SyncTransport {
 
         Ok(Self {
             client,
-            base_url: server_url.trim_end_matches('/').to_owned(),
+            base_url: server_url.trim().trim_end_matches('/').to_owned(),
             stamp: None,
         })
     }
