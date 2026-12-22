@@ -313,6 +313,75 @@ fn deactivate_inventory_location_with_stock_errors() {
 }
 
 #[test]
+fn deactivate_inventory_location_with_legacy_stock_errors() {
+    // LOCATION-DEACTIVATE-MISSES-LEGACY-01. A product whose quantity lives ONLY in
+    // the legacy `inventory` aggregate (no stock_summary rows anywhere) still has
+    // stock, and the adjust path treats that aggregate as the stock at every
+    // location — so deactivation must refuse it for the same reason it refuses a
+    // summary balance.
+    let conn = fresh();
+    let s = store(&conn);
+
+    let loc_id = s
+        .create_inventory_location("Legacy Loc", "store", "")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES ('prod-legacy', 'SKU-LEGACY', 'Legacy Prod', 100, 'USD', 'retail')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO inventory (product_id, qty, updated_at) \
+         VALUES ('prod-legacy', 7, '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    let err = s.deactivate_inventory_location(&loc_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "location",
+                ..
+            }
+        ),
+        "expected a validation refusal, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("non-zero stock balance"),
+        "expected the balance message, got: {err}"
+    );
+}
+
+#[test]
+fn deactivate_inventory_location_ignores_a_legacy_row_at_zero() {
+    // The legacy half of the balance check must not block a location just because
+    // an empty aggregate row exists (products_tests seeds those shapes).
+    let conn = fresh();
+    let s = store(&conn);
+
+    let loc_id = s
+        .create_inventory_location("Legacy Empty", "store", "")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES ('prod-zero', 'SKU-ZERO', 'Zero Prod', 100, 'USD', 'retail')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO inventory (product_id, qty, updated_at) \
+         VALUES ('prod-zero', 0, '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    s.deactivate_inventory_location(&loc_id).unwrap();
+}
+
+#[test]
 fn deactivate_inventory_location_with_negative_stock_errors() {
     let conn = fresh();
     let s = store(&conn);

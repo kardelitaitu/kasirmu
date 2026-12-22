@@ -274,8 +274,18 @@ impl Store<'_> {
         // Constraint 1: Block deactivation when ANY balance is non-zero. A
         // negative balance would otherwise be hidden from active-location
         // workflows while its ledger still needs reconciliation.
+        //
+        // Legacy-aware (LOCATION-DEACTIVATE-MISSES-LEGACY-01): `stock_summary` only
+        // carries rows written since migration 079. A product whose quantity lives
+        // solely in the `inventory` aggregate has no summary rows anywhere, and the
+        // adjust path treats that aggregate as its stock at every location — so the
+        // balance check has to ask the same question, or deactivation orphans stock
+        // that every reader still believes is on the shelf.
         let stock_count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM stock_summary WHERE location_id = ?1 AND qty <> 0",
+            "SELECT (SELECT COUNT(*) FROM stock_summary WHERE location_id = ?1 AND qty <> 0) \
+                  + (SELECT COUNT(*) FROM inventory i \
+                     WHERE i.qty <> 0 \
+                       AND NOT EXISTS (SELECT 1 FROM stock_summary s WHERE s.item_id = i.product_id))",
             params![id],
             |row| row.get(0),
         )?;
