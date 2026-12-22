@@ -3572,3 +3572,13 @@ Next unit: `SalesReportScreen.tsx:321-338` — the PRINTED report still sums eve
 stamps it with `revenueTotals[0].currency`. Unlike the cards, the print path takes a receipt body, so the fix is
 to print one line per currency (the receipt already renders arbitrary items) and total in the FIRST currency
 only when a single currency is present — the shape the printer can actually honour.
+
+### Round 109 — REPORT-PRINT-SUMMED-CURRENCIES-01 (fixed)
+
+Printed report now prints one sheet per currency. Remaining members of `REPORT-MIXED-CURRENCY-SUMS-01` are the
+on-screen ones (SalesReportScreen's headline, analytics cards, widgets) — each needs a bucket-or-convert decision.
+
+Next unit: `ui/src/features/reports/SalesReportScreen.tsx` itself still displays `revenueTotals[0]` as THE total
+while `multiCurrencyPeriod` is true (the screen knows, and the printout now disagrees with the screen). Decide
+whether the headline should show every currency's total as a row — that is a display change with a plain correct
+answer, no conversion needed.

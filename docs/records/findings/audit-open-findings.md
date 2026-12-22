@@ -8140,8 +8140,8 @@ into the status fix so the two changes stay separately reviewable.
 
 **Evidence (subagent audit, `ui/src`).** Each of these reduces rows that the backend emits per `(day, currency)`
 into one number stamped with a single currency — a wrong total, not a styling issue:
-- `ui/src/features/reports/SalesReportScreen.tsx:321-338` prints `totalMinor` summed across all rows with one
-  currency at `:170` — IDR 100 000 + USD 5 000 prints "Rp 105.000" on paper.
+- `ui/src/features/reports/SalesReportScreen.tsx` — FIXED in round 109 (`031697eba`): one printed sheet per
+  currency (`salesReportPrint.ts`); see `REPORT-PRINT-SUMMED-CURRENCIES-01`.
 - `ui/src/features/analytics/analytics-data.ts:643-647` buckets by day only; `RevenueCard.tsx:27,39` and
   `RevenueTrendChart.tsx:26` then sum the buckets into a workspace-currency KPI.
 - `ui/src/features/analytics/cards/PaymentsCard.tsx:29`,
@@ -8196,3 +8196,26 @@ hook's REP-06 formatter, added for exactly this and already used by the cards li
 **Regression test.** `ui/src/__tests__/topItemsCardCurrency.test.tsx` — real `CurrencyProvider` pinned to IDR,
 rows injected by mocking the card's data hook, asserting `$50.00` and the absence of `IDR 5K`. Proven RED by
 reverting the card in place (found "IDR 5K · 7×"). Vitest 1/1, `npm run typecheck` and `npm run lint` clean.
+
+---
+
+## REPORT-PRINT-SUMMED-CURRENCIES-01 — the printed sales report summed two currencies into one total (FIXED `031697eba`)
+
+**Found:** 2026-12-23, round 109 — the printed member of the mixed-currency family recorded in round 107.
+
+**Class:** fabricated aggregate. `printReport` reduced EVERY revenue row into one `totalMinor` and stamped it with
+`revenueTotals[0].currency`, so `totalMinor` was minor units of two denominations added together.
+
+**Measured.** IDR 100 000 + USD 5 000 printed as **"Rp 105.000"** — a paper total true in neither currency, handed
+to a customer or filed with the day's takings.
+
+**Fix.** `ui/src/features/reports/salesReportPrint.ts::buildSalesReportPrintSheets` builds ONE sheet per currency
+(subtotal from `sumRevenueByCurrency`, items filtered to their own currency — rows are per `(product, currency)`,
+REP-06), and `printReport` prints each sheet through `printSalesReceipt`, which carries a single currency per money
+field. A single-currency period yields exactly one sheet, so its output is unchanged. Chosen over refusing to
+print: a store with one occasional USD sale must still be able to print its day.
+
+**Regression test.** `ui/src/__tests__/salesReportPrintSheets.test.ts` — two currencies produce two sheets whose
+subtotals are 100 000 IDR and 5 000 USD and which never contain 105 000; each sheet carries only its own products;
+a single-currency period yields one unchanged sheet. `npm run typecheck` and eslint clean. Note the screen's call
+site is covered by typecheck only — the decision lives in the tested pure module.

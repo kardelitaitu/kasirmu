@@ -6786,3 +6786,17 @@ to fix, and worth noting that the test harness forces the type rather than `as a
 
 Deliberately did NOT add a blanket convention check ("no card may call short()"): several cards legitimately
 format a workspace-currency aggregate. The guard would be false somewhere, which is worse than no guard.
+
+## Round 109 (2026-12-23, ~00:44 +07) — the paper total that was true in no currency
+
+Closed the printed member of the mixed-currency family: `printReport` summed every revenue row into one number
+and stamped it with the first row's currency, so IDR 100 000 + USD 5 000 printed "Rp 105.000".
+
+Fix `031697eba` prints one sheet per currency instead. I chose that over refusing the print because a store with
+one USD sale in a mainly-IDR day must still be able to print its report; each sheet is internally consistent, and
+a single-currency period is unchanged. The decision lives in a tested pure module
+(`salesReportPrint.ts`), and the screen just loops it.
+
+A process note worth keeping: my first attempt ran `prettier --write` on the screen and reformatted 757 lines of
+a file nobody had touched — I restored it from `HEAD` and re-applied the edit surgically (36/23 lines). Formatting
+a file you are not otherwise rewriting turns a reviewable diff into noise, and the restore was cheap.
