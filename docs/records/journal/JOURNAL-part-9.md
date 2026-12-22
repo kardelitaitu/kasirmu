@@ -5710,3 +5710,24 @@ query or delete) pin the 500s, the unchanged state and the rollback.
 full `GOTOOLCHAIN=go1.25.0 go test -count=1 ./...` → ok 138.2s; `gofmt -l .` clean.
 Controlled RED against HEAD: PATCH 200-renamed, grant 200-minted, cascade query arm dropped
 sessions, child-delete arm left 0 machines. No push.
+
+## 2026-12-22 — LIC-04 follow-up: the last two swallowed admin reads fail closed
+
+**Problem:** `handleAdminGetTenant`'s device-list read (`admin_dashboard.go:185`) and
+`handleGenerateEnterpriseCode`'s duplicate-code lookup (`enterprise_admin.go:97`) still
+discarded their error — a failed read rendered an empty device list for the support box and
+let a duplicate enterprise code pass the uniqueness check.
+
+**Solution:** the device-list read now answers 500 `failed to load the tenant's devices`
+instead of an empty list; the code-uniqueness lookup answers 500 `failed to check code
+uniqueness` on any error other than `sql.ErrNoRows`. The `faultApp` test wrapper gained a
+`FindFirstRecordByData` fault so the uniqueness lookup is exercised too. Two new tests in
+`admin_lifecycle_failclosed_test.go` pin both; controlled RED against HEAD returned 200 with
+an empty device list and 200 with a minted code, restored green.
+
+**Commit:** `3c8ad3450` — fix(license): fail closed on tenant device list and code uniqueness reads
+(3 files, +88/−4).
+
+**Test counts:** targeted `GOTOOLCHAIN=go1.25.0 go test -run
+'DeviceListReadFailure|UniquenessLookupFailure' -count=1 ./...` → ok; full suite result in the
+commit; `gofmt -l .` clean. No push.

@@ -6078,7 +6078,13 @@ cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'EmailLookupFailure|
 cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -count=1 ./...   # 138.2s, ok
 ```
 
-**Remaining risk / follow-up:** two other admin reads still discard their error in the same
-spirit — `handleAdminGetTenant`'s device-list read (`admin_dashboard.go:185`) and
-`handleGenerateEnterpriseCode`'s duplicate-code lookup (`enterprise_admin.go:97`) — both are
-display/existence checks rather than writes and are left as-is for now.
+**Remaining risk / follow-up (closed 2026-12-22 round 17):** the two other admin reads that
+discarded their error in the same spirit are now fail-closed too —
+`handleAdminGetTenant`'s device-list read (`admin_dashboard.go:185`) answers 500
+`failed to load the tenant's devices` instead of an empty device list, and
+`handleGenerateEnterpriseCode`'s duplicate-code lookup (`enterprise_admin.go:97`) returns 500
+`failed to check code uniqueness` on any error other than `sql.ErrNoRows` instead of treating
+it as "code is free". Proven by `TestAdminGetTenant_DeviceListReadFailureIs500` and
+`TestGenerateEnterpriseCode_UniquenessLookupFailureIs500AndMintsNothing` in the same
+`admin_lifecycle_failclosed_test.go`; controlled RED against HEAD returned 200 with an empty
+device list and 200 with a minted code respectively.
