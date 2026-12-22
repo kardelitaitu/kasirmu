@@ -2785,3 +2785,115 @@ fn a_three_exponent_refund_stays_in_minor_units_and_credits_stock() {
         "a sale refunded in full cannot be refunded again"
     );
 }
+
+// ── The partial branch of the recipe credit. The sibling test refunds a full
+//    line, which takes the FORWARD loop over every recorded deduction; a
+//    partial refund takes the REVERSE branch with `refund_qty × qty_per_unit`
+//    and nothing covered it. Also pins the no-phantom-dish property: the
+//    deduction JSON records the dish line even when the dish itself was never
+//    decremented (`tracks_inventory: false`), and crediting it would invent
+//    stock for a product whose stock is its recipe.
+
+#[test]
+fn partial_refund_of_a_recipe_sale_credits_only_the_refunded_units() {
+    let conn = fresh();
+    let s = store(&conn);
+    let default_loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+
+    let ing_id = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES (?1, 'ING-PARTIAL', 'Flour', 200, 'USD', 'retail')",
+        rusqlite::params![ing_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, 50)",
+        rusqlite::params![ing_id, default_loc],
+    )
+    .unwrap();
+
+    let dish_id = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES (?1, 'DISH-PARTIAL', 'Pizza', 1500, 'USD', 'restaurant')",
+        rusqlite::params![dish_id],
+    )
+    .unwrap();
+    s.set_recipe(
+        &dish_id,
+        &[crate::recipe::RecipeIngredientInput {
+            ingredient_product_id: ing_id.clone(),
+            quantity_required: 5,
+            unit: "pcs".to_string(),
+        }],
+    )
+    .unwrap();
+
+    let sale = make_single_line_sale("DISH-PARTIAL", 2, 1500);
+    s.complete_sale_deduction_with_locations(
+        &sale,
+        None,
+        &[crate::inventory::LocationId::from(default_loc)],
+        &tender(3000),
+        "cashier-1",
+        None,
+        &[],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sales SET status = 'completed' WHERE id = ?1",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+
+    let ing_qty = |sku_item: &str| -> i64 {
+        conn.query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = ?1 AND location_id = ?2",
+            rusqlite::params![sku_item, default_loc],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        ing_qty(&ing_id),
+        40,
+        "two dishes deduct ten ingredient units"
+    );
+
+    // ONE of the two dishes comes back: 5 ingredient units, not 10.
+    let refund = Refund::new(
+        &sale.id,
+        price(1500),
+        "one returned",
+        "",
+        "cashier-1",
+        vec![RefundLine::new(
+            &sale.lines[0].id,
+            "DISH-PARTIAL",
+            1,
+            price(1500),
+            price(1500),
+        )],
+    );
+    s.create_refund(&refund)
+        .expect("partial refund must succeed");
+
+    assert_eq!(
+        ing_qty(&ing_id),
+        45,
+        "a one-dish refund credits qty × qty_per_unit (5), not the whole line"
+    );
+
+    let dish_rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_summary WHERE item_id = ?1",
+            rusqlite::params![dish_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        dish_rows, 0,
+        "the dish tracks no stock of its own, so a refund must not mint a row for it"
+    );
+}
