@@ -8332,6 +8332,16 @@ clean.
 
 **Tests.** `pg_enabled_with_no_host_surfaces_a_status_error` (RED: `last_error: None`); `enabling_pg_sync_without_a_target_is_refused` (RED: `unwrap_err()` on `Ok`); `enabling_pg_sync_with_an_invalid_port_is_refused` (`abc`/`70000`/`0` refused; blank allowed; disabled saves unaffected). Sabotage (drop the guard call) → both bridge tests red. platform-sync 548 (including the new test) and bridge sync tests 42, clippy clean.
 
+## SETTINGS-SAVE-REFUSED-SYNC-LOOKS-PARTIAL-01 — a guaranteed-refused sync pair was sent and reported as a partial save (`FIXED 2026-12-22`, found 2026-12-22 round 56)
+
+**Symptom.** With sync enabled and the URL cleared, the Settings page's Save still fired the write. The backend refused it, and the fan-out counted that refusal among its failed tasks: a receipt edited in the same save reported `settings-save-partial` ("some changes could not be saved"), even though the receipt had saved — and nothing on screen named the URL.
+
+**Mechanism.** `useSettingsSave` built its task list from `planned` with no local validation, so the refused pair became a `rejected` task. The parallel `useDataSyncDraft` path had been trained by round 55; this fan-out is a second, independent writer.
+
+**Fix.** `plannedSync` is checked with the shared `syncTargetProblem` before the tasks are built; a refused pair is excluded from `toSend` (so it can never reach the IPC), counted as one failed attempt (so the outcome still says "not saved"), and reported with the specific `settings-sync-not-configured` message which takes precedence over the generic partial/failed toasts. The zero-task short-circuit now includes `!syncRefusal`, so a save whose ONLY change is a refused pair reports instead of silently returning.
+
+**Tests.** `useSettingsSave.test.tsx`: only-change refusal (no IPC, specific message), receipt+refusal (receipt saved, specific message, NOT `settings-save-partial`), snapshot left on the server value. Sabotage (send the pair again) turns all three red; vitest 45 across the three settings suites; eslint and `tsc --noEmit` clean.
+
 ## SYNC-SAVE-GENERIC-ERROR-HIDES-THE-REASON-01 — the Data Sync screen answered a known refusal with "save failed" (`FIXED 2026-12-22`, found 2026-12-22 round 55)
 
 **Symptom.** After round 52 the backend refuses `enabled = true` with a blank server URL, but the Data Sync screen's Save still round-tripped to the IPC and surfaced only the generic `settings-save-error` toast. The operator knew the save failed and nothing about which field it objected to — and the doomed write was sent regardless.
