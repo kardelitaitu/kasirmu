@@ -9381,6 +9381,25 @@ needs no change because the headline it already prints is now a real number.
 Sabotage: restoring the cross-currency sum (`breakdown.iter().map(total).sum()`) fails it with `left: 505000, right: 500000`.
 `kasirmu-bridge` **1640 passed / 0 failed**; clippy `--all-targets -D warnings` clean; `cargo fmt --check` clean.
 
+## `PAYMENT-SPLIT-NON-CASH-OVERAGE-01` — a card leg above the bill was recorded as takings (FIXED `fda2ec4fd`)
+
+`validate_payment_splits_cover_total` (both completion doors, `sales_checkout.rs:691` and
+`sales_lifecycle.rs:572`) accepted any over-collection: `sum >= total_minor`. Overpaying with
+cash is the change the cashier hands back, but overpaying with card is money taken twice — and
+nothing in the schema records a refund of the difference. The split row is written verbatim, and
+`close_shift` sums `payments` by tender into `expected_cash_minor`, so the drawer expectation
+included money the customer never parted with and the cashier was recorded short by the overage.
+
+The rule is now scoped to the only legitimate source of excess: `sum - total <= cash leg`, with
+the cash leg matching case-insensitively (the write lowercases the method, the validator receives
+whatever the caller sent). Bound to the sale total, not to the tender count.
+
+Evidence: `non_cash_tender_above_the_bill_is_refused` (red at `unwrap_err` on `Ok`), the
+counterpart `cash_tender_above_the_bill_is_allowed_so_change_can_be_given` (refusing it would
+break every round-note cash sale), and `mixed_tender_may_exceed_the_bill_only_by_its_cash_leg`
+(6000/5000 allowed via a 2000 cash leg, the boundary allowed, a card-carried 1500 excess refused).
+Full core lib **3838 passed**; bridge `complete_sale` and `checkout` filters green.
+
 ## `GIFT-CARD-TOPUP-IGNORES-EXPIRY-01` — an expired card accepted a top-up the redemption path would never release (FIXED `a44e83494`)
 
 Two money paths over one stored-value row answered the expiry question differently.
@@ -9478,3 +9497,24 @@ and `EodCurrencyTotal` gained `void_count` / `void_total_minor` (`#[serde(defaul
 and the USD slice carrying 7 000; sabotage (summing every void row into the headline) fails it with `left: 907000,
 right: 900000`. Core `sales::` 214 passed; bridge `history::` 22 passed; clippy `--all-targets -D warnings` clean;
 FULL workspace `nextest` **11 082 passed / 69 skipped**. UI type gained the two optional fields (`dfae1a3ce`).
+
+## `SHIFT-DRAWER-CURRENCY-MIX-01` — a shift that rang up two currencies reports one drawer total (OPEN 2026-12-23 round 87)
+
+**Measured.** One open shift, two completed cash sales (USD 5 000 minor, IDR 500 000 minor) with their `payments`
+rows (5 000 USD cash, 500 000 IDR cash) → `get_shift_report(...).payment_breakdown == [("cash", 505000)]` and
+`close_shift`'s drawer expectation sums the same way. `ShiftReport`/`ShiftPaymentBreakdown`
+(`crates/kasirmu-core/src/db/shifts.rs:652-659`) have no currency field, the payments query groups by `p.method`
+alone (`:443-464`), and `shifts` has no currency column either (`migrations/20261016_shifts_drop_cross_db_fks.sql:25-42`),
+so the drawer cannot tell the two apart.
+
+**Why it is not fixed here.** Every repair is a decision above the report:
+- add `shifts.currency` and filter the drawer to it (schema + open-shift callers + mobile/desktop forms), or
+- group by `(method, currency)` and carry the currency on the row (report + bridge + two screens + i18n), or
+- declare the product single-currency-per-shift and enforce it at sale time.
+
+Filtering by a guessed currency inside `get_shift_report` would hide real money, which is worse than the current
+mixture, so the code carries a doc-comment limitation (`get_shift_report`) pointing at this entry instead.
+
+**Contrast.** The EOD sheet went the other way in rounds 84-86 (`EOD-MIXED-CURRENCY-SUM-01`,
+`EOD-RECEIVABLE-CURRENCY-MIX-01`, `EOD-VOID-CURRENCY-MIX-01`) because a report *can* pick a headline currency and
+expose the rest; a cash drawer cannot — it is one physical box, which is exactly why the fix needs policy first.
