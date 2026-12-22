@@ -249,6 +249,8 @@ fn eod_report_debug() {
         receivable_collections_count: 2,
         receivable_collections_total: 100000,
         receivable_breakdown: vec![],
+        totals_by_currency: vec![],
+        mixed_currency: false,
     };
     let d = format!("{report:?}");
     assert!(d.contains("100"));
@@ -278,6 +280,14 @@ fn eod_report_serialize() {
             count: 1,
             total: 50000,
         }],
+        totals_by_currency: vec![EodCurrencyTotal {
+            currency: "USD".into(),
+            sale_count: 50,
+            total_minor: 250000,
+            discount_count: 5,
+            discount_total_minor: 10000,
+        }],
+        mixed_currency: false,
     };
     let json = serde_json::to_value(&report).unwrap();
     assert_eq!(json["total_sales"], 50);
@@ -285,6 +295,8 @@ fn eod_report_serialize() {
     assert_eq!(json["receivable_collections_count"], 1);
     assert_eq!(json["receivable_collections_total"], 50000);
     assert!(!json["payment_breakdown"].as_array().unwrap().is_empty());
+    assert_eq!(json["mixed_currency"], false);
+    assert_eq!(json["totals_by_currency"][0]["currency"], "USD");
 }
 
 // ── Session token rejection tests ─────────────────────────────────
@@ -403,6 +415,70 @@ fn eod_report_reconciles_on_a_refund_and_void_fixture() {
         report.discount_total,
         report.total_revenue
     );
+}
+
+/// EOD-MIXED-CURRENCY-SUM-01. A business day can hold sales in more than one
+/// currency (the hourly export grew a currency column precisely because it can),
+/// and `build_eod_report` used to add every completed sale's `total_minor`
+/// together and label the sum with whichever currency came first — a number
+/// true in no currency (measured: USD 5 000 + IDR 500 000 reported as
+/// `currency: "USD", total_revenue: 505 000`). The headline figures must
+/// describe ONE currency, with every currency's own slice exposed beside them.
+#[test]
+fn eod_report_does_not_sum_across_currencies() {
+    let conn = crate::testing::temp_conn();
+
+    let sale = |currency: &str, total: i64, method: &str| {
+        conn.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, 'completed', ?4, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            rusqlite::params![uuid::Uuid::now_v7().to_string(), total, currency, method],
+        )
+        .expect("seed sale");
+    };
+    // 5 000 minor in USD is $50.00; 500 000 minor in IDR is Rp 500 000.
+    sale("USD", 5_000, "cash");
+    sale("IDR", 500_000, "cash");
+
+    let report = build_eod_report(&conn).expect("EOD report");
+
+    assert!(
+        report.mixed_currency,
+        "a two-currency day must announce itself"
+    );
+    let mut codes: Vec<&str> = report
+        .totals_by_currency
+        .iter()
+        .map(|t| t.currency.as_str())
+        .collect();
+    codes.sort_unstable();
+    assert_eq!(codes, vec!["IDR", "USD"], "both slices are exposed");
+
+    // The headline is the currency that carries the day's money, and its total
+    // is that currency's alone — never 505 000 of nothing.
+    assert_eq!(report.currency, "IDR");
+    assert_eq!(
+        report.total_revenue, 500_000,
+        "the IDR slice, not USD + IDR minor units"
+    );
+    assert_eq!(report.total_sales, 1, "one IDR sale, not both");
+    let paid: i64 = report.payment_breakdown.iter().map(|p| p.total).sum();
+    assert_eq!(
+        paid, report.total_revenue,
+        "breakdown agrees with the headline"
+    );
+    assert!(
+        report.payment_breakdown.iter().all(|p| p.total != 5_000),
+        "the USD slice must not leak into the IDR breakdown"
+    );
+
+    // And the USD money is still on the sheet, in its own slice.
+    let usd = report
+        .totals_by_currency
+        .iter()
+        .find(|t| t.currency == "USD")
+        .expect("USD slice");
+    assert_eq!((usd.sale_count, usd.total_minor), (1, 5_000));
 }
 
 #[test]

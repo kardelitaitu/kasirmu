@@ -934,6 +934,23 @@ export interface EodReport {
   receivable_collections_count?: number;
   receivable_collections_total?: number;
   receivable_breakdown?: PaymentBreakdown[];
+  /**
+   * One slice per currency traded that day, largest first. The totals above
+   * describe `currency` only — never a sum of different currencies
+   * (EOD-MIXED-CURRENCY-SUM-01). Absent on older backends.
+   */
+  totals_by_currency?: EodCurrencyTotal[];
+  /** True when the day held completed sales in more than one currency. */
+  mixed_currency?: boolean;
+}
+
+/** One currency's slice of an EOD report. */
+export interface EodCurrencyTotal {
+  currency: string;
+  sale_count: number;
+  total_minor: number;
+  discount_count: number;
+  discount_total_minor: number;
 }
 
 /** Export the daily sales summary. */
