@@ -5986,3 +5986,19 @@ the PG twin (column altered to INTEGER); controlled RED showed both returned an 
 -p kasirmu-cloud --all-targets` finished; rustfmt clean.
 
 **Commit:** `915247b83` — fix(sync): fail the product snapshot when an optional column cannot be decoded (3 files, +109/−2).
+
+## 2026-12-22 — SHIFT-USERCHECK-FAILOPEN-01: `open_shift` failed closed on a users-table read error
+
+**Problem:** `open_shift` read `SELECT EXISTS(SELECT 1 FROM users LIMIT 1)` with `.unwrap_or(false)`. A failed read became
+`users_present = false`, which the code interprets as store-scoped mode, so the local `is_active` guard was skipped and a
+deactivated user could open a shift.
+
+**Solution:** the `users_present` query propagates with `?`; only a successful query can skip the guard.
+
+**Tests:** `open_shift_propagates_a_users_table_read_failure` renames `users` and requires `CoreError::Db` with no shift row;
+controlled RED showed the old body opened the shift for `user-ghost`.
+
+**Verification:** shifts tests 38 passed; `cargo check -p kasirmu-core --all-targets` finished; rustfmt clean;
+`verify-core-size.py` 41630/41631.
+
+**Commit:** `b13452228` — fix(shifts): fail open_shift when the local users read fails (2 files, +39/−5).

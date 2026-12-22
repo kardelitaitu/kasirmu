@@ -6282,3 +6282,13 @@ Consequence on a real tablet: the command reports an identity the device never p
 **Proven** ([sync_store_tests.rs](apps/cloud-server/src/sync_store_tests.rs):3213, `:3247`): `sqlite_snapshot_fails_when_an_optional_product_column_cannot_be_decoded` stores `x'FF'` in `barcode` (SQLite keeps it a BLOB, so `Option<String>` fails) and requires `snapshot_all` to be `Err`; `pg_integration_snapshot_fails_when_an_optional_product_column_cannot_be_decoded` alters `products.barcode` to `INTEGER` in a throwaway database and requires the same. Controlled RED: both returned `(products, [], [])` with the `barcode` key absent — the exact silent omission.
 
 **Verification.** `cargo test -p kasirmu-cloud --bin kasirmu-cloud --features pg-tests -- snapshot_fails_when_an_optional_product_column` → 2 passed; full `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 430 passed / 0 failed / 46 ignored; `cargo check -p kasirmu-cloud --all-targets` finished; `rustfmt --edition 2024 --check` clean on all three files.
+
+## SHIFT-USERCHECK-FAILOPEN-01 — `open_shift` skipped the is_active guard when the local users read failed (`CLOSED 2026-12-22`, landed in `b13452228`, added 2026-12-22 round 30)
+
+**Defect.** `Store::open_shift` ([shifts.rs](crates/kasirmu-core/src/db/shifts.rs)) decided whether to run its local `is_active` guard with `SELECT EXISTS(SELECT 1 FROM users LIMIT 1)` and `.unwrap_or(false)` (pre-fix `:65-69`). A failed read — missing table, corrupt page, locked DB — was collapsed into `users_present = false`, the branch treated as "store-scoped DB, authorization was upstream", and the `is_active` check was skipped entirely, allowing a shift to be opened by a deactivated user. The empty table (store-scoped mode, ADR #4/#35) and a failed read are different facts and must not share one value.
+
+**Fix.** The `users_present` read propagates the error with `?`; only a successful query can decide to skip the guard, and a failed query fails the open before any shift row is written ([shifts.rs](crates/kasirmu-core/src/db/shifts.rs):70-73).
+
+**Proven** ([shifts_tests.rs](crates/kasirmu-core/src/db/shifts_tests.rs):58): `open_shift_propagates_a_users_table_read_failure` renames `users` to `users_away` and requires `open_shift` to return `CoreError::Db` and leave no shift row. Controlled RED against the old `.unwrap_or(false)`: the open succeeded and returned `Ok(Shift { user_id: "user-ghost", .. })`.
+
+**Verification.** `cargo test -p kasirmu-core --lib -- shifts::tests` → 38 passed / 0 failed; `cargo check -p kasirmu-core --all-targets` finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` 41630/41631, longest 864.
