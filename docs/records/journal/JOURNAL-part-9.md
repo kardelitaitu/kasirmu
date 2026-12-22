@@ -6273,3 +6273,18 @@ The typed producer already got this right — `platform/sync/src/pg_transport.rs
 **Durable guard:** `sqlite_tax_rate_projection_carries_every_contract_field` derives the expected key set from `platform_sync::transport::SnapshotTaxRate` (serialized) and compares it to what the projection emits. Detector proven by renaming the key: `projection drifted from the wire contract: missing ["rounding_mode"], unexpected [...]`, then restored. Commit `7053d61cd`.
 
 **Remaining risks / follow-ups:** the PostgreSQL half of the fix is compile-verified only (the PG integration tests are gated on `OZ_TEST_PG_URL`), and the guard covers the SQLite producer — extending it to `pg_snapshot_tax_rates` needs a live PG and belongs with that lane.
+
+### Round 80 — making the class mechanical, and two things that looked green
+
+Round 79 fixed one column. This round asked whether the *class* had other instances, and answered it three ways: both ends of the contract (core `Snapshot*` vs `platform_sync::transport::Snapshot*` — 17/17, 12/12, 7/7, no field on one side alone), both producers (the SQLite and PG optional-key tables are identical, seven pairs each), and the users section (7 keys, no `pin_hash` — SYNC-06 holds at the producer). No second instance.
+
+So the deliverable became the guard instead: product and user key-set tests derived from the typed structs, with the round-79 tax guard refactored onto the same `keys_of` / `assert_key_sets_match` helpers. Proven by mutation — deleting the `("store_id", "store_id")` pair fails with `product projection drifted from the wire contract: missing ["store_id"], unexpected []`.
+
+**Two process lessons, both cheap to state and expensive to learn:**
+
+1. **A scripted edit can delete tests and still compile.** Slicing from one marker to the next to refactor the tax guard removed the two tests written minutes earlier; the build stayed green and only the *count* moved. Run the test filter immediately after a scripted edit.
+2. **`0 findings` is not `correct`.** My 163 added lines moved `pg_integration_conflict_detection_end_to_end` from `sync_store_tests.rs:1608` to `:1734`; `scripts/check.sh:565` still said `:1608`, which now holds a different test. The citation gate checks that a target line is non-blank, not that it is the right line — so it passed. Re-pointed in `1b796ddea`.
+
+**Commits:** `461ec7af2` — test(cloud): pin every snapshot section to the wire contract's key set (+163/−37); `1b796ddea` — docs(checks): re-point the conflict-detection citation to its real line. Suite 433 passed / 0 failed; clippy `-D warnings` clean; `rustfmt --edition 2024 --check` clean.
+
+**Observed, not fixed:** the cloud envelope carries no `version`, while `platform/sync` defines `SNAPSHOT_SCHEMA_VERSION` and its importer refuses a newer payload (`platform/sync/src/lib.rs:504`). The core pull cannot refuse one. Nothing misbehaves today because the server sends no version — it will matter at the first schema bump.

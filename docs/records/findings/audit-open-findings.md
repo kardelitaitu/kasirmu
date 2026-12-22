@@ -6589,3 +6589,24 @@ This is the exact failure D64 binding condition (a) was written to prevent, in t
 **Durable guard (built, second commit).** `sqlite_tax_rate_projection_carries_every_contract_field` (`apps/cloud-server/src/sync_store_tests.rs`, landed in `7053d61cd`) serializes a `platform_sync::transport::SnapshotTaxRate` and asserts the projection's emitted key set equals the contract's — no missing key, no unexpected one. **Detector proven**: renaming the emitted `rounding_mode` key made it fail with `projection drifted from the wire contract: missing ["rounding_mode"], unexpected ["rounding_mode_REMOVED_FOR_DETECTOR_PROOF"]`; restored, it passes. The PG projection is not covered by this test (its keys are compared by eye against the SQLite twin, and the PG integration test is env-gated) — the guard protects the SQLite producer and the shared contract.
 
 **Remaining risk.** The client still *forbids* nothing about a payload that omits `rounding_mode`, and the PG projection's key set is only pinned transitively (same author, same commit, no test). Extending the guard to `pg_snapshot_tax_rates` needs a PG connection, so it belongs with the PG integration lane rather than here.
+
+### Envelope-wide coverage (round 80, `461ec7af2` + `1b796ddea`)
+
+Round 79 fixed the instance; round 80 made the class mechanical. All three snapshot sections are now pinned to the wire contract: `sqlite_product_projection_carries_every_contract_field`, `sqlite_user_projection_carries_every_contract_field`, and the round-79 tax guard refactored onto the same helpers (`keys_of`, `assert_key_sets_match`). Each derives the expected key set by serializing `platform_sync::transport::*` rather than by typing names out, so a contract field with no producer fails the test.
+
+**Both detectors were proven by mutation.** Renaming the emitted `rounding_mode` key (round 79) and deleting the `("store_id", "store_id")` pair from the product table (round 80) each produced a failure naming the exact drift: `missing ["rounding_mode"], unexpected [...]` and `missing ["store_id"], unexpected []`.
+
+**Measurements taken this round, so nobody repeats them by hand:**
+
+| Check | Result |
+|---|---|
+| `SnapshotProduct` / `SnapshotTaxRate` / `SnapshotUser` — core end vs typed end | 17/17, 12/12, 7/7, no field on either side alone |
+| `sqlite_snapshot_products` vs `pg_snapshot_products` optional-key table | 7 pairs each, identical |
+| `sqlite_snapshot_users` vs `pg_snapshot_users` | 7 keys each, no `pin_hash` (SYNC-06 holds at the producer) |
+
+**Two process findings, both recorded because they cost time:**
+
+1. A scripted text edit that sliced from one marker to another deleted the two tests it was meant to refactor around, and the suite still compiled — the loss was visible only in the *count*. The check is to run the test filter immediately after a scripted edit, not after the next few steps.
+2. `check-comment-citations.mjs` reported **0 findings while a coordinate had drifted**: my 163 added lines moved `pg_integration_conflict_detection_end_to_end` from `sync_store_tests.rs:1608` to `:1734`, and `scripts/check.sh:565` still named `:1608` — a line that exists and holds *different* code. The gate checks that a target line is non-blank, not that it is the right line. Re-pointed in `1b796ddea`.
+
+**Observation, not yet a defect.** The cloud envelope is `{"products", "tax_rates", "users"}` with no `version` key, while `platform/sync` defines `SNAPSHOT_SCHEMA_VERSION` and its importer refuses a payload newer than it (`platform/sync/src/lib.rs:504`). The core pull path (`crates/kasirmu-core/src/sync_pull.rs`) has no version field and therefore cannot refuse a future payload; today the server sends none, so nothing misbehaves. Recorded for whoever introduces the first schema bump.

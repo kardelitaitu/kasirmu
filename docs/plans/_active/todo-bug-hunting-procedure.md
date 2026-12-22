@@ -3202,3 +3202,15 @@ resolve, resolved", which is a floor, not a certificate.
 **Guard.** Built in the same round rather than recorded for later: `sqlite_tax_rate_projection_carries_every_contract_field` compares the projection's emitted keys to a serialized `platform_sync::transport::SnapshotTaxRate`, and was proven by renaming the key (Red: `missing ["rounding_mode"], unexpected [...]`). Commit `7053d61cd`; suite 431 passed / 0 failed.
 
 **Next unit.** Extending the key-set guard to `pg_snapshot_tax_rates` needs a live PostgreSQL (the PG lane, gated on `OZ_TEST_PG_URL`). Otherwise the register's `TOP-PIN-01` still needs the owner's ruling before any code moves, and the desktop/mobile `commands/updater.rs` pair has not been read as twins.
+
+### Round 80 (executed 2026-12-22) — the class, not the instance: every snapshot section pinned to the wire contract
+
+**Harvest.** Round 79 named the durable guard as the next unit. Before building it, the class was measured three ways: both ends of the contract (`core::sync_pull::Snapshot*` vs `platform_sync::transport::Snapshot*` — 17/17 products, 12/12 tax rates, 7/7 users, no field on one side alone), both producers (SQLite and PG optional-key tables identical, seven pairs), and the users section (7 keys, no `pin_hash`). No second instance of the dropped-column defect exists.
+
+**Green.** Product and user key-set tests added, deriving the expected set by serializing the typed structs; the round-79 tax guard refactored onto shared `keys_of` / `assert_key_sets_match` helpers. Detector proven by mutation: deleting the `("store_id", "store_id")` pair fails with `missing ["store_id"], unexpected []`.
+
+**Verify.** 433 passed / 0 failed; scoped clippy `-D warnings` clean; `rustfmt --edition 2024 --check` clean.
+
+**Commits.** `461ec7af2` — test(cloud): pin every snapshot section to the wire contract's key set (+163/−37). `1b796ddea` — docs(checks): re-point the conflict-detection citation my added lines had shifted (`:1608` → `:1734`; the gate passed on the stale coordinate because a non-blank line is all it checks).
+
+**Next unit.** `TOP-PIN-01` still needs the owner's ruling. Otherwise the desktop/mobile `commands/updater.rs` pair has not been read as twins, and the typed importer's `SNAPSHOT_SCHEMA_VERSION` check has no counterpart on the core pull path (recorded as an observation, not yet a defect).
