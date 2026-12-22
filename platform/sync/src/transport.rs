@@ -177,7 +177,7 @@ pub struct SnapshotTaxRate {
     /// hand-built payload, and defaulting to `false` would be a MONEY bug, not an
     /// absence: `is_inclusive = false` means "tax added on top", so a rate that
     /// arrived without the key would price every line differently, and the upsert
-    /// (`lib.rs:426`) OVERWRITES the stored value with it. Rejecting the payload
+    /// (`lib.rs:655-658`) OVERWRITES the stored value with it. Rejecting the payload
     /// dead-letters it for an operator instead. (`groundwork` — the same
     /// `#[serde(default)]`-on-a-required-field shape as the `qty` defect fixed in
     /// `f2530fbd4`.)

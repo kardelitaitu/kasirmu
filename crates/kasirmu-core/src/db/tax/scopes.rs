@@ -450,7 +450,7 @@ impl Store<'_> {
     // than left to mislead: the authoring doors landed
     // ([`Self::create_tax_rate_scoped`] / [`Self::update_tax_rate_scoped`]), and
     // [`Store::resolve_tax_rate_for_location`] is now the sale path's own
-    // level-3 lookup (`db/sales_tax.rs:577`, documented at `:487`). Writes to
+    // level-3 lookup (`db/sales_tax.rs:604`, documented at `:508`). Writes to
     // the window columns also arrive through `sync_pull`. What that old note
     // was protecting against is still true and still the reason resolution is
     // centralised here: one resolver, so the sale, the authoring UI and the

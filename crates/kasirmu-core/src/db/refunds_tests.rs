@@ -1432,7 +1432,7 @@ fn create_refund_quantity_bound_is_per_line_not_per_sale() {
 // exists. refund_lines.sale_line_id carries NO foreign key
 // (migrations/20260813_init.sql:537-539), so a bogus id inserts cleanly, and a
 // legacy or imported sale — create_sale never writes deduction_locations
-// (sales_lifecycle.rs:527-531) — routes restoration to
+// (sales_crud.rs:150-156) — routes restoration to
 // credit_refund_to_default_location, which credited refund_line.qty with
 // neither a per-line nor a cumulative bound. The money cap cannot see it
 // either: it folds the CALLER-SUPPLIED line total, so a refund priced at zero

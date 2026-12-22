@@ -828,7 +828,7 @@ fn void_sale_refuses_a_second_void_and_writes_no_extra_audit_row() {
 fn count_void_audit_rows(s: &Store, sale_id: &str) -> i64 {
     s.conn
         .query_row(
-            // The action string is `sale.void` (sales_lifecycle.rs:924), not `void`: a
+            // The action string is `sale.void` (sales_lifecycle.rs:964), not `void`: a
             // first draft used the latter and read 0, which the liveness assertion below
             // is what caught.
             "SELECT COUNT(*) FROM audit_log WHERE target_id = ?1 AND action = 'sale.void'",

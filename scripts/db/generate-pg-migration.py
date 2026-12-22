@@ -468,7 +468,7 @@ UPDATE shifts
     },
     # C46 — 20260910_memo_child_tenant_id.sql. RANK 1 of the six: this is the
     # only one with a LIVE PostgreSQL writer of the affected rows.
-    # `crates/kasirmu-api/src/pg/memos.rs:238` INSERTs into memo_recipients (the
+    # `crates/kasirmu-api/src/pg/memos.rs:241` INSERTs into memo_recipients (the
     # memo fan-out), and the migration text itself says the tenant_id
     # denormalization exists so those tables "can be tenant-filtered by
     # predicate (SQLite) and covered by RLS (Postgres)" — memo_recipients IS
