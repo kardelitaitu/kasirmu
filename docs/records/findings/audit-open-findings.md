@@ -6527,3 +6527,19 @@ Consequence on a real tablet: the command reports an identity the device never p
 **Evidence.** Worktree census: citations 1388 → 1381, unresolved 137 → 117, exempt 157 → 160, **findings 7 → 0** (all repaired, none suppressed). Baseline `137 → 117` (79 ambiguous basename / 38 no-such-file). At `3ed726e1f`: gate exit 0 and silent; `check-cite-lines.py` clean; `check-docs-budget.py` OK. 17 files, +25/−26, comments and doc-strings only.
 
 **Remaining risk / follow-up:** 117 remain ungraded and could hide the same class. The 79 ambiguous basenames need per-citation human judgement; the ratchet stops the population growing meanwhile.
+
+## CITE-AMBIGUOUS-HEURISTIC-01 — the ambiguous-basename bucket cannot be cleared by rule: heuristics measured and rejected (`MEASURED 2026-12-22`, landed in `1f6e2902f`, added 2026-12-22 round 77; not a defect — a dead end worth not repeating)
+
+**What was tried, and the numbers.** Three rules that looked capable of clearing part of the 79 ambiguous-basename citations, each measured against the live tree before any edit:
+
+| Rule | Candidates | Verified correct |
+|---|---|---|
+| unique candidate in the citing file's own directory | 2 of 86 cites | 1 (and 1 wrong: `pos/checkout.rs` from `crates/kasirmu-core/src/db/` matched `sales_checkout.rs`, not the bridge's `pos/checkout.rs`) |
+| unique candidate in the citing file's crate | 10 | **1** — `customers.rs:400` → `crates/kasirmu-core/src/db/customers.rs:400`, which really is `UPDATE customers SET total_spent_minor = MAX(total_spent_minor - ?1, 0)` |
+| repo-wide unique path suffix | 0 | — `pos/checkout.rs` exists in both `crates/kasirmu-bridge/src/pos/` and `apps/mobile-tauri/src/commands/pos/`, so the ambiguity is genuine |
+
+**Why the result matters.** Round 76 showed that making a citation resolvable can expose a wrong coordinate; this round shows the converse — prefixing on a heuristic can *manufacture* one. Six of seven plausible same-crate matches were the wrong file, so a rule-driven sweep would have replaced an ungraded-but-visible ambiguity with a graded-but-wrong coordinate, which is strictly worse than leaving it.
+
+**Outcome.** Only the verified case was fixed (`crates/kasirmu-core/tests/integration/loyalty.rs:532` → `crates/kasirmu-core/src/db/customers.rs:400`), baseline `117 → 116`, and the rejection is written beside `UNRESOLVED_BASELINE` so the next round does not re-propose the rule. At `1f6e2902f`: gate exit 0 and silent; self-test 21/21.
+
+**Remaining risk / follow-up:** 116 citations stay ungraded. Clearing them is a reading task (which `lib.rs` did this comment mean?), not a gate task — and the ratchet keeps the population from growing while that reading happens.

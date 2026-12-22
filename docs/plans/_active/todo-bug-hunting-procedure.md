@@ -3158,3 +3158,17 @@ resolve, resolved", which is a floor, not a certificate.
 **Commit.** `3ed726e1f` — docs(cites): qualify 20 single-referent citations and drop 7 dead coordinates (17 files, +25/−26).
 
 **Next unit.** The 79 ambiguous basenames cannot be regex-fixed — each needs a judgement about which `lib.rs`/`state.rs` was meant. Cheapest first: the ones whose citing file is IN the same directory as exactly one candidate (e.g. `crates/kasirmu-core/src/db/*` citing `state.rs`), where the local sibling is almost certainly the referent.
+
+### Round 77 (executed 2026-12-22) — the heuristic dead end, measured: 1 of 6 same-crate candidates was right
+
+**Harvest.** Round 76's next unit: clear part of the 79 ambiguous basenames by rule (same directory, then same crate, then unique suffix).
+
+**Red / rejected.** Same-directory: 2 hits, 1 wrong. Same-crate: 10 hits, **1 verified** — the other nine failed on content (`migrations.rs:507-511` holds a migration literal, not the `default-warehouse` seed; `edc.rs:336` is past EOF). Suffix: **0**, because `pos/checkout.rs` exists in both the bridge and the tablet app. The rule is rejected on evidence rather than shipped: prefixing on a heuristic would replace a visible ambiguity with an invisible error.
+
+**Green.** The one verified case: `crates/kasirmu-core/tests/integration/loyalty.rs:532` → `crates/kasirmu-core/src/db/customers.rs:400` (the `MAX(total_spent_minor - ?1, 0)` floor). Baseline `117 → 116`, and the rejection is recorded beside `UNRESOLVED_BASELINE` so no later round re-proposes it.
+
+**Verify.** Worktree census `unresolved 116, findings 0`; at `1f6e2902f` gate exit 0 and silent; self-test 21/21.
+
+**Commit.** `1f6e2902f` — docs(cites): qualify the customers balance-floor citation and record the heuristic dead end (2 files, +10/−4).
+
+**Next unit — pivot off citations.** The citation thread has hit its floor for machine work: 116 rows that need a human read of which same-named file was meant, and a ratchet holding them. The hunt returns to product code, in this order: (1) the mobile/desktop `setup_lan.rs` pair, which carry 13 and 12 ignored `let _ =` results respectively and implement the same protocol twice — a divergence there is a LAN pairing defect, and the pair is testable from the Rust side; (2) `apps/mobile-tauri/src/commands/updater.rs`'s ignored flush before a Range resume (the digest check covers it, but a resume from a wrong offset is worth a Red test); (3) the register's `TOP-PIN-01`, which is owner-gated and must not be started without a ruling.

@@ -6198,3 +6198,22 @@ The banner also stopped being hand-maintained: `selfTest()` now prints its own r
 **Commit:** `3ed726e1f` — docs(cites): qualify 20 single-referent citations and drop 7 dead coordinates.
 
 **Remaining risks / follow-ups:** the 117 still hide any wrong coordinate among them. The 79 ambiguous basenames are the largest unexamined group, and the only way to shrink it is per-citation human judgement about which `lib.rs` was meant — the ratchet keeps the population from growing while that happens.
+
+## 2026-12-22 — CITE-AMBIGUOUS-HEURISTIC-01: the machine-clearable slice of the ambiguous bucket was measured and does not exist
+
+**Problem.** Round 76's next unit proposed clearing part of the 79 ambiguous-basename citations mechanically: cites whose citing file sits next to exactly one candidate, or whose target path has a unique repo-wide suffix. Both rules were cheap to test, so they were measured before any edit.
+
+**Measured.**
+- **Same-directory rule:** 2 of 86 non-fixture citations qualified. One was right by accident (`bundles.rs` → `product_bundles.rs`), one was wrong (`pos/checkout.rs` cited from `crates/kasirmu-core/src/db/` matched `sales_checkout.rs`; the real referent is the bridge's `pos/checkout.rs`).
+- **Same-crate rule:** 10 candidates, of which **1 verified** after reading both lines. `customers.rs:400` → `crates/kasirmu-core/src/db/customers.rs:400` really is `UPDATE customers SET total_spent_minor = MAX(total_spent_minor - ?1, 0)`, exactly what the cite claims. The other nine failed on content: `migrations.rs:507-511` was cited for the `default-warehouse` seed but holds a migration literal; `edc.rs:336` is past a file's EOF; `db_tests.rs:377-380` and `sales_tests.rs:4281` are unrelated assertions; two cited a `commands/memo.rs` the bridge does not have.
+- **Suffix rule:** **0**. `pos/checkout.rs` is not unique anywhere — the same path exists in `crates/kasirmu-bridge/src/pos/` and `apps/mobile-tauri/src/commands/pos/`, so the ambiguity is real, not a resolution bug.
+
+**Conclusion.** The 116 remaining cannot be cleared by rule. Six of seven plausible same-crate matches were the wrong file, which is the opposite of the round-6 outcome and the reason the rule is being rejected rather than shipped: prefixing on a heuristic would have replaced an ungraded-but-visible ambiguity with a graded-but-wrong coordinate, which is worse.
+
+**The one real fix landed:** `crates/kasirmu-core/tests/integration/loyalty.rs:532` now cites `crates/kasirmu-core/src/db/customers.rs:400`; baseline `117 → 116`.
+
+**Verification.** Worktree census after the fix: `unresolved 116, findings 0`. At `1f6e2902f`: gate exit 0 and silent, "1,381 comment citation(s) … (160 historical, 116 unresolvable)"; self-test 21/21. The rejection is recorded in the checker beside `UNRESOLVED_BASELINE` so the next round reads it before proposing the same rule.
+
+**Commit:** `1f6e2902f` — docs(cites): qualify the customers balance-floor citation and record the heuristic dead end.
+
+**Remaining risks / follow-ups:** the citation thread has reached its floor for machine work. The ratchet holds the population at 116; clearing further needs per-citation human judgement about which same-named file a comment meant, which is a reading task, not a gate task.
