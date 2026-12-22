@@ -8310,6 +8310,16 @@ clean.
 
 **Residual.** The screen surfaces only the generic `settings-save-error` toast — a specific message needs a new FTL string, deferred while the freeze window is open.
 
+## TABLET-ENABLE-SYNC-WITHOUT-URL-01 — the tablet could still enable sync with no server (`FIXED 2026-12-22`, found 2026-12-22 round 53)
+
+**Symptom.** Round 52 refused `enabled = true` with a blank/unusable URL in the bridge (desktop path). The tablet shell keeps its own copy of the sync-settings writer, so the same save — clear the URL, leave Enable on — still persisted the contradictory pair there, and every daemon tick skipped for lack of a target while the screen reported sync on.
+
+**Mechanism.** `apps/mobile-tauri/src/commands/sync.rs::update_sync_settings_data` duplicates the bridge writer with no cross-field rule; the two shells already share a struct-shape pin (`update_sync_settings_wire_keys_match_bridge_twin`) but not the save rule.
+
+**Fix.** The rule lives once: `kasirmu_bridge::sync::validate_sync_target` is now public, and the tablet command calls it before opening its transaction (`BridgeError` → `AppError::Invalid`). Two copies of a rule drift; one copy cannot.
+
+**Tests.** Tablet twins of the desktop guards: `update_sync_settings_data_refuses_enabling_without_a_server_url` (RED: `unwrap_err()` on `Ok`; old URL + disabled flag survive) and `update_sync_settings_data_refuses_enabling_with_an_unusable_url` (schemeless / whitespace / `ftp://` refused; the same value saves while disabled). Bridge sync tests 40, tablet settings tests 6, clippy clean.
+
 ## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
 
 **Found:** 2026-12-23, round 107, by a subagent auditing the report money path, then proven RED.
