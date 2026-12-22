@@ -6675,3 +6675,16 @@ Two things this round is worth remembering for:
 ## 2026-12-22 — CLI-EXPORT-SELF-TARGET-01
 
 **Export overwrote the live store.** `kasir --db live.db export -o live.db` truncated the SQLite database with the encrypted package and exited 0; the next command failed with "file is not a database". The export now refuses an output that canonicalizes to the live database before reading anything. RED: test returned `Ok` after overwriting; GREEN 192/192. Commit `feb022546`.
+
+## Round 103 (2026-12-23, ~00:08 +07) — a rule the money path never applies
+
+Hunted the receipt's remaining money inputs and found a "declared but unenforced" one:
+`STATUTORY-ROUNDING-DECLARED-NOT-APPLIED-01`. `regional.rs:727` puts `statutory_rounding` on the active market
+profile, parses it at `:800-802`, and the receipt path carries it all the way to `receipt_format.rs:183` and the
+custom-template config map (`receipt_formats.rs:303-304`) — while the built-in renderer
+(`crates/kasirmu-hal/src/drivers/receipt.rs`) has ZERO references to it and no total anywhere is adjusted for it.
+The per-line tax policy at `checkout.rs:499,883` is a different knob.
+
+Left OPEN on purpose: applying it changes printed totals, tendered/change, receivables and every downstream sum
+(money semantics, owner's call), while removing it deletes a compliance claim. Recorded with the negative
+evidence so nobody assumes a rounded total because the profile said so.

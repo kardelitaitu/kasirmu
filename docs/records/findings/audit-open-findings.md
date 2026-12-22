@@ -7482,6 +7482,40 @@ can print and a decision about what a partially paid COMPLETED sale even means (
 uses `outstandingBalance` for its own case). Pinned by characterisation instead:
 `completedSale.test.ts`, `CHARACTERISES the payment trust boundary …`.
 
+## `STATUTORY-ROUNDING-DECLARED-NOT-APPLIED-01` — the market profile's rounding rule is carried to paper and never applied (OPEN, found 2026-12-23 round 103)
+
+**Where.** `crates/kasirmu-core/src/regional.rs:727` declares `statutory_rounding: RoundingMode` on the active
+market profile, parsed at `:800-802` (`"truncate"` → `Truncate`, anything else → `HalfUp`) and assembled at
+`:852`. From there it is carried, never used:
+
+- `crates/kasirmu-core/src/db/receipt_formats.rs:303-304` injects it into the custom-template config map, so a
+  Lua/HTML template can PRINT the mode name;
+- `crates/kasirmu-bridge/src/receipt_format.rs:183,213` copies it into the print header;
+- `ui/src/features/sales/PaymentModal.tsx:2300` and `ui/src/features/sales/payment/completedSale.ts:260` pass it
+  from the profile into the receipt args.
+
+**The negative evidence, which is the finding.** `crates/kasirmu-hal/src/drivers/receipt.rs` — the renderer that
+produces the built-in receipt — contains ZERO occurrences of `statutory` (measured 2026-12-23). No total is
+adjusted anywhere: the only rounding reads on the checkout path are
+`kasirmu_core::Settings::get_tax_rounding_mode(&db)` at `crates/kasirmu-bridge/src/pos/checkout.rs:499,883`,
+which feed `compute_line_tax`'s per-line tax policy (`crates/kasirmu-core/src/db/sales.rs:713-745`) — a different
+knob with a different purpose. The UI never rounds a payable total either (`grep -n "roundTo\|Math.round(.*100"`
+over `ui/src` returns only percentage-display rounding).
+
+**Why it matters.** A market whose regulation requires the payable to be rounded (an IDR total to a 100-rupiah
+step, a MYR total to 5 sen) gets neither the rounded total nor any sign that the rule was skipped — and a custom
+template can print the mode name beside an unrounded amount, which asserts compliance the system did not perform.
+This is the "declared but unenforced" class: the data model promises a behaviour the money path does not have.
+
+**Why it is not fixed here.** Two different repairs, and the choice is the owner's:
+- apply it at checkout, which changes the printed total, the tendered/change arithmetic, the receivable amount and
+  every downstream sum — a money-semantics change, not a defect patch;
+- stop carrying it (remove the field from the receipt args and the template map), which removes a claim rather
+  than adding behaviour.
+
+Until one of those lands, the truthful reading is that `statutory_rounding` is display metadata. Recorded so the
+next reader does not assume the total on the paper was rounded because the profile said so.
+
 ## PROMO-CLAMP-CEILING — a promotion cannot drive the payable total below zero (`VERIFIED 2026-12-22`, added 2026-12-22 round 30)
 
 **Status: VERIFIED, no defect.**

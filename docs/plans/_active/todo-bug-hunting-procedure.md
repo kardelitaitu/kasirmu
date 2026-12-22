@@ -3510,3 +3510,13 @@ edit displaced were re-pointed.
 Next unit: `RECEIPT-UNVERIFIED-PAYMENTS-01` is the last OPEN receipt finding. The piece it needs is a
 decision, not a mechanism: is a partially paid COMPLETED sale printable as-is (status quo), and if not,
 which field carries the shortfall — `outstandingBalance` already exists for pay-later. Ask, then build.
+
+### Round 103 (2026-12-23) — statutory rounding is display metadata
+
+`STATUTORY-ROUNDING-DECLARED-NOT-APPLIED-01` recorded OPEN with the counting evidence (profile field + parse +
+template map + receipt header vs ZERO reads in the renderer and no total adjustment). Also spawned
+`money-auditor` against `crates/kasirmu-core/src/db/**` allocation/proration arithmetic; its report lands as the
+next unit's input.
+
+Next unit: triage `money-auditor`'s suspects against the allocation invariants (parts sum to the whole, no float,
+guards judged on the written value), and take the first reachable one to a Red.
