@@ -213,6 +213,65 @@ async fn gate_uses_has_permission_wildcards() {
 // ── PII invariant (spec 0047 decision 3) ────────────────────────────
 
 #[test]
+fn every_get_route_is_gated_or_explicitly_public() {
+    // CLOUD-READ-GATE-FAILS-OPEN-01. The gate bypasses any `(method, path)` that is
+    // absent from READ_KEY_MAP (`read_tiers.rs` gate arm), so a new protected GET
+    // added to the router without a map entry is readable by every scoped token —
+    // silently. Two omissions of exactly this kind are recorded in this module's own
+    // comments (`/api/v1/memos/active`, `/api/v1/topology/revisions/pull`), which is
+    // why this is a test and not another comment.
+    //
+    // The check parses the router source rather than a live `Router`: axum does not
+    // expose its route table, and the invariant is about the SOURCE that gets edited.
+    const PUBLIC_GETS: &[(&str, &str)] = &[
+        ("/api/v1/health", "liveness probe; public by design"),
+        ("/api/openapi.json", "API description; public by design"),
+        (
+            "/api/v1/settings",
+            "the GET is admin-key gated inside its handler (routes/settings.rs)",
+        ),
+    ];
+
+    let src = include_str!("lib.rs");
+    let mut gets: Vec<String> = Vec::new();
+    for part in src.split(".route(").skip(1) {
+        let Some(caps) = part.trim_start().split('"').nth(1) else {
+            continue;
+        };
+        let path = caps.to_string();
+        let end = part.find(".route(").unwrap_or(part.len().min(1200));
+        let body = &part[..end];
+        // `get(...)` or a chained `.get(...)`, but not `budget(`/`target_get(`.
+        let mentions_get = body
+            .split_whitespace()
+            .any(|tok| tok.starts_with("get(") || tok.starts_with(".get("));
+        if mentions_get {
+            gets.push(path);
+        }
+    }
+
+    assert!(
+        !gets.is_empty(),
+        "the router parse found no GET routes — the source shape changed and this guard is blind"
+    );
+
+    let mapped: Vec<&str> = READ_KEY_MAP.iter().map(|e| e.path).collect();
+    let mut unguarded: Vec<String> = gets
+        .iter()
+        .filter(|p| !mapped.contains(&p.as_str()))
+        .filter(|p| !PUBLIC_GETS.iter().any(|(allow, _)| allow == p))
+        .cloned()
+        .collect();
+    unguarded.sort();
+
+    assert!(
+        unguarded.is_empty(),
+        "these GET routes are neither in READ_KEY_MAP nor on the public allowlist, so any \
+         scoped token can read them: {unguarded:?}"
+    );
+}
+
+#[test]
 fn dashboard_preset_disjoint_from_pii_routes() {
     // Every key the dashboard preset carries must gate only non-PII routes.
     let dashboard: Vec<&str> = DASHBOARD_PRESET.to_vec();
