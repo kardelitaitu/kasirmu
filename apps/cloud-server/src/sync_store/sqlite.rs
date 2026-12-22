@@ -347,7 +347,8 @@ pub(super) fn sqlite_snapshot_tax_rates(
     let mut stmt = conn
         .prepare(
             "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at, \
-                    legal_entity_id, location_id, effective_from, effective_to \
+                    legal_entity_id, location_id, effective_from, effective_to, \
+                    rounding_mode \
              FROM tax_rates WHERE tenant_id = ?1",
         )
         .map_err(|e| e.to_string())?;
@@ -363,7 +364,14 @@ pub(super) fn sqlite_snapshot_tax_rates(
             "legal_entity_id": row.get::<_, Option<String>>("legal_entity_id")?,
             "location_id": row.get::<_, Option<String>>("location_id")?,
             "effective_from": row.get::<_, Option<String>>("effective_from")?,
-            "effective_to": row.get::<_, Option<String>>("effective_to")?
+            "effective_to": row.get::<_, Option<String>>("effective_to")?,
+            // D64 binding condition (a): a hub-authored statutory rounding
+            // directive must reach the branch. The column is NOT NULL DEFAULT '',
+            // so it is read as a plain String and the empty sentinel travels
+            // explicitly -- a MISSING key is not the same message: the client
+            // defaults it to "" and `upsert_tax_rates` then writes that over the
+            // branch's own statutory mode on every pull.
+            "rounding_mode": row.get::<_, String>("rounding_mode")?
         }))
     })
     .map_err(|e| e.to_string())?

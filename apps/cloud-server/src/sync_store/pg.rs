@@ -374,7 +374,7 @@ pub(super) async fn pg_snapshot_tax_rates(
     let stmt = client
         .prepare_cached(
             "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at, \
-                    legal_entity_id, location_id, effective_from, effective_to \
+                    legal_entity_id, location_id, effective_from, effective_to, rounding_mode \
              FROM tax_rates WHERE tenant_id = $1",
         )
         .await
@@ -399,6 +399,10 @@ pub(super) async fn pg_snapshot_tax_rates(
                 "location_id": row.try_get::<_, Option<String>>("location_id").map_err(|e| e.to_string())?,
                 "effective_from": row.try_get::<_, Option<String>>("effective_from").map_err(|e| e.to_string())?,
                 "effective_to": row.try_get::<_, Option<String>>("effective_to").map_err(|e| e.to_string())?,
+                // Scope/window twins carry their comment in `sqlite.rs`; this
+                // column exists for the same reason (D64 (a)) and must not drift
+                // between the two backends.
+                "rounding_mode": row.try_get::<_, String>("rounding_mode").map_err(|e| e.to_string())?,
             }),
         );
     }

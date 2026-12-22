@@ -257,9 +257,45 @@ async fn sqlite_snapshot_carries_tax_rate_scope_and_window() {
             .unwrap();
     }
 
+    // A statutory rounding directive authored at the hub (D64 binding
+    // condition (a), migration 20260929) must leave in the snapshot too. The
+    // client struct defaults an ABSENT key to "", and `upsert_tax_rates` writes
+    // `rounding_mode = excluded.rounding_mode` unconditionally on conflict, so a
+    // column omitted here does not merely fail to propagate: every pull RESETS
+    // the branch's hub-authored statutory mode to the store preference.
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, \
+                                        tenant_id, rounding_mode) \
+                 VALUES ('tax-round', 'Hub Truncating Rate', 1100, 0, 0, 'tenant-hub', \
+                         'truncate')",
+                [],
+            )
+            .unwrap();
+    }
+
     let store = SyncStore::sqlite(conn);
     let (_, tax_rates, _) = store.snapshot_all("tenant-hub").await.unwrap();
-    assert_eq!(tax_rates.len(), 1);
+    assert_eq!(tax_rates.len(), 2);
+    let rated = tax_rates
+        .iter()
+        .find(|row| row["id"] == "tax-round")
+        .expect("the truncating rate is in the snapshot");
+    assert_eq!(
+        rated["rounding_mode"], "truncate",
+        "the hub-authored statutory rounding mode must reach the branch; omitting the \
+         column makes every pull flatten it to the store preference"
+    );
+    let plain = tax_rates
+        .iter()
+        .find(|row| row["id"] == "tax-hub")
+        .expect("the scoped rate is in the snapshot");
+    assert_eq!(
+        plain["rounding_mode"], "",
+        "a rate with no directive carries the empty sentinel explicitly, not a missing key"
+    );
     assert_eq!(tax_rates[0]["location_id"], "loc-hub");
     assert_eq!(tax_rates[0]["effective_from"], "2026-01-01");
     assert_eq!(tax_rates[0]["effective_to"], "2027-01-01");
