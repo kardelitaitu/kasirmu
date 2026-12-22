@@ -5862,3 +5862,24 @@ synced `docs/architecture/module-namespace-firewall.md`; checker now reports 416
 `cargo check -p kasirmu-api --all-targets`; rustfmt clean; docs/register/ipc-parity checks green.
 
 **Commit:** `8a5c02a73` — fix(api): fail closed when topology rollout controls cannot be read (5 files, +254/−57); wrapper docs in `chore(gates): raise the core-size ceiling for the CRDT writer`.
+
+## 2026-12-22 — MOBILE-DEVICEID-FAILOPEN-01: device-id resolve failed closed on reads and write
+
+**Problem:** `resolve_persistent_device_id` read `device.terminal_id` with `if let Ok(Some(..))`, read
+`provisioning` with `.unwrap_or_default()` + `filter_map(Result::ok)`, and ignored the `Settings::set`
+error before returning `Ok(id)`. A database fault therefore looked like a first boot: the tablet was
+handed a fresh random `android-<uuid>` that had never been persisted, and the identity changed on the
+next resolve. Nothing failed loudly.
+
+**Solution:** all three failures propagate (`?`) through `AppError`; only an absent setting / absent
+provisioning row falls through, and the fresh UUID is minted only when the provisioning read ran cleanly.
+
+**Tests:** three pins in `health_tests.rs` — dropped `settings`, dropped `provisioning`, and an
+`ABORT` trigger on the settings insert. Controlled RED: old body returned `Ok("android-<uuid>")` on all
+three.
+
+**Verification:** `cargo test -p kasirmu-mobile --lib -- commands::health::tests` → 17 passed; full
+`cargo test -p kasirmu-mobile --lib` → 798 passed / 0 failed; `cargo check -p kasirmu-mobile --all-targets`
+finished; rustfmt clean; `verify-core-size.py` 41631/41631, longest 864.
+
+**Commit:** `be1f0baf2` — fix(mobile): fail the device-id resolve when its reads or write fail (2 files, +76/−11).

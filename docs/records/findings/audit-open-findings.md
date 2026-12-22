@@ -6196,3 +6196,19 @@ Controlled RED by restoring the old body (text priority, swallowed errors, `Ok(b
 **Verification.** `cargo test -p kasirmu-api --lib` → 387 passed / 0 failed / 18 ignored (includes the two new pins + 14 topology tests + 11 spec tests); `cargo check -p kasirmu-api --all-targets`; `rustfmt --edition 2024 --check` clean on the three edited files; docs gates green (`check-docs-budget`, `check-register-hygiene`, `verify-ipc-parity` OK).
 
 **Related gate repair (in the same round):** the required `core-size-ratchet` gate was red at HEAD (+28 lines, measured 41631 vs ceiling 41603) from round 20's committed `6b6211ed4` (`db/offline/crdt.rs` +27 masked lines, `db/offline.rs` +1). Raised `db_ceiling` 28322 → 28350 and `ceiling` 41603 → 41631 with attribution in [scripts/core-size-baseline.json](scripts/core-size-baseline.json) and synced [docs/architecture/module-namespace-firewall.md](docs/architecture/module-namespace-firewall.md):100-110; `python3.12 scripts/verify/verify-core-size.py` now reports 41631 vs ceiling 41631, exit 0, per-file longest 864, 0 over 1000.
+
+## MOBILE-DEVICEID-FAILOPEN-01 — a failed device-id read minted a fresh random id, and a failed persist was reported as success (`CLOSED 2026-12-22`, landed in `be1f0baf2`, added 2026-12-22 round 23)
+
+**Defect.** [health.rs](apps/mobile-tauri/src/commands/health.rs) resolves the tablet's stable terminal identity (`resolve_persistent_device_id`). Three separate reads/writes swallowed their errors and still returned `Ok`, so a `settings` or `provisioning` fault looked like a first boot:
+
+- the stored setting was read with `if let Ok(Some(existing_id)) = Settings::get(...)` (pre-fix `health.rs:109`), so a failed read fell through to adoption;
+- the provisioning table was read with `.prepare(...).and_then(...).unwrap_or_default()` and `rows.filter_map(Result::ok)` (pre-fix `:115-119`), so a failed prepare or query looked like zero rows — the fresh-install branch then minted `android-<random-uuid>`;
+- `Settings::set` of the new id was `if let Err(e) = ... { warn! }` before `Ok(id)` (pre-fix `:131-133`), so an id that was never stored was returned as the stable identity.
+
+Consequence on a real tablet: the command reports an identity the device never persisted, which changes on the next resolve or reboot; terminal binding and provisioning adoption point at different ids. The setting also fails open on a database fault rather than failing loudly.
+
+**Fix.** `resolve_persistent_device_id` propagates all three failures through `AppError` (`kasirmu_core::Settings::get(...)?`, `conn.prepare(...)?`, `collect::<Result<_, _>>()?`, `Settings::set(...)?`) and only an absent setting or an absent provisioning row falls through; the fresh UUID is minted only when the provisioning read actually succeeded and found no single row ([health.rs](apps/mobile-tauri/src/commands/health.rs):109-138).
+
+**Proven** ([health_tests.rs](apps/mobile-tauri/src/commands/health_tests.rs)): `resolve_persistent_device_id_fails_when_the_settings_read_fails` (drop `settings`), `resolve_persistent_device_id_fails_when_the_provisioning_read_fails` (drop `provisioning`), `resolve_persistent_device_id_fails_when_it_cannot_persist_the_id` (a `BEFORE INSERT ON settings` trigger raises `ABORT`). Controlled RED against the old body: all three returned `Ok("android-<uuid>")` instead of `Err`.
+
+**Verification.** `cargo test -p kasirmu-mobile --lib -- commands::health::tests` → 17 passed / 0 failed (3 new pins); `cargo test -p kasirmu-mobile --lib` → 798 passed / 0 failed; `cargo check -p kasirmu-mobile --all-targets` (via pre-commit step 9) finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` → 41631 vs 41631, longest 864.
