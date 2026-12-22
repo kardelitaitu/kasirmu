@@ -719,6 +719,54 @@ pub(super) fn apply_refund_with_sale_in_tx(
     Ok(())
 }
 
+/// True when this terminal already applied the ABSENT-SALE half of a refund.
+///
+/// REFUND-ABSENT-SALE-REPLAY-01. The dispatch's `refund_already_applied` probe
+/// keys on the `refunds` ROW, and the absent-sale branch writes none — the FK
+/// (`refunds.sale_id REFERENCES sales(id)`) refuses it. So the branch's
+/// idempotency must live somewhere else, and the C3 effect ledger is that
+/// somewhere: `sync_applied_items.effect_key` is UNIQUE (partial, NULL-tolerant)
+/// and is written in the SAME transaction as the stock credit, which is what
+/// makes it a receipt for the effect rather than for the delivery.
+///
+/// The key names the REFUND, not the queue item: a different item carrying the
+/// same refund is the same effect and must be refused too.
+pub(super) fn refund_effect_already_applied(
+    tx: &rusqlite::Transaction<'_>,
+    refund_id: &str,
+) -> Result<bool, CoreError> {
+    let found: i64 = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_applied_items WHERE effect_key = ?1)",
+        rusqlite::params![absent_sale_refund_effect_key(refund_id)],
+        |row| row.get(0),
+    )?;
+    Ok(found == 1)
+}
+
+/// Record the absent-sale refund's stock credit as applied (see
+/// [`refund_effect_already_applied`]).
+///
+/// `item_id` is the DELIVERY receipt the ledger also keeps; it is `INSERT OR
+/// IGNORE`, so re-recording the same item is harmless. The effect key is what
+/// enforces once-ness.
+pub(super) fn record_refund_effect(
+    tx: &rusqlite::Transaction<'_>,
+    item_id: &str,
+    refund_id: &str,
+) -> Result<(), CoreError> {
+    Store::new(tx).mark_remote_item_applied_with_effect(
+        item_id,
+        "refund_sale",
+        Some(&absent_sale_refund_effect_key(refund_id)),
+    )
+}
+
+/// The effect key the absent-sale refund branch records. One string, one
+/// place, so the writer and the probe cannot drift.
+fn absent_sale_refund_effect_key(refund_id: &str) -> String {
+    format!("refund.absent:{refund_id}")
+}
+
 /// Reverse the sale's loyalty award proportionally, on the caller's transaction.
 ///
 /// DELEGATES to the one writer of this effect,

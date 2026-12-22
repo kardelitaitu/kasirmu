@@ -51,7 +51,8 @@ use appliers::{
     StockAdjustmentPayload, StockMovementPayload, VoidSalePayload, apply_refund_with_sale_in_tx,
     apply_sale_line_deduction_in_tx, apply_stock_adjustment_delta_in_tx, apply_void_sale_in_tx,
     credit_refund_effect_without_sale, envelope_deltas, insert_payment_in_tx,
-    payment_already_applied, refund_already_applied, remote_effect_key, remote_sync_admits,
+    payment_already_applied, record_refund_effect, refund_already_applied,
+    refund_effect_already_applied, remote_effect_key, remote_sync_admits,
     sale_completed_here_in_tx,
 };
 
@@ -540,7 +541,21 @@ impl SyncQueue {
                     // sales row for it. The EFFECT still applies, and the item
                     // is consumed rather than dead-lettered — an absent sale is
                     // a topology fact, not a malformed payload.
+                    //
+                    // REFUND-ABSENT-SALE-REPLAY-01: the `refund_already_applied`
+                    // probe above gates on the refunds ROW, and this branch
+                    // writes none — so without its own receipt a re-delivery
+                    // (a crash between apply and `mark_synced`, or the cloud
+                    // re-sending the page) credited the stock AGAIN. Measured:
+                    // qty 2 → 4 on the second apply, refunds untouched. The C3
+                    // effect ledger is the record this branch owes: keyed by the
+                    // refund, not the item, because a retry of the same refund
+                    // is a second effect the ledger must refuse.
+                    if refund_effect_already_applied(tx, &payload.id)? {
+                        return Ok(());
+                    }
                     credit_refund_effect_without_sale(tx, &payload)?;
+                    record_refund_effect(tx, &item.id, &payload.id)?;
                 }
             }
             // C4 (slice S1): a void recorded on another terminal. The status
@@ -801,7 +816,15 @@ impl SyncQueue {
                 if sale_present {
                     apply_refund_with_sale_in_tx(&tx, &payload)?;
                 } else {
+                    // Same receipt as the atomic arm; see REFUND-ABSENT-SALE-
+                    // REPLAY-01 there. The legacy dispatcher opens its own
+                    // transaction, so the probe and the receipt are in it.
+                    if refund_effect_already_applied(&tx, &payload.id)? {
+                        tx.commit()?;
+                        return Ok(());
+                    }
                     credit_refund_effect_without_sale(&tx, &payload)?;
+                    record_refund_effect(&tx, &item.id, &payload.id)?;
                 }
                 tx.commit()?;
                 Ok(())
