@@ -163,7 +163,10 @@ fn verify_square_signature_valid() {
     let secret = "sq0csp-test-signature-key";
     let payload = b"{\"merchant_id\":\"m_001\",\"type\":\"payment.updated\"}";
     let url = "https://example.com/api/webhooks/square";
-    let timestamp = "2026-07-01T12:00:00Z";
+    // Must be fresh: Square now enforces the same ±300 s window as Stripe
+    // (CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01), so a hard-coded date would expire
+    // this test the day the fix landed.
+    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
     let signed = format!(
         "{}.{}.{}",
@@ -177,7 +180,55 @@ fn verify_square_signature_valid() {
     let expected = hex::encode(mac.finalize().into_bytes());
 
     assert!(verify_square_signature(
-        payload, &expected, url, secret, timestamp
+        payload, &expected, url, secret, &timestamp
+    ));
+}
+
+#[test]
+fn verify_square_signature_rejects_a_stale_timestamp() {
+    // CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01. Square signs `<url>.<body>.<timestamp>`
+    // and the timestamp was only ever an HMAC preimage component - never compared to
+    // now. A captured delivery was therefore a forever-valid bearer request; the
+    // Stripe twin has rejected |Δts| > 300 since CS-2, and the dedup row is written
+    // AFTER the side effect, so a delivery that 5xx'd in between is replayable.
+    let secret = "sq0csp-test-signature-key";
+    let payload = b"{\"merchant_id\":\"m_001\",\"type\":\"payment.updated\"}";
+    let url = "https://example.com/api/webhooks/square";
+    // A signature that is CORRECT for this timestamp — only its age is wrong.
+    let timestamp = "2020-01-01T00:00:00Z";
+    let signed = format!(
+        "{}.{}.{}",
+        url,
+        std::str::from_utf8(payload).unwrap(),
+        timestamp
+    );
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(signed.as_bytes());
+    let expected = hex::encode(mac.finalize().into_bytes());
+
+    assert!(
+        !verify_square_signature(payload, &expected, url, secret, timestamp),
+        "a year-old Square delivery must not verify"
+    );
+}
+
+#[test]
+fn verify_square_signature_accepts_a_fresh_timestamp() {
+    let secret = "sq0csp-test-signature-key";
+    let payload = b"{}";
+    let url = "https://example.com/api/webhooks/square";
+    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let signed = format!(
+        "{}.{}.{}",
+        url,
+        std::str::from_utf8(payload).unwrap(),
+        timestamp
+    );
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(signed.as_bytes());
+    let expected = hex::encode(mac.finalize().into_bytes());
+    assert!(verify_square_signature(
+        payload, &expected, url, secret, &timestamp
     ));
 }
 
@@ -631,7 +682,8 @@ async fn square_webhook_valid_signature_happy_path() {
     let app = webhooks_router(state.clone());
 
     let payload = br#"{"merchant_id":"m_001","type":"payment.updated","event_id":"evt_001","data":{"type":"payment","id":"pmt_square_001"}}"#;
-    let timestamp = "2026-07-01T12:00:00Z";
+    // Fresh: the verifier now enforces the ±300 s window (see the staleness test).
+    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
     // Build Square signature
     let body_str = std::str::from_utf8(payload).unwrap();
@@ -645,7 +697,7 @@ async fn square_webhook_valid_signature_happy_path() {
         .uri("/api/webhooks/square")
         .header("Content-Type", "application/json")
         .header("x-square-hmacsha256-signature", &signature)
-        .header("x-square-timestamp", timestamp)
+        .header("x-square-timestamp", &timestamp)
         .body(Body::from(payload.to_vec()))
         .unwrap();
     let resp = app.oneshot(req).await.unwrap();
