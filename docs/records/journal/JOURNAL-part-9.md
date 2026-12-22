@@ -5883,3 +5883,23 @@ three.
 finished; rustfmt clean; `verify-core-size.py` 41631/41631, longest 864.
 
 **Commit:** `be1f0baf2` — fix(mobile): fail the device-id resolve when its reads or write fail (2 files, +76/−11).
+
+## 2026-12-22 — PRODUCT-READ-FAILOPEN-01: product reads failed closed on tax and serial queries
+
+**Problem:** mobile `map_products_to_dtos` and both shells' `map_pwd_to_dto` read tax assignments with
+`.unwrap_or_default()`, and both `run_get_product_track_serial_batch` helpers read serial flags the same
+way. A database fault therefore produced an untaxed catalog (every `tax_rate_ids` empty), tax-free scanned
+products, and a cart where every SKU looked non-serial — hiding the serial-capture UI without any error.
+
+**Solution:** all three reads propagate with `?`; `run_get_product_track_serial_batch` returns
+`Result<Vec<SerialTrackRow>, _>` in bridge and mobile; scoped commands and the desktop test adapter carry
+the `Result` through. Unknown SKUs still resolve to `track_serial = false`.
+
+**Tests:** six pins (three bridge, three mobile) dropping `product_taxes` or `products`; controlled RED
+showed the old bodies returned `Ok` defaults.
+
+**Verification:** bridge `products::tests` 42 passed; mobile `commands::products::tests` 27 passed; full
+`cargo test -p kasirmu-bridge --lib` 1615 passed / 0 failed / 1 ignored; checks for app/mobile/bridge all
+finished; rustfmt clean; `verify-core-size.py` 41631/41631, longest 864.
+
+**Commit:** `4454bf2a6` — fix(products): fail closed when tax assignments or serial flags cannot be read (5 files, +128/−28).
