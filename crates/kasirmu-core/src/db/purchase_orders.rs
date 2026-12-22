@@ -440,6 +440,22 @@ impl Store<'_> {
                     None,
                 )?;
             }
+            // PO-RECEIVE-SKIPS-LINE-COLUMNS-01: a full receive means every ordered
+            // unit arrived in good condition. The sibling `_with_lines` path has
+            // always written these columns (`:562-565`); this one only adjusted
+            // stock and flipped the header, so `short_qty()` kept reporting the
+            // whole order as outstanding after it had been received.
+            tx.execute(
+                "UPDATE purchase_order_lines SET received_qty=?1, damaged_qty=0 WHERE id=?2",
+                params![line.qty, line.id],
+            )?;
+        }
+        // Keep the value returned to the caller truthful as well: it was read
+        // before the writes, so without this the fresh columns would only be
+        // visible on the next query.
+        for line in &mut po.lines {
+            line.received_qty = line.qty;
+            line.damaged_qty = 0;
         }
 
         tx.commit()?;

@@ -183,6 +183,21 @@ fn purchase_order_line_dto_serialize() {
     assert_eq!(json["qty"], 10);
 }
 
+#[test]
+fn purchase_order_line_dto_carries_the_received_quantities() {
+    // PO-RECEIVE-SKIPS-LINE-COLUMNS-01 (bridge half). `ui/src/api/purchasing.ts:69-70`
+    // declares `received_qty` and `damaged_qty` as REQUIRED fields, but the DTO
+    // dropped both, so the wire carried `undefined` into every `short_qty`
+    // computation on the client. The core now writes the columns; the DTO has to
+    // carry them or the screen still cannot see them.
+    let mut line = make_po_line();
+    line.received_qty = 7;
+    line.damaged_qty = 2;
+    let json = serde_json::to_value(PurchaseOrderLineDto::from(line)).unwrap();
+    assert_eq!(json["received_qty"], 7);
+    assert_eq!(json["damaged_qty"], 2);
+}
+
 // ── PurchaseOrderDto ────────────────────────────────────────────────
 
 #[test]

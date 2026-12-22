@@ -166,6 +166,47 @@ fn receive_po_updates_inventory() {
 }
 
 #[test]
+fn receive_po_records_the_quantities_on_the_lines() {
+    // PO-RECEIVE-SKIPS-LINE-COLUMNS-01. `receive_purchase_order` adjusted stock
+    // and flipped the header, but never wrote the line columns — so a fully
+    // received order still reported `short_qty() == qty` on every line
+    // (`purchase_order.rs:83-86`), and the screen that reads the lines showed the
+    // whole order as outstanding long after it had been received.
+    let conn = fresh();
+    seed_supplier(&conn);
+    seed_product(&conn);
+
+    let lines = vec![CreatePoLineInput {
+        sku: "SKU-001".into(),
+        product_name: "Widget".into(),
+        qty: 5,
+        unit_cost_minor: 1000,
+    }];
+    let po = store(&conn)
+        .create_purchase_order("PO-LINES", "sup-po", "", "", None, &lines)
+        .unwrap();
+    store(&conn)
+        .update_po_status(&po.order.id, "approved")
+        .unwrap();
+    let received = store(&conn).receive_purchase_order(&po.order.id).unwrap();
+    // The returned struct must agree with what was written, and a fresh read must
+    // agree too — the defect lived in the storage half.
+    let reread = store(&conn)
+        .get_purchase_order(&po.order.id)
+        .unwrap()
+        .expect("the order still exists");
+    let line = &reread.lines[0];
+    assert_eq!(received.lines[0].received_qty, 5);
+    assert_eq!(
+        line.received_qty, 5,
+        "the receive path must record what arrived on the line, not only on the header"
+    );
+    assert_eq!(line.damaged_qty, 0);
+    assert_eq!(line.short_qty(), 0, "nothing is short after a full receive");
+    assert!(line.fully_accounted());
+}
+
+#[test]
 fn create_po_empty_number_rejected() {
     let conn = fresh();
     seed_supplier(&conn);

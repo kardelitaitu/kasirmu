@@ -103,6 +103,10 @@ pub struct PurchaseOrderLineDto {
     pub unit_cost_minor: i64,
     /// Total amount in minor currency units.
     pub line_total_minor: i64,
+    /// Units received in good condition (written by both receive paths).
+    pub received_qty: i64,
+    /// Units that arrived damaged (recorded, never added to stock).
+    pub damaged_qty: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -152,6 +156,8 @@ impl From<PurchaseOrderLine> for PurchaseOrderLineDto {
             qty: l.qty,
             unit_cost_minor: l.unit_cost_minor,
             line_total_minor: l.line_total_minor,
+            received_qty: l.received_qty,
+            damaged_qty: l.damaged_qty,
         }
     }
 }
