@@ -5903,3 +5903,20 @@ showed the old bodies returned `Ok` defaults.
 finished; rustfmt clean; `verify-core-size.py` 41631/41631, longest 864.
 
 **Commit:** `4454bf2a6` — fix(products): fail closed when tax assignments or serial flags cannot be read (5 files, +128/−28).
+
+## 2026-12-22 — TOPO-PULL-DECODE-FAILOPEN-01: topology pull failed closed on undecodable rows
+
+**Problem:** `topology_pull_handler` collected its rows with `iter.filter_map(Result::ok)`. A row that could not be decoded was
+dropped and the pull still answered 200, so the terminal advanced its watermark past a revision it never received — a gap no
+future `since_revision` can recover.
+
+**Solution:** collect as `Result<Vec<_>, rusqlite::Error>`; a decode failure logs and returns 500 `database_error` with no
+`revisions`. OpenAPI, EXTENDING.md and README updated.
+
+**Tests:** `pull_fails_closed_when_a_revision_row_cannot_be_decoded` corrupts `contract_schema_version` after publishing.
+Controlled RED: old body answered 200 with an empty list.
+
+**Verification:** `cargo test -p kasirmu-api --lib` → 388 passed / 0 failed / 18 ignored; `cargo check -p kasirmu-api` done;
+rustfmt clean; docs gates green; `verify-core-size.py` 41631/41631, longest 864.
+
+**Commit:** `da9a997e5` — fix(api): fail a topology pull when a revision row cannot be decoded (5 files, +79/−3).
