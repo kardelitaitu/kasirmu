@@ -235,11 +235,48 @@ impl Assignment {
     }
 }
 
+/// What a `users` row's assignment actually loaded as.
+///
+/// The distinction that matters: [`AssignmentState::None`] means there IS no row (a
+/// legacy user, deliberately not scope-restricted per spec 0048 ruling 5), while
+/// [`AssignmentState::Corrupt`] means there IS a row that could not be read. Treating the
+/// two the same is what `ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01` was: a corrupt `scope_mode`
+/// silently released the resource scope, leaving only the role's permission set between
+/// the user and every location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AssignmentState {
+    /// No assignment row for this user (legacy / pre-0048 user).
+    None,
+    /// A row exists but cannot be interpreted; carries why.
+    Corrupt(String),
+    /// A fully parsed assignment.
+    Loaded(Assignment),
+}
+
 impl Store<'_> {
     /// Load a user's single effective assignment, or `None` when the user has
     /// none — legacy rows created before 0048, or a corrupt `scope_mode`
     /// (fail closed: no assignment means no grant).
     pub fn assignment_for_user(&self, user_id: &str) -> Result<Option<Assignment>, CoreError> {
+        Ok(match self.assignment_state_for_user(user_id)? {
+            AssignmentState::Loaded(a) => Some(a),
+            // Diagnostics callers (`assignment_covers_resource`, the availability
+            // resolver) keep the historical `None`, including for corrupt rows — their
+            // `None` means "no verdict". The AUTHORIZATION gates use
+            // `assignment_for_authorization`, which refuses `Corrupt` instead.
+            AssignmentState::None | AssignmentState::Corrupt(_) => None,
+        })
+    }
+
+    /// Load the assignment with the corrupt-vs-missing distinction preserved.
+    ///
+    /// `Err` is never returned for a missing row; unparsable rows come back as
+    /// [`AssignmentState::Corrupt`] so callers that make ACCESS decisions can refuse
+    /// instead of falling through to "not scope-restricted".
+    pub(crate) fn assignment_state_for_user(
+        &self,
+        user_id: &str,
+    ) -> Result<AssignmentState, CoreError> {
         let Some((role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)) = self
             .conn
             .query_row(
@@ -259,14 +296,16 @@ impl Store<'_> {
             )
             .optional()?
         else {
-            return Ok(None);
+            return Ok(AssignmentState::None);
         };
 
-        // Fail closed: an unparsable scope_mode is treated as no assignment
-        // (no grant). The schema CHECK makes this unreachable via SQL, but
-        // defense-in-depth keeps the rule in the model.
+        // The schema CHECK makes these unreachable via SQL, but defense-in-depth keeps
+        // the rule in the model — and the rule has TWO shapes, so the corrupt case is
+        // reported rather than collapsed into "no assignment".
         let Some(scope_mode) = ScopeMode::parse(&scope_mode) else {
-            return Ok(None);
+            return Ok(AssignmentState::Corrupt(format!(
+                "unparsable scope_mode {scope_mode:?}"
+            )));
         };
 
         // Same fail-closed rule for the ADR #47 scope axis: an unparsable
@@ -276,13 +315,15 @@ impl Store<'_> {
         // DEFAULT 'organization', so None here can only mean a hand-edited
         // DB — exactly the case the fail-closed rule exists for.
         let Some(scope_type) = scope_type.as_deref().and_then(ScopeType::parse) else {
-            return Ok(None);
+            return Ok(AssignmentState::Corrupt(format!(
+                "unparsable scope_type {scope_type:?}"
+            )));
         };
 
         let branches = self.branch_ids_for(user_id)?;
         let workspaces = self.workspace_keys_for(user_id)?;
 
-        Ok(Some(Assignment {
+        Ok(AssignmentState::Loaded(Assignment {
             user_id: user_id.to_string(),
             role_id,
             scope_mode,
@@ -293,6 +334,25 @@ impl Store<'_> {
             scope_type: Some(scope_type),
             scope_id,
         }))
+    }
+
+    /// The assignment as AUTHORIZATION must see it.
+    ///
+    /// Missing row → `None` (spec 0048 ruling 5's not-scope-restricted legacy user).
+    /// Corrupt row → `PermissionDenied`, because `None` would skip the scope check
+    /// entirely and leave the role's permissions as the only limit
+    /// (`ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01`).
+    pub(crate) fn assignment_for_authorization(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<Assignment>, CoreError> {
+        match self.assignment_state_for_user(user_id)? {
+            AssignmentState::Loaded(a) => Ok(Some(a)),
+            AssignmentState::None => Ok(None),
+            AssignmentState::Corrupt(reason) => Err(CoreError::PermissionDenied(format!(
+                "assignment for user {user_id} is unreadable ({reason}); refusing to treat it as unrestricted"
+            ))),
+        }
     }
 
     /// Load all assignments indexed by user_id in three queries (assignments, branches, workspaces).

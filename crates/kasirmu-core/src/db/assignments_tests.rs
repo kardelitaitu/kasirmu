@@ -619,6 +619,48 @@ fn insert_scoped_assignment(conn: &rusqlite::Connection, scope_type: &str, scope
     .unwrap();
 }
 
+/// ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01. `assignment_for_user` maps an unparsable
+/// `scope_mode`/`scope_type` to `None`, and every gate documents `None` as "legacy user,
+/// not scope-restricted". The comment calls that fail-closed; for SCOPE it is the
+/// opposite — a corrupt row turns a branch-scoped user into one whose scope check is
+/// skipped entirely, so only their role's permissions remain as a limit.
+#[test]
+fn a_corrupt_scope_mode_does_not_release_a_scoped_assignment() {
+    let conn = migrations::fresh_db();
+    seed_user(&conn);
+    insert_scoped_assignment(&conn, "location", Some("loc-1"));
+    let store = Store::new(&conn);
+
+    // Positive control: the assignment's own scope is enforced.
+    let denied = store
+        .require_permission_for_resource("u1", "sales:view", ScopeType::Location, "loc-2")
+        .unwrap_err();
+    assert!(
+        matches!(denied, CoreError::PermissionDenied(_)),
+        "got {denied:?}"
+    );
+
+    // Corrupt the scope mode the way a hand edit or a bad migration would. The schema
+    // CHECK is bypassed exactly as `corruption_recovery` tests do it.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE assignments SET scope_mode = 'branch' WHERE user_id = 'u1'",
+        params![],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+
+    let err = store
+        .require_permission_for_resource("u1", "sales:view", ScopeType::Location, "loc-2")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::PermissionDenied(_)),
+        "an unreadable assignment must deny, not widen scope: got {err:?}"
+    );
+}
+
 #[test]
 fn resource_gate_org_assignment_covers_every_resource_kind() {
     let conn = migrations::fresh_db();

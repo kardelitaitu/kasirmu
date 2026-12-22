@@ -379,7 +379,7 @@ impl Store<'_> {
     /// user's assignment when one exists (0048); legacy users without an
     /// assignment fall back to `users.role_id`.
     pub fn require_permission(&self, user_id: &str, required: &str) -> Result<(), CoreError> {
-        let assignment = self.assignment_for_user(user_id)?;
+        let assignment = self.assignment_for_authorization(user_id)?;
         self.authorize_with(user_id, required, assignment.as_ref())
     }
 
@@ -394,7 +394,7 @@ impl Store<'_> {
         branch: Option<&str>,
         workspace: Option<&str>,
     ) -> Result<(), CoreError> {
-        let assignment = self.assignment_for_user(user_id)?;
+        let assignment = self.assignment_for_authorization(user_id)?;
         // Scoped assignments deny when the requested branch/workspace is out
         // of scope; global assignments and legacy users (no assignment) are
         // not scope-restricted (ADR #35 D5).
@@ -439,7 +439,7 @@ impl Store<'_> {
         scope_type: crate::db::assignments::ScopeType,
         scope_id: &str,
     ) -> Result<(), CoreError> {
-        let assignment = self.assignment_for_user(user_id)?;
+        let assignment = self.assignment_for_authorization(user_id)?;
         if let Some(a) = &assignment {
             // One implementation of ruling 3's inheritance, shared with the
             // diagnostics surface (`assignment_covers_resource`) and with the
