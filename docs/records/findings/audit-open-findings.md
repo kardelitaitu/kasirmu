@@ -8460,3 +8460,24 @@ print: a store with one occasional USD sale must still be able to print its day.
 subtotals are 100 000 IDR and 5 000 USD and which never contain 105 000; each sheet carries only its own products;
 a single-currency period yields one unchanged sheet. `npm run typecheck` and eslint clean. Note the screen's call
 site is covered by typecheck only — the decision lives in the tested pure module.
+
+### Amendment round 117 — the analytics Revenue card and trend chart are per-currency now (`592823b25`)
+
+- `loadRevenue` (`ui/src/features/analytics/analytics-data.ts`) summed every row for a day key and returned one
+  `Bucket` stamped with no currency at all, so `RevenueCard`'s KPI (`short(total)`) and `RevenueTrendChart`'s single
+  line both mixed IDR and USD and formatted the result with the workspace code. The loader now keeps the dimension:
+  `Bucket` carries an optional `currency`, rows are keyed by `(key, currency)`, and each day/week/month emits one
+  bucket per currency seen in the range.
+- The card joins the per-currency totals (`joinPerCurrency`) and withholds the delta chip when more than one
+  currency is present — a period-over-period percentage between different currencies is not a number. Peak/low and
+  the CSV export read the same per-currency buckets.
+- The chart draws one ECharts line per currency and drops the compare overlay and area fill when there is more than
+  one, because the overlay aligns previous-period buckets positionally.
+- RED: restoring `HEAD`'s loader makes `loadRevenue zero-fills days without sales rows` fail
+  (`AssertionError: expected [ …(3) ] to deeply equal [ { label: '07-27', …(2) }, …(2) ]`); the four deep-equality
+  expectations now name `currency: 'USD'`.
+- **Separately fixed in the same round (`82d6755cd`):** the `AnalyticsScreen` suite was red at `HEAD` with
+  `TypeError: Currency code is required with currency style` thrown from `TopItemsCard` — the two fixture lists
+  (`mockGetTopProducts`, `mockGetMenuEngineering`) predate round 108's switch of that card to `fmtIn` and carried no
+  `currency`. Both suites now pass (184 tests). This is fixture drift, not a product defect: the API types already
+  require the code, so the card's `fmtIn(r.currency)` call is correct and the fixtures were the stale side.

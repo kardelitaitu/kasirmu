@@ -6927,3 +6927,19 @@ surface with a separate reader. Fixing it here would have closed a row I had not
 
 With this the sales-dashboard widget set is currency-clean: daily total, category pie, revenue line and heatmap all
 split by currency, each proven with a RED that fails when the split is removed.
+
+## Round 117 — the analytics Revenue card drew two currencies on one line (2026-12-23)
+
+`loadRevenue` reduced `(day, currency)` rows to one number per day and dropped the code; the card's KPI then
+formatted that number with the workspace currency and the trend chart drew it as a single series. One busy day in
+USD and one in IDR became a point that was true in neither.
+
+- `Bucket` gained `currency?`, the loader keys by `(key, currency)`, and both consumers group.
+- The delta chip is withheld when several currencies are present; the compare overlay is dropped for the same
+  reason. Peak and CSV export follow the same buckets.
+- RED: `HEAD`'s loader against the updated expectations fails the zero-fill test; 77 analytics-data tests and 107
+  AnalyticsScreen tests green afterwards.
+- The `AnalyticsScreen` suite was ALSO red before this round, for a different reason — `mockGetTopProducts` and
+  `mockGetMenuEngineering` never gained the `currency` field that round 108's `TopItemsCard` started reading.
+  Fixed in `82d6755cd`. Reading a red suite as "my change broke it" would have hidden a fixture that had been
+  failing for nine rounds.

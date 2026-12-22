@@ -3694,3 +3694,15 @@ Next unit: the analytics *cards* feature, which is a different reader of the sam
 `analytics-data.ts:447-477` (`heatTotals`, per-currency sums for intensity only) and `:643-647` (`loadRevenue`
 buckets by day across currencies before `RevenueCard`/`RevenueTrendChart` sum again). Read both before choosing:
 the intensity reduction may be correct as-is while the KPI that reads its total is not.
+
+## Round 117 — analytics revenue, per currency (`592823b25`, `82d6755cd`)
+
+**Fixed.** `loadRevenue` keeps `(key, currency)`; `RevenueCard` joins totals and withholds the delta when multi;
+`RevenueTrendChart` draws one line per currency and drops compare/area when multi. Separately, the two
+`AnalyticsScreen` fixtures that lacked `currency` (red since round 108) were repaired.
+
+**Proven.** RED by restoring `HEAD`'s loader; 77 + 107 tests green; typecheck and eslint clean.
+
+**Open.** The remaining `REPORT-MIXED-CURRENCY-SUMS-01` members (`heatTotals` at
+`ui/src/features/analytics/analytics-data.ts:447-477` and the AR/AP aging UI consumers) still mix; `loadAov`'s
+range totals were fixed in round 108 and are the model to copy.
