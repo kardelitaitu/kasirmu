@@ -6302,3 +6302,13 @@ Consequence on a real tablet: the command reports an identity the device never p
 **Proven** ([regional_tests.rs](crates/kasirmu-core/src/regional_tests.rs):852): `load_active_market_profile_propagates_a_rail_decode_failure` inserts an enabled rail with `rail_code = x'FF'` and requires `load_active_market_profile` to be `Err(CoreError::Db)`. Controlled RED against the old `filter_map`: it returned `Ok` with whitelist `["qris", "cash"]`, silently omitting the corrupt row.
 
 **Verification.** `cargo test -p kasirmu-core --lib -- regional::tests` → 59 passed / 0 failed; `cargo check -p kasirmu-core --all-targets` finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` 41630/41631, longest 864.
+
+## SETTINGS-HW-PROFILE-READ-FAILOPEN-01 — a failed `hardware_profiles` read looked like "no row yet" and re-seeded from JSON (`CLOSED 2026-12-22`, landed in `c38c67e66`, added 2026-12-22 round 32)
+
+**Defect.** [settings.rs](crates/kasirmu-bridge/src/settings.rs) `get_hardware_settings` read the authoritative `hardware_profiles` row with `.query_row(...).ok()` (pre-fix `:318`). A read failure — missing table, column mismatch, locked/corrupt DB — was collapsed into `None`, the same value as "this terminal has no row yet", so the function fell through to the JSON-file seed and legacy settings fallback. A read fault therefore re-seeded the terminal profile from a file the DB row was meant to supersede.
+
+**Fix.** The read uses `.optional()?`, so only a genuine no-row result (`Ok(None)`) falls through; a failed read propagates as `BridgeError` ([settings.rs](crates/kasirmu-bridge/src/settings.rs):313-325).
+
+**Proven** ([settings_tests.rs](crates/kasirmu-bridge/src/settings_tests.rs):2493): `hw_profile_read_failure_is_not_a_missing_row` renames `hardware_profiles` to `hardware_profiles_away`, writes a JSON profile file, and requires `get_hardware_settings` to return `Err` naming the table. Controlled RED against the old `.ok()`: it returned `Ok(HardwareSettingsDto { printer_device_path: "/file/should/not/seed", .. })` — the JSON seed won over the broken DB read.
+
+**Verification.** `cargo test -p kasirmu-bridge --lib -- settings::settings_tests` → 68 passed / 0 failed; `cargo check -p kasirmu-bridge --all-targets` finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` 41630/41631, longest 864.

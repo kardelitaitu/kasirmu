@@ -6018,3 +6018,18 @@ so the boot-time profile under-reported enabled tenders — and the tender UI tr
 `verify-core-size.py` 41630/41631.
 
 **Commit:** `60549bc17` — fix(regional): fail the market profile when a rail row cannot be decoded (2 files, +32/−2).
+
+## 2026-12-22 — SETTINGS-HW-PROFILE-READ-FAILOPEN-01: a hardware profile read failure no longer re-seeds from JSON
+
+**Problem:** `get_hardware_settings` read the authoritative `hardware_profiles` row with `.ok()`, collapsing a read error into
+"no row yet" and falling through to the JSON-file seed / legacy settings fallback.
+
+**Solution:** the read uses `.optional()?`, so only a real no-row result falls through; a failed read propagates.
+
+**Tests:** `hw_profile_read_failure_is_not_a_missing_row` renames the table and requires `Err` naming it; controlled RED
+returned `Ok` with `printer_device_path: "/file/should/not/seed"`.
+
+**Verification:** settings tests 68 passed; `cargo check -p kasirmu-bridge --all-targets` finished; rustfmt clean;
+`verify-core-size.py` 41630/41631.
+
+**Commit:** `c38c67e66` — fix(settings): propagate a hardware profile read failure instead of re-seeding (2 files, +38/−1).
