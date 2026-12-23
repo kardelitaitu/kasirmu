@@ -401,17 +401,17 @@
       "note": "caller-held, measured 2026-12-14: all 1 production call site(s) of create_receivable_in_tx either open the transaction before the call or hold it as a parameter - crates/kasirmu-core/src/db/receivables.rs:47 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
       "sql": "INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, "
     },
-    "crates/kasirmu-core/src/db/sales.rs:600:.execute": {
+    "crates/kasirmu-core/src/db/sales.rs:626:.execute": {
       "fn": "fn hold_cart",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/mobile-tauri/src/commands/pos.rs:932, crates/kasirmu-bridge/src/pos/hold_orders.rs:150), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT INTO held_carts (id, label, cart_data, item_count, total_minor,"
     },
-    "crates/kasirmu-core/src/db/sales.rs:725:.execute": {
+    "crates/kasirmu-core/src/db/sales.rs:732:.execute": {
       "fn": "fn delete_held_cart",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/mobile-tauri/src/commands/pos.rs:1034, crates/kasirmu-bridge/src/pos/hold_orders.rs:363), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "DELETE FROM held_carts WHERE id = ?1"
     },
-    "crates/kasirmu-core/src/db/sales.rs:742:.execute": {
+    "crates/kasirmu-core/src/db/sales.rs:749:.execute": {
       "fn": "fn save_receipt_barcode",
       "note": "no production call site anywhere in the walked population, measured 2026-12-14: nothing ungated runs today, and whoever wires the first caller has to open the transaction there. 1 uncovered write(s) in this fn, so the shape (single) is unchanged by wiring one up.",
       "sql": "INSERT INTO receipt_barcodes (id, sale_id, barcode) VALUES (?1, ?2, ?3"
