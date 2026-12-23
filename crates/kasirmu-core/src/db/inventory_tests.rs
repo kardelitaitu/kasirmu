@@ -1831,7 +1831,7 @@ fn set_stock_threshold_refuses_a_negative_threshold() {
             .expect_err("negative threshold refused");
         match err {
             CoreError::Validation { field, .. } => {
-                assert_eq!(field, "threshold", "threshold {bad}")
+                assert_eq!(field, "threshold", "threshold {bad}");
             }
             other => {
                 panic!("threshold {bad}: expected Validation{{field: threshold}}, got {other:?}")
