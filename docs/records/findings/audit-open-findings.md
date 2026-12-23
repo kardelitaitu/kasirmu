@@ -11671,3 +11671,31 @@ Verified: kasirmu-reporting **73**. Kept OPEN nearby: the same two queries use
 `(tenant_id, sku)` (`20261020_product_type_check.sql:81`), so two tenants sharing a SKU fan the join
 out and multiply `SUM(qty)`/`SUM(line_minor)` — next round.
 
+## `REPORT-PRODUCT-JOIN-CROSSES-TENANTS-01` — one sale line counted once per tenant (FIXED in reporting, `7ba455379`; OPEN in core)
+
+`products` is unique on `(tenant_id, sku)` (`crates/kasirmu-core/migrations/20261020_product_type_check.sql:81`),
+so two tenants may hold the same SKU in one file. The reporting queries joined the product on the SKU
+ALONE, so a line whose SKU existed twice matched two product rows — and because the group key is the
+snapshotted `product_id`, both matches collapsed into ONE group while `SUM(qty)`/`SUM(line_minor)`
+were counted twice.
+
+Fixed in the reporting crate: both queries now join `p.id = COALESCE(sl.product_id, (SELECT p2.id …
+WHERE p2.sku = sl.sku ORDER BY p2.id LIMIT 1))` — the line's own snapshot (written by
+`insert_sale_line`, `crates/kasirmu-core/src/db/sales.rs:259-262`) when present, one deterministic
+legacy row otherwise. Reds: `menu_engineering_does_not_multiply_a_line_whose_sku_exists_in_two_tenants`
+(volume **2** before, 1 after) and `margin_query_does_not_duplicate_a_line_whose_sku_exists_in_two_tenants`
+(rows **2** before, 1 after — reproduced by restoring the old join as a mutation check). reporting 75.
+
+STILL OPEN — the same sku-only join, in money queries:
+
+| site | what it sums |
+|---|---|
+| `crates/kasirmu-core/src/db/shifts.rs:589` | shift COGS |
+| `crates/kasirmu-core/src/db/shifts.rs:604` | refunded COGS |
+| `crates/kasirmu-core/src/db/popularity.rs:368`, `:392` | popularity aggregates |
+| `crates/kasirmu-core/src/db/reports/sales_summary.rs:143` | voided items |
+| `crates/kasirmu-core/src/db/reports/product_sales.rs:71`, `:89` | gross profit, category revenue |
+
+The core repair must first reclaim size headroom: the `db` ceiling is 29035 and HEAD sits at 29034
+(`scripts/verify/verify-core-size.py`), and the scoped join costs two lines per site.
+

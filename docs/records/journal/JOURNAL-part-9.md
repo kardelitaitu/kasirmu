@@ -8047,3 +8047,11 @@ boundary, and `products.sku UNIQUE` (no join fan-out).
 `margin_percent` could exceed 100%. Repriced from `line_minor`; 1400→1000 reproduced as a mutation on
 the old formula. reporting 73, `70c808af1`. Next: the un-tenant-scoped `products` join in the same two
 queries.
+
+## 2026-12-23 — round 125: counted once per tenant
+
+`REPORT-PRODUCT-JOIN-CROSSES-TENANTS-01`. `products` is unique per `(tenant_id, sku)`, but the report
+joined on the SKU alone: a duplicated SKU doubled both revenue and volume. Both reporting queries now
+key on the snapshotted `sl.product_id`, with one deterministic legacy row as the fallback. Volume 2→1,
+rows 2→1, both proven by restoring the old join. reporting 75, `7ba455379`. Seven core sites carry the
+same join; recorded OPEN because the `db` size gate has one line of headroom.
