@@ -10318,3 +10318,33 @@ in the probe.
 `RM-001 is a restaurant menu item and must carry product_type 'restaurant', not "retail"`, GREEN after; the retail
 slice still reports the single type `retail`. `cargo test -p kasirmu-cli --lib` -> 219 passed; clippy clean; binary
 probe: `seed-demo --restaurant --days 1` now groups 30 rows as `restaurant`.
+
+## `SHIFT-CLOSE-ACCEPTS-NEGATIVE-COUNT-01` — the two doors to one drawer disagreed (FIXED `d0362cedf`)
+
+`Store::open_shift` refuses a negative opening balance (`opening_balance_minor must be ≥ 0`,
+`crates/kasirmu-core/src/db/shifts.rs:49-54`). `Store::close_shift` — the SAME physical quantity,
+the cash physically counted in the drawer — validated nothing, so any `i64` was accepted.
+
+Red (before the fix): `close_shift(&id, -100, None)` returned `Ok(Shift { closing_balance_minor:
+Some(-100), cash_difference_minor: Some(-50100), status: "closed" })`. A count of −1.00 had
+closed the drawer, been persisted, and produced a 501.00 "shortage" as if it were an observation.
+The bridge door (`crates/kasirmu-bridge/src/shifts.rs:209`) passes `args.closing_balance_minor`
+straight through with only `validate_not_empty("id", …)`, so core is the only place a sign could
+be refused and nothing was.
+
+Fix: refuse `closing_balance_minor < 0` with `Validation { field: "closing_balance_minor" }` at the
+top of `close_shift`, before the transaction opens and before any aggregate runs, mirroring
+`open_shift`'s message style. Persistence-correctness notes now pin: POSF-1 (the store no longer
+records a physically impossible drawer count as fact), POSF-2 (a refused close leaves NOTHING
+applied — the shift is still open with no balance written).
+
+Mutation check: reverting the guard reproduces the acceptance above. Green: test
+`close_shift_refuses_a_negative_counted_balance` (`crates/kasirmu-core/src/db/shifts_tests.rs`) —
+refused field, shift still open, no balance written. Core **3857 passed**; size gate db 29003
+(ceiling 29035).
+
+Scope, stated honestly: this is validation hardening, not a live outage — the operator UI has no
+negative-count affordance today, so reaching it needs a corrupt or synthetic payload. It belongs in
+the same family as `opening_balance_minor`, which was guarded from day one; the asymmetry is what
+made it worth fixing rather than filing.
+

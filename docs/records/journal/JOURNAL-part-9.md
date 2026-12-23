@@ -7698,3 +7698,13 @@ The same run did find two lints that WERE mine — redundant closures in the cus
 no `inventory` rows the menu read as untracked-of-stock; `ProductType::tracks_inventory()` is true only for retail,
 so a demo restaurant product that is prepared to order looked stock-gated. Fixed to `'restaurant'` in the INSERT.
 Test `seed_restaurant_marks_its_menu_items_as_restaurant_products`; CLI lib 219. Commit `80072ce37`.
+
+## 2026-12-23 — round 94: one quantity, two doors, one of them unguarded
+
+`SHIFT-CLOSE-ACCEPTS-NEGATIVE-COUNT-01`. Verifying the clippy lanes under the pin was the plan;
+both came back clean (`--all-targets` and `--all-features`, exit 0), so no CI red was hiding.
+Then, reading `shifts.rs`, the asymmetry stood out: `open_shift` has refused a negative
+`opening_balance_minor` since it was written; `close_shift` — the same drawer, counted the other
+end of the day — validated nothing. Red captured the persisted artefact (`cash_difference_minor:
+Some(-50100)` on a closed shift), the guard refuses it before the transaction opens.
+Core 3857. Commit `d0362cedf`.
