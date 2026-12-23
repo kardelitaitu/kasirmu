@@ -287,13 +287,8 @@ impl Store<'_> {
     /// mapper. `list_sales_by_user` deliberately keeps its own strict
     /// variant (propagating rather than defaulting a NULL discount/version).
     fn row_to_sale_header(row: &rusqlite::Row) -> rusqlite::Result<Sale> {
-        let cur_str: String = row.get("currency")?;
         let status_str: String = row.get("status")?;
-        let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-            )
-        })?;
+        let currency = row_currency(row)?;
         let status = SaleStatus::from_stored_str(&status_str).unwrap_or(SaleStatus::Pending);
         Ok(Sale {
             id: row.get("id")?,
@@ -532,13 +527,8 @@ impl Store<'_> {
              ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map(params![user_id], |row| {
-            let cur_str: String = row.get("currency")?;
             let status_str: String = row.get("status")?;
-            let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-                rusqlite::Error::ToSqlConversionFailure(
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-                )
-            })?;
+            let currency = row_currency(row)?;
             let status = SaleStatus::from_stored_str(&status_str).unwrap_or(SaleStatus::Pending);
             Ok(Sale {
                 id: row.get("id")?,

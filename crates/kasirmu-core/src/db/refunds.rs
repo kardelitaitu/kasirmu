@@ -601,18 +601,13 @@ impl Store<'_> {
         )?;
         let refunds: Vec<Refund> = stmt
             .query_map(params![sale_id], |row| {
-                let cur_str: String = row.get("currency")?;
+                let currency = row_currency(row)?;
                 Ok(Refund {
                     id: row.get("id")?,
                     sale_id: row.get("sale_id")?,
                     total: Money {
                         minor_units: row.get("total_minor")?,
-                        currency: cur_str.parse::<Currency>().map_err(|e| {
-                            rusqlite::Error::ToSqlConversionFailure(
-                                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
-                                    .into(),
-                            )
-                        })?,
+                        currency,
                     },
                     reason: row.get("reason")?,
                     note: row.get("note")?,
