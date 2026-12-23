@@ -26,7 +26,17 @@ pub(crate) fn run_product(conn: &Connection, args: ProductArgs) -> Result<()> {
             name,
             price,
             currency,
-        } => run_product_create(&store, &sku, &name, price, &currency),
+            category_id,
+            barcode,
+        } => run_product_create(
+            &store,
+            &sku,
+            &name,
+            price,
+            &currency,
+            category_id.as_deref(),
+            barcode.as_deref(),
+        ),
         ProductAction::Update {
             sku,
             name,
@@ -123,6 +133,8 @@ pub(crate) fn run_product_create(
     name: &str,
     price_minor: i64,
     currency_code: &str,
+    category_id: Option<&str>,
+    barcode: Option<&str>,
 ) -> Result<()> {
     let currency = Currency::from_str(currency_code)
         .with_context(|| format!("invalid currency code: {currency_code}"))?;
@@ -131,8 +143,16 @@ pub(crate) fn run_product_create(
         currency,
     };
 
+    // CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01: `create` rejected
+    // `--category-id` / `--barcode` as unknown flags while `update` accepted
+    // them and the README promised category and barcode in product CRUD, so a
+    // new product had to be created bare and edited in a second command. An
+    // empty string is the same clear/no-value spelling `update` uses, which
+    // for a create means "leave unset".
+    let category = category_id.filter(|id| !id.is_empty());
+    let barcode = barcode.filter(|b| !b.is_empty());
     let product = store
-        .create_product(sku, name, money, None, None, 0, None)
+        .create_product(sku, name, money, category, barcode, 0, None)
         .map_err(|e| match &e {
             CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
             CoreError::Conflict { entity, field } => {

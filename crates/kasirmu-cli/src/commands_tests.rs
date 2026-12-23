@@ -1359,3 +1359,44 @@ fn run_export_csv_unknown_kind_names_the_valid_kinds_once() {
         "the sentence appears once, in the error: {rendered}"
     );
 }
+
+// ── CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01
+#[test]
+fn run_product_create_stores_the_given_category_and_barcode() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    store
+        .create_category("cat-1", "Drinks", "#06b6d4", "")
+        .unwrap();
+
+    run_product_create(
+        &store,
+        "SKU-CB",
+        "Coffee",
+        1500,
+        "USD",
+        Some("cat-1"),
+        Some("BAR-CB"),
+    )
+    .expect("product create with category and barcode must succeed");
+
+    let p = store
+        .get_product("SKU-CB")
+        .unwrap()
+        .expect("product exists");
+    assert_eq!(p.product.category_id.as_deref(), Some("cat-1"));
+    assert_eq!(
+        p.product.barcode.as_ref().map(|b| b.as_str()),
+        Some("BAR-CB")
+    );
+
+    // An empty flag value means "leave unset", the same spelling update uses.
+    run_product_create(&store, "SKU-CE", "Tea", 500, "USD", Some(""), Some(""))
+        .expect("empty optional flags must not be rejected");
+    let p = store
+        .get_product("SKU-CE")
+        .unwrap()
+        .expect("product exists");
+    assert!(p.product.category_id.is_none());
+    assert!(p.product.barcode.is_none());
+}

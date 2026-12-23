@@ -373,3 +373,45 @@ fn cli_parse_export_with_types_and_password() {
         _ => panic!("expected Export"),
     }
 }
+
+// ── CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01: the README promises full product
+//    CRUD "(SKU, name, price in minor units, category, barcode)" and `update`
+//    accepts `--category-id` / `--barcode`, but `create` rejected both flags
+//    with clap's "unexpected argument", so a new product could only be
+//    categorised or barcoded by a follow-up update.
+#[test]
+fn cli_parse_product_create_accepts_category_and_barcode() {
+    let cli = Cli::try_parse_from([
+        "oz",
+        "product",
+        "create",
+        "SKU-1",
+        "Widget",
+        "999",
+        "--category-id",
+        "cat-1",
+        "--barcode",
+        "BAR-1",
+    ])
+    .expect("product create must accept --category-id and --barcode");
+    match cli.command {
+        Some(Command::Product(ProductArgs {
+            action:
+                ProductAction::Create {
+                    sku,
+                    name,
+                    price,
+                    category_id,
+                    barcode,
+                    ..
+                },
+        })) => {
+            assert_eq!(sku, "SKU-1");
+            assert_eq!(name, "Widget");
+            assert_eq!(price, 999);
+            assert_eq!(category_id.as_deref(), Some("cat-1"));
+            assert_eq!(barcode.as_deref(), Some("BAR-1"));
+        }
+        _ => panic!("expected Product::Create"),
+    }
+}

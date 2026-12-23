@@ -199,6 +199,12 @@ pub enum ProductAction {
         /// ISO-4217 currency code (default: USD).
         #[arg(long, default_value = "USD")]
         currency: String,
+        /// Category id to assign (omitted: uncategorised).
+        #[arg(long)]
+        category_id: Option<String>,
+        /// Barcode to assign (omitted: none).
+        #[arg(long)]
+        barcode: Option<String>,
     },
     /// Update an existing product by SKU.
     Update {
