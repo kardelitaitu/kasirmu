@@ -29,8 +29,19 @@ export function downloadCsv(filename: string, columns: CsvColumn[], rows: Record
  * features/reports/csv.ts — the two must not drift).
  */
 export function escapeCsv(value: string): string {
-  if (value.includes(',') || value.includes('"') || value.includes('\n') || value.includes('\r')) {
-    return `"${value.replace(/"/g, '""')}"`;
+  const neutral = neutralizeFormula(value);
+  if (neutral.includes(',') || neutral.includes('"') || neutral.includes('\n') || neutral.includes('\r')) {
+    return `"${neutral.replace(/"/g, '""')}"`;
   }
-  return value;
+  return neutral;
+}
+
+/**
+ * CSV formula injection (OWASP): a cell beginning with `=`, `+`, `-`, `@`,
+ * TAB or CR is evaluated by Excel / LibreOffice / Google Sheets as a formula.
+ * Neutralise by prefixing a single quote so the cell is always text. Mirrored
+ * in `ui/src/features/reports/csv.ts` — the two must not drift.
+ */
+function neutralizeFormula(s: string): string {
+  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
 }

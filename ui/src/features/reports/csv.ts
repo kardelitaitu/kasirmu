@@ -10,10 +10,21 @@
 
 export function escapeCsvField(field: string): string {
   const s = String(field);
-  if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
-    return `"${s.replace(/"/g, '""')}"`;
+  const neutral = neutralizeFormula(s);
+  if (neutral.includes(',') || neutral.includes('"') || neutral.includes('\n') || neutral.includes('\r')) {
+    return `"${neutral.replace(/"/g, '""')}"`;
   }
-  return s;
+  return neutral;
+}
+
+/**
+ * CSV formula injection (OWASP): a cell beginning with `=`, `+`, `-`, `@`,
+ * TAB or CR is evaluated by Excel / LibreOffice / Google Sheets as a formula.
+ * Neutralise by prefixing a single quote so the cell is always text. Mirrored
+ * in `ui/src/utils/export-csv.ts` — the two must not drift.
+ */
+function neutralizeFormula(s: string): string {
+  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
 }
 
 /**
