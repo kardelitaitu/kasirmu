@@ -11309,3 +11309,27 @@ three suites' cases; restoring it returns the three suites to **131 passed**. Fu
 (`storeOffsetMs('Asia/Jakarta') === 0`, and the EOD fallback case passing `Asia/Jakarta`) were
 rewritten to a NON-preset IANA name (`Europe/Amsterdam`) so the DST-refusal policy stays pinned
 instead of disappearing with the bug.
+
+## `TENDER-CONVERSION-PARTIAL-01` — a base total without its proof minted points (FIXED `36bc51e35`)
+
+`validate_tender_currency_metadata` (`crates/kasirmu-core/src/db/sales_crud.rs:166`) destructured
+the triple `(base_currency, base_total_minor, tender_rate_millionths)` with `let (Some.., Some..,
+Some..) = … else return Ok(())`, so a PARTIAL set read as "no conversion". The loyalty award reads
+`base_total_minor` on its OWN (`sales_lifecycle.rs`: `earn_total = base_total_minor when > 0`), so a
+caller shipping `{baseCurrency, baseTotalMinor: i64::MAX-1}` with no rate persisted that number and
+was awarded points from it — redeemable balance at 100% of each sale, repeatable across sales.
+
+Fix: a partial triple is refused outright (`present != 0 && present != 3`). The shipped UI always
+sends all three (`PaymentModal.tsx`), and the sync appliers never replay these columns, so no
+working path changes.
+
+Red: `a_partial_tender_conversion_triple_is_refused` — `validate_tender_currency_metadata` returned
+`Ok(())` for `base_total_minor: Some(i64::MAX - 1)` with no rate. Green: refused, naming the triple.
+
+Repointed: `a_negative_client_base_total_cannot_reduce_lifetime_spend` used a partial triple (negative
+base, no currency/rate) and asserted the sale was ACCEPTED with the spend fallback; it now carries a
+complete triple and asserts the sale is REFUSED with spend and points untouched — a strictly stronger
+statement of the same invariant.
+
+Verified: core lib **3872**, bridge **1653**. db 29034 of 29035.
+

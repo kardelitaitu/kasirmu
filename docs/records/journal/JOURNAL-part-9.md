@@ -7949,3 +7949,10 @@ cascade; `delete_product` left the movements behind, so `stock-variance` reporte
 daemon's whole-scope `rebuild_stock_summary` hit the FK and wedged its pull anchor. Delete now archives those rows
 (`INSERT OR IGNORE` into stock_movements_archive) and deletes them from the live table in the same transaction.
 Tests: RED→GREEN core pin + CLI pin; CLI lib 238 passed; probes clean.
+
+## 2026-12-23 — round 116: the proof that was optional
+
+`TENDER-CONVERSION-PARTIAL-01`. An all-or-nothing destructure made an incomplete conversion look
+like none, and the loyalty award reads the base total on its own — so an unproven base total minted
+redeemable points. Partial triples are now refused; the negative-base test was repointed to assert
+the stronger contract. Core 3872, bridge 1653, `36bc51e35`.
