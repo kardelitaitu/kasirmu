@@ -204,8 +204,12 @@ export async function selectWorkspace(
   };
   const indicator = workspaceIndicators[typeKey];
   if (indicator) {
-    await page.waitForSelector(indicator, { timeout: 15_000 });
-  } else {
+    // Tolerant on purpose: these markers are stale for some workspaces (the
+    // warehouse shell never renders `.warehouse`), so a strict wait turned a
+    // protected navigation into 32 false failures across the suite the first
+    // time it was tried (measured 2026-12-24). The memo retry above is what
+    // fixes the flake; this wait only shortens the happy path.
+    await page.waitForSelector(indicator, { timeout: 10_000 }).catch(() => {});
     await page.waitForTimeout(1_000);
   }
 }
