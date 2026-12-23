@@ -38,6 +38,20 @@ export interface HealthResponse {
    */
   rls_posture: string;
   /**
+   * Counts behind {@link rls_posture}, read on the same client as the ping.
+   * null on SQLite, or when the catalog read failed -- the verdict already
+   * says which; these numbers explain it without a second query.
+   */
+  rls_protected_tables: number | null;
+  /** Protected tables with FORCE ROW LEVEL SECURITY enabled. */
+  rls_forced_tables: number | null;
+  /**
+   * Protected tables the connection role holds SELECT on. Below
+   * {@link rls_protected_tables} means the posture reads `incomplete_policy_set`
+   * even though every policy exists.
+   */
+  rls_granted_tables: number | null;
+  /**
    * Which at-rest key derivation THIS process selected: true when the
    * credential families derive through the master key, false for the legacy
    * static path. A selection report only -- it carries no key material, and
