@@ -1113,6 +1113,11 @@ retryCurrencyLoad,
                 });
               } catch (createErr) {
                 console.warn('Auto-create table failed', createErr);
+                // Rethrow into the outer catch: a failed auto-create leaves `match`
+                // null, the assignment never runs, and without this the floor plan
+                // stays AVAILABLE with no toast at all (Staff hold tables:assign but
+                // not tables:create, so create_table_scoped rejects with PermissionDenied).
+                throw createErr;
               }
             }
             if (match) {
@@ -1823,6 +1828,11 @@ retryCurrencyLoad,
                 });
               } catch (createErr) {
                 console.warn('Auto-create table failed', createErr);
+                // Rethrow into the outer catch: a failed auto-create leaves `match`
+                // null, the assignment never runs, and without this the floor plan
+                // stays AVAILABLE with no toast at all (Staff hold tables:assign but
+                // not tables:create, so create_table_scoped rejects with PermissionDenied).
+                throw createErr;
               }
             }
             if (match) {

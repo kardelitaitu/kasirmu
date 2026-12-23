@@ -761,6 +761,103 @@ describe('PaymentModal — sale flow', () => {
     });
   });
 
+  it('TELLS THE CASHIER when auto-creating the table fails on the cash path', async () => {
+    // Staff hold `tables:assign` but NOT `tables:create` (rbac_presets.rs), and
+    // `create_table_scoped` refuses with PermissionDenied (tables.rs:73). When the
+    // cashier types a table number that matches no existing table, the modal tries to
+    // create it, the create rejects, the inner catch only console.warns, `match`
+    // stays null and the assignment never runs — the floor plan keeps the table
+    // AVAILABLE and the operator gets no signal at all. This is the same silent-wrong-
+    // floor-plan failure the assign-failure toast exists to prevent.
+    kdsOrderImpl();
+    const prev = invokeMock.getMockImplementation() as (c: string) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_tables_scoped') {
+        return Promise.resolve([{ id: 'tbl-1', name: 'Table 1', status: 'available' }]);
+      }
+      if (cmd === 'create_table_scoped') {
+        return Promise.reject(new Error('Permission denied: tables:create'));
+      }
+      return prev(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        tableNumber="12"
+        orderType="dine_in"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await completeWithKdsOrder();
+
+    await waitFor(() => {
+      expect(
+        invokeMock.mock.calls.some((c) => c[0] === 'create_table_scoped'),
+        'the auto-create must actually have been attempted',
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      const shown = screen.queryAllByRole('alert').map((a) => a.textContent ?? '').join(' | ');
+      expect(
+        shown,
+        'a failed table auto-create left the floor plan wrong with nothing shown',
+      ).toMatch(/table/i);
+    });
+  });
+
+  it('TELLS THE CASHIER when auto-creating the table fails on the gateway settle path too', async () => {
+    // settleGatewaySale carries its own copy of the auto-create block; prove it too.
+    const prev = invokeMock.getMockImplementation() as (c: string) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_tables_scoped') {
+        return Promise.resolve([{ id: 'tbl-1', name: 'Table 1', status: 'available' }]);
+      }
+      if (cmd === 'create_table_scoped') {
+        return Promise.reject(new Error('Permission denied: tables:create'));
+      }
+      return prev(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        tableNumber="12"
+        orderType="dine_in"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }),
+    );
+    await userEvent.click(
+      await screen.findByRole('button', { name: /qris-poll-double-confirm/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        invokeMock.mock.calls.some((c) => c[0] === 'create_table_scoped'),
+        'settleGatewaySale must have attempted the auto-create',
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      const shown = screen.queryAllByRole('alert').map((a) => a.textContent ?? '').join(' | ');
+      expect(shown, 'the gateway path reported nothing for the failed auto-create').toMatch(/table/i);
+    });
+  });
+
   it('does not offer credit when the credit settings could not be loaded', async () => {
     // ⚠️ SCOPE, measured rather than asserted: the CEILING ITSELF is safe.
     // `crates/kasirmu-core/src/db/sales_checkout.rs` re-checks it and

@@ -12299,3 +12299,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   the map. New core pin `a_mixed_currency_customer_reads_as_separate_buckets` (100 USD + 100,000 IDR →
   two buckets) — the consequence a single total cannot express. Core receivables 17, bridge 9.
 
+
+## 2026-12-24 — a failed table auto-create left the floor plan silently wrong
+
+- **`TABLE-AUTO-CREATE-SILENT-FAIL-01`** — **closed**. `PaymentModal.tsx` has two copies of the dine-in table-claim block (`settleGatewaySale` and `complete`). When the typed table number matched no existing table it tried `create_table_scoped`; a rejection was caught and only `console.warn`-ed, leaving `match` null so `assign_table_order_scoped` never ran and no toast was shown. Staff hold `tables:assign` but not `tables:create` (`rbac_presets.rs`), and `create_table_scoped` refuses with PermissionDenied (`crates/kasirmu-bridge/src/tables.rs:73`), so a Staff cashier typing an unregistered table number completed the sale with the floor plan still showing the table AVAILABLE and zero operator signal. The inner catch now rethrows into the outer catch, which toasts `payment-toast-table-assign-failed` (the existing "table was not marked occupied — re-assign it on the floor plan" warning). Reds `TELLS THE CASHIER when auto-creating the table fails on the cash path` and `... on the gateway settle path too` in `ui/src/__tests__/PaymentModalSaleFlow.test.tsx` (both failed with the alert area empty before the fix). PaymentModalSaleFlow 74/74; eslint + tsc clean on both files.

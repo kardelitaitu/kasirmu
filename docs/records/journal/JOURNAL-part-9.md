@@ -8393,3 +8393,7 @@ fixing cross-currency totals; both remaining offenders had zero production calle
 be reached for. Removed, with the per-currency map tests retargeted and a new core pin asserting a
 mixed-currency customer reads as two buckets. The lesson is the one from the ledger rule: a defect that
 cannot be reached is still a defect, but one that cannot be called is worth deleting.
+
+## 2026-12-24 — round 156: a denied table auto-create was swallowed, floor plan stayed AVAILABLE
+
+`TABLE-AUTO-CREATE-SILENT-FAIL-01` closed. Both table-claim copies in `PaymentModal.tsx` (cash and gateway paths) caught a rejected `create_table_scoped` into a console.warn only; `match` stayed null, no assignment ran, no toast appeared. With the Staff preset (tables:assign without tables:create) and `tables.rs:73` enforcing TABLES_CREATE, a Staff cashier typing an unregistered table number completed the sale and left the floor plan claiming the table is free. The inner catch now rethrows into the outer catch, which shows `payment-toast-table-assign-failed`. Two new Red tests in `PaymentModalSaleFlow.test.tsx` (cash + gateway); suite 74/74, eslint/tsc clean.
