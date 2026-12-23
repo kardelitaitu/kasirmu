@@ -570,3 +570,59 @@ fn update_nonexistent_bundle_is_noop() {
     // Updating a bundle that doesn't exist is a no-op (0 rows affected, no error)
     store.update_bundle(&bundle, &[]).unwrap();
 }
+
+/// MSL-51 pinned the ITEM-level override (`unit_price_minor`) and the line
+/// quantity. The bundle's OWN price was the third money field on the same row and
+/// was never checked on either door, while `product_bundles.bundle_price_minor`
+/// has no CHECK — so a negative bundle price persisted as a sellable product that
+/// checkout cannot price, failing later inside the tax computation with an error
+/// that names nothing an operator can act on.
+#[test]
+fn a_bundle_price_cannot_be_negative() {
+    let store_db = migrations::fresh_db();
+    let store = fresh_store(&store_db);
+
+    // `make_bundle` derives the SKU from the name, and the fixture seeds exactly
+    // three bundle products — so each case reuses one of those names.
+    let mut bundle = make_bundle("Hamper");
+    bundle.bundle_price_minor = Some(-100);
+    let items = vec![make_item(&bundle.id, "ITEM-A", 1)];
+
+    let err = store
+        .create_bundle(&bundle, &items)
+        .expect_err("create must refuse a negative bundle price");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "bundle_price_minor"),
+        other => panic!("create: expected Validation{{field: bundle_price_minor}}, got {other:?}"),
+    }
+    assert!(
+        store.list_bundles().unwrap().is_empty(),
+        "nothing was created"
+    );
+
+    // Update door: a stored, sellable bundle asked to take a negative price.
+    // Fresh items: `bundle_items.bundle_id` is an FK, so a line built for another
+    // bundle would fail on the wrong constraint.
+    let good = make_bundle("Sampler");
+    let good_items = vec![make_item(&good.id, "ITEM-A", 1)];
+    store.create_bundle(&good, &good_items).unwrap();
+    let mut bad = good.clone();
+    bad.bundle_price_minor = Some(-1);
+    let err = store
+        .update_bundle(&bad, &good_items)
+        .expect_err("update must refuse a negative bundle price");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "bundle_price_minor"),
+        other => panic!("update: expected Validation{{field: bundle_price_minor}}, got {other:?}"),
+    }
+    let stored = store.get_bundle(&good.id).unwrap().expect("still there");
+    assert_eq!(stored.bundle.bundle_price_minor, Some(500), "unchanged");
+
+    // `None` means "no override" and stays legal.
+    let mut inherited = make_bundle("Gift Box");
+    inherited.bundle_price_minor = None;
+    let inherited_items = vec![make_item(&inherited.id, "ITEM-A", 1)];
+    store
+        .create_bundle(&inherited, &inherited_items)
+        .expect("an absent override is not a negative price");
+}
