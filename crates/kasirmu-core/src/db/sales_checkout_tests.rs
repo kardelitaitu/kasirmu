@@ -1403,3 +1403,50 @@ fn credit_ceiling_ignores_a_receivable_that_was_written_off() {
     )
     .expect("a written-off debt cannot keep consuming the ceiling");
 }
+
+/// CREDIT-CEILING-SUMS-CURRENCIES-01: the outstanding-credit query is a
+/// `SUM(p.amount_minor)` with no currency predicate, compared against one
+/// `credit.max_limit` figure. A customer's USD credit and IDR credit are minor units
+/// of different currencies, so the sum is meaningless in either denomination — here it
+/// blocks a USD sale that is comfortably inside the ceiling because an unrelated IDR
+/// debt is added to it.
+#[test]
+fn the_credit_ceiling_does_not_add_a_debt_in_another_currency() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "CREDIT-SKU-MIXED");
+    crate::Settings::set_credit_enabled(&conn, true).unwrap();
+    crate::Settings::set_credit_max_limit(&conn, 50_000).unwrap();
+
+    // An old, still-unsettled credit sale denominated in IDR — 40,000 IDR minor units.
+    conn.execute(
+        "INSERT INTO sales (id, customer_id, total_minor, currency, line_count, status, created_at, updated_at)
+         VALUES ('credit-legacy-idr', NULL, 40000, 'IDR', 0, 'completed', '2026-07-01T00:00:00Z', '2026-07-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at, gateway_reference)
+         VALUES ('pay-legacy-idr', 'credit-legacy-idr', 'credit', 40000, 'IDR', '2026-07-01T00:00:00Z', 'Customer C')",
+        [],
+    )
+    .unwrap();
+
+    // A new USD credit sale of 20,000 USD minor is inside a 50,000 ceiling on its own.
+    let mut sale = single_line_sale("CREDIT-SKU-MIXED", Some("cashier-1"));
+    sale.total = price(20_000);
+    let result = s.complete_sale_deduction_with_locations_and_estimate(
+        &sale,
+        None,
+        &[],
+        &credit_tender(20_000, Some("Customer C")),
+        "cashier-1",
+        None,
+        &[],
+        false,
+    );
+    assert!(
+        result.is_ok(),
+        "an IDR debt must not consume a USD ceiling: {result:?}"
+    );
+}

@@ -384,12 +384,20 @@ impl Store<'_> {
                     .and_then(|s| s.gateway_reference.as_deref())
                     .unwrap_or("");
 
-                // Compute existing unsettled credit for this customer
+                // Compute existing unsettled credit for this customer.
+                //
+                // CREDIT-CEILING-SUMS-CURRENCIES-01: `credit_requested` is denominated in
+                // the SALE's currency, so the existing debt it is added to must be too.
+                // The sum had no currency predicate, so a 40,000 IDR debt consumed a
+                // 50,000 USD ceiling and blocked a legitimate 20,000 USD credit sale —
+                // minor units of two currencies added together and compared with one.
+                let sale_currency = sale.total.currency.to_string();
                 let outstanding_minor: i64 = tx.query_row(
                     "SELECT COALESCE(SUM(p.amount_minor), 0)
                      FROM payments p
                      JOIN sales s ON p.sale_id = s.id
                      WHERE p.method = 'credit'
+                       AND p.currency = ?3
                        AND p.settled_at IS NULL
                        AND s.status != 'voided'
                        -- CREDIT-WRITEOFF-STILL-CONSUMES-01: a forgiven debt leaves
@@ -416,7 +424,7 @@ impl Store<'_> {
                            AND COALESCE(p.gateway_reference, '') = ''
                          )
                        )",
-                    rusqlite::params![cust_id, cust_name],
+                    rusqlite::params![cust_id, cust_name, sale_currency],
                     |row| row.get(0),
                 )?;
 
