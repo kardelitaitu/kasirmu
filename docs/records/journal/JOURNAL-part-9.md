@@ -8263,3 +8263,9 @@ stock and shrank the sale but left the receivable at its original amount. The cu
 goods and still owed every rupiah. The refund transaction now carries the reduction (floored at what was
 already paid), recomputes the status, and settles the credit tender when the debt closes. Core 3889,
 `f6b8bc80c`.
+
+## 2026-12-24 — round 145: the kitchen stopped cooking food nobody returned
+
+`KDS-FULL-REFUND-USES-DISCOUNTED-TOTAL-01`. Full-refund detection compared refunds with the DISCOUNTED
+total, so on a 50%-off cart returning one line of two reached it and cancelled the ticket while the other
+dish was still being cooked. Now compared against the goods value. Core 3890, `1b08519e2`.
