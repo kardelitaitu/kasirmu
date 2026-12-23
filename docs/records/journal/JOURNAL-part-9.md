@@ -8669,3 +8669,10 @@ in `ui/src/__tests__/RefundModal.test.tsx` — 0 calls after a valid second clic
 return should be swept the same way (`check-reentry-guards.py` finds only state-based ones);
 the modal's `result`/selection state still is not reset on `sale` change while mounted, not
 reachable today because the parent keys on `refundSaleId === detail.id`.
+
+## 2026-12-24 — round 163b: the sweep paid for itself
+
+The coverage sweep (delegated to a cheaper model, then spot-verified) turned a one-finding hunch into a
+ranked map: voids/refunds/adjustments audited, four money movements silently unlogged, and the
+finalize path — the same event checkout logs — with no row at all. Two rounds of the same "one door
+logs, the other does not" shape means the register should carry it as a class, not four entries.

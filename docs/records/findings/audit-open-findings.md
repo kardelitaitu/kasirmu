@@ -12480,3 +12480,25 @@ in-flight double-click guard is unchanged — the latch still spans the `await`.
 Pin: `ui/src/__tests__/RefundModal.test.tsx` "keeps the submit path live after a click that
 arrived before the session was ready" — red before the fix (0 calls after the second click),
 green after (1 call). `RefundModal.test.tsx` 24/24, lint + typecheck clean.
+
+## 2026-12-24 — the same sale completion was audited on one door and silent on the other
+
+- **`FINALIZE-SALE-SILENT-01`** — **closed**. `crates/kasirmu-core/src/db/sales_lifecycle.rs:155`
+  `finalize_sale` (and `:179` `finalize_sale_in_tx`, the sync daemon's apply path) flips a captured
+  sale `pending → completed` and awards loyalty and lifetime spend, and wrote **no** `audit_log` row —
+  while the checkout door logs `sale.completed` (`sales_checkout.rs:894`, actor = the sale's user,
+  `{sale_id,total_minor,currency,line_count}`). Those two paths are the only ones that can settle a
+  captured pending sale, so whether a revenue event appeared in `audit_log` depended on which door
+  happened to settle it. Both now log the same action through a shared helper
+  (`log_sale_completed_on_finalize`) with a `path` marker (`finalize` / `finalize_in_tx`), and only on
+  `changed == 1`, so a retry cannot duplicate the row. Pins in `loyalty_tests.rs`:
+  `finalize_sale_records_sale_completed_once` (one row, `path: finalize`, total 700, retry adds none).
+  Core loyalty 54, lifecycle 17, bridge inventory 40.
+- **Audit-coverage sweep (whole destructive surface, cheaper subagent, then verified by the lead):**
+  audited — `sale.completed`, `sale.void`, `sale.refund`, `stock.adjust`, `payable.write_off`,
+  `receivable.write_off`, `shift.close`, `product.*`. Registered OPEN below: `RECEIVABLE-COLLECTION-
+  UNAUDITED-01`, `PAYABLE-PAYMENT-UNAUDITED-01`, `GIFT-CARD-CONSUME-UNAUDITED-01`,
+  `PROMOTION-REVALUE-UNAUDITED-01`, `LEGACY-STOCK-IN-TX-UNAUDITED-01` (all live callers, all money
+  movements, each needs the same audited-variant shape but is a larger change than one round each
+  warrants).
+
