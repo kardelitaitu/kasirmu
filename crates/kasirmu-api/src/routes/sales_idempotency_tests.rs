@@ -317,3 +317,116 @@ fn guard_key_rejects_unstorable_values() {
     }
     assert!(guard_key_reject(None).is_none(), "absent is never an error");
 }
+
+// ── HTTP-level guards that never reach a ledger write ─────────────────
+//
+// `guard_key_reject` has its own unit matrix above, but nothing proved the
+// ROUTE consults it: an unstorable header has to be refused BEFORE the slot is
+// claimed, or a client sending a malformed key would get a 500 from the store
+// instead of one clear 400 - and the slot it half-claimed would then answer a
+// later retry with someone else's replay.
+
+/// A key the guard rejects must cost no sale and no receipt row.
+async fn assert_refused_key_writes_nothing(key: &str) {
+    let c = ctx();
+    let resp = c
+        .app
+        .clone()
+        .oneshot(post(None, Some(key), &basket("SKU-K", 100)))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "key {key:?} must be refused, not stored"
+    );
+    let json = json_of(resp).await;
+    assert!(
+        json["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "the refusal must name its reason"
+    );
+    assert_eq!(sales(&c).await, 0, "a refused key must not create a sale");
+    assert!(
+        receipts(&c).await.is_empty(),
+        "a refused key must not leave a receipt row"
+    );
+}
+
+#[tokio::test]
+async fn unstorable_key_is_refused_with_400_before_any_write() {
+    // '/' and space are outside the storable alphabet; each one is a distinct
+    // path through the same guard, so both are asserted.
+    assert_refused_key_writes_nothing("sl/ash").await;
+    assert_refused_key_writes_nothing("has space").await;
+}
+
+#[tokio::test]
+async fn overlong_key_is_refused_with_400_before_any_write() {
+    let too_long = "x".repeat(IDEMPOTENCY_KEY_MAX_LEN + 1);
+    assert_refused_key_writes_nothing(&too_long).await;
+}
+
+/// A slot whose sale row has since been deleted has nothing to replay: the
+/// route answers 404 and still writes nothing, instead of inventing a body.
+#[tokio::test]
+async fn receipt_pointing_at_a_missing_sale_is_a_404() {
+    let c = ctx();
+    {
+        let db = c.db.lock().await;
+        db.execute(
+            "INSERT INTO sale_idempotency (tenant_id, \"key\", sale_id) VALUES ('default', 'ghost', 'missing-sale')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let resp = c
+        .app
+        .clone()
+        .oneshot(post(None, Some("ghost"), &basket("SKU-GHOST", 100)))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let json = json_of(resp).await;
+    assert_eq!(json["error"], "idempotency key holds no readable sale");
+
+    assert_eq!(
+        sales(&c).await,
+        0,
+        "a dangling receipt must not create a sale"
+    );
+    assert_eq!(
+        receipts(&c).await.len(),
+        1,
+        "the pre-seeded receipt is the only row; the 404 must not add one"
+    );
+}
+
+/// `Cart::add_line` accepts any positive qty and price; the overflow only
+/// surfaces when the total is computed, and `Sale::from_cart` then returns
+/// None. The route must turn that into a 422 rather than a panic or a store
+/// error - and it must happen before the slot is claimed.
+#[tokio::test]
+async fn overflowing_cart_total_is_422_before_any_write() {
+    let c = ctx();
+    let payload = serde_json::json!({
+        "lines": [{
+            "sku": "SKU-OVF",
+            "qty": 2,
+            "unit_price": { "minor_units": i64::MAX, "currency": "USD" }
+        }]
+    })
+    .to_string();
+
+    let resp = c
+        .app
+        .clone()
+        .oneshot(post(None, Some("overflow-key"), &payload))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let json = json_of(resp).await;
+    assert_eq!(json["error"], "cart total overflow");
+    assert_eq!(sales(&c).await, 0);
+    assert!(receipts(&c).await.is_empty());
+}
