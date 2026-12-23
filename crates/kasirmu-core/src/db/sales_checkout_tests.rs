@@ -1334,3 +1334,72 @@ fn credit_ceiling_reopens_once_the_receivable_is_paid_in_full() {
     )
     .expect("a cleared kasbon must free the ceiling for the next credit sale");
 }
+
+/// A debt the shop has WRITTEN OFF is gone from the AR book (`get_ar_aging_report`
+/// selects only open/partial) — but the credit ceiling still counted it, because the
+/// ceiling reads `payments.settled_at` and a write-off never stamps it. The customer
+/// stayed blocked by a debt nobody can collect and no screen shows.
+#[test]
+fn credit_ceiling_ignores_a_receivable_that_was_written_off() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "CREDIT-SKU-4");
+    crate::Settings::set_credit_enabled(&conn, true).unwrap();
+    crate::Settings::set_credit_max_limit(&conn, 5000).unwrap();
+    conn.execute(
+        "INSERT INTO customers (id, name, created_at, updated_at)
+         VALUES ('cust-w', 'Customer W', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    let mut sale_1 = single_line_sale("CREDIT-SKU-4", Some("cashier-1"));
+    sale_1.total = price(3000);
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale_1,
+        None,
+        &[],
+        &credit_tender(3000, Some("Customer W")),
+        "cashier-1",
+        None,
+        &[],
+        false,
+    )
+    .expect("first credit sale within the limit must succeed");
+
+    let sale_id: String = conn
+        .query_row(
+            "SELECT id FROM sales ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let receivable = s
+        .create_receivable(&crate::receivable::NewReceivable {
+            tenant_id: "default".into(),
+            customer_id: "cust-w".into(),
+            sale_id: Some(sale_id),
+            source: "pos".into(),
+            reference: "KASBON-W".into(),
+            amount: price(3000),
+            due_date: None,
+            note: String::new(),
+        })
+        .unwrap();
+    s.write_off_receivable("default", &receivable.id)
+        .expect("write-off must succeed");
+
+    let mut sale_2 = single_line_sale("CREDIT-SKU-4", Some("cashier-1"));
+    sale_2.total = price(3000);
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale_2,
+        None,
+        &[],
+        &credit_tender(3000, Some("Customer W")),
+        "cashier-1",
+        None,
+        &[],
+        false,
+    )
+    .expect("a written-off debt cannot keep consuming the ceiling");
+}

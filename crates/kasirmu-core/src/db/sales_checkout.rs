@@ -392,6 +392,15 @@ impl Store<'_> {
                      WHERE p.method = 'credit'
                        AND p.settled_at IS NULL
                        AND s.status != 'voided'
+                       -- CREDIT-WRITEOFF-STILL-CONSUMES-01: a forgiven debt leaves
+                       -- the AR book (the ageing report selects only open/partial)
+                       -- but kept consuming the ceiling, so the customer stayed
+                       -- blocked by a balance no screen shows and nobody can collect.
+                       -- A written-off receivable is no longer outstanding credit.
+                       AND NOT EXISTS (
+                         SELECT 1 FROM receivables rr
+                          WHERE rr.sale_id = s.id AND rr.status = 'written_off'
+                       )
                        AND (
                          (?1 != '' AND s.customer_id = ?1)
                          OR (?2 != '' AND p.gateway_reference = ?2)
