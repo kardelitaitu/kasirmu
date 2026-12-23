@@ -7708,3 +7708,16 @@ Then, reading `shifts.rs`, the asymmetry stood out: `open_shift` has refused a n
 end of the day — validated nothing. Red captured the persisted artefact (`cash_difference_minor:
 Some(-50100)` on a closed shift), the guard refuses it before the transaction opens.
 Core 3857. Commit `d0362cedf`.
+
+## 2026-12-23 — round 95: the schema caught it, the door mislabelled it
+
+`TRANSFER-LINE-DB-ERROR-INSTEAD-OF-FIELD-ERROR-01`. I went hunting the assumption that a
+non-positive transfer line could be stored as a dead draft row; the Red proved that wrong — the
+schema's `CHECK (qty > 0)` refuses it. What the Red DID show is that the caller receives a raw
+`Db(SqliteFailure)` naming the constraint, while `send_transfer` answers the identical quantity
+with `Validation { field: "qty" }`. Entry-point validation is the crate's house rule at
+`sales_checkout.rs` and `product_bundles.rs`; this door was the exception. Guard added at entry,
+47 transfer tests, core 3858. Commit `760ff0e85`.
+
+Lesson: when a hypothesis dies in the Red, read what the Red actually printed — the defect is
+often one layer over from where it was predicted.

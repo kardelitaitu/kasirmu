@@ -10348,3 +10348,31 @@ negative-count affordance today, so reaching it needs a corrupt or synthetic pay
 the same family as `opening_balance_minor`, which was guarded from day one; the asymmetry is what
 made it worth fixing rather than filing.
 
+## `TRANSFER-LINE-DB-ERROR-INSTEAD-OF-FIELD-ERROR-01` — a keypad slip read as an internal failure (FIXED `760ff0e85`)
+
+`Store::add_transfer_line` (`crates/kasirmu-core/src/db/stock_transfers.rs:300`) validated the
+transfer's `status` and then inserted `qty` verbatim. The row was never at risk — the schema's
+`CHECK (qty > 0)` holds — but the error the caller received was the constraint, not a field:
+`Db(SqliteFailure { ConstraintViolation, 275, "CHECK constraint failed: qty > 0" })`.
+
+The same quantity at the OTHER door is a field error: `send_transfer` validates `qty <= 0` in
+Rust and answers `Validation { field: "qty", message: "transfer quantity must be greater than
+zero" }`. And every other quantity door in the crate validates at entry —
+`sales_checkout.rs`: "sale line quantity must be positive"; `product_bundles.rs`: "bundle item
+quantity must be positive". So the operator path that hits `add_transfer_line` with a slipped
+digit got an internal-database error naming a SQL constraint, while the identical mistake one
+operation later got a clean field error.
+
+Red measured both halves: qty `0` and qty `−3` each produced the `Db(SqliteFailure …)` variant;
+the refusal message is what reached the caller. Fix: refuse `qty <= 0` at entry with
+`Validation { field: "qty" }`, before the INSERT.
+
+Green: `add_transfer_line_refuses_a_non_positive_quantity`
+(`crates/kasirmu-core/src/db/stock_transfers_tests.rs`) — both values refused with field `qty`,
+and the draft still holds exactly the line it was created with (nothing persisted).
+Persistence note POSF-2: a refused line writes nothing. Transfer family **47 passed**, core
+**3858 passed**, size gate db 29009 (ceiling 29035).
+
+Scope: the data was always safe (the CHECK is real and was proven by the Red run); what was wrong
+was error classification at one door of a pair. Recorded, not inflated.
+
