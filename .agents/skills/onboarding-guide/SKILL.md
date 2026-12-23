@@ -69,7 +69,7 @@ Once enabled, verify with `git config --get core.hooksPath` (output should be th
 Two corrections to keep this count honest, because it has been wrong twice:
 
 - **The eighth step is Rust format (staged), added 2026-10-09** — it is check-only on the *staged* `.rs` set. The workspace-wide `cargo fmt --all` was removed as a pre-commit step on 2026-09-13: it reformatted other agents' in-flight `.rs` files under concurrent sessions. Formatting is enforced check-only in `.githooks/pre-push`, CI, `check.sh`, and `release.sh`.
-- **`AGENTS.md` §2 is the authority** and lists all eight under the same names.
+- **`AGENTS.md` §2 is the authority** and lists all nine under the same names.
 
 Heavy UI typechecks (`npm run typecheck`) and Vitest i18n (`lint-i18n.sh`) are offloaded to `.githooks/pre-push` (`scripts/run-pre-push.py`) and CI. **Source of truth is the hook: `grep -n '^# ──' .githooks/pre-commit`.**
 
