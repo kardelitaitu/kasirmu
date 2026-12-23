@@ -8832,3 +8832,22 @@ applied before the quoting pass so the RFC 4180 rule still holds for the neutral
 **Commits:** `d146e175a` fix(ui), `ada87c167` test(ui).
 **Test counts:** csv.test.ts 19 + exportCsv.test.ts 12 + exportCsv.test.tsx 15 = 50/50; SalesReportScreen 52/52 (+1 todo). Lint + typecheck clean. Red confirmed: 2 failures (HYPERLINK payload still unquoted/unnormalised) before the expectation was corrected to the RFC 4180 form; the formula prefix was verified by the 6-case `it.each` in each file.
 **Remaining risks / follow-ups:** the Rust CLI `render_export_csv` (`crates/kasirmu-cli/src/commands/backup.rs:42`) writes with `csv::Writer` and still does not neutralise formulas; the desktop export surfaces are fixed, cross-surface parity with the CLI is not. A cell that starts with a BOM or a space-then-`=` is not neutralised (OWASP lists those too) — left out to keep the rule minimal.
+
+### 2026-12-24 — two more counts that recorded other people's code
+
+The 11 434-test workspace run went from "one red" to "one red" twice today, both the same species
+as the audit rehearsal: a pinned count that described a snapshot of the flows rather than the
+relation the test exists for.
+
+1. `stock_adjust_overflow_rejected` still asserted `InsufficientStockAtLocation` for an overflowing
+   positive delta. `01a5e2b67 fix(cli): report stock overflow as overflow, not negative stock`
+   deliberately split the two refusals — overflow now returns `CoreError::Validation { field: "qty" }`
+   with a message naming the previous quantity and the delta — and left the integration test behind.
+   The test now asserts that shape and that the message names the overflow (`38c7c4f96`). The store
+   was right; the assertion was stale.
+2. The pilot dry run asserted exactly 100 queued offline events. Measured with a probe: 50
+   `sale.create` + 51 `audit.ship` = 101, because the stock adjustments ride `audit.ship` and the
+   shift close enqueues one more. The repair keeps the one number the pilot controls end to end
+   exact (50 sales) and floors the adjustment/audit total at its 50, then drains and asserts the
+   queue empties and every item is accounted for (`84a40235d`). A total that other writers can grow
+   is not a pin; a floor plus the exact figure the test owns is.
