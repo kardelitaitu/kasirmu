@@ -172,8 +172,23 @@ pub(crate) fn bound_note(rows: &[StockVarianceRow], limit: i64) -> Option<String
         } else {
             "so further consistent (item, location) pairs may exist, and no divergent pair is hidden behind them (rows are ordered by absolute difference descending and every returned row is consistent)"
         };
+        // CLI-STOCK-VARIANCE-LIMIT-CEILING-01: the advice used to say
+        // "Re-run with a higher --limit (the report's hard ceiling is 1000)"
+        // even when --limit was ALREADY 1000. A next step that cannot be
+        // followed is not a next step: core refuses anything above the
+        // ceiling (`limit must be in 1..=1000`), so at the ceiling the only
+        // way to see what the cap hides is a higher --min-difference.
+        let advice = if limit >= STOCK_VARIANCE_MAX_ROWS {
+            format!(
+                "The report is already at its hard ceiling of {STOCK_VARIANCE_MAX_ROWS} rows, so no higher --limit is accepted: narrow with a higher --min-difference to see the remaining pairs."
+            )
+        } else {
+            format!(
+                "Re-run with a higher --limit (the report's hard ceiling is {STOCK_VARIANCE_MAX_ROWS}) or narrow with a higher --min-difference."
+            )
+        };
         Some(format!(
-            "ROW BOUND REACHED: {returned} row(s) returned, exactly the --limit of {limit}. This report is CAPPED, {hidden}. Re-run with a higher --limit (the report's hard ceiling is {STOCK_VARIANCE_MAX_ROWS}) or narrow with a higher --min-difference."
+            "ROW BOUND REACHED: {returned} row(s) returned, exactly the --limit of {limit}. This report is CAPPED, {hidden}. {advice}"
         ))
     } else {
         None

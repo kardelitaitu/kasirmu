@@ -8291,3 +8291,11 @@ Both directions pinned. Core 3891, `8f110e9cd`.
 daemon handled it; no call exists anywhere in `platform/sync`. A peer that replayed a full return kept
 the ticket on the board. The in-tx cancel rule is now a free function both sides call, and the applier
 uses the originator's quantity predicate. platform-sync 545, core KDS 189, `da7a468bb`.
+
+## 2026-12-24 — round 33: the next step the tool refuses
+
+`CLI-STOCK-VARIANCE-LIMIT-CEILING-01`. A capped `stock-variance` report at `--limit 1000` — already
+core's hard ceiling — told the operator to "Re-run with a higher --limit (the report's hard ceiling is
+1000)", a command core rejects (`limit must be in 1..=1000`). `bound_note` now knows the ceiling: at it,
+the note says no higher limit is accepted and points at `--min-difference`; below it, the existing advice
+stands. New test for both sides; CLI lib 250 passed. Commit in round 33.

@@ -342,6 +342,39 @@ fn the_row_bound_surfaces_when_the_report_is_capped() {
     run_stock_variance(&conn, &args(1, 2)).unwrap();
 }
 
+/// CLI-STOCK-VARIANCE-LIMIT-CEILING-01: at the report's hard ceiling of
+/// `STOCK_VARIANCE_MAX_ROWS` rows, the note still said "Re-run with a higher
+/// --limit (the report's hard ceiling is 1000)". That next step cannot be
+/// followed — core refuses `--limit 1001` — so at the ceiling the only way to
+/// see the hidden pairs is a higher --min-difference.
+#[test]
+fn the_row_bound_note_does_not_advise_raising_a_limit_already_at_the_ceiling() {
+    let ceiling = STOCK_VARIANCE_MAX_ROWS;
+    let rows: Vec<StockVarianceRow> = (0..ceiling).map(|_| variance_row(4)).collect();
+    let note = bound_note(&rows, ceiling).expect("a capped report must say so");
+    assert!(note.contains("ROW BOUND REACHED"), "{note}");
+    assert!(
+        note.contains("already at its hard ceiling"),
+        "at the ceiling the note must say no higher --limit is accepted: {note}"
+    );
+    assert!(
+        !note.contains("Re-run with a higher --limit"),
+        "advice the tool refuses cannot be followed: {note}"
+    );
+    assert!(
+        note.contains("--min-difference"),
+        "the workable alternative is named: {note}"
+    );
+
+    // Below the ceiling the original advice is still correct.
+    let rows = [variance_row(4), variance_row(2)];
+    let note = bound_note(&rows, 2).expect("a capped report must say so");
+    assert!(
+        note.contains("Re-run with a higher --limit"),
+        "below the ceiling raising the limit is still possible: {note}"
+    );
+}
+
 /// Validation errors from the core report must reach the operator, not be
 /// swallowed into an empty table. Both bound parameters are covered.
 #[test]
