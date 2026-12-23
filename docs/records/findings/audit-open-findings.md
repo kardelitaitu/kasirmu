@@ -10963,3 +10963,36 @@ write-off, slip print) all still pass.
 Verified: `npx vitest run src/__tests__/KasbonSettlementModal.test.tsx` 7 passed, plus
 `screenExtraction` 333 passed, `npm run lint` 0 errors, `npm run typecheck` clean.
 
+## `MOBILE-TWO-DATABASES-01` — the tablet shell writes to two different store databases (OPEN, needs an owner ruling)
+
+Measured, not inferred:
+
+- `AppState.db` is ONE file: `resolve_db_path` returns `<app_data_dir>/kasir.db`
+  (`apps/mobile-tauri/src/state.rs:496-525`), and that connection is what 32 command modules
+  take (`state.db.lock()`).
+- `AppState::resolve_store` / `resolve_scope` open a DIFFERENT file per session store:
+  `StoreDatabaseManager::store_db_path` is `data_dir/store-<store_id>.sqlite`
+  (`platform/core/src/database/manager.rs:262-264`), reached through `db_manager.open_store(...)`
+  (`apps/mobile-tauri/src/state.rs:398-410`). 21 command modules use that path.
+
+Both files are real at runtime: the startup sequence opens and migrates `kasir.db`
+(`state.rs:204-...`) and constructs `StoreDatabaseManager::new(data_dir, ALL)` beside it
+(`state.rs:323`). So the shell has two migrated store databases, and which one a command touches
+depends on the idiom it was written with — `start_sale_scoped` (`commands/pos.rs:169`) writes the
+cart to `store-<id>.sqlite`, while `process_refund_scoped` (`commands/refunds.rs:69-76`) reads the
+sale from `kasir.db`.
+
+The functional consequence if both are live on a device: a refund cannot find the sale it is
+refunding (`sale {id} not found`), and any report reading one file misses rows written to the other.
+It is not observable in the test suite because the tablet tests call the `run_*` bodies with a
+single connection (`commands/pos_tests.rs` `fresh_conn()`), so the split never appears.
+
+Why this is recorded and NOT fixed here: converging is a schema/ownership decision — either
+`kasir.db` becomes the single local store (and `resolve_store` must return it) or the per-store files
+do (and every `state.db` caller moves). Both are migrations with device data on them, and the
+AGENTS.md rule is to ask before migrations. The question for the owner: **is the tablet a
+single-store device (one `kasir.db`) or a multi-store one (a file per store)?**
+
+Two things worth checking first, in this order: (1) does a real device's app-data directory contain
+both `kasir.db` and `store-*.sqlite`; (2) which one holds the `sales` rows after a sale on device.
+

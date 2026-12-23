@@ -7854,3 +7854,12 @@ verbatim duplicate, so the size gate came out ahead. Core 3866, db 29028, clippy
 `type=number`, which cannot hold it — so the fix was unreachable from the UI it was written for.
 Now `type=text` + `inputMode=decimal`, with parsing still solely `parseMoneyInput`. 7 settlement
 tests, 333 screen-extraction, lint and typecheck clean, `7975f15c5`.
+
+## 2026-12-23 — round 107: two databases, one tablet
+
+`MOBILE-TWO-DATABASES-01`, recorded OPEN. The audit note ("these forks use `state.db` rather than
+`resolve_store`") turned out to be measurable rather than stylistic: `kasir.db` and
+`store-<id>.sqlite` are different files, both opened and migrated at startup, and the command modules
+split 32/21 between them. Tests cannot see it because they drive the `run_*` bodies on one
+connection. Recorded with the question that has to be answered before any repair: single-store device
+or store-per-file?
