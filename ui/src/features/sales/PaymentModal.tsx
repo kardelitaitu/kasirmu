@@ -1642,19 +1642,23 @@ retryCurrencyLoad,
       // ADR-20: Finalize the pending sale (transitions 'pending' → 'completed')
       // For cash/credit/other/split methods, capture is instantaneous — finalize immediately.
       // Note: open_bill returns early above, so this only runs for paid methods.
+      //
+      // FINALIZE-VOID-PAID-01 (round 126): a failed `finalize_sale` does NOT
+      // mean the payment never happened. Stock was deducted and the tender
+      // was captured by `complete_sale_scoped` (the sale row is `pending`
+      // only because the PENDING → COMPLETED flip did not confirm). Calling
+      // `void_pending_sale` here restores stock for a sale the customer has
+      // paid for, and swallowing the error so the modal re-opens the tender
+      // screen lets a second tap submit the whole cart again. Mirror the
+      // QRIS Auto path (useAutoQr.ts: `voidOnFinalizeFailure: false`): leave
+      // the pending sale intact — it stays visible to the finalize-repair
+      // path — and surface the original error to the outer catch.
       if (sessionToken) {
         try {
           await finalizeSale(sessionToken, saleResult.saleId);
         } catch (finalizeErr) {
-          // Attempt to void the pending sale to restore stock
           console.error('finalizeSale failed', saleResult.saleId, finalizeErr);
           addToast({ message: requiredLocalized(l10n, 'payment-toast-finalize-failed'), type: 'error' });
-          try {
-            await voidPendingSale(sessionToken, saleResult.saleId);
-          } catch (voidErr) {
-            console.error('voidPendingSale failed', saleResult.saleId, voidErr);
-            addToast({ message: requiredLocalized(l10n, 'payment-toast-void-failed'), type: 'error' });
-          }
           // Throw the original finalize error so the outer catch handles it
           throw finalizeErr;
         }
