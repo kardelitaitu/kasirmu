@@ -11072,3 +11072,27 @@ user count).
 Still open from the same audit: the snapshot reports no version, so nothing can tell a stale pull
 from a fresh one (`SYNC-PULL-STALE-CLOBBER-01`).
 
+## `SYNC-PULL-SCHEMA-VERSION-01` — a newer server's snapshot applied into an older schema (FIXED `748a60238`)
+
+The sync-envelope has carried a `version` since RUST-04, and `platform_sync` refuses a snapshot
+newer than it understands (`platform/sync/src/lib.rs:539-543`). The core pull's `Snapshot`
+(`crates/kasirmu-core/src/sync_pull.rs:33`) did not even deserialize the field, so `apply_snapshot`
+applied a v2 snapshot row by row into a v1 schema — the one place where "newer producer" was not
+fail-closed.
+
+Fix: `Snapshot` carries `version: u32` (`#[serde(default)]`, so a legacy server reads as 0/v1) and
+`apply_snapshot` refuses `version > SNAPSHOT_SCHEMA_VERSION` before opening its transaction, with a
+`pub(crate) const SNAPSHOT_SCHEMA_VERSION: u32 = 1` mirroring the platform constant.
+
+The size contract made this affordable: the guard is ten lines against a full non-db budget, so five
+hand-copied HTTP status blocks (`if !resp.status().is_success() { … }`) became one
+`ensure_http_success(resp).await?` helper (`crates/kasirmu-core/src/sync_client/types.rs`), reclaiming
+ten lines net (non-db 13276 of 13286).
+
+Red: `apply_snapshot_refuses_a_snapshot_from_a_newer_schema` — with the guard disabled the call
+returns `Ok` and applies. Green: refused with "newer than this build supports", while an envelope
+with no version still applies. Verified: core lib **3870 passed**.
+
+Still open: rows carry no per-row version, so even a valid pull can overwrite a newer local row
+(`SYNC-PULL-STALE-CLOBBER-01` — the sibling platform applier has the same shape).
+

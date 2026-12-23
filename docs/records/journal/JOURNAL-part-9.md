@@ -7887,3 +7887,10 @@ policy decision, not a guard.
 Now it skips the row and warns, as its own tax-rate arm does. Core 3867, `0b706b49f` — and the size
 contract cost three `finalize()` calls and a derived count to keep a guard that is four lines long,
 which is the trade the ceiling forces and worth naming.
+
+## 2026-12-23 — round 111: the envelope nobody read
+
+`SYNC-PULL-SCHEMA-VERSION-01`. The platform applier refuses a newer snapshot; the core applier did
+not deserialize the version at all. The guard cost ten lines against a full budget, so the five
+hand-copied status blocks became one helper — the ceiling keeps making cleanups the price of guards,
+which is worth naming again. Core 3870, `748a60238`.
