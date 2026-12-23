@@ -688,7 +688,10 @@ pub async fn settle_credit_scoped(
 /// 2. it must carry a `credit` tender row (settling a cash sale records nothing);
 /// 3. the UPDATE only touches rows still unsettled, so a replay keeps the first
 ///    timestamp and returns success without rewriting history.
-fn settle_credit_in_tx(tx: &rusqlite::Transaction<'_>, sale_id: &str) -> Result<(), BridgeError> {
+pub fn settle_credit_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+) -> Result<(), BridgeError> {
     let sale_exists: i64 = tx.query_row(
         "SELECT COUNT(*) FROM sales WHERE id = ?1",
         rusqlite::params![sale_id],

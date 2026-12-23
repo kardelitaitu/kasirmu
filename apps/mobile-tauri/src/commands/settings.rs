@@ -622,11 +622,12 @@ pub async fn settle_credit_scoped(
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let tx = db_guard.unchecked_transaction()?;
-    let now = chrono::Utc::now().to_rfc3339();
-    tx.execute(
-        "UPDATE payments SET settled_at = ?1 WHERE sale_id = ?2 AND method = 'credit'",
-        rusqlite::params![now, sale_id],
-    )?;
+    // SETTLE-CREDIT-MOBILE-FORK-01: this body was the pre-fix copy of the bridge's
+    // statement — no sale check, no `settled_at IS NULL` — so on the tablet an unknown
+    // sale and a cash sale both answered "settled", and a replay moved `settled_at`
+    // forward and lost the time the credit was actually cleared. One implementation,
+    // shared with the desktop: three cases, distinguishable, and replay-immutable.
+    kasirmu_bridge::settings::settle_credit_in_tx(&tx, &sale_id)?;
     tx.commit()?;
     Ok(())
 }
