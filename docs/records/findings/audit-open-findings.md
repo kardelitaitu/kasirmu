@@ -10477,7 +10477,13 @@ failed with a storage error rather than the rule the code documents and the rece
 **Fix.** `<= 0` at all five boundaries, so the Validation the message promises is what callers
 get, one layer before the constraint.
 
-**Proof.** New pin `create_sale_rejects_zero_line_qty` (`crates/kasirmu-core/src/db/sales_tests.rs`) —
+**Proof.** Entry-point pin `kasirpkg_import_refuses_a_sale_with_a_zero_quantity_line`
+(`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`): a package carrying a zero-qty sale line is
+refused with "sale line quantity must be positive, got 0" and 0 rows import. Its FIRST version
+asserted only that the message contained "qty", and it was green with the boundary reverted —
+the storage CHECK's message also contains "qty". Tightened to the validation text, it now reports
+`database error: CHECK constraint failed: qty > 0` when the boundary is reverted, which is
+exactly what the pre-fix operator saw. New pin `create_sale_rejects_zero_line_qty` (`crates/kasirmu-core/src/db/sales_tests.rs`) —
 with the boundary reverted it reddens with the constraint error above; restored it passes. Its
 neighbour pin `a_negative_unit_price_is_refused_at_the_cloud_door` (`crates/kasirmu-api/src/routes/sales_tenant_tests.rs`)
 records the 400 "sale line total must be non-negative, got -100" the door already answers.

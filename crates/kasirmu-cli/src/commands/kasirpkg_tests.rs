@@ -254,6 +254,86 @@ fn kasirpkg_import_refuses_a_sale_with_an_incoherent_tender_triple() {
     assert_eq!(imported, 0, "the refused sale must not be half-written");
 }
 
+/// F09 (round 112): the package import is the OTHER import door named in the
+/// MONEY-07 comment, and it deserializes `Sale` rows straight from the package
+/// (`kasirpkg.rs` `decode_import_row`), bypassing `CartLine`'s assert. A
+/// package carrying a zero-quantity sale line must be REFUSED by the sale
+/// validators with a message naming the sale and the field -- before the fix it
+/// reached the storage CHECK and the operator saw a bare constraint error.
+#[test]
+fn kasirpkg_import_refuses_a_sale_with_a_zero_quantity_line() {
+    let conn = import_target_db();
+    let usd: kasirmu_core::Currency = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-zero-qty".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(0),
+        line_count: 1,
+        currency: usd,
+        payment_method: None,
+        tendered_minor: None,
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![kasirmu_core::SaleLine {
+            id: "line-zero".to_owned(),
+            sale_id: "sale-zero-qty".to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 0,
+            unit_price: money(100),
+            line_total: money(0),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: None,
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(0),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("a zero-quantity sale line must refuse the import");
+    let message = format!("{err:#}");
+    // The VALIDATION text, not merely "qty": the storage CHECK
+    // ("CHECK constraint failed: qty > 0") also contains "qty", so an assertion
+    // on the word alone passed against the very defect this pins (measured --
+    // the first version of this test was green with the boundary reverted).
+    assert!(
+        message.contains("sale-zero-qty")
+            && message.contains("sale line quantity must be positive, got 0"),
+        "the refusal must name the sale and the validation rule: got {message}"
+    );
+    let imported: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(imported, 0, "the refused sale must not be half-written");
+}
+
 #[test]
 fn kasirpkg_import_leaves_install_secrets_byte_identical() {
     // The half people forget. An older package still carries the source
