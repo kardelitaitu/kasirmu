@@ -8327,3 +8327,10 @@ journal was correct throughout, which is exactly why nothing looked wrong.
 
 Rule for next time: a ledger write must assert its anchor (`assert s.count(anchor) == 1`) or append to the
 end, never replace blind; and after committing, `grep -c "<FINDING-ID>" <register>` must return ≥ 1.
+
+## 2026-12-24 — round 151: a guard that the tax case refuted before it landed
+
+`REFUND-HEADER-UNCHECKED-AGAINST-LINES-01` — REFUTED. The auditor's last open item was that the refund
+header is never re-checked against its lines; the equality guard I wrote was killed by
+`refund_full_amount_after_half_up_tax`, which refunds 770 against a 700 line because tax rides the header.
+Line figures are goods value; the header is what the customer receives. Reverted, refund suite 91.

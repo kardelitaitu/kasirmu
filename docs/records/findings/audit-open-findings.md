@@ -12192,3 +12192,16 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   completed sale whose refund list had answered, including one refunded in full — the click could only end
   in a server refusal. `isFullyRefunded` counts refunded units per line across every refund row.
 
+## 2026-12-24 — refutation: the refund header may legitimately exceed its lines
+
+- **`REFUND-HEADER-UNCHECKED-AGAINST-LINES-01` — REFUTED (round 151).** Suspect: `create_refund`
+  persists `refunds.total_minor` without checking it against `SUM(refund_lines.line_minor)`, and the
+  sync arm inserts the header verbatim — so revenue (which nets the header) and menu engineering (which
+  nets the line figures) could disagree. A guard was written and immediately refuted by the existing
+  evidence: `db/sales_tests.rs:2045 refund_full_amount_after_half_up_tax` refunds 770 against a 700
+  line because TAX rides the header, not the lines — an equality check rejected every tax-inclusive
+  refund (measured error: `refund total 770 does not equal the sum of its line totals 700`). The
+  discrepancy is structural and intentional: line figures are goods value, the header is what the
+  customer gets back. Reverted; refund suite 91 green. A header BELOW Σ lines was not observed in any
+  production path (the bridge folds it), so no narrower guard was added rather than one that guesses.
+
