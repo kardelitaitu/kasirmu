@@ -11277,3 +11277,35 @@ archive=2`, `stock-variance` prints "No stock variance at --min-difference 1". `
 → 238 passed; core products 197 passed; integration inventory 33 passed; clippy/rustfmt clean.
 
 **Commit:** `fix(core): archive a deleted product's stock movements`.
+
+
+## `PRESET-OFFSET-UNRESOLVED-01` — the UI anchored every Indonesian preset store on the UTC day (FIXED 2026-12-23 `f1fdac4b9`)
+
+**Defect.** `storeOffsetMs` (`ui/src/features/analytics/analytics-data.ts`) resolved only a fixed
+`±HH:MM` offset and returned `0` for every IANA name. The regional settings card can only WRITE
+three IANA names (`REGIONAL_TIMEZONE_PRESETS`: `Asia/Jakarta`, `Asia/Makassar`, `Asia/Jayapura`),
+and the backend resolves those names (`parse_utc_offset` → `timezone::is_known_zone` /
+`offset_for_zone`), so the report buckets were on the store day while the UI was on UTC. Consequence:
+for a `Asia/Jakarta` store between 00:00 and 07:00 local, `isoToday`/`isoDaysAgo` labelled the
+window with the PREVIOUS day; `closedShiftsOnStoreDay` (EOD shift reconciliation) and
+`KdsCompletedView.dayOffset` filed the night's close on yesterday. That is the exact header/body
+disagreement the EOD comment claims to prevent — the earlier fix covered fixed-offset stores only,
+and the names the UI actually writes were the ones it missed. The doc block's premise ("the report
+buckets are fixed-offset too") was false.
+
+**Fix.** Resolve exactly ADR #48's three presets to their statutory offsets (`+07:00` / `+08:00` /
+`+09:00`) via a small map consulted before the regex. These zones keep one offset all year, so no
+DST rule is guessed client-side, and core refuses to store any other IANA name — the table is
+bounded by the write contract, not by the world's zone list. Arbitrary IANA names still fall back
+to UTC, now documented as the narrowed floor rather than as agreement with the backend.
+
+**Proof.** New: `resolves ADR #48's three IANA presets to their statutory offsets`,
+`an ADR #48 preset anchors on the STORE day, not the UTC day` (clock pinned at
+`2026-08-31T18:30Z`, Jakarta must read `2026-09-01` while UTC reads `2026-08-31`), and the EOD case
+`files a shift under an ADR #48 preset store day, not under UTC` (a shift closed `19:00Z` on the
+3rd is 02:00 on the 4th in Jakarta). Sabotage: removing the preset branch reddens **3** of the
+three suites' cases; restoring it returns the three suites to **131 passed**. Full UI unit suite
+**855 files / 13555 passed, 3 skipped**. The two tests that pinned the old behaviour
+(`storeOffsetMs('Asia/Jakarta') === 0`, and the EOD fallback case passing `Asia/Jakarta`) were
+rewritten to a NON-preset IANA name (`Europe/Amsterdam`) so the DST-refusal policy stays pinned
+instead of disappearing with the bug.
