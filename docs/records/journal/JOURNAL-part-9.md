@@ -7519,3 +7519,7 @@ refused and the discount was lost. The guard now counts only rows that moved the
 Note for the tree: `.git/index.lock` was held for ~4 minutes by another session's commit
 (a 34-path docs commit running the pre-commit gates). Waited for it rather than removing it;
 the next commit then went through cleanly.
+
+## 2026-12-23 — round 10 (cont.): help named the retired oz binary
+
+`CLI-HELP-LEGACY-OZ-NAME-01`. `credential-deltas` and `rekey` help told operators to run `oz ...` while the binary is `kasir`; four strings now say `kasir`. Tests `operator_help_names_the_kasir_binary_not_oz`, `rekey_help_names_the_kasir_binary_not_oz`; CLI lib 212 passed. Commit `5d4d59b02`.

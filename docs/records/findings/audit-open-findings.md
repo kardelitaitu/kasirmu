@@ -9903,3 +9903,16 @@ message names `completed (or done)`.
 **Proof.** `run_sale_update_status_accepts_the_done_alias_the_list_prints` (`crates/kasirmu-cli/src/commands_tests.rs`);
 binary probe `sale update-status s-active done` -> `Sale s-active status updated to Completed`, exit 0; `done ` with a
 trailing space still refused. CLI lib 210 passed; clippy clean.
+
+## `CLI-HELP-LEGACY-OZ-NAME-01` — the credential-deltas and rekey help still named the retired `oz` binary (FIXED 2026-12-23 `5d4d59b02`)
+
+**Defect.** The shipped binary is `kasir` (`crates/kasirmu-cli/Cargo.toml:11` `name = "kasir"`; no `oz` binary is
+built), but the operator-facing help in `credential_deltas.rs` said `then oz credential-deltas --db <copy.db>` and
+`rekey.rs` said `then oz rekey --db <copy.db>`, plus `Run \`oz rekey --confirm\` as its own command.` and
+`Use \`oz credential-deltas\` to see them by key name.` A user copying those commands got "command not found".
+
+**Fix.** All four user-facing strings now say `kasir`. Module-doc comments (not shown to users) were left as-is.
+
+**Proof.** `operator_help_names_the_kasir_binary_not_oz` (`credential_deltas_tests.rs`) and
+`rekey_help_names_the_kasir_binary_not_oz` (`rekey_tests.rs`); binary help probes print `kasir credential-deltas --db
+<copy.db>` and `kasir rekey --db <copy.db>`. `cargo test -p kasirmu-cli --lib` -> 212 passed; clippy clean.
