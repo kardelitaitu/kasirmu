@@ -7642,3 +7642,10 @@ Also checked and refuted this round: KDS station routing does NOT silently drop 
 rule names a station no device claims — `resolve_targets_by_station` phase 3 broadcasts to every
 active device when any station is unclaimed (fail-loud, not fail-lost). Pinned by the existing
 suite, so no change.
+
+## 2026-12-23 — round 12: product create gains --category-id / --barcode
+
+`CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01`. `create` rejected the two flags `update` accepted and the README
+promised; a product had to be created bare and edited in a second command. The Create variant now carries both
+`Option<String>` flags; empty clears/leaves unset. Tests `cli_parse_product_create_accepts_category_and_barcode`,
+`run_product_create_stores_the_given_category_and_barcode`; CLI lib 217. Commit `ced5bd594`.

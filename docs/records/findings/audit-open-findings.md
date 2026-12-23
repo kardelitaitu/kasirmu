@@ -10201,3 +10201,20 @@ Evidence: `a_tcp_address_without_a_port_is_refused` (port-less refused naming th
 `host:port` accepted, `AA:BB:CC:DD:EE:FF` still accepted); the pair-acceptance fixture gained a
 tcp-specific address. edc_terminals family **27 passed**, core **3854 passed**.
 
+
+## `CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01` — `product create` refused the category and barcode flags (FIXED 2026-12-23 `ced5bd594`)
+
+**Defect.** The CLI README's product row promises full product CRUD "(SKU, name, price in minor units, category,
+barcode)" and `product update` accepts `--category-id` / `--barcode`, but `product create` had no such fields:
+`kasir product create SKU-1 Coffee 1500 --category-id cat-1 --barcode BAR-1` exited 2 with clap's
+`unexpected argument '--category-id'`, so a new product could only be categorised or barcoded by a follow-up
+update (and the natural one-command scripting path failed).
+
+**Fix.** `ProductAction::Create` gained `--category-id` and `--barcode` (`Option<String>`); `run_product_create`
+takes both, treats an empty value as "leave unset" (the clear spelling `update` uses), and passes them to
+`Store::create_product`.
+
+**Proof.** `cli_parse_product_create_accepts_category_and_barcode` (RED as a compile error: the variant lacked the
+fields) and `run_product_create_stores_the_given_category_and_barcode` (category and barcode round-trip through
+`get_product`; empty flags leave both unset). CLI lib 217 passed; clippy `-D warnings` clean; binary probe:
+`Created product: Coffee (SKU-1)` with `Category: Drinks`, `Barcode: BAR-1`.
