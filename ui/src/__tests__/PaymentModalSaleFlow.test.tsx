@@ -3240,3 +3240,68 @@ describe('PaymentModal — finalize failure must not void a paid sale', () => {
     expect(callsOf('void_pending_sale')).toHaveLength(0);
   });
 });
+
+// ── An applied gift card must not follow the cashier to another tender (round 151) ──
+//
+// `GiftCardPayment`'s `onApplied` stores the card in `giftCardApplied` so the
+// post-commit redeem (PaymentModal.tsx:1236 gateway path / :1915 direct path)
+// can debit it against the sale that was just written. Nothing clears that state
+// when the cashier changes the tender method: the radio handlers call plain
+// `setMethod`, so a card staged on the Gift Card tab survives a switch to Cash
+// (or Card). Both redeem blocks key on `giftCardApplied` alone -- not on
+// `method === 'gift_card'` -- so the next sale, paid in cash, debits the
+// customer's gift card against a sale that never tendered it.
+describe('PaymentModal — a staged gift card is not redeemed on another tender', () => {
+  const callsOf = (cmd: string) =>
+    invokeMock.mock.calls.filter(([c]) => c === cmd) as unknown[][];
+
+  it('does not redeem the card against a later cash sale after switching method', async () => {
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'get_enabled_features') {
+        return Promise.resolve({ features: ['gift-cards'] });
+      }
+      if (cmd === 'get_gift_card_balance_scoped') {
+        return Promise.resolve({ balance_minor: 1000, currency: 'USD', status: 'active' });
+      }
+      if (cmd === 'redeem_gift_card_scoped') {
+        return Promise.resolve({ card: {}, transaction: {} });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Stage the card on the Gift Card tab: look it up, then apply it.
+    await userEvent.click(screen.getByLabelText(/Gift Card/));
+    await userEvent.type(document.getElementById('gift-card-payment-input') as HTMLInputElement, 'GC-1000-0000-0000');
+    await userEvent.click(screen.getByRole('button', { name: 'Check' }));
+    await screen.findByText(/Available Balance/i);
+    const applyButton = screen
+      .getAllByRole('button')
+      .find((b) => /gift-cards-payment-apply-btn|Apply/i.test(b.textContent ?? '')) as HTMLButtonElement;
+    expect(applyButton).toBeTruthy();
+    await userEvent.click(applyButton);
+
+    // Change your mind: pay the same cart in cash instead.
+    await userEvent.click(screen.getByLabelText(/Cash/));
+    await userEvent.type(screen.getByLabelText(/amount tendered/i), '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => expect(callsOf('complete_sale_scoped')).toHaveLength(1));
+    await waitFor(() => expect(callsOf('finalize_sale')).toHaveLength(1));
+
+    // The card was staged for a gift-card tender that never happened. A cash
+    // sale must not debit it.
+    expect(callsOf('redeem_gift_card_scoped')).toHaveLength(0);
+  });
+});
