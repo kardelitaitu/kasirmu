@@ -7926,3 +7926,11 @@ update lane lost: in an IDR store it stored `10000 USD` at the same minor units.
 optional and resolves the store's `currency.default` (USD fallback only when unset/unparseable). Three
 dispatcher tests, CLI lib 235 passed, clippy clean. Next: seed-demo writes IDR rows but no
 `currency.default`; a demo store still falls back to USD.
+
+## 2026-12-23 — round 115: the drawer that wrapped
+
+`SHIFT-EXPECTED-CASH-OVERFLOW-01`. `i64::MAX` as the opening float plus one cash sale wrapped the
+expected cash negative, and the close persisted a phantom variance. Checked arithmetic now, with the
+shift left open on refusal. Core 3871, `d5129272e`; the twelve hand-copied currency parses became
+one helper (`01780cb15`) — the ceiling keeps pricing guards in cleanups, which is at least honest
+bookkeeping.

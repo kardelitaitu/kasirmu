@@ -11212,3 +11212,24 @@ unparseable. An explicit `--currency` still wins. Help text and the README row w
 **Follow-up (recorded, not fixed in this commit):** `kasir seed-demo` writes every demo row as IDR
 (products, sales, customers) but never writes `currency.default`, so a store seeded by it still has the
 USD fallback for CLI creates; the bridge settings card shows IDR by its own `unwrap_or_else` fallback.
+
+## `SHIFT-EXPECTED-CASH-OVERFLOW-01` — one big float wrapped the drawer negative (FIXED `d5129272e`)
+
+`close_shift` computed `opening + total_cash + receivable_cash - cash_refunds - total_payouts` with
+bare operators (`crates/kasirmu-core/src/db/shifts.rs:346`). `opening_balance_minor` is caller-
+supplied and only checked for non-negativity, so `i64::MAX` as the opening float plus a single cash
+sale wrapped the expected cash NEGATIVE in release builds — and the drawer then showed a phantom
+shortage/overage, persisted, instead of refusing. COR-29 already ruled bare `+` on an unbounded IPC
+input a bug in this same table family; this was the remaining one.
+
+Fix: the sum and the difference now go through `checked_add`/`checked_sub` and refuse with a
+`Validation` naming `expected_cash_minor` / `cash_difference_minor`.
+
+Red: `close_shift_refuses_an_expected_cash_that_would_overflow` — opening `i64::MAX`, one 1000 cash
+sale, close at 1000 returned `Ok` with a wrapped expected cash. Green: refused, and the shift stays
+`open` with nothing persisted. Verified: core lib **3871 passed**.
+
+Paid for by `refactor(core): map a row currency through one helper` (`01780cb15`): the identical
+six-line parse-and-wrap appeared at twelve row mappers; seven were still hand-written and now call
+`db::row_currency`. db 29025 of 29035.
+
