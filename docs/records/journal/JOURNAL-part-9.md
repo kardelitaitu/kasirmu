@@ -7617,3 +7617,15 @@ Commit `7494b6a4b`; core 3852, bridge 1648.
 
 Same shape as the last three rounds (faktur restamp, pengganti status): a sequence or counter
 mutated by a statement that never checked the invariant the number is supposed to certify.
+
+## 2026-12-23 — round 89: the fix from yesterday created today's hole
+
+`FISCAL-CLAIM-CROSS-KIND-NUMBER-COLLISION-01`. Round 88 made an existing statutory number win
+unconditionally. That is right for a same-kind replay and wrong across kinds: one column, N
+series — a receipt number came back as an invoice number, and the invoice series never
+advanced. The prefix is the only kind marker stored, so a foreign prefix is now a conflict.
+Commit `dc22fd81a`; core 3853.
+
+Lesson worth keeping: an immutability fix is only safe once the identity of the thing being
+protected is defined. "Same row" was not the same as "same kind", and the column could not tell
+them apart until the prefix did.

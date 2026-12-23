@@ -10162,3 +10162,21 @@ claim gets `0001`) and `a_second_claim_returns_the_number_already_issued` (retur
 stays 1) — both red before (`Ok` and `0002`). fiscal family **25 passed**, core **3852 passed**,
 bridge **1648 passed**.
 
+## `FISCAL-CLAIM-CROSS-KIND-NUMBER-COLLISION-01` — a receipt number was handed back as an invoice number (FIXED `dc22fd81a`)
+
+`sales.statutory_number` holds ONE number, but the claim takes a `document_kind`. Round 88 made
+an existing number win unconditionally (correct for a same-kind replay), which turned into a
+collision across kinds: a sale issued a RECEIPT number, then asked for an INVOICE number,
+received the receipt's number back. `issue_tax_invoice_for_sale` returned it as the invoice
+number, the invoice series never advanced, and the printed invoice would carry the receipt's
+number.
+
+Fix: the number's series prefix identifies its kind, so a number that does not start with the
+requested series' prefix is a conflict — `Validation { field: "statutory_number" }` naming the
+number already held. Same-kind replays still return the number unchanged (a prefix-less series
+cannot be distinguished and stays permissive).
+
+Evidence: `a_claim_for_a_second_document_kind_does_not_return_the_first_kind_number` — receipt
+`INV/2026-09/0001`, then `invoice`; red before (`Ok(Some("INV/2026-09/0001"))`), refuses after.
+fiscal family **26 passed**, core **3853 passed**.
+
