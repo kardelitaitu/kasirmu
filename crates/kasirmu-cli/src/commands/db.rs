@@ -8,8 +8,8 @@
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 
+use kasirmu_core::Settings;
 use kasirmu_core::db::Store;
-use kasirmu_core::{FeatureRegistry, Settings};
 
 use crate::cli::InitDbArgs;
 
@@ -74,6 +74,26 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
         );
     }
 
+    // --- Feature preset ---
+    // CLI-INITDB-PRESET-DRIFT-01: this match was a second copy of the
+    // preset→features fact and knew only four slugs. Core's
+    // `features::preset_registry` owns SIX (`simple-retail`, `restaurant`,
+    // `full-store`, `cafe`, `franchise`, `custom`) and first-run provisioning
+    // reads the same owner, so `--preset cafe` or `--preset franchise` — two of
+    // the store types the Setup flow asks the merchant to pick — fell into the
+    // "unknown" arm and seeded a store with ZERO features enabled while
+    // exiting 0. A typo (`--preset resturant`) took the same arm and silently
+    // produced a custom store. Resolve through the one owner instead of
+    // restating its lists: a slug this build does not know is refused before
+    // the transaction starts, so nothing is half-seeded.
+    let registry = match kasirmu_core::features::preset_registry(&args.preset) {
+        Some(registry) => registry,
+        None => anyhow::bail!(
+            "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was changed — init-db refuses a preset this build does not know instead of silently seeding a store with every feature disabled.",
+            args.preset
+        ),
+    };
+
     // One transaction for the whole init: a failed step must leave nothing
     // behind, not a half-initialised store. Everything below writes through
     // `tx` (which derefs to `&Connection`), and the single commit is last.
@@ -87,18 +107,6 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
     Settings::set_default_currency(&tx, "USD").context("setting default currency")?;
     Settings::set(&tx, kasirmu_core::settings::keys::SETUP_COMPLETE, "true")
         .context("marking setup complete")?;
-
-    // --- Feature preset ---
-    let registry = match args.preset.as_str() {
-        "simple-retail" => FeatureRegistry::simple_retail(),
-        "restaurant" => FeatureRegistry::restaurant(),
-        "full-store" => FeatureRegistry::full_store(),
-        "custom" => FeatureRegistry::custom(),
-        other => {
-            eprintln!("unknown preset '{other}'; using custom (no features enabled)");
-            FeatureRegistry::custom()
-        }
-    };
 
     let feature_count = registry.count();
     // In-tx form of `Settings::save_features` (which opens its own

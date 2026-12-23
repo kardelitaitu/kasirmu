@@ -7815,3 +7815,7 @@ encoded by which function the caller called. Bridge 1652, clippy clean, `6240bde
 already has (`parseMoneyInput`) — the retail screen adopted it, this modal had not. One test pins
 it; the mutation run showed `minor_units: 30` against the typed `30.000`. The `<input type=number>`
 limitation is recorded, not papered over.
+
+## 2026-12-23 — round 16: init-db refuses an unknown preset and knows all six
+
+`CLI-INITDB-PRESET-DRIFT-01`. The CLI's own match knew four of core's six presets, so `--preset cafe` and `--preset franchise` seeded zero features and exit 0, and a typo did the same. Now resolved through `preset_registry`, refused before the database is opened, no ghost file. Tests: three new pins incl. all six slugs compared to the owner's rows; CLI lib 229 passed; probes cafe 10 / franchise 21 / typo exit 1 with no file. Committed this round.

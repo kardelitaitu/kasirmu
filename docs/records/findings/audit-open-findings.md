@@ -10812,3 +10812,25 @@ multi-dot grouped amount at all — typing `3.000.000` leaves the input empty (m
 test run: zero calls recorded because the value was rejected by the browser). The parser now
 handles grouping, but the input type still prevents the operator from typing it.
 
+
+## `CLI-INITDB-PRESET-DRIFT-01` — `init-db` silently seeded zero features for `cafe`/`franchise` and for every typo (FIXED 2026-12-23)
+
+**Defect.** `run_init_db` carried a second copy of the preset→features table that knew four slugs
+(`simple-retail`, `restaurant`, `full-store`, `custom`), while `kasirmu_core::features::preset_registry` — the
+single owner, read by first-run provisioning — accepts six (adds `cafe` and `franchise`). Both are store types
+the Setup flow asks the merchant to pick. Measured: `kasir --db /tmp/cafe.db init-db --preset cafe` printed
+`unknown preset 'cafe'; using custom (no features enabled)` / `enabled 0 feature(s)` and exited 0, seeding a
+store where every feature is off; `--preset resturant` did the same silently. A typo or a supported slug
+therefore produced an unusable store that reported success.
+
+**Fix.** `run_init_db` now resolves through `kasirmu_core::features::preset_registry`; a slug it does not know
+is refused with the six valid names before the transaction starts, and `open_for_command` applies the same
+check BEFORE opening the database so the refusal leaves no file, no WAL sidecar and no migrations behind
+(matching the pre-open guards `seed-demo` already has). `--preset` help and the README row were updated.
+
+**Proof.** `run_init_db_unknown_preset_refuses_without_touching_the_database` (new) and
+`run_init_db_accepts_every_slug_its_owner_knows` (asserts the settings rows equal `preset_registry(slug).to_settings_rows()`
+for all six) and `open_for_command_refuses_an_unknown_init_db_preset_before_creating_the_file` (no ghost file).
+Binary: `--preset cafe` → `enabled 10 feature(s)`, `--preset franchise` → `enabled 21 feature(s)`,
+`--preset resturant` → exit 1 with the six valid names and an empty directory; `--preset simple-retail` → 7
+features. `cargo test -p kasirmu-cli --lib` → 229 passed; clippy/rustfmt clean.

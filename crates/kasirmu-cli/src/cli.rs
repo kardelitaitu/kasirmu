@@ -165,7 +165,8 @@ pub struct RekeyArgs {
 /// Arguments for `init-db` — which feature preset to seed the database with.
 #[derive(Debug, Args)]
 pub struct InitDbArgs {
-    /// Feature preset to apply (simple-retail, restaurant, full-store, custom).
+    /// Feature preset to apply (simple-retail, restaurant, full-store, cafe, franchise, custom).
+    /// An unknown value is refused before anything is written.
     #[arg(long, default_value = "simple-retail")]
     pub preset: String,
 }

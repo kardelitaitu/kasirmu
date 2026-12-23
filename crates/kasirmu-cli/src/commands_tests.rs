@@ -681,13 +681,88 @@ fn run_init_db_simple_retail() {
 }
 
 #[test]
-fn run_init_db_unknown_preset_falls_back_to_custom() {
+fn run_init_db_unknown_preset_refuses_without_touching_the_database() {
+    // CLI-INITDB-PRESET-DRIFT-01: a typo used to take the "unknown preset"
+    // arm and exit 0 after seeding a store with ZERO features enabled. The
+    // refusal must land before the transaction, leaving the fresh database
+    // without settings, roles or users.
     let mut conn = kasirmu_core::migrations::fresh_db();
     let args = InitDbArgs {
         preset: "unknown-preset".into(),
     };
-    let result = run_init_db(&mut conn, &args);
-    assert!(result.is_ok());
+    let err = run_init_db(&mut conn, &args).expect_err("an unknown preset must be refused");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("unknown preset 'unknown-preset'"),
+        "the refusal must name the bad slug, got: {msg}"
+    );
+    assert!(
+        msg.contains("simple-retail") && msg.contains("franchise"),
+        "the refusal must list the six known presets, got: {msg}"
+    );
+    let settings: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(settings, 0, "a refused preset must write no settings row");
+}
+
+#[test]
+fn open_for_command_refuses_an_unknown_init_db_preset_before_creating_the_file() {
+    let dir = std::env::temp_dir().join(format!("kasir-initdb-preset-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ghost.db");
+    let path_s = path.to_str().unwrap().to_owned();
+    let _ = std::fs::remove_file(&path);
+
+    let command = crate::cli::Command::InitDb(crate::cli::InitDbArgs {
+        preset: "resturant".into(),
+    });
+    let err = crate::commands::open_for_command(&command, &path_s)
+        .expect_err("a mistyped preset must be refused before the database is opened");
+    assert!(format!("{err:#}").contains("unknown preset 'resturant'"));
+    assert!(
+        !path.exists() && !std::path::Path::new(&format!("{path_s}-wal")).exists(),
+        "a refused preset must create no database and no sidecar"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_init_db_accepts_every_slug_its_owner_knows() {
+    // The match in init-db knew only four of core's six presets, so `cafe`
+    // and `franchise` — both offered by the Setup flow — silently seeded zero
+    // features. Every slug `preset_registry` accepts must resolve to that
+    // registry's own feature rows.
+    for slug in [
+        "simple-retail",
+        "restaurant",
+        "full-store",
+        "cafe",
+        "franchise",
+        "custom",
+    ] {
+        let mut conn = kasirmu_core::migrations::fresh_db();
+        let args = InitDbArgs {
+            preset: slug.into(),
+        };
+        run_init_db(&mut conn, &args).unwrap_or_else(|e| panic!("preset {slug} must seed: {e:#}"));
+        let mut expected = kasirmu_core::features::preset_registry(slug)
+            .expect("owner must know the slug")
+            .to_settings_rows();
+        expected.sort();
+        let mut rows: Vec<(String, String)> = conn
+            .prepare("SELECT key, value FROM settings WHERE key LIKE 'feature.%'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        rows.sort();
+        assert_eq!(
+            rows, expected,
+            "init-db --preset {slug} seeded a different feature set than preset_registry"
+        );
+    }
 }
 
 #[test]

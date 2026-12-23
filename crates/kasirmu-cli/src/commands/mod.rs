@@ -229,6 +229,18 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
                 .map_err(anyhow::Error::from)?;
             open_db(path)
         }
+        // CLI-INITDB-PRESET-DRIFT-01: validate the preset BEFORE opening so a
+        // mistyped `--preset resturant` creates neither the database nor its
+        // WAL sidecars and runs no migrations — the refusal in `run_init_db`
+        // is a second line of defence for direct callers.
+        Command::InitDb(args)
+            if kasirmu_core::features::preset_registry(&args.preset).is_none() =>
+        {
+            anyhow::bail!(
+                "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was created, migrated or written.",
+                args.preset
+            );
+        }
         Command::Migrate | Command::InitDb(_) | Command::SeedDemo(_) => open_db(path),
         Command::CredentialDeltas(_) => open_store_for_credential_deltas(path),
         // A variance report over a file the command just created would read as a
