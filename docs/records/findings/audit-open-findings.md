@@ -10671,3 +10671,32 @@ README import bullet states the fresh-restore vs re-import rule.
 **Follow-up.** The bridge twin `crates/kasirmu-bridge/src/data.rs` `import_data` customers arm still
 hardcodes `0i64, 0i64, "USD"` on its fresh INSERT (the findings line 2873 note said it matched the CLI
 twin's behaviour — that behaviour is now this fixed one; not filed, outside the CLI goal).
+
+## `BUNDLE-PRICE-NEGATIVE-01` — the third money field on the row was the only one unchecked (FIXED `c190869ef`)
+
+`product_bundles` carries three money/quantity fields. MSL-51 pinned two of them
+(`bundle_items.qty > 0`, `unit_price_minor >= 0`). The bundle's OWN price —
+`product_bundles.bundle_price_minor`, `20260813_init.sql:393`, no CHECK — was validated
+nowhere, on either door: `create_bundle` and `update_bundle` bound it straight into the INSERT
+(`product_bundles.rs:47`) and the UPDATE (`:256`).
+
+A negative bundle price persists as a **sellable product the checkout cannot price**: the bundle
+row exists, the SKU scans, and the sale then dies inside `compute_sale_tax_for_location` on a
+negative line total — an error several layers from the field that caused it, naming nothing an
+operator can act on. Any listing that shows the price first shows a negative one.
+
+Fix: `validate_bundle_price` refuses `Some(p) if p < 0` with
+`Validation { field: "bundle_price_minor" }`, called by BOTH doors; `None` still means "no
+override" and stays legal (pinned in the test's last case).
+
+Mutation check: reverting the two `validate_bundle_price(bundle)?` calls reproduces the failure
+(Red at `product_bundles_tests.rs:593`, guard absent → create succeeds). Green:
+`a_bundle_price_cannot_be_negative` — create refuses and creates nothing, update refuses and
+leaves the stored 500, `None` accepted.
+
+Same commit, required by the size gate (db went +6 over the ceiling): the file's duplicated
+constraint mapping became `map_sku_constraint` (two identical four-arm matches), the return shape
+became `bundle_with_items`, the three copies of the `product_bundles` column list became
+`BUNDLE_COLUMNS`, and the two by-id/by-SKU lookups became one `get_bundle_where`. Net db
+**29034** against a 29035 ceiling. Core **3864 passed**, clippy clean under the pin.
+
