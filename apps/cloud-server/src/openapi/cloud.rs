@@ -44,7 +44,12 @@ pub(super) fn build_cloud_schemas() -> Value {
                     "description": "Whether tenant isolation (PostgreSQL row-level security) is in force on the connection this process uses: 'enforced' (all protected tenant tables FORCEd, role not a superuser), 'bypassed_by_superuser', 'bypassed_by_owner_role' (no table FORCEd), 'partially_enforced', 'no_protected_tables' (schema not applied here), 'not_applicable' (SQLite), or 'unknown' (catalog unreadable). A report only: the policies being present is not the same claim as their being effective.",
                     "enum": ["enforced", "bypassed_by_superuser", "bypassed_by_owner_role", "partially_enforced", "no_protected_tables", "not_applicable", "unknown"],
                     "example": "bypassed_by_owner_role"
-                }
+                },
+                // Counts behind `rls_posture`; null on SQLite or when the
+                // catalog could not be read (the verdict already says which).
+                "rls_protected_tables": { "type": ["integer", "null"], "format": "int64", "description": "Tenant tables carrying the tenant_isolation policy, or null when not applicable/unreadable" },
+                "rls_forced_tables": { "type": ["integer", "null"], "format": "int64", "description": "Protected tenant tables with FORCE ROW LEVEL SECURITY enabled, or null" },
+                "rls_granted_tables": { "type": ["integer", "null"], "format": "int64", "description": "Protected tenant tables the connection role holds SELECT on; below rls_protected_tables means a missing GRANT, and the posture reads incomplete_policy_set, or null" }
             }
         },
         "SyncStatusResponse": {
@@ -441,7 +446,8 @@ pub(super) fn build_cloud_paths() -> Value {
                 "responses": {
                     "200": { "description": "QR issued (status: qr_issued — NOT settled)", "content": { "application/json": { "schema": { "type": "object", "properties": { "order_id": { "type": "string" }, "qr_string": { "type": ["string", "null"] }, "status": { "type": "string", "const": "qr_issued" }, "amount_minor": { "type": "integer", "format": "int64" }, "currency": { "type": "string", "const": "IDR" }, "sale_id": { "type": "string" }, "expires_in_secs": { "type": "integer", "description": "Midtrans-side QR validity (300 s) — the UI countdown's single source of truth" } } } } } },
                     "400": { "description": "Validation failed (amount ≤ 0, missing sale_id, non-IDR currency)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
-                    "401": { "description": "Missing/invalid JWT, or token not tenant-scoped", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "401": { "description": "Missing or invalid JWT", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "403": { "description": "Token carries no tenant claim (`tenant_claim_required`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "429": { "description": "Per-tenant rate limit", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "500": { "description": "Charge succeeded at Midtrans but the ledger write failed — body names the order_id; reconcile manually", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "502": { "description": "Midtrans refused or unreachable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
@@ -461,7 +467,8 @@ pub(super) fn build_cloud_paths() -> Value {
                 ],
                 "responses": {
                     "200": { "description": "Current ledger status", "content": { "application/json": { "schema": { "type": "object", "properties": { "order_id": { "type": "string" }, "status": { "type": "string" }, "settled": { "type": "boolean" } } } } } },
-                    "401": { "description": "Missing/invalid JWT or token not tenant-scoped", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "401": { "description": "Missing or invalid JWT", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "403": { "description": "Token carries no tenant claim (`tenant_claim_required`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "404": { "description": "No such order for this tenant (also the answer for another tenant's order — uniform miss)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "429": { "description": "Per-tenant rate limit", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
                 }

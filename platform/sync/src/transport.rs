@@ -177,7 +177,7 @@ pub struct SnapshotTaxRate {
     /// hand-built payload, and defaulting to `false` would be a MONEY bug, not an
     /// absence: `is_inclusive = false` means "tax added on top", so a rate that
     /// arrived without the key would price every line differently, and the upsert
-    /// (`lib.rs:426`) OVERWRITES the stored value with it. Rejecting the payload
+    /// (`lib.rs:655-658`) OVERWRITES the stored value with it. Rejecting the payload
     /// dead-letters it for an operator instead. (`groundwork` — the same
     /// `#[serde(default)]`-on-a-required-field shape as the `qty` defect fixed in
     /// `f2530fbd4`.)
@@ -345,7 +345,7 @@ impl SyncTransport {
 
         Ok(Self {
             client,
-            base_url: server_url.trim_end_matches('/').to_owned(),
+            base_url: server_url.trim().trim_end_matches('/').to_owned(),
             stamp: None,
         })
     }
@@ -650,7 +650,14 @@ fn classify_auth_401(body: &str) -> SyncError {
 fn parse_server_migrated(body: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     if v.get("error")?.as_str()? == "server_migrated" {
-        v.get("new_url")?.as_str().map(|s| s.to_owned())
+        // A blank `new_url` is not a redirect target: persisting "" would make
+        // the next tick treat sync as unconfigured and skip it silently while
+        // the backlog grows. Reject it so the 421 falls through to the ordinary
+        // transport error the operator can see.
+        v.get("new_url")?
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
     } else {
         None
     }

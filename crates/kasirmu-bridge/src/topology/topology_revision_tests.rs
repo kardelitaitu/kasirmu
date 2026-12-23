@@ -250,7 +250,7 @@ fn branch_scoped_applies_do_not_share_a_revision_sequence() {
         )
         .unwrap()
     };
-    // Per-location ownership (todo-global-saas-1.md:186): each branch has its
+    // Per-location ownership (.agents/archived/done-todo-global-saas-1.md): each branch has its
     // own sequence, and branch-a reaching revision 2 must not collide with
     // branch-b's revision 1 under UNIQUE (branch_id, revision).
     assert_eq!(

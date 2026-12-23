@@ -202,3 +202,229 @@ pub async fn spawn_status_migration_server(new_url: &str, status: u16) -> String
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     format!("http://localhost:{port}")
 }
+
+/// Spawn a mock server whose pull endpoint NEVER advances: it always returns
+/// the same single `stock.adjusted` page with the same non-null `next_cursor`,
+/// whatever cursor the client sent — the shape of a buggy proxy or a server
+/// that ignores `cursor`. Used to prove the engine's forward-progress guard.
+pub async fn spawn_stuck_cursor_server() -> String {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    async fn handle_push(
+        Json(items): Json<Vec<serde_json::Value>>,
+    ) -> Json<crate::transport::PushResponse> {
+        Json(crate::transport::PushResponse {
+            results: vec![crate::transport::PushOutcome::Accepted; items.len()],
+        })
+    }
+
+    async fn handle_pull() -> Json<crate::transport::PullResponse> {
+        let mut item = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"COFFEE","delta":1}"#,
+        );
+        item.id = "stuck-page-item".into();
+        item.created_at = "2026-01-02T00:00:00.000Z".into();
+        Json(crate::transport::PullResponse {
+            items: vec![item],
+            // Always Some and always the same: the client must stop, not loop.
+            next_cursor: Some("stuck-cursor".into()),
+        })
+    }
+
+    async fn handle_health() -> &'static str {
+        "ok"
+    }
+
+    let app = Router::new()
+        .route("/api/health", get(handle_health))
+        .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/pull", post(handle_pull));
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    format!("http://localhost:{port}")
+}
+
+/// Spawn a mock server that accepts every push and counts how many push
+/// REQUESTS it received, so a test can prove the push path batches a backlog
+/// instead of sending one request per item.
+pub async fn spawn_counting_push_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>)
+{
+    use axum::{
+        Json, Router,
+        extract::State,
+        routing::{get, post},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(AtomicUsize::new(0));
+
+    async fn handle_push(
+        State(requests): State<Arc<AtomicUsize>>,
+        Json(items): Json<Vec<serde_json::Value>>,
+    ) -> Json<crate::transport::PushResponse> {
+        requests.fetch_add(1, Ordering::SeqCst);
+        Json(crate::transport::PushResponse {
+            results: vec![crate::transport::PushOutcome::Accepted; items.len()],
+        })
+    }
+
+    async fn handle_pull() -> Json<crate::transport::PullResponse> {
+        Json(crate::transport::PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })
+    }
+
+    async fn handle_health() -> &'static str {
+        "ok"
+    }
+
+    let app = Router::new()
+        .route("/api/health", get(handle_health))
+        .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/pull", post(handle_pull))
+        .with_state(requests.clone());
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    (format!("http://localhost:{port}"), requests)
+}
+
+/// State shared with [`spawn_scripted_auth_server`]: item ids per push request,
+/// and how many times the token endpoint was hit.
+pub struct ScriptedAuthState {
+    /// Ids of the items in each push request, in request order.
+    pub pushes: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+    /// Whether each recorded push request was answered with the 401.
+    pub rejected: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
+    /// Token-mint hits.
+    pub tokens: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Spawn a mock sync server that accepts the FIRST push request, rejects the
+/// SECOND with 401 `invalid_token`, then accepts everything after a token
+/// re-mint from `POST /api/v1/tokens`.
+///
+/// This is the fixture the auth-refresh retry needs: it records which items were
+/// in each request, so a test can prove the retry resumed at the failed batch
+/// instead of re-uploading the acknowledged ones.
+pub async fn spawn_scripted_auth_server() -> (String, ScriptedAuthState) {
+    use axum::{
+        Json, Router,
+        extract::State,
+        http::StatusCode,
+        response::IntoResponse,
+        routing::{get, post},
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let pushes: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let rejected: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+    let tokens = Arc::new(AtomicUsize::new(0));
+
+    #[derive(Clone)]
+    struct AppState {
+        pushes: Arc<Mutex<Vec<Vec<String>>>>,
+        rejected: Arc<Mutex<Vec<bool>>>,
+        tokens: Arc<AtomicUsize>,
+    }
+
+    async fn handle_push(
+        State(AppState {
+            pushes, rejected, ..
+        }): State<AppState>,
+        Json(items): Json<Vec<serde_json::Value>>,
+    ) -> impl IntoResponse {
+        let ids: Vec<String> = items
+            .iter()
+            .map(|i| i["id"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        let index = {
+            let mut guard = pushes.lock().unwrap();
+            guard.push(ids.clone());
+            guard.len() - 1
+        };
+        rejected.lock().unwrap().push(index == 1);
+        if index == 1 {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({"error": "token_expired"})),
+            )
+                .into_response();
+        }
+        let results = vec![crate::transport::PushOutcome::Accepted; ids.len()];
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "results": results })),
+        )
+            .into_response()
+    }
+
+    async fn handle_pull() -> Json<crate::transport::PullResponse> {
+        Json(crate::transport::PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })
+    }
+
+    async fn handle_token(State(AppState { tokens, .. }): State<AppState>) -> impl IntoResponse {
+        tokens.fetch_add(1, Ordering::SeqCst);
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({"token": {"token": "fresh-key", "expires_at": null}})),
+        )
+    }
+
+    async fn handle_health() -> &'static str {
+        "ok"
+    }
+
+    let app: Router = Router::new()
+        .route("/api/health", get(handle_health))
+        .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/pull", post(handle_pull))
+        .route("/api/v1/tokens", post(handle_token))
+        .with_state(AppState {
+            pushes: pushes.clone(),
+            rejected: rejected.clone(),
+            tokens: tokens.clone(),
+        });
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    (
+        format!("http://localhost:{port}"),
+        ScriptedAuthState {
+            pushes,
+            rejected,
+            tokens,
+        },
+    )
+}

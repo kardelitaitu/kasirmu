@@ -58,7 +58,7 @@ pub enum Command {
         #[arg(short, long)]
         output: String,
     },
-    /// Write a CSV report for the given time window (scaffold).
+    /// Write a CSV report for the current store-local day (scaffold; no window flags).
     ExportCsv {
         /// Report kind (e.g. `daily-summary`, `sales-by-hour`).
         kind: String,
@@ -199,6 +199,16 @@ pub enum ProductAction {
         /// ISO-4217 currency code (default: USD).
         #[arg(long, default_value = "USD")]
         currency: String,
+        /// Category id to assign (omitted: uncategorised).
+        #[arg(long)]
+        category_id: Option<String>,
+        /// Barcode to assign (omitted: none).
+        #[arg(long)]
+        barcode: Option<String>,
+        /// Product type: retail (tracks stock), restaurant (menu item), or
+        /// service (no stock). Omitted: retail.
+        #[arg(long)]
+        product_type: Option<String>,
     },
     /// Update an existing product by SKU.
     Update {
@@ -208,15 +218,20 @@ pub enum ProductAction {
         name: String,
         /// New price in minor units.
         price: i64,
-        /// ISO-4217 currency code (default: USD).
-        #[arg(long, default_value = "USD")]
-        currency: String,
+        /// ISO-4217 currency code (default: the product's current currency).
+        /// Omitted means "leave alone" — a default of USD here re-denominated
+        /// every non-USD product on a plain name/price edit.
+        #[arg(long)]
+        currency: Option<String>,
         /// New category id (or empty to clear).
         #[arg(long)]
         category_id: Option<String>,
         /// New barcode (or empty to clear).
         #[arg(long)]
         barcode: Option<String>,
+        /// Product type: retail, restaurant, or service (omitted: leave alone).
+        #[arg(long)]
+        product_type: Option<String>,
     },
     /// Delete a product by SKU.
     Delete {
@@ -275,11 +290,18 @@ pub enum InventoryAction {
         /// Product SKU.
         sku: String,
     },
-    /// Adjust stock for a product by SKU (e.g. +10 to restock, -3 to sell).
+    /// Adjust stock for a product by SKU (e.g. `+10` to restock, `-3` to sell).
     Adjust {
         /// Product SKU.
         sku: String,
         /// Signed delta (e.g. +10 or -3).
+        ///
+        /// `allow_hyphen_values` is required: without it clap parsed the
+        /// documented `-3` as an unknown flag and exited 2 ("unexpected
+        /// argument '-3' found … to pass '-3' as a value, use '--'"), so the
+        /// primary use — a negative adjustment — only worked with a `--`
+        /// separator the help never mentioned.
+        #[arg(allow_hyphen_values = true)]
         delta: i64,
     },
 }

@@ -266,6 +266,14 @@ fn run_add_line_scoped_store(
         .load_active_cart(&args.cart_id)?
         .ok_or_else(|| AppError::Invalid(format!("cart not found: {}", args.cart_id)))?;
 
+    // F08 (round 109): `CartLine::new` asserts `qty > 0`; an IPC caller's bad
+    // qty must be an error, not a panic (same guard as the desktop bridge).
+    if args.qty <= 0 {
+        return Err(AppError::Invalid(format!(
+            "qty must be positive, got {}",
+            args.qty
+        )));
+    }
     let unit_price = line_unit_price(args, cart.currency())?;
     let mut line = CartLine::new(args.sku.clone(), args.qty, unit_price);
     line.set_course(args.course.as_deref());

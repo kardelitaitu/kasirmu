@@ -1,3 +1,5 @@
+<!-- Audit stamp: 2026-12-22 · docs-auditor · status: ACCURATE AFTER REPAIR · Numbers re-derived 2026-12-22 against the tracked tree at branch `0.0.43`; every stamp below kept verbatim. · `stats.json` was regenerated after fixing Windows-only path handling in `scripts/dev/stats.ps1` (POSIX path separators and exclusions, invariant-culture number formatting): `totalLines` **1,584,769**, `totalFiles` **5,062** (per-language rows sum exactly to both totals), `git ls-files | wc -l` → **5,727** tracked files. · Test figures re-measured with the page's own commands: **11,960** `#[test]`/`#[tokio::test]` (10,048 + 1,912), **845** frontend test files (0 `.spec.*` under `ui/src`; 105 Playwright specs under `ui/e2e/`), and **607,124** test lines (320,352 + 252,773 + 14,480 + 19,519) = **57.1%** of tracked `.rs`/`.ts`/`.tsx` lines. Every placement (badges, §At-a-glance, §2 item 4, §4 ASCII art, §4 table, §8, §9) now agrees. · The pre-commit gate count is **nine** (the ninth, added 2026-12-14, runs `cargo check --all-targets` over crates a commit stages). · VERIFIED AND LEFT ALONE: coverage figures, roadmap, pricing and platform-status claims, which were not part of this stats refresh. -->
+
 <!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (3 findings) · Numbers re-derived 2026-12-08 against the tracked tree at branch `0.0.42`; every stamp below kept verbatim. · MAJOR 1 (P1-1, §2 item 8): the Lua bullet claimed merchant rules are "hot-reloaded at runtime, eliminating the traditional 3–6 month wait for vendor app-store binary updates". Traced to the code: `apps/desktop-tauri/src/state.rs:125-132` says the watcher "no longer reloads anything: it only sets `plugin_change_refused`" and "The change is NEVER applied to the live manager"; `docs/guides/developer/plugin-guide.md:279` step 6 is "Restart kasir.mu to load the plugin". Rewritten to loaded-at-startup with the refusal stated, and the `plugins/` directory named. · MAJOR 2 (P2-9, §Engineering-overview row, §2 item 4, §4 ASCII art, §9): test counts were mutually inconsistent with the other root docs. Re-measured with the commands the page already prints: `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l` → **11,654** (9,827 `#[test]` + 1,827 `#[tokio::test]`), and `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l` → **828** frontend test files; the Playwright count under `ui/e2e/` is **105**, not 104. Every placement now reads the same numbers and each keeps its command. · MAJOR 3 (P1-4, §7 4-step setup): step 4 ran `cd apps/desktop-tauri && cargo tauri dev` with no caveat, and that command fails at its own pre-dev step — `apps/desktop-tauri/tauri.conf.json:7` sets `beforeDevCommand: "npm run dev --prefix ../ui"`, resolving to a directory that does not exist (one level up, not two), while `frontendDist` is `../../ui/dist` at :10. Gained the same warning/workaround block `ARCHITECTURE.md` § Build & Run and `README-technical.md` § Quick Start now carry, pointing at `docs/guides/developer/QUICKSTART.md:108-144` for the ENOENT proof. · VERIFIED AND LEFT ALONE: `Cargo.toml:37` `version = "0.0.42"` and the §6 table's phases 1–7 Completed / 8–20 Expected both still hold (Phase 7 — Zero-Compute Cloud & Edge Reliability, `docs/guides/product/ROADMAP.md`); §7's "CI pins 24, `.github/workflows/dev-ci.yml:224`" still lands on `node-version: '24'` (re-derived; four occurrences, 224/708/815/1869); coverage 73.9 / 99.4 / 83.8 still match `scripts/coverage-floors.json`; the Tests badge's "11,200+ rust / 800+ ui" is satisfied by 11,654 / 828. · NOT re-measured (not machine-derivable here): `stats.json` rows, the 1-core benchmark, the 20-phase dates, prices. -->
 
 # kasir.mu — the POS that keeps selling when the internet doesn't
@@ -49,13 +51,13 @@
 
 | Dimension | Specification | Reference |
 |---|---|---|
-| **Codebase size** | **1,584,760 lines of code** across **7,268 files** (`stats.json`, the generator's own output; re-run [`scripts/dev/stats.ps1`](./scripts/dev/stats.ps1) whenever the figure matters — `git ls-files | wc -l` → 5,610 tracked files) | [`stats.json`](./stats.json) |
+| **Codebase size** | **1,584,769 lines of code** across **5,062 files** (`stats.json`, the generator's own output; re-run [`scripts/dev/stats.ps1`](./scripts/dev/stats.ps1) whenever the figure matters — `git ls-files | wc -l` → 5,727 tracked files) | [`stats.json`](./stats.json) |
 | **Core technology stack** | Native Rust backend + Tauri v2 native shell + React 18 / TypeScript frontend | [`README-technical.md`](./README-technical.md) |
 | **Local database** | SQLite (rusqlite WAL mode) on each terminal; zero server round-trips during checkout | [`docs/architecture/`](./docs/architecture/) |
 | **Cloud database** | PostgreSQL sync receiver with asynchronous outbox delta replication | [`crates/kasirmu-core/`](./crates/kasirmu-core/) |
 | **Test coverage** | **73.9% measured Rust workspace line coverage** (99.4% in `foundation`, 83.8% in `kasirmu-core`) | [`scripts/coverage-floors.json`](./scripts/coverage-floors.json) |
-| **Automated test suite** | **11,654 Rust `#[test]`/`#[tokio::test]` attributes** and **828 frontend test files** | [`README-technical.md`](./README-technical.md) |
-| **Test code volume** | **549,832 lines of test code** across Rust `*_tests.rs` / `tests/`, `ui/src/**/*.test.ts(x)`, `ui/e2e/` specs and `website/src/**/*.test.ts(x)` — **41.5%** of tracked `.rs`/`.ts(x)` lines (re-derived 2026-10-19; the commands are in §4) | [`README-technical.md`](./README-technical.md) |
+| **Automated test suite** | **11,960 Rust `#[test]`/`#[tokio::test]` attributes** and **845 frontend test files** | [`README-technical.md`](./README-technical.md) |
+| **Test code volume** | **607,124 lines of test code** across Rust `*_tests.rs` / `tests/`, `ui/src/**/*.test.ts(x)`, `ui/e2e/` specs and `website/src/**/*.test.ts(x)` — **57.1%** of tracked `.rs`/`.ts(x)` lines (re-derived 2026-12-22; the commands are in §2) | [`README-technical.md`](./README-technical.md) |
 | **Development model** | **Solo developer — 95% of code authored and verified with AI** | [Section 4 below](#4-engineering-scale--the-ai-native-development-model) |
 | **Current release** | **v0.0.43** (phases 1–7 of the 20-phase roadmap delivered) | [Status below](#6-20-phase-strategic-platform-roadmap) |
 
@@ -166,9 +168,9 @@ A point-of-sale system sits directly between a merchant and their revenue. It ca
 3. **Transactional ACID guarantees:** Every inventory movement, refund, and shift closure executes within an explicit `rusqlite` database transaction. Write-ahead logging (WAL) prevents corruption even if power is cut mid-transaction.
 4. **Tested like mission-critical software:**
    - **73.9% measured Rust workspace line coverage** (reaching **99.4%** in `foundation` and **83.8%** in `kasirmu-core`).
-   - **11,654 Rust unit and integration test functions** (`#[test]` / `#[tokio::test]`) across the tracked tree — **9,827** `#[test]` plus **1,827** `#[tokio::test]` (re-measured 2026-12-08 with `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l`, which reads the tracked tree only).
-   - **828 frontend test files** in Vitest (`.test.*` under `ui/src`, of which 0 are `.spec.*`; re-measured 2026-12-08 with `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l`). The 105 Playwright specs live under `ui/e2e/` and are not in that count.
-   - **549,832 lines of test code — 41.5%** of every tracked `.rs` / `.ts` / `.tsx` line; the rest of the codebase is not test code. Re-derived 2026-10-19 (four commands, summed): `git ls-files '*.rs' | grep -E '(_tests\.rs$|/tests/)' | xargs cat | wc -l` → 285,329 · `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | xargs cat | wc -l` → 241,430 · `git ls-files 'ui/e2e/**' | grep -E '\.spec\.' | xargs cat | wc -l` → 14,243 · `git ls-files 'website/src/**' | grep -E '\.test\.(ts|tsx)$' | xargs cat | wc -l` → 19,216.
+   - **11,960 Rust unit and integration test functions** (`#[test]` / `#[tokio::test]`) across the tracked tree — **10,048** `#[test]` plus **1,912** `#[tokio::test]` (re-measured 2026-12-22 with `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l`, which reads the tracked tree only).
+   - **845 frontend test files** in Vitest (`.test.*` under `ui/src`, of which 0 are `.spec.*`; re-measured 2026-12-22 with `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l`). The 105 Playwright specs live under `ui/e2e/` and are not in that count.
+   - **607,124 lines of test code — 57.1%** of every tracked `.rs` / `.ts` / `.tsx` line; the rest of the codebase is not test code. Re-derived 2026-12-22 (four commands, summed): `git ls-files '*.rs' | grep -E '(_tests\.rs$|/tests/)' | xargs cat | wc -l` → 320,352 · `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | xargs cat | wc -l` → 252,773 · `git ls-files 'ui/e2e/**' | grep -E '\.spec\.' | xargs cat | wc -l` → 14,480 · `git ls-files 'website/src/**' | grep -E '\.test\.(ts|tsx)$' | xargs cat | wc -l` → 19,519.
 5. **Universal Hardware Abstraction Layer (HAL):** Vendor-independent driver traits for printers, scanners, cash drawers, scales, customer displays, and payment terminals—backed by mock implementations that allow 100% CI testing without physical hardware.
 6. **Deterministic offline conflict resolution:**
    - **Append-only financial ledgers:** Sales, refunds, and shifts are immutable transactional events minted with client-side UUID idempotency keys. They never overwrite or collide with other terminals.
@@ -214,7 +216,7 @@ The entire platform was architected, engineered, and maintained by a **solo deve
    ┌────────────────────────────────────────────────────────┐
    │         Autonomous AI Engineering Agents               │
    │  • 1.58M+ lines of verified code                       │
-   │  • 11,654 automated Rust tests                        │
+   │  • 11,960 automated Rust tests                        │
    │  • Cross-platform desktop (Windows/Linux) & tablet     │
    │  • 14 modular business domains & HAL hardware drivers  │
    └────────────────────────────────────────────────────────┘
@@ -223,32 +225,32 @@ The entire platform was architected, engineered, and maintained by a **solo deve
 ### Solving the AI code quality challenge
 
 The primary failure mode of AI-generated code is accumulating untested technical debt. kasir.mu solved this by using AI primarily for **exhaustive verification and rigorous test generation**:
-- Over **549,000 lines of code** in the repository consist of test suites, mock drivers, and verification suites (41.5% of every tracked `.rs`/`.ts`/`.tsx` line, re-derived 2026-10-19 with the four commands in §2; no script in the tree computes it).
+- Over **607,000 lines of code** in the repository consist of test suites, mock drivers, and verification suites (57.1% of every tracked `.rs`/`.ts`/`.tsx` line, re-derived 2026-12-22 with the four commands in §2; no script in the tree computes it).
 - **Invariants enforced at the type system and database layer:**
   - `Money` is strictly modeled as an `i64` minor unit integer (zero floating-point currency representation).
   - All database writes are wrapped in explicit `rusqlite` transactions.
-  - Eight automated pre-commit gates enforce line endings, schema drift guards, migration typing, translation parity, and a staged-files-only `rustfmt --check` (the eighth, added 2026-10-09 — see `.githooks/pre-commit` and `AGENTS.md` §2).
+  - Nine automated pre-commit gates enforce line endings, bundle parity, FTL dedupe/orphan checks, migration typing, schema drift guards, the Go gate, a staged-files-only `rustfmt --check`, and a `cargo check --all-targets` over the crates a commit stages (the ninth, added 2026-12-14 — see `.githooks/pre-commit` and `AGENTS.md` §2).
 
 ### Codebase metrics breakdown ([`stats.json`](./stats.json))
 
-The repository encompasses **1,584,760 lines of code** across **7,268 source files** — the `stats.json` figures generated by `scripts/dev/stats.ps1` (`totalLines` / `totalFiles`; re-run the script to confirm):
+The repository encompasses **1,584,769 lines of code** across **5,062 source files** — the `stats.json` figures generated by `scripts/dev/stats.ps1` (`totalLines` / `totalFiles`; re-run the script to confirm):
 
 | Language / Domain | Files | Lines | Primary Scope |
 |---|---:|---:|---|
-| **Rust** | 1,435 | 562,497 | Domain logic, SQLite engine, HAL device drivers, security, cryptography, sync outbox |
-| **TypeScript / TSX** | 1,808 | 467,673 | React POS UI, state machines, Kitchen Display (KDS), tablet layouts, API clients |
-| **Markdown** | 1,103 | 227,788 | Comprehensive system architecture, ADRs, test strategies, user guides |
-| **HTML** | 1,213 | 102,691 | Prototypes, KDS layouts, web views, documentation templates |
-| **CSS** | 172 | 72,897 | Design system, tokenized responsive styling, print receipt layouts |
-| **Go** | 106 | 44,950 | Standalone licensing server (`apps/license-server`) |
-| **Python** | 260 | 44,824 | Verification gates, migration generators, drift checkers, E2E orchestration |
-| **JavaScript / MJS** | 903 | 21,741 | Tooling scripts, build pipelines, prototype engines |
-| **Fluent (`.ftl`)** | 54 | 13,883 | Bilingual localization bundles (English and Bahasa Indonesia) |
-| **SQL** | 77 | 9,072 | Migration schemas (SQLite primary + generated PostgreSQL replica) |
-| **Shell** | 59 | 8,754 | CI/CD automation, build scripts, release tooling |
-| **PowerShell** | 27 | 4,960 | Windows setup, gate runners, packaging checks |
+| **Rust** | 1,458 | 576,850 | Domain logic, SQLite engine, HAL device drivers, security, cryptography, sync outbox |
+| **TypeScript / TSX** | 1,846 | 486,061 | React POS UI, state machines, Kitchen Display (KDS), tablet layouts, API clients |
+| **Markdown** | 1,006 | 242,955 | Comprehensive system architecture, ADRs, test strategies, user guides |
+| **HTML** | 7 | 5,533 | Prototypes, KDS layouts, web views, documentation templates |
+| **CSS** | 162 | 74,644 | Design system, tokenized responsive styling, print receipt layouts |
+| **Go** | 108 | 45,634 | Standalone licensing server (`apps/license-server`) |
+| **Python** | 116 | 82,203 | Verification gates, migration generators, drift checkers, E2E orchestration |
+| **JavaScript / MJS** | 80 | 27,561 | Tooling scripts, build pipelines, prototype engines |
+| **Fluent (`.ftl`)** | 54 | 14,464 | Bilingual localization bundles (English and Bahasa Indonesia) |
+| **SQL** | 87 | 9,618 | Migration schemas (SQLite primary + generated PostgreSQL replica) |
+| **Shell** | 61 | 11,400 | CI/CD automation, build scripts, release tooling |
+| **PowerShell** | 26 | 4,816 | Windows setup, gate runners, packaging checks |
 | **Astro** | 51 | 3,030 | Marketing website & documentation portal |
-| **Total** | **7,268** | **1,584,760** | Complete repository footprint |
+| **Total** | **5,062** | **1,584,769** | Complete repository footprint |
 
 ---
 
@@ -405,7 +407,7 @@ For comprehensive technical, financial, and market documentation, see:
 ### For developers & contributors
 - **Explore verified architecture:** Inspect the engineering specification in [`README-technical.md`](./README-technical.md).
 - **Run locally:** Follow the quickstart instructions above or in [`docs/guides/developer/QUICKSTART.md`](./docs/guides/developer/QUICKSTART.md).
-- **Inspect automated tests:** Run `cargo test --workspace` (11,654 test functions) or Vitest (828 frontend test files).
+- **Inspect automated tests:** Run `cargo test --workspace` (11,960 test functions) or Vitest (845 frontend test files).
 
 ### For investors & commercial partners
 - **Schedule a Demonstration:** Contact **support@kasir.mu** to review live benchmarks, edge synchronization, and the visual node topology canvas.
@@ -427,4 +429,4 @@ See [LICENSE](./LICENSE) for formal terms and conditions.
 
 ---
 
-> last audited 08-12-26 by docs-auditor
+> last audited 22-12-26 by docs-auditor

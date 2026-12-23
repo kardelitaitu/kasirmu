@@ -118,7 +118,7 @@ pub(crate) fn run_user_create(
             CoreError::Conflict { entity, field } => {
                 anyhow::anyhow!("Conflict: {entity} already exists ({field})")
             }
-            _ => anyhow::anyhow!("Error: {e}"),
+            _ => anyhow::anyhow!("{e}"),
         })?;
 
     println!("Created user: {} ({})", u.display_name, u.username);

@@ -61,6 +61,7 @@ fn sample_receipt() -> SalesReceipt {
         subtotal: usd_money(1200),
         tax: Some(usd_money(120)),
         total: usd_money(1320),
+        balance_due: None,
         payments: vec![PaymentInfo::new(
             "CASH",
             usd_money(2000),
@@ -461,6 +462,7 @@ fn sales_receipt_prints_idr_without_trailing_decimal() {
         subtotal: money(4_450_000),
         tax: None,
         total: money(4_450_000),
+        balance_due: None,
         payments: vec![PaymentInfo::new("CASH", money(4_450_000), None)],
         credit_terms: None,
         faktur_pajak: None,
@@ -1017,4 +1019,52 @@ fn format_kasbon_settlement_slip_output() {
     assert!(text.contains("Kasir: Bambang"));
     assert!(text.contains("Catatan: Cicilan ke-1"));
     assert!(text.contains("bukti pembayaran yang sah"));
+}
+
+#[test]
+fn an_under_tot_tender_prints_a_balance_due_line() {
+    // RECEIPT-UNVERIFIED-PAYMENTS-01: a 47 000 bill tendered with 40 000 used
+    // to print a paid-looking receipt (TOTAL then CASH, nothing else).
+    let mut r = sample_receipt();
+    r.total = idr_money(47_000);
+    r.subtotal = idr_money(47_000);
+    r.tax = None;
+    r.payments = vec![PaymentInfo::new("CASH", idr_money(40_000), None)];
+    r.balance_due = Some(idr_money(7_000));
+
+    let text = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).to_string();
+    assert!(
+        text.contains("BALANCE DUE"),
+        "an under-total tender must say what is still owed:\n{text}"
+    );
+    assert!(text.contains("7"), "the marker carries the amount:\n{text}");
+
+    // A settled receipt prints no marker.
+    r.balance_due = None;
+    let settled = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).to_string();
+    assert!(!settled.contains("BALANCE DUE"));
+}
+
+#[test]
+fn right_line_fills_a_line_that_exactly_fits_without_overflowing() {
+    // A totals line whose label and value together are exactly the page
+    // width leaves no cell for a separator. The old branch emitted one
+    // anyway, so the line measured width+1 and a 32-cell printer wrapped
+    // the amount onto a line of its own. The overflow branch keeps its
+    // separator (pinned by right_line_overflows_gracefully_when_nothing_fits);
+    // this is the exact-fit arm.
+    let label = "TOTAL:";
+    let value = "9".repeat(32 - label.len());
+    let line = right_line(label, &value, 32);
+    assert_eq!(cell_width(&line), 32, "{line:?} overflowed the page");
+    assert!(line.ends_with(&value), "{line:?} lost the amount");
+    assert!(line.starts_with(label), "{line:?} lost the label");
+}
+
+#[test]
+fn right_line_exact_fit_holds_for_a_narrow_page() {
+    // 16-cell page (58 mm at 12 cpi is usually 32; a few BLE printers expose
+    // 16 in their profile). Same arm, different arithmetic.
+    let line = right_line("DUE:", "Rp 1.234.567", 16);
+    assert_eq!(cell_width(&line), 16, "{line:?} overflowed a 16-cell page");
 }

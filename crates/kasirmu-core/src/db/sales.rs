@@ -37,6 +37,7 @@ mod sales_checkout;
 
 #[path = "sales_crud.rs"]
 mod sales_crud;
+pub use sales_crud::validate_sale_charges;
 
 #[path = "sales_lifecycle.rs"]
 mod sales_lifecycle;
@@ -93,9 +94,15 @@ pub struct DailySummaryRow {
 pub struct SalesByHourRow {
     /// Hour of day (0–23).
     pub hour: i64,
-    /// Total value of all sales in this hour, in minor units.
+    /// ISO-4217 code these takings are denominated in.
+    ///
+    /// HOURLY-EXPORT-MIXED-CURRENCY-01: `sales.currency` is per sale, so one hour
+    /// can hold two denominations. Rows are one per `(hour, currency)`; a consumer
+    /// that sums across them is adding rupiah to dollars (REP-06).
+    pub currency: String,
+    /// Total value of all sales in this hour AND currency, in minor units.
     pub total_minor: i64,
-    /// Number of sales transacted in this hour.
+    /// Number of sales transacted in this hour AND currency.
     pub sale_count: i64,
 }
 
@@ -123,7 +130,14 @@ pub struct EodBreakdownRow {
 /// Voided sales for one store-local business day.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct EodVoidRow {
-    /// Number of voided sales.
+    /// ISO-4217 currency of the voided sales in this row.
+    ///
+    /// Voids are grouped by currency for the same reason completed sales are:
+    /// a voided USD sale and a voided IDR sale cannot be added, so the sheet
+    /// picks the currency's own line instead of a cross-currency sum
+    /// (EOD-MIXED-CURRENCY-SUM-01 family).
+    pub currency: String,
+    /// Number of voided sales in this currency.
     pub void_count: i64,
     /// Sum of their totals in minor units — a void keeps `total_minor`.
     pub void_total_minor: i64,
@@ -233,9 +247,19 @@ fn insert_sale_line(
     // `products.cost_minor` is `NOT NULL DEFAULT 0` — 0 means "cost not
     // set". Normalize it to NULL so an unset snapshot can never shadow a
     // later-set product cost in the reporting COALESCE fallback.
+    // Tenant-scoped, like the PG writer (`crates/kasirmu-api/src/pg/sales.rs`):
+    // `UNIQUE (tenant_id, sku)` lets two tenants hold the same SKU in one file,
+    // and a sku-only lookup froze whichever row the planner returned first — no
+    // ORDER BY, so the wrong tenant's cost could be snapshotted for good. The
+    // ordering keeps a file written before tenancy working (a same-tenant row
+    // always wins; a legacy file with only a foreign-tenant row still resolves
+    // rather than losing its cost) while making the choice deterministic.
     let (cost_minor, product_id, product_name, category_id) = match tx.query_row(
-        "SELECT cost_minor, id, name, category_id FROM products WHERE sku = ?1",
-        params![line.sku],
+        "SELECT cost_minor, id, name, category_id FROM products \
+          WHERE sku = ?1 \
+          ORDER BY (tenant_id = ?2) DESC, id \
+          LIMIT 1",
+        params![line.sku, tenant_id],
         |row| {
             Ok((
                 row.get::<_, i64>(0)?,
@@ -307,6 +331,12 @@ fn validate_payment_splits_cover_total(
     total_minor: i64,
 ) -> Result<(), CoreError> {
     let mut sum: i64 = 0;
+    // PAYMENT-SPLIT-NON-CASH-OVERAGE-01: how much of the tender is CASH, because that is
+    // the only leg whose overage is legitimate — the change handed back. Every other
+    // tender that exceeds the bill is money taken twice: nothing in this schema records
+    // a refund of the difference, so the shift close counts it as takings and the
+    // cashier's drawer reads short by the overage.
+    let mut cash: i64 = 0;
     for split in splits {
         if split.amount_minor < 0 {
             return Err(CoreError::Validation {
@@ -323,11 +353,29 @@ fn validate_payment_splits_cover_total(
                 field: "payments",
                 message: "payment split total overflow".into(),
             })?;
+        if split.method.trim().eq_ignore_ascii_case("cash") {
+            cash = cash
+                .checked_add(split.amount_minor)
+                .ok_or_else(|| CoreError::Validation {
+                    field: "payments",
+                    message: "payment split total overflow".into(),
+                })?;
+        }
     }
     if sum < total_minor {
         return Err(CoreError::Validation {
             field: "payments",
             message: format!("payment splits ({sum}) do not cover the sale total ({total_minor})"),
+        });
+    }
+    let excess = sum - total_minor;
+    if excess > cash {
+        return Err(CoreError::Validation {
+            field: "payments",
+            message: format!(
+                "non-cash tenders exceed the sale total by {} minor units; only cash change may exceed the bill",
+                excess - cash
+            ),
         });
     }
     Ok(())
@@ -373,17 +421,35 @@ impl Store<'_> {
 
     /// Query sales volume grouped by hour of day (for the store's today,
     /// REP-03 — hours are store-local).
+    ///
+    /// C5 applies here too, and the omission was a real disagreement on the
+    /// printed page: `export_daily_summary` above filters `status = 'completed'`
+    /// so the EOD header counts only real takings, while this query fed the
+    /// HOURLY BREAKDOWN bars from an unfiltered SUM — and `void_sale` leaves
+    /// `total_minor` intact, so a cancelled sale was reported as revenue in the
+    /// bars while the total printed directly above them excluded it (measured:
+    /// one completed + one voided + one pending sale all in the same hour gave
+    /// `sale_count` 3, `total_minor` 3450 against a header of 1150).
+    ///
+    /// One row per `(hour, currency)` (HOURLY-EXPORT-MIXED-CURRENCY-01): the
+    /// sales table stores a currency per sale, so an hour that took two
+    /// denominations produces two rows rather than one mixed sum. Counts are
+    /// per row, i.e. the orders paid in that currency during that hour.
     pub fn export_sales_by_hour(&self) -> Result<Vec<SalesByHourRow>, CoreError> {
         let tz = self.tz_modifier();
         let mut stmt = self.conn.prepare(&format!(
             "SELECT CAST(strftime('%H', created_at, '{tz}') AS INTEGER) AS hour,
+                    currency,
                     SUM(total_minor) AS total_minor, COUNT(*) AS sale_count
-             FROM sales WHERE DATE(created_at, '{tz}') = DATE('now', '{tz}')
-             GROUP BY hour ORDER BY hour",
+             FROM sales
+             WHERE status = 'completed'
+               AND DATE(created_at, '{tz}') = DATE('now', '{tz}')
+             GROUP BY hour, currency ORDER BY hour, currency",
         ))?;
         let rows = stmt.query_map([], |row| {
             Ok(SalesByHourRow {
                 hour: row.get("hour")?,
+                currency: row.get("currency")?,
                 total_minor: row.get("total_minor")?,
                 sale_count: row.get("sale_count")?,
             })
@@ -443,24 +509,25 @@ impl Store<'_> {
     /// completed-only revenue total excludes it, and `void_sale` leaves
     /// `total_minor` untouched, so the money has to be shown somewhere or
     /// it vanishes from the sheet.
-    pub fn export_eod_voids(&self) -> Result<EodVoidRow, CoreError> {
+    pub fn export_eod_voids(&self) -> Result<Vec<EodVoidRow>, CoreError> {
         let tz = self.tz_modifier();
-        let row = self.conn.query_row(
-            &format!(
-                "SELECT COUNT(*) AS void_count,
-                        COALESCE(SUM(total_minor), 0) AS void_total_minor
-                 FROM sales
-                 WHERE status = 'voided' AND DATE(created_at, '{tz}') = DATE('now', '{tz}')"
-            ),
-            [],
-            |row| {
-                Ok(EodVoidRow {
-                    void_count: row.get("void_count")?,
-                    void_total_minor: row.get("void_total_minor")?,
-                })
-            },
-        )?;
-        Ok(row)
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT currency,
+                    COUNT(*) AS void_count,
+                    COALESCE(SUM(total_minor), 0) AS void_total_minor
+             FROM sales
+             WHERE status = 'voided' AND DATE(created_at, '{tz}') = DATE('now', '{tz}')
+             GROUP BY currency
+             ORDER BY void_total_minor DESC, currency"
+        ))?;
+        let rows = stmt.query_map([], |row| {
+            Ok(EodVoidRow {
+                currency: row.get("currency")?,
+                void_count: row.get("void_count")?,
+                void_total_minor: row.get("void_total_minor")?,
+            })
+        })?;
+        rows.map(|r| Ok(r?)).collect()
     }
 
     /// Today's customer receivable (piutang) collection aggregation, bucketed by

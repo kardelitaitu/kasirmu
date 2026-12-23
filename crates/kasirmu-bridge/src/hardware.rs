@@ -198,6 +198,12 @@ pub struct PrintSalesReceiptArgs {
     #[serde(default)]
     /// Optional total outstanding debt balance after this sale.
     pub outstanding_balance: Option<MoneyDto>,
+    #[serde(default)]
+    /// Money still owed after the tendered total (under-total tender).
+    ///
+    /// Printed as a `BALANCE DUE:` line; without it an under-total receipt
+    /// reads as settled (`RECEIPT-UNVERIFIED-PAYMENTS-01`).
+    pub balance_due: Option<MoneyDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -326,7 +332,7 @@ pub async fn print_sales_receipt_scoped(
 
 /// Read receipt configuration and store info from the DB (synchronous — no async).
 ///
-/// The display options resolve through [`Store::effective_receipt_format`], the
+/// The display options resolve through [`kasirmu_core::db::Store::effective_receipt_format`], the
 /// single source of truth for receipt config: the scoped `receipt_formats`
 /// rows (entity content + terminal/workspace layout) win, and the ten pinned
 /// org-global legacy `receipt.*` settings keys fill whatever no scoped row
@@ -340,7 +346,7 @@ fn read_receipt_config(
 }
 
 /// Resolve receipt configuration for a specific terminal (and the workspace it
-/// resolves to) through [`Store::effective_receipt_format`].
+/// resolves to) through [`kasirmu_core::db::Store::effective_receipt_format`].
 ///
 /// `terminal_id` is the terminal whose scoped layout row has the highest
 /// precedence; `None` skips the terminal layer and falls straight through to
@@ -600,6 +606,7 @@ pub async fn run_print_receipt_inner(
             })
             .collect::<Result<Vec<_>, _>>()?,
         credit_terms,
+        balance_due: args.balance_due.map(|b| b.to_money()).transpose()?,
         faktur_pajak: args.faktur_pajak,
     };
 

@@ -5,8 +5,8 @@
 # Why extract the live block instead of reimplementing it: a test carrying its own copy
 # of the trigger logic passes forever while the real tripwire silently never runs. The
 # failure modes defended against here are the quiet ones -- a pathspec that matches
-# nothing, a block placed below one of the hook's four early `exit 0` paths, a verdict
-# written even though npm never ran. Same reason test-typecheck-gate.sh pulls the live
+# nothing, a block placed below an early `exit 0` path in the hook, a verdict written
+# even though npm never ran. Same reason test-typecheck-gate.sh pulls the live
 # step out of pre-commit.
 #
 # Why a REAL fixture repo and not a stubbed `git`: the trigger is git's own pathspec
@@ -44,13 +44,14 @@ if [ "$NLINES" -lt 40 ] || [ "$NLINES" -gt 140 ]; then
 fi
 
 echo "case 0 -- placement and shape (static)"
-# The whole point of the block's position: it must precede every early exit in the
-# hook, or CBM_SKIP_POST_COMMIT=1 / a missing indexer binary silently disables it.
-FIRST_EXIT=$(grep -nF 'if [ "${CBM_SKIP_POST_COMMIT:-0}" = "1" ]; then' "$HOOK" | head -1 | cut -d: -f1)
-if [ -n "$FIRST_EXIT" ] && [ "$START" -lt "$FIRST_EXIT" ]; then
-  ok "block (L$START) sits above the first indexer early-exit (L$FIRST_EXIT)"
+# The block must not sit below an early exit: a switch added above it would
+# silently disable the tripwire.
+PRE_EXITS=$(sed -n "1,$((START-1))p" "$HOOK" | grep -cE '^[[:space:]]*exit[[:space:]]+[0-9]+')
+check "no early exit precedes the block (L$START)" "$PRE_EXITS" "0"
+if sed -n "1,$((START-1))p" "$HOOK" | grep -qF 'CBM_SKIP_POST_COMMIT'; then
+  bad "the retired indexer switch still gates the hook"
 else
-  bad "block is NOT above the indexer exits (block L${START:-none}, first exit L${FIRST_EXIT:-none})"
+  ok "no retired indexer switch gates the hook"
 fi
 if grep -qE '^[[:space:]]*exit[[:space:]]+[1-9]' "$TMP/tripwire.sh"; then
   bad "block contains a non-zero exit -- it could abort a commit"
@@ -152,14 +153,14 @@ else
   bad "nothing loud on stderr: [$(head -2 "$TMP/err")]"
 fi
 
-echo "case 4 -- placement proof: CBM_SKIP_POST_COMMIT=1 must NOT skip the tripwire"
+echo "case 4 -- a retired indexer switch above the block must NOT skip the tripwire"
 fire pass
 BEFORE=$(wc -l < "$LOGFILE" | tr -d ' ')
 run_block CBM_SKIP_POST_COMMIT=1 NPM_STUB_MODE=pass
 AFTER=$(wc -l < "$LOGFILE" | tr -d ' ')
 check "exit code" "$RC" "0"
-check "npm still ran under CBM_SKIP_POST_COMMIT" "$NRAN" "1"
-check "log still grew (block is above the indexer exits)" "$AFTER" "$((BEFORE+1))"
+check "npm still ran under the retired switch" "$NRAN" "1"
+check "log still grew (nothing gates the block)" "$AFTER" "$((BEFORE+1))"
 
 echo "case 5 -- a broken check is ERROR, not an invented FAIL"
 fire crash

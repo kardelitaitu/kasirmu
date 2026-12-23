@@ -313,6 +313,75 @@ fn deactivate_inventory_location_with_stock_errors() {
 }
 
 #[test]
+fn deactivate_inventory_location_with_legacy_stock_errors() {
+    // LOCATION-DEACTIVATE-MISSES-LEGACY-01. A product whose quantity lives ONLY in
+    // the legacy `inventory` aggregate (no stock_summary rows anywhere) still has
+    // stock, and the adjust path treats that aggregate as the stock at every
+    // location — so deactivation must refuse it for the same reason it refuses a
+    // summary balance.
+    let conn = fresh();
+    let s = store(&conn);
+
+    let loc_id = s
+        .create_inventory_location("Legacy Loc", "store", "")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES ('prod-legacy', 'SKU-LEGACY', 'Legacy Prod', 100, 'USD', 'retail')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO inventory (product_id, qty, updated_at) \
+         VALUES ('prod-legacy', 7, '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    let err = s.deactivate_inventory_location(&loc_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "location",
+                ..
+            }
+        ),
+        "expected a validation refusal, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("non-zero stock balance"),
+        "expected the balance message, got: {err}"
+    );
+}
+
+#[test]
+fn deactivate_inventory_location_ignores_a_legacy_row_at_zero() {
+    // The legacy half of the balance check must not block a location just because
+    // an empty aggregate row exists (products_tests seeds those shapes).
+    let conn = fresh();
+    let s = store(&conn);
+
+    let loc_id = s
+        .create_inventory_location("Legacy Empty", "store", "")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES ('prod-zero', 'SKU-ZERO', 'Zero Prod', 100, 'USD', 'retail')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO inventory (product_id, qty, updated_at) \
+         VALUES ('prod-zero', 0, '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    s.deactivate_inventory_location(&loc_id).unwrap();
+}
+
+#[test]
 fn deactivate_inventory_location_with_negative_stock_errors() {
     let conn = fresh();
     let s = store(&conn);
@@ -1545,4 +1614,231 @@ fn warehouse_tx_veto_closes_limit_race_and_ignores_other_types() {
         baseline,
         "a store row must not move the warehouse count"
     );
+}
+
+#[test]
+fn a_zero_quantity_line_is_refused_by_name_not_by_the_schema_check() {
+    // The schema refuses `qty = 0` with `CHECK (qty > 0)`, which arrives as a bare
+    // `CoreError::Db` — unreadable for the operator and unusable for the caller. The
+    // guard names the field instead, and does it before the header row is written, so
+    // a refused call leaves no half-recorded session.
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO inventory_locations (id, name, type, created_at, updated_at)
+         VALUES ('loc-z', 'Zero Store', 'store', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    let lines = vec![InventoryTransactionLineInput {
+        sku: "SKU-Z".into(),
+        product_name: "Zero".into(),
+        qty: 0,
+        delta: 0,
+        barcode_scanned: None,
+    }];
+    let err = s
+        .create_inventory_transaction(
+            crate::inventory_transaction::InventoryTransactionType::ManualAdjustment,
+            "loc-z",
+            "staff-z",
+            "",
+            &lines,
+        )
+        .unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "qty");
+            assert!(message.contains("positive"), "{message}");
+        }
+        other => panic!("expected a named validation error, got {other:?}"),
+    }
+    let sessions: i64 = conn
+        .query_row("SELECT count(*) FROM inventory_transactions", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sessions, 0, "a refused line writes no session header");
+}
+
+#[test]
+fn a_back_office_deduction_honours_the_locations_negative_stock_opt_in() {
+    // STOCK-ALLOW-NEGATIVE-IGNORED-01. A stock-count/inventory-transaction caller
+    // has no terminal, so the old flag read left `allow_negative` false and refused
+    // the deduction — while the location's own binding had opted in and the SQL
+    // trigger (`20261012`) would have accepted the same write. Back office and
+    // terminal now answer the question the same way.
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute(
+        "INSERT INTO inventory_locations (id, name, type, created_at, updated_at)
+         VALUES ('loc-neg', 'Neg Store', 'store', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspace_types (key, name) VALUES ('retail', 'Retail POS')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspace_instances (id, type_key, location_id, name)
+         VALUES ('ws-neg', 'retail', 'default', 'Neg Store')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspace_inventory_locations
+             (id, instance_id, location_id, is_primary, allow_negative_stock, sort_order)
+         VALUES ('b-neg', 'ws-neg', 'loc-neg', 0, 1, 0)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO roles (id, name, permissions) VALUES ('r-neg', 'admin', '[\"stock:write\"]')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id) VALUES ('staff-neg', 'neg', 'hash', 'Neg Staff', 'r-neg')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+         VALUES ('p-neg', 'SKU-NEG', 'Neg', 1000, 'USD', 'retail')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('p-neg', 'loc-neg', 10)",
+        [],
+    )
+    .unwrap();
+
+    let lines = vec![InventoryTransactionLineInput {
+        sku: "SKU-NEG".into(),
+        product_name: "Neg".into(),
+        qty: 15,
+        delta: -15,
+        barcode_scanned: None,
+    }];
+    s.create_inventory_transaction(
+        crate::inventory_transaction::InventoryTransactionType::ManualAdjustment,
+        "loc-neg",
+        "staff-neg",
+        "oversell by back office",
+        &lines,
+    )
+    .unwrap();
+
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 'p-neg' AND location_id = 'loc-neg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        qty, -5,
+        "the opted-in location may go below zero from back office"
+    );
+}
+
+#[test]
+fn a_back_office_deduction_still_refuses_a_location_with_no_opt_in() {
+    // The counterpart of the opt-in test: aligning Layer 1 with the trigger predicate
+    // must NOT open every location. A location with no binding has no opt-out to
+    // violate, so it stays strict (the trigger's own rule).
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute(
+        "INSERT INTO inventory_locations (id, name, type, created_at, updated_at)
+         VALUES ('loc-plain', 'Plain', 'store', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO roles (id, name, permissions) VALUES ('r-plain', 'admin', '[\"stock:write\"]')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id) VALUES ('staff-plain', 'plain', 'hash', 'Plain', 'r-plain')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+         VALUES ('p-plain', 'SKU-PLAIN', 'Plain', 1000, 'USD', 'retail')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('p-plain', 'loc-plain', 10)",
+        [],
+    )
+    .unwrap();
+    let lines = vec![InventoryTransactionLineInput {
+        sku: "SKU-PLAIN".into(),
+        product_name: "Plain".into(),
+        qty: 15,
+        delta: -15,
+        barcode_scanned: None,
+    }];
+    let err = s
+        .create_inventory_transaction(
+            crate::inventory_transaction::InventoryTransactionType::ManualAdjustment,
+            "loc-plain",
+            "staff-plain",
+            "",
+            &lines,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::InsufficientStockAtLocation { .. }),
+        "expected the stock guard, got {err:?}"
+    );
+    let sessions: i64 = conn
+        .query_row("SELECT count(*) FROM inventory_transactions", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sessions, 0, "the refused session rolls back its header");
+}
+
+/// The threshold door takes the quantity that decides when the shop reorders,
+/// and the schema already refuses a negative one (`CHECK (threshold >= 0)`,
+/// `20260813_init.sql:752`) — but it refuses it as
+/// `Db(SqliteFailure { ConstraintViolation, 275 })`, so a slipped digit in the
+/// threshold field reaches the operator as an internal database error naming a
+/// SQL constraint. The other quantity doors answer a bad value with a field-named
+/// `Validation` at entry (`stock_transfers.rs` `qty`, `sales_checkout.rs`
+/// line quantity); this one must too.
+#[test]
+fn set_stock_threshold_refuses_a_negative_threshold() {
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency) VALUES ('p-neg', 'SKU-N', 'Neg', 100, 'USD')",
+        [],
+    )
+    .unwrap();
+
+    for bad in [-1, -25] {
+        let err = s
+            .set_stock_threshold("p-neg", None, bad, true)
+            .expect_err("negative threshold refused");
+        match err {
+            CoreError::Validation { field, .. } => {
+                assert_eq!(field, "threshold", "threshold {bad}");
+            }
+            other => {
+                panic!("threshold {bad}: expected Validation{{field: threshold}}, got {other:?}")
+            }
+        }
+    }
+
+    // Nothing was written, global or per-location.
+    assert!(s.get_stock_thresholds(None).unwrap().is_empty());
 }

@@ -91,7 +91,7 @@ fn importable_settings_row(row: &serde_json::Value) -> Option<(&str, &str)> {
     }
 }
 
-/// Serialize one export arm into the JSON array [`KasirpkgPayload`] carries —
+/// Serialize one export arm into the JSON array [`kasirmu_core::kasirpkg::KasirpkgPayload`] carries —
 /// or fail, naming the arm.
 ///
 /// O-M50. The arms used to read
@@ -155,17 +155,95 @@ pub(crate) fn run_export_kasirpkg(
     let store = Store::new(conn);
 
     // Parse which data types to include.
-    let all_types = types_str == "all";
+    //
+    // `all` is the only wildcard; every other token must name a known arm.
+    // Treating unknown names as a non-match (the retired behaviour) wrote a
+    // package with every arm empty and exited 0, so a typo like `--types
+    // product` was indistinguishable from a valid export of an empty store.
+    let normalized = types_str.trim().to_lowercase();
+    let all_types = normalized == "all";
+    let known_types = [
+        "products",
+        "categories",
+        "sales",
+        "customers",
+        "users",
+        "settings",
+    ];
     let requested: Vec<String> = if all_types {
         vec![]
     } else {
-        types_str
+        normalized
             .split(',')
-            .map(|s| s.trim().to_lowercase())
+            .map(|s| s.trim().to_string())
             .collect()
     };
+    if !all_types {
+        let unknown: Vec<&str> = requested
+            .iter()
+            .filter(|name| !known_types.contains(&name.as_str()))
+            .map(|name| {
+                if name.is_empty() {
+                    "<empty>"
+                } else {
+                    name.as_str()
+                }
+            })
+            .collect();
+        if !unknown.is_empty() {
+            anyhow::bail!(
+                "unknown --types value(s): {}; accepted types: all, {}",
+                unknown.join(", "),
+                known_types.join(", ")
+            );
+        }
+
+        // CLI-EXPORT-DUPLICATE-TYPES-01: `--types products,products` is
+        // accepted (each arm is a membership test), but a duplicated token is
+        // almost always a copy-paste slip — and it hides whether the caller
+        // meant a third arm and lost it. Refuse the repeat by name rather
+        // than silently deduplicating, matching the unknown-token arm above.
+        let mut seen: Vec<&str> = Vec::new();
+        let mut duplicates: Vec<&str> = Vec::new();
+        for name in &requested {
+            if seen.contains(&name.as_str()) {
+                if !duplicates.contains(&name.as_str()) {
+                    duplicates.push(name.as_str());
+                }
+            } else {
+                seen.push(name.as_str());
+            }
+        }
+        if !duplicates.is_empty() {
+            anyhow::bail!(
+                "duplicate --types value(s): {}; list each type once (accepted: all, {})",
+                duplicates.join(", "),
+                known_types.join(", ")
+            );
+        }
+    }
 
     let wants = |name: &str| all_types || requested.iter().any(|r| r == name);
+
+    // CLI-EXPORT-SELF-TARGET-01: the package is written with `std::fs::write`,
+    // which truncates whatever is at `output` — and `--db live.db export -o
+    // live.db` pointed it at the SQLite store itself, overwriting the database
+    // with an encrypted package and exiting 0. Refuse BEFORE reading the store
+    // or encrypting anything, comparing canonicalized paths so `./live.db` and
+    // a symlink are caught too. CLI-EXPORT-SIDECAR-TARGET-01: the live `-wal`
+    // / `-shm` sidecars belong to the store just as much — overwriting
+    // `live.db-wal` with the package left the next connection failing with
+    // `disk I/O error` — so the shared predicate covers them as well.
+    if let Some(source) = conn.path().filter(|p| !p.is_empty()) {
+        let source = std::path::Path::new(source);
+        let output = std::path::Path::new(output);
+        if kasirmu_core::db::recovery::path_targets_live_database(source, output) {
+            anyhow::bail!(
+                "export output '{}' is the same file as the live database (or one of its sidecars); choose a different --output path — writing the package here would overwrite the store",
+                output.display()
+            );
+        }
+    }
 
     eprintln!("exporting data...");
 
@@ -185,8 +263,27 @@ pub(crate) fn run_export_kasirpkg(
     };
 
     let sales = if wants("sales") {
+        // CLI-EXPORT-SALES-LINES-01: `Store::list_sales()` returns headers with
+        // `lines: Vec::new()` (its row mapper deliberately leaves the child
+        // rows out). Serialising that list exported every sale with an empty
+        // `lines` array while `line_count` still claimed N items, so a
+        // restore/import produced a sale with `line_count = 5` and ZERO
+        // `sale_lines` rows — the line detail was lost silently and the
+        // total no longer matched what the receipt showed. Load each sale
+        // through `get_sale`, whose query appends the ordered lines, so the
+        // package carries the detail it promises. One query per sale is fine
+        // for a CLI export; the alternative (a bulk line query) is a core API
+        // change left for later.
         let sales_list = store.list_sales()?;
-        Some(export_arm(&sales_list, "sales")?)
+        let mut full = Vec::with_capacity(sales_list.len());
+        for header in &sales_list {
+            // The row can disappear between the two reads; skipping it beats
+            // exporting a header with no lines again.
+            if let Some(sale) = store.get_sale(&header.id)? {
+                full.push(sale);
+            }
+        }
+        Some(export_arm(&full, "sales")?)
     } else {
         None
     };
@@ -328,13 +425,64 @@ fn decode_import_row<T: serde::de::DeserializeOwned>(
         .with_context(|| format!("decoding {arm} row {row} of the import package"))
 }
 
+/// Require the target store to carry the schema the import writes into.
+///
+/// The read lanes refuse a `--db` path they would have to create, but an
+/// empty SQLite file (or a stray SQLite database) passes that check; the
+/// import then fails on the first table it touches with `no such table:
+/// categories`. Checking `settings` — present in every migrated store and
+/// absent from an empty file — names the real problem up front.
+fn require_migrated_store(conn: &Connection) -> Result<()> {
+    let present: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
+        [],
+        |row| row.get(0),
+    )?;
+    if present == 0 {
+        let path = conn
+            .path()
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "<unknown path>".to_string());
+        anyhow::bail!(
+            "the database at {path} is not a migrated kasir.mu store (no settings table); import writes into an existing migrated store and never creates the schema. Run `kasir migrate --db {path}` (or point --db at a real store) and retry. Nothing was imported."
+        );
+    }
+    Ok(())
+}
+
+/// Outcome counters of one import run.
+///
+/// `records_written` counts rows the transaction actually INSERTED or UPDATED;
+/// `sales_skipped` counts package sales that already existed in the target and
+/// were left untouched (the sales arm never updates an existing sale). A
+/// skipped sale used to be incremented into the written total too, so a
+/// re-import reported "62 records written" while writing zero rows
+/// (CLI-IMPORT-SKIPPED-SALES-COUNT-01).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ImportSummary {
+    /// Rows actually inserted or updated by this import.
+    pub(crate) records_written: i64,
+    /// Package sales skipped because the target already carried that id.
+    pub(crate) sales_skipped: i64,
+}
+
+impl ImportSummary {
+    /// The sentence printed after a committed import.
+    pub(crate) fn completion_line(&self) -> String {
+        format!(
+            "import complete — {} records written.",
+            self.records_written
+        )
+    }
+}
+
 /// Import data from an encrypted .kasirpkg file.
 pub(crate) fn run_import_kasirpkg(
     conn: &Connection,
     input: &str,
     password: &str,
     dry_run: bool,
-) -> Result<()> {
+) -> Result<ImportSummary> {
     use kasirmu_core::kasirpkg::import_kasirpkg;
 
     eprintln!("reading {input}...");
@@ -365,9 +513,21 @@ pub(crate) fn run_import_kasirpkg(
     }
     println!();
 
+    // CLI-IMPORT-UNMIGRATED-STORE-01: an import into a file that exists but
+    // has not been migrated (an empty SQLite database, or any other SQLite
+    // file) died with `no such table: categories` / "Error code 1: SQL error
+    // or missing database", while `--dry-run` exited 0 because it never
+    // touches a table. Refuse the non-dry-run import BEFORE the transaction
+    // opens, naming the missing schema instead of the first table the
+    // payload happens to hit; `--dry-run` keeps printing the package
+    // metadata (it is a read of the package, not of the target).
+    if !dry_run {
+        require_migrated_store(conn)?;
+    }
+
     if dry_run {
         println!("Dry-run mode — no data written.");
-        return Ok(());
+        return Ok(ImportSummary::default());
     }
 
     // Write data to the database inside a single transaction.
@@ -397,10 +557,37 @@ pub(crate) fn run_import_kasirpkg(
     // foreign key would otherwise abort the whole import) and reported after
     // the commit.
     let mut products_without_category = 0usize;
+    // CLI-IMPORT-SALE-TAX-RATE-FK-01: `sale_lines.tax_rate_id` is a foreign
+    // key to `tax_rates(id)`, and tax rates are NOT an exported arm. A package
+    // from a store that applied a tax rate (e.g. tax-ppn-11) imported into a
+    // freshly migrated store (which has no tax_rates rows) died with
+    // `FOREIGN KEY constraint failed` and rolled the whole import back. Null
+    // the dangling reference on the line and report the count after commit,
+    // mirroring `products_without_category` above.
+    let mut lines_without_tax_rate = 0usize;
+    // CLI-IMPORT-SALE-CUSTOMER-FK-01: `sales.customer_id` is a foreign key to
+    // `customers(id)`. A `--types sales`-only package (or any package whose
+    // customer arm does not carry the referenced customer) imported into a
+    // store without that customer died with `FOREIGN KEY constraint failed`
+    // and rolled back the whole import. Null the dangling link and report the
+    // count after commit, mirroring `products_without_category` and
+    // `lines_without_tax_rate`.
+    let mut sales_without_customer = 0usize;
+    // F10 (round 113): the header's `line_count` is package data too, and nothing
+    // compared it with the lines actually written. A package whose header claims
+    // 5 lines while carrying 2 (an older export, a hand-edited file) imported a
+    // sale whose history row says 5 and whose detail shows 2 -- the exact
+    // disagreement CLI-EXPORT-SALES-LINES-01 recorded on the export side. The
+    // rows written are the truth, so the count is reconciled to them here and
+    // the drift is reported rather than imported silently.
+    let mut sales_with_line_count_drift = 0usize;
     // IMPORT-05: package roles this install does not have, substituted with
     // the built-in zero-grant `role-custom` preset. Reported after the commit,
     // like the uncategorised products above.
     let mut roles_substituted: Vec<(String, String)> = Vec::new();
+    // CLI-IMPORT-SKIPPED-SALES-COUNT-01: existing sales skipped by the probe,
+    // kept out of the written total and reported after the commit.
+    let mut sales_skipped_total = 0i64;
 
     // ══ O-M49: one prepared upsert per row, not probe-then-write ═══════
     //
@@ -575,31 +762,6 @@ pub(crate) fn run_import_kasirpkg(
         }
     }
 
-    // ── Sales ───────────────────────────────────────────────────
-    if let Some(sales) = payload.sales {
-        // Sales are the ONE type that still probes, and deliberately: the
-        // write path is `Store::create_sale_in_tx` (CLI-1), which owns the
-        // 22-column INSERT *and* the sale-lines loop behind a money validator.
-        // A bare `INSERT … ON CONFLICT` here would have to duplicate that
-        // private SQL or silently drop the lines. The skip semantics are also
-        // not a conflict target's to decide: a sale already present is NOT
-        // updated at all, so this stays DO NOTHING-by-probe rather than
-        // DO UPDATE. Removing this probe is a change to `kasirmu-core`'s API,
-        // not to this file.
-        let mut exists = tx.prepare_cached("SELECT 1 FROM sales WHERE id = ?1")?;
-        for (row, val) in sales.into_iter().enumerate() {
-            let sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
-            if !exists.exists(rusqlite::params![sale.id])? {
-                // CLI-1 fix: use the tx-aware variant — the previous
-                // `store.create_sale` opened a nested transaction on the
-                // same connection ("cannot start a transaction within a
-                // transaction") and rolled the whole import back.
-                store.create_sale_in_tx(&tx, &sale)?;
-            }
-            total.set(total.get() + 1);
-        }
-    }
-
     // ── Customers ───────────────────────────────────────────────
     if let Some(customers) = payload.customers {
         // Conflict target: `customers.id` (TEXT PRIMARY KEY). The only unique
@@ -629,6 +791,84 @@ pub(crate) fn run_import_kasirpkg(
             ])?;
             total.set(total.get() + 1);
         }
+    }
+
+    // ── Sales ───────────────────────────────────────────────────
+    if let Some(sales) = payload.sales {
+        // Sales are the ONE type that still probes, and deliberately: the
+        // write path is `Store::create_sale_in_tx` (CLI-1), which owns the
+        // 22-column INSERT *and* the sale-lines loop behind a money validator.
+        // A bare `INSERT … ON CONFLICT` here would have to duplicate that
+        // private SQL or silently drop the lines. The skip semantics are also
+        // not a conflict target's to decide: a sale already present is NOT
+        // updated at all, so this stays DO NOTHING-by-probe rather than
+        // DO UPDATE. Removing this probe is a change to `kasirmu-core`'s API,
+        // not to this file.
+        let mut exists = tx.prepare_cached("SELECT 1 FROM sales WHERE id = ?1")?;
+        let mut sales_skipped = 0i64;
+        let existing_tax_rates: std::collections::HashSet<String> = {
+            let mut stmt = tx.prepare_cached("SELECT id FROM tax_rates")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let collected: std::result::Result<std::collections::HashSet<String>, _> =
+                rows.collect();
+            collected?
+        };
+        let existing_customers: std::collections::HashSet<String> = {
+            let mut stmt = tx.prepare_cached("SELECT id FROM customers")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let collected: std::result::Result<std::collections::HashSet<String>, _> =
+                rows.collect();
+            collected?
+        };
+        for (row, val) in sales.into_iter().enumerate() {
+            let mut sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
+            if exists.exists(rusqlite::params![sale.id])? {
+                // The sales arm is probe-and-skip by design: an existing sale
+                // is never updated and no line is written. Count it as
+                // skipped, never as a written record.
+                sales_skipped += 1;
+                continue;
+            }
+            {
+                if sale
+                    .customer_id
+                    .as_ref()
+                    .is_some_and(|id| !existing_customers.contains(id))
+                {
+                    sale.customer_id = None;
+                    sales_without_customer += 1;
+                }
+                for line in &mut sale.lines {
+                    if let Some(rate_id) = line.tax_rate_id.take() {
+                        if existing_tax_rates.contains(&rate_id) {
+                            line.tax_rate_id = Some(rate_id);
+                        } else {
+                            lines_without_tax_rate += 1;
+                        }
+                    }
+                }
+                // CLI-1 fix: use the tx-aware variant — the previous
+                // `store.create_sale` opened a nested transaction on the
+                // same connection ("cannot start a transaction within a
+                // transaction") and rolled the whole import back.
+                // The row goes through the same money validators every settlement
+                // door uses, so a package whose sale carries an incoherent
+                // tender-currency triple is refused here rather than poisoning this
+                // store's base-currency reports. Name the sale: a bare field name
+                // would not tell the operator which row of a multi-thousand-sale
+                // package to repair.
+                let carried_lines = sale.lines.len() as i64;
+                if sale.line_count != carried_lines {
+                    sales_with_line_count_drift += 1;
+                    sale.line_count = carried_lines;
+                }
+                store
+                    .create_sale_in_tx(&tx, &sale)
+                    .map_err(|e| anyhow::anyhow!("importing sale {}: {e}", sale.id))?;
+            }
+            total.set(total.get() + 1);
+        }
+        sales_skipped_total = sales_skipped;
     }
 
     // ── Users ───────────────────────────────────────────────────
@@ -761,6 +1001,21 @@ pub(crate) fn run_import_kasirpkg(
             "  {products_without_category} product(s) imported WITHOUT a category: the package referenced a category row that neither the package nor this store carries. Assign them in the catalog after the import."
         );
     }
+    if sales_without_customer > 0 {
+        eprintln!(
+            "  {sales_without_customer} sale(s) imported WITHOUT a customer_id: the package referenced a customer row that neither the package nor this store carries. The sale's money is intact; relink the customer in the history view if it matters."
+        );
+    }
+    if sales_with_line_count_drift > 0 {
+        eprintln!(
+            "  {sales_with_line_count_drift} sale(s) imported with a line count reconciled to the rows: the package header claimed a different number of lines than it carried. The detail rows are authoritative; the history count now matches them."
+        );
+    }
+    if lines_without_tax_rate > 0 {
+        eprintln!(
+            "  {lines_without_tax_rate} sale line(s) imported WITHOUT a tax_rate_id: the package referenced a tax_rate row this store does not carry (tax rates are not an exported arm). The line's tax amount is still recorded; re-apply the rate in the catalog if it matters."
+        );
+    }
     if !roles_substituted.is_empty() {
         eprintln!(
             "  {} user(s) imported under role-custom: the package assigned a role this install does not have ({}). The role has no permissions; assign the right permissions in Staff after the import.",
@@ -783,8 +1038,17 @@ pub(crate) fn run_import_kasirpkg(
             "  {settings_skipped} settings row(s) skipped: secrets, device-bound ids \n             (machine_id, sync_terminal_id, local_api.secret, license.*, \n             gateway keys) and lifecycle-manager keys (local_api.*, lan_server.*) \n             never travel in a portable package (MED-2 / ingest policy)."
         );
     }
-    eprintln!("import complete — {} records written.", total.get());
-    Ok(())
+    if sales_skipped_total > 0 {
+        eprintln!(
+            "  {sales_skipped_total} sale(s) already present in this store and left untouched (an existing sale is never updated by an import; it is not counted as written)."
+        );
+    }
+    let summary = ImportSummary {
+        records_written: total.get(),
+        sales_skipped: sales_skipped_total,
+    };
+    eprintln!("{}", summary.completion_line());
+    Ok(summary)
 }
 
 #[cfg(test)]

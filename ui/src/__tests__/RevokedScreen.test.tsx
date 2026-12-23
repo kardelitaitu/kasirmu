@@ -14,6 +14,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { act, screen, waitFor, fireEvent } from '@testing-library/react';
 import { renderWithProvidersSync } from '@/__tests__/test-utils/render';
 import RevokedScreen from '@/features/auth/RevokedScreen';
+import { DATA_TYPES } from '@/features/settings/dataManagementModel';
 import type * as ToastModule from '@/components/Toast';
 import sharedFtl from '@/locales/shared.ftl?raw';
 
@@ -96,13 +97,24 @@ describe('RevokedScreen — the revoked merchant can still get their data out', 
     await waitFor(() => {
       expect(mockExport).toHaveBeenCalledTimes(1);
     });
-    // The five types are the promise's shape: a merchant locked out of selling
-    // must still recover sales, products, customers, inventory and settings.
+    // The four types are the promise's shape: a merchant locked out of selling
+    // must still recover sales, products, customers and settings. Stock travels
+    // inside the product rows, which is why there is no `inventory` arm — and the
+    // bridge now refuses a token that names no arm (BRIDGE-EXPORT-TYPES-UNKNOWN-01), so asking for one
+    // would fail this export instead of quietly omitting it.
     expect(mockExport).toHaveBeenCalledWith({
-      types: ['sales', 'products', 'customers', 'inventory', 'settings'],
+      types: ['sales', 'products', 'customers', 'settings'],
       password: '',
       outputPath: '/tmp/merchant-export.kasirpkg',
     });
+
+    // Detector for the same drift in either direction: every token this screen
+    // sends must be one the wizard can also select, i.e. a real export arm.
+    const sent = (mockExport.mock.calls[0]?.[0] as { types: string[] }).types;
+    const known = DATA_TYPES.map((t) => t.key as string);
+    for (const type of sent) {
+      expect(known, `RevokedScreen sent "${type}", which no export arm matches`).toContain(type);
+    }
     await waitFor(() => {
       expect(mockAddToast).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'success' }),

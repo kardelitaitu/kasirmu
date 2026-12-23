@@ -9,16 +9,17 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | Command | Description |
 |---------|-------------|
 | `kasir migrate` | Apply pending SQL migrations |
-| `kasir init-db [--preset <preset>]` | Seed DB with settings, feature presets (simple-retail, restaurant, full-store, custom), 39 currencies, the built-in role presets (`Store::seed_default_roles`), and an admin user |
-| `kasir product list\|get\|create\|update\|delete` | Full product CRUD (SKU, name, price in minor units, category, barcode) |
+| `kasir init-db [--preset <preset>]` | Seed DB with settings, feature presets (simple-retail, restaurant, full-store, custom), 39 currencies, the built-in role presets (`Store::seed_default_roles`), and an admin user, applying pending migrations first when the database is empty (CLI-INIT-DB-NEEDS-MIGRATE-01) |
+| `kasir product list\|get\|create\|update\|delete` | Full product CRUD (SKU, name, price in minor units, category, barcode, product type `retail`/`restaurant`/`service`) |
 | `kasir category list\|get\|create\|delete` | Category CRUD (id, name, hex colour) |
 | `kasir inventory get\|adjust` | Stock query by SKU; signed-delta adjustment |
-| `kasir sale list\|get [--format text\|json]\|update-status` | Sale listing, detail view, status transitions (pending, active, completed, voided) |
+| `kasir sale list\|get [--format text\|json]\|update-status` | Sale listing, detail view, status transitions. `update-status … voided` routes through the lifecycle `void_sale` (audit row + KDS cancellation + sync outbox); the other transitions are a maintenance status flip with no lifecycle effects |
+| `kasir inventory adjust <sku> <delta>` | Records the delta ledger under the named reason `cli-inventory-adjust` and the actor `system` (CLI-INVENTORY-ADJUST-UNATTRIBUTED-01), so a hand adjustment is distinguishable from a register movement |
 | `kasir customer list\|get\|create` | Customer CRUD (name, email, phone, notes) |
 | `kasir user list\|get\|create` | User CRUD (username, pin_hash, display_name, role_id) |
 | `kasir backup --output <path>` | Online SQLite backup to a file |
 | `kasir restore --input <path>` | Restore DB from a backup file (file copy) |
-| `kasir export-csv <kind>` | CSV report for a time window, written to stdout (scaffold — `kind` e.g. `daily-summary`) |
+| `kasir export-csv <kind>` | CSV report for the current store-local day, written to stdout (scaffold — `kind` e.g. `daily-summary`; there are no `--from`/`--to` window flags) |
 | `kasir export --output <path> --password <pw> [--types <kinds>]` | Encrypted `.kasirpkg` export (Argon2id + AES-256-GCM); `--types` selects data kinds (default `all`) |
 | `kasir import --input <path> --password <pw> [--dry-run]` | Import a `.kasirpkg` file; `--dry-run` reads metadata without writing. Both `export` and `import` also accept the legacy `.ozpkg` extension |
 | `kasir seed-demo [--retail\|--restaurant\|--all] [--days <n>]` | Seed demo data for analytics and report development (default 90 days) |
@@ -32,8 +33,12 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 - DB path defaults to `var/kasir.db`; use `--db <path>` (global flag) to override. It used to
   default to `./kasir.db` — the local SQLite default moved under `var/` on 2026-10-01 (`0aba04b35`),
   and this line was stale until now.
+- `kasir seed-demo` requires a positive history window: `--days 0` is refused before the database is opened (it used to exit 0 with 35 products and zero sales), and a bare run without `--retail`/`--restaurant`/`--all` is refused before anything is created.
+- Only `migrate`, `init-db`, `restore` and `seed-demo` provision a database. Every other lane —
+  including `backup` and the read-only reports — refuses a `--db` path that does not exist instead
+  of creating a ghost store; a bare `kasir` prints help without opening a database.
 - Prices and monetary values are `i64` minor units (e.g. `350` for $3.50).
-- `kasir import` writes the decrypted payload (products, categories, sales, customers, users, settings) inside a single transaction (sale imports go through the tx-aware `Store::create_sale_in_tx`); `--dry-run` prints metadata and writes nothing. **Settings are filtered, not copied**: every settings row is run through the shared platform-core predicate `is_non_exportable_setting_key`, so credential and device-bound keys are withheld by `export` and SKIPPED by `import` (the count of skipped rows goes to stderr) while ordinary settings such as `store.name` and `currency.default` still travel with their values. The predicate lives in platform core, not in the CLI, so the desktop and tablet export lanes apply the same rule. This filters `.kasirpkg` settings only — a whole-file `.db` or `.backup.db` snapshot is not filtered and still carries everything.
+- `kasir import` writes the decrypted payload (products, categories, sales, customers, users, settings) inside a single transaction (sale imports go through the tx-aware `Store::create_sale_in_tx`); `--dry-run` prints metadata and writes nothing. The target must already be a migrated store: the import writes into an existing schema and never creates one, so an empty/other SQLite file is refused BEFORE the transaction opens (naming the path and `kasir migrate --db <path>`) instead of failing with `no such table: categories`. `--dry-run` stays available on an unmigrated file because it only reads the package. **Settings are filtered, not copied**: every settings row is run through the shared platform-core policy `IngestPolicy::PortablePackage.admits(key)` (reached through `kasirmu_core`), which refuses credential and device-bound keys AND the lifecycle-manager prefixes `local_api.*` / `lan_server.*`, so those are withheld by `export` and SKIPPED by `import` (the count of skipped rows goes to stderr) while ordinary settings such as `store.name` and `currency.default` still travel with their values. The policy lives in platform core, not in the CLI, so the desktop and tablet export lanes apply the same rule. This filters `.kasirpkg` settings only — a whole-file `.db` or `.backup.db` snapshot is not filtered and still carries everything.
 
 ## Re-verified 2026-12-09
 
@@ -51,21 +56,23 @@ this file's public surface and swapped `#![allow(missing_docs)]` for `#![deny(mi
 every cli.rs coordinate on this page moved: `:40`→`:48`, `:109`→`:117`, `:74`→`:82`, `:86`→`:94`, and
 the `Cli`-field `:33`→`:39` (+6 only — that field sits above the two doc lines added inside the struct).
 
-**The seeds are still what the page says.** `init-db` inserts **39** currencies and 39 distinct
-ones at that, from the block opening `INSERT OR IGNORE INTO currencies` at
-`crates/kasirmu-cli/src/commands/db.rs:57`; three roles at
-`crates/kasirmu-cli/src/commands/db.rs:103` (`role-owner` with `["*"]`, `role-manager` with four
-keys, `role-staff` with three); and the four presets really are the `--preset` arms at
-`crates/kasirmu-cli/src/commands/db.rs:38`.
+**Re-pointed 2026-12-22.** `init-db` now seeds roles through the shared
+`Store::seed_default_roles` (`db.rs:168`) — six presets from `ROLE_PRESETS`, not
+a hand-written three-row table — and the whole init runs in one transaction
+(`db.rs:81`); the currency seed at `crates/kasirmu-cli/src/commands/db.rs:118` holds
+39 currencies. The four `--preset` arms are at `crates/kasirmu-cli/src/commands/db.rs:93-96`.
+(The coordinates moved again when `init-db` became able to provision a fresh
+database (`d9c00b6e5`), and once more when it refused to re-seed an already
+initialised store (`be3dec251`, +19 lines above them).)
 
 **The two guarded commands still refuse what they promise.**
 
 - `NON_DURABLE_REFUSAL` states the non-durable-keychain refusal before the check
-  at `crates/kasirmu-cli/src/commands/rekey.rs:150`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:151`.
 - `require_rekey_database` refuses a database path it would have to create
-  at `crates/kasirmu-cli/src/commands/rekey.rs:721`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:722`.
 - The keychain line prints `NOT DURABLE` right after `LONG_HELP`
-  at `crates/kasirmu-cli/src/commands/rekey.rs:763`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:771`.
 - `credential-deltas` says `LEDGER ONLY` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:107`
 and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:550`.
 

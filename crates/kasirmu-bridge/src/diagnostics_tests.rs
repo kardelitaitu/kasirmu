@@ -384,3 +384,50 @@ async fn record_crash_report_writes_no_file_when_the_dir_is_none() {
         "the None branch must not invent a file location"
     );
 }
+
+// ── DIAG-FAILOPEN-01: a failed read must not become a clean-looking archive ──
+
+/// A broken `offline_queue` read must fail the export. Before
+/// DIAG-FAILOPEN-01 the prepare/step errors were swallowed, so the archive
+/// serialised `pendingCount: 0, failedCount: 0` — the exact fault the archive
+/// exists to expose, disguised as a healthy sync queue.
+#[tokio::test]
+async fn export_diagnostics_fails_when_the_queue_read_fails() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    {
+        let ctx = bridge.ctx();
+        let db = ctx.lock_global().await;
+        db.execute_batch("DROP TABLE offline_queue;").unwrap();
+    }
+    let (result, dir, _scratch) = call_export(&bridge, &token).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let err = result.expect_err("a failed offline_queue read must fail the export");
+    let text = format!("{err:?}");
+    assert!(
+        text.contains("offline_queue"),
+        "the error must name the failed table, got: {text}"
+    );
+}
+
+/// Likewise a broken `audit_log` read: before the fix it serialised as
+/// `totalEvents: 0, lastEventAt: null`, which reads as "no audit trail" rather
+/// than "the audit trail could not be read".
+#[tokio::test]
+async fn export_diagnostics_fails_when_the_audit_read_fails() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    {
+        let ctx = bridge.ctx();
+        let db = ctx.lock_global().await;
+        db.execute_batch("DROP TABLE audit_log;").unwrap();
+    }
+    let (result, dir, _scratch) = call_export(&bridge, &token).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let err = result.expect_err("a failed audit_log read must fail the export");
+    let text = format!("{err:?}");
+    assert!(
+        text.contains("audit_log"),
+        "the error must name the failed table, got: {text}"
+    );
+}

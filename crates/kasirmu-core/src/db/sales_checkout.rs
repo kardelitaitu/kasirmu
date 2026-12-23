@@ -31,16 +31,27 @@ pub(super) fn stock_at_locations(
             // this location, and zero is the right answer. A read failure is
             // not -- `.unwrap_or(0)` used to collapse it into "out of stock",
             // which surfaced as a shortfall dialog for stock the store owns.
-            // Keep the default for absence only (`.optional()`), propagate
-            // everything else.
-            let qty: i64 = tx
-                .query_row(
+            //
+            // CHECKOUT-BLIND-ON-LEGACY-STOCK-01: this read was summary-ONLY,
+            // while the product list COALESCEs onto legacy `inventory.qty` and
+            // `adjust_stock_at_location_with_reason` reads through
+            // `legacy_aware_location_qty`. A store whose stock lives in the
+            // legacy table therefore LISTED stock and refused to sell it. Only
+            // the canonical default location takes the legacy path, because
+            // legacy `inventory` holds one aggregate row per product: applying
+            // it at every route location would multiply the same quantity.
+            let qty: i64 = if location_id.as_str() == crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID
+            {
+                Store::new(tx).legacy_aware_location_qty(tx, product_id, location_id.as_str())?
+            } else {
+                tx.query_row(
                     "SELECT COALESCE(qty, 0) FROM stock_summary WHERE item_id = ?1 AND location_id = ?2",
                     rusqlite::params![product_id, location_id.as_str()],
                     |row| row.get(0),
                 )
                 .optional()?
-                .unwrap_or(0);
+                .unwrap_or(0)
+            };
             let location_name: String = tx
                 .query_row(
                     "SELECT name FROM inventory_locations WHERE id = ?1",
@@ -304,12 +315,19 @@ impl Store<'_> {
         use crate::inventory_transaction::InventoryTransactionId;
         use crate::sale_deduction::{Shortfall, StockDeduction};
 
+        // NEGATIVE-CHARGE-UNDERCHARGE-01: every public door funnels here, so the
+        // surcharge sign check sits at this choke point rather than in each
+        // wrapper. The charge fields are ADDED to the total before the payment
+        // coverage check, so a negative tip or service charge is a client-
+        // authored undercharge (measured: a 1000 cart settled at 200).
+        crate::db::sales::validate_sale_charges(sale)?;
+
         // MONEY-03 follow-up: a negative line qty would record a negative
         // ledger total AND credit stock (the deduction delta is `-qty`, which
         // is positive when qty is negative). CartLine asserts qty > 0, but this
         // is the ledger boundary — reject hostile or hand-built sales up front.
         for line in &sale.lines {
-            if line.qty < 0 {
+            if line.qty <= 0 {
                 return Err(CoreError::Validation {
                     field: "qty",
                     message: format!("sale line quantity must be positive, got {}", line.qty),
@@ -377,6 +395,17 @@ impl Store<'_> {
                        AND (
                          (?1 != '' AND s.customer_id = ?1)
                          OR (?2 != '' AND p.gateway_reference = ?2)
+                         -- CREDIT-LIMIT-ANONYMOUS-BYPASS-01: a sale with neither a
+                         -- customer id nor a name matched NO branch above, so the
+                         -- outstanding total was 0 every time and a configured ceiling
+                         -- could be exceeded one anonymous sale at a time. Anonymous
+                         -- credit now shares one bucket, which is what the ceiling
+                         -- means when there is nobody to attribute it to.
+                         OR (
+                           ?1 = '' AND ?2 = ''
+                           AND COALESCE(s.customer_id, '') = ''
+                           AND COALESCE(p.gateway_reference, '') = ''
+                         )
                        )",
                     rusqlite::params![cust_id, cust_name],
                     |row| row.get(0),

@@ -48,6 +48,15 @@ export interface PaymentModalProps {
   serialNumbers?: Record<string, string>;
   /** Custom quick tender preset amounts (in minor units). Defaults to standard Rp denominations. */
   tenderPresets?: number[];
+  /**
+   * Whether the cart's tax is added ON TOP of the line totals (exclusive) or sits
+   * inside them (inclusive). `PosScreen`/`RetailPosScreen` already derive it as
+   * `taxState.hasExclusive ?? false`; it reaches the modal because the receipt's
+   * subtotal fallback cannot be correct without it (RECEIPT-FALLBACK-SUBTOTAL-
+   * ARITHMETIC-01). Omitted means inclusive, which is the model in which the
+   * printed subtotal equals the printed total.
+   */
+  cartTaxExclusive?: boolean;
   /** Tip amount in minor units collected at checkout (default 0). Persisted on the sale. */
   tipMinor?: number;
   /** Service-charge amount in minor units collected at checkout (default 0). Persisted on the sale. */

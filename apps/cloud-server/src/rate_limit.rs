@@ -419,11 +419,25 @@ pub async fn token_rate_limit_middleware(
     }
 }
 
-/// Resolve the client IP for token-mint rate limiting. Prefers the
-/// `X-Forwarded-For` header (first hop, set/overwritten by the reverse proxy),
-/// then `X-Real-IP`, and finally a shared `"unknown"` bucket when neither is
-/// present.
+/// Resolve the client IP for token-mint rate limiting.
+///
+/// ORDER MATTERS (CLOUD-RATELIMIT-XFF-KEYED-01). This used to read
+/// `X-Forwarded-For` first, which the CLIENT writes unless the edge strips it —
+/// so rotating the header gave an attacker unlimited attempts at the admin key on
+/// `POST /api/v1/tokens`. A PUBLIC peer address cannot be forged, so it wins. When
+/// the peer is loopback or private we are behind a proxy (the deployed shape: the
+/// proxy is the single public entry point and overwrites the header), and the
+/// forwarded hop is the only per-client signal there is. With no peer information
+/// at all — the embedded server, which does not install `ConnectInfo` — the
+/// headers are used as before, then a shared `"unknown"` bucket.
 fn client_ip(request: &Request) -> String {
+    if let Some(axum::extract::ConnectInfo(peer)) = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        && !is_private_peer(&peer.ip())
+    {
+        return peer.ip().to_string();
+    }
     if let Some(ip) = request
         .headers()
         .get("x-forwarded-for")
@@ -444,6 +458,17 @@ fn client_ip(request: &Request) -> String {
         return ip.to_string();
     }
     "unknown".to_string()
+}
+
+/// Whether an address is loopback/link-local/private — i.e. plausibly a proxy on
+/// the same host or VPC rather than the client itself.
+fn is_private_peer(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
+        }
+    }
 }
 
 // ── Background cleanup ────────────────────────────────────────────

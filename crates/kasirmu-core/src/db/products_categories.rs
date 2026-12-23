@@ -12,6 +12,29 @@ use crate::Category;
 
 // ── Category CRUD ─────────────────────────────────────────────────────
 
+/// SQLite extended result code for a PRIMARY KEY violation
+/// (`SQLITE_CONSTRAINT_PRIMARYKEY`). Spelled out rather than imported so the
+/// check reads the same in every crate that needs it.
+const SQLITE_CONSTRAINT_PRIMARYKEY: i32 = 1555;
+
+/// Whether `colour` is a CSS hex colour the category UI can render: `#RGB`
+/// or `#RRGGBB` (the short form is what every test fixture and the old
+/// palette use). The loyalty tier validator (`loyalty.rs`) uses the same
+/// shape, but it requires six digits; categories have always accepted `#fff`.
+fn validate_category_colour(colour: &str) -> Result<(), CoreError> {
+    let hex = colour.strip_prefix('#');
+    let digits = hex.map(str::len);
+    let valid = matches!(digits, Some(3 | 6))
+        && hex.is_some_and(|h| h.chars().all(|c| c.is_ascii_hexdigit()));
+    if !valid {
+        return Err(CoreError::Validation {
+            field: "colour",
+            message: format!("colour must be a hex colour like #RGB or #RRGGBB, got '{colour}'"),
+        });
+    }
+    Ok(())
+}
+
 impl Store<'_> {
     /// List all categories, ordered by name.
     pub fn list_categories(&self) -> Result<Vec<Category>, CoreError> {
@@ -37,12 +60,19 @@ impl Store<'_> {
         colour: &str,
         icon: &str,
     ) -> Result<Category, CoreError> {
+        if id.trim().is_empty() {
+            return Err(CoreError::Validation {
+                field: "id",
+                message: "category id must not be empty".into(),
+            });
+        }
         if name.trim().is_empty() {
             return Err(CoreError::Validation {
                 field: "name",
                 message: "category name must not be empty".into(),
             });
         }
+        validate_category_colour(colour)?;
 
         let result = self.conn.execute(
             "INSERT INTO categories (id, name, colour, icon) VALUES (?1, ?2, ?3, ?4)",
@@ -50,12 +80,24 @@ impl Store<'_> {
         );
 
         match result {
+            // CLI-CATEGORY-CONFLICT-FIELD-01: BOTH unique keys on this table
+            // (`id` PRIMARY KEY and `name` UNIQUE) raise ConstraintViolation,
+            // and the retired arm reported every one as a `name` conflict —
+            // `category create dup First` then `category create dup Second`
+            // told the operator "category already exists (name)" when the id
+            // was the duplicate and the name was free. Distinguish by
+            // SQLite's extended result code.
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
+                let field = if e.extended_code == SQLITE_CONSTRAINT_PRIMARYKEY {
+                    "id"
+                } else {
+                    "name"
+                };
                 return Err(CoreError::Conflict {
                     entity: "category",
-                    field: "name",
+                    field,
                 });
             }
             Err(e) => return Err(e.into()),
@@ -81,6 +123,7 @@ impl Store<'_> {
                 message: "category name must not be empty".into(),
             });
         }
+        validate_category_colour(colour)?;
 
         let result = self.conn.execute(
             "UPDATE categories SET name = ?1, colour = ?2, icon = ?3 WHERE id = ?4",
@@ -111,7 +154,26 @@ impl Store<'_> {
     }
 
     /// Delete a category by id.
+    ///
+    /// Refuses while products still reference the category: `products.category_id`
+    /// is a foreign key, so the raw DELETE used to surface as a storage-level
+    /// `Db("FOREIGN KEY constraint failed")` — the caller could not tell a
+    /// stale reference from an I/O fault. Callers that mean to unlink first
+    /// use [`delete_category_with_unlink`](Self::delete_category_with_unlink).
     pub fn delete_category(&self, id: &str) -> Result<(), CoreError> {
+        let referencing: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM products WHERE category_id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if referencing > 0 {
+            return Err(CoreError::Validation {
+                field: "id",
+                message: format!(
+                    "category {id} is still referenced by {referencing} product(s); unlink them first (the CLI `category delete` refuses rather than silently clearing products' category)"
+                ),
+            });
+        }
         let rows = self
             .conn
             .execute("DELETE FROM categories WHERE id = ?1", params![id])?;

@@ -61,12 +61,16 @@ impl Store<'_> {
         // In single-database / test setups, verify against the local users table.
         // In store-scoped operation (ADR #4 / #35), users and permissions live
         // exclusively in the global identity database and are authorized upstream
-        // by require_session_permission.
-        let users_present: bool = tx
-            .query_row("SELECT EXISTS(SELECT 1 FROM users LIMIT 1)", [], |row| {
+        // by require_session_permission. The store DB still carries the `users`
+        // table (empty — `20261016_shifts_drop_cross_db_fks.sql` records why its
+        // FK had to be dropped), so "empty" and "query failed" are different
+        // facts: an empty table means store-scoped mode, a read error means the
+        // check could not be trusted and must fail the open rather than silently
+        // skip the is_active guard.
+        let users_present: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM users LIMIT 1)", [], |row| {
                 row.get::<_, bool>(0)
-            })
-            .unwrap_or(false);
+            })?;
 
         if users_present {
             let active: bool = tx
@@ -161,6 +165,19 @@ impl Store<'_> {
         closing_balance_minor: i64,
         notes: Option<&str>,
     ) -> Result<Shift, CoreError> {
+        // A counted drawer cannot hold less than nothing, and `open_shift` has
+        // refused a negative opening since it was written. This door took any
+        // i64, so a keypad slip persisted `closing_balance_minor = -100` AND a
+        // `cash_difference_minor` that read as a real shortage by 501.00 — a
+        // number accounting would have to reconcile as fact. Refuse it here,
+        // before the transaction and before any aggregate runs.
+        if closing_balance_minor < 0 {
+            return Err(CoreError::Validation {
+                field: "closing_balance_minor",
+                message: "closing_balance_minor must be ≥ 0".into(),
+            });
+        }
+
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
         let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
@@ -427,6 +444,18 @@ impl Store<'_> {
     /// Returns the shift's aggregated totals plus payment-method and hourly
     /// breakdowns computed from the `sales` and `payments` tables within the
     /// shift's time window.
+    ///
+    /// # Currency — a known limitation, not an accident
+    ///
+    /// This report is currency-blind: `payments` and `sales` both carry a
+    /// currency, but the breakdown groups by method alone and a shift carries
+    /// no currency of its own, so a shift that rang up $50.00 and Rp 500 000
+    /// reports one `cash` row of 505 000 minor units. Measured 2026-12-23 with
+    /// two completed cash sales and their `payments` rows (register:
+    /// `SHIFT-DRAWER-CURRENCY-MIX-01`, OPEN). Closing the gap needs a decision
+    /// above this function — a shift-level currency (schema), or a per-currency
+    /// breakdown (report and UI shape) — so it is documented rather than
+    /// silently filtered: filtering by a guessed currency would hide real money.
     pub fn get_shift_report(&self, shift_id: &str) -> Result<ShiftReport, CoreError> {
         let shift = self
             .get_shift(shift_id)?

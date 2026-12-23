@@ -109,6 +109,8 @@ export async function writeOffPayableScoped(
 }
 
 export interface PayableAgingBucket {
+  /** ISO-4217 code these amounts are denominated in — one bucket per currency. */
+  currency: string;
   currentMinor: number;
   days3160Minor: number;
   days6190Minor: number;
@@ -119,6 +121,8 @@ export interface PayableAgingBucket {
 export interface VendorAgingRow {
   vendorId: string;
   vendorName: string;
+  /** ISO-4217 code this row's amounts are denominated in. */
+  currency: string;
   currentMinor: number;
   days3160Minor: number;
   days6190Minor: number;
@@ -129,8 +133,8 @@ export interface VendorAgingRow {
 
 export interface PayableAgingReport {
   asOfDate: string;
-  currency: string;
-  summary: PayableAgingBucket;
+  /** One bucket per currency (see `PayableAgingBucket.currency`). */
+  summary: PayableAgingBucket[];
   vendors: VendorAgingRow[];
 }
 

@@ -8,7 +8,8 @@ import CanvasPieChart from '@/components/charts/CanvasPieChart';
 import type { PieSlice } from '@/components/charts/CanvasPieChart';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { useCurrency } from '@/contexts/CurrencyContext';
-import { minorUnitExponent } from '@/types/domain';
+import { fmtWidgetMoney } from './widgetMoney';
+import { groupRowsByCurrency } from '@/utils/moneyByCurrency';
 import { isoToday, isoDaysAgo } from '@/features/analytics/analytics-data';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 
@@ -23,7 +24,10 @@ export default function CategoryPieChartWidget() {
 // provider, so the hook's throw-outside-provider path is unreachable here.
 const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
-  const [slices, setSlices] = useState<PieSlice[]>([]);
+  // One donut per currency. `get_category_breakdown` emits a row per
+  // (category, currency) (REP-06), and a single donut summed them into one
+  // figure formatted with the workspace code -- a USD slice drawn as rupiah.
+  const [groups, setGroups] = useState<Array<{ currency: string; slices: PieSlice[] }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // REP-03: one read of the store's calendar anchor, shared by every widget.
@@ -47,10 +51,13 @@ const { sessionToken: rawToken } = useWorkspace();
         isoToday(storeTz),
         sessionToken,
       );
-      setSlices(
-        rows.map((r) => ({
-          name: r.category_name || 'Uncategorized',
-          value: r.total_minor,
+      setGroups(
+        groupRowsByCurrency(rows, currency).map((group) => ({
+          currency: group.currency,
+          slices: group.rows.map((r) => ({
+            name: r.category_name || 'Uncategorized',
+            value: r.total_minor,
+          })),
         })),
       );
     } catch (e) {
@@ -60,7 +67,7 @@ const { sessionToken: rawToken } = useWorkspace();
       setLoading(false);
       setHasLoaded(true);
     }
-  }, [sessionToken, l10n, storeTz]);
+  }, [sessionToken, l10n, storeTz, currency]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -88,7 +95,7 @@ const { sessionToken: rawToken } = useWorkspace();
     );
   }
 
-  if (slices.length === 0) {
+  if (groups.length === 0) {
     return (
       <div className="reporting-widget">
         <div className="reporting-widget-header">
@@ -112,23 +119,28 @@ const { sessionToken: rawToken } = useWorkspace();
           <h3 className="reporting-widget-title">By Category</h3>
         </Localized>
       </div>
-      <CanvasPieChart
-        data={slices}
-        otherLabel={requiredLocalized(l10n, 'sales-dashboard-chart-other')}
-        label={requiredLocalized(l10n, 'sales-dashboard-category-aria')}
-        summary={requiredLocalized(l10n, 'sales-dashboard-category-summary', {
-          count: String(slices.length),
-        })}
-        formatValue={(v) =>
-          new Intl.NumberFormat('en', {
-            style: 'currency',
-            currency,
-            minimumFractionDigits: 0,
-            maximumFractionDigits: minorUnitExponent(currency),
-          }).format(v / 10 ** minorUnitExponent(currency))
-        }
-        minHeight="200px"
-      />
+      {groups.map((group) => (
+        <div
+          key={group.currency}
+          data-testid="category-pie-group"
+          data-currency={group.currency}
+          className="reporting-widget-currency-group"
+        >
+          {groups.length > 1 && (
+            <span className="reporting-widget-currency-label">{group.currency}</span>
+          )}
+          <CanvasPieChart
+            data={group.slices}
+            otherLabel={requiredLocalized(l10n, 'sales-dashboard-chart-other')}
+            label={`${requiredLocalized(l10n, 'sales-dashboard-category-aria')} (${group.currency})`}
+            summary={requiredLocalized(l10n, 'sales-dashboard-category-summary', {
+              count: String(group.slices.length),
+            })}
+            formatValue={(v) => fmtWidgetMoney(v, group.currency)}
+            minHeight="200px"
+          />
+        </div>
+      ))}
     </div>
   );
 }

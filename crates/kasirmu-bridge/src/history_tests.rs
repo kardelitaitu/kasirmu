@@ -249,6 +249,8 @@ fn eod_report_debug() {
         receivable_collections_count: 2,
         receivable_collections_total: 100000,
         receivable_breakdown: vec![],
+        totals_by_currency: vec![],
+        mixed_currency: false,
     };
     let d = format!("{report:?}");
     assert!(d.contains("100"));
@@ -278,6 +280,16 @@ fn eod_report_serialize() {
             count: 1,
             total: 50000,
         }],
+        totals_by_currency: vec![EodCurrencyTotal {
+            currency: "USD".into(),
+            sale_count: 50,
+            total_minor: 250000,
+            discount_count: 5,
+            discount_total_minor: 10000,
+            void_count: 0,
+            void_total_minor: 0,
+        }],
+        mixed_currency: false,
     };
     let json = serde_json::to_value(&report).unwrap();
     assert_eq!(json["total_sales"], 50);
@@ -285,6 +297,8 @@ fn eod_report_serialize() {
     assert_eq!(json["receivable_collections_count"], 1);
     assert_eq!(json["receivable_collections_total"], 50000);
     assert!(!json["payment_breakdown"].as_array().unwrap().is_empty());
+    assert_eq!(json["mixed_currency"], false);
+    assert_eq!(json["totals_by_currency"][0]["currency"], "USD");
 }
 
 // ── Session token rejection tests ─────────────────────────────────
@@ -403,6 +417,153 @@ fn eod_report_reconciles_on_a_refund_and_void_fixture() {
         report.discount_total,
         report.total_revenue
     );
+}
+
+/// EOD-MIXED-CURRENCY-SUM-01. A business day can hold sales in more than one
+/// currency (the hourly export grew a currency column precisely because it can),
+/// and `build_eod_report` used to add every completed sale's `total_minor`
+/// together and label the sum with whichever currency came first — a number
+/// true in no currency (measured: USD 5 000 + IDR 500 000 reported as
+/// `currency: "USD", total_revenue: 505 000`). The headline figures must
+/// describe ONE currency, with every currency's own slice exposed beside them.
+#[test]
+fn eod_report_does_not_sum_across_currencies() {
+    let conn = crate::testing::temp_conn();
+
+    let sale = |currency: &str, total: i64, method: &str| {
+        conn.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, 'completed', ?4, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            rusqlite::params![uuid::Uuid::now_v7().to_string(), total, currency, method],
+        )
+        .expect("seed sale");
+    };
+    let void = |currency: &str, total: i64| {
+        conn.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 1, 'voided', 'cash', strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            rusqlite::params![uuid::Uuid::now_v7().to_string(), total, currency],
+        )
+        .expect("seed voided sale");
+    };
+    // 5 000 minor in USD is $50.00; 500 000 minor in IDR is Rp 500 000.
+    sale("USD", 5_000, "cash");
+    sale("IDR", 500_000, "cash");
+    // Voids are money on the sheet too, and they get the same treatment.
+    void("USD", 7_000);
+    void("IDR", 900_000);
+
+    let report = build_eod_report(&conn).expect("EOD report");
+
+    assert!(
+        report.mixed_currency,
+        "a two-currency day must announce itself"
+    );
+    let mut codes: Vec<&str> = report
+        .totals_by_currency
+        .iter()
+        .map(|t| t.currency.as_str())
+        .collect();
+    codes.sort_unstable();
+    assert_eq!(codes, vec!["IDR", "USD"], "both slices are exposed");
+
+    // The headline is the currency that carries the day's money, and its total
+    // is that currency's alone — never 505 000 of nothing.
+    assert_eq!(report.currency, "IDR");
+    assert_eq!(
+        report.total_revenue, 500_000,
+        "the IDR slice, not USD + IDR minor units"
+    );
+    assert_eq!(report.total_sales, 1, "one IDR sale, not both");
+    let paid: i64 = report.payment_breakdown.iter().map(|p| p.total).sum();
+    assert_eq!(
+        paid, report.total_revenue,
+        "breakdown agrees with the headline"
+    );
+    assert!(
+        report.payment_breakdown.iter().all(|p| p.total != 5_000),
+        "the USD slice must not leak into the IDR breakdown"
+    );
+
+    // And the USD money is still on the sheet, in its own slice.
+    let usd = report
+        .totals_by_currency
+        .iter()
+        .find(|t| t.currency == "USD")
+        .expect("USD slice");
+    assert_eq!((usd.sale_count, usd.total_minor), (1, 5_000));
+
+    // Voids follow the same rule: the sheet's void line is the IDR void alone,
+    // and each slice carries its own.
+    assert_eq!(report.void_count, 1, "one IDR void");
+    assert_eq!(report.void_total, 900_000, "the IDR void, not 907 000");
+    assert_eq!(usd.void_count, 1);
+    assert_eq!(usd.void_total_minor, 7_000);
+}
+
+/// A day that only settled piutang (no sales) must still show its collections:
+/// the headline falls back to the collections' own currency rather than a
+/// hardcoded one that would then filter them out.
+#[test]
+fn eod_report_shows_collections_on_a_sales_free_day() {
+    let conn = crate::testing::temp_conn();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute_batch(&format!(
+        "INSERT INTO customers (id, name, created_at, updated_at) VALUES ('c1', 'A', '{now}', '{now}');
+         INSERT INTO receivables (id, tenant_id, customer_id, source, reference, amount_minor, paid_minor, currency, status, note, created_at, updated_at)
+         VALUES ('r1', 'default', 'c1', 'pos', 'INV', 60000, 60000, 'IDR', 'paid', '', '{now}', '{now}');
+         INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor, currency, method, paid_at, note)
+         VALUES ('p1', 'default', 'r1', 60000, 'IDR', 'cash', '{now}', 'settled');"
+    ))
+    .unwrap();
+
+    let report = build_eod_report(&conn).expect("EOD report");
+    assert_eq!(report.total_sales, 0);
+    assert_eq!(report.total_revenue, 0);
+    assert_eq!(
+        report.currency, "IDR",
+        "the collections keep the sheet honest"
+    );
+    assert_eq!(report.receivable_collections_count, 1);
+    assert_eq!(report.receivable_collections_total, 60000);
+    assert!(!report.mixed_currency);
+}
+
+/// The same mixed-currency rule for piutang collections: the sheet's
+/// receivable block is denominated in the headline currency, so a USD
+/// collection must not be added to an IDR one.
+#[test]
+fn eod_report_receivable_collections_stay_in_the_headline_currency() {
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    // An IDR sale carries the day, so IDR is the headline.
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+         VALUES ('s-idr', 500000, 'IDR', 1, 'completed', 'cash', ?1, ?1)",
+        rusqlite::params![now],
+    )
+    .unwrap();
+    store.export_eod_breakdown().expect("breakdown query");
+    conn.execute_batch(&format!(
+        "INSERT INTO customers (id, name, created_at, updated_at) VALUES ('c1', 'A', '{now}', '{now}');
+         INSERT INTO receivables (id, tenant_id, customer_id, source, reference, amount_minor, paid_minor, currency, status, note, created_at, updated_at)
+         VALUES ('r1', 'default', 'c1', 'pos', 'INV', 100000, 100000, 'IDR', 'paid', '', '{now}', '{now}');
+         INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor, currency, method, paid_at, note)
+         VALUES ('p1', 'default', 'r1', 60000, 'IDR', 'cash', '{now}', 'idr'),
+                ('p2', 'default', 'r1', 999, 'USD', 'cash', '{now}', 'usd');"
+    ))
+    .unwrap();
+
+    let report = build_eod_report(&conn).expect("EOD report");
+    assert_eq!(report.currency, "IDR");
+    assert_eq!(
+        report.receivable_collections_total, 60000,
+        "an IDR collection block must not absorb USD minor units"
+    );
+    assert_eq!(report.receivable_collections_count, 1);
+    let paid: i64 = report.receivable_breakdown.iter().map(|p| p.total).sum();
+    assert_eq!(paid, report.receivable_collections_total);
 }
 
 #[test]

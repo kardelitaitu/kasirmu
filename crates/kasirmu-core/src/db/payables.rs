@@ -262,29 +262,33 @@ impl Store<'_> {
                 ),
             });
         }
-        let new_status = PayableStatus::from_amounts(new_paid, payable.amount.minor_units);
         let paid_at = now_iso();
-        let settled_at = if new_status == PayableStatus::Paid {
-            Some(paid_at.clone())
-        } else {
-            None
-        };
         let payment_id = uuid::Uuid::now_v7().to_string();
         let currency = amount.currency.to_string();
 
         let tx = self.conn.unchecked_transaction()?;
+        // Relative and bounded, for the same reason as its receivable twin: the
+        // read above is outside this transaction, so an ABSOLUTE total lets two
+        // settlements both pass a bound they cannot both satisfy, leaving the
+        // payable under-recorded while `payable_payments` holds both rows. The
+        // refusal lives in the WHERE so it survives a stale snapshot, and
+        // `status`/`settled_at` are derived in SQL because every SET expression
+        // sees the OLD row - a Rust-side value would be the snapshot's answer.
         let changed = tx.execute(
             "UPDATE payables
-             SET paid_minor = ?2, status = ?3, settled_at = ?4, updated_at = ?5
-             WHERE tenant_id = ?1 AND id = ?6 AND status IN ('open','partial')",
-            params![
-                tenant_id,
-                new_paid,
-                new_status.as_str(),
-                settled_at,
-                paid_at,
-                payable_id
-            ],
+             SET paid_minor = paid_minor + ?2,
+                 status = CASE
+                     WHEN paid_minor + ?2 >= amount_minor THEN 'paid'
+                     WHEN paid_minor + ?2 > 0 THEN 'partial'
+                     ELSE 'open'
+                 END,
+                 settled_at = CASE WHEN paid_minor + ?2 >= amount_minor THEN ?3 ELSE NULL END,
+                 updated_at = ?3
+             WHERE tenant_id = ?1
+               AND id = ?4
+               AND status IN ('open','partial')
+               AND paid_minor + ?2 <= amount_minor",
+            params![tenant_id, amount.minor_units, paid_at, payable_id],
         )?;
         if changed == 0 {
             // The row left open/partial between the read and this write; drop
@@ -459,9 +463,6 @@ impl Store<'_> {
             _ => chrono::Utc::now().format("%Y-%m-%d").to_string(),
         };
 
-        let currency =
-            crate::Settings::get_default_currency(self.conn)?.unwrap_or_else(|| "IDR".to_string());
-
         let mut stmt = self.conn.prepare(
             "SELECT
                 COALESCE(s.id, p.supplier_id),
@@ -471,11 +472,12 @@ impl Store<'_> {
                 COALESCE(SUM(CASE WHEN CAST(julianday(?2) - julianday(DATE(p.created_at)) AS INTEGER) > 60 AND CAST(julianday(?2) - julianday(DATE(p.created_at)) AS INTEGER) <= 90 THEN p.amount_minor - p.paid_minor ELSE 0 END), 0) AS days_61_90_minor,
                 COALESCE(SUM(CASE WHEN CAST(julianday(?2) - julianday(DATE(p.created_at)) AS INTEGER) > 90 THEN p.amount_minor - p.paid_minor ELSE 0 END), 0) AS days_over_90_minor,
                 COALESCE(SUM(p.amount_minor - p.paid_minor), 0) AS total_minor,
-                COUNT(p.id) AS open_count
+                COUNT(p.id) AS open_count,
+                p.currency AS currency
              FROM payables p
              LEFT JOIN suppliers s ON p.supplier_id = s.id
              WHERE p.tenant_id = ?1 AND p.status IN ('open', 'partial')
-             GROUP BY COALESCE(s.id, p.supplier_id), s.name
+             GROUP BY COALESCE(s.id, p.supplier_id), s.name, p.currency
              ORDER BY total_minor DESC",
         )?;
 
@@ -483,6 +485,7 @@ impl Store<'_> {
             Ok(VendorAgingRow {
                 vendor_id: row.get(0)?,
                 vendor_name: row.get(1)?,
+                currency: row.get(8)?,
                 current_minor: row.get(2)?,
                 days_31_60_minor: row.get(3)?,
                 days_61_90_minor: row.get(4)?,
@@ -493,28 +496,32 @@ impl Store<'_> {
         })?;
 
         let mut vendors = Vec::new();
-        let mut summary = PayableAgingBucket {
-            current_minor: 0,
-            days_31_60_minor: 0,
-            days_61_90_minor: 0,
-            days_over_90_minor: 0,
-            total_outstanding_minor: 0,
-        };
+        let mut summary: std::collections::BTreeMap<String, PayableAgingBucket> =
+            std::collections::BTreeMap::new();
 
         for row in rows {
             let v = row?;
-            summary.current_minor += v.current_minor;
-            summary.days_31_60_minor += v.days_31_60_minor;
-            summary.days_61_90_minor += v.days_61_90_minor;
-            summary.days_over_90_minor += v.days_over_90_minor;
-            summary.total_outstanding_minor += v.total_minor;
+            let bucket = summary
+                .entry(v.currency.clone())
+                .or_insert_with(|| PayableAgingBucket {
+                    currency: v.currency.clone(),
+                    current_minor: 0,
+                    days_31_60_minor: 0,
+                    days_61_90_minor: 0,
+                    days_over_90_minor: 0,
+                    total_outstanding_minor: 0,
+                });
+            bucket.current_minor += v.current_minor;
+            bucket.days_31_60_minor += v.days_31_60_minor;
+            bucket.days_61_90_minor += v.days_61_90_minor;
+            bucket.days_over_90_minor += v.days_over_90_minor;
+            bucket.total_outstanding_minor += v.total_minor;
             vendors.push(v);
         }
 
         Ok(PayableAgingReport {
             as_of_date: date_str,
-            currency,
-            summary,
+            summary: summary.into_values().collect(),
             vendors,
         })
     }

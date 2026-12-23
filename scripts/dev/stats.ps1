@@ -42,11 +42,13 @@ $excludeDirs = @(
 # "api" would match crates/kasirmu-api and ui/src/api). These trees are rebuilt by
 # scripts/dev/build-docs.sh and .gitignore'd — counting them made the badge report
 # ~1.16M lines of mdBook/TypeDoc HTML instead of source.
+# Paths are written with forward slashes and compared against a normalised
+# repo-relative path, so the same list works on Windows and POSIX hosts.
 $excludePaths = @(
-    "docs\book",
-    "docs\src\api",
-    "website\public\docs-portal",
-    "website\public\dev"
+    "docs/book",
+    "docs/src/api",
+    "website/public/docs-portal",
+    "website/public/dev"
 )
 
 # File extensions to scan and map to language labels.
@@ -115,9 +117,14 @@ function Test-DirNameExcluded($name) {
 }
 
 function IsExcluded($path) {
-    $rel = $path.Substring($projectRoot.Length).TrimStart('\')
+    # Normalise separators first. This script also runs on macOS/Linux through
+    # pwsh; the old backslash-only TrimStart/Split never split a POSIX path, so
+    # the segment loop below never matched and node_modules, target, dist-mobile
+    # and coverage were all counted (64,478 files / 12.2M lines instead of the
+    # real source tree). Normalising to '/' keeps one rule for every host.
+    $rel = $path.Substring($projectRoot.Length).Replace('\', '/').TrimStart('/')
     # Any directory segment anywhere in the path (never the file name itself).
-    $segments = $rel.Split('\')
+    $segments = $rel.Split('/')
     for ($i = 0; $i -lt $segments.Length - 1; $i++) {
         if (Test-DirNameExcluded $segments[$i]) { return $true }
     }
@@ -129,7 +136,7 @@ function IsExcluded($path) {
     $leaf = $segments[$segments.Length - 1]
     if ($leaf.StartsWith('.') -and $leaf -ne '.') { return $true }
     foreach ($p in $excludePaths) {
-        if ($rel -like "$p\*" -or $rel -eq $p) {
+        if ($rel -like "$p/*" -or $rel -eq $p) {
             return $true
         }
     }
@@ -168,10 +175,13 @@ Get-ChildItem -Path $projectRoot -File -Recurse | Sort-Object FullName | ForEach
     }
 }
 
-# Format totals in K (thousands) if large
-$messageStr = "{0:N0} lines" -f $totalLines
+# Format totals in K (thousands) if large. Invariant culture on purpose: the
+# badge is a shields.io endpoint and `en-ID` on the dev host formats the same
+# number as `12.263,4k`, which the README's `1,584.8k`-style prose does not.
+$invariant = [System.Globalization.CultureInfo]::InvariantCulture
+$messageStr = [string]::Format($invariant, "{0:N0} lines", $totalLines)
 if ($totalLines -ge 1000) {
-    $messageStr = "{0:N1}k lines" -f ($totalLines / 1000)
+    $messageStr = [string]::Format($invariant, "{0:N1}k lines", ($totalLines / 1000))
 }
 
 # Create shields.io endpoint structure + detailed stats

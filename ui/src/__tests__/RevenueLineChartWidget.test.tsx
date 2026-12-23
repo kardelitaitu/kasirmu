@@ -123,8 +123,10 @@ describe('RevenueLineChartWidget', () => {
     await waitFor(() => {
       expect(screen.getByText('Revenue (14d)')).toBeInTheDocument();
     });
-    // $80.00 = (5000 + 3000) / 100
-    expect(screen.getByText('$80.00')).toBeInTheDocument();
+    // The label goes through the app-wide formatter (id-ID grouping), not a
+    // widget-local Intl call: 8000 minor units is "$ 80,00", the same string
+    // every other money label in the app produces for USD.
+    expect(screen.getByText('$ 80,00')).toBeInTheDocument();
   });
 
   it('renders title in success state', async () => {
@@ -149,12 +151,23 @@ describe('RevenueLineChartWidget', () => {
     expect(end).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
-  it('formats $0.00 when no data', async () => {
+  it('formats the zero total through the app-wide formatter', async () => {
     mockGetDailyRevenue.mockResolvedValue([]);
     render(<RevenueLineChartWidget />);
     await waitFor(() => {
-      expect(screen.getByText('$0.00')).toBeInTheDocument();
+      expect(screen.getByText('$ 0,00')).toBeInTheDocument();
     });
+  });
+
+  it('labels rupiah the way every other screen does (Rp 1.000, not IDR 1,000)', async () => {
+    mockGetDailyRevenue.mockResolvedValue([
+      { date: '2026-08-01', total_minor: 100000, currency: 'IDR' },
+    ]);
+    render(<RevenueLineChartWidget />);
+    await waitFor(() => {
+      expect(screen.getByText('Rp 100.000')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('IDR 100,000')).not.toBeInTheDocument();
   });
 
   // ── REP-03: the window is the STORE's, not UTC's ────────────────
@@ -197,5 +210,56 @@ describe('RevenueLineChartWidget', () => {
     // The store must actually have been consulted, or storeTz stayed null and
     // both values are the UTC fallback — which is a different day on purpose.
     expect(mockGetPrimaryLocationScoped).toHaveBeenCalled();
+  });
+});
+
+describe('RevenueLineChartWidget currencies', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-a', name: 'Store A', timezone: 'UTC' });
+  });
+
+  it('draws one series per currency instead of two points under one label', async () => {
+    // get_daily_revenue emits a row per (date, currency). A single series drew
+    // both under the same "MM-DD" label and formatted the y-axis in the
+    // workspace code, so a USD 50 day was drawn as rupiah. Collapsing the
+    // grouping in place is what reddens the length assertion.
+    mockGetDailyRevenue.mockResolvedValue([
+      { date: '2026-08-01', total_minor: 100000, currency: 'IDR' },
+      { date: '2026-08-01', total_minor: 5000, currency: 'USD' },
+      { date: '2026-08-02', total_minor: 200000, currency: 'IDR' },
+    ]);
+    render(<RevenueLineChartWidget />);
+
+    const groups = await waitFor(() => {
+      const found = screen.getAllByTestId('revenue-series');
+      expect(found).toHaveLength(2);
+      return found;
+    });
+    expect(groups.map((g) => g.getAttribute('data-currency'))).toEqual(['IDR', 'USD']);
+    const counts = groups.map((g) =>
+      g.querySelector('[data-testid="line-chart"]')?.getAttribute('data-count'),
+    );
+    expect(counts).toEqual(['2', '1']);
+  });
+
+  it('reports the header total once per currency', async () => {
+    mockGetDailyRevenue.mockResolvedValue([
+      { date: '2026-08-01', total_minor: 100000, currency: 'IDR' },
+      { date: '2026-08-01', total_minor: 5000, currency: 'USD' },
+    ]);
+    render(<RevenueLineChartWidget />);
+
+    await waitFor(() => {
+      const header = screen.getByText('Revenue (14d)').closest('.reporting-widget-header');
+      const text = header?.textContent ?? '';
+      // Each currency keeps its own label (the REP-06 invariant) and each label
+      // is the app-wide one: rupiah as "Rp 100.000", not the widget-local
+      // "IDR 100,000" that WIDGET-IDR-INTL-LABEL-01 recorded.
+      expect(text).toContain('Rp 100.000');
+      expect(text).toContain('$ 50,00');
+      expect(text).not.toContain('IDR 100,000');
+      expect(text).not.toMatch(/105[.,]000/);
+    });
   });
 });

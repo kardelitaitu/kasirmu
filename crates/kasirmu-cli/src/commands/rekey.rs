@@ -141,9 +141,10 @@ pub(crate) const BYTES_NOT_CONTENT: &str = concat!(
     "READ-ONLY IN CONTENT ON A BARE RUN, NOT BYTE-FOR-BYTE: a bare run writes no row and rotates\n",
     "no key, but the CLI opens the database with PRAGMA journal_mode=WAL, which persists WAL in\n",
     "the file header and creates <db>-wal and <db>-shm beside it for the duration of the run. And\n",
-    "--db defaults to ./kasir.db in the CURRENT DIRECTORY, where opening a MISSING path creates\n",
+    "--db defaults to var/kasir.db relative to the working directory, where opening a MISSING path\n",
+    "creates\n",
     "one — which is why this command refuses a path it would have to create. Take a copy first:\n",
-    "kasir backup --output <copy.db>, then oz rekey --db <copy.db>."
+    "kasir backup --output <copy.db>, then kasir rekey --db <copy.db>."
 );
 
 /// Why a rotation is refused on a non-durable keychain, stated before it is.
@@ -713,7 +714,7 @@ pub(crate) fn rotate_at_rest_rows(conn: &Connection) -> Result<RotationOutcome> 
 /// Refuse a database that is not a store BEFORE rotating anything.
 ///
 /// The same footgun the sibling report commands guard: `--db` defaults to
-/// `./kasir.db` in the CURRENT directory and `Connection::open` CREATES a missing
+/// `var/kasir.db` (relative to the working directory) and `Connection::open` CREATES a missing
 /// path. For a rotation that is worse than a misleading report — the operator
 /// would be told a rotation succeeded against a file the command had just made.
 /// `commands::open_store_for_rekey` refuses the missing path upstream; this is the
@@ -735,7 +736,7 @@ pub(crate) fn require_rekey_database(conn: &Connection) -> Result<()> {
             bail!(
                 "the database at {path} has no {table} table, so it is not a migrated kasir.mu \
                  store and a rotation against it would re-encrypt nothing while reporting \
-                 success. Note that --db defaults to ./kasir.db in the CURRENT directory and \
+                 success. Note that --db defaults to var/kasir.db relative to the working directory and \
                  opening a MISSING path CREATES one, so this file may have been made by the \
                  very command meant to rotate it. Point --db at a real store, or take a copy \
                  first with kasir backup --output <copy.db> and run this against the copy."
@@ -843,7 +844,7 @@ pub(crate) fn run_rekey(conn: &Connection, args: &RekeyArgs) -> Result<()> {
             "an install key was already installed in this process before the rotation began, so \
              a sweep would re-encrypt under the wrong key. This is a programming error, not a \
              store problem. Nothing was swept; both keys are in the keychain and every row still \
-             reads. Run `oz rekey --confirm` as its own command."
+             reads. Run `kasir rekey --confirm` as its own command."
         );
     }
     if let Some(outgoing) = rotation.outgoing
@@ -876,7 +877,7 @@ pub(crate) fn run_rekey(conn: &Connection, args: &RekeyArgs) -> Result<()> {
         println!(
             "  {} row(s) were already unreadable under EVERY candidate key before this ran and \
              were left byte-identical. Retiring the outgoing key does not make them worse — they \
-             were already unopenable — but they are still unopenable now. Use `oz \
+             were already unopenable — but they are still unopenable now. Use `kasir \
              credential-deltas` to see them by key name.",
             outcome.swept.unreadable
         );

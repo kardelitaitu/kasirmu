@@ -18,7 +18,7 @@ fn sqlite_in_memory_creates_db() {
 
 /// The cutover script's own PROSE counts must match its own ARRAY.
 ///
-/// WHY THIS EXISTS. `scripts/db/rls-cutover.sql` FORCEs a 22-table array in step 3,
+/// WHY THIS EXISTS. `scripts/db/rls-cutover.sql` FORCEs a 24-table array in step 3,
 /// but its rollback note claimed "all **19** tables" — three behind, exactly the
 /// drift `db_tests.rs`'s pg test records having found and fixed in ITS copy of the
 /// same list ("Was 19: the list here had drifted three tables behind the script it
@@ -34,8 +34,14 @@ fn sqlite_in_memory_creates_db() {
 fn rls_cutover_prose_counts_match_its_own_arrays() {
     const CUTOVER: &str = include_str!("../../../scripts/db/rls-cutover.sql");
 
-    let start = CUTOVER
+    // Step 2 (grants) also opens with a FOREACH, so anchor on the step-3
+    // banner first: the array this test grades is the one under `-- 3. FORCE`.
+    let step3 = CUTOVER
+        .find("-- 3. FORCE ROW LEVEL SECURITY")
+        .expect("rls-cutover.sql must keep its step-3 banner");
+    let start = CUTOVER[step3..]
         .find("FOREACH t IN ARRAY ARRAY[")
+        .map(|i| step3 + i)
         .expect("rls-cutover.sql must keep its step-3 FOREACH array");
     let rest = &CUTOVER[start..];
     let end = rest.find(']').expect("the FOREACH array must be closed");
@@ -73,7 +79,7 @@ fn rls_cutover_prose_counts_match_its_own_arrays() {
 /// WHY THIS EXISTS. The documented post-cutover role (`oz_app`, see
 /// `scripts/db/rls-cutover.sql`) is a NON-owner: it reaches a table only when a
 /// GRANT names it. The protected set is the generator's curated RLS_TABLES
-/// (29 tables, pinned against the generator by
+/// (31 tables, pinned against the generator by
 /// `db_rls_tests.rs::rls_table_reference_count_is_pinned_against_the_generator_list`),
 /// and `rls-cutover.sql` step 2 claims in its own comment to grant "DML on
 /// every tenant-scoped table (same list as RLS_SQL in
@@ -82,7 +88,7 @@ fn rls_cutover_prose_counts_match_its_own_arrays() {
 /// MEASURED 2026-12-10, that claim is false by SIX tables: the step-2 array holds
 /// 22 names, step 2b adds six (`sale_lines` and the five non-tenant tables the
 /// REST layer touches) and step 2e two (`processed_webhooks`, `payments`) —
-/// and of the 29 protected tables, `sale_idempotency`, `locations`,
+/// and of the 29 protected tables at the time, `sale_idempotency`, `locations`,
 /// `edc_terminals`, `receipt_number_counters`, `entity_index_cursors` and
 /// `entity_index_tombstones` appear in NO grant at all. The completion script
 /// (`scripts/db/rls-cutover-force-remaining.sql`) FORCEs those same tables but
@@ -1088,15 +1094,26 @@ async fn pg_integration_rls_force_blocks_owner() {
         // the next three runs red at a line none of them had touched. Same shape
         // as the stale sweep in `sync_store_tests.rs:25`-`:40`, which this block
         // originally omitted.
+        // TWO filters, the same shape as `throwaway_pool` (sync_store_tests):
+        //   1. no live session (`pg_stat_activity`), and
+        //   2. this process's own throwaway is never a sweep candidate.
+        // `datallowconn` is NOT a live-session signal — it is a catalog flag
+        // that reads true for every ordinary database — so filtering on it
+        // alone would drop a sibling test's database mid-init.
+        let own_name = format!("oz_rls_force_{}", std::process::id());
         let stale: Vec<String> = admin
             .query(
-                "SELECT datname FROM pg_database WHERE datname LIKE 'oz_rls_force_%'",
+                "SELECT d.datname FROM pg_database d
+                 WHERE d.datname LIKE 'oz_rls_force_%'
+                   AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a
+                                   WHERE a.datname = d.datname)",
                 &[],
             )
             .await
             .unwrap_or_default()
             .iter()
             .map(|r| r.get::<_, String>(0))
+            .filter(|name| name != &own_name)
             .collect();
         for d in &stale {
             let _ = admin
@@ -1219,16 +1236,16 @@ async fn pg_integration_rls_force_blocks_owner() {
         .batch_execute(CUTOVER)
         .await
         .expect("cutover script must be idempotent");
-    // Count FORCEd tables among the 22 tables THIS script FORCEs (its step-3
+    // Count FORCEd tables among the 24 tables THIS script FORCEs (its step-3
     // loop, verbatim) only — a stray probe table must not skew the proof.
     //
     // Was 19: the list here had drifted three tables behind the script it
     // counts, so it silently ignored midtrans_transactions, sync_conflicts and
     // sync_entity_vectors — three tables the script does FORCE. The assertion
     // passed because it was measuring a subset of its own subject. Now it
-    // names all 22.
+    // names all 24.
     //
-    // NOT 29: the generator's RLS_TABLES list is 29, but this test executes
+    // NOT 31: the generator's RLS_TABLES list is 31, but this test executes
     // rls-cutover.sql ALONE (include_str! above). The remaining 7 are forced by
     // scripts/db/rls-cutover-force-remaining.sql, which this test does not run.
     let forced: i64 = client
@@ -1239,7 +1256,7 @@ async fn pg_integration_rls_force_blocks_owner() {
                                'product_bundles','product_taxes','product_variants',
                                'products','refunds','sales','sent_reports','stripe_customers',
                                'sync_conflicts','sync_entity_vectors','sync_terminals','tax_rates',
-                               'tenant_plans','tenant_subscription','users']) AS t(name)
+                               'tenant_plans','tenant_subscription','users','snapshot_versions','webhook_endpoints']) AS t(name)
                ON c.relname = t.name
              WHERE c.relforcerowsecurity",
             &[],
@@ -1248,7 +1265,7 @@ async fn pg_integration_rls_force_blocks_owner() {
         .expect("count should succeed")
         .get(0);
     assert_eq!(
-        forced, 22,
+        forced, 24,
         "the cutover must FORCE every tenant-scoped table"
     );
     client
@@ -1562,6 +1579,14 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
         .await
         .expect("rolsuper read should succeed")
         .get(0);
+    let expected_bypass: bool = client
+        .query_one(
+            "SELECT COALESCE((SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user), false)",
+            &[],
+        )
+        .await
+        .expect("rolbypassrls read should succeed")
+        .get(0);
     // Each protected table carries exactly one `tenant_isolation` policy, so on
     // this schema the policy count and the protected-table count must agree.
     let policy_count: i64 = client
@@ -1573,6 +1598,57 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
         .await
         .expect("policy count should succeed")
         .get(0);
+    let expected_policy_count = EXPECTED_RLS_TABLES.len() as i64;
+    let expected_names: Vec<&str> = EXPECTED_RLS_TABLES.to_vec();
+    let expected_names_present: i64 = client
+        .query_one(
+            "SELECT count(*) FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'public' AND c.relkind = 'r' \
+               AND c.relname = ANY($1) \
+               AND EXISTS (SELECT 1 FROM pg_policies p \
+                           WHERE p.schemaname = n.nspname \
+                             AND p.tablename = c.relname \
+                             AND p.policyname = 'tenant_isolation')",
+            &[&expected_names],
+        )
+        .await
+        .expect("expected tenant policy coverage query should succeed")
+        .get(0);
+    let scoped_policy_count: i64 = client
+        .query_one(
+            "SELECT count(DISTINCT p.tablename) FROM pg_policies p \
+             WHERE p.schemaname = 'public' AND p.policyname = 'tenant_isolation' \
+               AND p.tablename = ANY($1) AND p.cmd = 'ALL' \
+               AND p.qual LIKE '%tenant_id%oz.tenant_id%' \
+               AND p.with_check LIKE '%tenant_id%oz.tenant_id%'",
+            &[&expected_names],
+        )
+        .await
+        .expect("tenant-scoped policy shape query should succeed")
+        .get(0);
+    let rls_enabled_count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'public' AND c.relkind = 'r' \
+               AND c.relname = ANY($1) AND c.relrowsecurity",
+            &[&expected_names],
+        )
+        .await
+        .expect("expected RLS-enabled table count should succeed")
+        .get(0);
+    let forced_count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'public' AND c.relkind = 'r' \
+               AND c.relname = ANY($1) AND c.relrowsecurity AND c.relforcerowsecurity",
+            &[&expected_names],
+        )
+        .await
+        .expect("expected FORCE count should succeed")
+        .get(0);
 
     assert_eq!(
         facts.role, expected_role,
@@ -1583,16 +1659,64 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
         "superuser flag must match pg_roles"
     );
     assert_eq!(
-        i64::from(facts.protected_tables),
-        policy_count,
-        "protected_tables must equal the tenant_isolation policy count"
+        facts.can_bypass_rls, expected_bypass,
+        "BYPASSRLS flag must match pg_roles"
     );
-    assert!(
-        facts.forced_tables <= facts.protected_tables,
-        "forced ({}) cannot exceed protected ({})",
-        facts.forced_tables,
-        facts.protected_tables
-    );
+    // ── 1b. Policy-set completeness. This is the post-cutover shape: the dev
+    //        container connects as a superuser until the FORCE cutover runs, so
+    //        demanding a complete FORCEd set here would fail before it could
+    //        exercise the verdict mapping below. The dedicated acceptance test
+    //        `pg_integration_rls_cutover_is_complete` demands it unconditionally.
+    let restricted_role = !facts.is_superuser && !facts.can_bypass_rls;
+    if restricted_role {
+        assert_eq!(
+            i64::from(facts.protected_tables),
+            policy_count,
+            "protected_tables must equal the tenant_isolation policy count"
+        );
+        assert_eq!(
+            policy_count, expected_policy_count,
+            "all expected tables need policies"
+        );
+        assert_eq!(
+            expected_names_present, expected_policy_count,
+            "every expected tenant table must carry tenant_isolation"
+        );
+        assert_eq!(
+            rls_enabled_count, expected_policy_count,
+            "RLS must be enabled everywhere"
+        );
+        assert_eq!(
+            forced_count, expected_policy_count,
+            "FORCE must be enabled everywhere"
+        );
+        assert_eq!(
+            scoped_policy_count, expected_policy_count,
+            "every expected policy must scope USING and WITH CHECK to the tenant"
+        );
+        assert_eq!(facts.expected_tables_present as i64, expected_policy_count);
+        assert_eq!(
+            facts.tenant_scoped_policy_tables as i64,
+            expected_policy_count
+        );
+        assert_eq!(facts.rls_enabled_tables as i64, expected_policy_count);
+        assert_eq!(
+            facts.granted_tables as i64, expected_policy_count,
+            "the connection role must hold SELECT on every protected table"
+        );
+        assert_eq!(facts.forced_tables as i64, expected_policy_count);
+        assert!(
+            facts.forced_tables <= facts.protected_tables,
+            "forced ({}) cannot exceed protected ({})",
+            facts.forced_tables,
+            facts.protected_tables
+        );
+    } else {
+        eprintln!(
+            "C7 cutover completeness not asserted: role={} superuser={} bypassrls={}",
+            facts.role, facts.is_superuser, facts.can_bypass_rls
+        );
+    }
 
     // ── 2. The verdict for the dev container as it stands. ──
     let posture = RlsPosture::from_facts(&facts);
@@ -1613,6 +1737,22 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
     } else if facts.is_superuser {
         RlsPosture::BypassedBySuperuser {
             tables: facts.protected_tables,
+        }
+    } else if facts.can_bypass_rls {
+        RlsPosture::BypassedByRoleAttribute {
+            tables: facts.protected_tables,
+        }
+    } else if facts.expected_tables_present != EXPECTED_RLS_TABLES.len() as u32
+        || facts.protected_tables != EXPECTED_RLS_TABLES.len() as u32
+        || facts.tenant_scoped_policy_tables != EXPECTED_RLS_TABLES.len() as u32
+        || facts.rls_enabled_tables != EXPECTED_RLS_TABLES.len() as u32
+        || facts.granted_tables != EXPECTED_RLS_TABLES.len() as u32
+        || facts.forced_tables != EXPECTED_RLS_TABLES.len() as u32
+    {
+        RlsPosture::IncompletePolicySet {
+            present: facts.expected_tables_present,
+            actual: facts.protected_tables,
+            expected: EXPECTED_RLS_TABLES.len() as u32,
         }
     } else if facts.forced_tables >= facts.protected_tables {
         RlsPosture::Enforced {
@@ -1651,27 +1791,42 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
     }
 
     // ── 3a. Negative control (in-process): the verdict must CHANGE. ──
-    let probe = |is_superuser: bool, forced: u32| RlsFacts {
+    let probe = |is_superuser: bool, can_bypass_rls: bool, forced: u32| RlsFacts {
         role: "probe".into(),
         is_superuser,
+        can_bypass_rls,
         forced_tables: forced,
-        protected_tables: 34,
+        protected_tables: 31,
+        expected_tables_present: 31,
+        tenant_scoped_policy_tables: 31,
+        rls_enabled_tables: 31,
+        granted_tables: 31,
     };
-    let superuser_verdict = RlsPosture::from_facts(&probe(true, 34));
-    let owner_verdict = RlsPosture::from_facts(&probe(false, 0));
-    let enforced_verdict = RlsPosture::from_facts(&probe(false, 34));
+    let superuser_verdict = RlsPosture::from_facts(&probe(true, false, 31));
+    let bypassrls_verdict = RlsPosture::from_facts(&probe(false, true, 31));
+    let owner_verdict = RlsPosture::from_facts(&probe(false, false, 0));
+    let enforced_verdict = RlsPosture::from_facts(&probe(false, false, 31));
     let empty_verdict = RlsPosture::from_facts(&RlsFacts {
         role: "probe".into(),
         is_superuser: false,
+        can_bypass_rls: false,
         forced_tables: 0,
         protected_tables: 0,
+        expected_tables_present: 0,
+        tenant_scoped_policy_tables: 0,
+        rls_enabled_tables: 0,
+        granted_tables: 0,
     });
     assert_eq!(
         superuser_verdict,
-        RlsPosture::BypassedBySuperuser { tables: 34 }
+        RlsPosture::BypassedBySuperuser { tables: 31 }
     );
-    assert_eq!(owner_verdict, RlsPosture::BypassedByOwnerRole { total: 34 });
-    assert_eq!(enforced_verdict, RlsPosture::Enforced { tables: 34 });
+    assert_eq!(
+        bypassrls_verdict,
+        RlsPosture::BypassedByRoleAttribute { tables: 31 }
+    );
+    assert_eq!(owner_verdict, RlsPosture::BypassedByOwnerRole { total: 31 });
+    assert_eq!(enforced_verdict, RlsPosture::Enforced { tables: 31 });
     assert_eq!(empty_verdict, RlsPosture::NoProtectedTables);
     assert_ne!(
         superuser_verdict, owner_verdict,
@@ -1684,28 +1839,46 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
 
     // ── 3b. Negative control (LIVE): change the connection's role and watch
     //        the query report it. `SET ROLE` is session-scoped on this test's
-    //        own client; `RESET ROLE` restores it. ──
-    match client.execute("SET ROLE oz_app", &[]).await {
+    //        own client; `RESET ROLE` restores it.
+    //
+    //        The probe role depends on where the test connected from: against
+    //        the superuser fixture it switches INTO `oz_app`; when the URL
+    //        already connects as `oz_app` (the post-cutover shape) `SET ROLE
+    //        oz_app` is a no-op, so it switches into the BYPASSRLS resolver
+    //        role instead — still a role change, still a verdict change. ──
+    let (probe_role, probe_is_superuser, probe_bypasses) = if facts.role == "oz_app" {
+        ("oz_webhook_resolver", false, true)
+    } else {
+        ("oz_app", false, false)
+    };
+    match client.execute(&format!("SET ROLE {probe_role}"), &[]).await {
         Ok(_) => {
             // Capture the result BEFORE asserting: a panic between SET ROLE and
             // RESET ROLE would return this pooled connection to the pool still
-            // wearing `oz_app`, leaking the role into another test.
-            let as_app_result = rls_facts(&client).await;
+            // wearing the probe role, leaking it into another test.
+            let as_probe_result = rls_facts(&client).await;
             let _ = client.execute("RESET ROLE", &[]).await;
-            let as_app = as_app_result.expect("rls_facts must succeed after SET ROLE");
+            let as_probe = as_probe_result.expect("rls_facts must succeed after SET ROLE");
 
             assert_eq!(
-                as_app.role, "oz_app",
+                as_probe.role, probe_role,
                 "the query must report the switched role"
             );
-            assert!(!as_app.is_superuser, "oz_app is not a superuser");
+            assert_eq!(
+                as_probe.is_superuser, probe_is_superuser,
+                "superuser flag must follow the probe role"
+            );
+            assert_eq!(
+                as_probe.can_bypass_rls, probe_bypasses,
+                "BYPASSRLS flag must follow the probe role"
+            );
             assert_ne!(
-                as_app.role, facts.role,
+                as_probe.role, facts.role,
                 "the live control must actually change the role"
             );
             if facts.protected_tables > 0 {
                 assert_ne!(
-                    RlsPosture::from_facts(&as_app),
+                    RlsPosture::from_facts(&as_probe),
                     posture,
                     "the verdict must change when the connection's role changes — a \
                      posture function that always returned one variant would fail here"
@@ -1714,11 +1887,84 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
         }
         Err(e) => {
             println!(
-                "C7 live role control not run: SET ROLE oz_app rejected ({e}); the \
+                "C7 live role control not run: SET ROLE {probe_role} rejected ({e}); the \
                  in-process control above still proves the verdict varies"
             );
         }
     }
+}
+
+/// Post-cutover acceptance gate (`pg-tests` feature only, opt-in).
+///
+/// Demands the documented finished state: a role that cannot bypass RLS, every
+/// expected tenant table carrying exactly one tenant-scoped policy, RLS + FORCE
+/// everywhere, and the verdict `enforced`.
+///
+/// OPT-IN because CI's Postgres service is a fresh, un-cutovered database and a
+/// fresh service would fail this before the cutover is even relevant. Set
+/// `OZ_RLS_CUTOVER_ACCEPTANCE=1` and point `OZ_TEST_PG_URL` at the app role after
+/// running `scripts/db/rls-cutover.sql` + `rls-cutover-force-remaining.sql`.
+/// `pg_integration_rls_posture_matches_the_live_server` is the ungated test that
+/// must pass in both states.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+#[serial(pg_rls_cutover)]
+async fn pg_integration_rls_cutover_is_complete() {
+    if std::env::var("OZ_RLS_CUTOVER_ACCEPTANCE").as_deref() != Ok("1") {
+        eprintln!(
+            "cutover acceptance skipped: set OZ_RLS_CUTOVER_ACCEPTANCE=1 and OZ_TEST_PG_URL \
+             to the app role to run it"
+        );
+        return;
+    }
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let pool = match DbPool::connect_postgres(&url, false, 4, false).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("PG integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let client = pool.pg_client().await.expect("pg_client should succeed");
+    let facts = rls_facts(&client).await.expect("rls_facts must succeed");
+    let expected = EXPECTED_RLS_TABLES.len() as u32;
+
+    assert!(
+        !facts.is_superuser,
+        "cutover acceptance requires a non-superuser role, got {}",
+        facts.role
+    );
+    assert!(
+        !facts.can_bypass_rls,
+        "cutover acceptance requires a role without BYPASSRLS, got {}",
+        facts.role
+    );
+    assert_eq!(facts.protected_tables, expected, "policy set incomplete");
+    assert_eq!(
+        facts.expected_tables_present, expected,
+        "an expected table is missing its tenant_isolation policy"
+    );
+    assert_eq!(
+        facts.tenant_scoped_policy_tables, expected,
+        "a policy does not uniquely and exactly scope to the tenant"
+    );
+    assert_eq!(
+        facts.rls_enabled_tables, expected,
+        "RLS must be enabled on every expected table"
+    );
+    assert_eq!(
+        facts.forced_tables, expected,
+        "FORCE ROW LEVEL SECURITY must be set on every expected table"
+    );
+    assert_eq!(
+        RlsPosture::from_facts(&facts),
+        RlsPosture::Enforced { tables: expected },
+        "the finished cutover must report an enforced posture"
+    );
 }
 
 /// C7 live verification, end to end: `/health` carries the live RLS verdict.
@@ -1822,4 +2068,148 @@ async fn pg_integration_health_reports_the_live_rls_posture() {
         "the PG branch must report a real verdict, not the SQLite placeholder"
     );
     println!("C7 live /health rls_posture = {field}");
+}
+
+/// CI cutover acceptance: build a throwaway database from the generated
+/// Postgres schema, apply BOTH shipped cutover scripts, log in as the
+/// application role they create, and require `Enforced`.
+///
+/// This is the default-run twin of `pg_integration_rls_cutover_is_complete`,
+/// which is opt-in (`OZ_RLS_CUTOVER_ACCEPTANCE`) because it needs an operator-
+/// cutover database it does not own. Here the test performs the cutover itself:
+/// a schema change, a script edit, or a missing GRANT that breaks cutover turns
+/// CI red without anyone remembering to run the manual acceptance.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_rls_cutover_acceptance_builds_a_cluster_from_scripts() {
+    const CUTOVER: &str = include_str!("../../../scripts/db/rls-cutover.sql");
+    const COMPLETION: &str = include_str!("../../../scripts/db/rls-cutover-force-remaining.sql");
+
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let db_name = format!("oz_cut_ci_{}", std::process::id());
+
+    let admin_pool = match DbPool::connect_postgres(&url, false, 20, false).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("PG cutover-acceptance test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let admin = admin_pool.pg_client().await.expect("admin client");
+
+    // Same two-filter sweep as `throwaway_pool`: no live session, and never
+    // this process's own database. `datallowconn` is a catalog flag, not a
+    // liveness signal.
+    let stale: Vec<String> = admin
+        .query(
+            "SELECT d.datname FROM pg_database d
+             WHERE d.datname LIKE 'oz_cut_ci_%'
+               AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a
+                               WHERE a.datname = d.datname)",
+            &[],
+        )
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .filter(|name| name != &db_name)
+        .collect();
+    for d in &stale {
+        let _ = admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {d} WITH (FORCE);"))
+            .await;
+    }
+    let _ = admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
+    admin
+        .execute(&format!("CREATE DATABASE {db_name}"), &[])
+        .await
+        .expect("create the cutover-acceptance database");
+
+    // Point the same URL at the throwaway database, preserving any query.
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url.as_str(), None),
+    };
+    let (head, _old_db) = base
+        .rsplit_once('/')
+        .expect("URL must have a database path");
+    let db_url = match query {
+        Some(q) => format!("{head}/{db_name}?{q}"),
+        None => format!("{head}/{db_name}"),
+    };
+
+    let pool = DbPool::connect_postgres(&db_url, false, 20, false)
+        .await
+        .expect("connect to the fresh database");
+    let client = pool
+        .pg_client()
+        .await
+        .expect("client on the fresh database");
+    client
+        .batch_execute(kasirmu_core::migrations::PG_INIT)
+        .await
+        .expect("PG_INIT must apply to a fresh database");
+    client
+        .batch_execute(CUTOVER)
+        .await
+        .expect("rls-cutover.sql must apply to the generated schema");
+    client
+        .batch_execute(COMPLETION)
+        .await
+        .expect("rls-cutover-force-remaining.sql must apply after the base cutover");
+
+    // The scripts create the role NOLOGIN; acceptance needs to log in as it.
+    client
+        .batch_execute("ALTER ROLE oz_app LOGIN PASSWORD 'oz_ci_acceptance_pw'")
+        .await
+        .expect("enable login for the cutover role");
+
+    let (_scheme, rest) = db_url.split_once("://").expect("URL must carry a scheme");
+    let (_userinfo, host_and_db) = rest
+        .split_once('@')
+        .expect("URL must carry credentials for the admin role");
+    let role_url = format!("postgres://oz_app:oz_ci_acceptance_pw@{host_and_db}");
+
+    let role_pool = DbPool::connect_postgres(&role_url, false, 4, false)
+        .await
+        .expect("the cutover role must be able to log in");
+    let role_client = role_pool.pg_client().await.expect("role client");
+    let facts = rls_facts(&role_client).await.expect("rls_facts as oz_app");
+    let expected = EXPECTED_RLS_TABLES.len() as u32;
+    assert_eq!(
+        RlsPosture::from_facts(&facts),
+        RlsPosture::Enforced { tables: expected },
+        "a fresh schema + both cutover scripts, read as the application role, must be enforced \
+         (facts: forced={} protected={} granted={} policies={})",
+        facts.forced_tables,
+        facts.protected_tables,
+        facts.granted_tables,
+        facts.tenant_scoped_policy_tables
+    );
+    assert_eq!(
+        facts.granted_tables, expected,
+        "every protected table must be granted to the cutover role"
+    );
+
+    // Best-effort cleanup; the sweep above collects a crashed run's leftover.
+    drop(role_client);
+    drop(role_pool);
+    drop(client);
+    drop(pool);
+    println!(
+        "cutover acceptance: enforced {}/{} protected tables, {} granted, as {}",
+        facts.forced_tables, facts.protected_tables, facts.granted_tables, facts.role
+    );
+    let _ = admin
+        .batch_execute("ALTER ROLE oz_app NOLOGIN PASSWORD NULL")
+        .await;
+    let _ = admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
 }

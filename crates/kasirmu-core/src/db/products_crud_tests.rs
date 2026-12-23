@@ -322,3 +322,112 @@ fn attach_images_chunks_across_batch_size_without_overflow() {
     assert_eq!(p255.images.len(), 1);
     assert_eq!(p255.images[0].hash, "hash-val");
 }
+
+// ── COR-UPDATE-BARCODE-CONFLICT-01: `create_product` maps a duplicate
+//    barcode to `CoreError::Conflict { field: "sku or barcode" }`, but
+//    `update_product` let the SQLite UNIQUE violation escape as `CoreError::Db`
+//    ("database error: UNIQUE constraint failed: products.barcode") — the CLI
+//    printed the raw storage error instead of the product conflict.
+#[test]
+fn update_product_maps_a_duplicate_barcode_to_conflict() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, barcode, created_at, updated_at, price_updated_at) VALUES
+            ('p1', 'SKU-A', 'A', 100, 'USD', 'BAR-1', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p2', 'SKU-B', 'B', 100, 'USD', NULL, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    let err = store
+        .update_product("SKU-B", "B", price(200), None, Some("BAR-1"), None, None)
+        .expect_err("a duplicate barcode must be refused");
+    assert!(
+        matches!(
+            err,
+            CoreError::Conflict {
+                entity: "product",
+                field: "sku or barcode"
+            }
+        ),
+        "expected Conflict(product, sku or barcode), got: {err:?}"
+    );
+
+    // The refused row keeps its old price and barcode.
+    let (price_minor, barcode): (i64, Option<String>) = conn
+        .query_row(
+            "SELECT price_minor, barcode FROM products WHERE sku = 'SKU-B'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(price_minor, 100);
+    assert_eq!(barcode, None);
+}
+
+/// `cost_minor` is the buy-side money field, and it is the one the product form
+/// edits. `price` and `initial_stock` have been validated on the create door since
+/// it was written; cost had no guard on EITHER door, and `products.cost_minor` has
+/// no CHECK — so a negative cost was persisted and then frozen into
+/// `sale_lines.cost_minor` at checkout, which is the number COGS and the profit
+/// report read. Two doors, both must answer a field error.
+#[test]
+fn a_negative_product_cost_is_refused_on_both_doors() {
+    let conn = fresh();
+    let s = Store::new(&conn);
+
+    let mut attrs = CreateProductAttributes {
+        cost_minor: -250,
+        ..Default::default()
+    };
+    let err = s
+        .create_product_with_attributes(
+            "COST-NEG",
+            "Negative Cost",
+            price(1000),
+            None,
+            None,
+            0,
+            None,
+            &attrs,
+        )
+        .expect_err("create must refuse a negative cost");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "cost_minor"),
+        other => panic!("create: expected Validation{{field: cost_minor}}, got {other:?}"),
+    }
+    assert!(
+        s.get_product("COST-NEG").unwrap().is_none(),
+        "nothing was created"
+    );
+
+    // Update door: seeded with a good cost, then asked to take a negative one.
+    attrs.cost_minor = 500;
+    s.create_product_with_attributes(
+        "COST-NEG",
+        "Negative Cost",
+        price(1000),
+        None,
+        None,
+        0,
+        None,
+        &attrs,
+    )
+    .unwrap();
+    let update = UpdateProductAttributes {
+        cost_minor: Some(-1),
+        ..Default::default()
+    };
+    let err = s
+        .update_product_attributes("COST-NEG", &update)
+        .expect_err("update must refuse a negative cost");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "cost_minor"),
+        other => panic!("update: expected Validation{{field: cost_minor}}, got {other:?}"),
+    }
+    let after = s.get_product("COST-NEG").unwrap().expect("still there");
+    assert_eq!(
+        after.product.cost_minor, 500,
+        "the refused update changed nothing"
+    );
+}

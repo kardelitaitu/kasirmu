@@ -126,8 +126,8 @@ impl Store<'_> {
     ///
     /// Status is forced to `Pending`: the item is being handed back to the queue
     /// for another push attempt, and a re-enqueued winner must be pushable. Every
-    /// other field (id, action, payload, tenant, priority, retry_count, origin,
-    /// created_at) is written verbatim.
+    /// other field (id, action, payload, tenant, priority, `retry_count`, origin,
+    /// `created_at`) is written verbatim.
     ///
     /// The subscription writability gate is enforced for the item's OWN tenant,
     /// not a hardcoded one — a store-a delta is refused when store-a is past its
@@ -188,7 +188,7 @@ impl Store<'_> {
     /// superseding any still-pending items for the same key in the same
     /// tenant (SYNC-10).
     ///
-    /// The payload matches `SettingsUpdatePayload` (key/value/terminal_id)
+    /// The payload matches `SettingsUpdatePayload` (`key`/`value`/`terminal_id`)
     /// so the sync apply side can parse it. Items are Low priority —
     /// settings are low-frequency and the conflict resolver treats
     /// `settings.*` as version-LWW. Ordering is ENQUEUE-THEN-SUPERSEDE: an
@@ -324,7 +324,7 @@ impl Store<'_> {
     ///
     /// Position is deliberate: the doors call this AFTER the sale row and its
     /// lines are written but BEFORE the payment inserts, so a failure later in
-    /// the same transaction (a UNIQUE collision on payments.idempotency_key,
+    /// the same transaction (a UNIQUE collision on `payments.idempotency_key`,
     /// say) takes the outbox row down with the sale. Placed just before
     /// `tx.commit()` it would be equally atomic but untestable - nothing can
     /// fail after it - so the earlier seat buys a real rollback proof.
@@ -332,8 +332,8 @@ impl Store<'_> {
     /// Tenant comes from the sale row, not from a literal: the queue is read
     /// per tenant and `enqueue_offline_priority` hardcodes "default".
     ///
-    /// The payload is SHAPED like the one SaleSyncEnqueuer builds today
-    /// (sale_id / total_minor / currency / customer_id / line_items with the
+    /// The payload is SHAPED like the one `SaleSyncEnqueuer` builds today
+    /// (`sale_id` / `total_minor` / currency / `customer_id` / `line_items` with the
     /// same five line keys) so the apply side cannot tell the two writers
     /// apart. It is NOT relied on to be byte-identical to it - which is why
     /// the guard below keys on the sale id and not on the string.
@@ -415,8 +415,8 @@ impl Store<'_> {
     /// sale helper's tenant argument exists to avoid.
     ///
     /// The payload is SHAPED like the one the pull-side arm parses
-    /// (`platform/sync/src/queue.rs` `RefundPayload`: id / sale_id /
-    /// total_minor / currency / reason / note / processed_by / created_at /
+    /// (`platform/sync/src/queue.rs` `RefundPayload`: id / `sale_id` /
+    /// `total_minor` / currency / reason / note / `processed_by` / `created_at` /
     /// lines with the same eight line keys), so the applier cannot tell this
     /// writer from any other. The refund `id` is the identity the arm is
     /// idempotent on (`refunds.id` is its own durable row), so it is carried

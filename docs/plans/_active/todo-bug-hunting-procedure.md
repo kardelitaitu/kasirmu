@@ -2257,6 +2257,81 @@ most write traffic in crates/kasirmu-core/src/db (the sales and products familie
 for accepting a repair is the one the round-54 fixture already pins: an own-tx BEFORE the write,
 not after it.
 
+### Round 85 (executed 2026-12-22) — the failed migration that deleted its own backup
+
+Round 54 left a detector and 12 `multi`-write doors. Triaged two by name (both false positives: the
+`_in_tx` pair in `crates/kasirmu-core/src/db/staff.rs`, caller-transaction-scoped by contract, whose
+public wrappers open `unchecked_transaction()` before the writes) and one by traffic
+(`crates/kasirmu-bridge/src/settings.rs:386`, the pre-ADR #22 hardware-settings migration on every POS
+startup). That one deleted the five legacy `settings` keys unconditionally, under a comment claiming
+"after successful migration", while both writes above it are `warn!`-only. Fixed by gating the cleanup
+on the canonical row landing. Red `left: None, right: Some("/only/copy")`; pins in both directions;
+`cargo test -p kasirmu-bridge --lib` 1626 passed / 1 ignored; clippy and rustfmt clean. Commit `0c88df798`.
+
+Next unit (recorded, not owner design): the nine untriaged `multi` doors, ranked by call traffic —
+`crates/kasirmu-api/src/routes/tax_rates.rs:304`/`:320` first (`create_tax_rate`'s `tenant_id` and
+`rounding_mode` stamps are `warn!`-only, so a crash between them leaves a row a snapshot cannot scope).
+
+
+### Round 86 (executed 2026-12-22) — a created rate no till could read
+
+Triaged the next multi-write door from round 85's register note. `create_tax_rate` (SQLite lane) created
+the row, then stamped `tenant_id` and `rounding_mode` with `warn!`-only statements, and answered 201 either
+way — a rate the branch snapshot (`WHERE tenant_id = ?`) never carries. Red first (`left: 201, right: 500`,
+trigger-injected), then an attempted transactional fix that DIED on a nested BEGIN (`scopes.rs:68` commits
+its own tx; three existing tests red with a masked 500), then the shipped fix: compensating delete + 500,
+with the crash window named in the code. Commit `467f147f5`; `cargo test -p kasirmu-api --lib` 389 passed /
+18 ignored; clippy and rustfmt clean.
+
+Next unit (recorded, not owner design): `create_tax_rate_scoped_in_tx` in core + the ~10 call sites, so the
+stamps join the store's transaction and the compensating delete disappears. After that, the two remaining
+multi-write suspects: `crates/kasirmu-bridge/src/workspaces.rs:147`/`:160` and `tax_rates.rs`'s
+`update_tax_rate`.
+
+### Round 87 (executed 2026-12-22) — close the window round 86 documented
+
+Added `create_tax_rate_scoped_in_tx(tx, …)` to `crates/kasirmu-core/src/db/tax/scopes.rs`; the public
+`create_tax_rate_scoped` is now open → call → commit (signature unchanged, ~10 call sites untouched). The
+hub route opens `db.unchecked_transaction()`, calls the `_in_tx` door, stamps `tenant_id` and
+`rounding_mode` on the same transaction, commits; early returns drop `tx`. `discard_tax_rate` (round 86's
+compensating delete) is gone. The trigger-injected Red passes unchanged via rollback. `kasirmu-core --lib`
+and `kasirmu-api --lib` (389/18 ignored) green; clippy clean on both. Commit `9a30eb793`.
+
+Next unit (recorded, not owner design): the two remaining multi-write suspects from the round-54 detector —
+`crates/kasirmu-bridge/src/workspaces.rs:147`/`:160` (`repair_store_db_from_global_rows`) and
+`crates/kasirmu-api/src/routes/tax_rates.rs`'s `update_tax_rate` — both now have the same trigger-injection
+Red recipe and, where core is involved, the `_in_tx` pattern to copy.
+
+### Round 88 (executed 2026-12-22) — the update arm catches up
+
+`update_tax_rate_scoped_in_tx` added to core (the create arm's split); `update_tax_rate_scoped` reduced to
+open → call → commit. The route holds one transaction across the tenant check, scope check, update and
+`rounding_mode` stamp. Red used a COLUMN-scoped trigger (`BEFORE UPDATE OF rounding_mode`) so the store's
+own UPDATE is untouched — the plain form would have failed the wrong statement. Also triaged and CLEARED
+the detector's last `multi` door, `repair_store_db_from_global_rows` (idempotent `INSERT OR IGNORE`,
+self-healing, per-row reporting by contract). `kasirmu-api --lib` 390 passed / 18 ignored (module 31/31);
+`kasirmu-core --lib` green; clippy clean on both. Commit `ebd060e8f`.
+
+With that, every `multi` door the round-54 detector found is either fixed or recorded as cleared. Next unit
+(recorded, not owner design): move the detector's own `conn-param` population under the same triage — 29
+writes in `crates/kasirmu-core/src/db` and 21 in `rest` call `.execute` on a caller-passed `&Connection`
+with no transaction in scope, and a multi-write one there is the same gap these three rounds closed.
+
+### Round 89 (executed 2026-12-22) — the transaction vein measured out, three ways
+
+Triaged the population the round-54 detector does not grade (writes on a caller-passed `&Connection`):
+six multi-write survivor fns, three test-only seeds, two correct `is_autocommit()` own-or-join callers,
+one already cleared. `INSERT OR REPLACE` census (11 sites) clean apart from a latent near-miss in
+`tenant_subscription` (omits `api_key`; nothing writes it yet). Five checkers run and green. No defect,
+so no fix: the round's deliverable is the measurement, recorded as a register entry + journal note.
+Commit `cc37263be`.
+
+Next unit (recorded, not owner design): move the hunt off the transaction vein. The two shapes left
+untried this session are (a) the UI/TypeScript surface, where no behavior gate exists and `npm run test`
+is the only net, and (b) the money path's *cross-table* invariants (sale total vs tender vs refund
+ledger) rather than single-function atomicity. Pick (b) first: it has runnable Red material
+(`cargo test -p kasirmu-core --lib money`) and every prior round in this area produced a defect.
+
 This file moves to `docs/plans/_done/done-todo-bug-hunting-procedure.md` only when all
 four hold, and each is a command or an artifact, not a claim (AGENTS.md §7.4; a bulk
 classification is not an acceptance):
@@ -2290,6 +2365,64 @@ closed inside the same commit. A repair that inherits a broken detector has only
 tautology — which is now the round's named rule: whatever the repair delegates to must run
 green on this machine before the repair counts as done. **BR-S1 still holds the filename at
 `todo-`**, alongside SC-2, SC-3 and HAL-MOJIBAKE-01.
+
+### Round 90 (executed 2026-12-22) — the money path was already mined
+
+Cross-table money invariants, read-only: over-refund bound in-tx (COR-25), quantity bound from
+`deduction_locations`, refund currency match (COR-26), split-even exact by construction, cash
+sufficiency gated in the shell, and the split-tender exponent pair dimensionally consistent
+(`tenderedMinor` only read when base === charge currency). One absence found and deliberately NOT
+fixed: core has no `tendered >= total` guard, because `tendered_minor` is the cash portion of a
+mixed tender (`sales_crud.rs:82-89`). Register entry pinned with a "do not add this" note.
+
+Second null round in a row. Next unit is a NEW shape, not this surface: read-then-write TOCTOU
+inside a transaction (no census measures it).
+
+### Round 91 (executed 2026-12-22) — a stale read wrote an absolute money total
+
+The TOCTOU shape from round 90's hand-off, hunted with one subagent (reachable concurrency only).
+Winner: `record_receivable_payment` / `record_payable_payment` read the row outside the tx, checked
+the balance against that snapshot, then wrote an ABSOLUTE `paid_minor` - two collectors could leave
+the stored total short of the payment ledger. Fixed `2f05d8c6e` (relative + bound in the WHERE,
+status derived in SQL, `apply_paid_delta_in_tx` extracted so the refusal is driveable), two tests,
+3781 passed. Statement-level Red, not a race reproduction - said so in the journal.
+
+Left open with evidence: cloud-server sync push high-water mark (read in its own tx before the
+insert tx; needs a per-tenant advisory lock on PG, unverifiable here), purchase-order receive and
+`update_stock_count` status guards (same read-outside-tx shape, no shipped surface to interleave
+them today).
+
+### Round 92 (executed 2026-12-22) — sync push: verified, recorded, not patched
+
+Confirmed the round-91 hand-off to the statement: the delivery stamp comes from a MAX read in its own
+transaction (`tenant.rs:162-186`), the insert is a later transaction (`pg.rs:43`), and the pull filter
+skips anything below a peer cursor — a batch can be accepted and never delivered. NOT patched on
+purpose: the in-tx read is insufficient at READ COMMITTED, the correct fix is a per-tenant advisory
+lock with the restamp moved inside that transaction, and there is no live PG here to verify it. The
+acceptance test is also unwritable against today's API (the stale mark is not injectable). Recorded as
+SYNC-PUSH-STALE-MARK-01 with a three-step landing plan.
+
+### Round 93 (executed 2026-12-22) — the sync-push skip, fixed on a real PG
+
+Round 92's blocker was "no live PG"; `docker start oz-pg-test-15432` removed it (PG 17.12, :15432).
+Landed the plan from the register: pure `restamp_against_mark` + `delivery_ceiling` split out, and
+`pg_push_batch_multirow` takes `pg_advisory_xact_lock(hashtextextended($1,0))`, reads MAX inside its
+transaction, restamps, inserts. Test manufactures the window instead of racing it (rival holds the
+lock, push blocks, rival commits, pull cursored at the rival row must see the batch) - negative
+control RUN: `page ids = []` without the lock. 50/50 module green. Commit `e63678d06`.
+
+Lesson for the next rounds: when a finding is blocked on infrastructure, TRY TO START THE
+INFRASTRUCTURE before downgrading it to a record. The container was already on this machine.
+
+### Round 94 (executed 2026-12-22) — transitions that overwrote their own guard
+
+Purchase-order receive (both entry points) and `update_stock_count` checked a status outside the
+transaction and then wrote unconditionally: a double receive re-adds stock, a completed count can be
+overwritten. `3cf003eb1` moves the predicate into the WHERE and treats zero rows as the same
+Validation error. Tests: reachable half + a statement pin (explicitly labelled, not a race).
+
+Defence in depth rather than a reachable defect: one connection behind a mutex, no API route. Known
+cost this round: two foreign compilation breaks in the shared tree, ~6 minutes of waiting.
 
 ### Round 55 (executed 2026-12-14) - bug hunt: the image push counter lost updates, and the census that found it graded 17 phantom doors
 
@@ -3042,3 +3175,675 @@ scripts/wtree-guard.sh own` -> verify -> check was clean on both committed paths
 **NEXT UNIT:** the three write_target rows through run_rekey are the closure-precision limit of the
 static walk — resolving which closure is passed into walk_at_rest_rows is the next unit; until then
 the 11 direct no-tx sites stay outside the gate as --callers and --chains themselves do.
+
+### Round 71 (executed 2026-12-22) — gate health: the required comment-citations gate was red at HEAD on three coordinates
+
+**Charter.** When a comment cites `path:line`, the required `comment-citations` gate must resolve that
+coordinate to a line that carries something; a citation nobody can follow is a comment lying about
+the code, and the gate exists so that class cannot accumulate silently.
+
+**Measurement before.** `node scripts/checks/check-comment-citations.mjs` → **exit 1**: 1,386 comment
+citations across 2,237 files, **3 unreachable**. The gate is `required` in `scripts/gates.json`
+(id `comment-citations`), run by `scripts/check.sh:1368-1369` as a plain run plus self-test and by
+`dev-ci.yml`'s `static-gates` job, so this was a red required gate at HEAD — CI unshippable — not a
+cosmetic doc nit.
+
+The three, each read before repair:
+
+1. `crates/kasirmu-core/src/db/provisioning_tests.rs:529` cited `kasirmu-bridge/src/setup.rs:370` for
+   `ctx.lock_global()`. Line 370 is blank; `provision_device` is declared at `:382` and its lock is at
+   `:386`. The coordinate had drifted when the function grew.
+2. `crates/kasirmu-lua/src/lib.rs:482` and 3. `crates/kasirmu-lua/src/lib_tests.rs:368` cited
+   `README.md:16` for the `{rate_bps, is_inclusive}` contract. A bare `README.md` resolves
+   repo-root-relative, and the root README (432 lines) has a blank line 16. The citation meant the
+   crate README (`crates/kasirmu-lua/README.md`, 98 lines), whose line 16 is exactly the
+   `calc_line_tax` contract row — the same number, a different file. Both citations were correct
+   about the line and silent about the file.
+
+**The repair.** `setup.rs:370` → `:386`; the two `README.md:16` citations → `crates/kasirmu-lua/README.md:16`.
+No prose changed: a coordinate that cannot be followed is the defect, and re-deriving it to the line
+that carries the claim is the whole fix (`23699371e`, 3 files, +3/−3).
+
+**A trap worth recording.** The gate grades the **committed HEAD blob**, not the working tree — its
+self-test has an explicit case named "an uncommitted target edit is invisible". Editing the citation
+in the working tree therefore does **not** move the verdict; Red was observed at the old HEAD and
+Green only after the commit. A hunter who edits, re-runs, sees the same three findings, and concludes
+the edit did nothing is reading a correct gate doing its job. Verify this gate post-commit, or read
+`git show HEAD:<path>` rather than the file on disk.
+
+**Verification.** After `23699371e`: gate exit **0** — "1,386 comment citation(s) in 2,237 file(s) at
+HEAD; 0 cannot reach what they name (136 historical, 157 unresolvable)"; self-test "SELF-TEST OK (10
+cases: graded classes, exemption vocabulary, the HEAD round trip)"; pre-commit gate passed, step 9's
+`cargo check` on `kasirmu-lua` included. The gate's own Red on the real finding is the detector proof:
+the three coordinates were caught without anyone editing the checker.
+
+**NEXT UNIT:** the **157 unresolvable** citations are the gate's measured blind spot — counted in the
+summary line and never graded. A census of those (what shape is unresolvable, and how many are
+reachable at all) is the next unit; until then this gate's green means "every citation it could
+resolve, resolved", which is a floor, not a certificate.
+
+### Round 72 (executed 2026-12-22) — the unresolvable citation set, and two notes describing deleted files
+
+**Harvest.** Round 71's follow-up named the gate's blind spot: 157 citations the checker cannot resolve, therefore never grades. A census (a patched COPY of the checker in a mirrored dir — the tracked checker is never edited) split them: 89 ambiguous basename, 63 no such file, 5 other. Eight were real defects.
+
+**Red.** `check-cite-lines` went red on `docs/operations/pilot-merchant-onboarding.md` (`seed_demo.rs:308` → `:325`) mid-round, on a doc no lane had touched: another commit had moved the seed code. `check-comment-citations` was green throughout, because it grades HEAD and the unfollowable citations inflate its "unresolvable" counter instead of failing.
+
+**Green.** Six coordinates re-derived and qualified (`seed_demo.rs:325-329`; `crates/kasirmu-core/migrations/20260813_init.sql:1204` and `:310`; `docs/plans/_done/done-plan-payment-resilience-design.md:265`; `ui/src/app/tablet/TabletAppShell.tsx:190-205`/`:255`); two citations deleted along with the files they named (`VariantManagementScreen.tsx`, `ProductManagementScreen.tsx`, both removed 2026-10-25 by `dfce5752d`/`2078454cb`); three notes corrected, including a SUPERSEDED header on `docs/records/audits/archived-product-screen-still-graded.md`.
+
+**Verify.** Proven in a detached worktree before the commit (gate exit 0, 1,385 citations, 151 unresolvable), then at HEAD: comment-citations exit 0 + self-test 10/10, cite-lines 513/513 OK 0 drifted, dead-refs and docs-budget exit 0.
+
+**Commit.** `05d3921ea` — docs(cites): re-point citations that named drifted lines or deleted files (9 files, +38/−19).
+
+**Next unit.** The 151 that remain are structural, not sloppy: 89 ambiguous basenames need a per-citation decision about which file was meant, 63 name nothing at HEAD (mostly fixtures). Do not batch them. A cheaper adjacent unit: give the checker a mode that LISTs unresolved targets, so the next hunt does not need a patched copy in `/tmp`.
+
+### Round 73 (executed 2026-12-22) — the citation gate's silent bucket, and a listing mode so the next census needs no patched copy
+
+**Harvest.** Round 72 left 151 unresolvable citations and a process problem: censusing them required copying `scripts/checks/check-comment-citations.mjs` to `/tmp` and patching the copy, because the tracked checker reports only a count.
+
+**Red.** Patching the copy exposed the real defect one hop earlier: a citation that RESOLVES to a HEAD path whose blob cannot be read (gitlink, failed batch read) hit a bare `continue` — counted on the summary line, filed in no bucket. Fixture proof: a gitlink `t/sub.rs` plus a comment citing `t/sub.rs:1`, graded by HEAD's checker → `citations: 1`, everything else 0, exit 0.
+
+**Green.** `unreadable` is now counted and reported; `--json` carries `unresolvedRows`; self-test 10 → 13 cases (listing, listing target, gitlink counted); flag docstring updated.
+
+**Verify.** Gate exit 0 at HEAD with unchanged counts; `--self-test` 13/13; `check-auditor-selftests.sh` exit 0; `verify-selftest-sweep.py` 17 OK; `--json` on this repo lists 151 rows matching the independent census.
+
+**Commit.** `cccfb4264` — fix(checks): count citations whose target blob cannot be read, and list the unresolvable set (1 file, +45/−9).
+
+**Next unit.** Use the new listing to work down the 151 by decision, not by guess: take the ambiguous-basename clusters one file at a time and qualify the citation that clearly has one referent (round 72 did five in this shape). Cheaper still, and worth considering first: make the gate FAIL on unresolved growth (a ratchet with a recorded baseline), so the set cannot grow while it is being worked down.
+
+### Round 74 (executed 2026-12-22) — the unresolvable set gets a baseline, a red, and a way to say "external"
+
+**Harvest.** Round 73 ended with the observation that the unresolvable count went 151 → 152 from a concurrent commit and nothing said so — recorded as the next unit: a ratchet.
+
+**Red.** Detached worktree at HEAD plus one ghost citation: the new gate exits **1** with RATCHET RED and the grew-row named. At baseline it is silent, below baseline it advises lowering the constant.
+
+**Green.** `UNRESOLVED_BASELINE = 151`; `ratchetVerdict()` wired into text and `--json`; `hasPragma()` split out and consulted before the unresolved counter so an external target can be marked (`crates/kasirmu-cli/src/seed_demo.rs` uses it for the vendored `rusqlite` path); self-test 19 cases with a self-counting banner.
+
+**Verify.** Gate exit 0 at `abea7a952` at exactly baseline; `--self-test` 19/19; `check-auditor-selftests.sh` 0; `verify-selftest-sweep.py` 17 OK; `check-cite-lines.py` 0; `check-docs-budget.py` OK.
+
+**Commit.** `abea7a952` — feat(checks): ratchet the citation gate on the unresolvable set (2 files, +91/−11).
+
+**Next unit.** Spend the ratchet down: take the ambiguous-basename clusters one file at a time (round 72's shape — qualify the cite that clearly has one referent), lowering `UNRESOLVED_BASELINE` with each commit so the progress is recorded where the gate reads it.
+
+### Round 75 (executed 2026-12-22) — first spend of the ratchet: 151 → 137, and the vocabulary gap that was blocking it
+
+**Harvest.** The round-74 ratchet named the next unit: spend it down. Grouping the 151 by citing file put 14 in `scripts/checks/check-citation-drift.mjs` and 11 in `scripts/checks/check-comment-citations.mjs` (fixture strings, inert), and the real code slice was 10 citations inside dated audit stamps plus a handful of unqualified bridge paths.
+
+**Red.** The self-test case for a dated stamp failed on the first attempt (`exempt 0`, want 1) — the stamp test lived in `isHistorical`, which the unresolved branch never reaches. That is the same ordering defect round 74 fixed for the pragma, caught this time by its own test.
+
+**Green.** `AUDIT_STAMP` consulted in `isHistorical` and before the unresolved counter; three live citations qualified with verified coordinates (`products.rs:356`, `sales_lifecycle.rs:41`, `sales_lifecycle.rs:266`); `UNRESOLVED_BASELINE` lowered `151 → 137` with its composition recorded.
+
+**Verify.** Worktree census before lowering: `137 unresolvable / 157 exempt / 0 findings` — zero findings is what proves the qualified coordinates are real. Self-test 21 cases. At `cd3c120e5`: gate exit 0, no ratchet line. `check-cite-lines.py` also went red on a drifted runbook citation and is now green.
+
+**Commits.** `ae9df61a8` (3 files, +35/−12), `cd3c120e5` (1 file, +1/−1).
+
+**Next unit.** The 20 citations "reachable only from another root" — each is a `bridge/…` or `ui/…` path missing its `crates/kasirmu-bridge/src/` or `ui/src/` prefix, so they are mechanical and each one is a real coordinate a reader can follow. Lower the baseline with each batch.
+
+### Round 76 (executed 2026-12-22) — 20 prefixes qualified, 7 dead coordinates exposed: the unresolvable bucket is a hiding place
+
+**Harvest.** Round 75's next unit: the 20 citations reachable only from another root, mechanically prefixable.
+
+**Red.** The first measurement after qualifying them all reported `findings 7` — five past-EOF and two blank-target, into archived documents that had been condensed to 37-66 lines. The gate had never graded them, because before the prefix they were unresolvable.
+
+**Green.** 13 qualified to real lines; 7 had their coordinate dropped and their document kept (searched `locations.rs`'s subject phrase first — it no longer exists in the 944-line target). Baseline `137 → 117`.
+
+**Verify.** Census `1381 citations / 160 historical / 117 unresolvable / 0 findings`; gate exit 0 and silent at `3ed726e1f`; `check-cite-lines.py` clean; `check-docs-budget.py` OK.
+
+**Commit.** `3ed726e1f` — docs(cites): qualify 20 single-referent citations and drop 7 dead coordinates (17 files, +25/−26).
+
+**Next unit.** The 79 ambiguous basenames cannot be regex-fixed — each needs a judgement about which `lib.rs`/`state.rs` was meant. Cheapest first: the ones whose citing file is IN the same directory as exactly one candidate (e.g. `crates/kasirmu-core/src/db/*` citing `state.rs`), where the local sibling is almost certainly the referent.
+
+### Round 77 (executed 2026-12-22) — the heuristic dead end, measured: 1 of 6 same-crate candidates was right
+
+**Harvest.** Round 76's next unit: clear part of the 79 ambiguous basenames by rule (same directory, then same crate, then unique suffix).
+
+**Red / rejected.** Same-directory: 2 hits, 1 wrong. Same-crate: 10 hits, **1 verified** — the other nine failed on content (`migrations.rs:507-511` holds a migration literal, not the `default-warehouse` seed; `edc.rs:336` is past EOF). Suffix: **0**, because `pos/checkout.rs` exists in both the bridge and the tablet app. The rule is rejected on evidence rather than shipped: prefixing on a heuristic would replace a visible ambiguity with an invisible error.
+
+**Green.** The one verified case: `crates/kasirmu-core/tests/integration/loyalty.rs:532` → `crates/kasirmu-core/src/db/customers.rs:400` (the `MAX(total_spent_minor - ?1, 0)` floor). Baseline `117 → 116`, and the rejection is recorded beside `UNRESOLVED_BASELINE` so no later round re-proposes it.
+
+**Verify.** Worktree census `unresolved 116, findings 0`; at `1f6e2902f` gate exit 0 and silent; self-test 21/21.
+
+**Commit.** `1f6e2902f` — docs(cites): qualify the customers balance-floor citation and record the heuristic dead end (2 files, +10/−4).
+
+**Next unit — pivot off citations.** The citation thread has hit its floor for machine work: 116 rows that need a human read of which same-named file was meant, and a ratchet holding them. The hunt returns to product code, in this order: (1) the mobile/desktop `setup_lan.rs` pair, which carry 13 and 12 ignored `let _ =` results respectively and implement the same protocol twice — a divergence there is a LAN pairing defect, and the pair is testable from the Rust side; (2) `apps/mobile-tauri/src/commands/updater.rs`'s ignored flush before a Range resume (the digest check covers it, but a resume from a wrong offset is worth a Red test); (3) the register's `TOP-PIN-01`, which is owner-gated and must not be started without a ruling.
+
+### Round 78 (executed 2026-12-22) — off citations and into the tablet's LAN daemon: a ladder that could only slow down
+
+**Harvest.** Round 77's pivot. The first named lead — the desktop/mobile `setup_lan.rs` "twin protocol" divergence — was killed on inspection in one `diff`: the desktop file is the LAN *server*, the tablet file is the image cache plus the LAN *client*, and `start_lan_client` has one call site. The second lead, the daemon loop, held.
+
+**Red.** Six tests written before the fix, observed failing with `E0425: cannot find function reconnect_delay`. The rule under test: `reconnect_delay(current, had_config, session_lasted)`.
+
+**Green.** The rule lives in `apps/mobile-tauri/src/lan_backoff.rs` (always compiled; `setup_lan` is `#[cfg(not(test))]` and could not host a testable decision). The daemon times each attempt and asks it. A healthy session or an unconfigured peer resets the ladder to 5 s; a flap doubles it to a 30 s cap.
+
+**Verify.** 6/6 new tests, `cargo test -p kasirmu-mobile --lib` → 807 passed / 0 failed, scoped clippy `-D warnings` clean, `cargo fmt --check` clean (the two new files rustfmt'd; the crate otherwise untouched).
+
+**Commit.** `074dddf08` — fix(mobile): reset the LAN reconnect ladder instead of only growing it (4 files, +151/−3).
+
+**Next unit.** The third named lead stays open and is cheap: `apps/mobile-tauri/src/commands/updater.rs:956` ignores `file.flush()` before a Range resume (the SHA-256 check at `:975` covers corruption, but a resume from a byte count the file does not actually hold is worth a Red test). Beyond it, the register's `TOP-PIN-01` needs the owner's ruling before any code moves — do not start it.
+
+### Round 79 (executed 2026-12-22) — the tax-rate snapshot carried eleven of the twelve columns the client reads
+
+**Harvest.** Round 78's named lead (`apps/mobile-tauri/src/commands/updater.rs:956`, an ignored `flush()` before a Range resume) was refuted on inspection: the resume offset comes from `tokio::fs::metadata(&part_path).len()`, and `tokio::fs::File::flush` buffers nothing, so the ignored error is inert. The round moved to the pull path and compared the cloud projection's key set against the client wire struct's fields.
+
+**Red.** Extended `apps/cloud-server/src/sync_store_tests.rs:227` with a hub rate authored `rounding_mode = 'truncate'`; observed `left: Null, right: "truncate"`. Both `sqlite_snapshot_tax_rates` and `pg_snapshot_tax_rates` emitted 11 of `SnapshotTaxRate`'s 12 fields, and the miss was the E1 statutory rounding directive — which the client defaults to `""` and `upsert_tax_rates` then writes over the branch's value unconditionally on every pull.
+
+**Green.** Both backends select and emit `rounding_mode`, empty sentinel included.
+
+**Verify.** `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 430 passed / 0 failed; scoped clippy `-D warnings` clean; `rustfmt --edition 2024 --check` clean on the three touched files. The PG half is compile-verified only (PG integration tests are gated on `OZ_TEST_PG_URL`).
+
+**Commit.** `9920ffb31` — fix(cloud): carry the statutory rounding mode in the tax-rate snapshot (3 files, +52/−4).
+
+**Guard.** Built in the same round rather than recorded for later: `sqlite_tax_rate_projection_carries_every_contract_field` compares the projection's emitted keys to a serialized `platform_sync::transport::SnapshotTaxRate`, and was proven by renaming the key (Red: `missing ["rounding_mode"], unexpected [...]`). Commit `7053d61cd`; suite 431 passed / 0 failed.
+
+**Next unit.** Extending the key-set guard to `pg_snapshot_tax_rates` needs a live PostgreSQL (the PG lane, gated on `OZ_TEST_PG_URL`). Otherwise the register's `TOP-PIN-01` still needs the owner's ruling before any code moves, and the desktop/mobile `commands/updater.rs` pair has not been read as twins.
+
+### Round 80 (executed 2026-12-22) — the class, not the instance: every snapshot section pinned to the wire contract
+
+**Harvest.** Round 79 named the durable guard as the next unit. Before building it, the class was measured three ways: both ends of the contract (`core::sync_pull::Snapshot*` vs `platform_sync::transport::Snapshot*` — 17/17 products, 12/12 tax rates, 7/7 users, no field on one side alone), both producers (SQLite and PG optional-key tables identical, seven pairs), and the users section (7 keys, no `pin_hash`). No second instance of the dropped-column defect exists.
+
+**Green.** Product and user key-set tests added, deriving the expected set by serializing the typed structs; the round-79 tax guard refactored onto shared `keys_of` / `assert_key_sets_match` helpers. Detector proven by mutation: deleting the `("store_id", "store_id")` pair fails with `missing ["store_id"], unexpected []`.
+
+**Verify.** 433 passed / 0 failed; scoped clippy `-D warnings` clean; `rustfmt --edition 2024 --check` clean.
+
+**Commits.** `461ec7af2` — test(cloud): pin every snapshot section to the wire contract's key set (+163/−37). `1b796ddea` — docs(checks): re-point the conflict-detection citation my added lines had shifted (`:1608` → `:1734`; the gate passed on the stale coordinate because a non-blank line is all it checks).
+
+**Next unit.** `TOP-PIN-01` still needs the owner's ruling. Otherwise the desktop/mobile `commands/updater.rs` pair has not been read as twins, and the typed importer's `SNAPSHOT_SCHEMA_VERSION` check has no counterpart on the core pull path (recorded as an observation, not yet a defect).
+
+### Round 81 (executed 2026-12-22) — the refund audit rows were outside the hash chain
+
+**Harvest.** A census, not a hunch: `INSERT INTO audit_log` in production code is four sites, and only `insert_audit` writes `previous_hash`/`hash`. Both refund paths and the sync replayer hand-rolled the eight legacy columns, so their rows are born with `hash = ''` — and `VERIFY_AUDIT_CHAIN_SQL` walks `WHERE hash != ''`, which SKIPS them rather than failing them. The refund's audit record could be edited or deleted with `verify_audit_chain` still reporting a clean log.
+
+**Red.** `a_refund_audit_row_is_visible_to_the_hash_chain_walk` failed with `left: 2, right: 1` (two rows written by one refund, one invisible).
+
+**Green.** Both writers now go through `Store::log_audit_in_tx`.
+
+**Second defect found by the fix.** Routing the rows through the chain turned the pin red again on `is_valid: false`: the chain links entries in `(created_at, id)` order, and `refund.created_at` predates the `stock.adjust` row written earlier in the same transaction, so the chained row landed in the middle of the chain. `AuditEntry::new` (the write moment) is the ordering the chain understands; the invariant is now documented at the call site.
+
+**Verify.** 3775 passed / 0 failed; scoped clippy `-D warnings` clean; `rustfmt --edition 2024 --check` clean. The legacy-fallback test carries the same chain assertion.
+
+**Commit.** `e3de27e8a` — fix(core): route refund audit rows through the hash chain (3 files, +130/−33).
+
+**The fix re-pointed my own citations.** `check-comment-citations.mjs` went red on one
+coordinate this round's added lines had shifted — `refunds_tests.rs:2132` pointed at
+`refunds.rs:589`, now a blank line after `5e287684f` moved the qty reader into
+`refunds/credit.rs`. Re-pointed to `refunds/credit.rs:84-98` and the historical
+coordinate kept in the docstring: `d6d570f87`, gate now **0 findings** (1382 citations,
+116 unresolvable).
+
+**Next unit.** `platform/sync/src/queue/appliers.rs:683` stays unchained by design decision, not oversight: replay stamps the event's own backdated timestamp, which the `(created_at, id)` chain cannot represent — it needs a ruling (reject backdated entries, or walk by insertion order). Otherwise `TOP-PIN-01` still needs the owner.
+
+### Round 82 (executed 2026-12-22) — the tablet's LAN client silently downgraded to cleartext on a corrupt PSK
+
+**Harvest.** The plan's top named lead: the `setup_lan` pair. The tablet read the stored LAN key with `.ok().flatten()`, which turns "present but undecryptable" into "never configured". `LanClientConfig.psk = None` is documented as a **cleartext** connection, and the desktop treats the same failure as a loud integrity error that refuses an external bind. The tablet's answer was silence.
+
+**Red.** `setup_lan` is `#[cfg(not(test))]`, so the decision moved into a pinnable `apps/mobile-tauri/src/lan_psk.rs` first (registered beside `lan_backoff` for the same reason). `an_unreadable_psk_is_not_an_absent_psk` → `left: Unset, right: Unreadable`.
+
+**Green.** `Err` classifies `Unreadable`; the client refuses that pass (no config built, no cleartext dial) and logs once per streak. `value()` returns `None` for both `Unset` and `Unreadable`, so no branch can hand a corrupt credential a cleartext config.
+
+**Verify.** 810 mobile lib tests pass; scoped clippy `-D warnings` clean; `rustfmt --edition 2024 --check` clean; `cargo check -p kasirmu-mobile` compiles the `cfg(not(test))` module. Citation gate: 0 findings.
+
+**Commit.** `3697ffc1e` — fix(mobile): refuse the LAN client's cleartext fallback on an unreadable PSK (4 files, +153/−12, two new files).
+
+**Correction to round 81's closing note.** That entry said `platform/sync/src/queue/appliers.rs:683` stays unchained pending a ruling. The register now records it **closed in `e7cbbeaf5`** by the writer-time rule this lane established: stamp at write time rather than chaining the event's backdated timestamp. My note was right about the shape it described and is superseded, not contradicted.
+
+**Next unit.** `OBS-LAN-PSK-WHITESPACE-01` is the natural follow-up — one shared classifier, both readers, two pins — and it is the only remaining disagreement between the desktop and tablet halves of this pair. Beyond it: `TOP-PIN-01` still needs the owner's ruling, and the desktop/mobile `commands/updater.rs` pair has not been read as twins.
+
+### Round 83 (executed 2026-12-22) — one LAN PSK classifier, and the updater pair that turned out not to exist
+
+**Harvest.** Two units ran in parallel. (a) `OBS-LAN-PSK-WHITESPACE-01` from round 82: the desktop filtered the stored LAN key with `!s.is_empty()` while the tablet filtered with `!s.trim().is_empty()`, so a blank key counted as protection on the server and as "not configured" on the client. (b) A delegated audit of the desktop/mobile `commands/updater.rs` "pair".
+
+**Red (a).** A shared classifier `Settings::lan_psk_state` was added in `platform/core/src/settings/typed.rs` with the desktop's semantics first (no trim, `Err` → `Unset`). Two of the three new pins failed: a whitespace-only key classified `Set`, and shaped-undecryptable bytes classified `Unset`.
+
+**Green (a).** `Err` → `LanPskState::Unreadable`, and blankness decided by trim. The desktop bind guard and the tablet client now call the same function; the tablet's local copy (`lan_psk.rs`, round 82) was deleted rather than kept as a second classifier, which is what made the divergence possible in the first place. A whitespace-only key now refuses an external bind (fail-closed) and never reaches the client.
+
+**Verify (a).** platform-core `--lib` **495 passed**; mobile `--lib` **807 passed**; `cargo clippy --all-targets -- -D warnings` clean on both; `cargo check` clean on `kasirmu-mobile` and `kasirmu-app` (both `cfg(not(test))` modules compile); `rustfmt` clean.
+
+**Commit (a).** `220c2698a` — fix(settings): one LAN PSK classifier so a blank key cannot count as protection (8 files, +96/−126; two deleted).
+
+**Citations the change moved.** Dropping 50 lines into `typed.rs` re-pointed five coordinates in the mixed-generation-read map (`platform/core/src/settings/tests.rs`), and repairing those exposed a second drift the ratchet would not have caught on its own: `keys.rs:345` still described the sync payload key as written "through a bare INSERT into the global identity database (queue.rs:397 -> daemon_tick.rs:292)" — a sink that no longer exists. Rewritten against the current path (`Settings::set_with_policy(.., IngestPolicy::RemoteSync)`, `platform/sync/src/queue.rs:489-498`), with the retired coordinates named so the next reader knows they were real once. `e0630755f` and `26a87c684`; gate **0 findings**.
+
+**Result (b) — the lead is closed by refutation.** There is no desktop `commands/updater.rs`; the desktop runs `tauri-plugin-updater` (pinned minisign key, `tauri.conf.json:74`). The tablet's in-tree updater verifies a SHA-256 taken from the manifest it just fetched — a corruption check, not an authenticity anchor. Recorded as `UPDR-TWIN-ASYMMETRY-01` with the reason it is not a vulnerability (Android signing continuity + strictly-newer gate) so nobody later reads the digest as a signature check.
+
+**Next unit.** `TOP-PIN-01` still needs the owner's ruling. Cheaper unread leads in the register: `TENANT-UNIQUE-01`, `MISC-TAXDIV-NEGATIVE`, and the advisory transaction census named at register :2238. The tablet updater's `.part` cleanup and `sync_all` gap (`UPDR-TWIN-ASYMMETRY-01`, durability row) is reachable in tests and is the smallest next Red.
+
+### Round 84 (executed 2026-12-22) — the tenant-scoping ruling gets an acceptance test, and three censuses come back clean
+
+**Harvest, in order, because the misses are part of the record.** (a) `MISC-TAXDIV-NEGATIVE`: census of every production `RoundingMode::divide` caller — exactly ONE (`crates/kasirmu-core/src/db/sales.rs:735`), fed by `compute_line_tax`, whose own caller validates `qty >= 0` and `unit_price >= 0` (`sales_tax.rs:411-424`) so the numerator is non-negative. No new finding; the observation's stated domain holds. (b) a possible negative-`rate_bps` panic in the inclusive divisor (`10_000 + rate_bps == 0` ⇒ integer divide by zero): closed on all three doors — authoring (`tax/rates.rs:58`), the core pull (`sync_pull.rs:447`), and the typed importer (`platform/sync/src/lib.rs:531`) all bound bps to `0..=MAX_TAX_RATE_BPS`. (c) `line_total` is stored from the caller verbatim with no `qty × unit` consistency check — by design, because a line discount legitimately makes them differ, and the discount door is authorized at the bridge (`pos/cart.rs:70`, `pos/checkout.rs:831` require `SALES_DISCOUNT`).
+
+**Unit landed: the ruling's missing test.** `TENANT-UNIQUE-01`'s owner ruling demands a per-tenant rebuild of six PG unique indexes and names the test gap explicitly — nothing ever put two tenants on one barcode or email, and the old assertion only checked an index EXISTS. The migration is still ask-first (§E6), so this round wrote its **acceptance test** instead: `pg_unique_indexes_follow_the_tenant_scoping_ruling` in `crates/kasirmu-core/src/migrations_tests.rs`, reading the generated `PG_INIT` (a multi-line-aware `pg_index_definition` helper, because two of the definitions wrap) and asserting the six per-tenant indexes carry `tenant_id` while the four global ones do not.
+
+**Red, measured.** Ignored so CI stays green, then run with `--ignored`: `0 passed; 1 failed` — `idx_users_email must be tenant-scoped after TENANT-UNIQUE-01 … Definition: CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email);`, the first of the six. Un-ignoring it is part of landing the migration, which is the owner's call.
+
+**Verify.** `cargo test -p kasirmu-core --lib` → **3775 passed, 0 failed, 1 ignored**; `cargo clippy -p kasirmu-core --all-targets -- -D warnings` clean; `rustfmt --edition 2024 --check` clean.
+
+**Commit.** `35219e35e` — test(core): pin the PG unique-index scoping the tenant ruling requires (+71).
+
+**Next unit.** The migration needs the owner's go (§E6), and `TOP-PIN-01` needs the same. Unread remainder: the tablet updater's durability gap (`flush` without `sync_all` before the rename, `let _ =` on every cleanup — reachable only by fault injection, so a weak Red) and the advisory transaction census at register :2238, which is the only named work item with a measurable deliverable that needs no ruling.
+
+### Round 95 (2026-12-22) — the gate suite, and the red it hid
+
+Hunt in the UI money path returned null (`parseMoneyInput` refuses ambiguous shapes rather than
+misreading them; `convertMinorUnits` is BigInt with explicit half-up). Fallback instrument: run every
+`scripts/verify/*.py` + `scripts/checks/*.py` with real exit codes. Five reds were invocation-only
+(`cargo` missing from PATH, missing `--range`, missing recorded command). The sixth was a real red —
+`verify-core-size.py`, +146 in the db budget — repaired by `f9e33440c` with a named attribution, and
+the limit of that attribution written into the file.
+
+Next unit: run the five invocation-red checkers exactly as `scripts/check.sh` invokes them, and either
+prove them green that way or record them as broken invocations — a checker that only works when a
+human types its arguments is a checker the CI lane is not running. Then take the next OPEN register
+entry with a reachable path.
+
+### Round 96 (2026-12-22) — the invocation reds were mine
+
+All five were correctly wired in `scripts/check.sh` with arguments my bare runs omitted; ten of twelve
+checker+self-test invocations are green, one was another lane's transient compile error, one needs a
+coverage report by design. The one real red — `verify-core-size.py` at +27 — was UNCOMMITTED db work
+(no commit since the raise), i.e. the ratchet measures the working tree.
+
+Next unit: hunt where the round-95/96 sweeps found no gate at all — the UI side has no equivalent of
+`check-write-transactions.py` or the core-size ratchet, and `ui/src/features/sales/payment/` is where
+money strings are parsed and rounded. Concretely: prove or refute that every `parseMinorUnits` call site
+passes a currency-derived exponent, then pick the first one that does not.
+
+### Round 97 (2026-12-22) — bill line tax was an even split
+
+`buildPreCheckoutBillReceipt` divided the tax by the line COUNT: wrong per line, and the column missed
+the printed total by the residue. Fixed in `26bedb384` with a largest-remainder allocator; both halves
+pinned from the rendered bill. Full UI suite 846 files / 13 482 passed.
+
+Next unit: the completed-sale receipt's POSITIONAL pairing (`completedSale?.lines?.[i]` against
+`cartLines[i]`, `completedSale.ts`) — a short or reordered read-back attaches one line's tax to another.
+Prove or refute that the read-back order is guaranteed to match the cart order; if it is not, make the
+pairing explicit rather than positional.
+
+### Round 98 (2026-12-22) — positional pairing verified, not a defect
+
+Chain traced end to end: `line_position = cart index + 1` (`foundation/src/sales.rs:186-195`), both
+readers order by it, `lineItemsInCartCurrency` does not sort, and the only sort in the file is the
+kitchen chit's course order. SKU-keying would be a regression (duplicate SKUs). Rationale recorded at the
+site; no behaviour change.
+
+Next unit: the tax column's OTHER half — a completed sale whose read-back has FEWER lines than the cart
+(a partially materialized sale). Today the trailing lines get no tax at all, so the printed column sums
+SHORT of the printed total without saying so. Either pin that degradation as a test or make the receipt
+state the shortfall.
+
+### Round 99 (2026-12-22) — the short read-back printed a short column
+
+All-or-nothing per-line tax in `buildCompletedSaleReceipt` (`38f615b64`): a read-back that covers fewer
+lines than the cart no longer prints a partial column. Red first, then the full UI suite green.
+
+Next unit: the same builder's `payments` are assembled by the CALLER (two sites in `PaymentModal.tsx`),
+and neither derives the printed change from the read-back. Check what a printed receipt shows when the
+tender was split — `change` is passed as `null` for gateway sales and computed by the caller for cash;
+whether that number can disagree with the sale's own `tendered_minor`/`total` is the question.
+
+### Round 100 (2026-12-22) — the printed cash line understated the tender
+
+`buildCompletedSaleReceipt` passed the applied amount through to a renderer that prints it above `CHANGE:`.
+Fixed in `75587bb60` by printing `amount + change`. Split rows untouched (they cannot produce change).
+
+Next unit: the receipt's `payments` are the only place the printed money can disagree with the sale. The
+next claim to test is the OTHER direction of the same arithmetic — a tender BELOW the total is refused by
+`sufficient` in the shell, but `buildCompletedSaleReceipt` accepts any payments it is handed, so a
+programming error that passes an under-total cash row prints a receipt that looks paid. Assert what the
+builder does with it, and decide whether it should refuse.
+
+### Round 101 (2026-12-22) — two trust boundaries in the completed receipt
+
+`RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01` and `RECEIPT-UNVERIFIED-PAYMENTS-01`, both OPEN and both pinned by
+characterisation (`completedSale.test.ts`, 26/26). Both need an input or a renderer field this builder does
+not have, so guessing was refused.
+
+Next unit: close the first one properly — thread `cartTaxExclusive` (already computed in
+`PosScreen.tsx:953` and `RetailPosScreen.tsx:1290`) through `PaymentModal` into
+`buildCompletedSaleReceipt`, then make the subtotal fallback mode-aware and flip the characterisation test
+into a real assertion.
+
+### Round 102 (2026-12-23) — the tax mode reaches the receipt
+
+`RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01` FIXED (`a1c30ddb0`): `cartTaxExclusive` threaded
+`PosScreen`/`RetailPosScreen` -> `PaymentModal` -> `buildCompletedSaleReceipt`, fallback now
+`total - tax` when exclusive. Full UI suite 846 files / 13 488 passed; three cross-file citations the
+edit displaced were re-pointed.
+
+Next unit: `RECEIPT-UNVERIFIED-PAYMENTS-01` is the last OPEN receipt finding. The piece it needs is a
+decision, not a mechanism: is a partially paid COMPLETED sale printable as-is (status quo), and if not,
+which field carries the shortfall — `outstandingBalance` already exists for pay-later. Ask, then build.
+
+### Round 103 (2026-12-23) — statutory rounding is display metadata
+
+`STATUTORY-ROUNDING-DECLARED-NOT-APPLIED-01` recorded OPEN with the counting evidence (profile field + parse +
+template map + receipt header vs ZERO reads in the renderer and no total adjustment). Also spawned
+`money-auditor` against `crates/kasirmu-core/src/db/**` allocation/proration arithmetic; its report lands as the
+next unit's input.
+
+Next unit: triage `money-auditor`'s suspects against the allocation invariants (parts sum to the whole, no float,
+guards judged on the written value), and take the first reachable one to a Red.
+
+### Round 104 — REFUND-SPEND-CONVERSION-WRAP-01 (fixed)
+
+A subagent's sweep of db allocation sites paid off where a heuristic had not: the defect was a sign flip
+inside a guard, not a missing guard. `as i64` on a prorated money quotient wrapped negative, turning
+`MAX(spend - x, 0)` into a credit. Fixed by clamping (`3541f325c`), pinned by a red-first test.
+
+Next unit: the auditor's second suspect (`refunds.rs:338-339`, the documented per-line `+1` tolerance) stays
+OUT of scope — it is documented as intentional and the sale-level bound caps it. The better follow-up is the
+same class elsewhere: grep every `as i64` / `as i32` on a value derived from a division, in `crates/`.
+
+### Round 105 — CLOUD-BOM-COST-NOT-FROZEN-01 (fixed), two twins recorded OPEN
+
+The PG-vs-SQLite sweep paid: a documented "mirrors the frozen cost snapshot" comment that had been half-true.
+Fixed with a batched BOM query and proven RED against the live dev Postgres. Two more divergences recorded OPEN
+(`CLOUD-SALE-VALIDATION-GAP-01`, `REPORT-DAY-BUCKET-DIVERGENCE-01`) because each ends in a policy decision.
+
+Next unit: the PG sale-cost lookup's remaining asymmetry — SQLite's `WHERE sku = ?1` has no tenant filter
+(`crates/kasirmu-core/src/db/sales.rs:237-240`) while PG filters by tenant (`pg/sales.rs:146-147`). On a file
+carrying two tenants' identical SKU the local terminal freezes the FIRST row's cost with no ORDER BY. That is a
+local defect to pin, and it is reachable only under the per-tenant unique rebuild.
+
+### Round 106 — SALE-COST-LOOKUP-IGNORES-TENANT-01 (fixed)
+
+The tenant was passed in and then ignored by the lookup. Fixed deterministically, RED first. The remaining
+open question in this family is the CLOUD side of the same value: PG has no tenant-filtered fallback for a
+legacy row, which is now a documented deliberate difference rather than an unexplained one.
+
+Next unit: the two OPEN twins from round 105 are policy calls, so take the next cheapest verifiable defect —
+the day-bucketing divergence's LOCAL half (does `reports/revenue.rs` handle a location with no offset, and does
+its `DATE(...)` agree with the sale's own `created_at` zone?). Pin whatever it does before touching the cloud.
+
+### Round 107 — EOD-HOURLY-COUNTS-VOIDS-01 (fixed), mixed-currency family recorded OPEN
+
+The subagent's report paid twice: one real predicate bug fixed with a RED test, and a whole family
+(`REPORT-MIXED-CURRENCY-SUMS-01`, 12 surfaces) captured with file:line instead of guessed at. Also learned that a
+pre-existing test had been pinning the bug — corrected in the same commit.
+
+Next unit: the cheapest member of the mixed-currency family to fix without a policy call is a PRINTED total that
+has no rate dependency — `SalesReportScreen.tsx:321-338` + `:170` can print one row per currency instead of
+summing, which is strictly more correct and needs no conversion decision.
+
+### Round 108 — REPORT-ROW-FORMAT-WORKSPACE-CURRENCY-01 (fixed)
+
+Fixed the exemplar of the mixed-currency family (row carries a currency, so no policy needed), with a real
+provider in the test and a proven RED. Remaining members of `REPORT-MIXED-CURRENCY-SUMS-01` are the ones that
+need a per-currency bucket or a conversion decision.
+
+Next unit: `SalesReportScreen.tsx:321-338` — the PRINTED report still sums every row into one `totalMinor` and
+stamps it with `revenueTotals[0].currency`. Unlike the cards, the print path takes a receipt body, so the fix is
+to print one line per currency (the receipt already renders arbitrary items) and total in the FIRST currency
+only when a single currency is present — the shape the printer can actually honour.
+
+### Round 109 — REPORT-PRINT-SUMMED-CURRENCIES-01 (fixed)
+
+Printed report now prints one sheet per currency. Remaining members of `REPORT-MIXED-CURRENCY-SUMS-01` are the
+on-screen ones (SalesReportScreen's headline, analytics cards, widgets) — each needs a bucket-or-convert decision.
+
+Next unit: `ui/src/features/reports/SalesReportScreen.tsx` itself still displays `revenueTotals[0]` as THE total
+while `multiCurrencyPeriod` is true (the screen knows, and the printout now disagrees with the screen). Decide
+whether the headline should show every currency's total as a row — that is a display change with a plain correct
+answer, no conversion needed.
+
+### Round 110 — REPORT-MIXED-CURRENCY-SUMS-01 (DashboardScreen member fixed)
+
+**Refuted first:** round 109's "next unit" note was wrong — `ui/src/features/reports/SalesReportScreen.tsx:601-603`
+already renders every currency joined by ` · ` when `multiCurrencyPeriod` is true (the delta chip is suppressed
+for multi-currency). No fix was needed there.
+
+**Fixed (`b9c8a10a2`):** the dashboard category donut. `CategoryBreakdownRow` carries `currency`
+(`ui/src/api/reports.ts:96-104`), yet `DashboardScreen.tsx:374` reduced every row into one `total`, shown in the
+centre with the workspace currency (`:388`) — IDR 100 000 + USD 5 000 rendered "Rp 105K" — and the
+selected-category percentage (`:575`) divided by that same mixed total (24.7% where the truth is 25%). Both now
+go through `ui/src/features/reports/dashboardCategoryTotals.ts` (`sumRowsByCurrency`, `joinPerCurrency`,
+`shareWithinCurrency`), with 6 tests including a discriminating case asserting the old denominator gives a
+different answer.
+
+Next unit: `REPORT-MIXED-CURRENCY-SUMS-01` still lists the analytics cards and widgets
+(`analytics-data.ts:643-647`, `RevenueCard.tsx:27,39`, `RevenueTrendChart.tsx:26`, `PaymentsCard.tsx:29`,
+`DailyTotalWidget.tsx:53,56`, `RevenueLineChartWidget.tsx:81-84,127-133`, `CategoryPieChartWidget.tsx:122-129`,
+`HourlyHeatmapWidget.tsx:124-131`, `analytics-data.ts:447-477`, `:669-694`, `DebtRemindersCard.tsx:93,108`) —
+each needs the bucket-or-convert ruling, which is the owner's. A non-money alternative for the next round: the
+`analytics-data.ts:669-694` AOV blends before `Math.round`, which is a pure double-rounding defect independent of
+the currency ruling (per-currency AOVs rounded, then averaged, ≠ the average rounded once).
+
+### Round 111 — REPORT-MIXED-CURRENCY-SUMS-01 (DailyTotalWidget member fixed)
+
+**Refuted first:** round 110's "next unit" (AOV double rounding at `analytics-data.ts:669-694`) does not exist —
+`loadAov` sums per raw `(bucket, currency)` key before rounding and returns `total_minor` / `total_orders` for
+the weighted KPI. Someone fixed it before me; the register entry should not be trusted as a to-do list without a read.
+
+**Fixed (`309f87d39`):** `DailyTotalWidget` — rows are one per sale with their own currency
+(`ui/src/api/sales.ts:897-904`); the widget reduced them into one number stamped with `summary[0].currency`.
+RED proof (render reverted in place) printed "Rp 105.000" for IDR 100 000 + USD 5 000. Now per currency via the
+shared `ui/src/utils/moneyByCurrency.ts` (which absorbed the round-110 helpers so the sales feature no longer
+imports from `features/reports`). Blank-currency rows are attributed to the day's first real code — the existing
+suite caught that skipping them silently dropped money.
+
+Next unit: the analytics cards still on the list (`PaymentsCard.tsx:29`, `RevenueLineChartWidget.tsx:81-84,127-133`,
+`CategoryPieChartWidget.tsx:122-129`, `HourlyHeatmapWidget.tsx:124-131`, `DebtRemindersCard.tsx:93,108`,
+`analytics-data.ts:447-477`) mostly need the bucket-or-convert ruling, BUT the ones that merely SUM rows already
+carrying a currency have the same plain answer as the last three rounds: group per currency and label each group.
+Triage each with one read: if the surface reduces `currency`-bearing rows, it is fixable without the ruling.
+
+### Round 112 — REPORT-MIXED-CURRENCY-SUMS-01 (DebtRemindersCard member fixed)
+
+Applied round 111's triage rule: `PaymentsCard.tsx:29` computes shares (`largestRemainderPcts`) over a mixed
+total — a different question from a displayed sum, stays on the ruling list. `DebtRemindersCard.tsx:93,108` was
+the plain case and is fixed (`41a00f3e5`): receivables and payables "Outstanding" are now one total per currency.
+RED proof by reverting the receivables render: `toContain('$')` failed against "Outstanding: Rp 105.000".
+
+Next unit: the AR/AP aging blocks behind the same card's exports. `DebtRemindersCard.tsx:136-150` formats
+`report.summary.totalOutstandingMinor` and per-bucket `totalMinor` with the workspace currency, and
+`ReceivableAgingBucket` (`ui/src/api/receivables.ts:111-118`) has no currency field — read
+`get_ar_aging_report` in `crates/kasirmu-core/src/db/receivables.rs` (or its report twin) to decide whether the
+buckets are already summed across currencies; if they are, the defect is in the SQL and the export is its first
+victim.
+
+### Round 113 — AR-AGING-MIXED-CURRENCY-01 (fixed, AR + AP)
+
+The backend half of round 112's lead. `get_ar_aging_report` and `get_ap_aging_report` grouped by customer/vendor
+only and summed `amount_minor - paid_minor` across currencies, stamping the total with the store default; one
+report-level `summary` bucket became one per currency, rows carry their own code, exports emit a `Currency` column
+and one TOTAL per currency. RED: dropping `r.currency` from GROUP BY gives `left: 1, right: 2`.
+Commit `236ddf373`; core lib 3805 passed; bridge/shells compile; IPC parity OK.
+
+Next unit: with the currency dimension now present on aging rows, the report has no on-screen consumer — the card
+only exports it. Two candidate next steps, both bounded: (a) the remaining `REPORT-MIXED-CURRENCY-SUMS-01`
+members that reduce currency-bearing rows (`RevenueLineChartWidget.tsx:81-84,127-133`,
+`CategoryPieChartWidget.tsx:122-129`, `HourlyHeatmapWidget.tsx:124-131`) fixed with the same per-currency grouping;
+(b) `analytics-data.ts:447-477` `heatTotals`, which sums per currency only for intensity (documented intentional)
+but feeds tooltips that show the mixed money — check whether the tooltip can show per-currency cells.
+
+### Round 114 — REPORT-MIXED-CURRENCY-SUMS-01 (CategoryPieChartWidget member fixed)
+
+`ui/src/features/sales/widgets/CategoryPieChartWidget.tsx` drew one donut over per-(category, currency) rows and
+formatted every slice in the workspace code. Now one donut per currency (each with its own formatter and a visible
+code label when there are several), via `groupRowsByCurrency` in `ui/src/utils/moneyByCurrency.ts`. RED by
+collapsing the grouping to one group: `to have a length of 2 but got 1`. Commit `8a004b685`.
+
+Next unit: the two remaining widgets on the list — `RevenueLineChartWidget.tsx:81-84,127-133` (a line chart whose
+y-axis formatter uses one currency) and `HourlyHeatmapWidget.tsx:124-131` (tooltips over `heatTotals`, which sums
+per currency only for intensity). The line chart has a plain answer in the same shape as this round (one series
+per currency); the heatmap needs a read of whether the tooltip money can be per-currency without changing the
+intensity normalization (`analytics-data.ts:447-477`, documented as intentional).
+
+### Round 115 — REPORT-MIXED-CURRENCY-SUMS-01 (RevenueLineChartWidget member fixed)
+
+Rows arrive per `(date, currency)`; the widget drew them as one series, so two currencies on one date produced two
+points under the same `MM-DD` label, both formatted in the workspace code. Now one series per currency (own
+formatter, own summary) and a per-currency header total. RED by collapsing the grouping: `to have a length of 2 but
+got 1`. Commit `b9d2441ab`.
+
+Also recorded `WIDGET-IDR-INTL-LABEL-01` NEW (not fixed): the canvas widgets format through `Intl('en')`, printing
+"IDR 100,000" where the rest of the app prints "Rp 100.000" — a presentation decision for the owner.
+
+Next unit: `HourlyHeatmapWidget.tsx:124-131`, now the last member on the list. It needs a read first: `heatTotals`
+(`analytics-data.ts:447-477`) deliberately sums per currency for the intensity normalisation (documented), so the
+question is only whether the tooltip's money can be per-currency without disturbing that normalisation — the same
+split between "geometry needs one number" and "label must not lie" that the pie widget forced.
+
+### Round 116 — REPORT-MIXED-CURRENCY-SUMS-01 (HourlyHeatmapWidget member fixed)
+
+Rows arrive per `(day, hour, currency)`; the widget keyed cells by day/hour, so a second currency in the same slot
+overwrote the first and the tooltip formatted the survivor in the workspace code. Now one grid per currency. RED by
+collapsing the grouping: `to have a length of 2 but got 1`. Commit `a67653df1`.
+
+The four sales-dashboard widgets (daily total, category pie, revenue line, hourly heatmap) are now all split per
+currency, each with a RED that fails when its split is removed.
+
+Next unit: the analytics *cards* feature, which is a different reader of the same family —
+`analytics-data.ts:447-477` (`heatTotals`, per-currency sums for intensity only) and `:643-647` (`loadRevenue`
+buckets by day across currencies before `RevenueCard`/`RevenueTrendChart` sum again). Read both before choosing:
+the intensity reduction may be correct as-is while the KPI that reads its total is not.
+
+## Round 117 — analytics revenue, per currency (`592823b25`, `82d6755cd`)
+
+**Fixed.** `loadRevenue` keeps `(key, currency)`; `RevenueCard` joins totals and withholds the delta when multi;
+`RevenueTrendChart` draws one line per currency and drops compare/area when multi. Separately, the two
+`AnalyticsScreen` fixtures that lacked `currency` (red since round 108) were repaired.
+
+**Proven.** RED by restoring `HEAD`'s loader; 77 + 107 tests green; typecheck and eslint clean.
+
+**Open.** The remaining `REPORT-MIXED-CURRENCY-SUMS-01` members (`heatTotals` at
+`ui/src/features/analytics/analytics-data.ts:447-477` and the AR/AP aging UI consumers) still mix; `loadAov`'s
+range totals were fixed in round 108 and are the model to copy.
+
+## Round 118 — heatmap cells per currency (`3906ee929`)
+
+**Fixed.** `HeatCell.totalsByCurrency`; `AnalyticsHeatmap` formats `fmtIn` per code in tooltips and insights;
+`minor` re-documented as the intensity basis. RED by reverting the formatter; 185 tests green, typecheck + eslint
+clean.
+
+**Lesson.** A doc comment that names the bug ("every key sums … the per-cell tooltips") plus a test that pins the
+sum is how an intentional-looking defect survives review. The comment was the confession; the test was the alibi.
+
+## Round 119 — payment mix per currency (`1a74f35ac`)
+
+**Fixed.** `PaymentsCard` groups rows per currency (`groupRowsByCurrency`): one bar, one legend, one 100 % each;
+KPI joined when multi; delta withheld. New `paymentsCardCurrency.test.tsx`; the screen's rounding test and its
+payment fixture carry `currency` now. RED: `expected [ 'IDR' ] to deeply equal [ 'USD', 'IDR' ]`; 109 tests green;
+typecheck + eslint clean.
+
+**Open.** `REPORT-MIXED-CURRENCY-SUMS-01` still names `analytics-data.ts:669-694` (read next) and
+`HOURLY-EXPORT-MIXED-CURRENCY-01` (`SalesByHourRow` has no currency — a shape change, backend).
+
+## Round 120 — AOV per currency (`c3ecfbd3c`)
+
+**Fixed.** `loadAov` keeps `(key, currency)`; `totalsByCurrency` is the new range basis; legacy totals are
+single-currency-only and `@deprecated`. `AovCard` joins per-currency averages, hides the delta when multi, and binds
+the chart/CSV to the primary code. New `aovCardCurrency.test.tsx`.
+
+**Proven.** RED at both levels (`value: 8571` for the loader; `'IDR 0…'` for the KPI); 187 tests green; typecheck and
+eslint clean.
+
+**Open.** Multi-series AOV chart (deferred: mounting N ECharts instances inside the card looped the screen suite);
+`HOURLY-EXPORT-MIXED-CURRENCY-01`; `SalesByHourRow` shape change.
+
+## Round 121 — hourly export per currency (`8befb9761`, `e7c34800f`)
+
+**Fixed.** `SalesByHourRow.currency` + `GROUP BY hour, currency`; EOD screen draws one strip per currency; print
+sheet one labelled block per currency (`printHourlyGroups`); CSV formats each row in its own code.
+
+**Proven.** Compile-RED on the old row, then 3806 core / 1628 bridge / 194 CLI tests green; UI RED by collapsing the
+grouping; 41 EOD tests green; typecheck + lint clean; IPC parity OK.
+
+**Note.** Rust rounds on this host need `/opt/homebrew/bin` and the toolchain bin on PATH for both `cargo` and the
+pre-commit hook.
+
+## Round 122 — fixture drift becomes a compile error (`a8fb8570b`)
+
+**Fixed (class, not instance).** `satisfies` on the analytics/EOD fixtures; `makeEodReport` now takes
+`Partial<EodReport>` over a `satisfies EodReport` base. Proven by removing `currency` from two fixtures →
+`TS2741 … required in type 'TopProductRow'` / `'SalesByHourRow'`; 150 tests green; typecheck + lint clean.
+
+**Recorded** as `FIXTURE-CURRENCY-DRIFT-01` in the register with all four incidents.
+
+## Round 123 — receipt preview rows vs subtotal (`4a07f0fa8`)
+
+**Fixed.** `computeReceiptPreview` sums the ROUNDED rows for the subtotal line (RED: `expected 98198 to be 98199` at
+11% PPN). 27 receiptLogic tests + 26 screen tests green; typecheck + lint clean.
+
+**Recorded** as `PREVIEW-ROWS-DO-NOT-ADD-UP-01`.
+
+## Round 124 — preview tax per line (`e3bae5483`), probe vs prose (`6bfcd1e9d`)
+
+**Fixed.** `computeReceiptPreview` extracts tax per line with the DB formula and derives rows as gross − tax; 11%
+total now 109.000 (was 109.001), truncate 9.908 (was 9.909). RED: `expected 10802 to be 10801`; 28 receiptLogic +
+69 combined suite tests green.
+
+**Also fixed.** The staff-line source probe no longer matches comments.
+
+## Round 125 — grouping toggle reaches the printer (`b8fc30246`)
+
+**Fixed.** Save writes `currency.thousands_separator` (dot for IDR / comma otherwise / none); initial state derives
+from `settings.store.thousandsSeparator`; cache only seeds when the store is silent. RED: the save never wrote the key.
+101 tests green; typecheck clean; exhaustive-deps gate at 0.
+
+## Round 126 — preview symbols from the printer's table (`58ece6135`)
+
+**Fixed (symbol half).** `receiptCurrencySymbol` mirrors `currency_symbol` (receipt.rs:403-421); parity test parses the
+Rust arms. 47 + 88 tests green; typecheck + lint clean.
+
+**Still open:** preview amounts are major units where the renderer uses minor (§3 of the round-124 audit entries).
+
+## Round 127 — preview amounts read as minor units (`b3173ec58`)
+
+**Fixed.** `formatPrice` divides by the currency exponent, prints the real fraction, and never shortens it below the printer's
+exponent. 135 receipt/screen/sidebar/settings tests green; typecheck + lint clean.
+
+**Still open:** `PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01` (sample cash < total) and the renderer's missing discount/service lines.
+
+## Round 128 — the sample bill is paid (`73c703072`)
+
+**Fixed.** `PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01`: cash 100.000 → 120.000, change 0 → 11.000, four assertions moved. 99 tests
+green; typecheck + lint clean.
+
+## Round 129 — uncounted count lines (`e083ffbc8`) + 11 queued findings
+
+**Fixed.** `STOCK-COUNT-UNCOUNTED-LINE-01`: completion skips `counted_qty = NULL` lines instead of forcing stock to their
+snapshot (RED pinned qty 7 -> 10). Core lib 3810 passed.
+
+**Queued from two subagent audits** (all with file:line chains): PO — receive skips line columns + DTO drops them; receive
+ignores the location picker; no status machine; free-text SKU; receive+payable unatomic. Cloud — sale reads unscoped under
+inert RLS; missing tenant claim becomes `"default"`; terminal hijack; Square webhook has no freshness check; rate limit
+keyed on XFF; read gate fails open.
+
+## Round 130 — receive writes the line columns (`cd1c5213b`)
+
+**Fixed.** `PO-RECEIVE-SKIPS-LINE-COLUMNS-01`: simple receive writes `received_qty=qty, damaged_qty=0`, returns the updated
+struct, and the DTO carries both fields (bridge test pins the JSON keys). Core 3811 + bridge 1637 passed.
+
+## Round 131 — received is terminal (`d70e1de62`)
+
+**Fixed.** `PO-NO-STATUS-MACHINE-01`: `update_po_status` refuses `-> received` (use the receive verb) and any move out of
+`received`; two RED tests pin the phantom receipt (stock unmoved, `received_date` NULL) and the double receipt (stock +4
+once, second receive refused). Core 3814 passed.
+
+**Still queued:** receive ignores the location picker; free-text SKU; receive+payable unatomic; the six cloud findings.
+
+## Round 132 — Square webhook freshness (`818bab213`)
+
+**Fixed.** `CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01`: ±300 s window, RFC 3339 parse, unparseable = reject. Two fixtures moved
+from a frozen date to `now`. Cloud suite 443 passed (+3 +2).
+
+**Cloud queue still open:** sale reads unscoped under inert RLS; missing tenant claim → `"default"`; terminal-hijack upsert;
+XFF-keyed mint throttle; read gate fails open.
+
+## Round 133 — terminal hijack closed (`e1271dd14`)
+
+**Fixed.** `CLOUD-TERMINAL-HIJACK-01` on both stores (SQLite + PG): ownership predicate in the upsert, 409 on a foreign id,
+same-tenant rotation preserved. API 393 + cloud 443 passed.
+
+## Round 134 — sale reads scoped by tenant (`d4ea3c0bf`)
+
+**Fixed.** `CLOUD-SALE-ID-UNSCOPED-01`: four statements gained `AND tenant_id = $n`. No offline RED (PG arm is
+DB-backed); API 393 + cloud 443 passed.
+
+## Round 135 — unforgeable rate-limit key (`9ccea4c98`)
+
+**Fixed.** `CLOUD-RATELIMIT-XFF-KEYED-01`: public `ConnectInfo` peer wins; forwarded hop only behind loopback/private peers;
+both servers install `ConnectInfo`. Cloud 445 + API 393 passed.
+
+## Round 136 — read-gate completeness detector (`1177bb82c`)
+
+**Added.** `every_get_route_is_gated_or_explicitly_public`: source-parsed completeness guard with a reasoned allowlist,
+mutation-proved. The absent-claims arm is documented as by-construction. API 394 passed.

@@ -1,6 +1,4 @@
 /*
-last audited (date unknown) by DSH-Agent
-crate: kasirmu-crypto | status: SAFE | lint: CLEAN
 findings: CryptoError marked #[non_exhaustive] per house convention; one .expect() in hmac_key documented as INVARIANT (32-byte HMAC key never empty, safe by construction); 0 unsafe blocks verified by source sweep; portable derivation is documented obfuscation (not confidentiality), master-key opt-in available via OZ_MASTER_KEY env; 196-line test suite covers all paths. No new defects found.
 next: none — crate is stable and well-tested | perf: N/A
 */
@@ -100,7 +98,7 @@ fn derive_key(domain: &[u8], machine_id: &str) -> [u8; 32] {
 /// database. It protects against opportunistic database inspection
 /// only — it is obfuscation, NOT confidentiality. Deployments that
 /// need real at-rest confidentiality set [`MASTER_KEY_ENV`] (`KASIRMU_MASTER_KEY`;
-/// the legacy `OZ_MASTER_KEY` is still read) — see [`derive_portable_key`];
+/// the legacy `OZ_MASTER_KEY` is still read) — see [`derive_static_key`];
 /// a keyring-backed master key was
 /// deliberately NOT adopted because it would break the documented
 /// cross-machine portability of these fields.

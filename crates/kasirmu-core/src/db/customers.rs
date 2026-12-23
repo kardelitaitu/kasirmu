@@ -47,30 +47,45 @@ fn normalise_contact_field(raw: Option<&str>, valid: impl Fn(&str) -> bool) -> O
     Some(trimmed.to_owned())
 }
 
+/// The `customers` columns every read door selects, in the one order
+/// [`row_to_customer`] expects.
+///
+/// Four doors used to repeat this list AND the fifteen-line mapping closure below
+/// (`list_customers`, `list_customers_for_store`, `search_customers`, `get_customer`).
+/// The copies agreed, but they were four places to forget a new column — the same
+/// duplication shape the assignment INSERT had.
+const CUSTOMER_COLUMNS: &str = "id, name, email, phone, loyalty_points, total_spent_minor, \
+     currency, notes, created_at, updated_at";
+
+/// Map one `customers` row to a [`Customer`], shared by every read door.
+///
+/// `email`/`phone` are stored as free text and projected through [`Email`]/[`Phone`],
+/// so a value that stopped parsing reads as absent rather than failing the whole list —
+/// the contract [`normalise_contact_field`] documents on the write side.
+fn row_to_customer(row: &rusqlite::Row<'_>) -> rusqlite::Result<Customer> {
+    let email_raw: Option<String> = row.get("email")?;
+    let phone_raw: Option<String> = row.get("phone")?;
+    Ok(Customer {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        email: email_raw.and_then(|s| Email::new(&s).ok()),
+        phone: phone_raw.and_then(|s| Phone::new(&s).ok()),
+        loyalty_points: row.get("loyalty_points")?,
+        total_spent_minor: row.get("total_spent_minor")?,
+        currency: row.get("currency")?,
+        notes: row.get("notes")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
 impl Store<'_> {
     /// List all customers, ordered by name.
     pub fn list_customers(&self) -> Result<Vec<Customer>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency,
-                    notes, created_at, updated_at
-             FROM customers ORDER BY name",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            let email_raw: Option<String> = row.get("email")?;
-            let phone_raw: Option<String> = row.get("phone")?;
-            Ok(Customer {
-                id: row.get("id")?,
-                name: row.get("name")?,
-                email: email_raw.and_then(|s| Email::new(&s).ok()),
-                phone: phone_raw.and_then(|s| Phone::new(&s).ok()),
-                loyalty_points: row.get("loyalty_points")?,
-                total_spent_minor: row.get("total_spent_minor")?,
-                currency: row.get("currency")?,
-                notes: row.get("notes")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        })?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {CUSTOMER_COLUMNS} FROM customers ORDER BY name"
+        ))?;
+        let rows = stmt.query_map([], row_to_customer)?;
         rows.map(|r| Ok(r?)).collect()
     }
 
@@ -83,29 +98,12 @@ impl Store<'_> {
     /// the global list; it is the enforcement surface for shared/cloud
     /// databases where `store_id` is the soft-scoping column.
     pub fn list_customers_for_store(&self, store_id: &str) -> Result<Vec<Customer>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency,
-                    notes, created_at, updated_at
-             FROM customers
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {CUSTOMER_COLUMNS} FROM customers
              WHERE store_id IS NULL OR store_id = ?1
-             ORDER BY name",
-        )?;
-        let rows = stmt.query_map(params![store_id], |row| {
-            let email_raw: Option<String> = row.get("email")?;
-            let phone_raw: Option<String> = row.get("phone")?;
-            Ok(Customer {
-                id: row.get("id")?,
-                name: row.get("name")?,
-                email: email_raw.and_then(|s| Email::new(&s).ok()),
-                phone: phone_raw.and_then(|s| Phone::new(&s).ok()),
-                loyalty_points: row.get("loyalty_points")?,
-                total_spent_minor: row.get("total_spent_minor")?,
-                currency: row.get("currency")?,
-                notes: row.get("notes")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        })?;
+             ORDER BY name"
+        ))?;
+        let rows = stmt.query_map(params![store_id], row_to_customer)?;
         rows.map(|r| Ok(r?)).collect()
     }
 
@@ -142,26 +140,10 @@ impl Store<'_> {
         )?;
 
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency,
-                    notes, created_at, updated_at
+            "SELECT {CUSTOMER_COLUMNS}
              FROM customers WHERE {filter} ORDER BY name LIMIT ?2 OFFSET ?3"
         ))?;
-        let rows = stmt.query_map(params![pattern, bounded, offset], |row| {
-            let email_raw: Option<String> = row.get("email")?;
-            let phone_raw: Option<String> = row.get("phone")?;
-            Ok(Customer {
-                id: row.get("id")?,
-                name: row.get("name")?,
-                email: email_raw.and_then(|s| Email::new(&s).ok()),
-                phone: phone_raw.and_then(|s| Phone::new(&s).ok()),
-                loyalty_points: row.get("loyalty_points")?,
-                total_spent_minor: row.get("total_spent_minor")?,
-                currency: row.get("currency")?,
-                notes: row.get("notes")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        })?;
+        let rows = stmt.query_map(params![pattern, bounded, offset], row_to_customer)?;
         let items = rows
             .map(|r| Ok(r?))
             .collect::<Result<Vec<_>, CoreError>>()?;
@@ -170,27 +152,10 @@ impl Store<'_> {
 
     /// Look up a single customer by id.
     pub fn get_customer(&self, id: &str) -> Result<Option<Customer>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency,
-                    notes, created_at, updated_at
-             FROM customers WHERE id = ?1",
-        )?;
-        let result = stmt.query_row(params![id], |row| {
-            let email_raw: Option<String> = row.get("email")?;
-            let phone_raw: Option<String> = row.get("phone")?;
-            Ok(Customer {
-                id: row.get("id")?,
-                name: row.get("name")?,
-                email: email_raw.and_then(|s| Email::new(&s).ok()),
-                phone: phone_raw.and_then(|s| Phone::new(&s).ok()),
-                loyalty_points: row.get("loyalty_points")?,
-                total_spent_minor: row.get("total_spent_minor")?,
-                currency: row.get("currency")?,
-                notes: row.get("notes")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        });
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {CUSTOMER_COLUMNS} FROM customers WHERE id = ?1"
+        ))?;
+        let result = stmt.query_row(params![id], row_to_customer);
         match result {
             Ok(c) => Ok(Some(c)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),

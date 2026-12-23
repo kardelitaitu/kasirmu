@@ -618,16 +618,28 @@ fn recovery_pre_restore_snapshot_carries_uncheckpointed_wal_frames() {
     live_db(&candidate, "candidate");
 
     // Reproduce the crash state: WAL mode, auto-checkpoint off, one commit that
-    // only the sidecar holds. The connection stays open, as a dying process
-    // leaves the main file and the -wal on disk together.
-    let wal_conn = Connection::open(&live).unwrap();
-    wal_conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-    wal_conn
-        .pragma_update(None, "wal_autocheckpoint", 0)
-        .unwrap();
-    Store::new(&wal_conn)
-        .set_setting("restore.latest", "uncheckpointed")
-        .unwrap();
+    // only the sidecar holds. The connection is then closed with NO_CKPT_ON_CLOSE
+    // so the uncheckpointed frames stay in the -wal sidecar; a crashed process
+    // releases its file handles too, so the restore can remove the sidecar.
+    // Holding the connection open here made `restore_from` fail on Windows
+    // (os error 32 deleting a file another handle had open), where macOS's
+    // unlink of an open file hid the defect.
+    {
+        let wal_conn = Connection::open(&live).unwrap();
+        wal_conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        wal_conn
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .unwrap();
+        wal_conn
+            .set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .unwrap();
+        Store::new(&wal_conn)
+            .set_setting("restore.latest", "uncheckpointed")
+            .unwrap();
+    }
 
     let wal = sidecar_path(&live, "-wal");
     assert!(
@@ -671,4 +683,83 @@ fn recovery_snapshot_of_an_unreadable_live_file_keeps_its_bytes() {
         std::fs::read(&live).unwrap(),
         "an unreadable live database must be preserved byte for byte"
     );
+}
+
+// ── candidate and destination are the same FILE, not the same string ──
+
+/// `live.db` and `./live.db` name one file. The old guard compared the two
+/// strings, let the restore proceed, and the restore then snapshotted the live
+/// database, deleted the sidecars running its uncheckpointed commits, and
+/// renamed a copy of the live file over itself.
+#[test]
+fn recovery_refuses_a_candidate_that_is_an_alias_of_the_live_database() {
+    let scratch = Scratch::new("alias-candidate");
+    let live = scratch.join("live.db");
+    live_db(&live, "live");
+    let before = sha256(&live);
+
+    let alias = live.parent().unwrap().join(".").join("live.db");
+    let err = restore_from(&alias, &live)
+        .expect_err("an alias of the live database must be refused as a candidate");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("same file"),
+        "the refusal must name the real cause: {msg}"
+    );
+    assert_eq!(
+        sha256(&live),
+        before,
+        "the live database must be byte-identical after the refusal"
+    );
+    assert!(
+        !pre_restore_snapshot_path(&live).exists(),
+        "a refused restore must not leave a pre-restore snapshot behind"
+    );
+}
+
+/// A destination spelled relative to the candidate's directory is the same
+/// mistake in the other direction.
+#[test]
+fn recovery_refuses_a_destination_spelled_differently_from_the_same_file() {
+    let scratch = Scratch::new("alias-destination");
+    let live = scratch.join("live.db");
+    live_db(&live, "live");
+    let before = sha256(&live);
+
+    let alias = live.parent().unwrap().join(".").join("live.db");
+    let err =
+        restore_from(&live, &alias).expect_err("an alias destination is still the live database");
+    assert!(err.to_string().contains("same file"), "{err}");
+    assert_eq!(sha256(&live), before);
+    assert!(!pre_restore_snapshot_path(&live).exists());
+}
+
+// ── a successful restore leaves no staged-file debris behind ────────────
+
+/// The verify step opens a staged/stretched file read-only in WAL mode, which
+/// creates `<path>-shm` and `<path>-wal` beside it. Renaming only the main file
+/// into place left those sidecars behind, so every successful restore left
+/// `.restore-<uuid>-shm` / `.pre-restore.db.tmp-<uuid>-shm` debris — for a
+/// one-shot recovery command that is surprising, and it grows with each run.
+#[test]
+fn recovery_successful_restore_leaves_no_staged_or_snapshot_sidecars() {
+    let scratch = Scratch::new("no-debris");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&live, "live");
+    live_db(&candidate, "candidate");
+
+    restore_from(&candidate, &live).unwrap();
+    assert_eq!(marker(&live), "candidate");
+
+    let leftovers: Vec<String> = std::fs::read_dir(scratch.0.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp-") || name.contains(".restore-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "a successful restore must leave no staged-file debris behind: {leftovers:?}"
+    );
+    assert!(pre_restore_snapshot_path(&live).is_file());
 }

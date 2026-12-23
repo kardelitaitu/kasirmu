@@ -96,7 +96,7 @@ async fn scope_target_exists(
     let exists: bool = tx
         .query_one(&sql, &[&target, &tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
         .get(0);
     Ok(exists)
 }
@@ -129,7 +129,7 @@ async fn clear_tier_default(
                 .await
         }
     }
-    .map_err(|e| PgError::Db(e.to_string()))?;
+    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(())
 }
 
@@ -304,16 +304,19 @@ pub async fn create_tax_rate_scoped(
 ) -> Result<TaxRate, PgError> {
     validate_tax_rate_identity(name, rate_bps)?;
 
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope this transaction to the tenant (LOCAL, auto-resets on commit).
     let guc_sql = "SELECT set_config($1, $2, true)";
     tx.execute(guc_sql, &[&"oz.tenant_id", &tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     if !scope_target_exists(&tx, tenant_id, &write.scope).await? {
         return Err(unknown_scope_target(&write.scope));
@@ -354,12 +357,14 @@ pub async fn create_tax_rate_scoped(
         if is_fk_violation(&e) {
             return Err(unknown_scope_target(&write.scope));
         }
-        return Err(PgError::Db(e.to_string()));
+        return Err(PgError::Db(crate::pg::error::db_detail(&e)));
     }
 
     bump_snapshot_version(&tx, tenant_id).await?;
 
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     Ok(TaxRate {
         id,
@@ -395,22 +400,25 @@ pub async fn update_tax_rate_scoped(
 ) -> Result<TaxRate, PgError> {
     validate_tax_rate_identity(name, rate_bps)?;
 
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let guc_sql = "SELECT set_config($1, $2, true)";
     tx.execute(guc_sql, &[&"oz.tenant_id", &tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     let find_sql =
         "SELECT created_at FROM tax_rates WHERE id = $1 AND tenant_id = $2 AND is_active = 1";
     let created_at: Option<String> = tx
         .query_opt(find_sql, &[&id, &tenant_id])
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
         .map(|row| row.get("created_at"));
     let Some(created_at) = created_at else {
         return Err(PgError::NotFound);
@@ -453,12 +461,14 @@ pub async fn update_tax_rate_scoped(
         if is_fk_violation(&e) {
             return Err(unknown_scope_target(&write.scope));
         }
-        return Err(PgError::Db(e.to_string()));
+        return Err(PgError::Db(crate::pg::error::db_detail(&e)));
     }
 
     bump_snapshot_version(&tx, tenant_id).await?;
 
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     Ok(TaxRate {
         id: id.to_owned(),

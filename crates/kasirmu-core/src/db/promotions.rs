@@ -20,7 +20,7 @@ use super::Store;
 /// update — the previous create-only, name-only asymmetry was COR-12
 /// class). Rules (PROMO-8):
 /// - `name` must not be blank; `promo_type` must parse as a
-///   [`PromotionType`]
+///   [`crate::promotion::PromotionType`]
 /// - `value_minor` must not be negative; for `percentage` and
 ///   `buy_x_get_y` it is a percent and must be `1..=100`
 /// - `min_order_minor` must not be negative
@@ -196,10 +196,44 @@ impl Store<'_> {
     }
 
     /// Delete a promotion by id.
+    ///
+    /// An APPLIED promotion is refused as a validation: `promotion_applications`
+    /// carries `REFERENCES promotions(id)` with RESTRICT semantics, so the raw delete
+    /// surfaced as `database error: FOREIGN KEY constraint failed` — a driver string that
+    /// named neither the entity nor the way out. The check is a count, and the delete is
+    /// still guarded by the constraint for the race (an application inserted between the
+    /// two statements arrives as a constraint failure and is mapped to the same refusal).
     pub fn delete_promotion(&self, id: &str) -> Result<(), CoreError> {
+        let applications: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM promotion_applications WHERE promotion_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if applications > 0 {
+            return Err(CoreError::Validation {
+                field: "id",
+                message: format!(
+                    "promotion '{id}' is applied to {applications} sale(s); deactivate it \
+                     instead of deleting, so those sales keep their discount history"
+                ),
+            });
+        }
         let rows = self
             .conn
-            .execute("DELETE FROM promotions WHERE id = ?1", params![id])?;
+            .execute("DELETE FROM promotions WHERE id = ?1", params![id])
+            .map_err(|e| match e {
+                rusqlite::Error::SqliteFailure(err, _)
+                    if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    CoreError::Validation {
+                        field: "id",
+                        message: format!(
+                            "promotion '{id}' is applied to a sale; deactivate it instead of deleting"
+                        ),
+                    }
+                }
+                other => CoreError::from(other),
+            })?;
         if rows == 0 {
             return Err(CoreError::NotFound {
                 entity: "promotion",
@@ -309,9 +343,15 @@ impl Store<'_> {
         };
 
         let tx = self.conn.unchecked_transaction()?;
+        // PROMO-ZERO-APPLICATION-CONSUMES-SLOT-01. A cart that does not satisfy the promotion
+        // yet (below `min_qty`, below `min_order_minor`, wrong category) records a 0-worth
+        // application, and counting it marks the promotion applied — the retry that WOULD have
+        // applied is then refused as a duplicate, so the discount is lost for the life of the
+        // sale. Only a discount that moved the total claims the once-per-sale slot; the 0 row
+        // stays on the sale as history.
         let dup: i64 = tx.query_row(
             "SELECT COUNT(*) FROM promotion_applications
-             WHERE sale_id = ?1 AND promotion_id = ?2",
+             WHERE sale_id = ?1 AND promotion_id = ?2 AND discount_minor > 0",
             params![app.sale_id, app.promotion_id],
             |r| r.get(0),
         )?;

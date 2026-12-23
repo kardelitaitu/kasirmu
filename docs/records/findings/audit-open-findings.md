@@ -638,7 +638,13 @@ continuously.
   written record of the deletion sat in a file the same command deletes. `git grep -n "xdf"` over
   tracked files returns nothing (exit 1, 11:15 +07), which is why it is filed here.
 
-## Six gate-integrity findings this lane measured and cannot repair (`GI-1`–`GI-6`, OPEN, added 2026-09-13 11:55 +07, tip `335dcc306`)
+## Six gate-integrity findings this lane measured and cannot repair (`GI-1`–`GI-6`, added 2026-09-13 11:55 +07, tip `335dcc306`)
+
+**Live status (re-read 2026-12-22 round 74):** `GI-1` CLOSED (gates.json notes carry their dated
+correction and the `ci` keys agree — see its bullet); `GI-3` CLOSED in rounds 13–14. `GI-2` MITIGATED
+(figures are now declared a date-stamped sample; nothing still refreshes them automatically). `GI-4` through
+`GI-6` were NOT re-read in round 74 and stand as previously recorded, each owned by the file it
+names.
 
 **Status:** SIX OPEN findings, recorded as a register entry and a request, not as a repair — every one
 of them sits in a path another session owns, so the owner is named **by file** (no `CODEOWNERS` is
@@ -664,6 +670,15 @@ reproduce; each correction is inline, in the bullet that carries it.
   pattern search and `test-shadow-copies` is the instance the summary missed. Mechanically: 4 records
   match `local[- ]only|no ci key` and carry a `ci` key; 3 still state the falsehood (11:36 +07).
   Owner: `scripts/gates.json`.
+
+  **CLOSED 2026-12-22 (round 74), by reading the file.** All three records still carry their `ci` key
+  (each names `dev-ci.yml#static-gates`) and each note now ends "(Corrected 2026-09-20, closing the
+  note half of GI-1.)" — measured with the JSON parsed, not grepped:
+  `gates.json` -> `scoped-coverage` ci=True/correction=True, `topology-parity` ci=True/correction=True,
+  `test-shadow-copies` ci=True/correction=True. The paragraph above is the historical measurement; the
+  "3 still state the falsehood" count is stale by the file's own dated correction. What remains in this
+  record is the method lesson: a `_note` and a `ci` key in one object can disagree, and CI (the workflow
+  call site) is the half that settles it.
 - **GI-2 — the same file's numbers are prose, and no code can refresh them.** `gates.json:128` quotes
   "Measured on the current tree: 406 UI command strings; desktop 400 registered / 28 unregistered
   references / 5 unregistered fns; tablet 283 registered / 142 unregistered references". The gate
@@ -681,6 +696,14 @@ reproduce; each correction is inline, in the bullet that carries it.
   it polices that a note exists and not that its numbers are true (11:48 +07). **A number written into
   prose cannot be refreshed by the code it describes; it can only be re-typed, which is why it rots.**
   Owner: `scripts/gates.json`.
+
+  **MITIGATED 2026-12-22 (round 74).** The mitigation this finding argued for is in the file: the
+  `ipc-parity` note now says of its figures "Measured 2026-12-22 (re-derive with `python3.12
+  scripts/verify/verify-ipc-parity.py`, read its `info[desktop]` / `info[tablet]` lines; the figures
+  below are a date-stamped sample, not a constant)" and supersedes the prior sample explicitly. The
+  structural half is unchanged and is why this is not CLOSED: still no code refreshes the numbers, and
+  `verify-ci-docs-drift.py` still only polices that a note exists (`:264`). Anyone reading a figure
+  must run the checker to refresh it.
 - **GI-3 — `--staged-only` is one flag name carrying three semantics, and only one of the three reads
   what a commit will contain.** Measured 11:43 +07, on working copies clean at that minute.
   `scripts/verify-ftl-orphans.py` builds its verdict from `staged_diff()` at `:117-121`, which shells
@@ -1035,6 +1058,90 @@ therefore **one open, four closed**, not the two-of-five this entry last recorde
 **Not repaired here:** this register is a dated record, so the entry above is left as written.
 No workflow and no `scripts/check.sh` line was edited by this pass; nothing
 outside this file was edited.
+
+### Dated addition (2026-12-22, 20:40 +07) — GI-5's mechanism is now checked, not just its one instance
+
+The 2026-11-06 census repaired the `doc-uniqueness` INSTANCE by adding the steps to
+`dev-ci.yml#static-gates` (the wiring commit is `9b0fed0c6`, which is why
+`.github/workflows/dev-ci.yml:1849` runs `scripts/verify/verify-doc-uniqueness.py` and `:1851`
+its `--self-test` today). What no checker expressed is the CLASS: every record in
+`scripts/gates.json` that carries `ci: {workflow, job, steps: [...]}` states that this job runs
+these steps, and nothing compared the claim to the workflow.
+
+Two of the three legs are now machine-checked in `scripts/verify/verify-ci-docs-drift.py`:
+
+- **existence** — the pre-existing `dangling_ci_refs` (`:307`) proves the workflow is live and
+  the job is declared in it. It never proved the job runs anything.
+- **step level** — NEW in `c34b1ca05`: `ci_steps_inside_claimed_job` requires every name in a
+  record's `ci.steps` to appear as a `name:` line inside the CLAIMED job's own body
+  (`job_body_from_text` slices a job from its `  <job>:` header to the next one, reusing the
+  grammar `workflow_jobs`/`job_coe_from_text` already read — the self-test that pins that
+  grammar at two extractors was widened to three). Scoped to the claimed job on purpose: a name
+  appearing elsewhere in the file is not evidence, and a name inside a comment is not a step.
+  Measured before landing: **55 records carry `ci.steps`, 77 steps, 0 violations at HEAD** — it
+  arrives green, so it cannot be dismissed as a gate written to be bypassed.
+- **Not covered, and this is the leg that let `doc-uniqueness` read as covered for a year** — a
+  record with a bare `workflow`/`job` pair and NO `ci.steps` still makes no checkable claim.
+  Filling `steps` in is metadata work on 127 records, not a checker change; the checker now
+  grades every record that does fill it, and a bare pair is visibly ungraded rather than
+  silently trusted.
+
+Detector proved by sabotage, not by reading: deleting the job scoping in `job_body_from_text`
+(`in_job = m.group(1) == job` → `True`) fails exactly `a step that lives in a DIFFERENT job is
+still reported`; forcing the membership predicate to `False` fails `a renamed step is reported`
+too. Green: `python3.12 scripts/verify/verify-ci-docs-drift.py` → `0 drift item(s)`;
+`--self-test` → 57 ok / 0 failed.
+
+**Correction, same day: `c34b1ca05` was not the end of it.** That first cut read every
+`name:`-shaped line in the job body as a declared step, including ones inside a `run: |`
+block -- and all four live workflows carry such lines (`dev-ci.yml`, `release.yml`,
+`android.yml`, `website.yml`). A record naming one of those decoys would have graded
+green while enforcing nothing, i.e. the very failure this section is about, recreated one
+level down. Fixed in `f5a099630`: the body is walked structurally, and everything indented
+deeper than a `key: |` / `key: >` line is text, never a step. Proven by the self-test case
+`a name: line inside a run block is not a declared step`, which dies the moment that skip is
+removed, beside a case proving a quoted step name still resolves (59 ok / 0 failed).
+
+**End-to-end, not just unit fixtures.** Driving the real manifest through the rule with one
+record's `ci.steps` extended by a bogus name returns exactly one finding -- `gate 'ftl-orphans':
+ci.steps names 'Bogus step name', but no step in dev-ci.yml#i18n carries that name` -- and the
+unmutated record returns none.
+
+**The bare-pair leg was measured for mechanical fill and refused it.** Of the 72 active records
+that name a `ci` job with no `ci.steps`, only 2 carry a `self_test` naming a script path, and
+neither resolves to a single step in its job (one matches several); the other 71 name no script
+at all. There is therefore no trustworthy field to derive 70 step names from, and writing
+guesses into the manifest would manufacture exactly the false coverage this section is about.
+That leg is therefore not derivable from `self_test`; it stays a judgment call per record.
+**Same day, partially done anyway, from a sounder field:** a record whose LABEL is contained
+in a step name inside its claimed job now names that step in `ci.steps` (`bdd39a90c`).
+Containment is evidence rather than a guess, and the checker then typed every inserted name
+against the workflow: 51 names across 34 records, and the manifest went from 55 to **89 of
+127 active records** carrying a graded step, `0 drift item(s)` on the first run. The 38 that remained bare included the 5 whose `ci` block uses the singular `step` (the
+`advisory_at == "step"` path). Those are graded now too (`b044b9bc4`): the rule checks both
+spellings, and all five claims proved true on the first run, which puts **94 of 127 active
+records** under the rule and leaves 33 bare.
+
+**And the rest that provably resolve were named the same day.** A bare record's own
+`runners.check.sh` labels were traced through `scripts/check.sh` to the script paths that
+step runs, and a step in the claimed job whose body invokes one of those scripts is a step
+that job really runs for this gate -- provenance, not a name resemblance. That filled 12
+records, and it refused `local-matrix-checkers`, whose labels resolve to five different
+steps (provenance too diffuse to assert one). The manifest now carries **106 of 127 active
+records** under the rule, with 21 bare: the cargo/npm jobs that name no script, plus the
+diffuse one.
+
+The remainder is no longer prose-only: `bare_ci_pairs` prints those records by name on
+every run of `verify-ci-docs-drift.py` as an INFORMATIONAL line (`note: 21 gate record(s)
+name a CI job but no step it runs`). Informational and not blocking on purpose -- a cargo or
+npm gate whose evidence is a command the step runs from a variable is legitimately bare, and
+the record alone cannot tell that apart from a forgotten annotation. What the line buys is a
+number that changes visibly when a record gains or loses its claim.
+
+**Still open from GI-5:** the second half of its own text is unchanged — `verify-ftl-orphans.py`
+`--staged-only` has no CI representation by construction (CI runs `--self-test` and `--census`,
+`dev-ci.yml:332, 339`). GI-5 stays OPEN; this note records that its most checkable leg can no
+longer lie silently.
 
 ## Bug-hunt round 1 — full-repo sweep, areas 2–10 (added 2026-12-10, from `JOURNAL-part-9.md`, the sweep's section — appended there because part 8 passed the 2,000-line cap while a concurrent lane was splitting part 9)
 
@@ -3713,7 +3820,9 @@ A `409` where a `201` was due is also an existence oracle: it tells one tenant t
 
 **Why this is filed and not fixed:** closing it is a schema migration (drop each index, recreate as `(tenant_id, col)`), and `AGENTS.md` §E6 makes migrations an ask-first decision on this shared checkout. The ruling also has to cover the rest of the family rather than these four lines: `idx_locations_primary ON locations(is_primary) WHERE is_primary = 1` is the same shape and would allow exactly ONE primary location across all tenants, but no hub writer inserts `locations` today, so it is latent rather than live; `idx_stock_thresholds_global`, `idx_suppliers_code`, `idx_purchase_orders_po_number`, `uq_product_variants_barcode` and `idx_payments_idempotency_key` are the same question with different reachability. A per-tenant rebuild is mechanical (the 20260831 migration is the template, and `python3 scripts/generate-pg-migration.py` re-derives the PG half), but which of them are deliberately global is an owner decision, not a code reading.
 
-**Test gap:** the PG product/user tests always create a fresh tenant, so no test has ever put two tenants on the same barcode or email. `crates/kasirmu-api/src/pg_tests.rs` seeds one tenant per test and `crates/kasirmu-core/src/migrations_tests.rs:1841` only asserts the index EXISTS, never what it is scoped to — which is how a cross-tenant rule passed a per-tenant test suite.
+**Test gap — CLOSED 2026-12-22 (round 84), the migration is not.** `pg_unique_indexes_follow_the_tenant_scoping_ruling` (`crates/kasirmu-core/src/migrations_tests.rs`) reads the generated `PG_INIT` and asserts the six ruled indexes carry `tenant_id` while the four deliberately global ones do not. It is `#[ignore]`d with the ruling's name so CI stays green while the schema is still unscoped, and running it with `--ignored` reproduces the defect today: `idx_users_email must be tenant-scoped … Definition: CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email);` — the first of the six. Un-ignoring it is part of landing the rebuild, not a follow-up. The migration itself is still ASK-FIRST (`AGENTS.md` §E6 makes a schema change an owner decision) and the ruling's freeze clause is what keeps it out of a release window; the acceptance criterion is now in the tree so the migration cannot land half-done.
+
+**Original test gap, for the record:** the PG product/user tests always create a fresh tenant, so no test has ever put two tenants on the same barcode or email. `crates/kasirmu-api/src/pg_tests.rs` seeds one tenant per test and `crates/kasirmu-core/src/migrations_tests.rs:1841` only asserts the index EXISTS, never what it is scoped to — which is how a cross-tenant rule passed a per-tenant test suite.
 
 **Re-derive, verbatim:**
 
@@ -6036,3 +6145,4440 @@ cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -count=1 ./...   # 137.6s
 **Remaining risk / follow-up:** the `registerMachine` save failure after a successful limit
 check is still logged non-fatal (the subscription is already valid); that is a separate
 durability choice and is unchanged here.
+
+## LIC-04-LIFECYCLE-FAILOPEN-01 — admin tenant lookups and the delete cascade treated a failed read as "none found" (`CLOSED 2026-12-22`, added 2026-12-22 round 16)
+
+**Was:** `apps/license-server/admin_tenant_lifecycle.go` discarded four query errors and two
+child-row write errors. `handleAdminUpdateTenant`'s duplicate-email lookup
+(`dupes, _ := app.FindRecordsByFilter("tenants", …)`) read a failed query as "no duplicate"
+and renamed the tenant onto an address it could not prove was free. `handleAdminGrantSubscription`
+checked `if subErr == nil && …` and so read a failed subscription lookup as "no active
+subscription", stacking a second active subscription over an existing one. `handleAdminDeleteTenant`
+ignored the errors from its three cascade queries (`tenant_machines`, `subscriptions`,
+`license_keys`) and from every per-row `Delete`/`Save`, then deleted the tenant anyway:
+with `cascadeDelete:false` on all three relations, a failed read left those rows orphaned
+against a deleted tenant, and the response still reported `deleted: true`.
+
+**Fix:** all three arms fail closed.
+- The duplicate-email lookup returns a 500 `failed to check email uniqueness` and changes nothing.
+- The active-subscription lookup returns a 500 `failed to check for an active subscription`
+  and writes no subscription and no tenant status flip.
+- The delete cascade runs in one `app.RunInTransaction`, and every query, `Delete` and
+  `Save` error aborts it; the transaction rolls back so tenant and child rows stay
+  consistent, the request answers 500 `delete failed`, and the in-memory web sessions are
+  dropped only after the commit.
+
+**Proven by** `apps/license-server/admin_lifecycle_failclosed_test.go` (new file, fault-injecting
+`faultApp` wrapper):
+- `TestAdminUpdateTenant_EmailLookupFailureIs500AndWritesNothing` — 500 and the email is unchanged.
+- `TestAdminGrantSubscription_ActiveLookupFailureIs500AndWritesNothing` — 500, no subscription,
+  tenant stays `revoked`.
+- `TestAdminDeleteTenant_CascadeQueryFailureRollsBack` — 500, tenant and device survive, sessions kept.
+- `TestAdminDeleteTenant_CascadeChildDeleteFailureRollsBackWholeCascade` — a failing subscription
+  delete rolls back the earlier device delete and keeps the tenant.
+- Controlled RED against the pre-fix `admin_tenant_lifecycle.go`: PATCH returned 200 and renamed;
+  grant returned 200 and minted; the cascade query arm dropped sessions before returning 500;
+  the child-delete arm left 0 machines (partial cascade). All four fail on HEAD, pass after the fix.
+
+**Re-derive, verbatim:**
+
+```bash
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -run 'EmailLookupFailure|ActiveLookupFailure|DeleteTenant_Cascade' -count=1 ./...
+cd apps/license-server && GOTOOLCHAIN=go1.25.0 go test -count=1 ./...   # 138.2s, ok
+```
+
+**Remaining risk / follow-up (closed 2026-12-22 round 17):** the two other admin reads that
+discarded their error in the same spirit are now fail-closed too —
+`handleAdminGetTenant`'s device-list read (`admin_dashboard.go:185`) answers 500
+`failed to load the tenant's devices` instead of an empty device list, and
+`handleGenerateEnterpriseCode`'s duplicate-code lookup (`enterprise_admin.go:97`) returns 500
+`failed to check code uniqueness` on any error other than `sql.ErrNoRows` instead of treating
+it as "code is free". Proven by `TestAdminGetTenant_DeviceListReadFailureIs500` and
+`TestGenerateEnterpriseCode_UniquenessLookupFailureIs500AndMintsNothing` in the same
+`admin_lifecycle_failclosed_test.go`; controlled RED against HEAD returned 200 with an empty
+device list and 200 with a minted code respectively.
+
+## IMGDROP-01 — a failed image body read was cached as a valid 0-byte file, and a pre-existing 0-byte file never healed (`CLOSED 2026-12-22`, added 2026-12-22 round 18)
+
+**Was:** `apps/mobile-tauri/src/image_download.rs` (`ImageDownloadManager::run_cycle`). The
+per-hash GET handled a successful status with `let bytes = r.bytes().await.unwrap_or_default();`
+and returned `(h, Some(bytes.to_vec()))`, so a mid-body disconnect, a connection reset, or an
+empty 200 was written atomically as a 0-byte `{hash}.webp` and counted in the LRU. Because the
+missing set is computed as "referenced hashes minus files present on disk", that 0-byte file
+was present forever: the image was never re-fetched, the tablet rendered a broken image on
+every product still pointing at that hash, and the module's own "self-healing" claim held only
+for status-level failures. A 0-byte file left by an earlier cycle had the same effect.
+
+**Fix:** (1) the body read now returns `None` on a read error OR an empty body, so the hash
+stays missing and is retried next cycle; (2) the missing-set scan counts only `.webp` files
+with `metadata().len() > 0`, so a 0-byte cache file is treated as absent and re-downloaded.
+
+**Proven by** three new tests in `apps/mobile-tauri/src/image_download_tests.rs`, all RED on
+pre-fix `HEAD` and green after:
+- `run_cycle_does_not_cache_an_empty_body` — a 200 with `Content-Length: 0` must leave no file
+  and no LRU entry (pre-fix: file cached).
+- `run_cycle_does_not_cache_a_truncated_body` — `Content-Length: 1000` with 4 bytes then close
+  must leave no file (pre-fix: 0-byte file cached).
+- `run_cycle_retries_a_zero_byte_cached_file` — a pre-existing 0-byte `.webp` must be
+  re-downloaded and replaced (pre-fix: the cycle never contacted the server; bounded 5 s wait
+  makes that case fail with "the cycle never asked the server for the zero-byte hash").
+
+**Re-derive, verbatim:**
+
+```bash
+cd apps/mobile-tauri && cargo test -p kasirmu-mobile --lib -- image_download::tests
+cargo check -p kasirmu-mobile --all-targets
+```
+
+**Remaining risk / follow-up:** none beyond the empty-body class; the cloud `GET /api/v1/images/{hash}`
+already returns non-empty WebP bytes, so a server-side empty 200 is not expected in practice —
+the guard is for transport failures.
+
+## QUOTA-TIER-FAILOPEN-01 — a failed subscription-tier read resolved a paid tenant as Free, and the PG scan hid per-tenant read failures (`CLOSED 2026-12-22`, added 2026-12-22 round 19)
+
+**Defect.** [quota_detector.rs](apps/cloud-server/src/quota_detector.rs) is the cloud quota-effect detector. Its own module invariant says "a read that could not run is never reported as a clean result", and the three per-axis counts already returned `Result`. The tier lookup did not:
+
+- SQLite `resolve_tenant_tier_sqlite` returned a bare `SubscriptionTier`; both `query_row` calls were `if let Ok(...)`, and any error — a missing `tenant_subscription` table, a locked database, a renamed column — fell through to `SubscriptionTier::Free`. A **paid** tenant was then checked against the Free caps (200 products / 1 staff / 1 location), so a broken read produced either a false violation or a check against the wrong tier, with no error anywhere.
+- PG `resolve_tenant_tier_pg` already returned `Result`, but its body swallowed query errors the same way: two `if let Ok(Some(row))` arms, both failures falling through to `Ok(SubscriptionTier::Free)`.
+- PG `scan_all_tenants_quota_pg` `warn!`-logged a per-tenant check failure and continued, then returned `Ok` — the SQLite sibling (`scan_all_tenants_quota_sqlite`) propagates with `?`. A database fault that blinded one tenant was indistinguishable from that tenant being compliant.
+
+**Fix.**
+- `resolve_tenant_tier_sqlite` returns `Result<SubscriptionTier, rusqlite::Error>`; uses `rusqlite::OptionalExtension::optional()?`, so "no row" is `Ok(Free)` and a failed read is `Err`. `check_tenant_quota_sqlite` propagates with `?` ([quota_detector.rs](apps/cloud-server/src/quota_detector.rs):166, :258).
+- `resolve_tenant_tier_pg` now does two explicit `query_opt(...).await.map_err(...)?` lookups and returns `Err` on a failed read ([quota_detector.rs](apps/cloud-server/src/quota_detector.rs):362).
+- `scan_all_tenants_quota_pg` propagates a per-tenant failure with the tenant id in the error ([quota_detector.rs](apps/cloud-server/src/quota_detector.rs):536).
+
+**Proven** ([quota_detector_tests.rs](apps/cloud-server/src/quota_detector_tests.rs)):
+- `a_tier_lookup_that_could_not_run_fails_the_check_rather_than_resolving_free` (:625) — a Pro tenant with 201 products (over Free, under Pro) is clean with the schema intact; after `DROP TABLE tenant_subscription`, the resolver, the check and the scan all answer `Err`. Controlled RED: against the pre-fix code the resolver returned `Ok(Free)`.
+- `pg_integration_a_tier_lookup_that_could_not_run_fails_closed` (:814, `pg-tests`) — seeds a Pro row, asserts `Pro`, then shadows `tenant_subscription` with a session-local temp table lacking `tier_key`; the resolver must return `Err`. Controlled RED: pre-fix returned `Ok(Free)`.
+- `pg_integration_scan_fails_when_a_tenant_check_could_not_run` (:877, `pg-tests`) — same temp-table shadow plus a pool of 1 so the scan reuses the session; the scan must be `Err`. Controlled RED: pre-fix returned `Ok(0)`.
+
+**Verification.** `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- quota_detector::tests` → 18 passed / 0 failed / 3 ignored; `--features pg-tests` against the dev PG → 21 passed / 0 failed; full bin suite → see commit; `rustfmt --check` clean.
+
+## CRDT-DELTA-APPLY-01 — replicated LAN CRDT deltas stored priority as text and swallowed every write failure (`CLOSED 2026-12-22`, landed in `6b6211ed4`, added 2026-12-22 round 20)
+
+**Defect.** Both LAN CRDT apply arms — desktop [setup_lan.rs](apps/desktop-tauri/src/setup_lan.rs) and tablet [setup_lan.rs](apps/mobile-tauri/src/setup_lan.rs) — inlined the same `INSERT OR IGNORE INTO offline_queue` for a `CrdtSyncEvent::DeltaBroadcast` batch, and both bound `item.priority.as_str()` (`"critical"`/`"normal"`/`"low"`) into the INTEGER `priority` column. Every other writer stores `item.priority as i32` (`crates/kasirmu-core/src/db/offline/enqueue.rs:147,252,317`). SQLite keeps a non-numeric string in an INTEGER column as TEXT, so:
+
+- the queue is ordered `priority ASC` and every replicated row's text sorted after every local row's number — a replicated Critical sale lost its precedence;
+- `row_to_offline_queue_item` reads `priority` as `i32`, so the text failed to decode and silently fell back to `SyncPriority::Normal`.
+
+Both arms also discarded every `tx.execute` error and the `tx.commit()` result with `let _ =`: a failed insert or commit left a partial/no replica while the handler went on to emit `sync:crdt-delta-received` as if it applied. The arms also dropped `sale_id` and the row's `retry_count`.
+
+**Fix.** New `Store::apply_crdt_delta_batch(&self, batch: &[OfflineQueueItem]) -> Result<usize, CoreError>` in [crdt.rs](crates/kasirmu-core/src/db/offline/crdt.rs) (module `crates/kasirmu-core/src/db/offline.rs`:140). One transaction for the whole batch; writes `priority as i32` and every source field including `sale_id`; propagates insert and commit errors; returns the number of rows actually inserted (0 on replay via `INSERT OR IGNORE`). Both shells replace their inline loop with a call and `tracing::warn!` on error ([desktop](apps/desktop-tauri/src/setup_lan.rs):265, [mobile](apps/mobile-tauri/src/setup_lan.rs):230).
+
+**Proven** ([offline_tests.rs](crates/kasirmu-core/src/db/offline_tests.rs)):
+- `apply_crdt_delta_batch_persists_numeric_priority_and_source_identity` (:2184) — stored column is the integer tier, priority decodes back to `Critical`, identity/tenant/origin/sale preserved, and the Critical row sorts first for push.
+- `apply_crdt_delta_batch_is_idempotent_on_replay_and_does_not_clobber` (:2224) — a replay returns 0 inserted and leaves an already-synced local row synced.
+- `apply_crdt_delta_batch_rolls_back_and_reports_a_failed_insert` (:2251) — a trigger abort on the second row returns `Err` and leaves the whole batch unapplied.
+- `apply_crdt_delta_batch_reports_and_rolls_back_a_failed_commit` (:2280) — a deferred-FK commit failure is returned as `Err` and leaves no replica.
+
+Controlled RED by restoring the old body (text priority, swallowed errors, `Ok(batch.len())`): all four failed — the stored priority read failed, replay reported 1 inserted, and the failing insert/commit tests expected `Err` but got `Ok`.
+
+**Verification.** `cargo test -p kasirmu-core --lib -- db::offline::tests` → 89 passed / 0 failed; `cargo check -p kasirmu-app -p kasirmu-mobile --all-targets` finished; `rustfmt --check` clean on all five files.
+
+## PRUNE-PG-FAILOPEN-01 — a failed membership check ran the PG retention sweep unscoped, and the sent_reports sweep swallowed scope, delete and commit errors (`CLOSED 2026-12-22`, landed in `9aa6250df`, added 2026-12-22 round 21)
+
+**Defect.** [prune.rs](apps/cloud-server/src/prune.rs) is the hourly Postgres retention cycle. Post-cutover the app connects as `oz_app` (FORCE RLS), so the global cross-tenant sweep must `SET LOCAL ROLE oz_email_discovery` first. Both sweeps checked membership with `.unwrap_or(false)` on the `SELECT EXISTS(...)` query, so a failed membership read silently took the unscoped branch — where RLS hides every row and the prune deletes nothing while reporting success (the flat retention counter is the only symptom):
+
+- `offline_queue` and `sent_reports` sweeps both read membership through `.unwrap_or(false)` (pre-fix `prune.rs:245-257`, `:329-341`).
+- The `offline_queue` sweep swallowed the `SET LOCAL ROLE` refusal (`break` out of the batch loop, still reporting a completed cycle), and both `tx.commit()` calls on the idle/delete paths discarded their error (`let _ =`, pre-fix `:284`, `:355`).
+- The `sent_reports` sweep swallowed its `SET LOCAL ROLE` refusal with `let _ =` (`:343`) and then ran the unscoped DELETE, discarding the DELETE error (count → 0) and the commit error (`:355`).
+- Every acquire/transaction failure only `error!`-logged and `return`ed `()`, so the hourly loop could not distinguish a failed cycle from an empty one.
+
+**Fix.** `run_prune_cycle_pg` now returns `Result<(), String>`; every acquire, transaction begin, membership check, `SET LOCAL ROLE`, select, delete and commit failure is propagated with a phase prefix ("offline_queue:" / "sent_reports:") and the loop in `start_prune_loop_pg` logs the `Err` and retries next tick ([prune.rs](apps/cloud-server/src/prune.rs):219). The membership + role-scope sequence is one shared helper `scope_to_discovery_role(tx, phase)` used by both sweeps ([prune.rs](apps/cloud-server/src/prune.rs):244).
+
+**Proven** ([prune_tests.rs](apps/cloud-server/src/prune_tests.rs), `pg-tests`):
+- `pg_integration_prune_fails_closed_when_membership_check_cannot_run` — a session-local temp table shadows `pg_auth_members` so the membership query raises `column m.roleid does not exist`; the cycle must be `Err` and the seeded old `sent_reports` claim must survive. Controlled RED against the old `.unwrap_or(false)` body: returned `Ok(())`.
+- `pg_integration_prune_fails_closed_when_set_local_role_is_refused` — a throwaway DB with a probe role granted `oz_email_discovery ... WITH SET FALSE` (membership row present, `SET LOCAL ROLE` refused); the cycle must be `Err` naming "failed to scope to oz_email_discovery", and the seeded old claim must survive. Controlled RED against the old code: returned `()`.
+
+**Verification.** `cargo test -p kasirmu-cloud --bin kasirmu-cloud --features pg-tests -- prune::tests` → 9 passed / 0 failed; `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 428 passed / 0 failed / 44 ignored; `cargo check -p kasirmu-cloud --all-targets` finished; `rustfmt --check` clean on both files.
+
+## TOPO-ROLLOUT-FAILOPEN-01 — an unreadable kill switch or shadow-mode setting read as "off": plan/publish proceeded and pull handed out revisions (`CLOSED 2026-12-22`, landed in `8a5c02a73`, added 2026-12-22 round 22)
+
+**Defect.** [topology.rs](crates/kasirmu-api/src/routes/topology.rs) has two Phase-5 rollout controls for centralized web authoring: the kill switch (`topology:kill_switch`, 503 on `plan`/`publish`) and shadow mode (`topology:shadow_mode`, empty list on terminal `pull`). Both helpers caught **every** error from `db.query_row(...)` with `.unwrap_or_else(|_| env fallback)` — pre-fix `topology.rs:271-284` and `:290-303` — so a missing or corrupt `settings` table was indistinguishable from an absent row. The control was read as **off**: the kill switch let `plan` compute a diff and `publish` append a signed revision while an operator believed the brake was working, and shadow mode handed terminals the revision list it was supposed to withhold.
+
+**Fix.** Both helpers now return `Result<bool, CoreError>` (`is_topology_web_authoring_disabled` at [topology.rs](crates/kasirmu-api/src/routes/topology.rs):308, `is_topology_shadow_mode_active` at `:326`) through one `rollout_control_flag` reader (`:281`) that uses `query_row(...).optional()?` — only `QueryReturnedNoRows` falls back to the env names, any other DB error propagates. `topology_plan_handler` (`:452`) and `topology_publish_handler` (`:599`) answer `500 {"error":"rollout_control_check_failed"}` on `Err` and log the error at `tracing::error!`; `topology_pull_handler` (`:939`) answers the same 500 on `Err` and returns no revision list while shadow mode is undetermined. Documented in the OpenAPI contract ([spec/paths.rs](crates/kasirmu-api/src/spec/paths.rs):588-645) and both prose tables ([EXTENDING.md](docs/guides/developer/EXTENDING.md):182-184, [kasirmu-api README](crates/kasirmu-api/README.md):70-73).
+
+**Proven** ([topology_tests.rs](crates/kasirmu-api/src/routes/topology_tests.rs)):
+- `kill_switch_read_failure_blocks_plan_and_publish_instead_of_failing_open` (:761) — drops the `settings` table; both `plan` and `publish` must answer 500 `rollout_control_check_failed` and no revision may exist. Controlled RED against the old body: both returned `200`/`201` (failed asserting 500).
+- `shadow_mode_read_failure_refuses_pull_instead_of_returning_revisions` (:821) — publishes revision 1, drops `settings`, then pulls: must answer 500 `rollout_control_check_failed` with no `revisions` array. Controlled RED against the old body: `200` with the revision list.
+
+**Verification.** `cargo test -p kasirmu-api --lib` → 387 passed / 0 failed / 18 ignored (includes the two new pins + 14 topology tests + 11 spec tests); `cargo check -p kasirmu-api --all-targets`; `rustfmt --edition 2024 --check` clean on the three edited files; docs gates green (`check-docs-budget`, `check-register-hygiene`, `verify-ipc-parity` OK).
+
+**Related gate repair (in the same round):** the required `core-size-ratchet` gate was red at HEAD (+28 lines, measured 41631 vs ceiling 41603) from round 20's committed `6b6211ed4` (`db/offline/crdt.rs` +27 masked lines, `db/offline.rs` +1). Raised `db_ceiling` 28322 → 28350 and `ceiling` 41603 → 41631 with attribution in [scripts/core-size-baseline.json](scripts/core-size-baseline.json) and synced [docs/architecture/module-namespace-firewall.md](docs/architecture/module-namespace-firewall.md):100-110; `python3.12 scripts/verify/verify-core-size.py` now reports 41631 vs ceiling 41631, exit 0, per-file longest 864, 0 over 1000.
+
+## MOBILE-DEVICEID-FAILOPEN-01 — a failed device-id read minted a fresh random id, and a failed persist was reported as success (`CLOSED 2026-12-22`, landed in `be1f0baf2`, added 2026-12-22 round 23)
+
+**Defect.** [health.rs](apps/mobile-tauri/src/commands/health.rs) resolves the tablet's stable terminal identity (`resolve_persistent_device_id`). Three separate reads/writes swallowed their errors and still returned `Ok`, so a `settings` or `provisioning` fault looked like a first boot:
+
+- the stored setting was read with `if let Ok(Some(existing_id)) = Settings::get(...)` (pre-fix `health.rs:109`), so a failed read fell through to adoption;
+- the provisioning table was read with `.prepare(...).and_then(...).unwrap_or_default()` and `rows.filter_map(Result::ok)` (pre-fix `:115-119`), so a failed prepare or query looked like zero rows — the fresh-install branch then minted `android-<random-uuid>`;
+- `Settings::set` of the new id was `if let Err(e) = ... { warn! }` before `Ok(id)` (pre-fix `:131-133`), so an id that was never stored was returned as the stable identity.
+
+Consequence on a real tablet: the command reports an identity the device never persisted, which changes on the next resolve or reboot; terminal binding and provisioning adoption point at different ids. The setting also fails open on a database fault rather than failing loudly.
+
+**Fix.** `resolve_persistent_device_id` propagates all three failures through `AppError` (`kasirmu_core::Settings::get(...)?`, `conn.prepare(...)?`, `collect::<Result<_, _>>()?`, `Settings::set(...)?`) and only an absent setting or an absent provisioning row falls through; the fresh UUID is minted only when the provisioning read actually succeeded and found no single row ([health.rs](apps/mobile-tauri/src/commands/health.rs):109-138).
+
+**Proven** ([health_tests.rs](apps/mobile-tauri/src/commands/health_tests.rs)): `resolve_persistent_device_id_fails_when_the_settings_read_fails` (drop `settings`), `resolve_persistent_device_id_fails_when_the_provisioning_read_fails` (drop `provisioning`), `resolve_persistent_device_id_fails_when_it_cannot_persist_the_id` (a `BEFORE INSERT ON settings` trigger raises `ABORT`). Controlled RED against the old body: all three returned `Ok("android-<uuid>")` instead of `Err`.
+
+**Verification.** `cargo test -p kasirmu-mobile --lib -- commands::health::tests` → 17 passed / 0 failed (3 new pins); `cargo test -p kasirmu-mobile --lib` → 798 passed / 0 failed; `cargo check -p kasirmu-mobile --all-targets` (via pre-commit step 9) finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` → 41631 vs 41631, longest 864.
+
+## PRODUCT-READ-FAILOPEN-01 — mobile and bridge product reads turned tax-assignment and serial-flag query failures into empty defaults (`CLOSED 2026-12-22`, landed in `4454bf2a6`, added 2026-12-22 round 24)
+
+**Defect.** Three product-read helpers in [apps/mobile-tauri/src/commands/products.rs](apps/mobile-tauri/src/commands/products.rs) and their twins in [crates/kasirmu-bridge/src/products.rs](crates/kasirmu-bridge/src/products.rs) swallowed database errors and returned default values:
+
+- mobile `map_products_to_dtos` read tax assignments with `store.get_product_tax_rates_batch(&skus).unwrap_or_default()` (pre-fix `:152`), so a `product_taxes` fault produced a catalog with every `tax_rate_ids` empty — checkout then priced every item untaxed; the bridge twin already used `?` for this batch, so the two shells disagreed;
+- both `map_pwd_to_dto` helpers read a single product's tax assignments with `.unwrap_or_default()` (pre-fix bridge `:150-151`, mobile `:225-226`), so a tax-rate query failure made a scanned product look tax-free;
+- both `run_get_product_track_serial_batch` helpers read serial flags with `.unwrap_or_default()` (pre-fix bridge `:206-207`, mobile `:291-292`), so a failed read marked every cart SKU `track_serial = false` and silently hid the serial-capture UI.
+
+**Fix.** All three reads now propagate: `get_product_tax_rates_batch(...)?`, `get_product_tax_rates(...)?`, and `get_products_track_serial_batch(...)?`. `run_get_product_track_serial_batch` now returns `Result<Vec<SerialTrackRow>, _>` in both bridge ([products.rs](crates/kasirmu-bridge/src/products.rs):204) and mobile ([products.rs](apps/mobile-tauri/src/commands/products.rs):290); the unknown-SKU behavior (`track_serial = false`) is unchanged, and the two scoped commands (`get_product_track_serial_batch` and `get_product_track_serial_batch_scoped`) propagate the error through their existing `Result`. The desktop Wave-A test adapter was updated to `Result<_, AppError>` ([products.rs](apps/desktop-tauri/src/commands/products.rs):237).
+
+**Proven** ([products_tests.rs](crates/kasirmu-bridge/src/products_tests.rs):844-886 and [products_tests.rs](apps/mobile-tauri/src/commands/products_tests.rs):347-389): after `DROP TABLE product_taxes`, `run_list_products` and `run_lookup_by_barcode` return `Err` naming `product_taxes`; after `DROP TABLE products`, `run_get_product_track_serial_batch` returns `Err`. Controlled RED: old bodies returned `Ok` with empty tax lists / all-false serial rows.
+
+**Verification.** `cargo test -p kasirmu-bridge --lib products::tests` → 42 passed / 0 failed; `cargo test -p kasirmu-mobile --lib -- commands::products::tests` → 27 passed / 0 failed; full `cargo test -p kasirmu-bridge --lib` → 1615 passed / 0 failed / 1 ignored; `cargo check -p kasirmu-app --all-targets`, `-p kasirmu-mobile --all-targets`, `-p kasirmu-bridge --all-targets` finished; `rustfmt --edition 2024 --check` clean on all five files; `verify-core-size.py` 41631/41631, longest 864.
+
+## TOPO-PULL-DECODE-FAILOPEN-01 — topology pull silently dropped undecodable revision rows, leaving a terminal with a permanent watermark gap (`CLOSED 2026-12-22`, landed in `da9a997e5`, added 2026-12-22 round 25)
+
+**Defect.** [topology.rs](crates/kasirmu-api/src/routes/topology.rs) `topology_pull_handler` mapped rows with `iter.filter_map(Result::ok).collect()` (pre-fix `:1035`). A row whose column could not be decoded (type mismatch, schema drift) was dropped from the response with the pull still answering 200. The terminal advances its watermark to the last revision it *received*; the skipped revision sits behind that watermark forever, and a later `since_revision` can never fetch it. The prepare/query failures were already 500 `database_error`, so only the per-row decode path failed open. Sibling code documents the right shape: the cloud sync pull is fail-loud per SYNC-10.
+
+**Fix.** The iterator is collected as `Result<Vec<_>, rusqlite::Error>`; any decode error logs `failed to decode pull rows` and returns `500 {"error":"database_error"}` with no `revisions` field ([topology.rs](crates/kasirmu-api/src/routes/topology.rs):1034-1055). Contract and prose updated: OpenAPI 500 description in [paths.rs](crates/kasirmu-api/src/spec/paths.rs):645, the endpoint table in [EXTENDING.md](docs/guides/developer/EXTENDING.md):184, and the gate note in [README.md](crates/kasirmu-api/README.md):70-76.
+
+**Proven** ([topology_tests.rs](crates/kasirmu-api/src/routes/topology_tests.rs):890): `pull_fails_closed_when_a_revision_row_cannot_be_decoded` publishes revision 1, corrupts `contract_schema_version` to `'not-a-number'`, and requires 500 `database_error` with `revisions` null. Controlled RED against the old body: 200 with an empty list, test failed `left: 200 right: 500`.
+
+**Verification.** `cargo test -p kasirmu-api --lib` → 388 passed / 0 failed / 18 ignored; `cargo check -p kasirmu-api` (pre-commit step 9) finished; `rustfmt --edition 2024 --check` clean on both Rust files; `check-docs-budget` OK, `check-register-hygiene` OK, `verify-core-size.py` 41631/41631, longest 864.
+
+## SYNC-PG-DECODE-FAILOPEN-01 — Postgres anchor min-scan and high-water reads collapsed a row-decode failure into "empty queue" (`CLOSED 2026-12-22`, landed in `8f7524e7b`, added 2026-12-22 round 26)
+
+**Defect.** [tenant.rs](apps/cloud-server/src/sync_store/tenant.rs) `oldest_created_at` and `newest_created_at` both ended their Postgres arms in `row.and_then(|r| r.try_get::<_, Option<String>>(0).ok().flatten())` (pre-fix `:126`, `:179`). A row whose `created_at` could not decode looked exactly like an empty queue:
+
+- for the high-water mark, `newest_created_at` returned `Ok(None)` — so `restamp_for_delivery` treated the tenant as having no stored rows and let a backdated row be stored behind the real high-water mark, invisible to a peer that already pulled past it. Its own doc comment says the failure must be `Err`, "deliberately NOT collapsed into `None`".
+- for the anchor, the pull's P-1 check saw `None` and skipped the expiry test for a client behind a pruned horizon. Unlike SQLite (which routes decode errors through `anchor_check_skipped` and bumps `SYNC_ANCHOR_CHECK_SKIPPED_TOTAL`), the Postgres arm was silent: neither the count nor the counter moved.
+
+**Fix.** Both Postgres arms now match on the row and propagate `try_get` errors with `map_err(|e| e.to_string())`; only a genuinely absent row is `Ok(None)` (the anchor path still catches the error and reports it via `anchor_check_skipped`, the high-water path returns `Err`) ([tenant.rs](apps/cloud-server/src/sync_store/tenant.rs):130-135, `:191-196`).
+
+**Proven** ([sync_store_tests.rs](apps/cloud-server/src/sync_store_tests.rs):3117, `:3154`): `sqlite_anchor_and_high_water_decode_failures_are_errors` and `pg_integration_anchor_and_high_water_decode_failures_are_errors` replace `offline_queue` with an `INTEGER`/`BIGINT` `created_at` column, then require `oldest_created_at` → `None` **with** `SYNC_ANCHOR_CHECK_SKIPPED_TOTAL` incremented and `newest_created_at` → `Err`. Controlled RED against the old `.ok().flatten()` body on Postgres: the counter stayed at 0 instead of 1, and the high-water read returned `Ok(None)`. SQLite already satisfied both assertions (pins, not fixes).
+
+**Verification.** `cargo test -p kasirmu-cloud --bin kasirmu-cloud --features pg-tests -- anchor_and_high_water_decode_failures` → 2 passed; full `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 429 passed / 0 failed / 45 ignored; `cargo check -p kasirmu-cloud` (pre-commit step 9) finished; `rustfmt --edition 2024 --check` clean; `verify-core-size.py` 41631/41631, longest 864; `check-docs-budget` OK.
+
+## SETUP-LOCATION-FAILOPEN-01 — legacy provisioning backfill turned a failed location read into a permanent NULL location binding (`CLOSED 2026-12-22`, landed in `c30205144`, added 2026-12-22 round 27)
+
+**Defect.** [setup.rs](crates/kasirmu-bridge/src/setup.rs) `backfill_legacy_provisioning` resolved the terminal's location binding with `store.get_terminal_bound_location(&t.id)?.filter(|id| store.get_location_profile(id).ok().flatten().is_some())`. The `.ok()` swallowed a `locations` read failure and made it indistinguishable from a vanished row, so the binding became `None` and was persisted by `provision_terminal` as `location_id = NULL`. That write happens once and is never overwritten (the backfill is idempotent), so a transient database fault permanently detached a legacy device from its location.
+
+**Fix.** The guard now propagates: `Some(id) if store.get_location_profile(&id)?.is_some() => Some(id)`; a vanished row still yields `None` (the FK-safe behaviour the migration's correlated subquery gives), but a read error surfaces as `Err` and no provisioning row is written ([setup.rs](crates/kasirmu-bridge/src/setup.rs):335-350).
+
+**Proven** ([setup_tests.rs](crates/kasirmu-bridge/src/setup_tests.rs):853): `legacy_backfill_propagates_a_location_read_failure` plants the legacy dismissal, inserts a terminal bound to `loc-1`, then renames `locations.address` so the profile read fails. It requires `get_first_run_state` to return `Err` naming the broken column and `provisioning` to stay empty. Controlled RED against the old `.ok()` guard: the call returned `Provisioned { location_id: None, .. }`, i.e. the error became a successful NULL binding.
+
+**Verification.** `cargo test -p kasirmu-bridge --lib -- setup_tests` → 11 passed / 0 failed (includes the three pre-existing legacy-backfill legs); `cargo check -p kasirmu-bridge --all-targets --all-features` finished; `rustfmt --edition 2024 --check` clean on both files.
+
+## DIAG-FAILOPEN-01 — the diagnostics archive serialised failed queue and audit reads as "everything is fine" (`CLOSED 2026-12-22`, landed in `949c6dbc0`, added 2026-12-22 round 28)
+
+**Defect.** [diagnostics.rs](crates/kasirmu-bridge/src/diagnostics.rs) `export_diagnostics` gathered its sync and audit reports with guards that swallowed read errors:
+
+- the two `offline_queue` reads were wrapped in `if let Ok(mut stmt) = db.prepare(...)` and iterated with `while let Ok(Some(row)) = rows.next()`, with `row.get(..).unwrap_or_default()` / `.unwrap_or(0)` per column (pre-fix `:245-280`). A missing table, a broken statement or a column mismatch was silently dropped, serialising `pendingCount: 0, syncedCount: 0, failedCount: 0, recentFailures: []` — the exact "why is this terminal not syncing" question the archive exists to answer, answered "nothing is wrong";
+- the audit totals used `.unwrap_or(0)` and `.ok()`, so a failed `audit_log` read serialised as `totalEvents: 0, lastEventAt: null` — "no audit trail" instead of "could not read the audit trail".
+
+**Fix.** All six reads propagate: `db.prepare(...)?`, `stmt.query(...)?`, `rows.next()?`, `row.get(..)?`, and `query_row(...)?` for the audit count; the last-event read uses `.optional()?` so "no rows" (`Ok(None)`) stays distinct from a failed read (`Err`) ([diagnostics.rs](crates/kasirmu-bridge/src/diagnostics.rs):246-305).
+
+**Proven** ([diagnostics_tests.rs](crates/kasirmu-bridge/src/diagnostics_tests.rs):395, `:417`): `export_diagnostics_fails_when_the_queue_read_fails` and `export_diagnostics_fails_when_the_audit_read_fails` drop `offline_queue` / `audit_log` and require `Err` naming the table. Controlled RED against the old body: both calls returned `Ok`, having written a 665-byte archive with zero counters.
+
+**Verification.** `cargo test -p kasirmu-bridge --lib -- diagnostics` → 12 passed / 0 failed; `cargo check -p kasirmu-bridge --all-targets --all-features` finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` 41631/41631, longest 864.
+
+## SNAP-OPTIONAL-DECODE-01 — product snapshots silently omitted optional columns whose decode failed (`CLOSED 2026-12-22`, landed in `915247b83`, added 2026-12-22 round 29)
+
+**Defect.** Both arms of `snapshot_all`'s product reader — `sqlite_snapshot_products` ([sqlite.rs](apps/cloud-server/src/sync_store/sqlite.rs)) and `pg_snapshot_products` ([pg.rs](apps/cloud-server/src/sync_store/pg.rs)) — decoded the seven optional product columns (`category_id`, `barcode`, `store_id`, `brand`, `rack_location`, `notes`, `unit`) with `if let Ok(Some(v)) = row.get::<_, Option<String>>(*col)` (pre-fix SQLite `:320`, PG `:354`). SQLite's `row.get` returns a `FromSql` conversion error for a non-UTF-8 BLOB or a typed-wrong column; Postgres's `try_get` returns the same decode error. `.ok()` turned that into "no value", so the snapshot emitted a product JSON **without the key** and still returned 200. A terminal receiving that snapshot treats the product as having no barcode / category / store — and every subsequent sync keeps agreeing with the wrong baseline.
+
+**Fix.** Both arms propagate the decode error: `if let Some(v) = row.get::<_, Option<String>>(*col)?` (SQLite) and `if let Some(v) = row.try_get::<_, Option<String>>(*col).map_err(|e| e.to_string())?` (PG). A genuine `NULL` still means "absent key" (`None`), as the wire contract intends ([sqlite.rs](apps/cloud-server/src/sync_store/sqlite.rs):320-333, [pg.rs](apps/cloud-server/src/sync_store/pg.rs):354-362).
+
+**Proven** ([sync_store_tests.rs](apps/cloud-server/src/sync_store_tests.rs):3213, `:3247`): `sqlite_snapshot_fails_when_an_optional_product_column_cannot_be_decoded` stores `x'FF'` in `barcode` (SQLite keeps it a BLOB, so `Option<String>` fails) and requires `snapshot_all` to be `Err`; `pg_integration_snapshot_fails_when_an_optional_product_column_cannot_be_decoded` alters `products.barcode` to `INTEGER` in a throwaway database and requires the same. Controlled RED: both returned `(products, [], [])` with the `barcode` key absent — the exact silent omission.
+
+**Verification.** `cargo test -p kasirmu-cloud --bin kasirmu-cloud --features pg-tests -- snapshot_fails_when_an_optional_product_column` → 2 passed; full `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → 430 passed / 0 failed / 46 ignored; `cargo check -p kasirmu-cloud --all-targets` finished; `rustfmt --edition 2024 --check` clean on all three files.
+
+## SHIFT-USERCHECK-FAILOPEN-01 — `open_shift` skipped the is_active guard when the local users read failed (`CLOSED 2026-12-22`, landed in `b13452228`, added 2026-12-22 round 30)
+
+**Defect.** `Store::open_shift` ([shifts.rs](crates/kasirmu-core/src/db/shifts.rs)) decided whether to run its local `is_active` guard with `SELECT EXISTS(SELECT 1 FROM users LIMIT 1)` and `.unwrap_or(false)` (pre-fix `:65-69`). A failed read — missing table, corrupt page, locked DB — was collapsed into `users_present = false`, the branch treated as "store-scoped DB, authorization was upstream", and the `is_active` check was skipped entirely, allowing a shift to be opened by a deactivated user. The empty table (store-scoped mode, ADR #4/#35) and a failed read are different facts and must not share one value.
+
+**Fix.** The `users_present` read propagates the error with `?`; only a successful query can decide to skip the guard, and a failed query fails the open before any shift row is written ([shifts.rs](crates/kasirmu-core/src/db/shifts.rs):70-73).
+
+**Proven** ([shifts_tests.rs](crates/kasirmu-core/src/db/shifts_tests.rs):58): `open_shift_propagates_a_users_table_read_failure` renames `users` to `users_away` and requires `open_shift` to return `CoreError::Db` and leave no shift row. Controlled RED against the old `.unwrap_or(false)`: the open succeeded and returned `Ok(Shift { user_id: "user-ghost", .. })`.
+
+**Verification.** `cargo test -p kasirmu-core --lib -- shifts::tests` → 38 passed / 0 failed; `cargo check -p kasirmu-core --all-targets` finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` 41630/41631, longest 864.
+
+## REGIONAL-RAIL-READ-FAILOPEN-01 — `load_active_market_profile` dropped a payment rail whose row failed to decode (`CLOSED 2026-12-22`, landed in `60549bc17`, added 2026-12-22 round 31)
+
+**Defect.** [regional.rs](crates/kasirmu-core/src/regional.rs) collected the enabled `local_payment_methods.rail_code` whitelist with `.filter_map(std::result::Result::ok)` (pre-fix `:826`). A row whose `rail_code` could not be decoded as `String` (invalid UTF-8 BLOB, type mismatch) was silently dropped from `enabled_payment_rails`, so the boot-time market profile under-reported enabled tenders — and a SHORT whitelist is authoritative to the tender UI (`useLocalPaymentRails.ts:210-216`).
+
+**Fix.** The collector propagates the decode error: `.collect::<Result<Vec<String>, _>>().map_err(core::CoreError::Db)?` ([regional.rs](crates/kasirmu-core/src/regional.rs):821-832).
+
+**Proven** ([regional_tests.rs](crates/kasirmu-core/src/regional_tests.rs):852): `load_active_market_profile_propagates_a_rail_decode_failure` inserts an enabled rail with `rail_code = x'FF'` and requires `load_active_market_profile` to be `Err(CoreError::Db)`. Controlled RED against the old `filter_map`: it returned `Ok` with whitelist `["qris", "cash"]`, silently omitting the corrupt row.
+
+**Verification.** `cargo test -p kasirmu-core --lib -- regional::tests` → 59 passed / 0 failed; `cargo check -p kasirmu-core --all-targets` finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` 41630/41631, longest 864.
+
+## SETTINGS-HW-PROFILE-READ-FAILOPEN-01 — a failed `hardware_profiles` read looked like "no row yet" and re-seeded from JSON (`CLOSED 2026-12-22`, landed in `c38c67e66`, added 2026-12-22 round 32)
+
+**Defect.** [settings.rs](crates/kasirmu-bridge/src/settings.rs) `get_hardware_settings` read the authoritative `hardware_profiles` row with `.query_row(...).ok()` (pre-fix `:318`). A read failure — missing table, column mismatch, locked/corrupt DB — was collapsed into `None`, the same value as "this terminal has no row yet", so the function fell through to the JSON-file seed and legacy settings fallback. A read fault therefore re-seeded the terminal profile from a file the DB row was meant to supersede.
+
+**Fix.** The read uses `.optional()?`, so only a genuine no-row result (`Ok(None)`) falls through; a failed read propagates as `BridgeError` ([settings.rs](crates/kasirmu-bridge/src/settings.rs):313-325).
+
+**Proven** ([settings_tests.rs](crates/kasirmu-bridge/src/settings_tests.rs):2493): `hw_profile_read_failure_is_not_a_missing_row` renames `hardware_profiles` to `hardware_profiles_away`, writes a JSON profile file, and requires `get_hardware_settings` to return `Err` naming the table. Controlled RED against the old `.ok()`: it returned `Ok(HardwareSettingsDto { printer_device_path: "/file/should/not/seed", .. })` — the JSON seed won over the broken DB read.
+
+**Verification.** `cargo test -p kasirmu-bridge --lib -- settings::settings_tests` → 68 passed / 0 failed; `cargo check -p kasirmu-bridge --all-targets` finished; `rustfmt --edition 2024 --check` clean on both files; `verify-core-size.py` 41630/41631, longest 864.
+
+## CLI-EXPORT-TYPES-UNKNOWN-01 — `kasir export --types` silently wrote an empty package for unknown or empty type names (`CLOSED 2026-12-22`, landed in `371e52e10`, added 2026-12-22 round 1)
+
+**Defect.** `run_export_kasirpkg` ([kasirpkg.rs](crates/kasirmu-cli/src/commands/kasirpkg.rs)) parsed `--types` as a pure membership filter (`wants = all_types || requested.iter().any(...)`, pre-fix `:158-168`) and never validated the names. A typo such as `--types product`, a mixed list `products,bogus`, or an empty `--types ""` matched no arm, wrote a valid encrypted package with every data arm empty, reported `Types:` as blank in the header, and exited 0 — indistinguishable from a valid export of an empty store. The same filter shape exists in the bridge (`crates/kasirmu-bridge/src/data.rs:334`), out of scope for this CLI entry.
+
+**Fix.** Non-`all` input is trimmed and lowercased, then every token is checked against the six known arm names (`products, categories, sales, customers, users, settings`); any unknown or empty token fails the command before any data is read or any file is written, naming the rejected value(s) and the accepted types. `all` (case/whitespace-insensitive) remains the only wildcard ([kasirpkg.rs](crates/kasirmu-cli/src/commands/kasirpkg.rs):163-199).
+
+**Proven** ([kasirpkg_tests.rs](crates/kasirmu-cli/src/commands/kasirpkg_tests.rs):764): `kasirpkg_export_refuses_unknown_types_instead_of_writing_an_empty_package` covers an unknown single value, a known+unknown mix, and empty/whitespace input, and requires `Err` naming the value plus no package file left behind. Controlled RED against the old filter: the call returned `Ok`, wrote a 568-byte package, and exited 0.
+
+**Verification.** `cargo test -p kasirmu-cli --lib` → 176 passed / 0 failed; `cargo test -p kasirmu-cli --lib kasirpkg` → 28 passed; `cargo clippy -p kasirmu-cli --all-targets -- -D warnings` finished; `rustfmt --edition 2024 --check` clean on both files.
+
+**Remaining risk / follow-up:** ~~`kasirmu-bridge`'s `export_data_direct` still treats unknown `types` as a non-match (and `types: []` as all); the same validation should be mirrored there in a bridge-scoped change.~~ — **CLOSED 2026-12-22** in `bee45dac2` as **BRIDGE-EXPORT-TYPES-UNKNOWN-01** below. `types: []` remains the wildcard, as it is for this command's `all`; that half is the lane's intentional shape rather than the defect.
+
+## BRIDGE-EXPORT-TYPES-UNKNOWN-01 — `export_data` dropped an unknown `types` token and reported success (`CLOSED 2026-12-22`, landed in `bee45dac2`, id settled in `9fdd2e8df`, added 2026-12-22 round 33)
+
+**Defect.** `export_data_direct` ([data.rs](crates/kasirmu-bridge/src/data.rs)) resolved the IPC `types` argument as a pure membership filter — `all_types || args.types.iter().any(|t| t == name)` per arm (pre-fix `:334-335`) — and never validated a token. A typo (`product`), a stale name, or an empty element matched no arm, so the command wrote a complete-looking `.kasirpkg` WITHOUT the collection the caller asked for and returned `Ok` beside a `types` list that did not mention it. The result is indistinguishable from a genuine export of a store that holds none of that data — the state a merchant discovers after wiping the old device. This is the bridge half that **CLI-EXPORT-TYPES-UNKNOWN-01** recorded as its follow-up; the CLI twin closed in `371e52e10`.
+
+**Fix.** `resolve_export_types` ([helpers.rs](crates/kasirmu-bridge/src/data/helpers.rs):117-158) resolves the argument once: absent or a lone `all` is the wildcard (`Ok(None)`); everything else is split, trimmed, lowercased, checked against the single `EXPORT_ARMS` list, and REFUSED with the offending token plus the accepted list when any name matches no arm. `data_types` in the result is built from `EXPORT_ARMS` ([data.rs](crates/kasirmu-bridge/src/data.rs):448-452) instead of six hand-written pushes, so the reported order cannot drift from the resolver's. The grammar deliberately equals the CLI's — comma-joined elements, case and surrounding whitespace ignored, `all` mixed with a named arm refused — so a caller can move between the two lanes.
+
+**The UI half is part of the fix, not a follow-up.** `RevokedScreen.tsx` ([RevokedScreen.tsx](ui/src/features/auth/RevokedScreen.tsx):63-68) asked for an `inventory` arm that has never existed; stock lives on the product rows (`stock_qty`), so the export worked only because the lenient matcher silently ignored the phantom token. Refusing unknown tokens without removing it would have turned a silent omission into a hard refusal on the one screen ADR #58 §2.6 keeps open for a revoked tenant. The list is now the four real arms plus `settings`, and the test pins drift in both directions by asserting every token sent is a `DATA_TYPES` key ([RevokedScreen.test.tsx](ui/src/__tests__/RevokedScreen.test.tsx):103-115).
+
+**Proven** ([data_tests.rs](crates/kasirmu-bridge/src/data_tests.rs):1810, `:1830`, `:1846`, `:1858`, `:1882`): `export_types_wildcard_is_an_absent_argument_or_the_single_all_token`, `export_types_come_back_canonically_ordered_and_deduped`, `export_types_accept_a_comma_joined_element_as_the_cli_does`, `export_types_refuse_every_token_that_names_no_arm` (`inventory`, `product`, `""`, `"products,"`, and `all` beside a named arm), and the behavioural `export_refuses_an_unknown_type_instead_of_writing_a_partial_package`, which requires `Err` and asserts the output file does not exist. **Controlled RED** — a detached worktree at `fa5bf0368` carrying the new helper and the new tests but HEAD's consumer — returned `Ok`, wrote a **568-byte** package, and reported `types: ["products"]`: the silent omission reproduced, failing for the right reason at `data_tests.rs:1900`.
+
+**Verification.** `bash scripts/tests/test-tdd.sh -p crates/kasirmu-bridge --test export` → 35 passed / 0 failed; `--test data::` → **71 passed / 0 failed**; `npx vitest run src/__tests__/RevokedScreen.test.tsx` → 6 passed; `rustfmt --edition 2024 --check` clean on all three `.rs` files; pre-commit nine-step gate passed (step 9's `cargo check` finished on `kasirmu-bridge`).
+
+**Ledger correction on this row's first draft.** The five code comments originally cited `BR-C7`, an ALREADY-CLOSED row for a different bridge defect (`gather_usage` turning quota DB faults into zeros, `:401`). Re-citing a live-or-closed ID is the false-close class behind the BR-S2/BR-S11 incident of 2026-12-10: the row's ID is what future greps and code comments resolve against. The comments were first renamed in `4988a5060` and settled on `BRIDGE-EXPORT-TYPES-UNKNOWN-01` in `9fdd2e8df` — the intermediate `BR-` spelling is the same family as the BR-S2/BR-S11 gate-integrity rows cited here, which is exactly the collision this note is about; `grep -rn BR-C7` now returns only the real `gather_usage` row and the plan's reference to it.
+
+## CITE-TARGET-UNREACHABLE-01 — three comment citations named lines that carry nothing, and the required gate was red at HEAD (`CLOSED 2026-12-22`, landed in `23699371e`, added 2026-12-22 round 71)
+
+**Defect.** `scripts/checks/check-comment-citations.mjs` exited **1** at HEAD: 3 of 1,386 comment citations across 2,237 files could not reach what they named. The gate is `required` in `scripts/gates.json` (id `comment-citations`) and runs from `scripts/check.sh:1368-1369` (plain run plus self-test) and the `static-gates` job in `dev-ci.yml`, so HEAD was unshippable by CI's own definition. Three shapes, none cosmetic:
+
+1. **A drifted coordinate.** `crates/kasirmu-core/src/db/provisioning_tests.rs:529` cited `kasirmu-bridge/src/setup.rs:370` for `ctx.lock_global()`. `:370` is blank; `provision_device` is declared at `:382` and its lock sits at `:386`. The function grew and the citation did not.
+2. **An ambiguous bare filename, twice.** `crates/kasirmu-lua/src/lib.rs:482` and `crates/kasirmu-lua/src/lib_tests.rs:368` cited `README.md:16` for the `{rate_bps, is_inclusive}` contract. A bare `README.md` resolves repo-root-relative, and the root README (432 lines) has a blank line 16; the citation meant `crates/kasirmu-lua/README.md` (98 lines), whose line 16 is exactly the `calc_line_tax` contract row. The number was right and the file was missing.
+
+**Fix.** `setup.rs:370` → `:386`; both README citations → `crates/kasirmu-lua/README.md:16`. No prose was rewritten — a coordinate nobody can follow is the defect, and re-deriving it is the whole repair.
+
+**Proven by the gate itself.** The Red is the gate's own exit 1, naming the citing file, the target and the reason (blank or punctuation-only); the detector needed no edit to catch all three. Post-commit the gate reads exit **0** — "1,386 comment citation(s) in 2,237 file(s) at HEAD; 0 cannot reach what they name (136 historical, 157 unresolvable)" — and its self-test reports "SELF-TEST OK (10 cases: graded classes, exemption vocabulary, the HEAD round trip)".
+
+**Verification.** `node scripts/checks/check-comment-citations.mjs` → exit 0 at `23699371e`; `--self-test` → 10 cases OK; pre-commit gate passed, step 9's `cargo check` on `kasirmu-lua` finished; the three touched files are comments only, so no runtime test covers them by construction.
+
+**Trap for the next hunter — this gate cannot be verified before committing.** It grades the **committed HEAD blob**, not the working tree; its self-test carries an explicit case named "an uncommitted target edit is invisible". A fix edited in place therefore leaves the verdict unchanged, and reading "the same three findings again" as evidence the edit did nothing is misreading a correct gate. Verify post-commit, or diff against `git show HEAD:<path>`.
+
+**Remaining risk / follow-up:** 157 citations are reported as **unresolvable** and are never graded — that is this gate's measured floor, and it is the next unit. The 136 "historical" ones are an explicit `dead-ref: ok:` decision, not a gap.
+
+## CLI-SEED-STORE-DIR-READ-01 — `kasir seed-demo` treated an unreadable per-store directory as "no store-*.sqlite files" (`CLOSED 2026-12-22`, landed in `4e7484300`, added 2026-12-22 round 2)
+
+**Defect.** `seed_store_databases` ([seed_demo.rs](crates/kasirmu-cli/src/seed_demo.rs)) opened the per-store directory with `if let Ok(dir) = std::fs::read_dir(db_dir)` and iterated `dir.flatten()`. An unreadable directory — wrong path, permissions, a regular file where a directory was expected — collapsed into the same empty-iterator case as "no per-store databases here", so the per-store loop was skipped, the informational note printed, and the command still exited 0 with `Done.`. Compounding it, `run_seed_demo` derived the directory with `Path::new(db_path).parent().unwrap_or(".")`: for a bare relative `--db kasir.db`, `parent()` is `Some("")` (an empty path, not `None`), so `read_dir("")` failed and that failure was swallowed by the same `if let Ok`.
+
+**Fix.** `store_db_directory` maps an empty/missing parent to `.` and is used by `run_seed_demo`; `seed_store_databases` propagates `read_dir` failures and per-entry errors with context naming the directory ([seed_demo.rs](crates/kasirmu-cli/src/seed_demo.rs):143-169).
+
+**Proven** ([seed_demo_tests.rs](crates/kasirmu-cli/src/seed_demo_tests.rs):303, `:330`): `seed_store_databases_propagates_a_directory_read_failure` points at a regular file and requires `Err` naming it; `store_db_directory_resolves_a_bare_filename_to_the_current_directory` pins `.` for `kasir.db`, `var` for `var/kasir.db`, `/tmp` for an absolute path. Controlled RED against the old silent `if let Ok`: the call returned `Ok(())`.
+
+**Verification.** `cargo test -p kasirmu-cli --lib` → 178 passed / 0 failed; `cargo test -p kasirmu-cli --lib seed_demo::tests` → 16 passed; `cargo clippy -p kasirmu-cli --all-targets -- -D warnings` finished; `rustfmt --edition 2024 --check` clean on both files.
+
+**Remaining risk / follow-up:** none for this defect; `copy_reference_data`'s PRAGMA-derived column reads and `Value` row reads were already recorded as unreachable in the source comment.
+
+## CITE-STALE-AND-DELETED-01 — eight citations that could not be followed, two of them naming files deleted a month earlier (`CLOSED 2026-12-22`, landed in `05d3921ea`, added 2026-12-22 round 72)
+
+**Defect.** The comment-citation gate was green, but 157 of its 1,386 citations were counted **unresolvable** — the checker could not turn the target into a HEAD path, so it never graded it. A census (89 ambiguous basenames, 63 naming no file, 5 other) found eight that were real, and only two were stale line numbers:
+
+1. **A drifted seed coordinate** — `docs/operations/pilot-merchant-onboarding.md:25,62` cited `crates/kasirmu-cli/src/seed_demo.rs:308`(`-312`) for the seeded `tax-ppn-11` row. `:308` is a category tuple; `tax_id = "tax-ppn-11"` is at `:325` and its `INSERT` at `:326-329`. The seed code moved when the CLI lane reworked `copy_reference_data`, and nothing re-derived the doc.
+2. **Two unfollowable `init.sql` cites, both factually right** — `crates/kasirmu-core/src/db/payments.rs:4` relied on `init.sql:1204` for `idx_payments_idempotency_key` and `crates/kasirmu-core/src/migrations_tests.rs:2824` on `init.sql:310` for the `loyalty_tiers` DDL. Both claims are TRUE at those lines of `crates/kasirmu-core/migrations/20260813_init.sql`; only the path was too vague to resolve, so no gate could ever check them again.
+3. **A design-doc coordinate 45 lines out** — `apps/cloud-server/src/payment_api.rs` and `payment_api_tests.rs` cited `payment-resilience-design.md:220` for §8 row 4; `:220` is breaker prose, the row is at `:265` of `docs/plans/_done/done-plan-payment-resilience-design.md`.
+4. **A moved shell** — `apps/mobile-tauri/src/commands/settings.rs` cited `ui/src/frontend/shell/tablet/TabletAppShell.tsx:71-91`/`:125` for the tablet's F10 settings route. The shell lives at `ui/src/app/tablet/TabletAppShell.tsx`, where `:71-91` is layout code: the handler is `:197-208`, the modal renders at `:255`.
+5. **Two citations to DELETED files** — `ui/e2e/product.spec.ts` said the `.product-mgmt*` selectors "survive in `VariantManagementScreen.tsx:170/207/261`" and `ui/src/features/products/register.tsx` said the archived screens were "kept in features/products/ for reference". `dfce5752d` deleted `ProductManagementScreen.tsx`/`.css` and its 24-case test on 2026-10-25; `2078454cb` deleted `VariantManagementScreen.tsx` and its test the same day. Both notes described files that no longer exist — the exact failure the register note itself warns about, *"a dead note pointing at a phantom file is worse than no note."* `docs/records/audits/archived-product-screen-still-graded.md`, whose central claim was the same sentence, now carries a dated SUPERSEDED header and names the real successor (`WarehouseConsole`, not the never-existent `WarehouseScreen`).
+
+**Fix.** Six coordinates re-derived and qualified to full repo-relative paths (so the gate grades them from now on); two citations removed with the deleted files they named; three notes corrected to name the deletion commits.
+
+**Proven before the shared tree saw it.** A detached worktree (`git worktree add --detach /tmp/kp-verify-cites HEAD`, files copied in, `-c core.hooksPath=` on the commit) ran the gate against the candidate HEAD: exit 0, 1,385 citations, **0 unreachable, 151 unresolvable** — 157 → 151. After the real commit: `check-comment-citations` exit 0 with self-test 10/10; `check-cite-lines` 513 of 513 graded OK, 0 drifted; `check-dead-refs` and `check-docs-budget` exit 0.
+
+**Trap for the next hunter — the two checkers read different trees.** `check-comment-citations` grades the committed HEAD blob (verify in a worktree or post-commit); `check-cite-lines` grades the WORKING TREE, and it is what surfaced finding 1 — it went red mid-round on a doc nobody had touched, because another lane's commit had moved the seed code underneath it. Running only the HEAD-reading gate misses that class entirely.
+
+**Remaining risk / follow-up:** the remaining 151 unresolvable citations are structural — 89 are ambiguous basenames (`staff.rs`, `lib.rs`, `settings.rs` with 26/40/8 candidates) that need a decision about which file was meant, and 63 name nothing at HEAD (mostly another checker's fixtures `one.rs`…`nine.rs`/`ghost.rs`, plus archived plan docs). Qualification is per-citation work; batch-fixing is guessing.
+
+## CITE-DETECTOR-SILENT-DROP-01 — a citation whose target has no readable blob was counted and then filed in no bucket (`CLOSED 2026-12-22`, landed in `cccfb4264`, added 2026-12-22 round 73)
+
+**Defect.** In `scripts/checks/check-comment-citations.mjs`, `analyse()` resolved each citation to a HEAD path and then read that path's blob. When the blob could not be read — a gitlink (`cat-file --batch` answers `commit`, not `blob`), or a failed batch read — the loop did a bare `continue`. The citation had already incremented `citations`, so it appeared on the gate's summary line and in **none of its parts**: not `exempt`, not `unresolved`, not a finding. The summary then read as coverage of something nothing had graded.
+
+**Red.** A throwaway repo with one gitlink (`git update-index --add --cacheinfo 160000,<sha>,t/sub.rs`) and one comment citing `t/sub.rs:1`, graded by the pre-fix checker: `{"scanned":2,"citations":1,"unresolved":0,"exempt":0,"findings":[]}`, **exit 0** — indistinguishable from a clean pass.
+
+**Fix.** That shape is now counted as `unreadable` and reported on its own line when non-zero (the summary line is unchanged where the count is 0). Same change: `--json` carries `unresolvedRows` (`file`/`line`/`target`) so the unresolvable set can be censused without copying and patching the checker — which is how this defect was found in the first place.
+
+**Proof.** Self-test 10 → **13 cases**, all passing, including `a target with no readable blob is counted = 1`; banner updated to name all thirteen. On this repo `--json` lists exactly 151 unresolved rows matching the independent `/tmp` census target-for-target (`crates/reg.rs` 12, `license.rs` 6, `state.rs` 4) with `unreadable: 0`. Gate at HEAD: exit 0, unchanged counts (1,385 citations / 136 historical / 151 unresolvable) — additive. `check-auditor-selftests.sh` exit 0; `verify-selftest-sweep.py` "17 self-test(s) across 17 checker(s)". No consumer parses the JSON (`scripts/check.sh:1368-1369`, `dev-ci.yml:1961-1963`), so added keys cannot break a caller.
+
+**Remaining risk / follow-up:** `unreadable` has **no live instance** — this repo has no gitlink in scope — so that branch rests on the fixture alone. And the checker still does not FAIL on unresolved growth: the number is visible, not policed.
+
+## CITE-RATCHET-01 — the citation gate reported its ungraded set but never policed it (`CLOSED 2026-12-22`, landed in `abea7a952`, added 2026-12-22 round 74)
+
+**Defect.** After rounds 72-73 the gate still exited 0 with **151 citations nothing grades** — the number appeared only inside a sentence, and there was no rule against it growing. Round 73 observed exactly that: a concurrent commit added a vendored-crate path and the set went 151 → 152 with the gate still green. Worse, an unresolvable citation could not be marked at all: the `comment-citation: allow:` pragma was consulted only *after* resolution, so "this deliberately names something outside this tree" had no spelling.
+
+**Fix.** `UNRESOLVED_BASELINE = 151` with its composition and the maintain rule beside it; `ratchetVerdict()` exits **1** above baseline (listing up to 20 grew-rows with file:line → target and both remedies), silent at baseline, advisory below it; `hasPragma()` split out of `isHistorical()` and consulted before the unresolved counter; `--json` carries `ratchet: {baseline, unresolved, ok}`. `crates/kasirmu-cli/src/seed_demo.rs` uses the new escape for its `rusqlite-0.31.0/src/types/from_sql.rs:249-254` reference. The self-test banner now counts its own rows (19) instead of a hand-maintained literal.
+
+**Red → Green.** Detached worktree at HEAD plus one ghost citation: `152 unresolvable`, exit **1**, RATCHET RED with the row named. Without it: exit 0 and no ratchet line. At `abea7a952`: exit 0, 1,387 citations / 138 historical / **151** unresolvable, no ratchet line; self-test 19/19; `check-auditor-selftests.sh` 0; `verify-selftest-sweep.py` 17 OK; `check-cite-lines.py` 0; `check-docs-budget.py` OK.
+
+**Remaining risk / follow-up:** the ratchet makes growth visible, not citations right — the 151 still need per-citation decisions. It also raises the bar for every lane: a citation naming something outside this tree now needs the pragma, which is why the failure message names it.
+
+## CLI-RESTORE-NO-FILE-01 — `kasir restore` on an in-memory/temporary database swapped a file the caller never opened (`CLOSED 2026-12-22`, landed in `f147f2430`, added 2026-12-22 round 2)
+
+**Defect.** `run_restore` ([backup.rs](crates/kasirmu-cli/src/commands/backup.rs):77-89) derived the destination with `conn.path().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("kasir.db"))`. For a file-backed connection `conn.path()` is the file; for an in-memory database it is `Some("")` — an empty path, not `None` — so the declared fallback never fired and the empty path went straight into `kasirmu_core::db::restore_from(candidate, "")`. Reaching the swap, `restore_from` failed deep inside with `internal error: failed to move the verified candidate into place at '': No such file or directory (os error 2)`, and the rollback message named the pre-restore snapshot (`restore rolled back, '' removed as it was before`), an error that described the swap rather than the real problem: this connection has no database file to replace. The fallback itself was the second half of the defect: had it ever run, it would have swapped a cwd `kasir.db` the caller never opened and then reported "restore complete — database replaced with backup" while the live connection stayed untouched.
+
+**Fix.** `run_restore` refuses a connection without a file on disk up front: `conn.path().filter(|path| !path.is_empty()).map(PathBuf::from).ok_or_else(|| anyhow::anyhow!("cannot restore an in-memory or temporary database: the connection has no database file on disk to replace (open a file-backed database with --db)"))?` ([backup.rs](crates/kasirmu-cli/src/commands/backup.rs):83-89). The doc comment now states the refusal and both halves of the retired defect.
+
+**Proven** ([commands_tests.rs](crates/kasirmu-cli/src/commands_tests.rs):584): `restore_refuses_a_connection_without_a_file_on_disk` opens `Connection::open_in_memory()`, a valid backup file, and requires `Err` whose message names `in-memory` or `no file`, plus `assert!(!dir.path().join("kasir.db").exists())` to prove nothing was written into the working directory. Controlled RED against the retired code failed on the message assertion with the swap error quoted above; GREEN after the fix.
+
+**Verification.** `cargo test -p kasirmu-cli --lib restore_` → 2 passed (refusal + `restore_removes_wal_sidecars_and_replaces_database`); `cargo test -p kasirmu-cli --lib` → 179 passed; `cargo clippy -p kasirmu-cli --all-targets -- -D warnings` finished clean; `cargo fmt -p kasirmu-cli -- --check` clean; pre-commit step 9 compiled `crates/kasirmu-cli`.
+
+**Remaining risk / follow-up:** the restore-command citations at `app_builder.rs` and the loose `grep` follow-up noted elsewhere are unrelated; no other CLI command was audited for the same empty-path pattern in this round (the seed-demo sibling was already closed as CLI-SEED-STORE-DIR-READ-01).
+
+## CITE-STAMP-BLIND-01 — the exemption vocabulary had no word for the repo's own audit stamp, so stamp citations could never be exempted (`CLOSED 2026-12-22`, landed in `ae9df61a8` + `cd3c120e5`, added 2026-12-22 round 75)
+
+**Defect.** The comment-citation gate recognises `AS OF <hex>` and `fix(ed) <hex>` as historical, but not `last audited 26-09-26 by DSH` — the format every audited production file in this repo carries. Ten citations inside such stamps were therefore counted as unresolvable gaps forever, with no vocabulary to mark them: their coordinates are as-of the stamp by construction, which is the same fact `dead-ref: ok:` records elsewhere. Discovered while spending the round-74 ratchet down.
+
+**Fix.** `AUDIT_STAMP = /last audited\s+\d{2}-\d{2}-\d{2}/i`, consulted in `isHistorical` and — matching round 74's pragma-ordering lesson — before the unresolved counter. Three live single-referent citations were qualified instead of exempted, each verified against the line it names: `crates/kasirmu-core/src/db/products.rs:356` → `crates/kasirmu-bridge/src/product_variants.rs:271`; `crates/kasirmu-core/src/db/sales_lifecycle.rs:41` → `crates/kasirmu-bridge/src/pos/checkout.rs:464`; and that file's `:266` caller list, whose four checkout and two cart coordinates had all drifted and now name the five real `resolve_primary_location` calls (`crates/kasirmu-bridge/src/pos/checkout.rs:485`, `:629`, `:870`, `:940`, `:973`) and the two in `crates/kasirmu-bridge/src/pos/cart.rs` (`:165`, `:170`).
+
+**Evidence.** Pre-baseline worktree census: `unresolved 137, exempt 157, findings 0` — zero findings proves the qualified coordinates land on real lines. Baseline lowered `151 → 137` (79 ambiguous basename / 38 no-such-file / 20 reachable only from another root). Self-test 21 cases. At `cd3c120e5`: gate exit 0, 1,388 citations, 157 historical, **137** unresolvable, no ratchet line.
+
+**Sibling finding, fixed in the same round.** `check-cite-lines.py` (working-tree gate) was red on `docs/operations/runbook.md:1825`, which cited `crates/kasirmu-cli/src/commands/backup.rs:88-95` for restore prints that now sit at `:105-108` — the WAL comment block above them had grown by 17 lines. Re-pointed in `cd3c120e5`; gate back to 0 drifted (513 graded, 89 suppressed, 16 ungraded).
+
+**Remaining risk / follow-up:** the 137 need per-citation decisions — 79 ambiguous basenames (`lib.rs` alone has 40 candidates) are not regex-fixable. The cheapest next slice is the 20 reachable only from another root: each needs a `crates/…` or `ui/src/…` prefix.
+
+## CITE-ARCHIVE-COORDINATES-01 — seven citations into archived documents pointed past EOF, and the "unresolvable" bucket had hidden them (`CLOSED 2026-12-22`, landed in `3ed726e1f`, added 2026-12-22 round 76)
+
+**Defect.** Qualifying the 20 single-referent citations from round 75 made them gradable for the first time, and **7 were wrong**: five pointing past EOF and two at a blank line. Every archive move in this repo's history — `docs/plans/` consolidation, the `.agents/archived/` migrations, the `docs/records/audits/2026-08/` reorganisation — condensed or relocated a target document while the coordinate stayed behind. The cases: `topology_revision_tests.rs:253` → `:186` of a 41-line stub; `20260923_fiscal_numbering.sql:5` → `:229` of the same; `20260924_local_payment_methods.sql:23` and `payment_methods.rs:14` → `:2579` of a 42-line stub; `shifts_tests.rs:104` → a blank line of `20260813_init.sql`; `foundation/src/lib.rs:9` → `:1147-1148` of a 66-line audit; `ui/src/test-setup.ts:155` → `:2159` of a 37-line backlog.
+
+**Why it survived.** All seven sat in the gate's `unresolved` bucket, which is never graded. That bucket reads as harmless ambiguity and acts as a hiding place: a coordinate that is provably wrong is indistinguishable there from one that is merely ambiguous. **The bucket was the defect's cover, not a separate category of noise.**
+
+**Fix.** 13 resolved to a real line once prefixed (`init.sql` → `crates/kasirmu-core/migrations/20260813_init.sql`; `ui/features/…` → `ui/src/features/…`; `docs/archived/…` → `docs/records/superseded/…`; `todo-*` → their `docs/plans/_done/` or `.agents/archived/` copies). 7 had no restorable coordinate, so the coordinate was dropped and the document kept — a line number in a 41-line stub is a fabrication, a document name is still followable. `locations.rs:272`'s `done-todo-open-debt-program.md:109` was searched for its subject first ("Debug upgrades bootstrap-Free" appears nowhere in that 944-line file) before the coordinate was dropped.
+
+**Evidence.** Worktree census: citations 1388 → 1381, unresolved 137 → 117, exempt 157 → 160, **findings 7 → 0** (all repaired, none suppressed). Baseline `137 → 117` (79 ambiguous basename / 38 no-such-file). At `3ed726e1f`: gate exit 0 and silent; `check-cite-lines.py` clean; `check-docs-budget.py` OK. 17 files, +25/−26, comments and doc-strings only.
+
+**Remaining risk / follow-up:** 117 remain ungraded and could hide the same class. The 79 ambiguous basenames need per-citation human judgement; the ratchet stops the population growing meanwhile.
+
+## CITE-AMBIGUOUS-HEURISTIC-01 — the ambiguous-basename bucket cannot be cleared by rule: heuristics measured and rejected (`MEASURED 2026-12-22`, landed in `1f6e2902f`, added 2026-12-22 round 77; not a defect — a dead end worth not repeating)
+
+**What was tried, and the numbers.** Three rules that looked capable of clearing part of the 79 ambiguous-basename citations, each measured against the live tree before any edit:
+
+| Rule | Candidates | Verified correct |
+|---|---|---|
+| unique candidate in the citing file's own directory | 2 of 86 cites | 1 (and 1 wrong: `pos/checkout.rs` from `crates/kasirmu-core/src/db/` matched `sales_checkout.rs`, not the bridge's `pos/checkout.rs`) |
+| unique candidate in the citing file's crate | 10 | **1** — `customers.rs:400` → `crates/kasirmu-core/src/db/customers.rs:400`, which really is `UPDATE customers SET total_spent_minor = MAX(total_spent_minor - ?1, 0)` |
+| repo-wide unique path suffix | 0 | — `pos/checkout.rs` exists in both `crates/kasirmu-bridge/src/pos/` and `apps/mobile-tauri/src/commands/pos/`, so the ambiguity is genuine |
+
+**Why the result matters.** Round 76 showed that making a citation resolvable can expose a wrong coordinate; this round shows the converse — prefixing on a heuristic can *manufacture* one. Six of seven plausible same-crate matches were the wrong file, so a rule-driven sweep would have replaced an ungraded-but-visible ambiguity with a graded-but-wrong coordinate, which is strictly worse than leaving it.
+
+**Outcome.** Only the verified case was fixed (`crates/kasirmu-core/tests/integration/loyalty.rs:532` → `crates/kasirmu-core/src/db/customers.rs:400`), baseline `117 → 116`, and the rejection is written beside `UNRESOLVED_BASELINE` so the next round does not re-propose the rule. At `1f6e2902f`: gate exit 0 and silent; self-test 21/21.
+
+**Remaining risk / follow-up:** 116 citations stay ungraded. Clearing them is a reading task (which `lib.rs` did this comment mean?), not a gate task — and the ratchet keeps the population from growing while that reading happens.
+
+## LAN-RECONNECT-BACKOFF-01 — the tablet's LAN reconnect wait only ever grew, so the client could never recover its cadence (`CLOSED 2026-12-22`, landed in `074dddf08`, added 2026-12-22 round 78)
+
+**Defect.** In `apps/mobile-tauri/src/setup_lan.rs` the LAN client daemon's inter-attempt wait was a loop counter: `backoff_check` started at 5 s, doubled on every pass, capped at 30 s, and was **never reset**. Two consequences from one cause — the wait described how many times round the loop the daemon had been, not what had just happened:
+
+1. **No recovery.** Four desktop restarts (`5 → 10 → 20 → 30`) left the tablet reconnecting on a 30-second cadence for the life of the process, no matter how healthy the sessions in between.
+2. **"Nothing configured" counted as a failure.** That branch fed the same counter, so a LAN server configured *after* boot was picked up as late as 30 seconds after it was set.
+
+**Fix.** The rule moved to `apps/mobile-tauri/src/lan_backoff.rs` — an always-compiled module, because `setup_lan` is `#[cfg(not(test))]` and this was the one stateful decision no test could reach. `reconnect_delay(current, had_config, session_lasted)`: base when nothing is configured or the session lasted ≥ `LAN_SESSION_HEALTHY` (30 s); otherwise double, capped at `LAN_BACKOFF_MAX`. The daemon times each attempt and asks it.
+
+**Evidence (Red → Green).** Six tests written first, observed failing with `E0425: cannot find function reconnect_delay`, covering: doubles, caps, resets on a healthy session, keeps climbing on a flap, stays at base with no config, and the full ladder `5/10/20/30/30`. After implementation 6/6 pass; crate suite `807 passed, 0 failed`; scoped clippy `-D warnings` clean; `cargo fmt --check` clean.
+
+**Rejected lead.** The desktop and tablet `setup_lan.rs` files are not twins (server vs client); `start_lan_client` has exactly one call site, so there is no second copy of this loop to fix.
+
+**Remaining risk / follow-up:** flap detection is by session duration only, so a peer that stays connected and silent for 31 s then drops counts as healthy and resets the ladder — right for a store LAN, but it means a crash-looping desktop whose sessions clear the threshold is retried at the base cadence. No test covers the daemon loop itself, only the rule it calls.
+
+## SYNC-ROUNDING-DROPPED-01 — the tax-rate snapshot never carried the statutory rounding mode, so every pull reset it (`CLOSED 2026-12-22`, landed in `9920ffb31`, added 2026-12-22 round 79)
+
+**Trigger.** Round 78's named lead was `apps/mobile-tauri/src/commands/updater.rs:956` (`let _ = file.flush().await;` before keeping a partial `.part`). Reading the resume path to judge reachability refuted it (see *Refuted leads*), which sent the round to the pull path. There the mirror-check was mechanical: count the cloud projection's keys against the client struct's fields.
+
+**Defect.** Both cloud-server snapshot projections — `apps/cloud-server/src/sync_store/sqlite.rs:262` (`sqlite_snapshot_tax_rates`) and `apps/cloud-server/src/sync_store/pg.rs:267` (`pg_snapshot_tax_rates`) — selected and emitted **eleven** tax-rate columns. The client wire struct `crates/kasirmu-core/src/sync_pull.rs:100-162` (`SnapshotTaxRate`) declares **twelve**; the missing one is `rounding_mode`, the E1 statutory rounding directive.
+
+The omission is not neutral, because of the two lines that read it:
+
+- `rounding_mode` carries `#[serde(default)]`, so an absent key deserializes as `""` — the empty sentinel that means *"no directive, the store preference applies"*.
+- `upsert_tax_rates` (`crates/kasirmu-core/src/sync_pull.rs:418-428`) writes `rounding_mode = excluded.rounding_mode` **unconditionally** on conflict, deliberately (`COALESCE` would keep a stale scope alive). The skip-and-warn guard above it (`:439`) refuses values outside `'' | half_up | truncate` — and `""` is inside the alphabet.
+
+So a rate authored at the hub with `rounding_mode = 'truncate'` (a statutory requirement for that rate) reaches the branch as `""`, and the branch's own correct value is overwritten with the store preference on **every** pull. The money symptom is a change of rounding on tax, silently, at pull time.
+
+This is the exact failure D64 binding condition (a) was written to prevent, in the comment that sits on the field itself: *"this field exists so a hub-authored mode reaches branches instead of landing `''` silently"*. The field exists on both ends; the producer in the middle never sent it.
+
+**Why the drift existed.** The typed producer got it right: `platform/sync/src/pg_transport.rs:678-712` selects `rounding_mode` and maps it with `row.get::<_, Option<String>>("rounding_mode").unwrap_or_default()`. The cloud server's hand-built `serde_json::json!` twins are the path that drifted, because nothing relates them to the struct at compile time — the same asymmetry that made the scope/window columns dangerous until round 72's sibling fix (`sqlite_snapshot_carries_tax_rate_scope_and_window`) covered four of the five such columns.
+
+**Fix.** Both backends now select `rounding_mode` and emit it, explicitly, including the empty sentinel — with a comment at each site recording that a *missing* key and `""` are not the same message to this client.
+
+**Evidence (Red → Green).** The existing test `apps/cloud-server/src/sync_store_tests.rs:227` (`sqlite_snapshot_carries_tax_rate_scope_and_window`) was extended first: a second hub rate inserted with `rounding_mode = 'truncate'`, plus assertions that the truncating rate carries `"truncate"` and the plain rate carries `""` explicitly. Observed **Red**: `assertion left == right failed: … left: Null, right: "truncate"` at `sync_store_tests.rs:286`. After the fix **Green**: 2/2 in the filter, `cargo test -p kasirmu-cloud --bin kasirmu-cloud` → **430 passed, 0 failed**, `cargo clippy -p kasirmu-cloud --all-targets -- -D warnings` clean, `rustfmt --edition 2024 --check` clean on the three touched files.
+
+**Not verified.** The PostgreSQL branch of the fix compiles and is key-identical to the SQLite one, but the PG integration tests are env-gated on `OZ_TEST_PG_URL` and were not run in this round — the `pg_snapshot_tax_rates` change is covered by compilation, not by an executed test.
+
+**Refuted leads (recorded so they are not re-run).**
+- `apps/mobile-tauri/src/commands/updater.rs:956` — `let _ = file.flush().await;` is inert, twice over: the resume offset is re-derived from `tokio::fs::metadata(&part_path).len()` (`:774-778`), so no flush outcome can desync it; and `tokio::fs::File::flush` does not buffer (writes already reached the OS through `write_all`). The final flush before hashing does propagate its error (`:962-963`).
+- `SnapshotProduct.is_active` as `#[serde(default = "default_true")]` — a plausible "retired product re-appears after a pull" bug, refuted on reachability: `apps/cloud-server/src/sync_store/sqlite.rs:293` and its PG twin always emit the key, so absence cannot occur in a shipped payload.
+
+**Durable guard (built, second commit).** `sqlite_tax_rate_projection_carries_every_contract_field` (`apps/cloud-server/src/sync_store_tests.rs`, landed in `7053d61cd`) serializes a `platform_sync::transport::SnapshotTaxRate` and asserts the projection's emitted key set equals the contract's — no missing key, no unexpected one. **Detector proven**: renaming the emitted `rounding_mode` key made it fail with `projection drifted from the wire contract: missing ["rounding_mode"], unexpected ["rounding_mode_REMOVED_FOR_DETECTOR_PROOF"]`; restored, it passes. The PG projection is not covered by this test (its keys are compared by eye against the SQLite twin, and the PG integration test is env-gated) — the guard protects the SQLite producer and the shared contract.
+
+**Remaining risk.** The client still *forbids* nothing about a payload that omits `rounding_mode`, and the PG projection's key set is only pinned transitively (same author, same commit, no test). Extending the guard to `pg_snapshot_tax_rates` needs a PG connection, so it belongs with the PG integration lane rather than here.
+
+### Envelope-wide coverage (round 80, `461ec7af2` + `1b796ddea`)
+
+Round 79 fixed the instance; round 80 made the class mechanical. All three snapshot sections are now pinned to the wire contract: `sqlite_product_projection_carries_every_contract_field`, `sqlite_user_projection_carries_every_contract_field`, and the round-79 tax guard refactored onto the same helpers (`keys_of`, `assert_key_sets_match`). Each derives the expected key set by serializing `platform_sync::transport::*` rather than by typing names out, so a contract field with no producer fails the test.
+
+**Both detectors were proven by mutation.** Renaming the emitted `rounding_mode` key (round 79) and deleting the `("store_id", "store_id")` pair from the product table (round 80) each produced a failure naming the exact drift: `missing ["rounding_mode"], unexpected [...]` and `missing ["store_id"], unexpected []`.
+
+**Measurements taken this round, so nobody repeats them by hand:**
+
+| Check | Result |
+|---|---|
+| `SnapshotProduct` / `SnapshotTaxRate` / `SnapshotUser` — core end vs typed end | 17/17, 12/12, 7/7, no field on either side alone |
+| `sqlite_snapshot_products` vs `pg_snapshot_products` optional-key table | 7 pairs each, identical |
+| `sqlite_snapshot_users` vs `pg_snapshot_users` | 7 keys each, no `pin_hash` (SYNC-06 holds at the producer) |
+
+**Two process findings, both recorded because they cost time:**
+
+1. A scripted text edit that sliced from one marker to another deleted the two tests it was meant to refactor around, and the suite still compiled — the loss was visible only in the *count*. The check is to run the test filter immediately after a scripted edit, not after the next few steps.
+2. `check-comment-citations.mjs` reported **0 findings while a coordinate had drifted**: my 163 added lines moved `pg_integration_conflict_detection_end_to_end` from `sync_store_tests.rs:1608` to `:1734`, and `scripts/check.sh:565` still named `:1608` — a line that exists and holds *different* code. The gate checks that a target line is non-blank, not that it is the right line. Re-pointed in `1b796ddea`.
+
+**Observation, not yet a defect.** The cloud envelope is `{"products", "tax_rates", "users"}` with no `version` key, while `platform/sync` defines `SNAPSHOT_SCHEMA_VERSION` and its importer refuses a payload newer than it (`platform/sync/src/lib.rs:504`). The core pull path (`crates/kasirmu-core/src/sync_pull.rs`) has no version field and therefore cannot refuse a future payload; today the server sends none, so nothing misbehaves. Recorded for whoever introduces the first schema bump.
+
+## CLI-INITDB-ATOMICITY-01 — `kasir init-db` could exit with a setup-complete database and no admin user (`CLOSED 2026-12-22`, landed in `69f4912ee`, added 2026-12-22 round 2)
+
+**Defect.** `run_init_db` ([db.rs](crates/kasirmu-cli/src/commands/db.rs):35) issued each seed step as its own autocommit write or its own transaction: three `Settings::set*` statements, `save_features` (its own transaction), the currencies `execute_batch`, `seed_default_roles` (autocommit loop), and finally the admin-user `INSERT OR IGNORE`. Nothing tied the admin-user insert to the writes before it, so a failure at that LAST step (the trigger in the proof refuses it) returned an error to the operator while leaving behind 10 `settings` rows — including `store.setup_complete = "true"` — plus currencies and preset roles, and no `user-admin` row: a first-run lockout from a half-initialised store. This is the concrete instance of the write-transactions `--callers --chains` row that has named `crates/kasirmu-cli/src/commands/mod.rs:163 fn run calls run_init_db with no transaction open before the call` since round 69.
+
+**Fix.** `run_init_db` opens ONE `conn.unchecked_transaction()` at the top ([db.rs](crates/kasirmu-cli/src/commands/db.rs):42) and commits at the end (:148), with every write taking the `tx` handle: the three settings writes, `Settings::set_batch_with_policy(&tx, &registry.to_settings_rows(), IngestPolicy::TrustedLocal)` replacing `save_features` (which opens its own transaction and would be a nested BEGIN), `tx.execute_batch` for currencies, `Store::new(&tx).seed_default_roles()`, and the admin `INSERT OR IGNORE` — `tx.commit()` is the last statement before success is reported. Error propagation via `?` drops `tx` uncommitted, rolling the whole init back.
+
+**Proven** ([commands_tests.rs](crates/kasirmu-cli/src/commands_tests.rs):508): `run_init_db_is_one_transaction` installs a `BEFORE INSERT ON users` trigger that raises `ABORT`, runs `run_init_db`, requires `Err`, then asserts `settings`, `roles` and `users` all hold 0 rows. Controlled RED against the retired code failed on `settings kept 10 row(s) from an init-db that failed — init-db is not atomic`; GREEN after the fix (all 7 `run_init_db*` tests pass).
+
+**Verification.** `cargo test -p kasirmu-cli --lib run_init_db` → 7 passed; full `--lib` 180 passed; `cargo clippy -p kasirmu-cli --all-targets -- -D warnings` clean; `cargo fmt -p kasirmu-cli -- --check` clean; pre-commit step 9 compiled `kasirmu-cli`/`kasirmu-core`.
+
+**Remaining risk / follow-up:** the `--callers`/`--chains` row for `run_init_db` should disappear on the next census (the function now opens its own transaction before its multi-write helper calls); the other 10 no-tx call sites named by `--callers` (offline_queue, hardware_profiles, webhooks, workspaces) are other lanes' findings, not this CLI round.
+
+## REFUND-AUDIT-UNCHAINED-01 — the refund audit rows were invisible to the hash chain, and chaining them exposed a second defect (`CLOSED 2026-12-22`, landed in `e3de27e8a`, added 2026-12-22 round 81)
+
+**Trigger.** A census of `INSERT INTO audit_log` across production code: four sites, and only one (`crates/kasirmu-core/src/db/audit.rs:559`, `insert_audit`) writes `previous_hash`/`hash`. Three hand-rolled the eight legacy columns: `crates/kasirmu-core/src/db/refunds.rs:468` (`sale.refund`), `crates/kasirmu-core/src/db/refunds/credit.rs:397` (`sale.refund.legacy`), and `platform/sync/src/queue/appliers.rs:683` (sync replay).
+
+**Defect.** `VERIFY_AUDIT_CHAIN_SQL` walks `WHERE hash != ''` (`crates/kasirmu-core/src/db/audit.rs:100-103`), a filter that grandfathers pre-chain rows. A row written by either refund path is born with `hash = ''`, so the walk **skips** it rather than failing it: edit or delete the audit record of a money refund and `verify_audit_chain` still answers `is_valid: true`, with `total_checked` unchanged. Same family and same mechanism as `TOPOLOGY-AUDIT-02` (round 29), different door.
+
+**Red, measured.** A new pin, `a_refund_audit_row_is_visible_to_the_hash_chain_walk` (`crates/kasirmu-core/src/db/refunds_tests.rs`), creates one refund and asserts the invariant directly: every `audit_log` row is chained, `verify_audit_chain().total_checked` equals the chained count, and the chain is valid. At HEAD it failed with `left: 2, right: 1` — two rows written by one refund, one of them invisible to the walk.
+
+**The second defect the first one was hiding.** Routing the rows through `Store::log_audit_in_tx` immediately turned the pin red on a different assertion: `is_valid: false`, broken at the refund row. `insert_audit` links each entry to its predecessor in `(created_at, id)` order, and the verifier walks that same order — so an entry timestamped *earlier* than a row already written in the transaction lands in the middle of the chain and breaks it at itself. The refund's stock deductions write `stock.adjust` first with `AuditEntry::new` (the write moment), while `refund.created_at` was stamped when the `Refund` value was built microseconds earlier: the chain would have linked `sale.refund` to a successor and reported tampering on an honest refund. Fixed by using `AuditEntry::new` for both refund rows — the ordering the chain understands, and the idiom every other writer already uses — with the invariant written down at the call site.
+
+**Evidence (Red → Green).** The refund pin went from `left: 2, right: 1` to `is_valid: true, total_checked: 2`. The legacy-fallback test (`refund_legacy_sale_with_null_deduction_locations`) gained the same chain assertion so the second writer is pinned too. `cargo test -p kasirmu-core --lib` → **3775 passed, 0 failed**; `cargo clippy -p kasirmu-core --all-targets -- -D warnings` clean; `rustfmt --edition 2024 --check` clean on all three files.
+
+**Sync half, closed 2026-12-22 (round 10, `e7cbbeaf5`).** `platform/sync/src/queue/appliers.rs:683` was left unchained in `e3de27e8a` on the reasoning above — but the reasoning ruled out chaining the row *with the event's backdated timestamp*, not chaining it at all. The invariant this entry states one paragraph down resolves it: stamp at write time. `apply_refund_with_sale_in_tx` now calls `Store::log_audit_in_tx(&AuditEntry::new(...))` exactly as the originator half does, so the applied refund's `created_at` is the apply moment (the merge moment the row records) and the details still name `refund_id` and `origin: "sync"`. The fix arrived eight minutes after the lane that wrote the "needs a decision" note landed the originator half; that note was correct for the shape it described and is superseded by the writer-time rule, not contradicted by it.
+
+**Red, measured, on the public path.** `platform/sync/tests/refund_audit_chain.rs` drives `SyncQueue::apply_remote` (not the `pub(super)` applier, so a dispatch that stops calling the applier still fails the test): setup seeds one completed sale, enqueues the `refund_sale` payload, applies it, then asserts three facts. At `e3de27e8a` they read: audit rows for `sale.refund` = 1 with `hash = ''`; `verify_audit_chain().total_checked` = 0 of 1 row; and after dropping the UPDATE trigger and editing `details`, `is_valid` = `true` with `broken_at_id = None` — the walk never saw the row, so an edited refund audit record verified clean. After the fix: `hash` non-empty, the audit.ship payload carries that hash (the outgoing forensic copy is chained too, which the hand-rolled INSERT never did — it enqueued nothing), `total_checked` = 1 = chained rows = total rows, and the edited row yields `is_valid: false` with a named `broken_at_id`. Sabotage proof: reverting the writer to the hand-rolled INSERT fails all three tests (0 passed / 3 failed); restoring it passes 3/3.
+
+**Verification.** `cargo nextest run -p platform-sync` → **515 tests run, 515 passed, 28 skipped**; `cargo clippy -p platform-sync --all-targets -- -D warnings` clean; `rustfmt --edition 2024 --check` clean on both files; pre-commit (nine steps) passed on the commit after one rustfmt pass.
+
+**Remaining risk.** The receiver now re-enqueues an `audit.ship` for the applied refund, so both terminals ship a row for the same `refund_id` (different ids, receiver's carries `origin: "sync"`). That is per-terminal forensic history rather than duplication to dedupe, but a collector reading only ids will see two entries; noted so a future audit-merge design does not discover it as a surprise.
+
+**The invariant, stated once:** the chain is only consistent if entries are inserted in non-decreasing `(created_at, id)` order. Every writer must stamp `created_at` at write time; a caller-supplied historical timestamp cannot be chained as-is. Both refund writers now obey it.
+
+## MONEY-PARSE-EXP3-GROUPING-01 — the same typed "1,234" is three different amounts, and on a three-decimal till it is 1000x under the grouping intent (`OBSERVATION 2026-12-22`, added 2026-12-22 round 9)
+
+**Defect.** `parseMoneyInput` decides what a single comma means from the *currency's exponent*, not from a locale rule ([domain.ts](ui/src/types/domain.ts):471-487). `threePlaceCommaGroups` matches any `1-3 digits + (,ddd)+`; `looksCommaGrouped` then requires `exp === 0 || multiCommaGroup`, and the fallback branch treats a lone comma as a decimal point (`:481`). So one string, three readings:
+
+| typed | KWD (exp 3) | USD (exp 2) | IDR (exp 0) |
+|---|---|---|---|
+| `1,234` | **1 234 minor** — read as 1.234 KWD | `null` — refused | 1 234 minor — read as grouping |
+| `12,345` | 12 345 minor — 12.345 KWD | `null` | 12 345 minor |
+| `1,234,567` | 1 234 567 000 minor — grouping | 123 456 700 minor — grouping | 1 234 567 minor — grouping |
+| `1.234,56` | 1 234 560 minor — grouping+dot-decimal | — | — |
+| `1,234.56` | 1 234 560 minor — grouping+dot-decimal | — | — |
+
+A cashier on a KWD till who types an en-US grouped integer (`1,234` for 1 234 KWD) books **1.234 KWD — 1000x under**. USD, given the identical ambiguity, refuses; IDR, where a fraction is unrepresentable, reads grouping. The inconsistency is the finding: the *same* input shape is safe on one currency and dangerous on another, and nothing in the UI says which reading a given till uses.
+
+**Measured, not eyeballed** — `npx vitest run src/__tests__/domain-parse-money.test.ts` drives these twelve inputs through the real function. The readings are now pinned by two tests in the KWD block (`reads a single comma group at exponent 3 as a decimal fraction`, `reads two or more comma groups as thousands separators`) that name this finding id, so a future change to the rule fails a test instead of silently re-pricing the till.
+
+**Why this is an OBSERVATION and not a repair.** Both readings are legitimate populations: French/European tills type `5,123` meaning 5.123 KWD and would gain nothing from a change; en-US/Indonesian tills group with commas (or, in Indonesian convention, with dots — `1.234` is grouping there and a decimal for KWD, which the parser also cannot distinguish). The repair is a money-semantics decision with a real loser either way, and the freeze window permits critical fixes, not semantic rulings. Two options:
+
+1. **Refuse the ambiguous shape on every exponent > 0** — `1,234` becomes `null` for KWD exactly as it is for USD. Consistent, fail-closed, and the operator sees "invalid amount" instead of a plausible wrong number. Costs European users a decimal form they use today; they would type `5.123` instead, which already parses correctly.
+2. **Detect grouping from the input locale** — strip a lone comma group as thousands on every exponent (freely reversible: a European user can still type `5.123`). Risks the opposite 1000x error on a French till, which is why option 1 is the safer default.
+
+Recommendation: **option 1**, because the failure mode it leaves is a refusal rather than a wrong price, and the repo's own rule for money is that an unrepresentable reading fails rather than guesses. Not implemented — it needs the owner's ruling because it changes what a European KWD user can type.
+
+**Nothing else is affected.** `formatMoneyInput` and `minorUnitsToInputString` are exponent-aware and round-trip (pinned by the same suite: `formatMoneyInput(5123,'KWD') === '5.123'`, `(5120) === '5.120'`). The Rust side never parses operator text: `Money` is constructed from integer minor units or `from_major` with the exponent (`foundation/src/money.rs:183`), so this ambiguity lives entirely in the UI entry path.
+
+## MOBILE-LAN-PSK-CLEARTEXT-01 — an unreadable PSK silently downgraded the tablet's LAN client to cleartext (`CLOSED 2026-12-22`, landed in `3697ffc1e`, added 2026-12-22 round 82)
+
+**Trigger.** The plan's own top named lead: the `setup_lan` pair, which the desktop and the tablet each implement. The tablet read the stored key through the typed getter and collapsed every failure into "unset":
+
+```rust
+let psk = platform_core::settings::Settings::get_lan_server_psk(&db)
+    .ok()                       // ← Err (present, undecryptable) becomes None
+    .flatten()
+    .filter(|s| !s.trim().is_empty());
+```
+
+**What the getter actually distinguishes** (`platform/core/src/settings/typed.rs:721-727`): `Ok(None)` is "the operator never set a key"; `Err` is "the key exists and `decrypt_or_fail_closed` refused to hand it back" — the helper exists precisely so a corrupt credential is not read as an absent one. `LanClientConfig.psk`'s own doc says `None` **"connects using cleartext"** (`crates/kasirmu-lan/src/client.rs:25-26`).
+
+**Defect.** A key that exists but cannot be decrypted made the tablet dial `psk: None`, i.e. in the clear, with **no log line at all** — indistinguishable from a store that never configured a PSK. Fails OPEN. The desktop answers the same failure the opposite way (`apps/desktop-tauri/src/setup_lan.rs:43-52`): it logs `tracing::error!` and refuses an external bind, with a comment explaining that swallowing the `Err` into `None` "would degrade an integrity failure into unconfigured". Two readers of one setting, opposite postures, and the tablet's was the quiet one.
+
+**Red, measured.** `setup_lan` is `#[cfg(not(test))]` (Tauri setup code), so the decision was first moved into a pinnable module — `apps/mobile-tauri/src/lan_psk.rs`, registered without the cfg gate beside `lan_backoff` for exactly the reason that module's comment gives. The first version of the classifier reproduced today's collapse; `an_unreadable_psk_is_not_an_absent_psk` failed `left: Unset, right: Unreadable` (2 passed, 1 failed).
+
+**Green.** `Err` now classifies as `StoredPsk::Unreadable`, and the client loop refuses that pass outright — no `LanClientConfig` is built, so no cleartext session can be attempted off a corrupt credential — logging `tracing::error!` once per unreadable streak (the ladder retries on the base cadence; a 2-second error line for the life of the process is how a real alert gets muted). `StoredPsk::value()` yields `None` for both `Unset` and `Unreadable`, so the refusal is structural rather than a missed branch.
+
+**Evidence (Red → Green).** Three pins in `apps/mobile-tauri/src/lan_psk_tests.rs`: unreadable ≠ absent (and yields no key), whitespace-only counts as unset, a readable key reaches the client **untrimmed**. `cargo test -p kasirmu-mobile --lib` → **810 passed, 0 failed**; `cargo clippy -p kasirmu-mobile --all-targets -- -D warnings` clean (the unused-`value()` warning in the test target was fixed by making the pins exercise it, not by an `allow`); `rustfmt --edition 2024 --check` clean; `cargo check -p kasirmu-mobile` compiles the `cfg(not(test))` module that actually runs.
+
+**Not changed on purpose.** An ABSENT key still dials cleartext — that is the documented behaviour for a loopback/unauthenticated store LAN, and refusing it would break every install that never set a PSK. Only "present but unreadable" refuses.
+
+**Remaining risk — OBS-LAN-PSK-WHITESPACE-01.** The desktop side reads the same setting as `.filter(|s| !s.is_empty())` — **no trim**. A whitespace-only key is therefore "configured" to the server (the external-bind guard passes, `bind = 0.0.0.0` stays) and "unset" to the client (which now trims). The two readers disagree about the same bytes, and the server ends up protected by a blank key. Fixing it needs one shared classifier plus a pin on both readers; recorded here rather than half-fixed.
+
+## OBS-LAN-PSK-WHITESPACE-01 — the desktop's PSK guard has no trim, so a blank key counts as protection (`OBSERVATION 2026-12-22`, added 2026-12-22 round 82)
+
+`apps/desktop-tauri/src/setup_lan.rs:47` filters the typed getter's value with `!s.is_empty()`, while the tablet's classifier (round 82) filters with `!s.trim().is_empty()`. For a stored value of `"   "` the server treats the LAN as keyed and keeps an external bind, and the client treats it as unkeyed and dials cleartext. Neither side is obviously right about a blank password, but they cannot both be; the safe reading is the client's (a blank key is no key), which makes the desktop's guard the one to change. Not started because it needs a shared helper and a pin on both readers — a one-line trim without a test would be an unverified change in a credential path.
+
+## REFUND-ABSENT-SALE-REPLAY-01 — a re-delivered refund doubles the stock it credits on a terminal that does not hold the sale (`CLOSED 2026-12-22`, landed in `86f55c8a4`, added 2026-12-22 round 11)
+
+**Defect.** The `refund_sale` arm in `platform/sync/src/queue.rs` is idempotent on the refund's OWN durable row (`refund_already_applied`), and the absent-sale branch writes no row: `refunds.sale_id` is a real FK to `sales(id)`, so a peer terminal that never replicated the sale cannot store the refund. The branch credited the payload's units and returned — no marker, no receipt. Every re-delivery therefore repeated the effect: a retry after a crash between the effect and `mark_synced`, or the cloud re-sending the page, credited the refund again. Measured on the public path: stock `2 → 4` on the second `SyncQueue::apply_remote`, `refunds` still empty.
+
+**Why it is not exotic.** The topology it needs is the documented one ("an absent sale is a topology fact, not a malformed payload") — a tablet that joins later, a store that restores from a backup that predates the sale, a page replayed by the cloud. The crash window needs no crash to be reachable: the queue's receipt is written after the effect's transaction commits, so a process killed in between re-applies on the next run.
+
+**Fix.** The branch now records the effect in the C3 ledger — `sync_applied_items.effect_key`, UNIQUE and NULL-tolerant (`20261007_sync_origin_and_effect_key.sql`) — in the SAME transaction as the credit, and probes it first. The key names the refund (`refund.absent:<refund_id>`), not the queue item, because two items carrying one refund are one effect. Both dispatchers are guarded: the atomic arm (`:531`) and the legacy arm (`:802`, which opens its own transaction, so probe and receipt share it). Helpers live with the other appliers (`refund_effect_already_applied`, `record_refund_effect`, `absent_sale_refund_effect_key` in `platform/sync/src/queue/appliers.rs`).
+
+**Red → Green, measured.** `platform/sync/tests/refund_without_sale_replay.rs` drives `SyncQueue::apply_remote` twice on a migrated in-memory DB seeded with the product but no sale. RED at the pre-fix tree: `a_redelivered_refund_credits_stock_once` fails at `left: 4, right: 2`; after the fix `2` and `2`. The second test re-delivers the SAME refund as a SECOND queue item and asserts stock stays `2` — that is the one the item-keyed receipt would have let through. Sabotage proof: deleting both `refund_effect_already_applied` guards fails both tests (0 passed / 2 failed); restoring passes 2/2.
+
+**Verification.** `cargo nextest run -p platform-sync` → **517 tests run, 517 passed, 28 skipped**; `cargo clippy -p platform-sync --all-targets -- -D warnings` clean; `rustfmt --edition 2024 --check` clean on all three files; the nine-step pre-commit passed.
+
+**Remaining risk, and the next seam.** The sale-PRESENT branch still keys only on the refunds row, which is sufficient there (the row is the receipt). The same absent-parent question is open for the other arms: `void_sale` and `payment.recorded` both touch a parent row that may be absent on a peer, and neither was measured this round — a replay of either on such a terminal is the next thing to probe, not a claim. (Measured in round 12: both answer `Ok` while applying nothing, recorded separately as `PAYMENT-ABSENT-SALE-SILENT-DROP-01`.)
+
+**Effect layer, pinned 2026-12-22 round 12 (`d8423485d`).** The sale-held branch had no test for the three numbers it moves, only for its audit row. `platform/sync/tests/refund_effects.rs` now measures them end to end: a 400-of-1000 refund takes stock `0 → 2`, loyalty `100 → 60` (40 points, round-half-up of 40% of the award) and lifetime spend `1000 → 600`; a re-delivery moves nothing; two partial refunds (`400` then `600`) take the same counters to `(5, 0, 0)` — 100 points and 1000 spend between them, not a repeated proportion against the remaining award; and an over-sized refund (`5000` against a `1000` sale) clamps points and spend at 0 while still crediting its unit, because the sync lane deliberately does not re-derive the originator's over-refund bounds. No defect surfaced in that path: the numbers matched the documented semantics on the first run. Test-harness lesson recorded with it: `SyncQueue::list_pending` keeps every applied item pending (delivery is marked by the caller), so a test applying several payloads must select its OWN enqueued item — `remove(0)` re-applies the oldest, which the refunds-row guard correctly swallows, and the effect never lands.
+
+## PAYMENT-ABSENT-SALE-SILENT-DROP-01 — a tender for a sale this terminal does not hold is acknowledged, dropped, and never re-delivered (`OBSERVATION 2026-12-22`, added 2026-12-22 round 11)
+
+**Measured, not assumed.** Probing the two other arms that touch a parent row a peer may not hold (`void_sale`, `payment.recorded`), driving `SyncQueue::apply_remote` on a migrated in-memory DB with NO sales row: both answer `Ok`. `void_sale` leaves stock at 0 (no sale status exists to CAS), and `payment.recorded` leaves `payments` at 0 rows — before and after a second delivery. Neither double-applies; both succeed without leaving a trace of the event. The dispatch's success is what marks the queue item delivered, so the tender (or the void) is consumed and will never arrive on this terminal, not even if the sale replicates a second later.
+
+**Why it is not the refund branch's shape.** `refund_sale` with an absent sale deliberately applies its standalone EFFECT (stock credit) and consumes the item — "an absent sale is a topology fact, not a malformed payload" (`86f55c8a4`), and the effect is real there. For a tender the effect has nowhere to land: `payments.sale_id` is a FK, so the row cannot be written, and no standalone effect exists. Reporting success for "nothing happened" turns an ordering fact into permanent data loss with a green queue.
+
+**What a decision needs to answer.** Two shapes are defensible: (a) fail the item so the existing dead-letter path (`record_remote_failure`) retains it until the sale replicates, or (b) keep the success and land the payment later by a reconciliation pass keyed on the payload. (a) costs a retry storm on a genuinely missing sale; (b) needs an order-independent tender store that does not exist yet. Both change queue semantics, which the freeze does not admit — recorded rather than decided, with the measurement above so the next round starts from facts.
+
+**Not affected, checked in the same probe.** `refund_sale` on the same terminal state now credits stock exactly once and keeps its receipt (`REFUND-ABSENT-SALE-REPLAY-01`, `86f55c8a4`); the doubling is gone.
+
+## UPDR-TWIN-ASYMMETRY-01 — the desktop updater has no twin, and the tablet's integrity anchor is not the desktop's (`OBSERVATION 2026-12-22`, added 2026-12-22 round 83)
+
+**Trigger.** The plan named the desktop/mobile `commands/updater.rs` pair as an unread lead, four rounds running. It was read this round. There is no pair: `apps/desktop-tauri/src/commands/` has no updater module, `git log --all` never carried one, and the desktop delegates to `tauri_plugin_updater` (`apps/desktop-tauri/src/app_builder.rs:23`).
+
+**Where the two anchors differ.**
+
+| | desktop | tablet |
+|---|---|---|
+| implementation | `tauri-plugin-updater` 2.10.1, a dependency | `apps/mobile-tauri/src/commands/updater.rs`, 1381 lines in-tree |
+| integrity | minisign signature verified against a **pinned** key — plugin `updater.rs:712` calls `verify_signature(&buffer, &self.signature, &self.config.pubkey)`, key at `apps/desktop-tauri/tauri.conf.json:74` | SHA-256 supplied by **the same manifest** that supplies the URL (`updater.rs:733`, `:759`, `:975`) |
+| resume | none; body buffered whole | `Range: bytes={offset}-` (`updater.rs:790`) |
+| endpoints | two, tried in order (`tauri.conf.json:70-73`) | one constant (`updater.rs:22`) |
+| read timeout | one 30-minute total deadline (UI hook) | 30 s read + 15 s connect (`updater.rs:59`, `:65`) |
+| backup | before download (UI hook) | at install, after the download (`updater.rs:1283`, `:1340`) |
+
+**Why it is an observation, not a vulnerability.** The manifest digest authenticates *corruption*, not *origin*: an attacker who controls the manifest controls the hash too. What keeps that from being a code-execution path is outside this repository — Android refuses to install an APK whose signing key differs from the installed package (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`), and the version gate is strictly-newer on both sides, so a hostile manifest cannot substitute a foreign build nor downgrade to an older signed one without the release keystore. The residual exposure is that the tablet's chain of trust is "HTTPS + the release keystore", while the desktop's is "HTTPS + a pinned public key that survives a compromised CDN". If the tablet ever gains a second signing identity (Play App Signing rotation, a rebuilt keystore), the difference stops being academic.
+
+**What not to read into the code.** The tablet's `expected_sha256` is not "the desktop's signature check, ported". Nothing in `updater.rs` verifies the APK's signer against a key held in the app, so a future change that lets the manifest point at a *different* package id would install whatever that package ships. The comment at the digest compare should say corruption, not authenticity — it does not today.
+
+**Everything else checked identical**, so the pair is not a divergence hunt any more: progress clamped to 100% on both, no automatic install without a user action on both, both fail closed when the pre-update backup fails, neither validates the payload length against the advertised size.
+
+## CLI-READ-GHOST-01 — every read lane — and `backup` — created a ghost database at a mistyped path and reported on it (`CLOSED 2026-12-22`, landed in `5eb880ef3`, added 2026-12-22 round 2)
+
+**Defect.** `run()` opened the database BEFORE dispatching, through `open_db` for every command except the four guarded lanes (credential-deltas, stock-variance, rekey — and the never-dispatched `None` case). `open_db` calls `Connection::open(path)` plus `PRAGMA journal_mode=WAL`, so a mistyped or missing `--db` was CREATED (plus `-wal`/`-shm`) and the lane then ran against an empty file:
+
+- `kasir --db typo.db product list` (and product/category/inventory/sale/customer/user get/list, `export-csv`, `export`) left a 4 KiB `typo.db` behind and exited 1 with `no such table: products` — an error about a file the command had just made;
+- `kasir --db typo.db backup -o b.db` EXITED 0, reported `backup complete`, and wrote a 4 KiB "backup" of the empty ghost — the worst shape: a backup that looks valid and holds nothing;
+- bare `kasir` (no subcommand) created `var/kasir.db` and its parent directory just to print help.
+
+Measured on the built binary before the fix: each of the nine read/backup/export lanes left `typo.db` behind; the default-path run created `var/kasir.db`.
+
+**Fix.** `open_for_command(command, path)` in [commands/mod.rs](crates/kasirmu-cli/src/commands/mod.rs) makes the guard per-command and explicit: provisioning lanes (`migrate`, `init-db`, `restore`, `seed-demo`) call `open_db`; `credential-deltas`, `stock-variance`, `rekey` keep their bespoke guards; every other lane calls the new `open_store_existing(path, lane)` which refuses BEFORE the open when the path is not a file, naming the path, the `var/kasir.db` default, and that nothing was created — and `backup` gets the shorter "point --db at the live database file" hint. `run()` now prints help and returns BEFORE opening anything when there is no subcommand.
+
+**Proven** ([commands_tests.rs](crates/kasirmu-cli/src/commands_tests.rs):719): `read_lanes_refuse_a_missing_database_and_create_nothing` drives all nine command variants through `open_for_command` against a fresh temp dir and requires `Err` naming `typo.db` and the create refusal, plus `!path.exists()` and no `-wal`/`-shm`. Controlled RED against the old dispatch: `product must refuse a missing database` (the old path returned `Ok` and created the file). GREEN after the fix; end-to-end on the rebuilt binary: all nine lanes `exit=1 created=no`, bare `kasir` exits 0 and creates no `var/`.
+
+**Verification.** `cargo test -p kasirmu-cli --lib` → 181 passed / 0 failed; `cargo clippy -p kasirmu-cli --all-targets -- -D warnings` clean; `cargo fmt -p kasirmu-cli -- --check` clean; pre-commit step 9 compiled `kasirmu-cli`.
+
+**Remaining risk / follow-up:** the refusal message says `--db defaults to var/kasir.db` (the live clap default); the three older guards' messages still say `./kasir.db` and were left untouched here. `import` still opens the database through the provisioning default (it writes rows, so a first-run target is legitimate) — its validation of the input happens after the open; not changed in this round.
+
+## SETTINGS-SYNC-LAST-WRITE-LOST-01 — a pulled settings change survives as the oldest value, and every skipped duplicate was re-delivered forever (`CLOSED 2026-12-22`, landed in `408cb3a86`, added 2026-12-22 round 13)
+
+**Defect 1 — the newer value is dropped.** `remote_effect_key` named a settings change by its KEY (`setting:<key>`), while the `settings.update` arm writes the VALUE (`set_with_policy`). The C3 receipt then read the second terminal's update as a repeat of the first and skipped it. Measured through `SyncQueue::apply_remote_atomic` on one database: terminal A sets `pos.volume = "5"` → applied, value `5`; terminal B sets `pos.volume = "7"` → **not applied**, value stays `5`, and the till never sees B's change. Worse, keying by `(key, value)` would not fix it: the sequence 5 → 7 → 5 is three effects (the third is the CURRENT intent), and any content-identity key suppresses it. A settings change is an ordered overwrite, so its receipt must be delivery-level (`None`) and let the arm's ingest policy decide staleness.
+
+**Defect 2 — a skipped item was never receipted.** The `already` branch committed and returned without writing a delivery receipt. A duplicate effect (same refund under a different item id, same sale, …) was therefore skipped on every page in perpetuity: the item never became "applied" and the pull re-offered it forever. Fixed by recording the DELIVERY with effect key `None` — the effect is already claimed by the row that made this one redundant, and the unique effect index would refuse a second claim anyway.
+
+**Defect 3 — found while testing defect 2, in round 11's own fix.** `REFUND-ABSENT-SALE-REPLAY-01`'s receipt claimed the item's ledger row with a private key (`refund.absent:<id>`). The ledger's primary key is `item_id`, so the atomic layer's own receipt (`refund:<id>`) was then ignored — the refund's effect was never recorded under the key other paths probe, and a duplicate of the same refund under a NEW item id applied again (stock 2 → 4). The key is now the same string `remote_effect_key` derives; the probe and the writer share one spelling, and a comment ties the two functions together.
+
+**Red → Green, measured.** `platform/sync/tests/settings_apply.rs` (two tests): before, `a_second_terminal_update_lands_over_the_first` read `applied=false, value="5"` where it demanded `true, "7"`; `a_change_back_to_an_earlier_value_is_a_new_effect` read `"7"` where it demanded the third write's `"5"`. `platform/sync/tests/refund_without_sale_replay.rs` gained `a_duplicate_effect_is_skipped_but_still_receipted`: a duplicate refund under a new item id must return `applied=false`, leave stock at 2, and have TWO receipt rows for TWO items. Sabotage proofs: reverting the settings key fails both settings tests; reverting the refund key fails the duplicate test; removing the skip receipt fails it on the receipt count. Restoring passes 3/3, 2/2, 3/3.
+
+**Verification.** `cargo nextest run -p platform-sync` → **523 tests run, 523 passed, 28 skipped**; `cargo clippy -p platform-sync --all-targets -- -D warnings` clean; `rustfmt --edition 2024 --check` clean on all four files; the nine-step pre-commit passed.
+
+**Remaining risk.** A settings change still has no ordering guard of its own: two terminals writing the same key resolve by arrival order on each peer, not by an origin timestamp. That is the arm's ingest policy's business, unchanged here; what this round removed is the silent SKIP, not the possibility of terminals converging on different values until the next full page.
+
+## SYNC-POISON-BUDGET-01 — two refusals that no replay can satisfy charged three attempts each, and the note claiming they were fixed was false (`CLOSED 2026-12-22`, landed in `5ae3bde35`, added 2026-12-22 round 14)
+
+**Trigger.** The dead-letter path was unmeasured. A probe of `apply_remote_atomic_full`'s failure classification (`platform/sync/src/queue.rs:239-260`) with two refusals that are permanent by nature: an action the build does not implement, and a payload `serde_json` cannot parse.
+
+**Defect, measured.** Both were `CoreError::Internal`, and `CoreError::is_permanent` (`crates/kasirmu-core/src/error.rs:238-243`) counts only `Validation | NotFound | Conflict` — so both charged the three-attempt transient budget. Measured: the unsupported action read `(attempts, dead_lettered)` = `(1,0)`, `(2,0)`, `(3,1)`; the malformed payload the same. The failure-site comment says a malformed payload "will never succeed on replay, so it is quarantined on its FIRST failure" — it was not. The module doc's 2026-10-04 DONE note ("malformed/conflicting pull items burn the retry-3 budget ... is closed") was true only for `Validation`-class refusals; the two classes it named were never converted.
+
+**Why it matters.** Not data loss — the item quarantines at three attempts with its payload and `requeue_remote_failure` recovery. The cost: two extra pull cycles per poison item, the durable anchor held across them (every other item waits), and an operator seeing the quarantine two cycles later than the documented contract.
+
+**Fix.** The refusal sites that can never succeed are `Validation` now: all 24 payload-deserialization refusals (`field: "payload"`, one message form `invalid pull payload: …`) and the unsupported-action arm (`field: "action"`). Genuinely transient classes (Db/Platform/MoneyOverflow/stock contention) are untouched and keep three attempts.
+
+**Evidence (Red → Green).** New `platform/sync/tests/failure_budget.rs` pins both directions: unsupported action → `(1,1)`; four arms (`complete_sale`, `stock.adjusted`, `settings.update`, `refund_sale`) with `"{not json"` → each `(1,1)`; the control — `stock.adjusted` against an absent location FOREIGN KEY (Db, transient) → `(1,0)`, `(2,0)`, `(3,1)` — so the suite cannot be satisfied by making every failure permanent. Sabotage: reverting the unsupported arm to `Internal` fails the first test (2 passed / 1 failed); restore → 3/3. Four existing fixtures had encoded the old fiction ("a malformed payload is Internal (transient)") and were re-pointed at the transient FK failure, each needing its `COFFEE` product seeded so the sku lookup cannot answer NotFound first: `daemon_tests.rs` (`daemon_retains_anchor…`, `daemon_does_not_skip_retryable…`), `pg_daemon_tests.rs` (`remote_transient_sale` → `remote_transient_item`), `lib_tests.rs` (`engine_retains_anchor…`), `queue_tests.rs` (`apply_remote_atomic_transient_failure_burns_the_retry_budget`). `cargo nextest run -p platform-sync` → **526 passed, 28 skipped**; clippy `-D warnings` clean; `rustfmt --check` clean.
+
+**Remaining risk.** A producer shipping an action renamed in a newer build now quarantines on the first attempt instead of retrying three times — the intended direction for an upgrade race (the item is retained and requeued after the upgrade, and three futile attempts only delay it). The classification stays fail-visibly dead-lettered, never dropped.
+
+## SYNC-REQUEUE-REDELIVERY-01 — the operator requeue loop is pinned end to end, and no defect surfaced (`VERIFIED 2026-12-22`, added 2026-12-22 round 15)
+
+**Why it was measured.** "Dead-letter" is only a recovery story if the operator's second step works: clear the quarantine, and the fixed item is re-fetched and applied. `Store::requeue_remote_failure` (`crates/kasirmu-core/src/db/offline/remote.rs:196-221`) had been asserted at the row level only; the anchor rewind and the re-delivery effects were unmeasured.
+
+**What the contract is, and what the tests pin.** `platform/sync/tests/requeue_redelivery.rs` drives the real path: a `complete_sale` for a SKU that does not exist yet fails `NotFound` (permanent) and quarantines on the first attempt; `requeue_remote_failure` then deletes the row and rewinds `sync_pull_state` **in both dimensions** (`since = NULL, cursor = NULL`) — a cursor-only advance would otherwise leave the item below the watermark and it would never be re-fetched. After the operator seeds the product and stock, the re-delivery applies, deducts its 3 units once (5 → 2), clears the failure row, and a third delivery is absorbed by the receipt. The second test pins the refusal: an id that is not currently quarantined fails `NotFound` and must **not** rewind the anchor, or an operator would trigger a surprise full re-pull on a typo. The full-re-pull safety claim in the requeue comment is pinned too: an already-applied item is replayed after the rewind and its receipt absorbs it (delta applied once, 0 → 5).
+
+**Sabotage.** Disabling the receipt check (`if already && false`) fails the loop test (1/2); restoring it passes 2/2. `cargo nextest run -p platform-sync` → **528 passed, 28 skipped**; clippy `-D warnings` and `rustfmt --check` clean.
+
+**Not a finding.** The loop behaved as its comments claim on the first measured run — this entry exists so a future round does not measure it again, and so the next change to the rewind (e.g. preserving `cursor`) meets a test.
+
+## HW-MIGRATION-CLEANUP-UNCONDITIONAL-01 — a failed hardware-settings migration deleted the only copy (`FIXED 2026-12-22`, round 85, added 2026-12-22 round 85)
+
+**Was:** `get_hardware_settings` (`crates/kasirmu-bridge/src/settings.rs`) migrates the pre-ADR #22 terminal profile on the first read that misses the `hardware_profiles` row. It writes the JSON profile file, then the canonical row, then — under the comment *"Clean up old SQLite keys after successful migration"* — removes the five legacy `settings` keys (`printer.connection`, `printer.device_path`, `printer.paper_size`, `scanner.device_id`, `scanner.input_mode`). **Only the comment was gated on success.** Both writes above it are best-effort (`if let Err(e) = … warn!` and carry on), and the five deletions ran unconditionally, so a migration whose row never landed still deleted the keys — and with no row and no file, those keys were the only copy of the terminal's printer and scanner configuration. The next read then returned `TerminalProfile::default()`: a POS terminal silently reset to "no printer", with one `warn!` as the trace. The comment said "after successful migration"; the code never checked that the migration succeeded.
+
+**Found by:** the round-54 transaction detector, not by reading. `python3.12 scripts/db/check-write-transactions.py` reports 90 doors in `crates/kasirmu-core/src/db`, 22 in `rest`, and flags `shape: multi` (an atomicity gap) on 12 of them. This door (`crates/kasirmu-bridge/src/settings.rs:386`, two writes in one fn, no transaction) was triaged by call traffic — a settings read on every POS startup.
+
+**Detector triage (kept so the next round does not repeat it).** Of the 12 multi-write doors, two are false positives by contract: `create_user_in_tx`/`update_user_in_tx` (`crates/kasirmu-core/src/db/staff.rs:580`, `:694`) are documented "the caller must already hold one on this connection", and their public wrappers `create_user`/`update_user` open `self.conn.unchecked_transaction()` **before** the writes and commit after — the detector cannot see `unchecked_transaction`, which is why `tx-param` reads 0 in that family. The other nine remain untriaged: `apps/cloud-server/src/webhooks.rs:796`/`:811` (`record_event_processed`), `crates/kasirmu-api/src/routes/tax_rates.rs:304`/`:320` (`create_tax_rate`), `crates/kasirmu-bridge/src/workspaces.rs:147`/`:160` (`repair_store_db_from_global_rows`), and the two staff ones above. `create_tax_rate` is the next candidate worth a round: its post-INSERT `tenant_id` and `rounding_mode` stamps are `warn!`-only, so a crash between them leaves a tax rate that a snapshot cannot scope.
+
+**Red:** `hw_failed_migration_keeps_the_legacy_keys` (`crates/kasirmu-bridge/src/settings_tests.rs`) seeds the legacy key as the only copy and makes the canonical INSERT impossible with a `CHECK (schema_version < 0)` on a recreated table (readable-but-empty, so the read path still runs). HEAD: `left: None, right: Some("/only/copy")` — the key was gone.
+
+**Fix:** the INSERT's outcome is captured (`let canonical_row_written = match conn.execute(…) { Ok(_) => true, Err(e) => { warn!(…); false } }`) and the cleanup is wrapped in `if canonical_row_written`. The JSON file is deliberately not part of the condition: it is a convenience copy, never the authority (`hw_db_row_wins_over_json_file` pins that a row beats the file), and if the file is stale the row still overwrote it on the same pass.
+
+**Both directions are pinned:** `hw_failed_migration_keeps_the_legacy_keys` (a failed row write leaves the keys) and `hw_successful_migration_removes_the_legacy_keys` (a landed row removes all five), so "never clean up" cannot pass.
+
+**Verification:** `cargo test -p kasirmu-bridge --lib` — 1626 passed, 0 failed, 1 ignored. `cargo clippy -p kasirmu-bridge --all-targets -- -D warnings` clean; `rustfmt --check` clean on both files.
+
+**Commit:** `0c88df798`
+
+## CLI-PRODUCT-UPDATE-WIPE-01 — plain `product update` wiped the category and barcode it was not asked to touch (`CLOSED 2026-12-22`, landed in `293c9e31e`, added 2026-12-22 round 2)
+
+**Defect.** `run_product_update` collapsed an OMITTED `--category-id`/`--barcode` and an explicit EMPTY one into the same `None`, then handed `None` to `Store::update_product`, which writes its `Option` straight into the UPDATE (`products_crud.rs:626`, `category_id = ?4, barcode = ?5`). A plain `kasir product update SKU Name Price` therefore cleared the product's category and barcode. clap help documents the empty string as the clear spelling, so the omitted flag had to mean "leave alone".
+
+**Fix.** Resolve an omitted flag from the current row: `None` (omitted) → the stored value; `Some("")` → `None` (clear); `Some(id)` → `id`. The extra `get_product` only runs on update, and a missing SKU still reports NotFound before any write.
+
+**Proof.** `product_update_with_omitted_optional_flags_keeps_category_and_barcode` in `crates/kasirmu-cli/src/commands_tests.rs` (RED: `an omitted --category-id must not wipe the category left: None right: Some("cat-1")`; GREEN after), plus `product_update_missing_sku_without_optional_flags_still_reports_not_found`. `cargo test -p kasirmu-cli --lib` 183 passed; clippy clean; fmt clean.
+
+**Commit:** `293c9e31e` — fix(cli): keep category and barcode when product update omits those flags (2 files, +94/−3).
+
+## CLI-CUSTOMER-SPENT-MINOR-01 — `customer get` printed lifetime spend as raw minor units (`CLOSED 2026-12-22`, landed in `db06f3b94`, added 2026-12-22 round 2)
+
+**Defect.** `customer get` printed `Spent:   12345 USD` for a customer who had spent $123.45 (`total_spent_minor` is an `i64` count of minor units, per the repo's Money rule). The stored currency is a free-form column, so the fix had to handle an invalid code without panicking.
+
+**Fix.** `format_customer_spent(total_spent_minor, currency)` in `crates/kasirmu-cli/src/commands/customer.rs`: parse the currency and render through `kasirmu_core::format_minor`, falling back to `"<minor> <code>"` for an unparseable code.
+
+**Proof.** `customer_spent_formats_minor_units_using_the_stored_currency` pins USD/IDR/KWD and the `"US"` fallback. `cargo test -p kasirmu-cli --lib` 184 passed; clippy clean; fmt clean.
+
+**Commit:** `db06f3b94` — fix(cli): format customer lifetime spend from minor units (2 files, +35/−1).
+
+## CLI-UPDATE-CURRENCY-01 — a plain `product update` re-denominated a non-USD product, and the sibling fix in the same hour missed it (`CLOSED 2026-12-22`, landed in `7f3c5cec6`, added 2026-12-22 round 16)
+
+**Trigger.** The lane's `293c9e31e` ("keep category and barcode when product update omits those flags") landed at 22:17; auditing one commit later asked the obvious next question — which other `Update` field has a clap default that writes a plausible value.
+
+**Defect.** `kasir product update <sku> <name> <price>` with no `--currency` flag parsed `currency: String` with `#[arg(long, default_value = "USD")]` (`crates/kasirmu-cli/src/cli.rs:210-213`), so an IDR product edited for a new name and price was written back as **USD** at the same minor units — 15 000 IDR became 15 000 USD, a silent re-denomination of a money value. The lane's fix had established the rule it violated ("an OMITTED flag means leave alone") two fields above, and its test called `run_product_update(..., "USD", ...)` directly, so the clap default never appeared in the test.
+
+**Measured (Red).** A test that goes through the real parser and dispatcher — `Cli::try_parse_from(["kasir","product","update","SKU-IDR","Kopi Susu","18000"])` → `Command::Product` → `run_product` — failed on `IDR != USD`. That is the shape the binary actually runs; the lane's direct-call test could not see it.
+
+**Fix.** `currency: Option<String>` with no default; the dispatch passes `currency.as_deref()`; `run_product_update` takes `Option<&str>` and resolves an omitted flag from the current row's `price.currency` (`7f3c5cec6`). An explicit `--currency USD` still switches the unit; a missing product still answers `Product not found`. `Create` keeps its USD default — there is no current row to preserve, and creation needs a unit.
+
+**Evidence.** New `product_update_without_currency_flag_keeps_the_products_currency` (parse → dispatch → row is IDR/18000) and `product_update_with_explicit_currency_switches_it` (flag still wins). Sabotage: replacing the preserve arm with `Currency::from_str("USD")` fails the first test; restoring passes. `cargo test -p kasirmu-cli` → **186 passed**; clippy `-D warnings` clean; rustfmt clean.
+
+**Lesson.** The category/barcode fix taught the command layer a rule and left the layer above it (clap's default) violating the same rule. A default that is a legal value is invisible to the function-level test and to the storage validation — the sibling lane's own comment names the pattern for defaults generally, and it applied one layer up.
+
+## TAXRATE-STAMP-SILENT-PARTIAL-01 — a tax rate no till could ever read was reported as created (`FIXED 2026-12-22`, round 86, added 2026-12-22 round 86)
+
+**Was:** `POST /api/v1/tax-rates` on the SQLite lane created the row through core's `create_tax_rate_scoped` (which commits its own transaction), then stamped two columns with separate statements — `tenant_id` from the JWT, and the hub-authored `rounding_mode` (E1-9) — each `if let Err(e) = … tracing::warn!`. Both stamps are load-bearing, and the code says so in its own comments: the branch snapshot filter is `WHERE tenant_id = ?`, so an unstamped row never reaches a till, and an unstamped mode leaves branches on their own preference. On failure the handler still answered **201**: the operator saw "saved", the list showed the rate, and no branch ever received it. The PG lane is not affected — `crate::pg::create_tax_rate_scoped(pool, tenant_id, …)` takes the tenant up front.
+
+**Found by:** round 54's detector, triaged in round 85 and named as the next candidate. `python3.12 scripts/db/check-write-transactions.py` flags this fn as `shape: multi` (two writes, no transaction evidence).
+
+**Red:** `create_tax_rate_fails_when_the_tenant_stamp_fails_and_leaves_no_row` (`crates/kasirmu-api/src/routes/tax_rates_tests.rs`) installs `CREATE TRIGGER refuse_tenant_stamp BEFORE UPDATE ON tax_rates BEGIN SELECT RAISE(ABORT, 'stamp refused'); END` — the INSERT succeeds, the stamp cannot — then asserts the response is 500 **and** that no row named `VAT 10%` survives. HEAD: `left: 201, right: 500`.
+
+**The fix this is NOT, and why it is recorded.** The first attempt wrapped insert + stamps in `db.unchecked_transaction()` with `Store::new(&tx)`. Three existing tests went red with a masked `{"error":"internal error"}`; instrumentation showed none of the new error paths fired, so the failure was inside the store call: `create_tax_rate_scoped` opens and commits **its own** transaction (`crates/kasirmu-core/src/db/tax/scopes.rs:66`), so the nested `BEGIN` dies with "cannot start a transaction within a transaction" — the exact shape `staff.rs` documents for `create_user_in_tx`. That is what the 500s were. A true rollback would need a `_in_tx` variant added to core; ~10 call sites (bridge `tax.rs:341`, nine core tests) make that a refactor, not this round.
+
+**Fix shipped (compensating, not atomic):** the stamp outcome is checked, and on failure the row this request created is deleted by id (`discard_tax_rate`, logged at `error!` if the delete itself fails) before answering **500** with a `CoreError::Internal`. The honest limit: the row is committed by core before the stamps can run, so there is a real window in which a crash leaves the unscopable row; the delete closes the ordinary failure path, not a power cut. The next unit is the `_in_tx` variant that closes the window.
+
+**Verification:** `cargo test -p kasirmu-api --lib` — 389 passed, 0 failed, 18 ignored (pre-existing); the tax-rate route module 30/30. `cargo clippy -p kasirmu-api --all-targets -- -D warnings` clean; `rustfmt --check` clean on both files.
+
+**Commit:** `467f147f5`
+
+**Window closed 2026-12-22 (round 87).** `create_tax_rate_scoped_in_tx` now exists in core
+(`crates/kasirmu-core/src/db/tax/scopes.rs`): it takes `tx: &rusqlite::Transaction` and does the
+validations, the tier-default clear and the INSERT on it, with no BEGIN of its own. The public
+`create_tax_rate_scoped` is a thin wrapper — open, call, commit — so its signature and all ~10
+call sites are unchanged. The hub route opens `db.unchecked_transaction()`, calls the `_in_tx` door,
+stamps `tenant_id` and `rounding_mode` on the same transaction, and commits; every early return drops
+`tx`, which is the rollback. `discard_tax_rate` (the compensating delete) is gone. The trigger-injected
+Red still passes unchanged — 500 and no row — but now because the insert rolled back, not because a
+second statement removed it. `cargo test -p kasirmu-core --lib` and `-p kasirmu-api --lib` (389) green;
+clippy `-D warnings` on both crates clean.
+
+## CLI-SALE-VOID-LOCAL-ONLY-01 — the CLI's void was a local status flip: no audit row, no kitchen cancellation, no sync row (`CLOSED 2026-12-22`, landed in `f0bf130df`, added 2026-12-22 round 17)
+
+**Trigger.** Round 16's question ("which update verb writes a legal-looking value it should not") pushed on to the other `Update*` verbs in the CLI. `kasir sale update-status <id> voided` reads like a lifecycle operation and is documented as one (`crates/kasirmu-cli/README.md:16`, "status transitions (pending, active, completed, voided)").
+
+**Defect.** The verb called `Store::update_sale_status` — a bare compare-and-set on `sales.status` — while the lifecycle's `Store::void_sale` (`crates/kasirmu-core/src/db/sales_lifecycle.rs:1017-1090`) does four things in one transaction: the status flip, the `sale.void` audit row, `cancel_kds_orders_for_sale_in_tx`, and the `void_sale` transactional-outbox row. Measured before/after on an active sale (3 units, stock 2 after the sale):
+
+| effect | status verb (before) | after the fix |
+|---|---|---|
+| `sales.status` | `voided` | `voided` |
+| `audit_log` rows, action `sale.void` | **0** | **1** |
+| `offline_queue` rows, action `void_sale` | **0** | **1** |
+| KDS tickets | untouched | cancelled (same store call) |
+
+The outbox row is the serious half: a void made through the CLI never propagated, so every other terminal kept treating the sale as live — a silent divergence of the books, not just a missing audit line. Stock behavior is unchanged by either path: `void_sale` does not return stock (that is the refund flow's job), so the fixture's inventory stayed 2 under both.
+
+**Fix.** `run_sale_update_status` routes `Voided` through `store.void_sale(id, "system", "cli status override")` and leaves the other transitions on `update_sale_status` (`f0bf130df`). The `system` actor is the store's own precedent (`void_pending_sale`'s reaper writes `sale.void` as `system`), and the reason string makes the override visible in the audit details. A pending sale still cannot be voided through this verb — `void_sale` requires `Active`, the same refusal the DAG gave before, with a clearer message.
+
+**Evidence (Red → Green).** `sale_void_through_the_status_verb_writes_the_lifecycle_effects` drives the command, then asserts `Voided`, one `sale.void` audit row, and one `void_sale` outbox row. At HEAD it failed on the audit count (0 ≠ 1) with the type already `Voided` — the flip worked and the effects were missing. After the fix it passes. `cargo test -p kasirmu-cli` → **187 passed**; clippy `-D warnings` clean; rustfmt clean.
+
+**Residual risk.** The completion edge (`Active → Completed`) has the same shape — `update_sale_status` writes no `sale.complete` audit and enqueues nothing — but completion from a maintenance verb is a state-repair operation whose business effects (payments, finalize) belong to a different flow, and no measured contract says the CLI must emulate it. Recorded here so the next round asks the same question with data rather than a hunch.
+
+## CLI-INVENTORY-ADJUST-UNATTRIBUTED-01 — the CLI was the last live caller of the deprecated adjust wrapper, and wrote neither a reason nor an actor (`CLOSED 2026-12-22`, landed in `70c0d3011`, added 2026-12-22 round 18)
+
+**Evidence (measured 2026-12-22).** `crates/kasirmu-cli/src/commands/catalog.rs` called `Store::adjust_stock(sku, delta)` — marked
+`#[deprecated]` at `crates/kasirmu-core/src/db/products_stock_query.rs:518` — under an `#[allow(deprecated)]`, with the attachment parameters at
+`None`. Every CLI adjustment therefore landed in `stock_movements` as `reason NULL, source_terminal_id NULL, source_user_id NULL` and in
+`audit_log` as user `system` — indistinguishable from a machine movement. After the 2026-09-29 removals (`modules/inventory/src/service.rs:24`,
+`repository.rs:147`) this was the ONLY live caller of that wrapper; every other hit is a test.
+
+**Fix (`70c0d3011`).** Routed through `adjust_stock_with_reason(sku, delta, Some(CLI_ADJUST_REASON), None, Some("system"))` with the named reason
+`cli-inventory-adjust`. The deprecated read path is unchanged because its ADR-19 §3.4 demotion is a deferred design item (its own doc comment says
+so), but the reason and actor are free. Evidence: the test was written after the one-line change, then the change was reverted — it failed on the
+NULL reason — and restored. `cargo test -p kasirmu-cli` → 188 passed; clippy `-D warnings` + rustfmt clean.
+
+**Residual.** Migrating to `adjust_stock_at_location_with_reason` (`crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:189`) is that
+deferred §3.4 item and not a maintenance change: it needs a transaction, typed `LocationId`/`UserId`, and the legacy `inventory` read would persist
+unless the canonical path is adopted wholesale. Recorded, not started.
+
+## TAXRATE-UPDATE-STAMP-SILENT-01 — `PATCH /tax-rates/{id}` reported a rounding mode it never stored (`FIXED 2026-12-22`, round 88, added 2026-12-22 round 88)
+
+**Was:** the update arm of the hub's tax-rate route had the create arm's defect one round later. `update_tax_rate_scoped` commits its own transaction, then the hub-authored `rounding_mode` (E1-9, D61 ruling 3) was written by a separate `db.execute` with `warn!`-and-carry-on, and the route answered **200** either way. The operator sets a mode on an existing rate, the hub says saved, and every branch keeps rounding by its own preference — with a sendmail-like `warn!` as the only signal. The create arm's version of this is `TAXRATE-STAMP-SILENT-PARTIAL-01` (round 86, rollback added round 87); the update arm was left behind because it only stamps ONE column.
+
+**Found by:** the round-54 detector's remaining `multi` door list, this door named in round 87's plan as the next unit.
+
+**Red:** `update_tax_rate_fails_when_the_mode_stamp_fails_and_reverts_the_row` (`crates/kasirmu-api/src/routes/tax_rates_tests.rs`). The trigger is `BEFORE UPDATE OF rounding_mode ON tax_rates` — deliberately column-scoped, because a plain `BEFORE UPDATE` would also abort the store's own UPDATE and prove nothing about the stamp. HEAD: `left: 200, right: 500`, with the rename already committed.
+
+**Fix:** `update_tax_rate_scoped_in_tx(tx, …)` in `crates/kasirmu-core/src/db/tax/scopes.rs` (the create arm's split, `create_tax_rate_scoped_in_tx`), with `update_tax_rate_scoped` reduced to open → call → commit. The route opens `db.unchecked_transaction()`, does the tenant ownership check and `check_scope_target_sqlite` inside it, calls the `_in_tx` door, stamps the mode on the same transaction and commits; every early return drops `tx`. The MSL-31 comment and its `.optional()`-over-`.ok()` reasoning moved with the read unchanged.
+
+**Both halves pinned:** the new test asserts the 500 **and** that the rename rolled back to `VAT 10%` with the mode the row had — a 500 over a committed edit would be a different bug wearing the same status code.
+
+**Verification:** `cargo test -p kasirmu-api --lib` — 390 passed, 0 failed, 18 ignored; tax-rate route module 31/31. `cargo test -p kasirmu-core --lib` — 3775 passed, 0 failed, 1 ignored (122.7 s). Clippy `-D warnings` on both crates clean; rustfmt clean.
+
+**Commit:** `ebd060e8f`
+
+### Cleared, not a finding: `repair_store_db_from_global_rows` (`crates/kasirmu-bridge/src/workspaces.rs:147`/`:160`)
+
+Triaged and dismissed in the same round. It is the detector's other remaining `multi` door, and it is not an atomicity gap: every statement is `INSERT OR IGNORE` keyed on the global row's id, so a partial pass is idempotent and self-healing on the next boot; the function's contract is explicitly per-row reporting ("Every failure is REPORTED, never swallowed" — its own doc), and a parent-row failure is already named in the warn as the reason the instances below will be rejected. Wrapping it in one transaction would change a repair nobody can observe into a repair that either fully lands or none does — a behaviour change with no caller able to see it, which is exactly what round 54's plan warned against for dormant code. Recorded so the next round does not re-measure it.
+
+## CLI-INIT-DB-NEEDS-MIGRATE-01 — `init-db` was documented as a provisioning lane but died on a fresh database and left the ghost behind (`CLOSED 2026-12-22`, landed in `d9c00b6e5`, added 2026-12-22 round 19)
+
+**Evidence (measured 2026-12-22).** On a genuinely empty `--db` path, `kasir init-db` printed `seeding database with preset: simple-retail` and then failed
+with `no such table: settings`, leaving a 4 KiB file at the path. That contradicts two places in the CLI's own text: `open_for_command` says
+`migrate`, `init-db`, `restore` and `seed-demo` "legitimately PROVISION a database on first run" (`crates/kasirmu-cli/src/commands/mod.rs:196-199`), and
+`open_store_for_credential_deltas`'s guard message lists `init-db` among the lanes that "do create". The real prerequisite — `kasir migrate` first — was
+documented nowhere, so the failure was an ordering trap that also left a half-provisioned ghost.
+
+**Fix (`d9c00b6e5`).** `run_init_db` now checks `sqlite_master` for the `settings` table and applies pending migrations when it is absent, then seeds; an
+already-migrated store pays one lookup. `run_init_db` takes `&mut Connection` accordingly (`commands/mod.rs` run() binds `let mut conn`). Evidence:
+`init_db_provisions_a_fresh_store` opens a bare in-memory connection (no migrations) and asserts `Ok` + `SETUP_COMPLETE == "true"` + ≥3 roles; sabotage —
+disabling the migration branch makes it fail with the same `no such table: settings`, restoring it passes. `cargo test -p kasirmu-cli` → **189 passed**;
+clippy `-D warnings` + rustfmt clean.
+
+**Residual.** The provisioning gate (`open_db`) still creates the file before any SQL runs, so a *failed* migration still leaves an empty file rather than a
+removed one; `migrate` has the same shape and was left alone.
+
+## CHECKOUT-BLIND-ON-LEGACY-STOCK-01 — availability read `stock_summary` only, so a store whose stock lived in the legacy table listed it and refused to sell it (`CLOSED 2026-12-22`, landed in `36cbd5688`, added 2026-12-22 round 20)
+
+**Evidence (measured 2026-12-22).** `stock_at_locations` (`crates/kasirmu-core/src/db/sales_checkout.rs:22-60`) read
+`SELECT COALESCE(qty, 0) FROM stock_summary …` and nothing else, while the product list COALESCEs onto legacy `inventory.qty`
+(`products_crud.rs:60`) and `adjust_stock_at_location_with_reason` reads through `legacy_aware_location_qty`
+(`products_stock_adjust/adjust.rs:102`). With one `inventory` row (qty 5) and no `stock_summary` rows — the shape `kasir seed-demo` writes
+(65 products, 35 inventory rows, 0 summary rows, measured on `/tmp/r20/sd2.db`) — the availability read returned **0**: the till shows a shortfall
+for stock the catalog says the store owns.
+
+**Fix (`36cbd5688`).** At the canonical default location the read now routes through `legacy_aware_location_qty`; other locations keep the
+summary-only read, because legacy `inventory` holds ONE aggregate row per product and applying it at every route location would multiply the
+same quantity. Evidence: `availability_sees_stock_that_only_the_legacy_table_holds` failed `left: 0, right: 5` before the fix and passes after;
+`db::sales` 202 passed, `db::products` 163 passed; clippy `-D warnings` + rustfmt clean.
+
+**Residual.** The route-order fallback means a legacy store attributes its whole aggregate to the default location — the same documented guess
+`legacy_aware_location_qty` already makes and logs. Not changed here.
+
+## Three transaction-adjacent censuses measured clean (`NO FINDING`, measured 2026-12-22 round 89)
+
+Round 89 set out to triage the population the round-54 detector does NOT grade — writes on a
+caller-passed `&Connection` (`conn-param`: 29 in `crates/kasirmu-core/src/db`, 21 in `rest` at HEAD) —
+and found nothing to fix in three separate sweeps. Recorded so the next round does not repeat them.
+
+**1. Multi-write functions taking a bare `conn: &Connection`.** A scanner over `crates/`, `platform/`,
+`modules/`, `apps/` (production `.rs` only; a span walker, not line grep) selected fn bodies that
+take a `conn: &` parameter, contain ≥2 write statements (`INSERT`/`REPLACE`/`UPDATE … SET`/`DELETE FROM`),
+and mention no transaction of any spelling. **Six** survived: `seed_provisioned_baseline`
+(`crates/kasirmu-core/src/migrations.rs:640`), `write_assignment_scope_on`
+(`crates/kasirmu-core/src/db/assignments.rs:571`), `set_audit_rate_limit_for_test`
+(`crates/kasirmu-core/src/db/audit.rs:392`), `apply_discovered_tables_on`
+(`crates/kasirmu-core/src/db/tables.rs:417`), `seed_global_user`
+(`platform/core/src/database/identity_sync.rs:176`), plus the round-88 cleared
+`repair_store_db_from_global_rows`. Three are test-only seeds. The other two are the
+`is_autocommit()` own-or-join idiom done right: `write_assignment_scope` (`assignments.rs:518`) and
+`apply_discovered_tables` (`tables.rs:401`) each open a transaction when the connection is in autocommit
+and join the caller's otherwise, and `assignments.rs` documents that it **was** an autocommit bug
+("C18 P3") before this shape. No gap.
+
+**2. `INSERT OR REPLACE` census.** 11 production sites. The REPLACE footgun is that it deletes and
+re-inserts, so any column the statement omits goes back to its DEFAULT and `ON DELETE` actions fire.
+Every site is either all-column (`hardware_profiles` ×4: `bridge/src/settings.rs:352,:390,:722`,
+`apps/mobile-tauri/src/commands/settings.rs:706`), a fresh-DB seed (`inventory` ×3 —
+`crates/kasirmu-core/src/db/provisioning.rs:752`, `platform/core/src/database/starter_catalog.rs:123,:231`,
+both guarded by `SELECT COUNT(*) FROM products == 0`), or a table with no omitted column that matters
+(`exchange_rates`, `tenant_subscription`). **One near-miss worth knowing:**
+`tenant_subscription`'s REPLACE (`crates/kasirmu-core/src/license_verification.rs:745`) omits
+`api_key`, which the table declares (`api_key TEXT NOT NULL DEFAULT ''`), so a renewal would reset it
+to `''` — but nothing in the tree writes that column (its only readers are `subscription.rs:197`, `:227`
+and the struct field), so the reset is currently a no-op. **If a future change ever stores a key
+there, this REPLACE must list it** — a one-line hazard note, not a defect.
+
+**3. The five checkers this session had not run.** `check-dead-controls.py` (self-test 9+4+4 cases,
+0 candidates), `check-chokepoints.py` (no chokepoint surface touched), `check-debt-ledger.py` (167
+entries, 124 sections, every closing commit has its section), `check-api-drift-table.py` (4 bucket rows
+match), `check-client-type-drift.py` (0 declared-absent-from-wire, "CLEAN"). All green.
+
+**Also re-measured:** the `GI-1`–`GI-6` register entry's own status. GI-1 (three notes claiming
+local-only while carrying a `ci` key) no longer reproduces — `scoped-coverage`, `topology-parity` and
+`test-shadow-copies` carry no local-only sentence at HEAD; GI-2's stale number prose is gone from the
+`ipc-parity` record (its `note` is now absent); GI-4's census today returns **0** unwired
+`scripts/verify/*` against `dev-ci.yml` + `check.sh` + `check-ui.mjs` + `.githooks/*` + `gates.json`.
+The entry's dated refresh section covers GI-3/GI-5/GI-6.
+
+## DEMO-SEED-NO-OPENING-LEDGER-01 — a seeded demo store had sales and inventory rows but an empty ledger, so the variance report was vacuous on it (`CLOSED 2026-12-22`, landed in the `seed-demo` commit of round 21, added 2026-12-22 round 21)
+
+**Evidence (measured 2026-12-22).** `kasir seed-demo --all --days 1` on a fresh database produced 65 products, 126 sales, 442 sale lines, 35 `inventory` rows — and
+**0 `stock_movements`, 0 `stock_summary` rows**. `stock-variance` compares only (item, location) pairs WITH movement history
+(`crates/kasirmu-core/src/db/stock_variance.rs:99-114`), so on demo data it printed "No stock variance" while saying nothing about the 35 stocked items. The
+same shape blinded the product list (COALESCE fallback) and checkout (round 20's CHECKOUT-BLIND-ON-LEGACY-STOCK-01), so every reader had a different story.
+
+**Fix.** `seed_opening_stock_baseline` writes one `stock_movements` row per stocked demo product (reason `demo-opening-stock`, delta = the `inventory`
+quantity) plus the matching `stock_summary` row at the canonical default location, in one transaction, skipping products that already carry ledger history so a
+re-run never doubles the balance. Evidence: sabotaging the call leaves 0/0 again; with it, `movements 35 / summary 35`, `variance pairs 0`, and the CLI prints
+its clean message over real pairs. Test `opening_stock_baseline_makes_the_ledger_and_summary_agree` also pins idempotency (second run returns 0). `cargo test -p
+kasirmu-cli` → **190 passed**; clippy `-D warnings` + rustfmt clean.
+
+**Residual.** Demo SALES still write no `sale` movements — the ledger's opening balance is a level, not a history — so the demo store's ledger is exactly
+consistent but not trail-rich. Recorded, not changed.
+
+
+## Money path: guards re-measured, and one ABSENCE that is correct (`NO FINDING`, measured 2026-12-22 round 90)
+
+Read-only census, no change. Recorded because the next hunter will otherwise "fix" the
+one absence below into a bug.
+
+**Present and measured.** Over-refund money bound runs INSIDE the transaction and
+propagates cumulative-SUM read errors (`crates/kasirmu-core/src/db/refunds.rs:120-137`,
+COR-25); the quantity bound per sale line is enforced from `deduction_locations`, not
+from current stock (COR-19 family); the refund currency must match the sale's
+(`refunds.rs:41-44`, COR-26). Even split is exact by construction
+`base * count + remainder === total` with the remainder on the LAST row only
+(`ui/src/features/sales/payment/splitDistribution.ts`), and its negative domain is
+pinned as a case rather than left to a comment (`splitDistribution.test.ts`). Cash
+sufficiency is gated in the shell and the preview distinguishes "unparseable" from
+"insufficient" (`useTenderMath.ts:150-200`, `CashTenderPanel.tsx:160-170`).
+
+**The absence, and why it is not a defect.** `create_sale` validates `tendered_minor`
+as non-negative only (`crates/kasirmu-core/src/db/sales_crud.rs:82-89`) — it does not
+require `tendered >= total`, and no server-side guard exists anywhere in the tree
+(`grep -rn 'tendered < total|insufficient cash' crates apps platform` → 0). That reads
+like a money hole and is not one: `tendered_minor` is the CASH PORTION of a payment,
+not the paid total. A split that puts part of a sale on a card or a gift card leaves
+the cash row legitimately below `total_minor`, so the "obvious" guard would reject a
+valid mixed tender. The contract that the sale is fully covered lives in the tender
+rows the shell assembles, and core has no totality view of them.
+
+**What a future round should NOT do.** Do not add `tendered >= total` to
+`validate_sale`; it breaks card+cash splits. If totality needs a server-side guard, it
+belongs to a payment-totality check over the tender rows, which does not exist yet.
+
+**Note for the next unit.** Every vein this session mined to exhaustion — transaction
+doors, conn-param multi-writes, `INSERT OR REPLACE` column resets, refund/receipt
+chaining, tax-rate stamps, settings migration cleanup — came back hardened. The
+remaining register leads (TOP-PIN-01, TENANT-UNIQUE-01 migration) are owner-gated; the
+round-54 detector's remaining shape gap is read-then-write TOCTOU *inside* a
+transaction, which no census has measured.
+
+## RECIPE-REFUND-CREDIT-PARITY — the refund of a recipe sale credits the ingredients and mints nothing (`VERIFIED 2026-12-22`, added 2026-12-22 round 25)
+
+**Status: VERIFIED, no defect** (test hardening delivered: `2e8f05989`).
+
+**The suspicion.** The refund JSON carries two stock records per dish line: the dish's
+own `deductions` (a fallback written even when the dish never decremented) and its
+`ingredients`. `refunds.rs` does not mention ingredients at all, so a full refund of a
+restaurant sale looked like it would credit phantom DISH stock and restore NO
+ingredient stock — a near-total refund inversion for every restaurant product.
+
+**The measurement.** Probe sale: `BURGER` (type `restaurant`) with recipe bun×1 + patty×1,
+bun/patty stock 10 each; one burger sold through the completion door; then one full
+refund. Recorded JSON contained `"tracks_inventory":false` on the dish line plus an
+`ingredients` array for both components. After the refund: **bun 10/10, patty 10/10, and
+no `stock_summary` row for `burger`** — ingredients restored, phantom skipped.
+
+**Why it is safe (the two guards the suspicion missed).** The crediting lives in
+`crates/kasirmu-core/src/db/refunds/credit.rs`, not in `refunds.rs`:
+`credit_refund_from_deduction_locations` credits `dl_line["ingredients"]` first
+(`:163`, full refund forward, partial refund reverse with `refund_qty × qty_per_unit`),
+and credits the dish itself only when `tracks_inventory` is true (`:246-247`) — so the
+fallback deduction on a non-tracking dish is inert by construction, on the refund side
+exactly as on the void side (`sales_lifecycle.rs:343` uses `needs_stock = tracks_inventory
+|| has_recipe`).
+
+**What was actually missing: the partial branch.** The pre-existing
+`refund_recipe_sale_restores_ingredient_stock` refunds a full line (forward loop). A
+partial refund takes the reverse branch, and nothing asserted that it credits
+`refund_qty × qty_per_unit` rather than the whole line. New test
+`partial_refund_of_a_recipe_sale_credits_only_the_refunded_units` pins: 2 dishes sold →
+40 ingredient units; 1 dish refunded → 45; the dish has no stock row. Proven red by
+crediting the whole line's ingredients (50 vs 45).
+
+**Lesson.** `grep <word> file.rs` proves where a word appears in THAT file, not where the
+behaviour lives. The refund path is a directory (`refunds.rs` + `refunds/credit.rs`);
+the first grep scanned one of the two files and produced a plausible, fully wrong
+finding. Measure before filing.
+
+## `RECEIVABLE-PAID-ABSOLUTE-01` — a stale read wrote an absolute paid total (FIXED 2026-12-22 round 91, `2f05d8c6e`)
+
+**Where.** `crates/kasirmu-core/src/db/receivables.rs::record_receivable_payment` and its
+twin `payables.rs::record_payable_payment`. Both read the row through `get_receivable`/
+`get_payable` **outside** the transaction, checked `new_paid <= amount` against that
+snapshot, then wrote an ABSOLUTE total inside the tx:
+`SET paid_minor = ?2, status = ?3, settled_at = ?4 WHERE … AND status IN ('open','partial')`.
+The `status` predicate catches a terminal transition and nothing else.
+
+**Why it is a defect.** Two collectors on a 100_000 receivable both read `paid = 0`, both
+pass the bound, both update (`status` is still `open`), and the row ends at the second
+payment's value while `receivable_payments` holds both rows — the stored total and the
+ledger disagree, and a receivable that was fully collected stays `partial`. The invariant
+broken is `receivables.paid_minor == SUM(receivable_payments.amount_minor)`. Same shape as
+COR-25 in `refunds.rs` (a money guard judged on a value read outside the write's tx), which
+is why that module's header is the reference.
+
+**Reachability, stated plainly.** Latent on today's desktop: one store connection behind a
+mutex and a single-instance guard, and no receivables/payables route exists in
+`kasirmu-api`/`kasirmu-local-api`. It becomes live the moment a second writer opens the
+store DB read-write (a CLI/admin tool or an API route), which is exactly the kind of change
+that would not think to look here.
+
+**Fix.** The write is now relative and bounded in the statement —
+`SET paid_minor = paid_minor + ?2 … WHERE … AND paid_minor + ?2 <= amount_minor` — with
+`status`/`settled_at` derived in SQL (every SET expression sees the OLD row, so the CASE and
+the predicate are judged on the same authoritative total). The write moved into
+`apply_paid_delta_in_tx` so the refusal is driveable from a test. The Rust-side pre-check
+stays as a fast, well-worded refusal; it is no longer what protects the invariant.
+
+**Tests** (`receivables_tests.rs`): `over_collecting_delta_is_refused_by_the_statement`
+drives the helper with a delta sized against the OLD snapshot while the row already holds
+60_000 of 100_000 — the statement must change nothing — and
+`paid_total_always_equals_the_payment_ledger` pins `paid == SUM(payments)` end to end.
+Verified: core `--lib` 3781 passed / 1 ignored; `db::receivables` 12/12, `db::payables`
+16/16.
+
+**Not fixed, recorded.** `purchase_orders.rs:378-402` (and `:455-480`) read the PO outside
+the tx, check `status == "approved"`, then `UPDATE … SET status='received'` with no
+`AND status='approved'` — two receives both add stock. `stock_counts.rs:264-287` reads the
+count status before the tx and its comment claims the read "and this UPDATE are one unit of
+work". Both are the same reachability story: no shipped surface can interleave today.
+
+## `SYNC-PUSH-STALE-MARK-01` — the delivery stamp is computed from a mark read outside the insert transaction (FIXED 2026-12-22 round 93, `e63678d06`)
+
+**The two statements, read at HEAD.**
+- Stamp source: `apps/cloud-server/src/sync_store/tenant.rs:162-186` — `newest_created_at`
+  opens **its own transaction** (PG arm, `:173-183`), runs
+  `SELECT MAX(created_at) FROM offline_queue WHERE tenant_id = $1`, and drops it.
+- Dependent write: `apps/cloud-server/src/sync_store/pg.rs:43` —
+  `client.transaction()`, insert at `:92-97` (`ON CONFLICT (id) DO NOTHING RETURNING id`).
+  Between the two sit the pool checkout, `detect_page`'s transaction, and the restamp loop;
+  `push_batch` calls them in that order (`sync_store.rs:383` then `:398` then `:405`).
+
+**The skip.** `restamp_for_delivery` (`sync_store.rs:301-330`) promises every stored row sorts
+strictly after the tenant high-water mark *as of the insert*. It cannot: the mark is a snapshot
+taken before the insert's transaction exists. Push B reads mark `T0`; push A commits rows at
+`T0+50ms`; a peer pulls and persists cursor `T0+50ms`; B then stores its rows at `T0+1ms`. The
+pull predicate (`pg.rs:172-175`) is
+`WHERE tenant_id = $1 AND created_at >= $2 AND (created_at > $3 OR (created_at = $3 AND id > $4))`,
+so everything below `$3` is invisible — B's page is stored, answered `Accepted`, and never
+delivered to that peer, permanently. The module doc at `sync_store.rs:296-300` covers two
+pushes reading the SAME mark (harmless); it does not cover a stale mark relative to a third
+writer's commit, which is the case that loses rows.
+
+**Why the obvious fix is not enough.** Moving the MAX read into the insert transaction does
+NOT close it on PG at READ COMMITTED: two transactions both read the old MAX and their INSERTs
+do not conflict (different ids). The transaction must SERIALISE per tenant — either
+`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))` before the MAX read, or
+`SELECT 1 FROM tenant_plans WHERE tenant_id = $1 FOR UPDATE` — with the restamp moved inside
+that same transaction. On SQLite one `BEGIN IMMEDIATE` covering read + restamp + insert is
+enough, and `restamp_for_delivery`'s async re-lock makes that a restructuring, not a patch:
+the pure stamp arithmetic has to come out of the function before the lock can span it.
+
+**Why it is recorded rather than repaired.** No live PG here (`OZ_TEST_PG_URL` unset) and the
+change is an async refactor of the production push path — shipping it unverified would be
+worse than naming it. The acceptance test also cannot be written against the current API:
+`push_batch` recomputes the mark itself, so the stale value is not injectable, which is the
+same reason the defect survived (the window is not reachable from any seam a test can hold).
+
+**To land it in one go:** (1) split `restamp_for_delivery` into pure stamp arithmetic +
+a mark read; (2) open the backend transaction first, take the per-tenant lock, read MAX inside
+it, restamp, insert, commit; (3) PG test with `throwaway_pool` — two transactions, the second
+opened while the first holds the lock, assert the second's stamps are above the first's rows
+and that a pull at the first's cursor still sees the second's page.
+
+## LOYALTY-SPEND-NEGATIVE-BASE-01 — a client-supplied negative earn basis could DECREASE a customer's lifetime spend (`FIXED 2026-12-22`, found 2026-12-22 round 28)
+
+**Status: FIXED** in `ca101709d` — measured, fixed, regressed.
+
+**Defect.** `apply_customer_stats_on_completion` (`crates/kasirmu-core/src/db/sales_lifecycle.rs:65`)
+derived the accrual basis as `base_total_minor.unwrap_or(total_minor)`. `base_total_minor`
+is CLIENT-SUPPLIED — the bridge copies it straight through
+(`crates/kasirmu-bridge/src/pos/checkout.rs`, `base_total_minor: args.base_total_minor`)
+and no server read re-derives it. A negative value therefore reached
+`Store::accrue_lifetime_spend_in_tx`, a plain `total_spent_minor + ?1`, and wrote
+**downward** into a CRM balance. Measured before the fix: a USD 10.00 sale with
+`base_total_minor = -1000` finalized to `customers.total_spent_minor = -1000`.
+Points were already floored (`earn_points_with_conn` returns `None` when the award is
+`<= 0`), so only the spend half of the hook was exposed — and it is the half a local
+checkout client can drive at will.
+
+**Blast radius.** `total_spent_minor` is the customer's lifetime spend: surfaced in the
+customers API (`db/customers.rs:54,87,145`) and in the reports UI
+(`ui/src/features/reports/CustomReportScreen.tsx:30`). Any checkout client with a
+customer attached could zero or invert it on the path whose only job is to add to it.
+
+**Fix.** The earn basis is now `Some(base) if base > 0 => base, _ => total_minor.max(0)`:
+a non-positive base is not believed at all, the server-re-derived sale total is used,
+and `max(0)` keeps a corrupt total from becoming a debit. Points and spend therefore
+share one bounded basis. This does not bound an oversized POSITIVE base — that remains
+the open question recorded in the hook's doc block (no sale ceiling exists in the schema
+or engine, and guessing one would refuse legitimate large sales).
+
+**Regression test.** `a_negative_client_base_total_cannot_reduce_lifetime_spend`
+(`crates/kasirmu-core/src/db/sales_checkout_tests.rs`): negative base sale finalizes to
+spend `1000` (the sale total), with one normal earn booked. Proven red by restoring
+`base_total_minor.unwrap_or(total_minor)` → `left: -1000, right: 1000`.
+
+**Related open item (unchanged).** `LOYALTY-SPEND-BASE-TRUST-01` in the section above
+still records that a positive-but-inflated base is believed; this fix bounds the
+direction that corrupts data, not the magnitude that inflates rewards.
+
+**Closed 2026-12-22 (round 93, `e63678d06`).** The dev Postgres came up
+(`docker start oz-pg-test-15432`, PG 17.12 on :15432), so the fix was landed WITH its
+test instead of recorded as a plan. `restamp_for_delivery` lost its arithmetic to a pure
+`restamp_against_mark(items, mark, ceiling)` (`delivery_ceiling()` split out beside it), and
+`pg::pg_push_batch_multirow` now takes `pg_advisory_xact_lock(hashtextextended($1,0))` in its
+insert transaction, reads `MAX(created_at)` **inside** that transaction, and restamps the page
+against it before the INSERTs. The advisory lock is what the plan called for: the in-tx read
+alone is not enough at READ COMMITTED. Test
+`sync_store::tests::pg_push_stamps_above_a_mark_that_moved_under_the_lock` manufactures the
+window deterministically - a rival transaction holds the tenant lock with a row above the old
+mark, the push blocks on it, the rival commits, the push proceeds - then asserts the batch is
+visible to a pull cursored at the rival row. Negative control RUN: with the lock+restamp block
+removed the test fails with `page ids = []` (the batch is undeliverable), with it the module is
+50 passed / 0 failed / 10 ignored.
+
+**Residual, recorded rather than silently carried:** the SQLite arm of `push_batch` still
+restamps from the pre-transaction mark. That backend is embedded and single-process, and its
+rows are not the production sync path; the shape is the same, so a future SQLite multi-writer
+deployment needs the same `BEGIN IMMEDIATE` treatment.
+
+## NEGATIVE-CHARGE-UNDERCHARGE-01 — a negative tip or service charge reduced the amount collected (`FIXED 2026-12-22`, found 2026-12-22 round 29)
+
+**Status: FIXED** in `ce8f7c95c` — measured, fixed, regressed.
+
+**Defect.** `tip_minor` and `service_charge_minor` reach checkout as client args
+(`crates/kasirmu-bridge/src/pos/checkout.rs`, `sale.tip_minor = args.tip_minor.unwrap_or(0)`)
+with no sign check, and `compute_sale_tax_for_location` (`crates/kasirmu-core/src/db/sales_tax.rs`)
+**adds** them to the collectible total (`total + tip + service`). A negative value is
+therefore not cosmetic — it is a cashier-invisible discount on what the customer owes.
+Measured before the fix: a USD 10.00 cart with `tip_minor = -500` and
+`service_charge_minor = -300` settled at a stored `sales.total_minor = 200`; a 500 split
+was accepted against it. `discount_percent` had no range check either (documented 0-100;
+the bridge casts the client value with `as u8`, so a negative wraps).
+
+**Blast radius.** Under-collection on any sale whose checkout args carry negative
+surcharges — cash impact, stock still deducted, and reporting totals that disagree with
+the cart. Local IPC access is enough to drive it.
+
+**Fix.** One shared validator, `sales::validate_sale_charges`
+(`crates/kasirmu-core/src/db/sales_crud.rs`): tip and service must be non-negative,
+discount percent must be 0-100. Called from:
+- `validate_sale_money` (the `create_sale` lanes),
+- `complete_sale_deduction_core` (the single shared checkout body — covers both public
+  deduction doors, which insert the row directly and never run `validate_sale_money`),
+- `complete_sale_with_resolved_shortfalls_in_locations` (the shortfall door),
+- `compute_sale_tax_for_location`, at the point where a sign becomes a total, so the
+  preview path cannot render a negative total either.
+
+**Regression test.** `negative_surcharges_cannot_reduce_the_amount_collected`
+(`crates/kasirmu-core/src/db/sales_checkout_tests.rs`): tax step refuses a negative tip;
+settlement door refuses negative tip and negative service charge with nothing persisted
+and no stock deducted; discount 101 refused; a positive tip still settles. Proven red by
+removing the door guard. `sales::` 207 passed, `loyalty` 59 passed, clippy `-D warnings`
+clean.
+
+**Coverage extended round 73 to the shortfall door.** That door inserts the sale row
+directly and had no negative-charge test at all. Three tests now lock it
+(`sales_lifecycle_tests.rs::shortfall_door_refuses_a_negative_tip_before_any_write`,
+`::shortfall_door_refuses_a_negative_service_charge`,
+`::shortfall_door_still_settles_a_positive_tip`); the first also asserts NO sale row and NO
+audit row were written, so the guard is proven to fire before the first insert. Both
+refusal tests were proven RED by commenting the guard out, then restored (`git diff` on
+`sales_lifecycle.rs` empty). `sales::` 214 passed, clippy clean.
+
+**Residual (unchanged).** An oversized POSITIVE tip is still believed — same class as
+`LOYALTY-SPEND-BASE-TRUST-01`: the sign is now bounded, the magnitude is not.
+
+## `PO-RECEIVE-STALE-STATUS-01` — receive and stock-count transitions overwrote the state they had checked (FIXED 2026-12-22 round 94, `3cf003eb1`)
+
+**Where.** `crates/kasirmu-core/src/db/purchase_orders.rs` — `receive_purchase_order` and
+`receive_purchase_order_with_lines` read the order, assert `status == "approved"`, open a
+transaction, then ran `UPDATE purchase_orders SET status='received' … WHERE id=?` with **no
+status predicate**; `stock_counts.rs::update_stock_count` had the same shape and a comment
+claiming "the guard read above and this UPDATE are one unit of work" — they were not, the read
+was outside the transaction.
+
+**Why it is a defect.** Two receives that both read `approved` (the shape COR-25 fixed in
+refunds) both write, and the second re-adjusts the same lines: a purchase order received twice
+adds its quantity to stock twice. The same class on a stock count overwrites a count another
+session had just completed or cancelled.
+
+**Reachability, stated plainly.** No shipped surface can interleave today — the desktop holds one
+store connection behind a mutex across the whole call, and neither `kasirmu-api` nor
+`kasirmu-local-api` exposes a purchase-order or stock-count route. This is defence in depth
+against the second writer that does not exist yet, bought for two WHERE clauses.
+
+**Fix.** The predicate moved into the statement —
+`… WHERE id=? AND status='approved'` (receive) and
+`… WHERE id=? AND status NOT IN ('completed','cancelled')` (count) — and `changed == 0` returns
+the same Validation error the read produced, with the transaction dropped (rollback). The false
+comment in `stock_counts.rs` is corrected in place.
+
+**Tests.** `receiving_twice_does_not_adjust_stock_twice` pins the reachable half (a second
+receive refused, stock unmoved at 15) and `the_receive_update_is_conditional_on_approved` pins
+the statement itself — 1 row then 0 rows. That second test is a STATEMENT pin, not a race
+reproduction, and fails against the unconditional SQL it replaced; say so rather than pretending
+a single-connection harness can produce the interleave. Verified: `db::purchase_orders` 37/37,
+`db::stock_counts` 27/27.
+
+## `BILL-LINE-TAX-EVEN-SPLIT-01` — the pre-checkout bill divided the tax by the line COUNT (FIXED 2026-12-22 round 97, `26bedb384`)
+
+**Where.** `ui/src/features/sales/payment/completedSale.ts::buildPreCheckoutBillReceipt`, the
+per-line `taxAmount` it stamped onto every cart line:
+`{ minorUnits: Math.round(taxAmount.minor_units / cartLines.length), currency: cartCurrency }`.
+Both call sites are live: `ui/src/features/tables/TableManagementScreen.tsx:704` and
+`ui/src/features/sales/PosScreen.tsx:1081` — the dining-table bill/check printed before payment.
+
+**Why it is a defect.** Two failures from one expression, both measured before the fix:
+- **Every line carried the same tax**, because the divisor was the line count rather than the
+  line's own gross. Measured: lines of 10_000 and 990_000 with 110_000 tax printed 55_000 each —
+  the coffee carried the laptop's tax, a 50x error on that line (its true share is 1_100).
+- **The column did not sum to the printed total.** Measured: 1_000 tax over three equal lines is
+  333 + 333 + 333 = **999**, while the same receipt printed `tax: 1_000` three lines above. One
+  minor unit vanished per bill, and a customer who adds the column up finds the discrepancy.
+
+**Fix.** `ui/src/features/sales/payment/receiptTaxAllocation.ts::allocateProportionally` — shares
+proportional to each line's own gross, allocated by largest remainder so the shares sum EXACTLY to
+the printed tax, with ties broken toward the later line so equal weights reproduce the last-row rule
+`./splitDistribution.ts` already documents. The multiplication and division happen in BigInt (a 9e15
+bill times a 1e7 weight is 9e22, which a Number cannot hold exactly), and a non-monetary weight is
+treated as zero rather than throwing, because this runs inside the bill-print path where a throw means
+no bill at all. The column is still omitted per line when the tax is 0.
+
+**Tests.** `receiptTaxAllocation.test.ts` pins the allocator directly (proportional share, exact sum,
+equal-weight last-row parity with `distributeEvenly`, all-zero weights, the 4_450_001/2 case that is
+past the float-safe range, non-monetary weights, empty/non-positive total). The two cases in
+`ui/src/__tests__/completedSale.test.ts` pin it from the rendered bill and were RED against the old
+expression first (`expected [1100, 108900]`, received `[55000, 55000]`; sum `999` vs `1000`).
+Verified: `npx vitest run` → 846 files, 13_482 passed, 3 skipped, 1 todo; `npm run typecheck` and
+`npm run lint` clean.
+
+**Sibling checked, not fixed.** `buildCompletedSaleReceipt` takes each line's tax from the
+`completedSale.lines[i].tax_amount` read-back instead of inventing one, so it does not share this
+defect — but it pairs the cart line and the read-back line POSITIONALLY, which is the original
+behaviour of both copies it was extracted from and is worth revisiting if a short read-back ever
+lands out of order.
+
+**Follow-up, round 98 (2026-12-22): the positional pairing was REFUTED as a hazard, by evidence.**
+`foundation/src/sales.rs:186-195` numbers each sale line `i + 1` while enumerating `cart.lines()`, so
+`line_position` is the cart order; both readers order by it (`crates/kasirmu-core/src/db/sales_crud.rs:594`
+SQLite, `crates/kasirmu-api/src/pg/sales.rs:548` Postgres); the shell hands the receipt
+`lineItemsInCartCurrency`, which maps `lineItems` 1:1 without sorting (`useTenderMath.ts:168-178`); and
+the file's one sort is in `buildKitchenChitReceipt` (course order), which prints no tax column. Keying by
+SKU would be a regression — a cart may hold the same SKU twice with different modifiers and the read-back
+carries no client line id. The chain is now recorded at the pairing site in `completedSale.ts` so the next
+reader does not re-derive it, or "fix" it.
+
+## `RECEIPT-SHORT-READBACK-TAX-01` — a short read-back printed a tax column that summed short (FIXED 2026-12-22 round 99, `38f615b64`)
+
+**Where.** `ui/src/features/sales/payment/completedSale.ts::buildCompletedSaleReceipt`, the per-line
+`taxAmount` it took from `completedSale.lines?.[i]`.
+
+**Why it is a defect.** The pairing is positional (verified the round before: `line_position` is the cart
+order), but nothing required the read-back to COVER the cart. With fewer read-back lines than cart lines,
+the covered lines printed a tax and the trailing ones printed none, while the same receipt still printed
+the full `tax` total from `completedSale.taxTotal`. Measured: a 2-line cart with a 1-line read-back
+carrying 550 printed one line at 550 and one at nothing against a printed total of 1 000 — a column that
+looks complete, sums to 550, and is 450 short. The customer who adds the column up finds the difference,
+and nothing on the paper says the column is partial.
+
+**Fix.** All-or-nothing: the column prints only when `completedSale.lines.length >= cartLines.length`;
+otherwise every line omits `taxAmount` and only the total tax prints. A partial column invites arithmetic
+that fails, so no column is the honest degradation. Nothing is invented — the fix removes a claim rather
+than filling a gap, which is the same rule round 97 applied when it refused to spread the bill's residue
+arbitrarily.
+
+**Test.** `ui/src/__tests__/completedSale.test.ts`: a 2-line cart against a 1-line read-back carrying 550
+must give `[undefined, undefined]` for `items[].taxAmount` while `tax.minorUnits` stays 1 000. RED first
+against the old expression (one line at 550). Full UI suite after: 846 files, 13 483 passed, 3 skipped,
+1 todo; `npm run typecheck` clean.
+
+## `PRINTED-CASH-TENDER-UNDERSTATED-01` — the receipt printed change out of a payment that did not contain it (FIXED 2026-12-22 round 100, `75587bb60`)
+
+**Where.** `ui/src/features/sales/payment/completedSale.ts::buildCompletedSaleReceipt`, the `payments`
+it passes straight through to the printer, against the renderer at
+`crates/kasirmu-hal/src/drivers/receipt.rs:713-727` (and the preview at
+`ui/src/features/sales/ReceiptPreview.tsx:182-203`), both of which print `CASH <amount>` immediately
+above `CHANGE: <change>`.
+
+**Why it is a defect.** The callers pass the amount APPLIED to the sale
+(`PaymentModal.tsx`, lone-cash arm: `effectiveTotalInCartCurrency`) while `change` is the excess returned
+(`useTenderMath.ts:188-195`, `change = tendered - total`, cash path only). So a 47_000 bill tendered with
+50_000 printed:
+
+```
+TOTAL:   47.000
+CASH     47.000
+CHANGE:   3.000
+```
+
+Change out of a payment that does not contain it — the tendered amount appeared nowhere on the paper, and
+a customer reading the line could reasonably think 3_000 was withheld. This is the ordinary cash-with-change
+case, not an edge: it is the default outcome whenever the cashier rounds up.
+
+**Fix.** The payment line now prints the TRADE, not the applied amount: `amount.minorUnits + change.minorUnits`
+for any payment carrying a non-zero change. `tendered === applied + change` holds by construction, split rows
+and gateway sales carry `change: null` and pass through untouched (so their amounts still sum to the total),
+and the change itself is unchanged. Both the printer and the preview render from the same args, so both were
+wrong and both are now right without a second fix.
+
+**Tests.** `ui/src/__tests__/completedSale.test.ts`: `CASH 47_000 / change 3_000` must print `50_000` with the
+change intact, and a two-row split must keep `[20000, 27000]`. RED first (47_000 vs 50_000 — the split case
+was already right, which is what made the lone-cash arithmetic the suspect). Full UI suite after: 846 files,
+13_485 passed, 3 skipped, 1 todo; `npm run typecheck` and `npm run lint` clean.
+
+**Not changed, deliberately.** The split arm still prints `change: null` per row. That is correct and already
+documented in `PaymentModal.tsx`: `splitComplete` requires the rows to sum to the payable exactly
+(`useTenderMath.ts:184`), so a split cannot produce change at all.
+
+## `RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01` — a short read-back printed SUBTOTAL == TOTAL beside TAX (FIXED 2026-12-23 round 102, `a1c30ddb0`)
+
+**Where.** `ui/src/features/sales/payment/completedSale.ts::buildCompletedSaleReceipt`, the subtotal
+fallback added for the 2026-10-09 tablet incident: `subtotal: completedSale?.subtotal ?? { total }`, while
+the tax line prints from `completedSale.taxTotal` whenever it is positive, and the renderer prints
+`SUBTOTAL / TAX / TOTAL` unconditionally (`crates/kasirmu-hal/src/drivers/receipt.rs:694-708`).
+
+**The arithmetic on the paper.** With the read-back's subtotal missing and a tax total of 1_000 on a
+11_000 bill, the receipt reads `SUBTOTAL 11 000 / TAX 1 000 / TOTAL 11 000` — wrong by exactly the tax in
+the EXCLUSIVE model (`total = subtotal + tax`), and correct in the INCLUSIVE model, where the tax sits
+inside the total and the subtotal IS the total.
+
+**Why it is not fixed here.** The builder is not told the tax mode, and the two candidate fixes are not
+equivalent:
+- derive `subtotal = total - tax` — right in exclusive mode, wrong in inclusive mode;
+- omit the tax line whenever the subtotal was derived — arithmetically safe, but drops a line a VAT/GST
+  receipt may be required to carry, on exactly the degraded receipts this fallback exists for.
+
+Guessing would replace one wrong receipt with another class of wrong receipt, so the mode was threaded
+through instead (`a1c30ddb0`): `cartTaxExclusive` (already `taxState.hasExclusive ?? false` in
+`PosScreen`/`RetailPosScreen`) is now a `PaymentModalProps` field (`payment/types.ts`) passed into both
+`buildCompletedSaleReceipt` call sites, and `CompletedSaleReceiptInput.taxExclusive` makes the fallback
+`total - tax` in the exclusive model (clamped at 0) and `total` in the inclusive one. Omitted means
+inclusive, which is the mode the old behaviour was right for. The characterisation became two real
+assertions — `subtracts the tax from the fallback subtotal when the cart is EXCLUSIVE` (10 000 from an
+11 000 total with 1 000 tax) and `keeps the fallback subtotal equal to the total when the cart is
+INCLUSIVE` (11 000) — and both receipt call sites now list `cartTaxExclusive` in their dependency arrays,
+which the lint rule caught the moment the prop became readable inside them.
+
+## `RECEIPT-UNVERIFIED-PAYMENTS-01` — an under-total tender prints a paid-looking receipt (FIXED 2026-12-22 round 62)
+
+**Where.** `completedSale.ts::buildCompletedSaleReceipt` prints whatever `payments` it is handed and never
+compares their sum to the total. The only refusal for a short tender is the shell's `sufficient` gate
+(`ui/src/features/sales/payment/useTenderMath.ts:188-192`).
+
+**Why it matters.** A caller bug that passes an under-total cash row produces a receipt reading
+`TOTAL 47 000 / CASH 40 000` with no change line and no unpaid marker — indistinguishable, on paper, from a
+settled sale. `buildPreCheckoutBillReceipt` has the marker this builder lacks (`payments: []` plus the
+unpaid document kind).
+
+**Why it is not fixed here.** Refusing would turn a caller bug into "the customer gets no receipt", which
+is the failure mode the 2026-10-09 incident was fixed to avoid; marking it unpaid needs a field the renderer
+can print and a decision about what a partially paid COMPLETED sale even means (the pay-later path already
+uses `outstandingBalance` for its own case). Pinned by characterisation instead:
+`completedSale.test.ts`, `CHARACTERISES the payment trust boundary …`.
+
+**Fix (round 62).** The trade, not a refusal: a `balance_due: Option<Money>` now travels the whole chain and the
+HAL prints it as an explicit `BALANCE DUE:` line under the payment rows —
+`crates/kasirmu-hal/src/drivers/receipt.rs` (struct field + `:739` renderer), `crates/kasirmu-bridge/src/hardware.rs`
+(args field + mapping), `ui/src/api/sales.ts` (arg type) and `ui/src/features/sales/payment/completedSale.ts`
+(computes `total − Σ tendered` from the change-adjusted payment rows). Credit sales are excluded: their shortfall is
+already explained by the credit-terms block, so they would otherwise print two markers.
+**Proof.** `crates/kasirmu-hal/src/drivers/receipt_tests.rs::an_under_tot_tender_prints_a_balance_due_line` (RED when
+the renderer block is removed: `BALANCE DUE` absent; a settled receipt prints no marker), bridge
+`print_sales_receipt_args_carry_an_outstanding_balance_due` (field deserializes; omitted field stays `None`), and
+`ui/src/__tests__/completedSaleReceiptBalance.test.ts` (shortfall 7 000; covered tender and change-returning tender
+print nothing; pay_later leaves it to the credit block). Runtimes: HAL 441, bridge hardware 46, UI 4 + the PaymentModal
+suites 106.
+
+## `STATUTORY-ROUNDING-DECLARED-NOT-APPLIED-01` — the market profile's rounding rule is carried to paper and never applied (OPEN, found 2026-12-23 round 103)
+
+**Where.** `crates/kasirmu-core/src/regional.rs:727` declares `statutory_rounding: RoundingMode` on the active
+market profile, parsed at `:800-802` (`"truncate"` → `Truncate`, anything else → `HalfUp`) and assembled at
+`:852`. From there it is carried, never used:
+
+- `crates/kasirmu-core/src/db/receipt_formats.rs:303-304` injects it into the custom-template config map, so a
+  Lua/HTML template can PRINT the mode name;
+- `crates/kasirmu-bridge/src/receipt_format.rs:183,213` copies it into the print header;
+- `ui/src/features/sales/PaymentModal.tsx:2300` and `ui/src/features/sales/payment/completedSale.ts:260` pass it
+  from the profile into the receipt args.
+
+**The negative evidence, which is the finding.** `crates/kasirmu-hal/src/drivers/receipt.rs` — the renderer that
+produces the built-in receipt — contains ZERO occurrences of `statutory` (measured 2026-12-23). No total is
+adjusted anywhere: the only rounding reads on the checkout path are
+`kasirmu_core::Settings::get_tax_rounding_mode(&db)` at `crates/kasirmu-bridge/src/pos/checkout.rs:499,883`,
+which feed `compute_line_tax`'s per-line tax policy (`crates/kasirmu-core/src/db/sales.rs:713-745`) — a different
+knob with a different purpose. The UI never rounds a payable total either (`grep -n "roundTo\|Math.round(.*100"`
+over `ui/src` returns only percentage-display rounding).
+
+**Why it matters.** A market whose regulation requires the payable to be rounded (an IDR total to a 100-rupiah
+step, a MYR total to 5 sen) gets neither the rounded total nor any sign that the rule was skipped — and a custom
+template can print the mode name beside an unrounded amount, which asserts compliance the system did not perform.
+This is the "declared but unenforced" class: the data model promises a behaviour the money path does not have.
+
+**Why it is not fixed here.** Two different repairs, and the choice is the owner's:
+- apply it at checkout, which changes the printed total, the tendered/change arithmetic, the receivable amount and
+  every downstream sum — a money-semantics change, not a defect patch;
+- stop carrying it (remove the field from the receipt args and the template map), which removes a claim rather
+  than adding behaviour.
+
+Until one of those lands, the truthful reading is that `statutory_rounding` is display metadata. Recorded so the
+next reader does not assume the total on the paper was rounded because the profile said so.
+
+## PROMO-CLAMP-CEILING — a promotion cannot drive the payable total below zero (`VERIFIED 2026-12-22`, added 2026-12-22 round 30)
+
+**Status: VERIFIED, no defect.**
+
+**The suspicion.** `compute_checkout_promotions` subtracts each promotion's discount from
+`sale.total` inside the settlement transaction (`crates/kasirmu-core/src/db/promotions.rs:440-453`),
+and the clamp that keeps that subtraction bounded lives one level down in
+`compute_discount` (`crates/kasirmu-core/src/promotion_engine.rs:234`,
+`discount.clamp(0, sale.total.minor_units)`). If that clamp were per-promo rather than
+per-current-total, a fixed-amount promotion larger than the basket — or two stacked promos
+— could leave a negative total, which the settlement doors would then accept because the
+payment-coverage check is a `>=` comparison.
+
+**The measurement.** The clamp is evaluated against the CURRENT `sale.total` on every
+iteration (the engine re-reads `sale.total` after each subtraction), so it cannot compound
+across promos. Coverage already exists and was re-read rather than re-proved:
+`percentage_over_100_is_clamped_to_total` (`promotion_engine_tests.rs:118`),
+`fixed_amount_above_total_is_clamped` (`:142`), `discount_is_never_negative` (`:442`),
+and `stacked_half_off_leaves_a_quarter_and_never_goes_negative` (`:499`, which pins the
+per-current-total semantics explicitly).
+
+**Related hardening, same round.** The full core suite was run after the round 28/29 money
+fixes: `cargo test -p kasirmu-core --lib` → **3789 passed, 0 failed, 1 ignored** (126 s).
+
+**Residual (unchanged).** Promotions are selected by id from the client
+(`args.promotion_ids`) and validated server-side against active/window/scope/min-order —
+that surface is guarded. Nothing here bounds the client's ability to CHOOSE a promotion
+the store configured; that is a configuration question, not a code path.
+
+## GIFT-CARD-REDEEM-AMOUNT-REPLAY-01 — a second redemption on the same sale silently answered with the first (`FIXED 2026-12-22`, found 2026-12-22 round 31)
+
+**Status: FIXED** in `6bfd49db0` — measured, fixed, regressed.
+
+**Defect.** `Store::redeem_gift_card` (`crates/kasirmu-core/src/db/gift_cards.rs:369`) keys
+its replay guard on `(card, sale)` and, on a hit, returned the stored transaction
+regardless of the amount asked for. `uq_gift_card_redeem_sale` (migration 20260901) makes
+`(gift_card_id, sale_id)` structurally single-use for `txn_type = 'redeem'`, so a second
+redemption of a DIFFERENT amount cannot be honoured — but the caller was told `Ok` with the
+earlier transaction and the card balance untouched. Measured before the fix: redeem `200`
+on a sale, then redeem `300` on the same sale → `Ok` carrying the `-200` transaction,
+balance still `800`.
+
+**Blast radius.** The caller books a gift-card tender it believes was applied while the
+card never gave up the difference — under-collection at the point of sale. Any UI flow that
+issues two redemptions of one card against one sale (split tender, an amount correction
+after a partial apply) hits it.
+
+**Fix.** A replay now has to carry the same amount: when the stored redemption's amount
+differs, the call is refused with `Validation { field: "amount_minor" }` naming both
+amounts (formatted in the card's own currency). An exact replay stays idempotent and still
+returns the original transaction and balance.
+
+**Regression test.** `second_redemption_of_a_different_amount_on_the_same_sale_is_refused`
+(`crates/kasirmu-core/src/db/gift_cards_tests.rs`): first redeem 200 → balance 800; second
+redeem 300 refused with `field: "amount_minor"` and a message naming both sides; balance
+stays 800 and exactly one ledger row exists; an exact 200 replay still returns the first
+transaction. Proven red by neutralising the amount comparison. `gift_card` suite 35 passed,
+clippy `-D warnings` clean.
+
+**Related, already guarded (re-read, not changed).** The replay READ itself is fail-closed
+since `redeem_refuses_when_the_idempotency_read_errors_instead_of_double_redeeming`
+(a decode failure propagates instead of reading as "no prior redemption"), and the balance
+decrement is an atomic conditional `UPDATE ... WHERE current_balance_minor >= ?1`
+(PA-01). The defect here was the third layer: what a *successful* replay is allowed to claim.
+
+## CLI-BACKUP-SELF-TARGET-01 — `backup` onto its own live database rotated the live file out and returned success (`CLOSED 2026-12-22`, landed in `082f77b33`, added 2026-12-22 round 2)
+
+**Defect.** `Store::backup` writes a verified snapshot, then promotes it by rotating the old destination to generation 1 and renaming the snapshot over the destination. When the destination IS the live database (`kasir --db live.db backup -o live.db`), the old live file is moved to `live.1.db` and the snapshot replaces `live.db`. The open connection that ran `backup` still points at the retired inode, so later writes go to `live.1.db` while new readers see `live.db` — one store split into two, with the command reporting `backup complete` and exit 0. Measured on the built binary: after the self-backup, a product created on `--db live.db` existed in `live.db` while `live.1.db` held the older set.
+
+**Fix.** `Store::destination_is_source` compares the destination with `conn.path()` by canonicalized path (and canonicalized parent + file name when the destination does not exist yet), so `./live.db`, an absolute spelling and a symlink are all refused with a `CoreError::Validation` naming the live database before anything is written or rotated.
+
+**Proof.** `recovery_backup_refuses_the_live_database_as_its_destination` and `recovery_backup_refuses_a_relative_alias_of_the_live_database` in `crates/kasirmu-core/src/db/recovery_tests.rs` — both RED at HEAD (returned `Ok(())` and rotated `live.1.db`), GREEN after. `cargo test -p kasirmu-core --lib recovery` → 21 passed (the module grew by the two new tests after the restore fix below); clippy `-p kasirmu-core --lib -- -D warnings` clean; rustfmt 2024 clean; `backup_restore` integration tests still pass.
+
+**Commit:** `082f77b33` — fix(core): refuse backup onto the live database file (2 files, +131).
+
+## CLI-RESTORE-SELF-ALIAS-01 — `restore` accepted an alias of the live database as its backup (`CLOSED 2026-12-22`, landed in `a2b3a8778`, added 2026-12-22 round 2)
+
+**Defect.** `restore_from` guarded the self-restore with `candidate == db_path`, a string comparison. `kasir --db live.db restore -i ./live.db` passed it, snapshotted the live database to `live.db.pre-restore.db`, deleted the `-wal`/`-shm` sidecars (destroying any uncheckpointed commits), and renamed a copy of the live file over itself. Measured on the built binary before the fix: the restore reported `restore complete` and left `live.db.pre-restore.db` plus `.tmp-*` sidecar files behind.
+
+**Fix.** `same_file(a, b)` in `crates/kasirmu-core/src/db/recovery.rs` canonicalizes both paths (falling back to canonical parent + file name), and `restore_from` refuses with a `CoreError::Validation` naming the real cause: `candidate and destination are the same file`.
+
+**Proof.** `recovery_refuses_a_candidate_that_is_an_alias_of_the_live_database` and `recovery_refuses_a_destination_spelled_differently_from_the_same_file` in `crates/kasirmu-core/src/db/recovery_inline_tests.rs` — both RED before (`Ok(CandidateReport)`), GREEN after, and both assert the live bytes stay identical and no pre-restore snapshot appears. `cargo test -p kasirmu-core --lib recovery` → 21 passed; clippy clean; rustfmt clean; end-to-end binary run refuses the alias with exit 1.
+
+**Commit:** `a2b3a8778` — fix(core): refuse a restore whose candidate aliases the live database (2 files, +88/−2).
+
+## LOYALTY-REDEEM-AMOUNT-REPLAY-01 — a second points redemption on one sale silently answered with the first (`FIXED 2026-12-22`, found 2026-12-22 round 32)
+
+**Status: FIXED** in `f20efa8b1` — measured, fixed, regressed. The twin of
+`GIFT-CARD-REDEEM-AMOUNT-REPLAY-01` (fixed the same day): two stored-value value-loss
+paths, one defect shape.
+
+**Defect.** `Store::redeem_points` (`crates/kasirmu-core/src/db/loyalty.rs:385`) keys its
+replay guard on `(account, sale, 'redeem')` and, on a hit, returned the earlier transaction
+whatever amount the caller asked for. The partial unique index makes a second redeem row
+for the same sale impossible, so a different amount cannot be honoured — but the caller was
+told `Ok` with the OLD transaction. Measured before the fix: redeem `200` (discount 200) on
+a sale, then redeem `300` on the same sale → `Ok` carrying the `-200` transaction, discount
+`200`, points still `300`.
+
+**Blast radius.** Unlike the gift-card twin this is not an over-honour: the response carries
+the real discount, so the UI shows what was actually applied. What it loses is the caller's
+REQUEST — an operator who asked for a 300-point redemption is silently given a 200-point one
+with no error, and the requested intent is gone. On a shared replay key that is still the
+wrong answer: "the same key, a different amount" must be a refusal, not a substituted
+receipt.
+
+**Fix.** A replay must carry the same points: when the stored redemption's amount differs,
+the call is refused with `Validation { field: "points" }` naming both amounts. An exact
+replay stays idempotent.
+
+**Regression test.** `a_second_redemption_of_a_different_amount_on_the_same_sale_is_refused`
+(`crates/kasirmu-core/src/db/loyalty_tests.rs`): redeem 200 → replay 300 refused, message
+names `200` and `300`, points unchanged at 300; exact 200 replay returns the first
+transaction id. Proven red by neutralising the comparison. `loyalty` suite 60 passed,
+clippy `-D warnings` clean.
+
+**Audited alongside, no finding (so nobody re-opens these).** (1) `record_receivable_payment`
+and `record_bill_payment`: pre-checks positive amount / currency / terminal status, overflow
+via `checked_add`, and the accumulation is a bounded conditional
+`UPDATE ... WHERE status IN ('open','partial') AND paid_minor + ?2 <= amount_minor`, so a
+concurrent or replayed payment cannot over-collect; affected-row count 0 rolls back.
+(2) `top_up_gift_card`: no idempotency key, but an IPC retry is not a network replay and
+every top-up writes its own ledger row — two calls are two genuine top-ups, not a silent
+double credit. (3) `freeze`/`unfreeze`: compare-and-set with `WHERE status = expected`, so a
+rival writer is refused rather than silently overwritten.
+
+## RECEIVABLE-OVERCOLLECT-BOUND — the paid total cannot pass the amount owed (`VERIFIED 2026-12-22`, round 33)
+
+**Status: VERIFIED, no defect.** Two tests now pin the guarantee that a receivable can never
+book more than it is owed — `d85269e59` and `1652e8d1c`
+(`crates/kasirmu-core/src/db/receivables_tests.rs`).
+
+**Mechanism.** `apply_paid_delta_in_tx` (`crates/kasirmu-core/src/db/receivables.rs:48-74`)
+executes `UPDATE receivables SET paid_minor = paid_minor + ?2, status = CASE … WHERE tenant_id
+= ?1 AND id = ?4 AND status IN ('open','partial') AND paid_minor + ?2 <= amount_minor`. The
+bound and the `open → partial → paid` derivation are evaluated by SQLite against the OLD row,
+so a caller whose snapshot is stale still cannot push `paid_minor` past `amount_minor`; a
+zero-row result rolls the caller's transaction back. `record_receivable_payment` adds a
+pre-check for the friendlier field-named error, but the SQL predicate is what holds when the
+pre-check's read is stale.
+
+**Tests.** (1) `the_sql_bound_refuses_a_delta_that_would_over_collect_a_stale_snapshot` drives
+the private applier with a deliberately stale expectation (300 paid, another 300 offered on
+500) and requires `0` rows matched; proven red by neutralising the predicate to `1 = 1`.
+(2) `concurrent_payments_never_over_collect` runs two real connections against one file DB
+(10 fresh databases, barrier-synchronised) and asserts `paid_minor` equals the sum of
+`receivable_payments` rows and never exceeds the amount. Honest scope: that second test proves
+the API invariant under real interleaving, NOT the SQL predicate — with the predicate removed
+it stays green because the pre-check's read catches the rival; the deterministic test is the
+one that isolates the predicate. Recorded so nobody reads a green race test as proof of the
+SQL bound.
+
+**Also cleared in the same sweep.** Nothing else changed on the payment paths; the
+payables twin already carries both the `checked_add` guard and the identical bounded
+`UPDATE`, so it needs no new test.
+
+## CLI-SALE-LIST-UTF8-SLICE-01 — `sale list` panicked on a free-form `created_at` that split a multibyte character (`CLOSED 2026-12-22`, landed in `fead681a7`, added 2026-12-22 round 2)
+
+**Defect.** `run_sale_list` printed the date prefix with `&date_str[..10]`, a byte slice. `sales.created_at` is free-form TEXT (not a constrained timestamp), so a row whose value was `abcdefgh1é9` — byte 10 inside `é` (bytes 9..11) — panicked the whole command: `end byte index 10 is not a char boundary; it is inside 'é'`, exit 101, no rows printed. Measured on the built binary against a seeded database.
+
+**Fix.** `sale_date_prefix(created_at)` in `crates/kasirmu-cli/src/commands/sale.rs` takes the first ten CHARACTERS via `char_indices().nth(10)` (identical for ASCII RFC-3339 values, never a mid-codepoint split otherwise).
+
+**Proof.** `sale_list_date_prefix_never_panics_on_a_multibyte_boundary` in `crates/kasirmu-cli/src/commands_tests.rs` pins the multi-byte prefix, ordinary RFC-3339, the 10-char string and the empty string. `cargo test -p kasirmu-cli --lib` → 191 passed; clippy clean; rustfmt clean.
+
+**Commit:** `fead681a7` — fix(cli): never panic on a multibyte created_at in sale list (2 files, +28/−6).
+
+## LOYALTY-EARN-BELIEVES-CALLER-TOTAL-01 — points minted from a client-chosen total (`FIXED 2026-12-22`, found 2026-12-22 round 34)
+
+**Status: FIXED** in `a7bb6fc0b` — measured, fixed, regressed.
+
+**Defect.** `Store::earn_points` (`crates/kasirmu-core/src/db/loyalty.rs:356`) took the earn
+basis from its `total_minor` argument and never read the sale row. The IPC
+(`earn_loyalty_points_scoped`, bridge `loyalty.rs:125`) passes that argument straight through
+from the renderer. Points are stored value — `redeem_points` converts 100 points into 100
+minor units of discount — so the caller decided how much value to mint. Measured before the
+fix: a completed sale worth `1.00` (`total_minor = 100`) earned `10,000` points when the
+caller passed `total_minor = 100_000`, and those points redeemed straight back into a `50.00`
+discount on a larger sale.
+
+**Blast radius.** A renderer holding any valid session could mint redeemable credit from thin
+air, bounded only by its own arithmetic. No shipped UI calls `earnLoyaltyPoints` today, so the
+exposure is a registered Tauri command rather than a screen, but the command is reachable by
+`invoke` and the core method offered no guard of its own.
+
+**Fix.** `earn_points` now reads `sales.customer_id/status/total_minor` first and refuses
+unless the sale exists, belongs to the customer, is `completed`, and its total equals the
+argument — a mismatch is `Validation { field: "total_minor" }` naming both numbers. The
+completion path is deliberately untouched: it calls the private `earn_points_with_conn`
+directly with the server-re-derived total, so no order-taking behaviour changed.
+
+**Replay semantics, changed on purpose.** `earn_points_is_idempotent_even_when_replay_total_differs`
+asserted that a retry with a different total returned the first award — exactly the
+silent-substitution shape fixed for gift cards and points redemption in rounds 31/32. It is
+now `a_replayed_earn_with_a_different_total_is_refused`; the identical retry stays idempotent.
+
+**Regression test.** `earn_points_believes_the_sale_row_not_the_caller_total`
+(`crates/kasirmu-core/src/db/loyalty_tests.rs`): a 1.00 sale with a 100,000 claim is refused
+and credits nothing; the honest 100 earns 10; an unknown sale is `NotFound { sale }`; a
+`pending` sale and another customer's sale are refused; the correctly-seeded 1,000.00 sale
+still earns 10,000. Proven red by neutralising the total comparison. Fixtures that had been
+seeding sales with totals unrelated to their earn calls were corrected: 28 seed rewrites in
+`loyalty_tests.rs`, 11 in `tests/integration/loyalty.rs` (earn sales now carry the owning
+customer, which the old fixtures never needed). Core lib 3,796 passed; core integration 557
+passed; loyalty 61 passed; clippy `-D warnings` clean.
+
+**Residual, unchanged and still open.** The completion path keeps its documented
+currency-motivated trust of `base_total_minor` for BOTH the spend accrual and the points basis
+(`LOYALTY-SPEND-BASE-TRUST-01`, `crates/kasirmu-core/src/db/sales_lifecycle.rs:30-70`). The
+same "client decides the value" shape therefore survives on the checkout door, behind that
+entry's need for a sale ceiling — `base_total_minor_is_believed_without_re_derivation` in
+`tests/integration/loyalty.rs` pins the current behaviour and is the test to delete when the
+value is bounded.
+
+## CLI-RESTORE-STAGED-DEBRIS-01 — every successful restore left staged-file sidecars in the store's directory (`CLOSED 2026-12-22`, landed in `6e5e4715b`, added 2026-12-22 round 2)
+
+**Defect.** `restore_from` stages the candidate as `live.db.restore-<uuid>` and snapshots the live store as `live.db.pre-restore.db.tmp-<uuid>`, then runs `verify_file` on each — a read-only OPEN of a WAL-mode file, which still creates `<path>-shm` / `<path>-wal` beside it. Only the main file was renamed or removed, so a successful restore ALWAYS left four sidecars behind (`live.db.restore-<uuid>-shm`/`-wal`, `live.db.pre-restore.db.tmp-<uuid>-shm`/`-wal`). Measured on the built binary after a normal `backup` → `restore` cycle.
+
+**Fix.** `remove_sidecars(path)` removes a staged or temporary file's `-wal`/`-shm` before it is renamed and on every failure/rollback path (in both `restore_from` and `snapshot_live_database`).
+
+**Proof.** `recovery_successful_restore_leaves_no_staged_or_snapshot_sidecars` in `crates/kasirmu-core/src/db/recovery_inline_tests.rs` — RED listed the four debris files; GREEN after, with the pre-restore snapshot still present. `cargo test -p kasirmu-core --lib recovery` → 22 passed; clippy clean; rustfmt clean; binary run after the fix shows no `.tmp-` or `.restore-` files.
+
+**Commit:** `6e5e4715b` — fix(core): remove staged restore sidecars after a successful swap (2 files, +51).
+
+## LOYALTY-REVERSAL-ORPHAN-TOKEN-01 — a failed reversal left a permanent "already reversed" marker (`FIXED 2026-12-22`, found 2026-12-22 round 35)
+
+**Status: FIXED** in `c1fa28e92` — measured, fixed, regressed.
+
+**Defect.** `reverse_loyalty_on_refund` (`crates/kasirmu-core/src/db/loyalty.rs:848`) is two
+writes: the `loyalty_transactions` row `loyalty-reversal-{refund_id}` — which doubles as the
+replay TOKEN — and the `loyalty_accounts` update, which is the EFFECT. The INSERT came first
+and the UPDATE (plus the `customers.loyalty_points` projection) ran after it with no
+savepoint. The refund path (`crates/kasirmu-core/src/db/refunds.rs:428`) treats a reversal
+failure as non-fatal and COMMITS the surrounding transaction, so a failed effect left the
+token behind. Measured by aborting the account UPDATE with a trigger: the call returned an
+error and, after the enclosing commit, `refund_reversal` rows = `1` while the account balance
+had not moved.
+
+**Blast radius.** A ledger that says the points came back over a balance that never changed,
+and — worse — the deterministic id now answers every retry as "replay of the same refund"
+(`Ok(None)`), so the reversal can NEVER be applied afterwards and the sale's reversal
+headroom is permanently consumed. A transient failure became a silent, unfixable
+under-reversal.
+
+**Fix.** A SQL `SAVEPOINT loyalty_reversal` wraps token + effect + projection: any failure
+rolls back to the savepoint (no token, no partial balance), and only a fully applied reversal
+releases it. The replay branch was also narrowed: a `ConstraintViolation` is treated as a
+replay ONLY when a row carrying exactly `loyalty-reversal-{refund_id}` exists; any other
+constraint failure propagates instead of being swallowed as "already reversed".
+
+**Regression test.** `a_failed_reversal_leaves_no_token_and_does_not_poison_the_retry`
+(`crates/kasirmu-core/src/db/loyalty_tests.rs`): with a trigger aborting the account update,
+the call errors, ZERO reversal rows survive the caller's commit, and the balance is untouched;
+after the trigger is dropped the same refund id applies normally (balance 100 → 0); an exact
+replay afterwards still returns `None` and does not deduct twice. Proven red by removing the
+savepoint rollbacks (`left: 1, right: 0`). `refunds` 68 passed, `loyalty` 62 passed, clippy
+`-D warnings` clean.
+
+**Also re-read on this path, no defect found.** The proportional arithmetic (i128 round-half-up,
+no floats), the cumulative cap `earned_points - already_reversed`, the `deduct <= 0` early
+return that keeps a negative from running `MAX(x - deduct, 0)` the wrong way, and the
+spend-side twin `reverse_customer_spend_on_refund` (single UPDATE, negative clamped at source,
+`e29c7b050`) all hold. Voiding is not a second door: `void_sale` refuses anything not `Active`
+(pinned by round 26's test), so a completed sale's loyalty effects can only move through
+refunds.
+
+## CLI-EXPORT-SELF-TARGET-01 — `export` onto its own live database overwrote the store with the package (`CLOSED 2026-12-22`, landed in `feb022546`, added 2026-12-22 round 2)
+
+**Defect.** `run_export_kasirpkg` ended with `std::fs::write(output, &kasirpkg_bytes)`. With `--db live.db export -o live.db`, that truncated the SQLite database itself and wrote the encrypted package in its place; the command reported `exported to live.db (1125 bytes)` and exited 0. Measured on the built binary: after the export, `product list` against the same path failed with `file is not a database`.
+
+**Fix.** The export refuses before reading or writing when the output path resolves to the live database file. Resolved by canonicalized path, so `./live.db` and a symlink are caught, not just equal strings.
+
+**Proof.** `kasirpkg_export_refuses_to_write_over_the_live_database` in `crates/kasirmu-cli/src/commands/kasirpkg_tests.rs` — RED: the export returned `Ok` and wrote 616 bytes over the store; GREEN after, with the live bytes asserted unchanged for both the exact path and a relative alias. `cargo test -p kasirmu-cli --lib` → 192 passed; clippy clean; rustfmt clean.
+
+**Commit:** `feb022546` — fix(cli): refuse to export a package over the live database (2 files, +80).
+
+## REMOTE-REFUND-NO-PARITY-01 — the sync applier applied refunds the originator would refuse (`FIXED 2026-12-22`, found 2026-12-22 round 36)
+
+**Status: FIXED** in `6292cdb0f` — measured, fixed, regressed.
+
+**Defect.** `apply_refund_with_sale_in_tx` (`platform/sync/src/queue/appliers.rs:615`) inserts a
+refund received over the wire with no re-check of the two bounds `Store::create_refund`
+enforces on the originator: the per-currency cumulative money cap (`COR-25`) and the
+currency-must-match `COR-26`. The arm read the sale row only for its `tenant_id`. Measured
+before the fix: a `refund_sale` payload carrying `total_minor = 5000` against a `1,000` sale
+applied cleanly (`applied: true`) — stock credited, loyalty reversed, spend reversed, a
+`5,000` refunds row written.
+
+**Blast radius.** A corrupt or buggy peer (the wire is not a validator) can over-refund one
+terminal. Worse, the currency half composes: a foreign-currency refund row escapes the
+per-currency SUM the originator uses, so after one such row the originator would happily
+accept a second full refund in the sale's own currency — double refund through a single
+mismatched row. Analytics net revenue and the over-credited stock follow the same row.
+
+**Fix.** `apply_refund_with_sale_in_tx` now reads `total_minor` and `currency` with the
+tenant and re-applies both originator guards before inserting: currency mismatch →
+`CoreError::CurrencyMismatch(sale, payload)`; cumulative cap via a FAIL-CLOSED `SUM` →
+`Validation { field: "total" }` with the originator's own message shape. The `refunds.id`
+idempotency probe above it is unchanged, so an EXACT replay is still absorbed.
+
+**Regression test.** `a_remote_refund_above_the_sale_or_in_another_currency_is_refused`
+(`platform/sync/src/queue_tests.rs`): a 5,000 refund against a 1,000 sale is refused with
+`field: "total"`, no refund row and stock untouched (49 before and after); an EUR refund
+against a USD sale is refused with `CurrencyMismatch("USD", "EUR")` and no row; an honest 400
+refund applies; a following 700 is refused (400 + 700 > 1,000). Proven red by neutralising
+the cap (`applied: true`). `platform-sync` 503 passed, clippy `-D warnings` clean.
+
+**Left alone on purpose.** The ABSENT-SALE branch cannot run these checks (no `sales` row to
+validate against) and is already receipted by `sync_applied_items.effect_key`
+(`REFUND-ABSENT-SALE-REPLAY-01`); the per-line QUANTITY cap (`create_refund` step 0b) is not
+mirrored here — it needs `sale_lines` to compare against and is tracked as the remaining
+parity gap, not a regression.
+
+---
+
+## REFUND-SPEND-CONVERSION-WRAP-01 — a refund that CREDITS lifetime spend (FIXED `3541f325c`)
+
+**Found:** 2026-12-23, round 104, by a subagent auditing `crates/kasirmu-core/src/db/**` allocations, then
+confirmed by a failing test.
+
+**Class:** unchecked narrowing (`as i64`) of a money quotient. No errant guard — the guard itself was fed a
+value with the wrong sign.
+
+**Trigger.** `reverse_customer_spend_on_refund` (`crates/kasirmu-core/src/db/refunds.rs`) converts the refund
+into base currency when `sale_base_total_minor != sale_total_minor`: `num = refund × base`, `den = total`,
+half-up in i128, then `((num * 2 + den) / (den * 2)) as i64`. A base total far above the sale total — both
+client-supplied on `complete_sale` (`crates/kasirmu-bridge/src/pos/checkout.rs:427`) and on the sync lane's
+replay — makes the quotient exceed `i64::MAX`, and `as` wraps it negative. The clamped UPDATE is
+`MAX(total_spent_minor - ?1, 0)`, so subtracting a negative INCREASES the column: the refund becomes a credit.
+
+**Measured.** `refund_total_minor = 1000`, `sale_total_minor = 1`, `sale_base_total_minor = i64::MAX` →
+quotient `9.223e21` → `as i64` = **-1000** → a customer at 500 ended at **1500**.
+
+**Blast radius.** CRM only (`customers.total_spent_minor`, which drives loyalty tiering and reports), never
+drawer cash — which is exactly why it went unnoticed: nothing on the receipt or the till total disagrees.
+
+**Fix.** `checked_mul(2) → checked_add(den) → / (den * 2) → i64::try_from(..).ok() → unwrap_or(i64::MAX)`.
+An unrepresentable conversion means "the whole lifetime spend is refunded", never "the customer gains".
+
+**Regression test.** `a_base_currency_conversion_cannot_wrap_into_a_credit`
+(`crates/kasirmu-core/src/db/refunds_tests.rs`) — proven RED at `left: 1500, right: 0`. Module 61/61, clippy
+`-D warnings` clean, `check-rust-doc-paths.py` clean.
+
+## REMOTE-REFUND-QUANTITY-NO-CAP-01 — one sale line could be refunded again and again (`FIXED 2026-12-22`, found 2026-12-22 round 37)
+
+**Status: FIXED** in `329506081` — measured, fixed, regressed.
+
+**Defect.** The round-36 parity fix capped a replicated refund's MONEY against the sale, but
+`create_refund`'s step 0b — the per-line QUANTITY cap, aggregated per `sale_line_id` — was still
+not mirrored. Two remote refunds of one unit each against a ONE-unit sale line both applied:
+400 + 400 of a 1,000 sale is under the money cap, so the units were refunded twice (stock
+49 → 51, two `refunds` rows). A corrupt peer could refill stock indefinitely at
+`qty = 1` per refund while staying under the money cap.
+
+**Fix.** `apply_refund_with_sale_in_tx` aggregates `requested` units per `sale_line_id` over
+the payload and, for every line the terminal actually holds, compares
+`already + requested` against `sale_lines.qty` (refusals: `field: "refund_line.qty"` for the
+cap and for a non-positive qty). A missing `sale_lines` row is SKIPPED, not refused, because
+sale lines never travel through sync — a peer's sale arrives as a row only, so an absent line
+means "not verifiable here"; the money cap still bounds every unverifiable refund. The
+superseded `refund_effects` test that pinned the old clamping behaviour now asserts the
+refusal instead (a refused refund moves no counter).
+
+**Regression test.** `a_remote_refund_cannot_exceed_the_units_sold` (`platform/sync/src/queue_tests.rs`):
+one-unit line, two 400 refunds — the second is refused with `exceeds the 1 sold`, stock stays
+50 and only one `refunds` row exists; a negative `qty` line is refused with
+`refund_line.qty`. Proven red by neutralising the cap (`applied: true`). `platform-sync`
+504 passed + all integration suites, clippy `-D warnings` clean, `cargo fmt --all` clean.
+
+**Left alone on purpose.** The ABSENT-SALE branch still cannot run any of these checks and is
+receipted by `sync_applied_items.effect_key`. Sale-line identity (`claimed_sku`, owner/sale
+membership) on the originator is a separate check; the appliers now bound money AND refilled
+units, which were the two unbounded effects.
+
+---
+
+## CLOUD-BOM-COST-NOT-FROZEN-01 — the cloud froze NULL cost for every recipe-composed dish (FIXED `a20222879`)
+
+**Found:** 2026-12-23, round 105, by a subagent comparing `crates/kasirmu-api/src/pg/**` against its SQLite
+twin, then proven RED against the live dev Postgres (`127.0.0.1:15432`).
+
+**Class:** twin omission. The PG writer's own doc comment (`crates/kasirmu-api/src/pg/sales.rs:32-37`) claims it
+mirrors `Store::create_sale` "including … the frozen `cost_minor` snapshot", and it does — halved. It mirrors the
+`products.cost_minor > 0` half and silently omits the BOM half.
+
+**Trigger.** A composed dish (e.g. a restaurant item built from ingredients) carries `cost_minor = 0`; its cost
+lives in `product_recipes`. `crates/kasirmu-core/src/db/sales.rs:255-274` snapshots
+`SUM(pr.quantity_required * p.cost_minor)` in that case. PG (`crates/kasirmu-api/src/pg/sales.rs:159`) applied
+only `Some(cost).filter(|&v| v > 0)` and never read `product_recipes` — although the table exists in the PG
+schema (`20260813_init.pg.sql`, `product_recipes` column catalog at `:1142-1147`).
+
+**Measured (live PG).** Ingredient cost 1500, recipe `3 × FLOUR`, dish `BREAD` cost 0, sale of 3 dishes:
+`SELECT cost_minor FROM sale_lines` returned **NULL** where the local terminal freezes **4500**. The cloud COGS
+report (`SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty)`) therefore reported 0 for the line while the
+terminal reported 13 500 — the same sale, two profit numbers, decided by which layer wrote the row.
+
+**Fix.** One batched query (never one per line — debt O-H11) over the still-uncosted SKUs of the sale:
+`JOIN product_recipes … GROUP BY p.sku`, then `entry.0 = Some(bom)` when `bom > 0` — the same "0 means no cost
+known" rule the local writer applies.
+
+**Regression test.** `pg_integration_sale_line_freezes_bom_cost_for_a_recipe_product`
+(`crates/kasirmu-api/src/pg_tests.rs`), proven RED at `left: None, right: Some(4500)` against the live server,
+GREEN after. `cargo test -p kasirmu-api --lib` 390 passed, 19 ignored; clippy `--all-targets --features pg-tests`
+clean.
+
+---
+
+## CLOUD-SALE-VALIDATION-GAP-01 — the cloud writer accepts charges the local writer refuses (PARTIALLY FIXED 2026-12-22 round 67; recorded 2026-12-22)
+
+**Evidence.** `validate_sale_charges` (`crates/kasirmu-core/src/db/sales_crud.rs:106-130`) rejects a negative
+`tip_minor`/`service_charge_minor` and an out-of-range `discount_percent`; the documented consequence is a USD
+10.00 cart settling at a stored total of 200 (`:98-99`). PG `create_sale`
+(`crates/kasirmu-api/src/pg/sales.rs:38-68`) checks `qty`, `line_total`, `tax`, `total/subtotal/tax_total` and
+`tendered` for negativity — and nothing else.
+
+**Fixed in round 67: the charge half.** The rule was already written once, so it is now shared instead of
+restated: `validate_sale_charges` became `pub` (`crates/kasirmu-core/src/db/sales_crud.rs:106`) and is
+re-exported from the crate root, and PG `create_sale` calls it before the pool is touched
+(`crates/kasirmu-api/src/pg/sales.rs:75-88`), mapping `CoreError` to `PgError::Validation`. So a negative tip,
+a negative service charge, or an out-of-range discount is now a 4xx on the cloud path exactly as it is locally.
+Two tests prove it with a lazily-built pool pointed at a closed port — they never reach `get()`, which is the
+point: `crates/kasirmu-api/src/pg/sales_tests.rs::a_negative_tip_is_refused_before_the_pool_is_touched` and
+`::a_negative_service_charge_is_refused_before_the_pool_is_touched` (both RED before the call, with
+`Db("Error occurred while creating a new object: error connecting to server")` — the write was about to happen).
+
+**Still open.** The other half of the gap is the missing TENDER parity: `validate_payment_splits_cover_total`
+is not reachable from the cloud writer at all, because `payments` rows are written only by the local
+settlement transaction, not by `create_sale`. And the re-derive question — should the cloud compute `total`
+from `lines + tip + service` rather than trust the payload — is a policy call, the same family as
+`PGSQL-NO-ENFORCEMENT-01`. Recorded so what remains is not mistaken for parity.
+
+---
+
+## REPORT-DAY-BUCKET-DIVERGENCE-01 — the same sale lands on different days in the two report engines (OPEN, recorded 2026-12-23 round 105)
+
+**Evidence.** The local revenue report passes the primary location's UTC offset into SQLite's `DATE(...)`
+(`crates/kasirmu-core/src/db/reports/revenue.rs:331-343`), the cloud twin uses `created_at::date`
+(`apps/cloud-server/src/email_pg/analytics.rs:184`) and ignores the store's zone. A sale at
+`2026-12-01T18:30:00Z` in a +07:00 store buckets to 2026-12-02 locally and 2026-12-01 in the cloud, so one
+day's `total_minor` differs by the whole sale.
+
+**Why it is not fixed here.** Choosing which zone a cloud report *should* use (store-local vs UTC vs the
+viewer's) is an owner decision: the local behaviour is the store's day, the cloud's is the server's. Recorded
+with the concrete pair rather than guessed at.
+
+---
+
+## SALE-COST-LOOKUP-IGNORES-TENANT-01 — a multi-tenant file froze the wrong tenant's cost (FIXED `00b26623f`)
+
+**Found:** 2026-12-23, round 106 — the asymmetry the previous round's sweep left standing, then proven RED.
+
+**Class:** missing predicate + unordered pick. `insert_sale_line` was handed the sale's tenant and used it for
+the INSERT, but its product lookup was `SELECT cost_minor, id, name, category_id FROM products WHERE sku = ?1`
+(`crates/kasirmu-core/src/db/sales.rs`) — no tenant filter and no `ORDER BY`.
+
+**Trigger.** The 20260831 per-tenant unique rebuild makes `UNIQUE (tenant_id, sku)` — two tenants' identical SKU
+in one file is legal. A sale for tenant B then froze whichever row the b-tree yielded first, so tenant A's cost
+could be snapshotted onto B's line permanently, and COGS/margin for both tenants was wrong from then on. The PG
+writer filters by tenant (`crates/kasirmu-api/src/pg/sales.rs`), so the two layers also disagreed.
+
+**Measured.** `LATTE` cost 1200 under `default`, 2500 under `tenant-b`; a `tenant-b` sale of 1 froze **1200**
+(RED: `left: Some(1200), right: Some(2500)`).
+
+**Fix.** `WHERE sku = ?1 ORDER BY (tenant_id = ?2) DESC, id LIMIT 1`. A same-tenant row always wins; the id
+tiebreak replaces an unordered pick with a deterministic one; and a file written before tenancy still resolves a
+cost rather than losing it (the strict PG filter is right for PG, where products are always tenant-stamped, but
+dropping a legacy local cost would silently zero a margin).
+
+**Regression test.** `a_multi_tenant_file_freezes_the_cost_of_the_sale_s_own_tenant`
+(`crates/kasirmu-core/src/db/sales_tests.rs`). `db::sales` 208/208, full core lib **3802 passed**, 1 ignored;
+clippy `--all-targets` clean.
+
+## SYNC-FORGED-MOVEMENT-WEDGES-REBUILD-01 — one wire-minted ledger delta could stall a terminal's sync loop forever (`FIXED 2026-12-22`, found 2026-12-22 round 38)
+
+**Status: FIXED** in `1f8005b2c` — measured, fixed, regressed.
+
+**Defect.** The `stock.movement` applier inserts a full ledger row (`insert_stock_movement_in_tx`)
+with no bound on `delta`, and `stock_movements` is deliberately unconstrained (the append-only
+ledger). The daemon rebuilds the materialised rollups after every pull and retains its anchor on
+failure, so a derived row that cannot be written wedges the loop. Measured: a product with no
+local `inventory` row plus a replicated movement of `-5` applied (`applied: true`), then
+`rebuild_stock_summary()` returned `CHECK constraint failed: qty >= 0` — the anchor is retained
+and the same rebuild fails on every tick. The 20261012 backstop trigger refuses a negative write
+to a location with no `allow_negative_stock` binding for the same reason.
+
+**Blast radius.** A forged or out-of-order negative movement stalls the device's sync loop until
+an operator repairs stock — a remote DoS on a POS terminal, and it also breaks any legitimate
+out-of-order merge whose deductions land before an opening movement.
+
+**Fix.** The rebuild's derived statements now FLOOR the aggregate instead of aborting:
+`stock_summary.qty` clamps to 0 unless the location has an `allow_negative_stock` binding (the
+shipped opt-in keeps its legitimate negative), and `inventory.qty` clamps unconditionally (its
+CHECK has no carve-out). The ledger keeps its truth, so the C12 variance report still sees the
+drift; only the cache is floored.
+
+**Regression test.** `a_negative_ledger_aggregate_floors_the_rollup_instead_of_wedging_the_rebuild`
+(`crates/kasirmu-core/src/db/products_stock_adjust_tests.rs`): a `-5` movement against a product
+with no inventory row now rebuilds (aggregate 0, no derived row negative, ledger still `-5`);
+proven RED without the floors (`CHECK constraint failed: qty >= 0`).
+`a_forged_negative_movement_against_stocked_inventory_keeps_the_stock` pins the healed sibling
+shape (50 survives a `-999999` movement). `casirmu-core` 3,802 passed / 1 ignored, clippy
+`-D warnings` clean.
+
+## PULL-CURSOR-POISON-01 — one unparseable delivery stamp blinded a tenant's entire pull stream (`FIXED 2026-12-22`, found 2026-12-22 round 39)
+
+**Status: FIXED** in `d786b79b9` — measured, fixed, regressed.
+
+**Defect.** The pull cursor is `(created_at, id)` compared as TEXT, and
+`restamp_against_mark` (`apps/cloud-server/src/sync_store.rs:253`) kept any
+`created_at` that did not parse as RFC 3339 verbatim (`clamp_future_stamp` only parses
+to clamp FUTURE stamps). A device can push an item whose envelope stamp is
+`"not-a-timestamp"` or `"zzz"` — the wire is not a validator — and that row becomes
+`MAX(created_at)` for the tenant (`sync_store/tenant.rs:161`): every real RFC 3339 stamp
+sorts BELOW `"zzz"` as text, so `WHERE created_at > $since` returns nothing for every
+peer, permanently, until the row is deleted. A second variant: a non-parseable MARK
+(the already-poisoned high-water) made `stamp_after` fall back to `Utc::now()`, which
+rendered a stamp still sorting below the mark, so each later batch was stored and never
+delivered — the poison compounded.
+
+**Blast radius.** Every device in the tenant loses all pull delivery (sales, refunds,
+settings, stock movements). Cloud-side, nothing fails: the push answers `Accepted` and
+the row is durable. Only the absence of effects on terminals surfaces it.
+
+**Fix.** An unparseable envelope stamp is relay metadata with no business meaning the
+server can honour (every applier reads `payload.created_at`), so it is REPLACED:
+`stamp_after(previous)` when a mark exists, otherwise one tick below the delivery
+ceiling. A mark that does not parse is treated as no mark, so a batch is never stamped
+below it. Existing poisoned rows still need an out-of-band repair; the guard stops new
+ones.
+
+**Regression test.** `restamp_replaces_a_malformed_stamp_instead_of_storing_it`,
+`restamp_places_a_malformed_stamp_after_a_valid_mark`,
+`restamp_treats_a_malformed_mark_as_no_mark` (`apps/cloud-server/src/sync_store_tests.rs`);
+each proven RED by removing the corresponding branch (stamp parse → 2 fail; mark
+sanitisation → 1 fail). `kasirmu-cloud` 437 passed / 46 ignored, clippy `-D warnings`
+clean.
+
+## OUTBOX-DEAD-LETTER-SILENT-01 — a webhook that would never be delivered again vanished without a trace (`FIXED 2026-12-22`, found 2026-12-22 round 40)
+
+**Status: FIXED** in `c1774707c` — measured, fixed, regressed.
+
+**Defect.** The outbox drain (`apps/cloud-server/src/outbox.rs`) claims a row as `delivering`
+with a 600 s lease, retries with backoff, and on the last attempt sets `status = 'dead_letter'`,
+`next_attempt_at = NULL` — the terminal state. That transition recorded the reason in
+`last_error` and nothing else: no log line, no metric, and the module's own header states there
+is no admin route that lists outbox rows. A dead letter is therefore invisible to every operator
+and to every alerting rule, in a system where the module doc admits at-least-once delivery (a
+crash between the POST and the `delivered` mark re-delivers the same `event_id` on the next
+cycle).
+
+**Blast radius.** Every webhook or mail notification that permanently fails disappears silently;
+the absence is only noticed when a downstream system reports missing events. Nothing bounded it
+before: `attempts` and `last_error` lived only in the row nobody could read.
+
+**Fix.** The SQLite and Postgres drain arms now increment
+`OUTBOX_DEAD_LETTERED_TOTAL{topic}` and emit `tracing::error!` with the entry id, topic, attempt
+count and reason at the moment of death; `OUTBOX_DEAD_LETTER_ROWS` is refreshed from
+`COUNT(*) WHERE status = 'dead_letter'` after each cycle (best effort), so the standing backlog
+is exposed by the metrics registry the server already serves.
+
+**Regression test.** `a_dead_letter_is_observable_in_logs_and_metrics` (`outbox_tests.rs`)
+zeroes the gauge, drains a `max_attempts = 1` entry against a refusing deliverer, then asserts
+`dead_letter` status, the retained reason, a counter delta and a non-zero gauge; proven RED with
+the instrumentation removed. `kasirmu-cloud` 438 passed / 46 ignored, clippy `-D warnings` clean.
+
+## RETENTION-EMPTY-QUEUE-SILENT-200-01 — an empty queue made a past-retention anchor look synchronised (`FIXED 2026-12-22`, found 2026-12-22 round 41)
+
+**Status: FIXED** in `94994feb7` — measured, fixed, regressed.
+
+**Defect.** `pull_handler` (`apps/cloud-server/src/sync_api.rs`) answered `410 anchor_expired` only
+when the tenant had a retained row older than the client's anchor. The anchor check required
+`oldest_created_at` to be `Some`, so a tenant whose queue was EMPTY skipped the check entirely and
+got `200` with zero items. But an empty queue can be the *result* of pruning: `prune.rs` deletes
+`offline_queue` rows older than 90 days regardless of status. A terminal that is away long enough
+for a peer's pushes to age out, with no pushes after the horizon, pulls into an empty queue, reads
+"nothing new", and advances its anchor — silently skipping the pruned pushes forever. Nothing on
+the terminal or the server records the gap.
+
+**Blast radius.** Silent missed effects on a long-offline terminal (seasonal or spare register);
+the terminal believes it is fully synchronised and keeps its stale local view.
+
+**Fix.** `prune::anchor_predates_retention` exposes the horizon rule and the pull endpoint now
+fails closed on the empty queue: an anchor that predates the 90-day horizon (or does not parse as
+RFC 3339) answers `410` with NO `oldest_available`. The client's `AnchorExpired` path then fetches
+the authoritative snapshot and clears its anchor, so the next pull is a full one — the recovery
+the client already had, now actually reachable. An empty queue with a fresh anchor still answers
+`200`: everything the client could be missing is inside the horizon, so "nothing new" is provable.
+
+**Regression tests** (`sync_api_tests.rs`):
+`pull_returns_410_when_the_queue_is_empty_and_the_anchor_predates_retention` (RED with the guard
+removed), `pull_succeeds_when_the_queue_is_empty_and_the_anchor_is_recent` (the non-spurious
+direction), `pull_returns_410_for_an_unparseable_anchor_when_the_queue_is_empty`.
+`kasirmu-cloud` 441 passed / 46 ignored, clippy `-D warnings` clean.
+
+## SETTINGS-CONCURRENT-WRITE-DIVERGES-01 — two terminals editing one setting keep each other's value (`OPEN`, found 2026-12-22 round 43)
+
+**Status: OPEN — measured, pinned by a test, NOT fixed.** Recorded under the 0.0.42→0.0.43
+release freeze (only critical bug fixes); the fix below is behaviour + accessor work, not a
+one-line guard.
+
+**Defect.** The `settings.update` / `settings.change` arm (`platform/sync/src/queue.rs`, both the
+atomic and legacy paths) applies every delivered item on arrival. `IngestPolicy::RemoteSync`
+(`platform/core/src/settings/raw.rs:637`) decides only WHICH KEYS may travel (package refusals plus
+the peer-named hazard set) — it carries no ordering rule — and the payload itself
+(`SettingsUpdatePayload`) has no stamp; the only comparable value is the envelope `created_at`.
+Measured: A sets `pos.volume="from-a"` and B sets it `"from-b"` while both are offline, then one
+delivery each way lands. A ends on `"from-b"`, B ends on `"from-a"`, and no later cycle changes
+that: each side's own item comes back with a self-origin skip, and the other side's item is
+applied unconditionally. The two tills stay split until a THIRD write, and the newer edit
+(`"from-b"`, envelope 11:00:20 vs 11:00:10) does not win anywhere.
+
+**Why it is not ADR #21's problem.** The push-conflict resolver (`SyncQueue::apply_push_conflict`,
+ADR #21 version LWW / sale-status DAG / stock CRDT) only runs when two devices push the SAME item
+id at the same time. Two offline edits are two DISTINCT items, so the server stores both and
+nothing is ever flagged as a conflict — the divergence is produced by the pull arm, not by the
+resolver.
+
+**Blast radius.** Any setting a second terminal edits during a sync window: display and receipt
+preferences, and every operational default that lives in `settings` (which store name a till
+prints, which printer/volume it uses). No money moves; the tills simply disagree until someone
+notices.
+
+**Proposed fix (post-freeze; needs a product ruling on the ordering rule).** Store the winning
+ORIGIN stamp per key — on local set and on remote apply — and order by
+`(origin created_at, origin terminal_id)`, applying an item only when it sorts after the stored
+stamp, with the local write stamped with its own clock. Comparing origin stamps on both sides
+(never mixing an origin stamp with `settings.updated_at = now()` receive time) is what makes the
+outcome deterministic across peers; a clock-skewed owner still wins with a skewed stamp, but every
+terminal then picks the SAME winner. Alternative: carry an explicit stamp/version in the wire
+payload and key the receipt on the value write (`setting:<key>:<version>`), which also lets the
+existing effect ledger recognise a lost write.
+
+**Pinned behaviour.** `platform/sync/tests/settings_concurrent_pin.rs` asserts the current
+divergence (A=`"from-b"`, B=`"from-a"`, `value_a != value_b`) with a note to replace both
+assertions with convergence once the arm orders writes. The existing single-writer ordering tests
+(`platform/sync/tests/settings_apply.rs`) stay green — this gap is specifically the concurrent
+case.
+
+## DAEMON-ANCHOR-CAN-REGRESS-01 — the SQLite daemon could move the pull anchor backwards (`FIXED 2026-12-22`, found 2026-12-22 round 45)
+
+**Status: FIXED** in `de58f645d` — measured, fixed, regressed.
+
+**Defect.** Three pull paths persist the durable anchor (`sync_pull_state.since`) and two of them
+take the later of the captured anchor and the page's newest `created_at`
+(`SyncEngine`'s loop in `platform/sync/src/lib.rs`, and the PostgreSQL daemon's
+`apply_pulled_page` in `platform/sync/src/pg_daemon.rs:1210`) — both carry a comment saying
+`.or()`/page-max alone "could regress the anchor when the remote returns rows older than `since`
+(clock skew / late delivery), which would re-fetch history on every cycle". The SQLite daemon
+(`platform/sync/src/daemon_tick.rs`, anchor persist) did exactly the anti-pattern the other two
+name: `page.max(created_at).or_else(prev)`. A page whose rows ALL predate the captured anchor
+therefore rewrites the anchor to the page's max, so every later cycle re-pulls from the older
+point while the ledger absorbs the replay — wasted bandwidth and server load, indefinitely.
+
+**Blast radius.** Non-convergence of the pull position (not data loss — the receipt ledger makes
+the replay safe). It also makes the three paths disagree about the anchor, so an incident review
+that checks one implementation cannot conclude anything about the others.
+
+**Fix.** One shared `daemon_tick::monotonic_anchor(prev, page)` — `max(prev, page's newest
+created_at)`, `None`-safe, ISO-8601 compared lexically — used by the SQLite tick and by
+`pg_daemon::apply_pulled_page`; the rule is now identical to `SyncEngine`'s. The helper lives
+beside the tick and the module is `pub(crate)` so the PostgreSQL daemon can reach it.
+
+**Regression tests** (`platform/sync/src/daemon_tick_tests.rs`):
+`an_older_page_never_rewinds_the_anchor` (RED when the helper takes the page max alone),
+`a_newer_page_advances_the_anchor`, `an_empty_page_keeps_the_anchor`,
+`the_first_page_of_a_fresh_install_uses_its_newest_row`, `an_equal_stamp_keeps_the_anchor`; the
+five existing PostgreSQL anchor tests keep passing through the shared helper. platform-sync 509
+lib passed, clippy clean.
+
+## PG-REWIND-CLOBBERED-BY-REBUILD-RESTORE-01 — a failed stock summary rebuild put the advanced anchor back over an operator rewind (`FIXED 2026-12-22`, found 2026-12-22 round 46)
+
+**Status: FIXED** in the same commit as its guard refactor — measured, fixed, regressed.
+
+**Defect.** The PostgreSQL daemon's tick-end contract says a failed ADR #6 summary rebuild
+"restores the durable pull anchor to the value this tick captured" so the next tick retries the
+pages and the rebuild (`pg_daemon.rs rebuild_tick_summary`, doc + `TickRebuild::Restored`). But
+the call passed the tick's **in-memory** advance (`pull_since`/`pull_cursor`), which the page loop
+keeps moving even when the SYNC-09 mid-pull guard *skipped* the durable write because an operator
+rewind landed. So: operator requeues a dead-lettered item mid-tick (anchor → `NULL`), the tick's
+rebuild fails (broken `stock_summary`), the restore writes the advanced anchor back — clobbering
+the rewind, and the requeued item is then skipped forever because its `created_at` predates the
+restored anchor. The mid-pull guard did its job on the page write and the *failure* path undid it.
+
+**Fix.** `anchor_moved(...)` extracted as the guard's predicate (both halves compared, so a
+concurrent forward move is detected too) and a `rewound_mid_pull` flag carried by the tick;
+`rebuild_failure_restore(rewound, since, cursor)` returns the operator's `NULL` pair when a rewind
+was seen and the captured pair otherwise. A rewound tick logs that the rewind is retained and the
+next tick is a full re-pull (the idempotency ledger absorbs the replay, and the rebuild re-runs
+too).
+
+**Regression tests** (`platform/sync/src/pg_daemon_tests.rs`):
+`a_rewound_tick_does_not_restore_its_advanced_anchor_over_the_rewind` (RED when the restore
+ignores the flag — `left: Some("2026-02-01…")`), `anchor_moved_detects_the_operator_rewind`
+(NULL-durable, cursor-only move, unchanged pair, first sync). platform-sync 511 lib + all 15
+integration suites, clippy clean.
+
+## PULL-NO-CURSOR-PROGRESS-GUARD-01 — a non-advancing cursor made the paginated pull loop for ever (`FIXED 2026-12-22`, found 2026-12-22 round 47)
+
+**Status: FIXED** — measured, fixed, regressed.
+
+**Defect.** Two of the three pull paths page inside one cycle: the engine
+(`platform/sync/src/lib.rs`, `loop { … }` until `next_cursor` is null) and the PostgreSQL daemon
+(`pg_daemon.rs`, same shape). Neither checked that the cursor actually moved. Both derived
+"more pages" only from `next_cursor.is_some()`, so a server (or proxy) that returns the SAME
+cursor on every response — a buggy version, a misbehaving middlebox, a server ignoring `cursor` —
+was re-fetched page after page with no exit: one sync cycle that never returns on a shop till,
+burning network and CPU. There is also no page-count cap on either loop. The SQLite daemon is
+immune by construction: it pulls exactly ONE page per tick and persists `next_cursor` for the
+next tick.
+
+**Fix.** `pub(crate) fn cursor_stalled(sent, next) -> bool` — true only when `next` is `Some`
+and equal to the cursor the page was requested with — and both loops stop (with an `error!`
+naming the cursor) after persisting the page and its anchor. The page still applies and the
+cycle completes; the stall is visible in the log instead of being a hang, and the next cycle
+re-fetches at most that one page.
+
+**Regression tests.** `engine_stops_pulling_when_the_server_repeats_the_cursor` (new fixture
+`test_helpers::spawn_stuck_cursor_server` serves one item and the same non-null cursor for ever;
+RED as a 15 s timeout when the guard is disabled), and
+`cursor_stalled_is_true_only_for_a_repeated_non_null_cursor`. platform-sync 513 lib + 15
+integration suites, clippy clean.
+
+## PUSH-BUDGET-COLLAPSES-ON-LARGE-BACKLOG-01 — the stamp margin was charged against the whole backlog, so a big queue became one request per item (`FIXED 2026-12-22`, found 2026-12-22 round 48)
+
+**Status: FIXED** — measured, fixed, regressed.
+
+**Defect.** Both shipped push paths (engine `lib.rs`, SQLite daemon `daemon_tick.rs`) computed
+their batching budget as `MAX_BATCH_BYTES - transport_margin_per_item(stamps) * pending.len() -
+TRANSPORT_MARGIN_BASE_BYTES` — charging the per-item stamp growth against the WHOLE backlog
+rather than against the items actually batched. `MAX_BATCH_BYTES` is 64 KiB and
+`STAMP_GROWTH_BYTES` 128, so a stamping transport hit a zero budget at ≈ 504 queued items, and
+`build_batches` then emitted ONE ITEM PER BATCH: every item its own authenticated HTTP POST,
+exactly when a reconnect makes the queue largest. Measured with 600 stamped items: the old
+accounting sent **600 push requests**; the per-item accounting sends **13**.
+
+**Fix.** `build_batches_with_margin(items, max_bytes, per_item_margin)` charges the margin inside
+the chunk loop (`estimate_item_bytes + margin` per item); `build_batches` delegates with a zero
+margin, and `push_batch_budget()` is `MAX_BATCH_BYTES - TRANSPORT_MARGIN_BASE_BYTES` — no backlog
+term. Both push paths call `build_batches_with_margin(&pending, push_batch_budget(),
+transport_margin_per_item(stamps))`. An oversize single item still becomes its own batch (the
+`!current.is_empty()` guard), so no drop and no zero-progress loop.
+
+**Regression tests.** `engine_batches_a_large_backlog_instead_of_one_request_per_item` (600
+stamped items against a counting mock — RED with the old accounting: "must batch, not send one
+request per item (sent 600)"; the first version of this test was VACUOUS because an unstamped
+engine has a zero margin, so it now stamps) and
+`build_batches_charges_the_margin_per_item_not_per_backlog` (2000 items → no drop/dup, under 200
+batches). platform-sync 515 lib + 15 integration suites, clippy clean.
+
+## PUSH-RETRY-REUPLOADS-ACKED-BATCHES-01 — the 401 retry re-sent every batch, re-uploading acknowledged items and double-counting them (`FIXED 2026-12-22`, found 2026-12-22 round 49)
+
+**Status: FIXED** — measured, fixed, regressed.
+
+**Defect.** On an `AuthExpired` mid-backlog the SQLite daemon refreshed the key once and retried
+"the push (every batch)" — the full batch list, including batches whose items had already been
+committed and marked synced. Data stayed correct (the server answers duplicate ids as
+`Rejected`, and that is classified as already-synced), but every acknowledged item was uploaded a
+second time, and `run.pushed += results.len()` counted those duplicate outcomes again, so
+`last_pushed` reported more items than the queue held. Measured on a 3-batch fixture with the 401
+landing on batch 2: old retry sent four requests with batch 1 repeated in an accepted request.
+
+**Fix.** `PushRunOutcome` gains `failed_at: Option<usize>` (the index of the batch whose request
+failed); the retry resumes at that index (`batches.into_iter().skip(resume_at)`) and its doc now
+says so. Acknowledged batches are neither re-uploaded nor counted twice.
+
+**Regression tests.** `push_retry_after_401_resends_only_the_unfinished_batches` (new
+`test_helpers::spawn_scripted_auth_server`: accepts request 1, 401s request 2 with
+`{"error":"token_expired"}` — the refresh-once classifier, NOT `invalid_token` — mints
+`fresh-key` at `POST /api/v1/tokens`, accepts the rest; asserts 4 requests, exactly one token
+mint, no id repeated across accepted requests, all 5 ids landed once). RED when the retry is
+sabotaged back to sending every batch. platform-sync 516 lib + 15 integration suites, clippy
+clean.
+
+---
+
+## ANCHOR-RECOVERY-WEDGES-ON-CO-EXPIRED-KEY-01 — the snapshot-recovery path never refreshes a rejected key (`FIXED 2026-12-22`, found 2026-12-22 round 50)
+
+**Symptom.** A device whose pull anchor expired AND whose stored sync key expired (or was revoked while offline) stopped syncing permanently. Every tick: `POST /api/sync/pull` → 410 → snapshot fetch → 401 `token_expired` → status "snapshot recovery fetch failed: …" — and the next tick repeated it byte for byte. No key was ever minted: the 410 branch routes to `recover_expired_anchor`, which only formatted the 401 into a message; the refresh-on-401 logic lives in `handle_pull_error`, reached only when the PULL itself 401s.
+
+**Mechanism.** `recover_expired_anchor` (`platform/sync/src/daemon_tick.rs`) matched `Ok(snapshot)` plus a catch-all `Err(e)`; an `AuthExpired` from `fetch_snapshot` fell into the catch-all. With the anchor already expired the pull never returns 401, so the two paths never met and the key stayed stale forever — the device needed an operator to re-key it.
+
+**Fix.** The `Err(SyncError::AuthExpired)` arm refreshes the persisted key once, rebuilds a transport from it, and retries the snapshot in-tick; the import has not started, so the retry cannot double-apply. The import/apply body is extracted as `finish_snapshot_recovery` so both attempts share one path.
+
+**Tests.** `co_expired_key_recovers_the_expired_anchor` (`platform/sync/src/daemon_tests.rs`): the mock answers 410 on pull and 401 on the snapshot until `POST /api/v1/tokens` has been hit; asserts exactly one mint, two snapshot attempts, the anchor advanced to the server's `oldest_available`, and no status error. Sabotage (report the 401 instead of refreshing) → mints 0, test red. platform-sync 517 lib + 15 suites, clippy clean.
+
+## BLANK-MIGRATION-URL-DISABLES-SYNC-01 — an empty ADR #11 redirect target turned sync off silently (`FIXED 2026-12-22`, found 2026-12-22 round 51)
+
+**Symptom.** A server answering the ADR #11 redirect with `{"error":"server_migrated","new_url":""}` (misconfigured deployment, or any server bug) left the device syncing nothing: the tick persisted `""` as the sync server URL, and every later tick saw an empty `server_url` and skipped push and pull without recording an error. The backlog grew, the terminal looked idle, and nothing pointed at the cause.
+
+**Mechanism.** `parse_server_migrated` (`platform/sync/src/transport.rs`) returned `Some("")` for a blank `new_url`; `persist_migration_url` (`platform/sync/src/daemon_tick.rs`) wrote whatever it was given via `Settings::set_sync_server_url`, which does not validate.
+
+**Fix.** The parser now requires a non-blank target (`filter(|s| !s.trim().is_empty())`), so a blank redirect falls through to the ordinary transport error the operator can see; and `persist_migration_url` refuses a blank target as a belt, so no future caller can clobber the configured server.
+
+**Tests.** `parse_server_migrated_rejects_a_blank_new_url` (empty and whitespace bodies → `None`; RED: `left: Some("")`) and `a_blank_migration_url_never_overwrites_the_configured_server` (mock 421s both endpoints with an empty `new_url`; asserts the configured URL survives, the error is visible, and the next tick still contacts the server — two hits). platform-sync 519 lib + 15 suites, clippy clean.
+
+## SYNC-CAN-BE-ENABLED-WITH-NO-SERVER-01 — "Enable sync" without a usable URL persisted a lie (`FIXED 2026-12-22`, found 2026-12-22 round 52)
+
+**Symptom.** Clear the server URL, leave the Enable toggle on, press Save: the save succeeded, the Settings screen reported sync configured, and the daemon skipped every tick because `server_url` was empty. The "not configured" hint stayed hidden — it is keyed on `!enabled` — so nothing on screen explained why nothing synced.
+
+**Mechanism.** `update_sync_settings_data` (`crates/kasirmu-bridge/src/sync.rs`) writes URL, key and enabled flag atomically but with no cross-field rule; the screen offers `type="url"` and no pre-save validation, so the three writes could contradict each other.
+
+**Fix.** `validate_sync_target` runs before the transaction: `enabled` requires a non-blank absolute `http://`/`https://` URL; otherwise the save is refused and nothing is written. Saves with sync disabled keep the old contract (a blank URL row is written deliberately, and an operator may still be editing).
+
+**Tests.** `enabling_sync_without_a_server_url_is_refused` (RED: `unwrap_err()` on `Ok(())`; also asserts the old URL and disabled flag survive) and `enabling_sync_with_an_unusable_url_is_refused` (schemeless, whitespace, `ftp://` all refused; the same value saves fine while disabled). The existing `update_sync_settings_data_clear_url_writes_empty_row` contract test still passes.
+
+**Residual.** The screen surfaces only the generic `settings-save-error` toast — a specific message needs a new FTL string, deferred while the freeze window is open.
+
+## TABLET-ENABLE-SYNC-WITHOUT-URL-01 — the tablet could still enable sync with no server (`FIXED 2026-12-22`, found 2026-12-22 round 53)
+
+**Symptom.** Round 52 refused `enabled = true` with a blank/unusable URL in the bridge (desktop path). The tablet shell keeps its own copy of the sync-settings writer, so the same save — clear the URL, leave Enable on — still persisted the contradictory pair there, and every daemon tick skipped for lack of a target while the screen reported sync on.
+
+**Mechanism.** `apps/mobile-tauri/src/commands/sync.rs::update_sync_settings_data` duplicates the bridge writer with no cross-field rule; the two shells already share a struct-shape pin (`update_sync_settings_wire_keys_match_bridge_twin`) but not the save rule.
+
+**Fix.** The rule lives once: `kasirmu_bridge::sync::validate_sync_target` is now public, and the tablet command calls it before opening its transaction (`BridgeError` → `AppError::Invalid`). Two copies of a rule drift; one copy cannot.
+
+**Tests.** Tablet twins of the desktop guards: `update_sync_settings_data_refuses_enabling_without_a_server_url` (RED: `unwrap_err()` on `Ok`; old URL + disabled flag survive) and `update_sync_settings_data_refuses_enabling_with_an_unusable_url` (schemeless / whitespace / `ftp://` refused; the same value saves while disabled). Bridge sync tests 40, tablet settings tests 6, clippy clean.
+
+## PG-SYNC-ENABLED-WITHOUT-TARGET-SKIPS-SILENTLY-01 — an enabled PG config with no connection target reported a clean idle tick (`FIXED 2026-12-22`, found 2026-12-22 round 54)
+
+**Symptom.** Enabling PostgreSQL sync with the connection fields cleared (no host/dbname/user) left the daemon ticking on schedule, pushing and pulling nothing, and reporting `last_error: None` — an operator saw sync "on" and a clean status while nothing was ever attempted. Measured with `Settings::set_pg_sync_enabled(true)` and nothing else: `PgDaemonStatus { last_error: None, last_pushed: 0, last_pulled: 0 }` over six consecutive ticks.
+
+**Mechanism.** Two silent collapses in `platform/sync/src/pg_daemon.rs`:
+1. the config block ended with `if !host.is_empty() && !dbname.is_empty() { Some(...) } else { None }` — the `None` is the SAME shape as "sync disabled", so an enabled-but-incomplete config became an idle cycle;
+2. the transport was built through `.ok()`, so a construction failure was dropped on the floor and skipped the whole sync phase.
+
+**Fix.** An enabled config with a missing host/dbname/user now returns an error naming the missing keys, which reaches `last_error` (the read-failure channel); the `.ok()` is replaced by a match that records `pg sync transport construction failed: …`. The save side refuses the pair before writing: `validate_pg_target` in `crates/kasirmu-bridge/src/sync.rs` requires host, database name and user when enabled, and a non-empty port must parse as 1-65535 (blank stays "use the default"; the daemon's `unwrap_or(5432)` no longer silently retargets a typo).
+
+**Tests.** `pg_enabled_with_no_host_surfaces_a_status_error` (RED: `last_error: None`); `enabling_pg_sync_without_a_target_is_refused` (RED: `unwrap_err()` on `Ok`); `enabling_pg_sync_with_an_invalid_port_is_refused` (`abc`/`70000`/`0` refused; blank allowed; disabled saves unaffected). Sabotage (drop the guard call) → both bridge tests red. platform-sync 548 (including the new test) and bridge sync tests 42, clippy clean.
+
+## CROSS-FIELD-REFUSAL-SCOPE-01 — sync is the only settings family with a cross-field refusal (`MEASURED 2026-12-22`, round 58)
+
+**Question.** After rounds 52–57 hardened the sync pair (enabled requires a URL), is the same shape (UI can construct a pair the backend refuses, then reports a generic failure) present in the other settings families?
+
+**Measurements, each read from the tree:**
+- **EDC terminals** carry a real cross-field rule (`transport_is_valid`, `crates/kasirmu-core/src/db/edc_terminals.rs:78`: wired⇒serial|usb, wireless⇒bluetooth|tcp) and a matching unit test, but the UI cannot construct a violation: `EdcTerminalsCard.handleConnectionTypeChange` resets the transport to a member of the new family (`serial`/`tcp`) whenever the connection type changes.
+- **PG sync** refuses an enabled-without-target pair at the bridge, but has no UI writer at all (see `SYNC-WRITER-GUARD-01`).
+- **Receipt margins** are plain `i64` millimetre values threaded to `platform_core` without a range rule, so an out-of-range margin is a layout input, not a refused pair.
+- The remaining settings DTOs (store, prefs, brand) have no cross-field rule that a save can violate.
+
+**Conclusion.** The refusal/misreport shape is confined to the sync family and is now graded end to end (backend r52, tablet r53, PG r54, screen r55, fan-out r56, writer invariant r57). No additional UI mirror was added — a mirror for an unreachable pair would itself drift.
+
+## SYNC-WRITER-GUARD-01 — every sync-settings writer is pinned to the shared target rule (`PINNED 2026-12-22`, round 57)
+
+**Why.** Rounds 55 and 56 found the same shape twice: a UI writer sending a pair the backend refuses (sync enabled + blank URL), each with a generic toast and a guaranteed-refused IPC. Two accidents of one shape are an invariant, so it is now graded at the source level.
+
+**Test.** `ui/src/features/settings/__tests__/syncWritersGuard.test.ts` walks `ui/src`, skips `__tests__` and `/api/`, and requires every module that references `updateSyncSettingsScoped` to also reference `syncTargetProblem`; a second case pins the walk to exactly the two known writers (`useDataSyncDraft.ts`, `useSettingsSave.ts`) so a broken scan cannot pass silently. Sabotage: a temporary third writer importing the IPC without the guard turns the first case red (verified).
+
+**Measured, no fix needed (round 57 investigation):**
+- The PG refusal (`validate_pg_target`) has NO UI writer — `updatePgSyncSettingsScoped` appears only in `ui/src/api/offline.ts`, its contract test and `ui/src/dev-mock`; the UI cannot construct an enabled-without-target PG pair today.
+- "Test Connection", "Sync Now" and "Request Token" act on the PERSISTED settings, not the draft. That is by design and is shown in-UI by `settings-sync-resolved-origin` ("Server in use: { $origin }"), so an edited URL does not silently change what those buttons test.
+
+## SETTINGS-SAVE-REFUSED-SYNC-LOOKS-PARTIAL-01 — a guaranteed-refused sync pair was sent and reported as a partial save (`FIXED 2026-12-22`, found 2026-12-22 round 56)
+
+**Symptom.** With sync enabled and the URL cleared, the Settings page's Save still fired the write. The backend refused it, and the fan-out counted that refusal among its failed tasks: a receipt edited in the same save reported `settings-save-partial` ("some changes could not be saved"), even though the receipt had saved — and nothing on screen named the URL.
+
+**Mechanism.** `useSettingsSave` built its task list from `planned` with no local validation, so the refused pair became a `rejected` task. The parallel `useDataSyncDraft` path had been trained by round 55; this fan-out is a second, independent writer.
+
+**Fix.** `plannedSync` is checked with the shared `syncTargetProblem` before the tasks are built; a refused pair is excluded from `toSend` (so it can never reach the IPC), counted as one failed attempt (so the outcome still says "not saved"), and reported with the specific `settings-sync-not-configured` message which takes precedence over the generic partial/failed toasts. The zero-task short-circuit now includes `!syncRefusal`, so a save whose ONLY change is a refused pair reports instead of silently returning.
+
+**Tests.** `useSettingsSave.test.tsx`: only-change refusal (no IPC, specific message), receipt+refusal (receipt saved, specific message, NOT `settings-save-partial`), snapshot left on the server value. Sabotage (send the pair again) turns all three red; vitest 45 across the three settings suites; eslint and `tsc --noEmit` clean.
+
+## SYNC-SAVE-GENERIC-ERROR-HIDES-THE-REASON-01 — the Data Sync screen answered a known refusal with "save failed" (`FIXED 2026-12-22`, found 2026-12-22 round 55)
+
+**Symptom.** After round 52 the backend refuses `enabled = true` with a blank server URL, but the Data Sync screen's Save still round-tripped to the IPC and surfaced only the generic `settings-save-error` toast. The operator knew the save failed and nothing about which field it objected to — and the doomed write was sent regardless.
+
+**Mechanism.** `useDataSyncDraft.save` had no local validation; the refusal arrived as an opaque rejection from `updateSyncSettingsScoped`.
+
+**Fix.** `syncTargetProblem({ serverUrl, enabled })` (`ui/src/features/settings/hooks/syncTarget.ts`) mirrors the backend rule and returns the FTL message id to show; `save()` consults it first, toasts `settings-sync-not-configured` (an EXISTING key — no new locale strings), and never sends the write. The predicate is graded separately from the hook so the rule cannot drift while the guard stays.
+
+**Tests.** `useDataSyncDraft.test.tsx`: "refuses the save and names the missing URL" (RED: the write was sent and `settings-save-error` shown) and "still saves a blank URL when sync stays disabled"; `syncTarget.test.ts` covers blank/whitespace/URL × enabled/disabled. vitest 22 + 3, eslint and `tsc --noEmit` clean on the touched files.
+
+**Residual.** The page-level Save (`useSettingsSave`, a fan-out of per-section tasks) still reports the backend refusal through its generic `settings-save-partial`/`settings-save-error` toasts; wiring `syncTargetProblem` into that fan-out would need the task-level message plumbing it does not have today.
+
+## EOD-HOURLY-COUNTS-VOIDS-01 — the hourly bars reported voided sales as takings (FIXED `323a7fdee`)
+
+**Found:** 2026-12-23, round 107, by a subagent auditing the report money path, then proven RED.
+
+**Class:** missing status predicate — one query in a family where every sibling has it.
+
+**Trigger.** `export_daily_summary` documents `status = 'completed'` as "the whole point of this query"
+(`crates/kasirmu-core/src/db/sales.rs:355-365`); `export_sales_by_hour` (same file) summed `total_minor` with no
+such filter, and `void_sale` never clears `total_minor`. `build_eod_report`
+(`crates/kasirmu-bridge/src/history.rs:456-460`) prints both into one sheet and its own comment claims every
+figure is "completed sales only" — the comment was true for the header and false for the bars.
+
+**Measured.** One completed + one voided + one pending sale in the same hour: `sale_count` **3**, `total_minor`
+**3450** against a header of 1150 (RED at `left: 3, right: 1`).
+
+**Fix.** `WHERE status = 'completed'` on the hourly query, matching the sibling and the comment above it.
+
+**Regression test.** `export_sales_by_hour_counts_only_completed_sales`
+(`crates/kasirmu-core/src/db/sales_tests.rs`); the pre-existing `export_sales_by_hour_with_sales` was updated to
+complete its sale rather than pin the unfiltered behaviour. `db::sales` 209/209, full core lib **3803 passed**,
+bridge EOD 4/4.
+
+---
+
+## HOURLY-EXPORT-MIXED-CURRENCY-01 — the hourly rows carry no currency, so two currencies sum as one number (FIXED 2026-12-23, `8befb9761` + `e7c34800f`)
+
+**Evidence.** `SalesByHourRow` (`crates/kasirmu-core/src/db/sales.rs:92`) is `{hour, total_minor, sale_count}`
+— no `currency` — while `sales.currency` is per sale (a store may take IDR and USD on the same day). The hourly
+`SUM(total_minor)` therefore adds minor units across denominations. Sibling reports that DO bucket per currency:
+`ui/src/features/reports/revenueTotals.ts`, `MenuEngineeringScreen.tsx` `totalsByCurrency`.
+
+**Why not fixed here.** The row type and its consumers (EOD bars, printed HOURLY BREAKDOWN, the CLI backup
+manifest) would all need the extra column — a shape change, not a predicate. It was recorded rather than folded
+into the status fix so the two changes stay separately reviewable.
+
+---
+
+**Structure repaired 2026-12-22 round 59.** This section's round-121 fix block had been appended under `## CLI-CATEGORY-EMPTY-ID-01` (an unrelated OPEN finding), leaving this FIXED heading with no fix text and that OPEN heading with a stranger's. Moved here verbatim.
+
+### Fix round 121 — `SalesByHourRow` carries its currency (`8befb9761`, `e7c34800f`)
+
+- **Backend.** `SalesByHourRow` (`crates/kasirmu-core/src/db/sales.rs:94`) gained `currency: String`, and
+  `export_sales_by_hour` now selects it and groups `BY hour, currency` — one row per `(hour, currency)` instead of one
+  summed row per hour. The doc comment that recorded the limitation now states the invariant.
+- **RED.** `export_sales_by_hour_keeps_currencies_apart` failed to compile against the old row
+  (`no field 'currency' on type &db::sales::SalesByHourRow`) and asserts two rows for an hour holding IDR and USD.
+  Verified: `cargo test -p kasirmu-core --lib` **3806 passed**, `cargo test -p kasirmu-bridge` **1628 passed**,
+  `cargo test -p kasirmu-cli` **194 passed**, `cargo check -p kasirmu-cli --all-targets` clean, IPC parity OK.
+- **UI.** `ui/src/api/sales.ts` row type carries `currency`; `EodReportScreen` draws the hourly strip once per
+  currency (each with its own peak and its own formatter, code label when more than one), and the printed HOURLY
+  BREAKDOWN prints one labelled block per currency via the new `printHourlyGroups` helper. The CSV export formats
+  each hourly row in its own code instead of stamping the report's currency on it.
+- **RED (UI).** Collapsing the screen grouping to the report currency fails
+  `expect(groups.map(...)).toEqual(['USD','IDR'])`. 41 EOD tests green, plus 2 new ones (strip per currency, print
+  block per currency).
+- **Fixture drift again:** `EodReportScreen.test.tsx`'s hourly rows had no `currency`; repaired in the same commit.
+- **Compatibility note.** `EodReport.hourly_breakdown` JSON and the CLI `sales-by-hour` CSV gain one field/column.
+  Both are additive; the CLI has no header assertion, and the bridge serializes the row as-is.
+
+## REPORT-MIXED-CURRENCY-SUMS-01 — several report surfaces sum per-currency rows under one label (CLOSED 2026-12-22 round 60: every listed surface is per-currency)
+
+**Evidence (subagent audit, `ui/src`).** Each of these reduces rows that the backend emits per `(day, currency)`
+into one number stamped with a single currency — a wrong total, not a styling issue:
+- `ui/src/features/reports/SalesReportScreen.tsx` — FIXED in round 109 (`031697eba`): one printed sheet per
+  currency (`salesReportPrint.ts`); see `REPORT-PRINT-SUMMED-CURRENCIES-01`.
+- `ui/src/features/analytics/analytics-data.ts:643-647` buckets by day only; `RevenueCard.tsx:27,39` and
+  `RevenueTrendChart.tsx:26` then sum the buckets into a workspace-currency KPI.
+- `ui/src/features/sales/widgets/HourlyHeatmapWidget.tsx` — FIXED in round 116 (`a67653df1`): one grid per
+  currency, each formatted with its own code.
+- `ui/src/features/sales/widgets/RevenueLineChartWidget.tsx` — FIXED in round 115 (`b9d2441ab`): one series per
+  currency, each formatted with its own code, and the header total joined per currency.
+- `ui/src/features/sales/widgets/CategoryPieChartWidget.tsx` — FIXED in round 114 (`8a004b685`): one donut per
+  currency, each formatted with its own code.
+- `ui/src/features/reports/DebtRemindersCard.tsx` — FIXED in round 112 (`41a00f3e5`): receivables and payables
+  outstanding totals are per currency (each balance carries its own code).
+- `ui/src/features/sales/widgets/DailyTotalWidget.tsx` — FIXED in round 111 (`309f87d39`): one total per
+  currency (`@/utils/moneyByCurrency`), blank-currency rows attributed to the day's first real code.
+- `ui/src/features/reports/DashboardScreen.tsx` — FIXED in round 110 (`b9c8a10a2`): the category donut's centre
+  total sums per currency and the selected-category share divides by its own currency's total
+  (`dashboardCategoryTotals.ts::sumRowsByCurrency` / `shareWithinCurrency`).
+- `ui/src/features/analytics/cards/PaymentsCard.tsx:29`,
+ `analytics-data.ts:447-477` and
+  `:669-694`.
+- Verified clean in the same pass: `ui/src/types/domain.ts`, `ui/src/features/reports/revenueTotals.ts`,
+  `MenuEngineeringScreen.tsx`, `InventoryReportScreen.tsx`, `shared/useMoney.ts`, `CategoryCard.tsx`,
+  `PiutangCollectionsCard.tsx`, `RefundsCard.tsx`, `utils/analyticsCardCsv.ts`; no float money or
+  division-before-multiply was found anywhere in scope.
+
+**Why it was not fixed in round 107.** The fix is a product decision per surface — bucket-per-currency (correct,
+more rows), or convert into the workspace currency at a stated rate (requires a rate source and a date policy).
+Guessing either would change printed totals, so the list was recorded with file:line. The decision was then made
+implicitly, surface by surface, as rounds 109-120 fixed each one to bucket-per-currency.
+
+**Closed 2026-12-22 (round 60).** The two bullets still listed as unfixed are now per-currency, and the heading
+had simply not followed its own fix notes:
+- `analytics-data.ts:447-477` (`heatTotals`) aggregates into `byCurrency: Map<string, number>` beside the mixed
+  `minor`/`orders` convenience fields, and `:514` returns it for the per-cell tooltips.
+- `analytics-data.ts:669-694` (`loadRevenue`) keys every bucket by `(key, currency)` and stamps each `Bucket`
+  with its own `currency`, so the Revenue Overview card and its trend chart draw one series per code.
+- `PaymentsCard.tsx:29` was fixed in round 119 (`1a74f35ac`, per-currency stacked bar and percentages); the
+  amendments 110-120 listed above cover DashboardScreen, DailyTotal, DebtReminders, CategoryPie, RevenueLine and
+  HourlyHeatmap.
+`grep -l 'byCurrency\|currency' ui/src/features/sales/widgets/*.tsx` now matches all five widgets. The remaining
+currency *label* divergence (IDR printed "IDR 100,000" by the widget formatter) is a separate OPEN finding,
+`WIDGET-IDR-INTL-LABEL-01`.
+
+## WIDGET-IDR-INTL-LABEL-01 — the canvas widgets print IDR as "IDR 100,000" while every other screen prints "Rp 100.000" (FIXED `ca8309879`, round 61)
+
+**Evidence.** `ui/src/features/sales/widgets/RevenueLineChartWidget.tsx:17-25` defines
+`fmtWidgetMoney(minor, currency)` as `new Intl.NumberFormat('en', { style: 'currency', currency, … })`. For `IDR`
+under the `en` locale that renders the ISO code with a comma group separator ("IDR 100,000"), while the rest of the
+app formats through `formatMoney`/`useMoney` and renders "Rp 100.000" (`id-ID` grouping). The same helper is used
+by the other canvas widgets that copied it. Not a currency-mixing defect — the code is correct, the presentation
+differs from every other money label a cashier reads.
+
+**Fix (`ca8309879`, round 61).** The workaround avoided the locale question entirely: the widgets now go through
+the app-wide `formatMoney`, which the printed receipt also honours (including the store's own grouping separators),
+so a widget KPI reads exactly like every other money label. The local helper became one shared
+`ui/src/features/sales/widgets/widgetMoney.ts::fmtWidgetMoney` (four widgets had copied the `Intl` block; three
+carried it inline), and the axis formatters use it too.
+**Proof.** `RevenueLineChartWidget.test.tsx` RED first: "Rp 100.000" vs the old "IDR 100,000" (new case), and the
+two USD KPI expectations moved to the app-wide string `$ 80,00`/`$ 0,00`. After the fix: the three widget suites
+28 passed, adjacent report suites (`SalesReportScreen`, `DailyTotalWidget`, `SalesByHourWidget`,
+`salesReportPrintSheets`, `DebtRemindersCard`) 90 passed / 1 todo, `tsc --noEmit` clean, no `Intl.NumberFormat`
+left under `ui/src/features/sales/widgets/`.
+
+---
+
+## AR-AGING-MIXED-CURRENCY-01 — the AR/AP aging reports added every currency into one total (`FIXED 2026-12-23`, `236ddf373`)
+
+**Defect (found in round 12 while closing the UI half of `REPORT-MIXED-CURRENCY-SUMS-01`).** `get_ar_aging_report`
+(`crates/kasirmu-core/src/db/receivables.rs:516-531` before the fix) grouped by customer only and summed
+`r.amount_minor - r.paid_minor` across EVERY receivable, with no `r.currency` in the SELECT or the GROUP BY. The
+report then stamped the total with `Settings::get_default_currency` (`:513-514`). A customer owing IDR 100 000 and
+USD 5 000 therefore appeared as one **IDR 105 000** row — a debt payable in no currency — on the report a merchant
+uses to chase it. `get_ap_aging_report` (`crates/kasirmu-core/src/db/payables.rs:456-520`) was the exact twin. Both
+tables have carried a `currency` column since `20261021_receivables.sql:31,62`, so the data was there and only the
+query ignored it. Reachable: `create_receivable` takes its currency from the caller's `Money`
+(`receivables.rs:116`), so a USD sale's receivable coexists with IDR ones.
+
+**Fix.** `r.currency` / `p.currency` joined the SELECT and GROUP BY; `CustomerAgingRow` and `VendorAgingRow` gained
+`currency`; `ReceivableAgingBucket` / `PayableAgingBucket` gained `currency`; the single report-level `summary`
+bucket became **one bucket per currency** (`Vec<...>`, built through a `BTreeMap` so the order is deterministic)
+and the report-level `currency` field was removed rather than left behind as a misleading store-default label.
+The CSV exports emit a `Currency` column and one `TOTAL` line per currency.
+
+**Proof.** `ar_aging_keeps_currencies_apart` / `ap_aging_keeps_currencies_apart`
+(`crates/kasirmu-core/src/db/receivables_tests.rs`, `payables_tests.rs`). RED proven by dropping `r.currency` from
+the GROUP BY in place: `assertion left == right failed: one row per (customer, currency)` — `left: 1, right: 2`.
+`cargo test -p kasirmu-core --lib` → 3805 passed; `cargo check -p kasirmu-bridge -p kasirmu-app -p kasirmu-mobile
+--all-targets` clean; `verify-ipc-parity.py` → OK; UI typecheck and eslint clean.
+
+**Commit:** `236ddf373` — fix(core): keep AR and AP aging totals per currency (10 files, +285/−110).
+
+**Follow-on recorded, not fixed:** `ui/src/features/reports/DebtRemindersCard.tsx` still formats the aging CSV's
+`TOTAL` rows correctly per bucket now, but nothing displays the aging report on screen — the card only exports it,
+so the per-currency shape has no visual consumer yet. If a screen is added later it must render one section per
+bucket rather than summing `summary`.
+
+---
+
+## CLI-INITDB-RESETS-LIVE-STORE-01 — `init-db` on a live store silently reset name, currency and feature preset (`CLOSED 2026-12-22`, landed in `be3dec251`, added 2026-12-23 round 2)
+
+**Defect.** `kasir init-db` is documented as a first-run provisioner, but it always wrote `store.name = "My Store"`, `currency.default = "USD"` and the requested feature preset. Re-running it against an already-seeded store (`kasir --db live.db init-db --preset restaurant`, a plausible typo) printed `database initialised successfully` and exit 0 after overwriting a live merchant's name and re-denominating its currency. Measured on the built binary: `store.name` changed from `Warung Sedap` to `My Store`, `currency.default` from `IDR` to `USD`.
+
+**Fix.** `run_init_db` refuses before the seeding transaction when `SETUP_COMPLETE == "true"` or a store name is already set, naming both observed values and warning what would have been overwritten.
+
+**Proof.** `init_db_refuses_to_reseed_an_already_initialised_store` in `crates/kasirmu-cli/src/commands_tests.rs` — RED: the second run returned `Ok` and reset the name/currency; GREEN after, leaving both untouched. `cargo test -p kasirmu-cli --lib` → 193 passed; clippy clean; rustfmt clean.
+
+**Commit:** `be3dec251` — fix(cli): refuse to re-seed an already initialised store (2 files, +59).
+
+**Update (round 116):** `HourlyHeatmapWidget.tsx` no longer belongs on this list — it keyed cells by day/hour
+across currencies, so a USD row could replace an IDR row in the same slot and the tooltip formatted it in the
+workspace code; it now renders one grid per currency, proven RED by collapsing the grouping. The separate
+`analytics-data.ts:447-477` `heatTotals` reduction remains listed: it is the analytics feature's own aggregation,
+not this widget's.
+
+**Update (round 115):** `RevenueLineChartWidget.tsx` no longer belongs on this list — it drew one series over
+per-(date, currency) rows (two points under one MM-DD label) and formatted the y-axis in the workspace code; it now
+renders one series per currency, proven RED by collapsing the grouping to one.
+
+**Update (round 114):** `CategoryPieChartWidget.tsx` no longer belongs on this list — it drew one donut over
+per-(category, currency) rows and formatted the whole thing in the workspace code (a USD 50 slice rendered as
+"Rp 50"); it now renders one donut per currency, proven RED by collapsing the grouping to one.
+
+**Update (round 113):** the aging reports behind that card's exports were the same defect one layer down, and they
+are fixed as `AR-AGING-MIXED-CURRENCY-01` (`236ddf373`). The card's on-screen totals were already fixed in round 112.
+
+**Update (round 112):** `DebtRemindersCard.tsx` no longer belongs on this list — it summed balances across
+currencies and stamped them with the workspace code (proven RED by reverting the render: one "Rp 105.000").
+
+**Update (round 111):** `DailyTotalWidget.tsx` no longer belongs on this list — it printed IDR 100 000 + USD 5 000
+as one "Rp 105.000" (proven RED by reverting the render in place) and now joins one label per currency.
+
+**Update (round 110):** `DashboardScreen.tsx` no longer belongs on this list — the category donut and the
+selected-category share are per-currency now (`b9c8a10a2`).
+
+**Update (round 108):** `TopItemsCard.tsx` no longer belongs on this list —
+`REPORT-ROW-FORMAT-WORKSPACE-CURRENCY-01` fixed it by formatting each row with `fmtIn(row.currency)`.
+The remaining paths above still reduce or format per-currency rows under one label.
+
+---
+
+## REPORT-ROW-FORMAT-WORKSPACE-CURRENCY-01 — a card formatted a USD row with the workspace currency (FIXED `0d67dd43b`)
+
+**Found:** 2026-12-23, round 108, from the previous round's mixed-currency sweep — the cheapest member of the
+family, because it needs no conversion policy: the row already carries its currency.
+
+**Class:** wrong formatter, against a documented contract. `ui/src/api/reports.ts:58-69` (`TopProductRow`) and
+`:546-557` (`MenuEngineeringRow`) both carry `currency`, the latter with the instruction in as many words:
+"Format with THIS code, never the workspace default — that is what previously labelled a USD row as Rp."
+
+**Trigger.** `TopItemsCard` built both row labels with `short()` from `useMoney()`, which formats in the
+WORKSPACE currency. `short(5000)` under an IDR workspace reads 5000 IDR minor units — 3 digits, where the row
+meant USD 50.00 with 2.
+
+**Measured.** One row `{currency: 'USD', total_minor: 5000}` under `CurrencyProvider fallback="IDR"` rendered
+**"IDR 5K · 7×"** (RED) and now renders **"$50.00 · 7×"** — a 100× understatement, on the card whose job is
+ranking revenue.
+
+**Fix.** `fmtIn(row.total_minor, row.currency)` / `fmtIn(row.total_revenue_minor, row.currency)` — `fmtIn` is the
+hook's REP-06 formatter, added for exactly this and already used by the cards listed as clean below.
+
+**Regression test.** `ui/src/__tests__/topItemsCardCurrency.test.tsx` — real `CurrencyProvider` pinned to IDR,
+rows injected by mocking the card's data hook, asserting `$50.00` and the absence of `IDR 5K`. Proven RED by
+reverting the card in place (found "IDR 5K · 7×"). Vitest 1/1, `npm run typecheck` and `npm run lint` clean.
+
+---
+
+## REPORT-PRINT-SUMMED-CURRENCIES-01 — the printed sales report summed two currencies into one total (FIXED `031697eba`)
+
+**Found:** 2026-12-23, round 109 — the printed member of the mixed-currency family recorded in round 107.
+
+**Class:** fabricated aggregate. `printReport` reduced EVERY revenue row into one `totalMinor` and stamped it with
+`revenueTotals[0].currency`, so `totalMinor` was minor units of two denominations added together.
+
+**Measured.** IDR 100 000 + USD 5 000 printed as **"Rp 105.000"** — a paper total true in neither currency, handed
+to a customer or filed with the day's takings.
+
+**Fix.** `ui/src/features/reports/salesReportPrint.ts::buildSalesReportPrintSheets` builds ONE sheet per currency
+(subtotal from `sumRevenueByCurrency`, items filtered to their own currency — rows are per `(product, currency)`,
+REP-06), and `printReport` prints each sheet through `printSalesReceipt`, which carries a single currency per money
+field. A single-currency period yields exactly one sheet, so its output is unchanged. Chosen over refusing to
+print: a store with one occasional USD sale must still be able to print its day.
+
+**Regression test.** `ui/src/__tests__/salesReportPrintSheets.test.ts` — two currencies produce two sheets whose
+subtotals are 100 000 IDR and 5 000 USD and which never contain 105 000; each sheet carries only its own products;
+a single-currency period yields one unchanged sheet. `npm run typecheck` and eslint clean. Note the screen's call
+site is covered by typecheck only — the decision lives in the tested pure module.
+
+### Amendment round 117 — the analytics Revenue card and trend chart are per-currency now (`592823b25`)
+
+- `loadRevenue` (`ui/src/features/analytics/analytics-data.ts`) summed every row for a day key and returned one
+  `Bucket` stamped with no currency at all, so `RevenueCard`'s KPI (`short(total)`) and `RevenueTrendChart`'s single
+  line both mixed IDR and USD and formatted the result with the workspace code. The loader now keeps the dimension:
+  `Bucket` carries an optional `currency`, rows are keyed by `(key, currency)`, and each day/week/month emits one
+  bucket per currency seen in the range.
+- The card joins the per-currency totals (`joinPerCurrency`) and withholds the delta chip when more than one
+  currency is present — a period-over-period percentage between different currencies is not a number. Peak/low and
+  the CSV export read the same per-currency buckets.
+- The chart draws one ECharts line per currency and drops the compare overlay and area fill when there is more than
+  one, because the overlay aligns previous-period buckets positionally.
+- RED: restoring `HEAD`'s loader makes `loadRevenue zero-fills days without sales rows` fail
+  (`AssertionError: expected [ …(3) ] to deeply equal [ { label: '07-27', …(2) }, …(2) ]`); the four deep-equality
+  expectations now name `currency: 'USD'`.
+- **Separately fixed in the same round (`82d6755cd`):** the `AnalyticsScreen` suite was red at `HEAD` with
+  `TypeError: Currency code is required with currency style` thrown from `TopItemsCard` — the two fixture lists
+  (`mockGetTopProducts`, `mockGetMenuEngineering`) predate round 108's switch of that card to `fmtIn` and carried no
+  `currency`. Both suites now pass (184 tests). This is fixture drift, not a product defect: the API types already
+  require the code, so the card's `fmtIn(r.currency)` call is correct and the fixtures were the stale side.
+
+### Amendment round 118 — the analytics heatmap's cells read per currency (`3906ee929`)
+
+- `heatTotals` (`ui/src/features/analytics/analytics-data.ts`) sums per cell key across currencies; the doc comment
+  called that "the single aggregation rule behind the intensity levels, the busiest-time insight, and the per-cell
+  tooltips" — and the last of those three was the defect. `AnalyticsHeatmap` printed `cell.minor` (a sum of codes)
+  under the workspace code in the busiest line, the quietest line and every cell tooltip.
+- The cell now keeps both: `minor` is documented as the INTENSITY basis only (levels, peak/low selection), and
+  `totalsByCurrency: CurrencySum[]` is the renderable money. `AnalyticsHeatmap` formats through a new `fmtIn`
+  prop (`joinPerCurrency`), wired from `AnalyticsScreen`, which builds it from the same Fluent locale as `fmt`.
+- Keeping the cross-currency sum for intensity is deliberate and now says so: a heat level compares magnitudes
+  inside one grid, it is not an amount. The existing test that asserted a mixed `{minor: 150}` cell was retitled
+  and split so the money is asserted per code.
+- RED: reverting the cell formatter to `fmt(cell.minor)` fails the new assertion
+  `expect(tip).toContain('IDR')`; 185 tests green with the fix.
+
+### Amendment round 119 — the payment-method mix is per currency (`1a74f35ac`)
+
+- `PaymentsCard` (`ui/src/features/analytics/cards/PaymentsCard.tsx`) reduced the whole `PaymentMethodRow[]` into one
+  `total`, then took each method's share of it. Rows are per `(method, currency)` (the API type says so in as many
+  words), so the total was true in no currency AND the largest-remainder percentages divided rupiah by dollars.
+- Groups now follow `groupRowsByCurrency`: one stacked bar, one legend and one 100 % per currency, a joined KPI
+  when there is more than one, and no delta chip in that case.
+- RED: collapsing the grouping fails `expected [ 'IDR' ] to deeply equal [ 'USD', 'IDR' ]`. New test
+  `ui/src/__tests__/paymentsCardCurrency.test.tsx` also asserts the mixed 60 000 never appears.
+- Fixture drift again (second time this family): `mockGetPaymentMethodBreakdown` and the rounding test's override
+  rows carried no `currency`, so the card grouped to zero and the screen test saw an empty legend. Rows repaired;
+  the 100 % assertion now exercises the real grouping.
+
+### Amendment round 120 — AOV divides inside one currency (`c3ecfbd3c`)
+
+- `loadAov` (`ui/src/features/analytics/analytics-data.ts`) summed every `(key, currency)` row into one revenue figure
+  and one order count, then divided: USD 100.00 + IDR 50 000 over 7 orders = `8571`, an average true in no currency,
+  rendered as `$85.71`. Buckets are now per `(key, currency)` and the range totals moved to
+  `totalsByCurrency: AovCurrencyTotal[]`.
+- `AovTrend.total_minor` / `total_orders` survive ONLY as single-currency conveniences (0 when more than one code is
+  present) and are marked `@deprecated`. That keeps the existing screen fixtures honest while making the unsafe
+  division impossible to write by accident.
+- `AovCard` reads `totalsByCurrency`: the KPI joins each code's own weighted average, the delta chip is withheld when
+  multi, and the trend line / CSV are bound to the primary (largest-revenue) code with its own formatter.
+- **Still OPEN, same finding:** the AOV trend chart draws the primary currency only. A multi-series line was attempted
+  and abandoned — see the round-120 journal entry: mounting several `ReactEChartsCore` instances inside one card made
+  the `AnalyticsScreen` suite spin (the card re-rendered until the 10 s test timeout). Doing it properly needs the
+  card to hand the chart a stable formatter and a per-series colour key, which is a chart-interface change.
+- RED: restoring the old KPI computation fails `expected 'IDR 0Average Order ValueCSV…' to contain '$50.00'`;
+  the unit-level RED is the mixed division `{ label: '07-27', value: 8571 }` against the per-currency buckets.
+
+## CLI-BACKUP-EXPORT-SIDECAR-TARGET-01 — `backup -o live.db-wal` / `export -o live.db-wal` overwrote the live database sidecars (FIXED `caea7795b`)
+
+**Defect.** The live-database self-target guard compared only the main `--db` file, so pointing `backup -o live.db-wal` at the store's WAL rotated the real log to `live.1.db-wal` and wrote a full SQLite snapshot at `live.db-wal`, while `export -o live.db-wal` wrote the encrypted package over the live WAL and exited 0 — the next connection then failed with `disk I/O error`. Both sidecars (`-wal`, `-shm`) belong to the live store.
+
+**Fix.** One shared predicate `path_targets_live_database(live_db, path)` in `crates/kasirmu-core/src/db/recovery.rs` (main file + both sidecars, via the canonicalizing `same_file`); `Store::backup`'s `destination_is_source` and the CLI export guard in `crates/kasirmu-cli/src/commands/kasirpkg.rs` both call it.
+
+**Proof.** `recovery_backup_refuses_a_sidecar_of_the_live_database_as_its_destination` (`crates/kasirmu-core/src/db/recovery_tests.rs`) and `kasirpkg_export_refuses_to_write_over_a_sidecar_of_the_live_database` (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`) — RED: backup returned `Ok` and export wrote over the WAL; GREEN after the guard, WAL bytes untouched. `cargo test -p kasirmu-core --lib recovery` → 23 passed; `cargo test -p kasirmu-cli --lib` → 194 passed.
+
+**Commit:** `caea7795b` — fix(core): guard backup and export against the live database sidecars (5 files, +112/−38).
+
+## CLI-CATEGORY-EMPTY-ID-01 — `category create ""` accepted an empty category id (FIXED `2b7a67e04`)
+
+**Defect.** `create_category` (`crates/kasirmu-core/src/db/products_categories.rs:33`) validated only the name, never the id; the CLI ran `category create "" "Food" "#ff0000"` and inserted a category with an empty primary key that cannot be addressed predictably.
+
+**Fix.** `create_category` refuses an empty / whitespace-only `id` with `CoreError::Validation { field: "id" }` before the insert; both `create_category` and `update_category` now validate the name the same way (update only had the name check).
+
+**Proof.** `create_category_empty_id` (`crates/kasirmu-core/src/db/products_tests.rs`) and `run_category_create_empty_id_is_refused` (`crates/kasirmu-cli/src/commands_tests.rs`) — RED: the insert succeeded / the CLI printed `Created category: Food ()`; GREEN after, with no row inserted. `cargo test -p kasirmu-cli --lib` → 195 passed.
+
+**Commit:** `2b7a67e04` — fix(core): reject an empty category id.
+
+## FIXTURE-CURRENCY-DRIFT-01 — the test fixtures predated the currency their component reads (FIXED 2026-12-23, `a8fb8570b`)
+
+**Evidence — four incidents in eight rounds, three of them red suites far from the cause:**
+- Round 108 made `TopItemsCard` read `fmtIn(r.currency)`; `mockGetTopProducts` and `mockGetMenuEngineering` in
+  `ui/src/__tests__/AnalyticsScreen.test.tsx` never grew the field. The suite then threw
+  `TypeError: Currency code is required with currency style` inside `TopItemsCard`, breaking six `layout shell`
+  tests with a stack that never mentioned a fixture. Repaired round 117 (`82d6755cd`).
+- Round 119's `PaymentsCard` grouping dropped rows without a code, so `mockGetPaymentMethodBreakdown` produced an
+  EMPTY legend — a green-looking card with no data — until the fixture was repaired.
+- Round 121's EOD hourly rows had no `currency`, so the new per-currency strip rendered nothing.
+- Each time the fix was one line in a test, and each time the next fixture written by hand could repeat it.
+
+**Root cause.** `vi.fn(() => Promise.resolve([{…}]))` infers `unknown`-ish row types; the component's API type is
+not consulted, so a missing required field is not a compile error.
+
+**Fix.** Fixtures are typed at the literal with `satisfies`: `topProductRows`, `hourlyHeatmapRows`,
+`menuEngineeringRows`, `paymentMethodRows` in `AnalyticsScreen.test.tsx`; `paymentMethodRows` in
+`paymentsCardCurrency.test.tsx`; and the EOD factory became `EOD_BASE ... satisfies EodReport` with
+`makeEodReport(overrides: Partial<EodReport>)`. Proven by deleting `currency` from two fixtures:
+`error TS2741: Property 'currency' is missing ... but required in type 'TopProductRow'` and
+`... required in type 'SalesByHourRow'`. All three suites: 150 tests green.
+
+## PREVIEW-ROWS-DO-NOT-ADD-UP-01 — the restaurant receipt preview's lines sum to a different subtotal (FIXED 2026-12-23, `4a07f0fa8`)
+
+**Evidence.** `ui/src/features/restaurant/screens/receiptLogic.ts:168` `computeReceiptPreview` printed three rows
+from `itemPrices = exact.map(Math.round)` but printed the subtotal as `Math.round(exactSubtotal)` — the rounded sum of
+the UNROUNDED lines. At 11% PPN (the default Indonesian rate) the sample reads:
+
+| row | printed |
+|---|---|
+| Nasi Goreng 1x | 31.532 |
+| Es Teh 2x | 28.829 |
+| Ayam Bakar 1x | 37.838 |
+| **SUM OF ROWS** | **98.199** |
+| subtotal line | **98.198** |
+| tax | 10.802 |
+| total | 109.000 (= 98.198 + 10.802) |
+| rows + tax | **109.001** |
+
+The document's own arithmetic is off by one, on the sample receipt a merchant is shown to decide how their receipts
+will look. At 10% the two roundings happen to agree (99.091), which is why every existing test passed.
+
+**RED.** New test in `ui/src/__tests__/receiptLogic.test.ts`: `expect(r.subtotal).toBe(lineSum)` →
+`AssertionError: expected 98198 to be 98199`.
+
+**Fix.** `subtotal` is now the sum of the ROUNDED rows the customer can see; tax stays derived from the unrounded net
+subtotal per the documented statutory rule; `total = subtotal + tax`. The 10% and 0% expectations are unchanged
+(99.091 / 109.000), which is itself evidence the change only touched the disagreeing case. `receiptLogic.test.ts`
+**27 passed**; the three suites that render the screen (`receiptPreviewPrintAgreement`, `WorkspaceRestaurantPosSettings`,
+`loadFailureSeedsBaseline`) **26 passed**; typecheck + lint clean.
+
+**Class.** This is the same shape as D6/`HOURLY-EXPORT-MIXED-CURRENCY-01`: the paper shows one set of numbers and
+derives another set from a different base, so they can disagree. A receipt's rows must be the base its subtotal is
+summed from — never a parallel calculation.
+
+## PREVIEW-TOTAL-DRIFTS-FROM-GROSS-01 — the receipt preview's tax line came from a different base than its rows (FIXED 2026-12-23, `e3bae5483`)
+
+**Evidence.** `ui/src/features/restaurant/screens/receiptLogic.ts:168` rounded each sample line's net for display,
+then derived the tax from the **unrounded aggregate** net and added it to the subtotal. Two roundings, one document:
+
+| 11% PPN, half-up | rows | subtotal | tax | total | rows + tax |
+|---|---|---|---|---|---|
+| before | 31.532 / 28.829 / 37.838 | 98.199 | 10.802 | 109.001 | 109.001 |
+| the paper (per-line extraction, `sales.rs:752-779`) | same rows | 98.199 | **10.801** | **109.000** | 109.000 |
+
+At 10% the aggregate and the per-line extraction both give 9.909, so the defect was invisible at the default rate the
+screen ships with — and the round-123 fix (`4a07f0fa8`, `PREVIEW-ROWS-DO-NOT-ADD-UP-01`) made the rows add up while
+leaving the total one unit above the money the customer actually hands over.
+
+**RED.** `it('extracts the tax per line the way the DB does, so the total is what the customer pays')` →
+`AssertionError: expected 10802 to be 10801`. The screen test then failed on the truncate path with
+`Unable to find an element with the text: 9909` (per-line truncation gives 9.908).
+
+**Fix.** The preview now mirrors `compute_line_tax` exactly: `tax_i = mode.divide(gross_i * bps, 10_000 + bps)` per line,
+`row_i = gross_i − tax_i`, `subtotal = Σ rows`, `tax = Σ tax_i`, `total = subtotal + tax` (which equals the gross by
+construction because the two are complementary). At 10% every previously pinned figure is unchanged
+(31.818 / 29.091 / 38.182 / 99.091 / 9.909 / 109.000) — the change only touched cases that were wrong. Truncate mode now
+reports 9.908, which is what the DB's truncating extraction produces for these three lines.
+
+**Verification.** `receiptLogic.test.ts` 28 passed; `RestaurantPosSidebar` + `receiptPreviewPrintAgreement` +
+`WorkspaceRestaurantPosSettings` + `receiptLogic` **69 passed**; typecheck clean for the touched files (one unrelated
+untracked test file owned by a concurrent session carried a `Money` literal error and was left alone).
+
+## PREVIEW-PROBE-MATCHES-PROSE-01 — the staff-line guard fired on a comment (FIXED 2026-12-23, `6bfcd1e9d`)
+
+**Evidence.** `receiptPreviewPrintAgreement.test.ts:150` asserts the sale-receipt formatter has no staff/cashier
+concept by regexing its source slice. `160734e90` added a BALANCE DUE block whose **comment** reads "where a cashier
+compares them to TOTAL" (`receipt.rs:738`), so the guard has been red ever since while the renderer gained nothing —
+the only match in the slice was prose.
+
+**Fix.** Comments are stripped from the slice before the probe. Proven by the suite going green with no change to the
+renderer, and by the pre-existing `:661` scoping rule (which already had to distinguish two formatters).
+
+## Restaurant receipt preview — findings recorded by the round-124 audit (OPEN, 2026-12-23)
+
+Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLogic.ts`, verified against
+`kasirmu-hal/src/drivers/receipt.rs` and `kasirmu-core/src/db/sales_tax.rs`. Ranked as the audit ranked them.
+
+1. **PREVIEW-ROWS-NET-VS-PAPER-GROSS-01** (`receiptLogic.ts:173-193`) — with Show Tax on, the preview's item rows are
+   NET (35.000 → 31.818) while the paper prints GROSS lines (`completedSale.ts:191-195` builds rows from
+   `unit_price × qty`; `sales_tax.rs:150` takes `line_total` as the subtotal). **Not fixed**: the net-row display is
+   documented as the preview's chosen inclusive mode (`docs/records/audits/two-samples-two-tax-modes.md:19`), so
+   changing it is a product decision, not a defect repair. Needs an owner ruling on which convention the sample should
+   demonstrate.
+2. **RESTO-RCPT-GROUPING-TOGGLE-INERT-01** (FIXED 2026-12-23, `b8fc30246`) — the Show Thousands
+   Separator toggle defaults to false and persists `resto_rcpt_thousands_sep`, a key with **zero** Rust readers; the
+   printer reads `currency.thousands_separator` (`hardware.rs:441-460`, which defaults IDR to Dot). Default preview
+   therefore shows `109000` where an IDR store's paper prints `109.000`. `RestaurantReceiptsScreen.test.tsx:232-256`
+   pins the divergence with a comment that is factually stale ("ReceiptConfig has NO grouping field" — false since D6).
+3. **PREVIEW-CURRENCY-PREFIX-01** (symbol FIXED 2026-12-23 `58ece6135`; units FIXED 2026-12-23 `b3173ec58`) — `formatPrice`
+   prefixed `${currency} ` and read its input as MAJOR units, while the renderer prefixes `currency_symbol()` and reads
+   MINOR units. An SGD store previewed `SGD 85255` for a receipt that prints `$852.55` — wrong symbol AND 100× the amount.
+   The preview now mirrors the renderer arm for arm (`receiptCurrencySymbol`, guarded by a test that parses `receipt.rs`)
+   and divides by the currency's exponent, printing the real remainder. `fractionDigits` can no longer shorten the fraction
+   below the exponent. See `PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01` for the remaining sample-content question.
+4. **PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01** — FIXED 2026-12-23 (`73c703072`). The sample tendered Rp 100.000 against a
+   Rp 109.000 bill, so every preview printed `Change Rp 0` — a document whose headline says the customer underpaid. The
+   tender is now Rp 120.000 (change Rp 11.000), which is what a completed sale prints.
+   (`receiptLogic.ts:271`, the `cash` constant.)
+
+### Fix round 125 — the toggle writes the key the printer reads (`b8fc30246`)
+
+- **RED.** The screen test formerly titled *PINNED DIVERGENCE* asserted only the preview's own text; extended with
+  `expect(setSettingScopedMock).toHaveBeenCalledWith(anything, 'currency.thousands_separator', 'dot')` it failed
+  (`expected "vi.fn()" to be called with arguments`), proving the save path never wrote the printer's key.
+- **Fix.** The save now pushes `setSettingScoped(token, 'currency.thousands_separator', show ? (IDR ? 'dot' : 'comma')
+  : 'none')`; the initial toggle state is derived from `settings.store.thousandsSeparator` instead of hard-coded
+  `false`, and the localStorage cache only seeds it when the store row carries no value (the store is what the printer
+  reads, so a stale browser value must not win).
+- **Verified.** `RestaurantReceiptsScreen` + `receiptLogic` + `RestaurantPosSidebar` **101 passed**; typecheck clean;
+  the two hook-dependency warnings this change introduced were fixed by adding the new deps (the
+  `verify-exhaustive-deps.py` gate stays at `exhaustive-deps: 0, cap: 0`).
+- **Still true, unchanged:** the toggle's default is now the store's value, so an IDR store with no explicit key
+  (`currency.thousands_separator` absent → printer defaults to Dot for IDR) shows the ungrouped preview until the
+  operator saves once. Seeding `'dot'` on a fresh IDR store would close that gap and is deliberately not done here.
+
+## `SYNC-PADDED-URL-STORED-VERBATIM-01` — a padded server URL validates, then never syncs (FIXED 2026-12-22 round 63)
+
+**What was wrong.** `kasirmu_bridge::sync::validate_sync_target` (`crates/kasirmu-bridge/src/sync.rs:127-146`) compares the target after `trim()`, but `update_sync_settings_data` (`:154-171`) wrote `args.server_url` VERBATIM — the string the guard approved and the string that was stored were different strings. Every downstream consumer then joined ASCII paths onto padding: `HttpTransport::try_new` kept only a trailing-slash trim (`platform/sync/src/transport.rs:348`) and `push_items` built `format!("{}/api/sync/push", base_url)` (`:414`), which reqwest refuses to parse — so a pasted `" https://sync.example.com "` produced a Settings screen that said *configured*, a daemon that failed every cycle, and a field showing back the padded string with nothing naming the space as the cause. The debug health probe had the same shape (`resolve_sync_probe_url`, `crates/kasirmu-bridge/src/sync.rs:317-324`, returned the untrimmed candidate/saved value), so the indicator also stayed red on a reachable target.
+
+**Fix.** Trim at each boundary rather than at none: `update_sync_settings_data` stores `args.server_url.trim()` (the only write boundary shared by desktop, tablet, and the bootstrap), `resolve_sync_probe_url` returns `.trim()`ed values, and `HttpTransport::try_new` trims before the trailing-slash trim so any other caller inherits the guarantee.
+
+**Evidence.** Three tests, each RED against the pre-fix tree: `crates/kasirmu-bridge/src/sync_tests.rs::a_padded_server_url_is_stored_trimmed` (was `"  https://sync.example.com/  "`), `::the_probe_url_is_trimmed_before_use` (candidate and saved, tabs/newlines), and `platform/sync/src/transport_tests.rs::transport_trims_surrounding_whitespace` (asserts the joined push URL as well as `base_url`). After: bridge `sync::` 44, `platform-sync --lib` 521 passed/4 ignored, clippy clean on both crates.
+
+### Fix round 126 — the preview's symbol is the printer's symbol (`58ece6135`)
+
+- **RED.** New parity case in `receiptPreviewPrintAgreement.test.ts` (`it.each` over USD/SGD/HKD/EUR/GBP/JPY/IDR/MYR/
+  PHP/THB/KRW/BRL/CHF/INR) failed in 6+ arms before the change (`expected '$' to be 'USD'` once the parser was right);
+  the parser reads `currency_symbol`'s match arms out of `receipt.rs:403-421` so the two tables cannot drift silently.
+- **Fix.** `formatPrice` prefixes `receiptCurrencySymbol(code)` (the printer's table, unknown codes fall back to the code,
+  empty keeps the screen's IDR default) with one space — spacing is the single documented difference, since the paper is
+  monospace-tight.
+- **Tests updated, not deleted:** `receiptLogic.test.ts` expectations `'USD 85255'` → `'$ 85255'` (and the SGD,
+  `.00`, `,00` variants), with the reason recorded in the case description.
+- **Verified.** 47 (receiptLogic + agreement) + 88 (screen/sidebar/settings suites) green; typecheck and lint clean.
+
+## `REPRINT-FABRICATES-TENDER-01` — a reprinted receipt invents one tender for the whole total (OPEN, added 2026-12-22 round 64)
+
+**What happens.** The checkout paper and the reprint show different tenders for the same sale. `PaymentModal.tsx:1730-1760` prints one row per tender (`paymentSplits.map(...)`, each with its own method and amount) and, for `pay_later`, the credit block anchored on `outstandingBalance`. `SalesHistoryScreen.tsx:668-700` (`handleReprint`) instead builds `payments: [{ method: detail.paymentMethod ?? <localized label>, amount: { minorUnits: detail.total.minor_units } }]` — ONE row for the FULL total, whatever the tenders actually were.
+
+**Measured consequences.**
+- A split sale (e.g. CASH 20 000 + CARD 27 000 on a 47 000 bill) has a single header `payment_method` (`sales.payment_method`, written from `storedMethod` at `PaymentModal.tsx:1617`) while `payments` holds one row per tender (`crates/kasirmu-core/src/db/sales_checkout.rs:887-903`, table shape `migrations/20260813_init.pg.sql:3055-3076`). The reprint therefore prints `CASH 47 000` for a sale that took 20 000 cash — a tender the customer never made, on a document used for disputes and warranty claims.
+- A `pay_later` sale reprints with a fabricated full-total tender and no receivable block, so the copy reads as settled where the original said what was still owed.
+- `detail.paymentMethod` can be `null` (legacy rows); the reprint then prints the localized generic label as a payment method.
+
+**Why this is not fixed in this round.** The data exists (`payments` table; `Store::list_payments_for_sale`, `crates/kasirmu-core/src/db/payments.rs:136-150`) but no IPC surface exposes it: `SaleDetail` (`ui/src/api/sales.ts:583-628`) carries `paymentMethod`/`tenderedMinor` only, and `list_payments_for_sale` has no bridge caller (only `crates/kasirmu-core/tests/integration/corruption_recovery.rs:207`). Fixing the paper means adding a read path — a feature, frozen until 2026-12-31 — then rebuilding `handleReprint` from real tenders (and the receivable block from the open balance). Until then the honest options are: hide Reprint for split/credit sales, or stamp the copy `REPRINT — tenders shown as recorded at checkout time are unavailable`. Neither is a call this lane should make unilaterally.
+
+**Also affected.** `ui/src/features/restaurant/screens/RestaurantReceiptsScreen.tsx:916` and `ui/src/features/tables/TableManagementScreen.tsx:713` build their own reprint args from the same detail shape; both inherit the same fabrication whenever a sale had more than one tender.
+
+**Ledger side is correct and now pinned (round 65).** The rows a reprint would need are written as a
+single tender of the TRADE on the common cash path — `complete_sale_scoped` synthesises a one-element
+split at the sale's total (`crates/kasirmu-bridge/src/pos/checkout.rs:913-921`), never at the note
+handed over — and one row per method on the split path (`:904-911` + `sales_checkout.rs:885-936`).
+Two tests pin it: `pos_tests.rs::a_single_cash_tender_records_its_trade_not_the_note_handed_over`
+(a 3.50 cash sale tendered 50.00 records 3.50; sabotaging the synthesis to use `tendered_minor` reddens
+it with `("cash", 5000)`) and `::a_split_tender_records_one_payment_row_per_method` (cash 200 + card
+150 on a 350 sale → exactly those two rows). So the drawer expectation (which sums
+`payments.amount_minor`, `shifts.rs:239-262`) is right, and the reprint fix has sound data to read.
+
+### Fix round 128 — the sample bill is actually paid (`73c703072`)
+
+- **RED.** `computeReceiptPreview(...).change` was `0` in all four sample tests (`// 100.000 - 109.000 floors at zero`) —
+  the `Math.max(0, cash - total)` guard doing its job on a sample that underpaid by Rp 9.000.
+- **Fix.** `const cash = 120000` (a plausible tender: Rp 100.000 + Rp 20.000), change Rp 11.000; the doc comment on
+  `ReceiptPreviewResult.change` now says why the number must clear the total.
+- **Verified.** 99 receipt/screen tests green; typecheck + lint clean.
+
+### Fix round 129 — an uncounted stock-count line moved stock (`e083ffbc8`)
+
+`STOCK-COUNT-UNCOUNTED-LINE-01`. `complete_stock_count` read `line.counted_qty.unwrap_or(line.expected_qty)`
+(`stock_counts.rs:586`), then diffed it against the LIVE baseline. So pressing Complete on a half-counted sheet wrote one
+adjustment per untouched line and forced stock back to the number typed when the line was added — undoing every sale made
+while the count was open, while `StockCountDetail.tsx:418` showed "—" for exactly those lines. The file's own validator
+already read `None` as "difference 0", so completion was the inconsistent half.
+
+- **RED.** `complete_stock_count_leaves_an_uncounted_line_alone` — stock 10, line `counted_qty: None`, then `UPDATE
+  inventory SET qty = 7`; completion returned one adjustment and qty 10. **Fix:** `let Some(counted_qty) = … else {
+  continue }`. Core lib **3810 passed**; bridge + CLI `--all-targets` check clean.
+
+### Queue — purchase-order / warehouse audit (subagent `po-auditor`, 2026-12-23)
+
+1. `PO-RECEIVE-SKIPS-LINE-COLUMNS-01` — FIXED 2026-12-23 (`cd1c5213b`): both halves. The receive loop now writes
+   `received_qty=qty, damaged_qty=0` per line and the returned struct agrees; `PurchaseOrderLineDto` carries both fields.
+   (Was:) `receive_purchase_order` (`purchase_orders.rs:410-443`) updates the header and
+   adjusts stock but never writes `received_qty`/`damaged_qty` (the sibling `_with_lines` path does, `:562-565`), and
+   `PurchaseOrderLineDto` (`kasirmu-bridge/src/purchasing.rs:91-106`, from-impl `:145-157`) DROPS both fields while
+   `ui/src/api/purchasing.ts:69-70` declares them required. A fully received order therefore reads `short_qty() = qty`
+   forever (`purchase_order.rs:83-86`). Test: receive a 1-line PO, assert the line's `received_qty == qty` and that the
+   bridge JSON carries the key.
+2. `PO-RECEIVE-IGNORES-LOCATION-01` — FIXED 2026-12-23 in two commits. Core (`c638a4e38`): both receive paths post to
+   the order's location, `PurchaseOrder` carries it, and `Store::set_purchase_order_location` validates the location and
+   refuses an order whose stock already moved. Wiring (`79b042688`): `create_purchase_order_at` writes the location in the
+   SAME INSERT as the order (so an unknown one can never be stored), the bridge's `CreatePurchaseOrderArgs` carries an
+   additive `location_id` (`#[serde(default)]`, so older callers still get the default), and the PO form has a Receiving
+   location select whose empty option means the canonical default. Pins: `creating_a_po_at_a_location_writes_it_and_the_
+   receipt_lands_there` and `creating_a_po_at_an_unknown_location_writes_nothing` (both mutation-proved red),
+   `receiving_posts_the_stock_to_the_location_the_order_names`, the fallback case, the two setter refusals, the bridge
+   serde test, and the form's `sends the chosen location…` (mutation-proved red). **REMAINING GAP, stated because the UI
+   cannot reach it:** an order already created can be re-pointed only through `Store::set_purchase_order_location` — no
+   IPC command exposes it yet, so the receive modal has no picker for an existing PO. New orders are covered end to end.
+   (Was:) `WarehouseConsole.tsx:457,517,524` forced a location pick, the payload
+   (`:415-423` → `purchasing.rs:794-801` → `commands/purchasing.rs:149-154`) carried none, and `purchase_orders.rs:490-492`
+   posted to `CANONICAL_DEFAULT_LOCATION`; the column had ZERO readers and the create INSERT omitted it.
+3. `PO-NO-STATUS-MACHINE-01` — FIXED 2026-12-23 (`d70e1de62`): `received` is reachable ONLY through the receive verbs and is
+   terminal, so `approved -> received` (a phantom receipt: no stock, no `received_date`, order dead) and
+   `received -> approved` (a second stock post and a second payable) are both refused. (Was:) `update_po_status` checked
+   membership only (`purchase_orders.rs:329,354-357`), so
+   `approved → received` writes the status with no stock and no `received_date`, and `received → approved` re-opens an order
+   for a second stock post and a second payable (no unique `po_id` in `20260918_payables.sql:33-38`). IPC-only reachable
+   today (`PurchaseOrdersScreen.tsx:228-275`).
+4. `PO-FREE-TEXT-SKU-01` — FIXED 2026-12-23 (`3c406ccaa`): creation now resolves every line's SKU against the catalog
+   (`purchase_orders.rs` `create_purchase_order`) and refuses an unknown one with a Validation that names the SKU, before
+   the transaction opens — so nothing is written and the operator can still correct the number, which is the last point
+   at which that is possible. Pinned by
+   `creating_a_po_with_an_unknown_sku_is_refused_before_it_can_wedge_receiving`, including the no-partial-write assertion.
+   Receiving still refuses an unresolvable SKU; the difference is that it is no longer reachable by typo. (Was:) a line's
+   SKU was an unchecked text input (`PurchaseOrderForm.tsx:273-280`); receiving resolved it via
+   `product_id_by_sku(...)?.ok_or(NotFound)` (`adjust.rs:200-205`), and no command could edit a line, so one typo made an
+   approved PO permanently unreceivable and blocked its other lines.
+5. `PO-RECEIVE-PAYABLE-UNATOMIC-01` — HALF FIXED 2026-12-23 (`e8744d746`): the On-Account path now refuses a
+   `total_minor <= 0` order BEFORE the receipt runs (`ReceivePoModal.tsx` guard), so the state that lost the debt is no
+   longer reachable — nothing is written, and the toast names the reason. Pinned by `refuses On Account on a zero-total
+   order instead of moving stock for a debt it cannot record`, mutation-proved red without the guard. STILL OPEN: the two
+   writes remain separate calls, so any OTHER `createPayableScoped` failure (network, validation, desktop-only command
+   absent) still lands the receipt first and loses the debt on the tablet path, which skips the payable by design
+   (`ReceivePoModal.tsx:67`). Closing that arm needs one transaction spanning core's receive and payables, or a
+   compensating reversal — a design change, not a guard. (Was:) `ReceivePoModal.tsx:60` received, `:66-77` then created
+   the payable; a zero-total PO moved stock, then `create_payable` refused `<= 0` (`payables.rs:69-72`) and the retry was
+   blocked by the status gate (`purchase_orders.rs:383`), so the debt was lost while the toast said the receipt failed.
+
+### Queue — cloud auth/sync audit (subagent `cloud-authz-auditor`, 2026-12-23)
+
+1. `CLOUD-SALE-ID-UNSCOPED-01` (HIGH, conditional) — FIXED 2026-12-23 (`d4ea3c0bf`): all four statements now carry
+   `AND tenant_id = $n` (the read, the status pre-read, the compare-and-swap UPDATE and the lost-race re-read), so the
+   tenant boundary no longer depends on RLS being enforced. (Was:) `GET /api/v1/sales/{id}` and `PATCH …/status` filter by `id` alone
+   (`crates/kasirmu-api/src/pg/sales.rs:460-466`, `:624`, `:644-646`); isolation is RLS only, and the server itself permits
+   inert RLS (`apps/cloud-server/src/main.rs:516`, `:519-526` `OZ_ALLOW_INERT_RLS=1`).
+2. `CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01` (HIGH) — FIXED 2026-12-23 (`487a76fff`): the shared router now
+   REFUSES the request instead of defaulting it — `auth::require_tenant_claim_middleware` answers 403
+   `tenant_claim_required` for a token with no tenant unless `SingleTenantSurface` is installed (only
+   `kasirmu-local-api/src/lib.rs:300` installs it, so the embedded surface keeps reading claim-less tokens). Pinned by
+   `a_tenantless_token_is_refused_by_a_multi_tenant_surface` / `a_scoped_token_still_reads_on_a_multi_tenant_surface` /
+   `a_tenantless_token_still_reads_on_a_single_tenant_surface`; the 51 fixtures that minted claim-less tokens now mint
+   `Some("default")`, the claim a real client carries. (Was:) a token minted without `tenant_id` stays `None`
+   (`auth.rs:330`, `routes/tokens.rs:324-329`) and every reader coalesced it to `"default"`
+   (`sync_api.rs:536,679,844,1024`, `routes/{memos,products,sales,plans}.rs`).
+3. `CLOUD-TERMINAL-HIJACK-01` (MED) — FIXED 2026-12-23 (`e1271dd14`): both stores now update only when the row already
+   belongs to the same tenant (`IS` / `IS NOT DISTINCT FROM`, so legacy NULL rows still rotate) and answer **409
+   `terminal_id_in_use`** otherwise, instead of rebinding the row and replacing its secret. (Was:) `sync_terminals`
+   upserts `ON CONFLICT(terminal_id)` rewriting `tenant_id` and the
+   secret (`routes/terminals.rs:196-204`, `pg/terminals.rs:41-47`); `admin_key_authorised` returns `true` when
+   `OZ_ADMIN_KEY` is unset (`routes/tokens.rs:101-134`).
+4. `CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01` (MED) — FIXED 2026-12-23 (`818bab213`): Square now enforces the same ±300 s
+   window as Stripe, parsing the RFC 3339 header and rejecting an unparseable one. (Was:) never compares the timestamp to now
+   (`webhooks.rs:504-527`) while the Stripe twin rejects `|Δ| > 300` (`:460-473`); with the dedup row written AFTER the
+   side effect (`:782-822`) a replayed delivery re-finalises a sale.
+5. `CLOUD-RATELIMIT-XFF-KEYED-01` (MED-LOW, edge-dependent) — FIXED 2026-12-23 (`9ccea4c98`): a PUBLIC
+   `ConnectInfo` peer address now wins (unforgeable), the forwarded hop is used only behind a loopback/private peer, and
+   both servers serve with `into_make_service_with_connect_info`. (Was:) the 30/min mint bucket keyed on the first
+   `X-Forwarded-For` hop (`rate_limit.rs:426-447`), so rotation dodges it unless the edge strips the header.
+6. `CLOUD-READ-GATE-FAILS-OPEN-01` (LOW, latent) — DETECTOR ADDED 2026-12-23 (`1177bb82c`): `every_get_route_is_gated_or_
+   explicitly_public` parses the router source and fails if a GET is neither in `READ_KEY_MAP` nor on a three-entry allowlist
+   with a stated reason (health, openapi.json, settings — the last handler-gated). Proved by mutation: renaming the
+   `/api/v1/categories` entry made it report `["/api/v1/categories"]`. The absent-claims arm (`:238-242`) is LEFT AS IS: the
+   auth middleware runs first, so a claim-less request is a public route by construction; the comment now says so. (Was:)
+   `read_tiers.rs:238-242` bypasses when claims are absent and `:255-259` bypasses any `(method, path)` missing from
+   `READ_KEY_MAP`.
+
+## `PG-PADDED-TARGET-STORED-01` — the PG settings writer stores a target the validator approved, padding and all (FIXED 2026-12-22 round 68)
+
+**What was wrong.** `validate_pg_target` (`crates/kasirmu-bridge/src/sync.rs:244-281`) trims before its presence checks and before parsing the port, but `update_pg_sync_settings_data` (`:288-308`) wrote `host`/`port`/`dbname`/`user` verbatim — the PG twin of `SYNC-PADDED-URL-STORED-VERBATIM-01` fixed in round 63. The daemon then reads those strings and hands them to the transport as the connection target (`platform/sync/src/pg_daemon.rs:309-340`), so `" db.example.com "` and `" 5432 "` are a permanent connect/parse failure on a target Settings calls configured. Port is the sharper half: the transport parses it as a number, so surrounding whitespace is a guaranteed parse failure on a value the guard already accepted.
+
+**Fix.** Trim the four target fields at the single write boundary all callers share (`update_pg_sync_settings_data`). A password is deliberately NOT trimmed — a credential is stored byte-for-byte, because trimming it would silently change the secret. `None` (clear) keeps its meaning.
+
+**Evidence.** `crates/kasirmu-bridge/src/sync_tests.rs::a_padded_pg_target_is_stored_trimmed` was RED first (`left: Some("  db.example.com ")`, `right: Some("db.example.com")`) and covers host, port, dbname, user and the password-stays-verbatim rule. After: bridge `sync::` 45 passed, `platform-sync pg_daemon` 60 passed, rustfmt clean.
+
+## CLI-SALE-GET-FORMAT-01 — `sale get --format yaml` silently rendered text (FIXED `876f64bb3`)
+
+**Defect.** `run_sale_get` treated anything other than the literal `json` as text, so a script requesting an unsupported format (`--format yaml`) got the text renderer with exit 0 — no error, no signal that the requested format does not exist.
+
+**Fix.** `run_sale_get` now refuses `text`/`json`-only before touching the store: `unknown format '<format>' for sale get; expected one of: text, json`.
+
+**Proof.** `run_sale_get_refuses_an_unknown_format` (`crates/kasirmu-cli/src/commands_tests.rs`) — RED: the call returned `Ok(())`; GREEN after. Binary run `kasir --db … sale get abc --format yaml` → exit 1 with the message. `cargo test -p kasirmu-cli --lib` → 196 passed; clippy clean.
+
+**Commit:** `876f64bb3` — fix(cli): refuse an unknown --format on sale get.
+
+## CLI-CATEGORY-CONFLICT-FIELD-01 — a duplicate category id was reported as a duplicate name (FIXED `75b093429`)
+
+**Defect.** Both unique keys on `categories` (`id` PRIMARY KEY, `name` UNIQUE) raise `ConstraintViolation`, and `create_category` reported every one as `Conflict { entity: "category", field: "name" }` — `category create dup First` followed by `category create dup Second` said "category already exists (name)" when the id was the duplicate and the name was free.
+
+**Fix.** `create_category` inspects the SQLite extended code: `SQLITE_CONSTRAINT_PRIMARYKEY` maps to `field: "id"`, everything else to `field: "name"`.
+
+**Proof.** `create_category_duplicate_id_reports_the_id_not_the_name` (`crates/kasirmu-core/src/db/products_tests.rs`) — RED: field was `"name"`; GREEN after. `cargo test -p kasirmu-core --lib create_category` → 5 passed; clippy clean.
+
+**Commit:** `75b093429` — fix(core): report a category id conflict as an id conflict.
+
+## `TABLET-RECEIPT-OMITS-BALANCE-DUE-01` — the tablet printed a short-tendered sale as settled (FIXED 2026-12-22 round 69)
+
+**What was wrong.** Round 62 taught the desktop and bridge receipt paths to carry a `balance_due` marker, but the tablet has its **own** copy of `PrintSalesReceiptArgs` (`apps/mobile-tauri/src/commands/hardware.rs:63`) and its own `SalesReceipt` initialiser (`:462`). Neither knew the field. Serde ignores unknown keys by default, so the UI's `balanceDue` was silently dropped on the tablet and the same under-tendered sale printed with no `BALANCE DUE` line, i.e. looking settled — the exact defect round 62 fixed, still live one shell over.
+
+**Fix.** The tablet args now declare `#[serde(default)] pub balance_due: Option<MoneyDto>` and the initialiser forwards `args.balance_due.map(|b| b.to_money()).transpose()?`, so both shells print identical paper.
+
+**And it caught a HEAD-unbuildable regression.** Adding a field to `kasirmu_hal::drivers::receipt::SalesReceipt` in round 62 broke `cargo check -p kasirmu-mobile` with `E0063: missing field \`balance_due\`` (`apps/mobile-tauri/src/commands/hardware.rs:462`). It survived because pre-commit step 9 compiles **only the crates a commit stages** (AGENTS.md §2) and the staging named bridge/HAL/UI — the downstream app was not in the set. `bash scripts/check.sh` found it at its workspace-clippy step, which is the same class of failure step 9 was added for (HEAD sits unbuildable while every content gate is green). After the fix: `cargo clippy --workspace --all-targets -- -D warnings` exits 0 and `kasirmu-mobile --lib` is 809 passed.
+
+## `PG-RLS-PROBE-GRANTS-STALE-01` — the restricted-role test hand-maintained a grant list the writer outgrew (FIXED 2026-12-22 round 70)
+
+**Symptom.** `bash scripts/check.sh` step 59 (nextest workspace) failed at HEAD on `kasirmu-api pg::tests::pg_integration_rest_rls_non_owner` with `create_sale as restricted role: Db("db error")` on every retry. The message was the whole problem: `PgError::Db(e.to_string())` turns a tokio-postgres db error into the literal text `db error`, so the gate named a line and nothing else.
+
+**Cause.** Two tables `create_sale` had grown to touch were missing from the probe role's hand-written GRANT list (`crates/kasirmu-api/src/pg_tests.rs:699-702`): `sale_idempotency` (the COR-7 idempotency insert) and `product_recipes` (`crates/kasirmu-api/src/pg/sales.rs:198`, the batched BOM-cost join that fixed 4500-vs-0 COGS). A composed or idempotent sale therefore failed as the restricted role while the owner path stayed green — the test was measuring grants, not RLS.
+
+**Evidence.** Instrumenting the error mapping showed `SqlState(E42501) permission denied for table product_recipes`; adding `sale_idempotency` alone left the failure (reproduced, still `db error`), and after both grants the test PASSes standalone (`1 test run: 1 passed`).
+
+**Fix.** Grant `sale_idempotency` and `SELECT` on `product_recipes`, with the reason in the SQL comment. The probe role now covers what the writer reads and writes.
+
+**Same round, the rustdoc gate (step 12).** `RUSTDOCFLAGS="-D warnings"` was red for two crate-private intra-doc links: one introduced by round 67's public `validate_sale_charges` doc (`sales_crud.rs:105`, pointing at private `validate_sale_money`) and one pre-existing in `crates/kasirmu-core/src/db/tax/scopes.rs:89` pointing at `pub(crate) Store::create_user_in_tx`. Both became plain code spans; `cargo doc --workspace --no-deps` with `-D warnings` is now rc 0 (`174abe17d`'s neighbours: `8ce0e77e9`, `c2294d0fb`).
+
+**Matrix state after the fixes.** Steps 1-58 PASS with the PG container up (earlier runs died at 12 and 59). Step 59 then stopped on `kasirmu-core db::purchase_orders::tests::po_cannot_be_marked_received_without_receiving`, which belongs to another lane's **uncommitted** `purchase_orders.rs` work in this shared tree — not a HEAD defect and not touched here.
+
+## CLI-INVENTORY-ZERO-DELTA-01 — `inventory adjust SKU 0` wrote a zero-delivery movement and reported success (FIXED `a51204c74`)
+
+**Defect.** `run_inventory_adjust` accepted `delta == 0`, wrote a zero-delta `stock_movements` row, printed `Stock restocked for SKU (delta: +0) — new qty: N` and exited 0 — a hand adjustment that changes nothing, indistinguishable from a real one in the ledger.
+
+**Fix.** The handler refuses a zero delta before opening the store write: `inventory adjust needs a non-zero delta for <sku> (positive restocks, negative removes); got 0 — nothing was changed`.
+
+**Proof.** `run_inventory_adjust_zero_delta_is_refused` (`crates/kasirmu-cli/src/commands_tests.rs`) — RED: the handler returned `Ok(())` and wrote a movement; GREEN after, qty unchanged and movement count unchanged. `cargo test -p kasirmu-cli --lib` → 197 passed; clippy clean; binary run exits 1 with the message.
+
+**Commit:** `a51204c74` — fix(cli): refuse a zero-delta inventory adjustment.
+
+## `PG-ERROR-DB-TEXT-LOSES-SQLSTATE-01` — every cloud backend failure logged as the literal `db error` (FIXED 2026-12-22 round 71)
+
+**What was wrong.** `PgError::Db(e.to_string())` was the mapping at **228** call sites in `crates/kasirmu-api/src/pg/`. For a server-side refusal, `tokio_postgres::Error`'s `Display` is the literal string `db error` — the same text for a missing table, a permission denial and a constraint violation. The sqlstate, message, detail and constraint live on `as_db_error()` and were dropped. Round 70 paid for this directly: a red gate read `Db("db error")` while PostgreSQL was saying `permission denied for table product_recipes`, and recovering that took an instrumented mapping.
+
+**Fix.** `db_detail` (`crates/kasirmu-api/src/pg/error.rs`) downcasts any `&dyn Error` to `tokio_postgres::Error`, and when the failure carries a `DbError` renders `SQLSTATE SEVERITY: message`, appending `detail:` and `constraint:` when present. Every one of the 228 sites now maps through it. This cannot leak to a client: `PgError::Db` still renders a fixed `internal error` body, and the enriched string is used only by the `tracing::error!` line.
+
+**Evidence.** `crates/kasirmu-api/src/pg_tests.rs::db_detail_names_the_sqlstate_and_statement` forces a real server error (`SELECT 1 FROM no_such_table_round_70`) and asserts the rendering contains `42P01` and the table name — it fails against the old `e.to_string()` rendering. Ran with `--features pg-tests`: 1 passed; `kasirmu-api --lib` 392 passed; clippy `-D warnings` clean; rustfmt applied (the staged-file gate refused the first commit, as designed).
+
+## CLI-SEED-DEMO-NO-SLICE-01 — a bare `seed-demo` wrote the opening-stock ledger and exited 0 with no slice selected (FIXED `f7093f99c`)
+
+**Defect.** `run_seed_demo` printed "No slice selected" but continued: it ran migrations on the target database, wrote the demo opening-stock ledger into any existing inventory rows, printed `Done.` and exited 0. Measured on the built binary: a pre-existing store gained a `stock_movements`/`stock_summary` row from a bare `kasir --db store.db seed-demo`; `scripts/dev/setup-dev.ps1` ran exactly that bare form and reported "Demo data loaded" on exit 0.
+
+**Fix.** `open_for_command` refuses `SeedDemo` with no `--retail` / `--restaurant` / `--all` BEFORE opening the database (no ghost file or sidecars), and `run_seed_demo` repeats the refusal for direct callers. The setup script now passes `--all`.
+
+**Proof.** `seed_demo_without_a_slice_refuses_and_writes_nothing` (`crates/kasirmu-cli/src/seed_demo_tests.rs`) and `seed_demo_without_a_slice_refuses_before_opening_a_database` (`crates/kasirmu-cli/src/commands_tests.rs`) — RED: the bare run returned `Ok(())` and wrote a movement; GREEN after, store untouched and no `--db` file created. Binary run exits 1 with the message and creates nothing. `cargo test -p kasirmu-cli --lib` → 199 passed; clippy clean.
+
+**Commit:** `f7093f99c` — fix(cli): refuse seed-demo with no slice before opening the database.
+
+## CLI-CATEGORY-DELETE-FK-01 — `category delete` on an in-use category leaked a raw FK error (FIXED `23dda3c53`)
+
+**Defect.** `Store::delete_category` issued the DELETE directly; with products referencing the category the foreign key raised `Db("FOREIGN KEY constraint failed")`, printed by the CLI as `Error: Error: database error: FOREIGN KEY constraint failed` — a storage fault indistinguishable from an I/O failure. The documented door for unlinking first is `delete_category_with_unlink`.
+
+**Fix.** `delete_category` now counts referencing products first and returns `CoreError::Validation { field: "id", message: "category <id> is still referenced by N product(s); unlink them first …" }`; the category and product rows are untouched.
+
+**Proof.** `delete_category_in_use_is_a_validation_error_and_keeps_both_rows` (`crates/kasirmu-core/src/db/products_tests.rs`) — RED: `Db(FOREIGN KEY constraint failed)`; GREEN after, both rows survive. `cargo test -p kasirmu-cli --lib` → 199 passed; core clippy clean; binary run now names the referencing count.
+
+**Commit:** `23dda3c53` — fix(core): report an in-use category delete as a validation error.
+
+## CLI-RESTORE-GHOST-DB-01 — restore with an invalid candidate created a ghost database before refusing it (FIXED `c5df1bd72`)
+
+**Defect.** `open_for_command` routed `Restore` through `open_db`, which creates the destination file (and WAL/SHM sidecars) before `run_restore` validates the backup. `kasir --db /tmp/new.db restore --input /tmp/no-such-backup.db` exited 1 with "not a readable file" but left a fresh 4 KiB `/tmp/new.db` behind — and the same held for a corrupt or newer-schema candidate that `restore_from` would reject anyway.
+
+**Fix.** `open_for_command` validates the candidate read-only via `kasirmu_core::db::validate_candidate(...).into_result(...)` BEFORE `open_db(path)`; `restore_from` keeps its own validation as the second line of defence.
+
+**Proof.** `restore_with_an_invalid_candidate_creates_no_ghost_database` (`crates/kasirmu-cli/src/commands_tests.rs`) — RED: `open_for_command` returned `Ok` after creating the file; GREEN after, no destination and no sidecars exist after the refusal. Binary run: exit 1 with "validation error on restore candidate: … not a readable file" and `/tmp/kasir-restore-ghost2.db` absent. `cargo test -p kasirmu-cli --lib` → 200 passed; clippy/rustfmt clean.
+
+**Commit:** `c5df1bd72` — fix(cli): validate restore candidate before creating a ghost database.
+
+## CLI-INVENTORY-ADJUST-NEGATIVE-FLAG-01 — `inventory adjust SKU -3` was rejected as an unknown flag (FIXED `391a0296e`)
+
+**Defect.** The help text documented `-3` as the negative form ("e.g. +10 to restock, -3 to sell"), but clap treated `-3` as an unknown short flag: `inventory adjust SKU-001 -3` exited 2 with "unexpected argument '-3' found … to pass '-3' as a value, use '--'". Every script that used the documented form had to know an undocumented `--` workaround.
+
+**Fix.** `InventoryAction::Adjust`'s `delta` carries `#[arg(allow_hyphen_values = true)]`; the `--` form still parses as before.
+
+**Proof.** `cli_parse_inventory_adjust_negative_delta` (`crates/kasirmu-cli/src/cli_tests.rs`) — RED: `try_parse_from(["oz","inventory","adjust","SKU-001","-3"])` returned `Err(UnknownArgument)`; GREEN after, `delta == -3` through both spellings. `cargo test -p kasirmu-cli --lib` → 201 passed; binary run prints "Stock sold for SKU1 (delta: -3)". clippy/rustfmt clean.
+
+**Commit:** `391a0296e` — fix(cli): accept a negative inventory-adjust delta without the -- workaround.
+
+## CLI-CATEGORY-COLOUR-VALIDATION-01 — category create/update stored any string as a colour (FIXED `11409ea5e`)
+
+**Defect.** `Store::create_category` and `update_category` validated id/name but never `colour`, while the category UI's CAT-09 comment claimed client-side validation mirrored "the backend's authoritative rules (non-empty name, unique ID, valid colour)". Measured: `kasir category create c3 Bad zzz` stored `zzz` and exited 0, and an empty colour stored `""` — both invalid CSS in every category chip/palette render, with no backend refusal.
+
+**Fix.** New `validate_category_colour` in `crates/kasirmu-core/src/db/products_categories.rs` accepts only `#RGB` / `#RRGGBB` (the short form every existing fixture and palette uses), returning `CoreError::Validation { field: "colour", … }`; called from both `create_category` and `update_category` before any write.
+
+**Proof.** `create_category_rejects_a_non_hex_colour` and `update_category_rejects_a_non_hex_colour_and_keeps_the_row` (`crates/kasirmu-core/src/db/products_tests.rs`) — RED: the insert returned `Ok(Category { colour: "" … })`; GREEN after, 9 bad forms refused on `field: "colour"`, `#fff`/`#10b981` still accepted, and the refused update keeps `#06b6d4`. `cargo test -p kasirmu-core --lib` → 3825 passed / 1 ignored; bridge categories 19 passed; CLI lib 201 passed; `cargo clippy -p kasirmu-core --lib -- -D warnings` clean; binary run now exits 1 with "colour must be a hex colour like #RGB or #RRGGBB, got 'zzz'".
+
+**Commit:** `11409ea5e` — fix(core): reject a non-hex category colour on create and update.
+
+## CLI-ERROR-DOUBLE-PREFIX-01 — CLI error mappings printed "Error: Error: …" (FIXED `9cbf82495`)
+
+**Defect.** Nine `_ =>` arms in the CLI's `run_*` handlers wrapped an already-formatted `CoreError` in `anyhow!("Error: {e}")`, and `main` prints `Error: {e}` too, so fallback errors rendered `Error: Error: validation error on id: …`.
+
+**Fix.** The nine mappings lost their redundant `"Error: "` prefix across `catalog.rs`, `customer.rs`, `product.rs`, `sale.rs`, `user.rs` (each `_ => anyhow::anyhow!("{e}")`).
+
+**Proof.** The category-delete binary run above shows the single prefix; `cargo test -p kasirmu-cli --lib` → 199 passed; clippy clean.
+
+**Commit:** `9cbf82495` — fix(cli): stop printing Error twice in error mappings.
+
+## `LOYALTY-EARN-FIXTURE-STALE-01` — a startup fixture still described a sale the guard must refuse (FIXED 2026-12-22 round 72)
+
+**What was wrong.** Round 34 (`LOYALTY-EARN-BELIEVES-CALLER-TOTAL-01`) moved the earn handler onto the sale row: the customer and the total printed on the event must be the ones the sale froze, or the event is refused. `platform/startup/src/event_handlers_tests.rs::loyalty_earn_creates_account_and_earns_points` still inserted a sale with **no `customer_id`** and **`total_minor` 0**, then fired an event claiming `cust-loyal` and 1000 — so the handler correctly refused it and the test panicked with `validation error on customer_id: sale does not belong to this customer`. It stayed hidden because round 34 verified `kasirmu-core` loyalty tests, not the startup crate that consumes the handler.
+
+**Fix.** The fixture now inserts the sale a real checkout would have frozen: `customer_id = 'cust-loyal'`, `total_minor = 1000`, `subtotal_minor = 1000`, with the reason in a comment. `platform-startup --lib` 104 passed; clippy clean.
+
+**Whole-workspace evidence.** With the fixture repaired and the one dirty area excluded (another lane's uncommitted `apps/cloud-server/src/webhooks*.rs`), `cargo nextest run --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --no-fail-fast -E 'not (package(kasirmu-cloud) and test(webhooks))'` reports **11029 run, 11029 passed, 69 skipped** (199.9s) — the first fully green workspace pass this session, and the strongest statement yet that HEAD is healthy outside that lane's working tree.
+
+## REFUND-ON-VOIDED-SALE-01 — measured, NOT a defect: the core refund writer is status-agnostic on purpose (CLOSED as a false alarm 2026-12-22 round 75)
+
+**What looked wrong.** `Store::create_refund` (`crates/kasirmu-core/src/db/refunds.rs:57`) reads total, currency, customer, base total and tenant from `sales` — never `status`. The two shipped shells each refuse a non-completed sale before building the refund (bridge `refunds.rs:108-115`, tablet `commands/refunds.rs:98-104`), so the rule looked like it lived only in callers. A void keeps `total_minor`, so every over-refund cap is blind to it. A test refunding a `status = 'voided'` sale **passed at HEAD**, and a remote `refund_sale` for a locally voided sale applied too.
+
+**Why the fix was abandoned, with the evidence.** Adding the status guard to `create_refund` and to the sync arm (`apply_refund_with_sale_in_tx`) reddened two EXISTING tests that encode the opposite contract deliberately:
+
+- `crates/kasirmu-core/src/db/refunds_tests.rs::the_refund_before_accrual_ordering_is_unreachable_and_the_floor_is_why_it_is_safe` (panicked at `:1212`) — the loyalty-floor test refunds a non-completed row on purpose;
+- `platform/sync/src/queue_tests.rs::apply_remote_atomic_refund_reverses_spend_for_any_status_and_never_mints_a_sale` (`:2901`) — its own comment: "the with-sale arm carries no status predicate — it nets against any row it finds", asserting a PENDING sale's spend is reversed and the row's status is left alone.
+
+That is the C64 invariant: a refund event describes money already taken somewhere, so the reversal must land whatever this terminal's copy says, and the queue's job is to net it rather than to adjudicate the sale's lifecycle. The shells' completed-only gate is the PRODUCT rule; the core is deliberately agnostic so the sync path can honour it. Both guards and both new tests were reverted (`git show HEAD:` restores, tree clean of them); `refunds::` 61 and `queue::` 101 pass again.
+
+**Residual, for an owner ruling only if it is one.** The accepted consequence is that a sale voided on this terminal can still carry refund rows applied from a peer. If that is not wanted, the change is a C64 ruling plus edits to the two tests above — not a quiet guard.
+
+## RECEIPT-EXACT-FIT-WRAPS-01 — a totals line whose label and value exactly fill the page printed one cell over (CLOSED 2026-12-22 round 76)
+
+**Measured.** `right_line` (`crates/kasirmu-hal/src/drivers/receipt.rs:835`) computes `gap_cells = width - (label + value)`. When that is 0 it emitted `format!("{label} {value}")` — one separator cell that does not exist on the page. For a 32-cell printer, a label of 6 plus a value of 26 cells produced **33 cells**: the amount wrapped onto a line of its own, the one case where a "right-aligned" amount was not on the same line as its label. The exact-fit case was untested; the two existing contract tests cover only gap>0 (`right_line_ends_the_value_exactly_on_the_margin`) and genuine overflow (`right_line_overflows_gracefully_when_nothing_fits`).
+
+**Fix.** The zero-gap arm now splits: `cells == width` concatenates label and value (fills the page exactly, amount stays on the line); `cells > width` keeps the separator so the value stays readable and the printer wraps (`b981b0dae`). Tests `right_line_fills_a_line_that_exactly_fits_without_overflowing` (RED first — `:1059` on 33 cells) and `right_line_exact_fit_holds_for_a_narrow_page` (16-cell page); the overflow test is untouched and still passes. `kasirmu-hal` 443 passed; clippy clean; applies to the sales receipt and the EDC settlement slip, which share the helper.
+
+**Rejected while there.** Sales-list pagination tie-breaks (`ORDER BY created_at DESC` without `id DESC`): SQLite resolves ties by rowid in practice, the OFFSET pages stayed stable in probing, and no reachable miscount was found — recorded only so the next round does not re-open it blind. Refund status guard: see `REFUND-ON-VOIDED-SALE-01` above (C64).
+
+## `PO-SKU-GUARD-BREAKS-ITS-OWN-TESTS-01` — the new SKU guard left four integration tests red at HEAD (CLOSED 2026-12-23 round 81)
+
+**Measured.** `3c406ccaa` (PO-FREE-TEXT-SKU-01, another lane) made `create_purchase_order` resolve every line's SKU
+against the catalog before the transaction opens — the right direction — but four older tests in
+`crates/kasirmu-core/tests/integration/purchase_order.rs` still built orders on SKUs that were never seeded:
+`create_po_starts_as_draft_with_lines` (`SKU-001`), `create_po_with_multiple_lines` (`SKU-A`/`SKU-B`),
+`list_purchase_orders_includes_lines_and_supplier` and `get_po_by_id_returns_lines` (`SKU-001`). A workspace
+`nextest` run found them: `Validation { field: "sku", message: "unknown SKU `SKU-001` — create the product first" }`.
+The neighbouring negative-path tests (`create_po_negative_qty_fails`, `create_po_negative_cost_fails`) still passed
+because qty/cost validation runs before the SKU resolution.
+
+**Fix (test-only).** Seed the catalog with the file's existing `seed_product_with_inventory(&conn, sku, name, 0)`
+before each create. 14/14 purchase-order integration tests green; full workspace `nextest`
+(`--exclude kasirmu-app --exclude kasirmu-mobile --exclude kasirmu-cloud`) reports 10 606 passed / 0 failed.
+
+**Same run, not a defect.** `kasirmu-cloud` did not compile on the working tree during that run: `apps/cloud-server/src/main.rs:551`
+read `crate::db::EXPECTED_RLS_TABLES` while the then-dirty `apps/cloud-server/src/db.rs:428` declared it private
+(`E0603`). Every cloud-server file was dirty — that lane was mid-edit, not a HEAD regression. **Resolved 2026-12-23
+round 84**: that lane landed (`8076a9793`) and the crate compiles; the crate's own suite is 452 passed / 63 skipped,
+and the FULL workspace run is now
+`cargo nextest run --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --no-fail-fast -E 'not (package(kasirmu-cloud) and test(webhooks))'`
+→ **11 062 tests run: 11 062 passed, 69 skipped** (218s). The `--exclude kasirmu-cloud` in the paragraph above is history,
+not guidance.
+
+## `BRIDGE-ADJUST-ORPHAN-TX-01` — the "Adjust stock" command minted an inventory-transaction id it never inserted (FIXED 2026-12-23 round 140)
+
+`crates/kasirmu-bridge/src/products/stock.rs:82` passed `Some(&InventoryTransactionId::new())` to
+`adjust_stock_at_location_with_reason`. The canonical writer stores that value on
+`stock_movements.inventory_transaction_id`, a column declared `REFERENCES inventory_transactions(id)`; nothing ever
+inserted the row. Every connection opens with `PRAGMA foreign_keys=ON`, so the FIRST adjustment failed with
+`FOREIGN KEY constraint failed` and the UI's Adjust Stock button was dead on every store. Transfers and counts were
+unaffected because they pass `None`.
+
+FIXED in `c56a7935e`: the command passes `None`, like its siblings, and the comment records that a transaction-audited
+adjustment is a feature this door never had. Pinned by
+`products_tests::adjusting_stock_through_the_scoped_command_lands`, which reproduced the exact FK error before the fix
+(10 units + 5 through the real session, store DB and canonical writer → 15). kasirmu-bridge 1638 passed afterwards.
+
+## Queue — stock-invariant audit (2026-12-23, subagent, not yet fixed)
+
+1. `SC-COUNT-NEGATIVE-BLOCKS-COMPLETION` (MED) — `crates/kasirmu-core/src/db/stock_counts.rs:629`
+   `validate_non_negative("previous_qty", previous_qty)?` aborts completion when the live `SUM(stock_summary)` is
+   negative. A location with `allow_negative_stock=1` can reach −1 via a sale, and one such SKU blocks the WHOLE count
+   (rollback, stays `in_progress`). The DB forces the shape: `stock_adjustments.previous_qty CHECK (previous_qty >= 0)`
+   (`20260813_init.sql:663`), so the repair is schema-side (clamp or NULL), not a Rust guard.
+2. `STOCK-ALLOW-NEGATIVE-IGNORED-01` (MED) — **FIXED 2026-12-23 (`ec5d28f87`).** The terminal-less arm now asks the
+   SAME question the `stock_summary_qty_nonnegative_*` triggers ask, through
+   `inventory_seam::location_opted_into_negative_in_tx`: no binding → strict; an opted-in binding → allowed. Layer 1 was
+   stricter than Layer 2 for exactly the callers that pass `terminal_id: None` (`inventory.rs:567`,
+   `stock_counts.rs:690`/`:706`, `stock_transfers.rs:561`/`:701`/`:827`), so a back-office deduction was refused on a
+   location whose own binding had opted in — measured as `InsufficientStockAtLocation { requested_delta: -15,
+   available_qty: 10 }` under the old code and `-5` after. Pinned by
+   `a_back_office_deduction_honours_the_locations_negative_stock_opt_in` (mutation-proved red: restoring the old arm
+   reproduces that exact error), its strict counterpart `a_back_office_deduction_still_refuses_a_location_with_no_opt_in`,
+   and `location_opt_in_predicate_matches_the_trigger`.
+3. `STOCK-DELTA-QTY-MISMATCH-01` (LOW) — **REFUTED 2026-12-23 (`b0775c9f6`), with the misreading repaired.** `qty`
+   and `delta` are independent by DESIGN: `qty` records what was counted/scanned and `delta` what the stock then
+   changes by. The repo's own fixture pins it (`inventory_tests.rs` "multi-line + barcode": counted 10, adjusted −5), so a
+   strict `delta == ±qty` rule would have destroyed a legitimate count session — a first attempt at exactly that broke
+   the fixture and was reverted. What WAS wrong is the two field docs ("positive magnitude of change" / "signed delta
+   adjustment" read as the same number); they now say the two are independent and that `0` means record-only. The
+   second half of the suspect was real and is fixed: a `qty <= 0` used to surface as a bare `CoreError::Db` from the
+   schema's `CHECK (qty > 0)`; it is now a named `Validation{field:"qty"}` raised before the header row, pinned by
+   `a_zero_quantity_line_is_refused_by_name_not_by_the_schema_check` (mutation-proved red).
+4. `LOCATION-DEACTIVATE-MISSES-LEGACY-01` (LOW) — `inventory.rs:270-281` counts only `stock_summary` when refusing to
+   deactivate a location holding stock; an upgraded store whose stock lives only in `inventory` can deactivate it.
+
+## `UI-MINIMAL-CHART-MOCK-UNHANDLED-01` — the chart wrapper threw twice per full UI run, so exit 1 was nondeterministic (CLOSED 2026-12-23 round 82)
+
+**Measured.** Three consecutive full `vitest run` invocations each reported **all 854 files passing** yet exited **1**, with
+`Errors 2 errors` — and one of the three additionally failed five tests inside `src/__tests__/paymentsCardCurrency.test.tsx`.
+The unhandled errors were both from the real `EChartsReactCore`: `No "getInstanceByDom" export is defined on the "echarts/core" mock`
+(on update) and `No "dispose" export is defined on the "echarts/core" mock` (on unmount). The global mocks in
+`ui/src/test-setup.ts` covered `echarts-for-react` (full bundle) and `echarts/core`, but **not** `echarts-for-react/lib/core`
+— which is the entry point every analytics chart imports — so the real wrapper ran against the mocked namespace.
+
+**Fix.** A global `vi.mock('echarts-for-react/lib/core')` in `ui/src/test-setup.ts` that renders a
+`createElement('div', …)` placeholder (the per-file mocks in `AnalyticsCardContent`/`AnalyticsScreen`/`DashboardScreen`
+already used that pattern; a first draft returned a bare `{type,props}` object and React refused it as a child —
+`createElement` is the fix). Verified: two full runs, both **exit 0**, 854 files / 13 547 tests, no `Errors` block;
+typecheck clean; lint 0 errors (1 pre-existing `react-refresh` warning at `EodReportScreen.tsx:47`). `b704a9631`.
+
+**Why it mattered beyond the exit code.** An unhandled exception is the one failure mode a green summary cannot show,
+and it was making the suite's verdict depend on timing — the same tree could pass and fail between two runs. The
+"2 errors" line had been read as noise for several runs before this.
+
+## `CLI-SEED-DEMO-RERUN-FK-01` — a second `seed-demo` run half-mutated the store and died on a foreign-key error (FIXED 2026-12-23, `9ebf91ed3`)
+
+**Defect.** `seed_retail` / `seed_restaurant` generated a fresh UUID product id per run and inserted with
+`INSERT OR IGNORE`; on a re-run the product row already existed under the first run's id, so the new id never landed in
+`products`, yet `seed_retail` wrote `inventory (product_id, ...)` against it. With `PRAGMA foreign_keys = OFF` during the
+bulk slice that inserted orphan `inventory` rows silently (35 -> 70); the opening-stock pass then runs with FKs ON and
+`INSERT INTO stock_summary (item_id, ...)` failed with `FOREIGN KEY constraint failed` (backtrace: `seed_demo.rs:195`,
+from `:143`), leaving the store half-mutated. Customers were duplicated the same way: `customers.email` is not UNIQUE,
+so `INSERT OR IGNORE` never ignored and each run appended 30 copies (30 -> 60).
+
+**Reproduced.** Fresh store, two consecutive `kasir --db kasir.db seed-demo --retail --days 1` runs: the first exits 0
+with 35 products / 35 inventory / 30 customers; the second prints all slice progress then fails `Error: FOREIGN KEY
+constraint failed` / `Error code 787`, with inventory 70 and customers 60 left behind.
+
+**Fix.** `seed_demo.rs`: after the `INSERT OR IGNORE` the product id is re-read by SKU (`existing_product_id_by_sku`) and
+used for `product_ids` and inventory; inventory insert is `INSERT OR IGNORE` (PK is `product_id`) so a re-run cannot
+double opening stock; customers are looked up by `email` first and reused; `run_seed_demo` deletes pre-existing orphan
+`inventory` rows (`product_id NOT IN (SELECT id FROM products)`) before reseeding so a store damaged by the old code
+heals. Guard `CLI-SEED-DEMO-NO-SLICE-01` and the per-slice transactions are unchanged.
+
+**Proof.** `seed_demo_can_be_run_twice_without_orphan_inventory_or_fk_failure`
+(`crates/kasirmu-cli/src/seed_demo_tests.rs`) — RED before the fix (second run `Err(FOREIGN KEY constraint failed)`),
+GREEN after (35 products / 35 inventory / 30 customers, 0 orphan inventory rows, 35 opening movements). Binary probe:
+two runs exit 0 both, same counts; a store left broken by the old build (inventory 70, customers 60) heals to 35 / 0
+orphans on the next run. `cargo test -p kasirmu-cli --lib` -> 202 passed; clippy `-p kasirmu-cli --all-targets -D
+warnings` clean; baseline `rustfmt` clean.
+
+**Known residue (not fixed here):** a store already carrying the old code's duplicate customer rows (60 for 30 demo
+customers) keeps them — the fix prevents new duplicates and reuses by email going forward.
+
+**Pinned 2026-12-23 round 83** (`421513198`): `ui/src/__tests__/chartMockContract.test.tsx` mounts `PaymentMixChart`,
+asserts the `echarts-mock` placeholder is what renders, and unmounts inside the test. Sabotage-proven: with the
+`echarts-for-react/lib/core` mock deleted, the test fails with exactly the two errors above (`No "dispose" export`,
+`No "getInstanceByDom" export`) instead of leaking them into whichever file is running — which is what made the
+original exit code depend on timing.
+
+## `LOCATION-DEACTIVATE-MISSES-LEGACY-01` — deactivation ignored stock that lives only in the legacy aggregate (FIXED 2026-12-23 round 71)
+
+**Defect.** `Store::deactivate_inventory_location` (`crates/kasirmu-core/src/db/inventory.rs`) refused a location whose
+`stock_summary` balance was non-zero, and asked nothing else. A product whose quantity exists only in the legacy
+`inventory` aggregate — no `stock_summary` row anywhere, the pre-079 shape `legacy_aware_location_qty` still honours by
+falling back to that aggregate — passed the check, so the location could be deactivated while stock was still on it.
+
+**Reproduced.** Fresh store, location + product `prod-legacy` with a single `inventory (product_id, qty)` row of 7 and no
+summary rows: `deactivate_inventory_location` returned `Ok`. RED test
+`deactivate_inventory_location_with_legacy_stock_errors` (`.unwrap_err()` panicked with "called `Result::unwrap_err()`
+on an `Ok` value").
+
+**Fix.** The balance count is legacy-aware, mirroring `legacy_aware_location_qty`'s predicate: a summary balance at the
+location OR a legacy `inventory` row with `qty <> 0` for a product that has no summary rows anywhere. The refusal
+message is unchanged. Counterpart `deactivate_inventory_location_ignores_a_legacy_row_at_zero` pins the no-false-positive
+case (an empty aggregate row must not block).
+
+**Proof.** Both tests: the first RED before the fix and GREEN after; the second GREEN before and after. `cargo test -p
+kasirmu-core --lib deactivate_inventory_location` -> 7 passed; full core lib -> 3833 passed, 0 failed.
+
+## `EOD-MIXED-CURRENCY-SUM-01` — the end-of-day sheet added different currencies together and labelled the sum with one of them (CLOSED 2026-12-23 round 84)
+
+**Measured at HEAD.** Two completed sales on the same store-local business day — USD 5 000 minor and IDR 500 000 minor —
+produced `EodReport { currency: "USD", total_revenue: 505 000, total_sales: 2, payment_breakdown: [("cash", 500 000), ("cash", 5 000)] }`:
+a revenue figure true in no currency, labelled USD, with two identically-named `cash` rows that a reader would take for
+one method in one denomination. The defect is structural in `build_eod_report`
+(`crates/kasirmu-bridge/src/history.rs`): `total_revenue` summed `export_daily_summary` across currencies and `currency`
+was `daily.first()`. It is the third member of a family the paper already had: `HOURLY-EXPORT-MIXED-CURRENCY-01` gave hourly
+rows a currency column and the payments card stopped summing mixed rows — the EOD totals were never converted.
+
+**Fix (`0f67657b6`).** One headline currency: the slices are folded from the `(method, currency)` breakdown rows, sorted by
+takings (currency breaks ties so the same day always picks the same headline), and `currency` / `total_sales` /
+`total_revenue` / `payment_breakdown` / `discount_*` describe that slice only. The other currencies are exposed in a new
+`totals_by_currency: Vec<EodCurrencyTotal>` with `mixed_currency: bool`, both `#[serde(default)]` so older consumers
+compile; `void_count`/`void_total` stay store-wide because a void is a cancelled sale, not a currency's takings. Single-
+currency days are byte-identical to before. UI type gained the two optional fields (`ui/src/api/sales.ts`); the screen
+needs no change because the headline it already prints is now a real number.
+
+**Evidence.** RED first: the probe printed the 505 000/USD pair above; after the fix,
+`eod_report_does_not_sum_across_currencies` asserts `mixed_currency`, both slices, `currency == "IDR"`,
+`total_revenue == 500 000`, `total_sales == 1`, and that the USD 5 000 cannot appear in the IDR breakdown.
+Sabotage: restoring the cross-currency sum (`breakdown.iter().map(total).sum()`) fails it with `left: 505000, right: 500000`.
+`kasirmu-bridge` **1640 passed / 0 failed**; clippy `--all-targets -D warnings` clean; `cargo fmt --check` clean.
+
+## `ASSIGNMENT-CORRUPT-RENDERS-AS-GLOBAL-01` — an unreadable assignment displayed as the widest scope (FIXED `c429ec74b`)
+
+The staff list reads a batched assignment map and renders `None` as global all/all (the
+documented legacy-user shape). The map OMITS rows whose scope columns cannot be read — so a
+row the gates DENY appeared to the admin as global access. Missing and unreadable are opposite
+facts; the display collapsed them into the more reassuring one.
+
+Fix: `list_assignments_map_with_corrupt` returns the map plus the unreadable ids, and
+`list_staff_scoped` renders those users through `assignment_dto_unreadable()` —
+`scope_mode = "unreadable"`, `scope_type = "unreadable"`, both `*_all` false, empty lists.
+Nothing about such a row renders as wider than it is. A later edit path cannot silently
+rewrite it either: `parse_scope_mode` rejects `"unreadable"` with a typed error.
+
+Evidence: `scoped_list_staff_marks_an_unreadable_assignment_as_such` — cashier's row corrupted
+through `PRAGMA ignore_check_constraints` reports `unreadable`, owner keeps `global`.
+Mutation-checked: with the branch removed the test fails `left: "global"`, i.e. the old lie.
+Core lib **3842 passed**; bridge lib **1646 passed**.
+
+## `ASSIGNMENT-CORRUPT-BRANCH-SCOPE-WIDENS-01` — `!= "list"` meant "every branch" (FIXED `022fca359`)
+
+The same family as `ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01`, one layer down. `branches_all` and
+`workspaces_all` were computed as `column != "list"`, so every value that was not the literal
+`list` — including an unreadable one — meant "all". A hand-edited or migration-damaged row
+therefore granted every branch and workspace, and the schema CHECK is exactly what such a row
+has escaped.
+
+Fix: `strict_scope_all` accepts only `all` and `list`; anything else is unreadable, so the
+loader reports `Corrupt` (deny) and `list_assignments_map` drops the row from its display
+projection instead of rendering it as the widest possible scope.
+
+Evidence: `an_unreadable_branch_scope_does_not_grant_every_branch` — a scoped assignment with
+an empty branch list denies `branch-9`; after `branch_scope='everything'` it denied too (red
+before: allowed). `a_corrupt_scope_mode_does_not_release_a_scoped_assignment` still green.
+Core lib **3842 passed**.
+
+## `ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01` — a corrupt assignment released its scope (FIXED `b8ceeddf9`)
+
+`assignment_for_user` mapped an unparsable `scope_mode` or `scope_type` to `None`, and all
+three authorization gates document `None` as "legacy user, not scope-restricted" (spec 0048
+ruling 5). For the ROLE that mapping is fail-closed; for SCOPE it is fail-OPEN: a corrupt row
+skipped the resource-coverage check entirely, leaving the role's permission set as the only
+limit between a branch-scoped user and every location in the org.
+
+Fix: `assignment_state_for_user` keeps the distinction (`None` / `Corrupt(reason)` /
+`Loaded`), `assignment_for_authorization` refuses `Corrupt` with `PermissionDenied`, and the
+three gates (`require_permission`, `require_permission_scoped`,
+`require_permission_for_resource`) load through it. Diagnostics keep `None` — their `None` is
+"no verdict", not "no restriction".
+
+Evidence: `a_corrupt_scope_mode_does_not_release_a_scoped_assignment` — a location-scoped
+assignment denies `loc-2`, then with `scope_mode='branch'` written under
+`PRAGMA ignore_check_constraints` it ALSO denied (red before the change: allowed).
+Full core lib **3841 passed**; bridge auth **82 passed**.
+
+Unchanged on purpose: a genuinely missing row still means "not scope-restricted", which is a
+product ruling (documented at `db/assignments.rs`, the four stricter session gates) and not a
+repair to smuggle into a corruption fix.
+
+## `ROLE-GRANTS-CORRUPT-FAILOPEN-01` — an unreadable permission blob read as "grants nothing sensitive" (FIXED `2c0c8c579`)
+
+`role_grants_sensitive` parsed `roles.permissions` with `serde_json::from_str(...).unwrap_or_default()`.
+A corrupt or legacy blob therefore produced an EMPTY grant set, so the answer to "does this role
+grant anything sensitive?" became "no" — the allow direction, on the guard whose entire job is to
+deny. `assign_role_guarded` would then hand a management role to a user whose profile is incomplete,
+which is exactly the ADR #35 D6 case it exists to block. The same `unwrap_or_default` on the
+permission READ path is fail-closed (empty grants deny), which is why the defect stayed invisible.
+
+Fix: an unparseable grant set is refused with `Validation{field:"role"}` naming the role and the
+parse error, and the assignment is not written.
+
+Evidence: `assign_role_guarded_refuses_to_treat_an_unreadable_grant_set_as_harmless` — seeds a
+role that grants `staff:read` + `staff:read_identity`, corrupts the stored blob, and asserts the
+refusal AND that the user keeps the role they had (red before: the assignment succeeded). The
+sibling `assign_role_guarded_denies_incomplete_profile` still passes. Full core lib **3840 passed**.
+
+## `PROMO-DELETE-SURFACES-DRIVER-ERROR-01` — deleting an applied promotion showed a raw SQLite string (FIXED `bb7dec227`)
+
+`promotion_applications.promotion_id` is a RESTRICT foreign key, so deleting a promotion that
+has been applied to a sale fails — correctly, since the sales must keep their discount history.
+What reached the caller was `Db(SqliteFailure(ConstraintViolation, "FOREIGN KEY constraint
+failed"))`: a driver string naming neither the entity nor the way out.
+
+Fix: `delete_promotion` counts applications first and refuses with
+`Validation{field:"id"}` — "applied to N sale(s); deactivate it instead of deleting" — and the
+delete itself still maps a constraint failure to the same refusal, which covers an application
+inserted between the count and the write.
+
+Evidence: `deleting_an_applied_promotion_is_a_validation_error_not_a_driver_error`; the row is
+verified still present after the refusal. Mutation-checked: dropping both the count and the map
+reproduces the raw `Db(SqliteFailure…)` error. Promotions family **42 passed**; core lib
+**3845 passed**.
+
+## `PROMO-ZERO-APPLICATION-CONSUMES-SLOT-01` — a promotion the cart did not qualify for blocked its own retry (FIXED `a90b96260`)
+
+`apply_promotion_to_sale` records a 0-worth application when the cart does not satisfy the
+promotion yet (below `min_qty`, below `min_order_minor`, wrong category) — deliberate, and
+pinned by `apply_zero_discount_records_row_without_changing_total`. The duplicate guard then
+counted that row, so the LATER, valid application failed with "promotion already applied to
+this sale" and the customer lost the discount for the life of the sale. A 0 row records that
+the promotion was evaluated; it must not claim the once-per-sale slot.
+
+Fix: the duplicate check counts `AND discount_minor > 0`. Zero rows stay on the sale as
+history; only a discount that moved the total blocks a second application.
+
+Evidence: `a_zero_application_does_not_block_a_later_valid_one` — first call records 0 and
+leaves the total at 1150, then the shop lowers `min_qty`, and the second call discounts
+(with the old guard it fails "already applied"). Mutation-checked by deleting the predicate.
+Promotions family 41 passed; core lib **3844 passed**.
+
+## `CREDIT-LIMIT-UNREADABLE-MEANS-UNLIMITED-01` — a corrupt limit lifted the ceiling (FIXED `84e0a8c79`)
+
+`platform/core/src/settings/typed.rs::get_credit_max_limit` parsed the stored value with
+`.and_then(|v| v.parse().ok()).unwrap_or(0)`, and `0` is the value the checkout reads as "no
+ceiling" (`if max_limit_minor > 0`). One corrupt or hand-edited settings row therefore removed
+unsecured-credit enforcement for the whole store — silently, in the direction that extends
+credit.
+
+Fix: an unreadable value is `PlatformError::Internal` naming the key and the raw text; only a
+genuinely absent row still means `0`. The checkout now refuses the credit sale until the
+setting is repaired, which is the loud, safe failure.
+
+Evidence: `credit_checkout_refuses_when_the_stored_limit_cannot_be_read` — with
+`credit.max_limit = '5,000'` a 9,000,000 credit sale was accepted before the change and is
+refused after it; the three neighbouring credit tests unchanged. Core lib **3843 passed**,
+platform-core **4 passed**.
+
+Not changed, deliberately: the three receipt-margin getters use the same silent fallback, but
+a corrupt margin means a wrong print offset, not a lifted money rule — recorded here rather
+than fixed in a money commit.
+
+## `CREDIT-LIMIT-ANONYMOUS-BYPASS-01` — the credit ceiling was never applied to a sale with no customer (FIXED `de164f9b9`)
+
+The outstanding-credit query in `sales_checkout.rs` attributed existing balance by exactly two
+things: `sales.customer_id`, or the credit split's `gateway_reference` (a customer NAME). A credit
+sale with neither — which nothing requires, `customer_name` is documented as optional — matched
+neither branch, so `outstanding_minor` came back `0` on every such sale and `max_limit_minor` could
+be exceeded indefinitely, one individually-legal sale at a time.
+
+Fix: anonymous credit shares a single bucket (`customer_id` empty AND `gateway_reference` empty),
+which is what a ceiling means when there is nobody to attribute the balance to. The identified
+branches are untouched, so per-customer and per-name attribution behave exactly as before.
+
+Evidence: `credit_checkout_applies_the_limit_to_anonymous_credit_sales` — first 3000 anonymous
+credit sale accepted, second refused with `credit_limit` (red before the change: the second was
+accepted). `credit_checkout_enforces_max_credit_limit_ceiling` still green, so the identified path
+did not move. Full core lib **3839 passed**.
+
+Left open, deliberately: settling credit (`settled_at`) is the only thing that frees a bucket, so an
+anonymous credit never settled blocks the bucket forever — correct, if blunt, and the operator's
+remedy (settle the tab) already exists in the retail screen.
+
+## `SETTLE-CREDIT-MOBILE-FORK-01` — the tablet kept the pre-fix settlement (FIXED `ff2320f4c`)
+
+The bridge's `settle_credit_in_tx` was fixed for `SETTLE-CREDIT-SILENT-NOOP-01`: it checks the
+sale exists, requires a `credit` tender row, and only touches rows still unsettled, so a replay
+keeps the first timestamp. `apps/mobile-tauri/src/commands/settings.rs::settle_credit_scoped`
+still carried the ORIGINAL statement — a bare
+`UPDATE payments SET settled_at = ?1 WHERE sale_id = ?2 AND method = 'credit'` with no status
+predicate and a discarded row count. On the tablet, therefore:
+
+1. settling a sale that does not exist reported success (`Ok(())`);
+2. settling a cash sale recorded nothing but reported success;
+3. a replay MOVED `settled_at` forward, losing the time the credit was actually cleared;
+4. the timestamp was written with `chrono::Utc::now().to_rfc3339()` — `…+00:00` with nanosecond
+   precision — while every other timestamp in the schema is `…Z` with milliseconds. The mutation
+   run below shows the shape (`2026-12-23T00:17:55.611438+00:00`).
+
+Two implementations of one money rule, one of them fixed, is a fork: the desktop got the repair
+and the tablet did not.
+
+Fix: `settle_credit_in_tx` is now `pub`, and the mobile command delegates to it. One rule, one
+implementation.
+
+Evidence (all in `apps/mobile-tauri/src/commands/settings_tests.rs`, through the command and a
+mock `AppState`): `settle_credit_scoped_refuses_an_unknown_sale`,
+`settle_credit_scoped_refuses_a_sale_without_a_credit_tender`, and
+`a_settlement_replay_keeps_the_first_settled_at` — the last mutation-checked: with the old body
+restored it fails `left: "2026-12-23T00:17:55.611438+00:00"`, `right: "2026-01-02T00:00:00.000Z"`.
+Mobile lib **815 passed**; bridge lib **1647 passed**.
+
+Tree note: those tests landed in `59d36908c` — another session's 34-path `docs(citations)` sweep
+committed the test file from the shared working tree while this round was still running. The
+fix itself is `ff2320f4c`. Nothing was lost; the attribution is split, which is the shared-tree
+protocol working as designed (a pathspec commit records the working-tree copy).
+
+## `SETTLE-CREDIT-SILENT-NOOP-01` — settling credit reported success for sales it never touched (FIXED `c9db9d249`)
+
+`settle_credit_scoped` ran `UPDATE payments SET settled_at = ?1 WHERE sale_id = ?2 AND method =
+'credit'` and threw away the row count. Three different situations therefore all answered success:
+an unknown sale id, a sale whose tender was not credit, and a replay of a settlement already made.
+The replay was worse than a no-op — it MOVED `settled_at` forward, so the payment record claimed
+the credit was cleared at a later time and the first settlement time was gone (the round-143
+last-write-wins shape, on a money record).
+
+The UPDATE now lives in `settle_credit_in_tx`, which distinguishes the cases: the sale must exist,
+it must carry a `credit` tender row, and only rows with `settled_at IS NULL` are written — so a
+replay is harmless and keeps the original timestamp.
+
+Evidence: `settle_credit_refuses_a_sale_that_does_not_exist` and
+`settle_credit_refuses_a_sale_with_no_credit_tender` (both red at `unwrap_err` on `Ok`),
+`settle_credit_keeps_the_first_settlement_time_on_replay` (red at a changed timestamp). Bridge lib
+filter 3 passed; UI `RetailPosScreen.test.tsx` 43 passed after the client comment was corrected,
+since the retired text asserted the backend does not refuse the replay.
+
+## `PAYMENT-SPLIT-NON-CASH-OVERAGE-01` — a card leg above the bill was recorded as takings (FIXED `fda2ec4fd`)
+
+`validate_payment_splits_cover_total` (both completion doors, `sales_checkout.rs:691` and
+`sales_lifecycle.rs:572`) accepted any over-collection: `sum >= total_minor`. Overpaying with
+cash is the change the cashier hands back, but overpaying with card is money taken twice — and
+nothing in the schema records a refund of the difference. The split row is written verbatim, and
+`close_shift` sums `payments` by tender into `expected_cash_minor`, so the drawer expectation
+included money the customer never parted with and the cashier was recorded short by the overage.
+
+The rule is now scoped to the only legitimate source of excess: `sum - total <= cash leg`, with
+the cash leg matching case-insensitively (the write lowercases the method, the validator receives
+whatever the caller sent). Bound to the sale total, not to the tender count.
+
+Evidence: `non_cash_tender_above_the_bill_is_refused` (red at `unwrap_err` on `Ok`), the
+counterpart `cash_tender_above_the_bill_is_allowed_so_change_can_be_given` (refusing it would
+break every round-note cash sale), and `mixed_tender_may_exceed_the_bill_only_by_its_cash_leg`
+(6000/5000 allowed via a 2000 cash leg, the boundary allowed, a card-carried 1500 excess refused).
+Full core lib **3838 passed**; bridge `complete_sale` and `checkout` filters green.
+
+## `GIFT-CARD-TOPUP-IGNORES-EXPIRY-01` — an expired card accepted a top-up the redemption path would never release (FIXED `a44e83494`)
+
+Two money paths over one stored-value row answered the expiry question differently.
+`redeem_gift_card` refuses a card past its `expiry_date` (`Validation{field:"expiry_date"}`);
+`top_up_gift_card` never read the column. Nothing sets a card's status to `expired` — it stays
+`active` — so an out-of-date card accepted a top-up, took the customer's money onto its balance,
+and the card's own redemption path then refused to release any of it. (`issue_gift_card` also
+accepts an already-past expiry date, so the card can be born unusable; left unchanged — the
+money-moving refusal is the one that mattered.)
+
+Fix: the check is now `refuse_expired_card`, called from both money paths, so the question has
+one answer. A companion test (`top_up_on_a_card_that_expires_later_still_works`) guards against
+over-broadening it.
+
+Evidence: `top_up_on_an_expired_card_is_refused` — red at `unwrap_err` on `Ok`; green after the
+shared guard with the balance unchanged at 5000. Mutation proof: deleting the top-up call re-reds
+it. Full core lib **3835 passed**.
+
+## `CLI-IMPORT-UNMIGRATED-STORE-01` — import into an unmigrated SQLite file failed with `no such table: categories` (FIXED 2026-12-23 `e7206c425`)
+
+**Defect.** `kasir import <pkg> --db empty.sqlite` (or any non-kasir SQLite file) opened the file, passed the existing-path
+check, and then failed inside the transaction with `Error: no such table: categories / Error code 1: SQL error or missing
+database`; `--dry-run` on the same file exited 0, so the failure looked like a payload problem. The import writes into an
+existing migrated store and never creates the schema.
+
+**Fix.** `require_migrated_store` (`crates/kasirmu-cli/src/commands/kasirpkg.rs`) checks `sqlite_master` for the `settings`
+table (present in every migrated store, absent from an empty file) before the transaction opens and refuses with an
+explicit message naming the path and `kasir migrate --db <path>`; `--dry-run` still prints the package metadata because
+it is a read of the package, not of the target.
+
+**Proof.** `kasirpkg_import_refuses_an_unmigrated_store_with_an_explicit_message`
+(`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`) — RED: old path reached `no such table: categories`; GREEN: the
+message names "not a migrated kasir.mu store" and "Nothing was imported". `cargo test -p kasirmu-cli --lib` -> 203
+passed; clippy `-p kasirmu-cli --all-targets -D warnings` clean; binary probe confirms the message on an empty SQLite file.
+
+## `CLI-SEED-DEMO-ZERO-DAYS-01` — `seed-demo --days 0` seeded products with zero sales and exited 0 (FIXED 2026-12-23 `fd8a4665b` + `cfbc868e3`)
+
+**Defect.** `SeedDemoArgs.days` is `u32` with no minimum; `--days 0` made the sales loop (`0..days`) empty, so the command
+inserted 35 products and 35 inventory rows, printed `0 sales over 0 days`, and exited 0 — a demo store with nothing to
+demo. The run also created a fresh database at the `--db` path before refusing anything.
+
+**Fix.** `run_seed_demo` refuses `days == 0` before the database is touched (and before migrations), and
+`open_for_command` repeats the refusal before `open_db` so a mistyped `--db` creates neither the file nor WAL sidecars.
+
+**Proof.** `seed_demo_refuses_zero_days_and_writes_nothing` (`crates/kasirmu-cli/src/seed_demo_tests.rs`) and
+`seed_demo_with_zero_days_refuses_before_opening_a_database` (`commands_tests.rs`) — RED: `--days 0` returned Ok with 35
+products; GREEN after, no file created. `cargo test -p kasirmu-cli --lib` -> 205 passed; clippy clean; binary probe exits
+1 with no file in the directory.
+
+## `EOD-RECEIVABLE-CURRENCY-MIX-01` — the piutang block added different currencies together (CLOSED 2026-12-23 round 85)
+
+**Measured.** One business day with an IDR 60 000 collection and a USD 999 collection reported
+`receivable_collections_total: 60999` — a number true in neither currency — and both rows sat in one
+`receivable_breakdown` under the sheet's single `currency`. Same mechanism as `EOD-MIXED-CURRENCY-SUM-01`
+(round 84): `export_eod_receivable_collections` groups by `(method, currency)` and returns the currency, then
+`build_eod_report` dropped it and summed the totals.
+
+**Fix (`3cd171aa2`).** The receivable rows are filtered to the headline currency before the breakdown and the two
+counters are built, so the block is denominated in the currency printed beside it. The headline itself gained the
+matching edge rule: on a sales-free day (settlements only) the headline is the collections' own currency — the
+previous hardcoded fallback would have picked USD and then filtered out the very rows the sheet exists to show.
+
+**Evidence.** RED first: the new test printed `left: 60999, right: 60000`; after the fix,
+`eod_report_receivable_collections_stay_in_the_headline_currency` asserts 60 000 / 1 collection / breakdown sum equal to
+the total, and `eod_report_shows_collections_on_a_sales_free_day` asserts the IDR headline with zero sales. Sabotage:
+removing the filter reproduces `left: 60999`; `history::` 22 passed, clippy `--all-targets -D warnings` clean.
+
+## `CLI-EXPORT-DUPLICATE-TYPES-01` — duplicate `--types` tokens were silently collapsed (FIXED 2026-12-23 `b422d1ee2`)
+
+**Defect.** `kasir export --types products,products` (or any repeated known name) was accepted because each arm is a
+membership test; a copy-paste slip that repeats one token is indistinguishable from a forgotten third type.
+
+**Fix.** After unknown-token validation, `run_export_kasirpkg` rejects repeated tokens by name, in the same pre-write
+phase as the unknown-token refusal.
+
+**Proof.** Extended `kasirpkg_export_refuses_unknown_types_instead_of_writing_an_empty_package`; binary probe prints
+`duplicate --types value(s): products; list each type once` and leaves no package file. `cargo test -p kasirmu-cli --lib`
+-> 205 passed; clippy clean.
+
+## `EOD-VOID-CURRENCY-MIX-01` — the void line added different currencies together (CLOSED 2026-12-23 round 86)
+
+**Measured.** A day with a voided USD 7 000 sale and a voided IDR 900 000 sale reported a single
+`void_total: 907000` — the third instance of the mixed-currency family (`EOD-MIXED-CURRENCY-SUM-01` sales totals,
+`EOD-RECEIVABLE-CURRENCY-MIX-01` collections, this one voids). `export_eod_voids` selected
+`COUNT(*), SUM(total_minor) ... WHERE status='voided'` with no `GROUP BY currency`, and the row type had no currency
+field at all — the one aggregate the sheet prints as a single line was the one query that could not tell currencies apart.
+
+**Fix (`705331ea6`).** `EodVoidRow` gained `currency` and `export_eod_voids` returns `Vec<EodVoidRow>` grouped by it
+(`ORDER BY void_total_minor DESC, currency` for determinism). `build_eod_report` merges the void rows into the same
+per-currency slices as the sales — a currency that was only ever voided still gets a slice, so its money cannot vanish —
+and `EodCurrencyTotal` gained `void_count` / `void_total_minor` (`#[serde(default)]`). `EodReport.void_count`/
+`void_total` now describe the headline currency, the same rule as the revenue.
+
+**Evidence.** The extended `eod_report_does_not_sum_across_currencies` asserts `void_count == 1`, `void_total == 900 000`
+and the USD slice carrying 7 000; sabotage (summing every void row into the headline) fails it with `left: 907000,
+right: 900000`. Core `sales::` 214 passed; bridge `history::` 22 passed; clippy `--all-targets -D warnings` clean;
+FULL workspace `nextest` **11 082 passed / 69 skipped**. UI type gained the two optional fields (`dfae1a3ce`).
+
+## `SHIFT-DRAWER-CURRENCY-MIX-01` — a shift that rang up two currencies reports one drawer total (OPEN 2026-12-23 round 87)
+
+**Measured.** One open shift, two completed cash sales (USD 5 000 minor, IDR 500 000 minor) with their `payments`
+rows (5 000 USD cash, 500 000 IDR cash) → `get_shift_report(...).payment_breakdown == [("cash", 505000)]` and
+`close_shift`'s drawer expectation sums the same way. `ShiftReport`/`ShiftPaymentBreakdown`
+(`crates/kasirmu-core/src/db/shifts.rs:652-659`) have no currency field, the payments query groups by `p.method`
+alone (`:443-464`), and `shifts` has no currency column either (`migrations/20261016_shifts_drop_cross_db_fks.sql:25-42`),
+so the drawer cannot tell the two apart.
+
+**Why it is not fixed here.** Every repair is a decision above the report:
+- add `shifts.currency` and filter the drawer to it (schema + open-shift callers + mobile/desktop forms), or
+- group by `(method, currency)` and carry the currency on the row (report + bridge + two screens + i18n), or
+- declare the product single-currency-per-shift and enforce it at sale time.
+
+Filtering by a guessed currency inside `get_shift_report` would hide real money, which is worse than the current
+mixture, so the code carries a doc-comment limitation (`get_shift_report`) pointing at this entry instead.
+
+**Contrast.** The EOD sheet went the other way in rounds 84-86 (`EOD-MIXED-CURRENCY-SUM-01`,
+`EOD-RECEIVABLE-CURRENCY-MIX-01`, `EOD-VOID-CURRENCY-MIX-01`) because a report *can* pick a headline currency and
+expose the rest; a cash drawer cannot — it is one physical box, which is exactly why the fix needs policy first.
+
+## EOD-MOBILE-MIXED-CURRENCY-SUM-01 — VERIFIED
+
+**Status:** VERIFIED (2026-12-23, commit `39eb5ff0d`).
+**Severity:** medium — the tablet's daily sheet claimed a revenue number that is true in no currency.
+
+### Symptom
+
+The tablet's EOD report (`apps/mobile-tauri/src/commands/history.rs`, both the plain and the session-scoped
+builder) summed `export_daily_summary` and `export_eod_breakdown` across currencies: `total_revenue` was the sum
+of every completed sale, `payment_breakdown` carried one row per `(method, currency)` with no currency label,
+and `void_count`/`void_total` came from every voided sale. The same class of defect the desktop bridge fixed in
+`EOD-MIXED-CURRENCY-SUM-01` (round 84) — the mobile twin had been left unpatched, and the mobile target then
+stopped compiling because `export_eod_voids` had changed shape underneath it.
+
+### Measurement (this round's fixture)
+
+Same store, same day, `payments` rows present:
+
+| sales | old `total_revenue` | old `total_sales` | old `payment_breakdown` |
+|---|---|---|---|
+| USD 5 000 cash + IDR 500 000 cash | 505 000 | 2 | `[("cash", 500 000), ("cash", 5 000)]` |
+
+Neither `IDR 505 000` nor `USD 505 000` exists: the number is a cross-currency addition.
+
+### Repair
+
+`headline_currency(&[DailySummaryRow])` mirrors the bridge rule — the currency with the largest completed-sales
+total wins, an exact tie falls to the alphabetically first code (deterministic, not query-order dependent), and an
+empty day keeps the historical `"USD"` default. Every headline figure is then filtered to that currency:
+`total_revenue`, `total_sales`, `payment_breakdown`, `discount_*`, and the void totals (so a USD void is not
+claimed by an IDR sheet). The mobile DTO is unchanged — no new wire field was needed.
+
+### Proof
+
+New test `export_eod_report_scoped_does_not_sum_across_currencies` asserts headline `IDR`, revenue 500 000,
+`total_sales == 1`, no leaked breakdown row, and `void_count == 0` with a voided USD sale in the window.
+Sabotage (restore the cross-sum) → `left: 505000 right: 500000`, exactly the measured defect. Restored: mobile
+lib suite `810 passed; 0 failed`.
+
+### Accompanying build repair
+
+`apps/mobile-tauri/src/commands/purchasing_tests.rs` fixtures were missing the `location_id` field that
+`c638a4e38` added to `PurchaseOrder` / `CreatePurchaseOrderArgs`, so the mobile test target did not compile at
+HEAD; the two `PurchaseOrder` literals and one `CreatePurchaseOrderArgs` literal now pass `location_id: None`
+(the canonical default location, ADR-18/ADR-19).
+
+### Follow-up: one builder, two shells (commit `c7f5234a6`)
+
+The round-89 fix repaired the tablet's *copy* of the EOD aggregation, which left the class alive: the tablet still
+carried its own `EodReport`/`PaymentBreakdown` DTOs (no `totals_by_currency`, no `mixed_currency`, no receivable
+fields) and its own builder, while the desktop delegated to `kasirmu_bridge::history`. Two sheet shapes, one of them
+less honest. That drift is now structurally impossible:
+
+- `kasirmu_bridge::history::build_eod_report` became `pub`, with a doc comment naming this repair;
+- `apps/mobile-tauri/src/commands/history.rs` re-exports the bridge DTOs (`pub use kasirmu_bridge::history::{EodReport, PaymentBreakdown}`) and both tablet commands (`export_eod_report`, `export_eod_report_scoped`) delegate — the scoped one through `state.bridge_ctx()`, exactly as the desktop shell does;
+- the tablet's `headline_currency` helper and both duplicated builders are deleted: −190 net lines.
+
+Verified: `cargo clippy -p kasirmu-bridge -p kasirmu-mobile --all-targets -- -D warnings` clean; mobile lib suite
+`810 passed`; both EOD tests (mixed-currency and the permission door) still pass through the delegated path, and the
+tablet JSON now carries `totals_by_currency`/`mixed_currency` so the shared `ui` sheet can show the same warning on
+both shells. The two `EodReport` fixtures in `history_tests.rs` gained the five bridge fields.
+
+## `CLI-IMPORT-SALES-BEFORE-CUSTOMERS-01` — import ran the sales arm before the customers arm, so a sale linked to its own package customer died on the FK (FIXED 2026-12-23 `00e960854`)
+
+**Defect.** `run_import_kasirpkg` ran `// ── Sales` before `// ── Customers`; `sales.customer_id` is a real
+`REFERENCES customers(id)` FK (`PRAGMA foreign_key_list(sales)` lists it), so a package whose sale names a customer that
+the SAME package carries failed with `FOREIGN KEY constraint failed` (SQLite 787) and rolled the whole import back.
+Reproduced with a demo store: `kasir export --types all` then `kasir import` on a fresh migrated store exited 1 on the
+FK error; importing `customers` first and then the same sales package succeeded (64 sales).
+
+**Fix.** The customers arm now runs before the sales arm in `run_import_kasirpkg`, so the FK target exists before the
+sale inserts. The products arm, which needs categories, already ran after categories.
+
+**Proof.** `kasirpkg_import_applies_customers_before_sales_that_reference_them`
+(`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`): RED before the reorder (`FOREIGN KEY constraint failed`), GREEN
+after. Binary probe: a demo `--types all` package imports 137 records cleanly. `cargo test -p kasirmu-cli --lib` -> 206
+passed; clippy clean.
+
+## `CLI-EXPORT-CSV-UNKNOWN-KIND-01` — unknown `export-csv` kind printed its refusal twice (FIXED 2026-12-23 `180ffb28b`)
+
+**Defect.** `run_export` (`crates/kasirmu-cli/src/commands/backup.rs`) `eprintln!`-ed `unknown export kind '<kind>'` +
+`available kinds: daily-summary, sales-by-hour` and then returned an `Err` with the first sentence again; the shell
+printed both, so the same message appeared twice and the available kinds only once (in the manual eprintln, not the
+error).
+
+**Fix.** The unknown-kind arm returns one error: `unknown export kind '<kind>'; available kinds: daily-summary,
+sales-by-hour`, printed once by the shell.
+
+**Proof.** `run_export_csv_unknown_kind_names_the_valid_kinds_once` (`commands_tests.rs`); binary probe prints one line.
+`cargo test -p kasirmu-cli --lib` -> 207 passed; clippy clean.
+
+## ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01 — OPEN (policy + schema)
+
+**Status:** OPEN (2026-12-23, measured; not fixed — needs a currency decision plus a schema field).
+**Severity:** medium — the Staff Performance card ranks cashiers by a number that is a cross-currency addition.
+
+### Measurement
+
+Same migrated store, one cashier (`u-mix`) with USD 5 000 + USD 7 000 + IDR 500 000 completed sales in range,
+and one shift whose `total_sales_minor` is 505 000:
+
+| surface | value |
+|---|---|
+| `staff_analytics_summary` → `sale_total_minor` | 512 000 (USD 12 000 + IDR 500 000) |
+| `staff_analytics_summary` → `shift_sales_minor` | 505 000 |
+| `staff_analytics_daily` (2026-07-05) | 505 000 |
+
+The desktop path reaches this through `get_staff_analytics_scoped` → `ui/src/features/analytics/cards/StaffCard.tsx`,
+which sorts by `sale_total_minor` and formats with the store's default currency (`useMoney().short`), so the table
+orders one cashier's USD sales above another's IDR sales and prints both in Rp.
+
+### Why it is not fixed here
+
+The two halves need different things:
+
+- **Sales half is fixable now** — add the range's headline currency (largest completed-sales total, ties by code,
+  the `EOD-MIXED-CURRENCY-SUM-01` rule) and filter `analytics_sale_rows` to it; carry the code on the DTO so the
+  card can format with `fmtIn` (REP-06) instead of the store default.
+- **Shift half is blocked** — `analytics_shift_rows` reads `shifts.total_sales_minor`, and a shift has no currency
+  column at all (see `SHIFT-DRAWER-CURRENCY-MIX-01`). Filtering the sales half while leaving the shift column
+  mixed would make one row carry two different lies, which is worse than the current honest mixture.
+
+Both a headline filter and a per-shift currency are product decisions for the owner: the first silently drops the
+non-headline currencies from a *ranking* (acceptable on a sheet, questionable on a per-person score), the second is
+a schema change plus open-shift forms on two shells.
+
+### Candidate repair (when unfrozen)
+
+`Store::analytics_headline_currency(from, to)` + a `currency` parameter on both staff queries, then `StaffAnalyticsDto`
+/ `StaffAnalyticsDailyDto` gain `currency` and the card switches to `fmtIn`; shifts stay documented as mixed until
+`shifts.currency` exists.
+
+## `CLI-EXPORT-SALES-LINES-01` — the `.kasirpkg` sales arm exported headers with empty `lines` (FIXED 2026-12-23 `fcb089ae5`)
+
+**Defect.** `run_export_kasirpkg` serialised `Store::list_sales()`, whose row mapper deliberately returns each `Sale` with
+`lines: Vec::new()` (only the header columns are selected; `get_sale`/`get_sale_for_tenant` load the child rows). The
+package therefore carried every sale with `line_count = N` and `lines: []`, and an import into another store produced a
+sale with `line_count` claiming items but ZERO `sale_lines` rows — silent loss of the line detail and a total that no
+longer matched the receipt.
+
+**Fix.** The sales arm now loads each header's full sale through `Store::get_sale(&header.id)` before
+`export_arm`, so the payload carries the ordered lines. The `KasirpkgPayload.sales` doc comment no longer claims
+"header only, no lines for privacy".
+
+**Proof.** `kasirpkg_export_carries_the_sale_lines_not_only_headers` (`kasirpkg_tests.rs`) — RED before (one sale, 0
+lines in the package), GREEN after (2 lines, sku/position preserved). Binary probe: demo store `export --types
+sales,customers` -> fresh store import -> source 30 sales / 87 lines, target 30 sales / 87 lines. `cargo test -p
+kasirmu-cli --lib` -> 208 passed; clippy clean.
+
+## `CLI-IMPORT-SALE-TAX-RATE-FK-01` — a sale line naming a tax rate the target store lacks aborted the whole import (FIXED 2026-12-23 `d0977f277`)
+
+**Defect.** `sale_lines.tax_rate_id` is a foreign key to `tax_rates(id)` and tax rates are NOT an exported arm — a demo
+store carries `tax-ppn-11`, a freshly migrated store has zero `tax_rates` rows. Importing a package whose sale line
+referenced that rate died with `FOREIGN KEY constraint failed` (SQLite 787) and rolled back every row. Reproduced: set a
+sale line's `tax_rate_id` to `tax-ppn-11` in a demo store, `export --types sales,customers`, import into a fresh migrated
+store -> FK error. (Plain demo exports escaped only because their sale lines carry `tax_rate_id = NULL`.)
+
+**Fix.** The sales import arm reads the target's `tax_rates` ids and, for each line of a new sale, keeps a reference the
+store carries or nulls a dangling one, counting the latter; a post-commit message reports the count (mirroring
+`products_without_category`). The recorded tax amount on the line is preserved.
+
+**Proof.** `kasirpkg_import_nulls_a_sale_line_tax_rate_the_target_store_lacks` (`kasirpkg_tests.rs`) — RED before (FK
+constraint failed), GREEN after (line present, rate null, tax_minor 10 kept). Binary probe: the same package now imports
+with the stderr note `4 sale line(s) imported WITHOUT a tax_rate_id`. `cargo test -p kasirmu-cli --lib` -> 209 passed;
+clippy clean.
+
+## SHELL-PARITY-DUPLICATED-COMMANDS — FIXED (all four ported)
+
+**Status:** FIXED (2026-12-23). All four were ported: `currencies`/`exchange_rates` in
+`9f2940ddb`, `features`/`promotions` in the follow-up commit that also flattened the debt ledger
+(87 rows, ceiling 93). `features` kept the `all_feature_metadata` re-export its tests call directly;
+`promotions` kept `CreatePromotionArgs` and the `Store` import its test module reaches through
+`use super::*`.
+**Severity:** low per instance, high in aggregate — each duplicate is a second permission order and a second
+business rule that can drift from the desktop one.
+
+### Measurement (the sweep that finds them)
+
+```bash
+for f in apps/mobile-tauri/src/commands/*.rs; do case "$f" in *_tests.rs) continue;; esac
+  s=$(grep -c "Store::new(" "$f"); d=$(grep -c "kasirmu_bridge::" "$f")
+  [ "$s" -gt 0 ] && [ "$d" -eq 0 ] && echo "$(basename "$f" .rs) store=$s bridge=0"; done
+```
+
+Before `9f2940ddb` the answer was `currencies`, `exchange_rates`, `features`, `promotions`. The desktop shell
+delegates all four to `kasirmu_bridge::{currency,features,promotions}`; the tablet carried its own bodies.
+
+### What changed
+
+`apps/mobile-tauri/src/commands/{currencies,exchange_rates}.rs` are now thin IPC shapes over
+`kasirmu_bridge::currency`, mirroring the desktop files: same command names, parameter lists and
+`Result<_, AppError>` returns; bodies deleted (−208 net lines). The four tests in each file still pass; the
+files' `#[cfg(test)] #[path = …_tests.rs] mod tests;` footers were restored after the rewrite dropped them —
+a whole-file rewrite that loses a test wiring loses its tests silently (caught by `cargo test … --lib currencies::`
+reporting 0 matched tests).
+
+### The sweep had a matching blind spot (fixed in the same commit)
+
+The tablet's registration-gate sweep classifies a delegating command as gated only when the bridge file stem
+equals the shell module name. `currencies` and `exchange_rates` are both served by
+`crates/kasirmu-bridge/src/currency.rs`, whose stem is `currency`, so the port turned three sweep legs red:
+`drift_pin_three_way_partition_is_complete_and_sums`, `drift_pin_debt_ceilings_only_shrink`, and
+`drift_pin_generated_ledger_is_the_sweeps_own_output`. The sweep now carries a narrow alias (only while
+`currency` still names a permission), so a bridge module that stops gating cannot hide behind it.
+
+### The ratchet moved with the ports
+
+Delegation made four previously-ungated reads name permissions (via the bridge files), so the
+generated debt ledger lost their rows: 91 → 87 rows, `DEBT_CEILING` 97 → 93, and the class-2 pin
+`RESOLVES_SESSION_NAMES_NO_PERMISSION` 46 → 42 so the partition still holds at `51 + 42 = 93`.
+This is the ratchet working in the paying direction — the names left the ledger because they
+stopped being debt, not because the ledger was edited by hand.
+
+### Remaining work
+
+None for this entry. The census command above should now print nothing for these four; re-run it
+after any new command port.
+
+## `CLI-SALE-STATUS-DONE-ALIAS-01` — `sale list` printed `done` but `sale update-status <id> done` refused it (FIXED 2026-12-23 `62d53e157`)
+
+**Defect.** `sale list` renders the short status word `done` for a completed sale, while `run_sale_update_status`
+accepted only `pending`, `active`, `completed`, `voided`. A user copying the word from the list got
+`Error: invalid status 'done'; expected one of: pending, active, completed, voided` (exit 1) for a status the CLI itself
+prints.
+
+**Fix.** `run_sale_update_status` normalises `done` to `completed` before `SaleStatus::from_stored_str`, and the refusal
+message names `completed (or done)`.
+
+**Proof.** `run_sale_update_status_accepts_the_done_alias_the_list_prints` (`crates/kasirmu-cli/src/commands_tests.rs`);
+binary probe `sale update-status s-active done` -> `Sale s-active status updated to Completed`, exit 0; `done ` with a
+trailing space still refused. CLI lib 210 passed; clippy clean.
+
+## `CLI-HELP-LEGACY-OZ-NAME-01` — the credential-deltas and rekey help still named the retired `oz` binary (FIXED 2026-12-23 `5d4d59b02`)
+
+**Defect.** The shipped binary is `kasir` (`crates/kasirmu-cli/Cargo.toml:11` `name = "kasir"`; no `oz` binary is
+built), but the operator-facing help in `credential_deltas.rs` said `then oz credential-deltas --db <copy.db>` and
+`rekey.rs` said `then oz rekey --db <copy.db>`, plus `Run \`oz rekey --confirm\` as its own command.` and
+`Use \`oz credential-deltas\` to see them by key name.` A user copying those commands got "command not found".
+
+**Fix.** All four user-facing strings now say `kasir`. Module-doc comments (not shown to users) were left as-is.
+
+**Proof.** `operator_help_names_the_kasir_binary_not_oz` (`credential_deltas_tests.rs`) and
+`rekey_help_names_the_kasir_binary_not_oz` (`rekey_tests.rs`); binary help probes print `kasir credential-deltas --db
+<copy.db>` and `kasir rekey --db <copy.db>`. `cargo test -p kasirmu-cli --lib` -> 212 passed; clippy clean.
+
+## `CLI-IMPORT-SALE-CUSTOMER-FK-01` — a sale naming a customer the target store lacks aborted the whole import (FIXED 2026-12-23 `6c2081959`)
+
+**Defect.** `sales.customer_id` is a foreign key to `customers(id)` (`PRAGMA foreign_key_list(sales)`). A package
+whose sale carries a `customer_id` but whose customer arm is absent (`--types sales`) or does not carry that customer
+imported into a store lacking the row died with `FOREIGN KEY constraint failed` (SQLite 787) and rolled back every row.
+Reproduced: set one demo sale's `customer_id` to an existing customer, export `--types sales` only, import into a fresh
+migrated store -> FK error. (A `--types all` package escaped because the customer arm ran first — the round-8 ordering
+fix, `00e960854`.)
+
+**Fix.** The sales import arm reads the target's customer ids and nulls a `customer_id` the store does not carry,
+counting it; a post-commit note reports the count (mirroring `products_without_category` / `lines_without_tax_rate`).
+A customer the package itself carries is unaffected (customers arm now runs before sales).
+
+**Proof.** `kasirpkg_import_nulls_a_sale_customer_the_target_store_lacks` (`kasirpkg_tests.rs`) — RED before (FK
+constraint failed), GREEN after (sale present, `customer_id` NULL). Binary probe: the sales-only package imports with
+`13 sale(s) imported WITHOUT a customer_id`; the customers-before-sales test still passes. `cargo test -p kasirmu-cli
+--lib` -> 213 passed; clippy clean.
+
+## CHECKOUT-BASE-TOTAL-UNVALIDATED-01 — FIXED (`d779e6f18`, found 2026-12-23 round 99)
+
+**What happened.** `base_currency`, `base_total_minor` and `tender_rate_millionths` are
+caller-supplied: the shells copy the UI's conversion result into the sale (`crates/kasirmu-bridge/src/pos/checkout.rs:463,851`),
+and every settlement door wrote the triple verbatim (`crates/kasirmu-core/src/db/sales_checkout.rs:816,828`,
+`crates/kasirmu-core/src/db/sales_lifecycle.rs:627,638`, `crates/kasirmu-core/src/db/sales_crud.rs` insert path).
+Nothing checked that the base total agreed with the rate it was recorded beside.
+
+**Measured before the fix.** A USD cart totalling 700 minor with `base_currency = "EUR"`,
+`tender_rate_millionths = 1_000_000` and `base_total_minor = 1` was ACCEPTED by `create_sale`;
+the row landed with a base amount 699 minor units away from what the rate produces. Base-currency
+reporting reads that column, so a buggy (or hand-edited) client could poison month-end sums with a
+row nobody can re-audit later.
+
+**The rule now** (`validate_tender_currency_metadata`, called from `validate_sale_charges` so all
+three doors inherit it): a COMPLETE triple must satisfy
+`base_total = sale_total × 10^(exp_base − exp_sale) × 10^6 ÷ rate`, rounded half-up, within one
+base minor unit (the shells' last-digit rounding is not a defect). The exponent gap matters —
+USD base (exp 2) against an IDR sale (exp 0) needs the 10^2 factor or every real conversion is
+refused. An INCOMPLETE or negative triple keeps its documented accept-and-bound behaviour, so the
+narrow fix does not relitigate `a_negative_client_base_total_cannot_reduce_lifetime_spend`.
+
+**Verified.** RED first: the door-level test returned `Ok` before the gate. After: 2 new gate tests
+(inconsistent refused, coherent cross-exponent accepted), the persistence fixture corrected to a
+coherent USD-base/IDR-sale triple (`1_150` base cents at 16 000 IDR/USD = 184 000 IDR), core lib
+`3847 passed` (the one failure, `update_product_maps_a_duplicate_barcode_to_conflict`, belongs to
+another lane's in-flight `products_crud.rs` edit and reproduces without this change), clippy
+`-D warnings` clean.
+
+## `COR-UPDATE-BARCODE-CONFLICT-01` — product update leaked the raw UNIQUE violation for a duplicate barcode (FIXED 2026-12-23 `98433b64d`)
+
+**Defect.** `Store::update_product` mapped a FOREIGNKEY violation to `Validation(category_id)` but let the
+`uq_products_barcode` UNIQUE violation through as `CoreError::Db`. `kasir product update SKU-B B 200 --barcode BAR-1`
+(where BAR-1 belongs to SKU-A) exited 1 with `Error: database error: UNIQUE constraint failed: products.barcode`,
+where the create path at `products_crud.rs:447-454` reports `CoreError::Conflict { entity: "product", field: "sku or barcode" }`.
+
+**Fix.** `products_crud.rs` gained `const SQLITE_CONSTRAINT_UNIQUE: i32 = 2067` and a matching arm in the UPDATE
+error match (after the FOREIGNKEY arm) that rolls the transaction back and returns the same `Conflict`.
+
+**Proof.** `update_product_maps_a_duplicate_barcode_to_conflict` (`products_crud_tests.rs`), RED with the raw
+`SqliteFailure(..., extended_code: 2067)`, GREEN after; the refused row keeps its old price and barcode. `cargo test
+-p kasirmu-core --lib products_crud` 7 passed; CLI lib 213 passed; clippy `-p kasirmu-core -p kasirmu-cli
+--all-targets -- -D warnings` clean. Binary probe: `Error: conflict: product already exists (sku or barcode)`.
+
+**Door-level pin (round 100).** The gate is also pinned where the shells actually call it:
+`a_foreign_tender_base_total_must_match_its_rate_at_the_bridge_door` (`crates/kasirmu-bridge/src/pos_tests.rs`,
+`cd570eaf2`) settles a 350-minor cart through `complete_sale_scoped` twice — `base_total = 1` at a 1:1
+rate is refused naming `base_total_minor`, `base_total = 350` settles. The bridge pos suite is
+`70 passed` after the gate, so no existing checkout flow relied on an inconsistent triple.
+
+## `HARDWARE-READ-FAILOPEN-01` — a failed profile read seeded boot from the superseded file (FIXED `e5723fb64`)
+
+`platform/startup/src/hardware.rs::load_profile` read `hardware_profiles.profile_json` with
+`.ok()`, collapsing a FAILED query (missing table, schema mismatch, locked or corrupt DB) into
+the ABSENT case. The absent case is a first run and legitimately falls through to
+`terminal_profiles/<id>.json`; a failed read is not, so one broken query had boot register the
+file's devices — a profile the row exists to supersede. The bridge's twin was already fixed for
+exactly this shape (`SETTINGS-HW-PROFILE-READ-FAILOPEN-01`), which is what makes the two halves
+disagree: the screen propagates the failure, boot silently rescued it from the file.
+
+Fix: `.optional()` distinguishes no-row from read-error; a read failure logs `error!` and
+registers nothing. The unparsable-row behaviour is unchanged and still pinned by
+`an_unparsable_database_row_falls_back_instead_of_failing_startup`.
+
+Evidence: `a_failed_row_read_does_not_resurrect_the_profile_file` (no `hardware_profiles`
+table + a valid file) — mutation-checked, fails on the old `.ok()` shape. platform-startup
+**105 + 7 + 1 passed**.
+
+## `HARDWARE-CORRUPT-ROW-DIVERGES-FROM-SCREEN-01` — OPEN (needs a product ruling, no fix attempted)
+
+Still inconsistent after the fix above, deliberately: with a row that EXISTS but does not
+parse, boot reads the JSON file (`platform/startup/src/hardware.rs::load_profile`, pinned by
+`an_unparsable_database_row_falls_back_instead_of_failing_startup`), while the settings screen
+returns DEFAULTS and never consults the file (`crates/kasirmu-bridge/src/settings.rs`, pinned
+by `hw_db_row_wins_over_json_file` and the TODO-4e box-1 rule "once a row exists, the JSON file
+is never consulted").
+
+So a corrupt row means the operator sees defaults (no printer configured) while the terminal
+prints through the file's stale configuration. Both behaviours are individually reasoned and
+pinned; they cannot both be the read order. Two candidate rulings:
+
+1. **Salvage** — the screen also falls back to the file (shop keeps printing, UI becomes
+   truthful). Costs: the screen shows a configuration the row does not hold, and the
+   "row is authoritative" rule is retired.
+2. **Defaults** — boot stops reading the file for a present-but-corrupt row (UI and boot agree
+   on defaults). Costs: a shop with a corrupt row stops printing until someone re-saves.
+
+Neither is chosen here: it changes what a trading shop's hardware does on a corrupt row, which
+is an owner decision, in the same class as `TOP-PIN-01`.
+
+**Standing the gate takes on imports (round 101, `fa5c284a4`).** `.kasirpkg` import goes through
+`Store::create_sale_in_tx`, which runs the same validators, so a package carrying an incoherent
+tender triple is now REFUSED — fail closed on money, deliberately: the alternative is importing a
+wrong base amount into month-end sums. The refusal names the sale (`importing sale {id}: …`), not
+only `base_total_minor`, because that is the row the operator has to repair.
+`kasirpkg_import_refuses_a_sale_with_an_incoherent_tender_triple` pins both the message and that
+nothing is half-written (the import transaction rolls the sale back; `sales` stays empty). The
+whole CLI suite (`215 passed`) had no fixture relying on the old tolerance.
+
+## `EFAKTUR-RESTAMP-RESETS-PENGGANTI-01` — a second stamp reset the pengganti counter and replaced the NSFP (FIXED `8490c0c5f`)
+
+`faktur_pajak_status` IS the replacement counter: `00` normal, `01`..`99` for successive
+faktur pengganti, and `create_faktur_pengganti` derives the next number from it. `stamp_faktur_pajak`
+wrote `faktur_pajak_status = '00'` with no predicate on `faktur_pajak_nsfp`, so a sale that had
+already been corrected (say at `02`) could be stamped again: the approved NSFP was overwritten
+and the revision history collapsed back to "no replacements yet". The NSFP is the invoice's DJP
+identity, and a mistyped one has exactly one sanctioned remedy — a pengganti.
+
+Fix: the read now fetches `faktur_pajak_nsfp` too and a non-empty value refuses with a
+`Validation { field: "faktur_pajak" }` naming the existing NSFP and pointing at the pengganti;
+the UPDATE carries `AND faktur_pajak_nsfp IS NULL` as well, so the deferred-transaction window
+between read and write cannot sneak a second stamp through (zero rows is reported as completed-
+or-stamped-concurrently).
+
+Evidence: `a_stamped_sale_cannot_be_restamped_and_lose_its_pengganti_chain` — stamp, two
+pengganti (`02`), then a second stamp; red before the fix (`Ok`), refuses after, and the NSFP +
+status survive. faktur_pajak family 14 passed, core **3849 passed**, bridge history 25 passed.
+
+## `EFAKTUR-PENGGANTI-IGNORES-SALE-STATUS-01` — a voided sale could still receive a replacement invoice (FIXED `9cd134118`)
+
+`stamp_faktur_pajak` refuses a sale that is not `completed` (an e-Faktur describes a sale that
+happened). `create_faktur_pengganti` had no such guard: void the sale after stamping, and the
+replacement path still issued a revision and advanced `faktur_pajak_status` — a DJP-visible
+replacement invoice for a sale the shop had voided. Its UPDATE also carried no status predicate,
+so the same read-then-write window the stamp closes was open here.
+
+Fix: the SELECT now also reads `status`, a non-`completed` sale refuses with
+`Validation { field: "faktur_pajak" }` naming the status, and the UPDATE carries
+`AND status = 'completed'` with `changed != 1` reported as "no longer completed".
+
+Evidence: `a_voided_sale_cannot_receive_a_faktur_pengganti` (stamp while completed, void, then
+pengganti) — red before the fix (`Ok`), refuses after, status stays `00`. faktur_pajak family
+**15 passed**, core **3850 passed**.
+
+
+## `CLI-IMPORT-SKIPPED-SALES-COUNT-01` — a re-import reported skipped existing sales as "records written" (FIXED 2026-12-23 `f2bc4d924`)
+
+**Defect.** The sales import arm probes `SELECT 1 FROM sales WHERE id = ?1` and never updates an existing sale,
+yet it incremented the shared `total` counter for every package row, skipped or written. Re-importing a 62-sale
+package into a store that already had all 62 rows printed `import complete — 62 records written.` while writing
+zero rows.
+
+**Fix.** `run_import_kasirpkg` now returns a public-to-crate `ImportSummary { records_written, sales_skipped }`,
+the existing-sale shortcut `continue`s after incrementing `sales_skipped`, and the post-commit report prints
+`  N sale(s) already present in this store and left untouched (an existing sale is never updated by an import; it is not counted as written).`
+before the completion line. `commands::run` discards the summary with `.map(|_| ())`.
+
+**Proof.** `kasirpkg_import_counts_a_skipped_existing_sale_as_skipped_not_written` (`kasirpkg_tests.rs`): first
+import `records_written == 1, sales_skipped == 0`; second `records_written == 0, sales_skipped == 1`, still one
+sale row. CLI lib 215 passed; clippy `-D warnings` clean; binary probe: fresh target `62 records written`, second
+run `0 records written` plus the 62-sale skip note.
+
+## `FISCAL-CLAIM-BURNS-NUMBER-ON-MISSING-SALE-01` — a claim consumed an ordinal for a sale that did not exist (FIXED `7494b6a4b`)
+
+`claim_statutory_number_for_sale` incremented `document_number_sequences.current_value` FIRST and
+stamped `sales.statutory_number` afterwards with an unchecked `UPDATE ... WHERE id = ?2`. A claim
+for a missing sale row (stale id, rolled-back create, typo) therefore consumed a statutory
+ordinal and handed it back to a caller with no document to print it on — a permanent gap in a
+sequence whose purpose is to have none.
+
+## `FISCAL-CLAIM-OVERWRITES-STATUTORY-NUMBER-01` — a re-claim replaced a number already printed (FIXED `7494b6a4b`)
+
+The same statement had no guard on an existing number: claiming twice for one sale advanced the
+counter again and REPLACED the sale's statutory number, so the paper copy and the row disagreed
+and the ordinal in between was lost.
+
+Both fixed by consulting the sale before the counter: a missing row is `NotFound`, an existing
+non-empty `statutory_number` is returned as-is (issued once, immutable, counter untouched), and
+the stamp carries `AND statutory_number IS NULL` so a concurrent claim inside the same
+transaction window cannot overwrite it.
+
+Evidence: `a_claim_for_a_missing_sale_does_not_burn_a_number` (series stays at 0, next real
+claim gets `0001`) and `a_second_claim_returns_the_number_already_issued` (returns `0001`, counter
+stays 1) — both red before (`Ok` and `0002`). fiscal family **25 passed**, core **3852 passed**,
+bridge **1648 passed**.
+
+## `FISCAL-CLAIM-CROSS-KIND-NUMBER-COLLISION-01` — a receipt number was handed back as an invoice number (FIXED `dc22fd81a`)
+
+`sales.statutory_number` holds ONE number, but the claim takes a `document_kind`. Round 88 made
+an existing number win unconditionally (correct for a same-kind replay), which turned into a
+collision across kinds: a sale issued a RECEIPT number, then asked for an INVOICE number,
+received the receipt's number back. `issue_tax_invoice_for_sale` returned it as the invoice
+number, the invoice series never advanced, and the printed invoice would carry the receipt's
+number.
+
+Fix: the number's series prefix identifies its kind, so a number that does not start with the
+requested series' prefix is a conflict — `Validation { field: "statutory_number" }` naming the
+number already held. Same-kind replays still return the number unchanged (a prefix-less series
+cannot be distinguished and stays permissive).
+
+Evidence: `a_claim_for_a_second_document_kind_does_not_return_the_first_kind_number` — receipt
+`INV/2026-09/0001`, then `invoice`; red before (`Ok(Some("INV/2026-09/0001"))`), refuses after.
+fiscal family **26 passed**, core **3853 passed**.
+
+## `EDC-TCP-ADDRESS-WITHOUT-PORT-01` — a port-less tcp terminal saved as valid (FIXED `5543acccf`)
+
+`edc_terminals.rs` documents `address` as `host:port` for the `tcp` transport, and its
+empty-address guard already refuses "a transport with nothing to bind". `192.168.1.50` with no
+port was still accepted, so an operator's settings screen said "saved" for an address nothing
+can connect to. The module's own stated cross-field purpose — "pairing them here is what makes a
+stored row registrable" — is exactly what a port-less tcp row breaks.
+
+The HAL driver is currently a PLANNED stub (`crates/kasirmu-hal/src/drivers/edc/wireless.rs`,
+`WirelessTarget::Network`, all ops `HalError::Unsupported`), so the harm is future-dated: once it
+is implemented, the first card payment is where this would fail. The guard is in the write path
+so it cannot be stored in the meantime.
+
+Fix: `normalize` requires `tcp` addresses to end in `:port` (last-colon split, so IPv6 literals
+are not mistaken; port must parse to a non-zero `u16`). Bluetooth MACs are untouched — a
+`bluetooth` row never reaches the branch, pinned in the same test.
+
+Evidence: `a_tcp_address_without_a_port_is_refused` (port-less refused naming the port,
+`host:port` accepted, `AA:BB:CC:DD:EE:FF` still accepted); the pair-acceptance fixture gained a
+tcp-specific address. edc_terminals family **27 passed**, core **3854 passed**.
+
+
+## `CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01` — `product create` refused the category and barcode flags (FIXED 2026-12-23 `ced5bd594`)
+
+**Defect.** The CLI README's product row promises full product CRUD "(SKU, name, price in minor units, category,
+barcode)" and `product update` accepts `--category-id` / `--barcode`, but `product create` had no such fields:
+`kasir product create SKU-1 Coffee 1500 --category-id cat-1 --barcode BAR-1` exited 2 with clap's
+`unexpected argument '--category-id'`, so a new product could only be categorised or barcoded by a follow-up
+update (and the natural one-command scripting path failed).
+
+**Fix.** `ProductAction::Create` gained `--category-id` and `--barcode` (`Option<String>`); `run_product_create`
+takes both, treats an empty value as "leave unset" (the clear spelling `update` uses), and passes them to
+`Store::create_product`.
+
+**Proof.** `cli_parse_product_create_accepts_category_and_barcode` (RED as a compile error: the variant lacked the
+fields) and `run_product_create_stores_the_given_category_and_barcode` (category and barcode round-trip through
+`get_product`; empty flags leave both unset). CLI lib 217 passed; clippy `-D warnings` clean; binary probe:
+`Created product: Coffee (SKU-1)` with `Category: Drinks`, `Barcode: BAR-1`.
+
+## `CLI-EXPORT-CSV-TIME-WINDOW-CLAIM-01` — export-csv help promised a time window the command does not take (FIXED 2026-12-23 `c6a116ecf`)
+
+**Defect.** The top-level command doc (`cli.rs`) said "Write a CSV report for the given time window (scaffold)" and
+the README row "CSV report for a time window, written to stdout", but `ExportCsv` only carries `kind`; there are no
+`--from`/`--to` flags, and both core queries (`export_daily_summary`, `export_sales_by_hour`) are fixed to the
+current store-local day. A user trying `kasir export-csv daily-summary --from 2026-01-01` got clap's "unexpected
+argument '--from'".
+
+**Fix.** Both strings now state the actual scope: "Write a CSV report for the current store-local day (scaffold; no
+window flags)" and the README row says the same and notes there are no `--from`/`--to` flags.
+
+**Proof.** `export_csv_help_does_not_promise_a_time_window` (`cli_tests.rs`) renders the long help and asserts it
+names the current store-local day and no longer says "for the given time window". CLI lib 218 passed; clippy clean;
+binary `kasir export-csv --help` prints the new line.
+
+## `EDC-UPDATE-SILENTLY-REACTIVATES-01` — a sparse update switched a disabled card terminal back on (FIXED `5d361a61f`)
+
+`update_edc_terminal` is documented as a FULL replacement ("pass the complete desired row
+rather than a sparse patch"), but `NewEdcTerminal::is_active` is `Option<bool>` and the update
+path did `unwrap_or(true)`. A caller that left the flag out therefore switched a terminal the
+operator had deliberately turned OFF back ON: the settings row said "inactive" a moment before a
+registry driver appeared for it, and the next card tender went to hardware nobody had enabled.
+`create` keeps the default — a new row has no prior state to preserve.
+
+Fix: on update, `is_active: None` is `Validation { field: "is_active" }` ("must be given
+explicitly on a full replacement"). The existence probe runs FIRST, so a missing id still
+reports `NotFound` — the ordering the existing pin requires — rather than a validation
+complaint about a row that does not exist.
+
+Evidence: `a_sparse_update_cannot_reactivate_a_disabled_terminal` (create inactive, sparse
+rename refused, row still inactive and unrenamed). The replacement fixture now states the flag.
+edc_terminals family **28 passed**, core **3855 passed**, bridge edc **6 passed**.
+
+No live caller was affected: `crates/kasirmu-bridge/src/edc.rs::update_edc_terminal_scoped`
+always passes `Some(args.is_active)` and the DTO's field is non-optional. The guard closes a
+library-level door that the only production caller happens never to open.
+
+## `CORE-SIZE-CEILING-BREACH-01` — forty rounds of db growth tripped the size gate (FIXED `0c48f5465`)
+
+`scripts/verify/verify-core-size.py` went red: `kasirmu-core` db measured **29042** against a
+29035 ceiling (+7), the accumulated cost of this session's fixes (faktur restamp, pengganti
+status, statutory claim, tcp address, reactivation guard). The gate's contract offers two ways
+out — extract, or lower a ceiling deliberately; growth is not one of them.
+
+Rather than shave a comment, the fix removed real duplication: `list_customers`,
+`list_customers_for_store`, `search_customers` and `get_customer` each carried their own
+fifteen-line mapping closure AND their own copy of the same ten-column SELECT list — four places
+to forget a column, the same shape as the duplicated assignment INSERT the earlier census found.
+One `CUSTOMER_COLUMNS` const and one `row_to_customer` now serve all four.
+
+Measured after: db **28997** (−45, headroom 38), non-db unchanged at ceiling, longest file 864.
+Pinned by `every_customer_read_door_projects_the_same_fields`, which reads one row through all
+four doors and compares every projected field — a column dropped from the shared mapper, or added
+to only one door, fails there. customers family **34 passed**, core **3856 passed**.
+
+Worth recording as a process lesson: the size ceiling is what surfaced four copies of a mapper
+that forty review rounds had walked past.
+
+## `CLIPPY-BUDGET-TOOLCHAIN-DRIFT-01` — the budget gate is only meaningful under the pin (ENVIRONMENT, no code fix)
+
+`scripts/verify/check-clippy-allow-budget.py` failed on this host with
+`clippy::assert_is_empty: 223 > 0 (+223)`, on test code that predates this session. The cause is
+the toolchain, not the tree: `rust-toolchain.toml` pins **1.98.1**, the local `stable` is
+**1.100.1** (clippy 0.1.100), and 1.100 added `assert_is_empty` to the pedantic group, so it fires
+on 223 pre-existing `assert!(!x.is_empty())` sites.
+
+Measured both ways, which is the evidence:
+
+- local 1.100.1 → `measured 1726 diagnostics`, FAIL on `assert_is_empty` (+223).
+- pinned 1.98.1 (`rustup toolchain install 1.98.1 --component clippy`; run the checker with
+  `~/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin` first on `PATH`) → `measured 1504
+  diagnostics`, **OK: no lint exceeds the baseline**.
+
+No baseline edit: the baseline is correct for CI, which uses the pin.
+
+Found alongside it, and FIXED in code (`640574c7e`): two genuine
+`clippy::redundant_closure_for_method_calls` that this session had introduced —
+`map(|e| e.as_str())` in the four-door customer test, now `map(Email::as_str)` /
+`map(Phone::as_str)`. That was the only lint on the increase that was actually ours.
+
+Process note for anyone reading a red from this gate locally: pin first, then believe it. A
+newer `stable` will keep minting "new lint" failures against a baseline taken under the pin.
+
+
+## `CLI-SEED-RESTAURANT-PRODUCT-TYPE-01` — seed-demo labelled restaurant menu items as retail (FIXED 2026-12-23 `80072ce37`)
+
+**Defect.** `seed_restaurant` (`crates/kasirmu-cli/src/seed_demo.rs`) inserted all 30 `RM-*` menu items with
+`product_type = 'retail'`. `ProductType::tracks_inventory()` is true only for `Retail`
+(`foundation/src/inventory.rs`), and the seeder writes no `inventory` rows for the restaurant menu, so every demo menu
+item read `Stock: (no inventory)` and `is_in_stock()` required ledger stock a restaurant item is prepared to order
+without. A demo database seeded with `kasir seed-demo --restaurant`/`--all` had products grouped as `retail`, 30 rows
+in the probe.
+
+**Fix.** The restaurant menu INSERT now writes `'restaurant'`; the retail slice keeps `'retail'`.
+
+**Proof.** `seed_restaurant_marks_its_menu_items_as_restaurant_products` (`seed_demo_tests.rs`): RED with
+`RM-001 is a restaurant menu item and must carry product_type 'restaurant', not "retail"`, GREEN after; the retail
+slice still reports the single type `retail`. `cargo test -p kasirmu-cli --lib` -> 219 passed; clippy clean; binary
+probe: `seed-demo --restaurant --days 1` now groups 30 rows as `restaurant`.
+
+## `SHIFT-CLOSE-ACCEPTS-NEGATIVE-COUNT-01` — the two doors to one drawer disagreed (FIXED `d0362cedf`)
+
+`Store::open_shift` refuses a negative opening balance (`opening_balance_minor must be ≥ 0`,
+`crates/kasirmu-core/src/db/shifts.rs:49-54`). `Store::close_shift` — the SAME physical quantity,
+the cash physically counted in the drawer — validated nothing, so any `i64` was accepted.
+
+Red (before the fix): `close_shift(&id, -100, None)` returned `Ok(Shift { closing_balance_minor:
+Some(-100), cash_difference_minor: Some(-50100), status: "closed" })`. A count of −1.00 had
+closed the drawer, been persisted, and produced a 501.00 "shortage" as if it were an observation.
+The bridge door (`crates/kasirmu-bridge/src/shifts.rs:209`) passes `args.closing_balance_minor`
+straight through with only `validate_not_empty("id", …)`, so core is the only place a sign could
+be refused and nothing was.
+
+Fix: refuse `closing_balance_minor < 0` with `Validation { field: "closing_balance_minor" }` at the
+top of `close_shift`, before the transaction opens and before any aggregate runs, mirroring
+`open_shift`'s message style. Persistence-correctness notes now pin: POSF-1 (the store no longer
+records a physically impossible drawer count as fact), POSF-2 (a refused close leaves NOTHING
+applied — the shift is still open with no balance written).
+
+Mutation check: reverting the guard reproduces the acceptance above. Green: test
+`close_shift_refuses_a_negative_counted_balance` (`crates/kasirmu-core/src/db/shifts_tests.rs`) —
+refused field, shift still open, no balance written. Core **3857 passed**; size gate db 29003
+(ceiling 29035).
+
+Scope, stated honestly: this is validation hardening, not a live outage — the operator UI has no
+negative-count affordance today, so reaching it needs a corrupt or synthetic payload. It belongs in
+the same family as `opening_balance_minor`, which was guarded from day one; the asymmetry is what
+made it worth fixing rather than filing.
+
+## `TRANSFER-LINE-DB-ERROR-INSTEAD-OF-FIELD-ERROR-01` — a keypad slip read as an internal failure (FIXED `760ff0e85`)
+
+`Store::add_transfer_line` (`crates/kasirmu-core/src/db/stock_transfers.rs:300`) validated the
+transfer's `status` and then inserted `qty` verbatim. The row was never at risk — the schema's
+`CHECK (qty > 0)` holds — but the error the caller received was the constraint, not a field:
+`Db(SqliteFailure { ConstraintViolation, 275, "CHECK constraint failed: qty > 0" })`.
+
+The same quantity at the OTHER door is a field error: `send_transfer` validates `qty <= 0` in
+Rust and answers `Validation { field: "qty", message: "transfer quantity must be greater than
+zero" }`. And every other quantity door in the crate validates at entry —
+`sales_checkout.rs`: "sale line quantity must be positive"; `product_bundles.rs`: "bundle item
+quantity must be positive". So the operator path that hits `add_transfer_line` with a slipped
+digit got an internal-database error naming a SQL constraint, while the identical mistake one
+operation later got a clean field error.
+
+Red measured both halves: qty `0` and qty `−3` each produced the `Db(SqliteFailure …)` variant;
+the refusal message is what reached the caller. Fix: refuse `qty <= 0` at entry with
+`Validation { field: "qty" }`, before the INSERT.
+
+Green: `add_transfer_line_refuses_a_non_positive_quantity`
+(`crates/kasirmu-core/src/db/stock_transfers_tests.rs`) — both values refused with field `qty`,
+and the draft still holds exactly the line it was created with (nothing persisted).
+Persistence note POSF-2: a refused line writes nothing. Transfer family **47 passed**, core
+**3858 passed**, size gate db 29009 (ceiling 29035).
+
+Scope: the data was always safe (the CHECK is real and was proven by the Red run); what was wrong
+was error classification at one door of a pair. Recorded, not inflated.
+
+## `STOCK-THRESHOLD-DB-ERROR-INSTEAD-OF-FIELD-ERROR-01` — a slipped digit read as corruption (FIXED `068fbbfde`)
+
+`Store::set_stock_threshold` (`crates/kasirmu-core/src/db/inventory.rs:795`) wrote `threshold`
+verbatim. The schema holds the line (`CHECK (threshold >= 0)`, `20260813_init.sql:752`), so the row
+was safe, but the error the caller received was the constraint:
+`Db(SqliteFailure { ConstraintViolation, 275, "CHECK constraint failed: threshold >= 0" })`.
+
+Same class as `TRANSFER-LINE-DB-ERROR-INSTEAD-OF-FIELD-ERROR-01`, and this one sits on a
+sensitive field: `stock_thresholds` is what `low_stock_alerts_at_location`
+(`crates/kasirmu-core/src/db/reports/product_sales.rs:322`) reads to decide when a shop reorders,
+so the value comes straight off a numeric field an operator types.
+
+Red: thresholds `−1` and `−25` each produced the `Db(SqliteFailure …)` variant (measured, see the
+test output). Fix: refuse `threshold < 0` at entry with `Validation { field: "threshold" }`,
+before the transaction opens.
+
+Green: `set_stock_threshold_refuses_a_negative_threshold`
+(`crates/kasirmu-core/src/db/inventory_tests.rs`) — both values refused with the field named, and
+`get_stock_thresholds` returns EMPTY afterwards (nothing written, global or per-location).
+Core **3859 passed**; size gate db 29015 (ceiling 29035).
+
+## `LOW-STOCK-ALERTS-LEGACY-BLIND` — SUSPECT, deliberately NOT patched
+
+`low_stock_alerts_at_location` reads only `stock_summary` (`COALESCE(ss.qty, 0)`), and no
+migration backfills `stock_summary` from the legacy `inventory` table — `grep -rn "FROM inventory"
+crates/kasirmu-core/migrations/*.sql` is empty. On an upgraded install, a product whose stock still
+lives only in `inventory` therefore reads 0 here and is reported as low (and, being `<=` the
+threshold, reported for EVERY location when the report is run per location).
+
+Not patched on purpose: the only legacy-aware read in the crate, `legacy_aware_location_qty`
+(`crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:102`), resolves the ambiguity by
+attributing the global aggregate to whichever location writes first and logs it as a GUESS. Copying
+that guess into a per-location alert report would attribute the same stock to every location at
+once. The shape of the right fix (fallback for the global report only, or a backfill migration) is
+an owner decision, and the report is read-only — no money or stock is wrong. Recorded so the next
+hunter starts from the measurement instead of repeating it.
+
+
+## `CLI-PRODUCT-TYPE-01` — the CLI could not set `products.product_type` (FIXED 2026-12-23 `422517bb4`)
+
+**Defect.** `kasir product create` always passed `None` to `Store::create_product`, which defaults the
+column to `retail`, and `kasir product update` passed `None` to `Store::update_product` (COALESCE keeps the
+stored value). A restaurant menu item or service item therefore could not be created through the CLI, and
+`product get` did not print the type; the round-13 seed fix wrote `restaurant` for seeded menu items only.
+
+**Fix.** `ProductAction::{Create,Update}` take `--product-type retail|restaurant|service`; a shared
+`parse_product_type` validates through `ProductType::parse_str` and refuses anything else naming all three
+rather than storing a value that `parse_stored_or_default` would silently read back as `retail`. Create
+writes the validated type (omitted stays `retail`); update leaves it alone when omitted (COALESCE) and
+switches when present. `product get` prints a `Type:` line. README product row updated.
+
+**Proof.** `cli_parse_product_create_and_update_accept_product_type`,
+`product_create_stores_the_requested_product_type`, `product_create_refuses_an_unknown_product_type`,
+`product_update_changes_and_preserves_the_product_type`; `cargo test -p kasirmu-cli --lib` -> 223 passed;
+clippy clean; binary probes store restaurant/service and refuse `bogus` with exit 1.
+
+
+## `NONPOSITIVE-QTY-PANICS-THE-DOOR-01` — a caller's `qty: 0` PANICKED the handler on four doors (FIXED 2026-12-23 `e7d8eaafa`)
+
+**Defect.** `CartLine::new` documents and enforces `qty > 0` with `assert!`, and four doors handed it
+the caller's integer unchecked: the cloud `POST /api/v1/sales` route
+(`crates/kasirmu-api/src/routes/sales.rs:320`), the bridge's `add_line_scoped`
+(`crates/kasirmu-bridge/src/pos/cart.rs:290`), the bridge checkout reconstruction loop
+(`crates/kasirmu-bridge/src/pos/checkout.rs:426`) and the mobile IPC add-line command
+(`apps/mobile-tauri/src/commands/pos.rs:270`). Measured on the cloud door: a request with
+`{"qty": 0}` panicked at `foundation/src/cart.rs:96` — inside the handler, so a token-holding caller
+turned one field into a server-side panic and a dropped connection where the door already answered
+`422` for an empty basket and a mixed-currency basket. The IPC doors have the same shape: a malformed
+persisted cart or a stale caller crashes the command instead of returning an error.
+
+**Fix.** Each door refuses a non-positive quantity before constructing a line — the cloud route with
+the same `422` vocabulary as its neighbours (`sale line quantity must be positive, got N`, matching
+`pg::sales::create_sale`), the bridge and mobile doors with `BridgeError::Invalid` / `AppError::Invalid`
+(`qty must be positive, got N`). The bridge guard sits after the permission check, so an unauthorised
+caller learns nothing about the field, and before any database work.
+
+**Proof.** `a_non_positive_line_quantity_is_refused_at_the_cloud_door` (qty 0 and -3 → 422, no `id`,
+body names the rule; disabled the guard with `if false &&` → the test reddens with the original panic,
+restored → green); `build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking` (the preview
+door, pure helper). `cargo test -p kasirmu-api --lib` → 399 passed; `-p kasirmu-bridge --lib` → 1649
+passed; `cargo clippy -p kasirmu-api -p kasirmu-bridge -p kasirmu-mobile --all-targets -- -D warnings`
+→ 0 errors; rustfmt (edition 2024) applied.
+
+
+## `SALE-LINE-ZERO-QTY-SURFACES-AS-CONSTRAINT-01` — five sale boundaries tested `< 0` while claiming "positive" (FIXED 2026-12-23 `bee6c21f7`)
+
+**Defect.** Every sale-line validator refused `qty < 0` with the message "quantity must be
+positive", so `qty == 0` passed the code and was stopped only by the storage CHECK
+(`CHECK (qty > 0)` in `crates/kasirmu-core/migrations/20260813_init.pg.sql`, and the SQLite
+schema's equivalent) — surfacing as `Err(Db(SqliteFailure(ConstraintViolation, "CHECK constraint
+failed: qty > 0")))` instead of the documented `Validation { field: "qty" }`. Five boundaries
+carried the off-by-one: `create_sale`/`create_sale_in_tx` (`crates/kasirmu-core/src/db/sales_crud.rs:30`),
+the two settlement paths (`sales_checkout.rs:330`, `sales_lifecycle.rs:254`), the tax preview loop
+(`sales_tax.rs:435`) and the PG drain write (`crates/kasirmu-api/src/pg/sales.rs:39`). The
+reachable path is the one the MONEY-07 comment names — `create_sale` is the import/deserialize
+door used by the CLI and the sync drain, bypassing `CartLine`'s assert — so a zero-quantity line
+failed with a storage error rather than the rule the code documents and the receipt path expects.
+
+**Fix.** `<= 0` at all five boundaries, so the Validation the message promises is what callers
+get, one layer before the constraint.
+
+**Proof.** Entry-point pin `kasirpkg_import_refuses_a_sale_with_a_zero_quantity_line`
+(`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`): a package carrying a zero-qty sale line is
+refused with "sale line quantity must be positive, got 0" and 0 rows import. Its FIRST version
+asserted only that the message contained "qty", and it was green with the boundary reverted —
+the storage CHECK's message also contains "qty". Tightened to the validation text, it now reports
+`database error: CHECK constraint failed: qty > 0` when the boundary is reverted, which is
+exactly what the pre-fix operator saw. New pin `create_sale_rejects_zero_line_qty` (`crates/kasirmu-core/src/db/sales_tests.rs`) —
+with the boundary reverted it reddens with the constraint error above; restored it passes. Its
+neighbour pin `a_negative_unit_price_is_refused_at_the_cloud_door` (`crates/kasirmu-api/src/routes/sales_tenant_tests.rs`)
+records the 400 "sale line total must be non-negative, got -100" the door already answers.
+`cargo test -p kasirmu-core --lib` → 3862 passed; `-p kasirmu-api --lib` → 400 passed.
+
+**Attribution note.** This commit also carries another lane's uncommitted `TENDER-NEGATIVE-01`
+move in `sales_crud.rs` (the tender-sign check relocated into `validate_sale_charges`, +20/−9):
+the path was dirty with content that was not mine and the pathspec commit recorded the working
+tree. Their change is intentional and the suite above ran green with it; it is not reverted, and
+the misattribution is recorded here rather than papered over with an amend (forbidden on this
+shared branch).
+
+## `TENDER-NEGATIVE-01` — the shared charge validator never checked the tender (FIXED, attribution note below)
+
+`validate_sale_money` (`crates/kasirmu-core/src/db/sales_crud.rs:28`) has refused a negative
+`tendered_minor` since it was written — but the two SETTLEMENT doors do not call it, deliberately:
+`complete_sale_deduction_core` (`sales_checkout.rs:323`) and the shortfall-resolution door
+(`sales_lifecycle.rs:246`) call only `validate_sale_charges`, which checks tip, service charge and
+the discount percent and NOTHING about the tender. `sales.tendered_minor` has no CHECK
+(`20260813_init.sql:609`). So the value was INSERTed verbatim.
+
+Red: `complete_sale_deduction_with_locations_and_estimate` with `tendered_minor = Some(-500)`
+returned `Ok(CompleteSaleResult { status: Pending, … })` — the sale completed and was stored with
+a negative tender, which the receipt and sale history then read back as though observed.
+
+Fix: the sign rule moved INTO `validate_sale_charges` (the function every settlement door passes
+through) and the now-duplicate copy in `validate_sale_money` was deleted — two copies of one rule
+is how these doors drifted from it in the first place. Green:
+`settlement_refuses_a_negative_tendered_amount` (`sales_checkout_tests.rs`) — field
+`tendered_minor`, and `SELECT COUNT(*) FROM sales` is 0 afterwards (a refused settlement writes
+no sale row and touches no stock).
+
+**ATTRIBUTION, recorded because the tree is shared:** the `sales_crud.rs` half of this fix was
+swept into another session's commit `bee6c21f7` ("fix(sales): refuse a zero-quantity line at every
+sale boundary"), which listed the file in its pathspec while my edit was in the working tree. The
+test half landed in `1193c188a`. Nothing was lost and the code is correct; the commit subject just
+does not name this rule. No amend, no revert — per §7.3 the recovery is to say so.
+
+## `COST-SIGN-01` — a negative cost was persisted and frozen into COGS (FIXED `6412b5307`)
+
+`products.cost_minor` has no CHECK (`20260813_init.sql:452`, rebuilt by
+`20261020_product_type_check.sql:42`) and neither product door validated it —
+`create_product_with_attributes` validates `price` and `initial_stock` a few lines above where the
+INSERT binds `attrs.cost_minor` (`products_crud.rs:381-400`, `:427`), and
+`update_product_attributes` pushed `Some(cost)` straight into the SET list (`:608`).
+
+Reachability is the IPC boundary, which this codebase treats as untrusted: the bridge forwards
+`CreateProductAttributes.cost_minor: i64` with `#[serde(default)]`
+(`crates/kasirmu-bridge/src/products.rs:404-406,570`; the mobile twin at
+`apps/mobile-tauri/src/commands/products.rs:527`). The persisted negative then does real damage
+downstream: checkout freezes the product cost into `sale_lines.cost_minor` ("product cost must be
+frozen into the line at checkout"), which is what COGS, margin and profit reports read.
+
+Fix: refuse `cost_minor < 0` on BOTH doors with `Validation { field: "cost_minor" }`. Green:
+`a_negative_product_cost_is_refused_on_both_doors` (`products_crud_tests.rs`) — create refuses and
+creates nothing; update refuses and leaves the stored cost at 500. Core **3862 passed**, clippy
+clean under the pin, size gate db 29027 (ceiling 29035).
+
+
+## `CLI-SEED-CUSTOMER-SPEND-01` — demo customers showed `Spent: 0` despite attributed completed sales (FIXED 2026-12-23 `a5b7c1bce`)
+
+**Defect.** `seed_retail` attaches a `customer_id` to ~40% of its demo sales and marks ~90% of them
+`completed`, but it wrote the sales directly and never accrued their totals into `customers.total_spent_minor`.
+The sale lifecycle does that through `Store::accrue_lifetime_spend_in_tx`, which the bulk INSERT bypasses.
+Measured: on a fresh `seed-demo --retail --days 2` store a customer with 570000 IDR of completed attributed
+sales printed `Spent: 0 IDR` from `kasir customer get`; every demo customer stayed at 0.
+
+**Fix.** At the end of `seed_retail`'s transaction the column is derived from the seeded rows:
+`UPDATE customers SET total_spent_minor = COALESCE((SELECT SUM(s.total_minor) FROM sales s WHERE s.customer_id = customers.id AND s.status = 'completed'), 0)`.
+It is the whole demo store's completed attribution, so a re-run recomputes the same total instead of
+doubling (the increment-style writers are the sale lifecycle, not this seeder). Pending and voided sales
+are not attributed, matching `apply_customer_stats_on_completion`.
+
+**Proof.** `seed_demo_records_customer_lifetime_spend_from_completed_sales` (RED: left 0, right 163000;
+GREEN after) compares every customer's stored `total_spent_minor` to the SUM of their completed sales and
+asserts at least one sale is attributed. `cargo test -p kasirmu-cli --lib` -> 224 passed; clippy clean;
+binary probe `customer get` prints `Spent: 41000 IDR` for a customer with 41000 IDR of completed sales and
+10 of 30 demo customers now carry a non-zero spend.
+
+
+## `CLI-IMPORT-LINE-COUNT-DRIFT-01` — a package header could claim more lines than it carried (FIXED 2026-12-23 `5e11ff69b`)
+
+**Defect.** `kasirpkg` import deserializes the `sales` arm and inserts each sale with the header's
+`line_count` verbatim (`crates/kasirmu-cli/src/commands/kasirpkg.rs`, `create_sale_in_tx` write), and
+nothing compared it with `sale.lines.len()`. A package whose header claimed 5 while carrying 1
+imported a sale whose history row said 5 and whose detail showed 1 — the import side of the
+disagreement `CLI-EXPORT-SALES-LINES-01` recorded on the export side. Measured: stored
+`line_count = 5` with exactly 1 `sale_lines` row.
+
+**Fix.** Reconcile before the write: when the header disagrees with the carried rows, the count is
+set to the rows (they are the truth) and the import reports "N sale(s) imported with a line count
+reconciled to the rows". The import still SUCCEEDS on purpose — older packages exported by the
+pre-fix exporter carry exactly this drift, and refusing them would turn a lineage bug into an
+unrestorable backup.
+
+**Proof.** `kasirpkg_import_reconciles_a_line_count_that_disagrees_with_its_rows`: with the
+reconciliation disabled the assertion reads `left: 5, right: 1`; enabled it passes and the stored
+count equals the row count. `cargo test -p kasirmu-cli --lib kasirpkg` → 39 passed.

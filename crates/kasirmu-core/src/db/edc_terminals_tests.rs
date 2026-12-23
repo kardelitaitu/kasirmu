@@ -202,6 +202,11 @@ fn every_valid_connection_transport_pair_is_accepted() {
         let mut row = input();
         row.connection_type = ctype.into();
         row.transport = transport.into();
+        // A tcp terminal is addressed as host:port (EDC-TCP-ADDRESS-WITHOUT-PORT-01),
+        // and the fixture's `COM3` is a serial path; every other transport keeps it.
+        if transport == "tcp" {
+            row.address = "192.168.1.50:9500".into();
+        }
         assert!(
             store.create_edc_terminal(&row).is_ok(),
             "{ctype}+{transport} must be registrable"
@@ -312,6 +317,9 @@ fn update_replaces_in_place_and_keeps_identity() {
 
     let mut replacement = wireless();
     replacement.name = "Renamed".into();
+    // The full-replacement door asks for the flag explicitly
+    // (EDC-UPDATE-SILENTLY-REACTIVATES-01), so this fixture states it.
+    replacement.is_active = Some(true);
     let updated = store
         .update_edc_terminal(&created.id, &replacement)
         .expect("update");
@@ -486,4 +494,88 @@ fn the_pairing_rule_is_the_only_thing_stopping_an_unregistrable_row() {
     assert!(!transport_is_valid("wireless", "serial"));
     assert!(!transport_is_valid("wireless", "usb"));
     assert!(!transport_is_valid("carrier-pigeon", "serial"));
+}
+
+/// `EDC-TCP-ADDRESS-WITHOUT-PORT-01`. The module's whole cross-field contract exists so
+/// a stored row is one the HAL can build a driver for ("pairing them here is what makes a
+/// stored row registrable"). `address` is documented as `host:port` for `tcp`, and the
+/// empty-address guard already refuses "a transport with nothing to bind" — but
+/// `192.168.1.50` with no port was accepted, so the operator's settings screen said
+/// "saved" for an address nothing can connect to, and the failure would only surface at
+/// the first card payment.
+#[test]
+fn a_tcp_address_without_a_port_is_refused() {
+    let db = crate::migrations::fresh_db();
+    let store = crate::db::Store::new(&db);
+
+    let input = super::NewEdcTerminal {
+        name: "Front counter EDC".into(),
+        connection_type: "wireless".into(),
+        transport: "tcp".into(),
+        address: "192.168.1.50".into(),
+        vendor: None,
+        model: None,
+        is_active: None,
+    };
+    let refused = store.create_edc_terminal(&input).unwrap_err();
+    match &refused {
+        crate::error::CoreError::Validation { field, message } => {
+            assert_eq!(&field[..], "address");
+            assert!(
+                message.contains("port"),
+                "the refusal must say a port is what is missing, got: {message}"
+            );
+        }
+        other => panic!("expected a Validation refusal, got {other:?}"),
+    }
+
+    // host:port is accepted, and a Bluetooth MAC is not mistaken for a missing port.
+    let ok = super::NewEdcTerminal {
+        address: "192.168.1.50:9500".into(),
+        ..input
+    };
+    assert!(store.create_edc_terminal(&ok).is_ok());
+
+    let bt = super::NewEdcTerminal {
+        transport: "bluetooth".into(),
+        address: "AA:BB:CC:DD:EE:FF".into(),
+        ..ok
+    };
+    assert!(store.create_edc_terminal(&bt).is_ok());
+}
+
+/// `EDC-UPDATE-SILENTLY-REACTIVATES-01`. `update_edc_terminal` is documented as a FULL
+/// replacement ("pass the complete desired row rather than a sparse patch"), yet
+/// `is_active` was `Option<bool>` with `unwrap_or(true)` — so a caller that left the flag
+/// out switched a terminal the operator had deliberately turned OFF back ON. A card
+/// terminal coming back to life is a payment-method change the operator never made: the
+/// settings row reads "inactive", the registry gets a driver, and the next tender goes to
+/// it. `create` keeps its default (a new row has no prior state to preserve).
+#[test]
+fn a_sparse_update_cannot_reactivate_a_disabled_terminal() {
+    let conn = fresh();
+    let store = Store::new(&conn);
+    let mut off = input();
+    off.is_active = Some(false);
+    let created = store.create_edc_terminal(&off).expect("create inactive");
+    assert!(!created.is_active);
+
+    let mut sparse = input();
+    sparse.name = "Renamed while off".into();
+    assert!(sparse.is_active.is_none(), "the fixture must omit the flag");
+    let refused = store.update_edc_terminal(&created.id, &sparse).unwrap_err();
+    match &refused {
+        CoreError::Validation { field, message } => {
+            assert_eq!(&field[..], "is_active");
+            assert!(
+                message.contains("explicit"),
+                "the refusal must ask for an explicit flag, got: {message}"
+            );
+        }
+        other => panic!("expected a Validation refusal, got {other:?}"),
+    }
+
+    let unchanged = store.get_edc_terminal(&created.id).expect("still there");
+    assert!(!unchanged.is_active, "the terminal must stay switched off");
+    assert_eq!(unchanged.name, created.name, "nothing may have landed");
 }

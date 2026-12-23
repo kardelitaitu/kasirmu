@@ -1,8 +1,6 @@
 //! Gift cards CRUD — issue, redeem, top-up, freeze, balance checks.
 /*
-last audited (date unknown) by DSH-Agent
-crate: kasirmu-core (gift_cards) | status: SAFE | lint: CLEAN
-findings: stored-value paths sound (PA-01 atomic conditional UPDATE both directions with i64::MAX overflow guard on top-up; in-tx balance re-read keeps ledger rows accurate under concurrency; expiry parse-fail treats card as expired — fail-safe; RUST-07 recoverable lookups documented). COR-15 FIXED (date unknown) — partial UNIQUE index uq_gift_card_redeem_sale (migration 20260901) closes the redeem idempotency gap under sync replay. COR-16 FIXED (date unknown) — list_gift_cards search + issued_to now escape LIKE wildcards (ESCAPE '\', same as customers/audit). COR-17 RESOLVED 2026-09-29 — the plaintext PIN was REMOVED, not hashed: it had no verifier anywhere and `skip_serializing` meant it could not even be read back, so the column carried a secret nothing could check (migration 20261015_gift_cards_drop_pin.sql).
+findings: stored-value paths sound (PA-01 atomic conditional UPDATE both directions with i64::MAX overflow guard on top-up; in-tx balance re-read keeps ledger rows accurate under concurrency; expiry parse-fail treats card as expired — fail-safe; RUST-07 recoverable lookups documented). COR-17 RESOLVED 2026-09-29 — the plaintext PIN was REMOVED, not hashed: it had no verifier anywhere and `skip_serializing` meant it could not even be read back, so the column carried a secret nothing could check (migration 20261015_gift_cards_drop_pin.sql).
 OPEN (2026-10-26, round 245) — the `expired` STATUS IS NEVER WRITTEN. The schema allows it
 (`20260813_init.sql:143` CHECK IN ('active','frozen','redeemed','expired')), the UI styles it
 (the gift-cards screen's status map, line 29) and offers a filter for it (`:169`), and
@@ -51,6 +49,25 @@ fn refuse_currency_mismatch(currency: Option<&str>, card_currency: &str) -> Resu
         ),
         _ => Ok(()),
     }
+}
+
+/// Refuse a card whose `expiry_date` has passed.
+///
+/// Shared by `redeem_gift_card` and `top_up_gift_card` (GIFT-CARD-TOPUP-IGNORES-EXPIRY-01):
+/// the two money paths must answer the expiry question identically, or a top-up can
+/// credit a card that the redemption path will never release.
+fn refuse_expired_card(expiry_date: Option<&str>) -> Result<(), CoreError> {
+    if let Some(expiry) = expiry_date
+        && chrono::Utc::now()
+            > chrono::DateTime::parse_from_rfc3339(expiry)
+                .unwrap_or(chrono::DateTime::UNIX_EPOCH.into())
+    {
+        return Err(CoreError::Validation {
+            field: "expiry_date",
+            message: "gift card has expired".into(),
+        });
+    }
+    Ok(())
 }
 
 impl Store<'_> {
@@ -395,16 +412,7 @@ impl Store<'_> {
         }
 
         // Check expiry.
-        if let Some(ref expiry) = card.expiry_date
-            && chrono::Utc::now()
-                > chrono::DateTime::parse_from_rfc3339(expiry)
-                    .unwrap_or(chrono::DateTime::UNIX_EPOCH.into())
-        {
-            return Err(CoreError::Validation {
-                field: "expiry_date",
-                message: "gift card has expired".into(),
-            });
-        }
+        refuse_expired_card(card.expiry_date.as_deref())?;
 
         // Placed BEFORE the balance and idempotency checks so a mismatch is reported as a
         // currency error rather than as "insufficient balance" on a card that is in fact
@@ -453,6 +461,25 @@ impl Store<'_> {
         };
 
         if let Some(txn) = existing {
+            // GIFT-CARD-REDEEM-AMOUNT-REPLAY-01: the replay key is (card, sale),
+            // and `uq_gift_card_redeem_sale` makes that pair structurally
+            // single-use — so a second redemption of a DIFFERENT amount cannot be
+            // honoured. Returning the first transaction regardless told the
+            // caller "redeemed" for money that was never taken off the card
+            // (measured: redeem 200, then 300 on the same sale → Ok with the
+            // 200 txn, balance unchanged at 800). A replay must carry the same
+            // amount; anything else is a distinct intent this key cannot express.
+            if -txn.amount_minor != amount_minor {
+                return Err(CoreError::Validation {
+                    field: "amount_minor",
+                    message: format!(
+                        "gift card already redeemed {} for sale {}; a second redemption of {} is not possible on the same sale",
+                        format_minor(-txn.amount_minor, parse_currency(&card.currency)),
+                        sale_id,
+                        format_minor(amount_minor, parse_currency(&card.currency))
+                    ),
+                });
+            }
             let updated = self.get_gift_card_by_raw_id(&card.id)?;
             return Ok(RedeemGiftCardResult {
                 card: updated.unwrap_or(card),
@@ -583,6 +610,12 @@ impl Store<'_> {
                 message: format!("cannot top-up card with status: {}", card.status),
             });
         }
+
+        // GIFT-CARD-TOPUP-IGNORES-EXPIRY-01: the redemption path refuses an expired
+        // card, so crediting one here would take money onto a balance that path will
+        // never release. Same check, same field, placed before the currency check for
+        // the same reason the status check is.
+        refuse_expired_card(card.expiry_date.as_deref())?;
 
         // After the status check, so a frozen card in the wrong currency still reports
         // its status rather than the currency.

@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use kasirmu_core::Money;
 use kasirmu_core::db::faktur_pajak::FakturPajakInfo;
+use kasirmu_core::db::sales::EodReceivableCollectionRow;
 use kasirmu_core::db::{DailySummaryRow, SalesByHourRow, Store};
 use kasirmu_core::permissions;
 use kasirmu_core::subscription::TenantSubscription;
@@ -391,9 +392,9 @@ pub struct EodReport {
     pub currency: String,
     /// Payment Breakdown.
     pub payment_breakdown: Vec<PaymentBreakdown>,
-    /// Void Count.
+    /// Void Count — for [`Self::currency`] only (see `totals_by_currency`).
     pub void_count: i64,
-    /// Void Total.
+    /// Void Total — for [`Self::currency`] only.
     pub void_total: i64,
     /// Discount Count.
     pub discount_count: i64,
@@ -410,6 +411,44 @@ pub struct EodReport {
     /// Breakdown of receivable collections by tender method (e.g. cash, bank_transfer).
     #[serde(default)]
     pub receivable_breakdown: Vec<PaymentBreakdown>,
+    /// One slice per currency traded on the business day, largest first.
+    ///
+    /// `total_sales`, `total_revenue`, `payment_breakdown` and both discount
+    /// figures describe [`Self::currency`] ONLY — the slice that carries the
+    /// day's largest amount. A store that traded in two currencies that day
+    /// finds the other slices here; the figures are never added together,
+    /// because a sum of different currencies is a number true in none of them
+    /// (EOD-MIXED-CURRENCY-SUM-01). `void_count`/`void_total` stay store-wide:
+    /// a void is a cancelled sale, not a currency's takings, and it is shown
+    /// separately either way.
+    #[serde(default)]
+    pub totals_by_currency: Vec<EodCurrencyTotal>,
+    /// True when the business day held completed sales in more than one
+    /// currency, so a consumer can say so instead of presenting the headline
+    /// slice as the whole day.
+    #[serde(default)]
+    pub mixed_currency: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+/// One currency's slice of an end-of-day report.
+pub struct EodCurrencyTotal {
+    /// ISO-4217 currency code.
+    pub currency: String,
+    /// Completed sales in this currency.
+    pub sale_count: i64,
+    /// Their summed `total_minor`, in this currency's minor units.
+    pub total_minor: i64,
+    /// Completed sales in this currency that carried a discount.
+    pub discount_count: i64,
+    /// Discounted minor units in this currency, a slice of `total_minor`.
+    pub discount_total_minor: i64,
+    /// Voided sales in this currency (a void keeps its `total_minor`).
+    #[serde(default)]
+    pub void_count: i64,
+    /// Their summed totals, in this currency's minor units.
+    #[serde(default)]
+    pub void_total_minor: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -443,23 +482,123 @@ pub async fn export_eod_report_scoped(
 }
 
 /// Shared business logic for building an EOD report from a connection.
-fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeError> {
+///
+/// `pub` since the 2026-12-23 shell-parity repair: the tablet's unscoped
+/// `export_eod_report` used to carry its own copy of this builder, and the copy
+/// drifted (it summed currencies until round 89). One builder, two shells.
+pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeError> {
     let store = Store::new(db);
 
-    let daily = store.export_daily_summary()?;
-    let hourly = store.export_sales_by_hour()?;
-
     // C5: every money figure below comes from a `Store` query that shares ONE
-    // day definition with `export_daily_summary` above — the store-local
-    // business date (REP-03), completed sales only. They used to be built here
-    // from bare `date(created_at) = date('now')` clauses, which is the UTC day
-    // even for a +07:00 store, so the header and the body of one sheet could
-    // describe two different days.
+    // day definition with `export_sales_by_hour` — the store-local business
+    // date (REP-03), completed sales only. They used to be built here from bare
+    // `date(created_at) = date('now')` clauses, which is the UTC day even for a
+    // +07:00 store, so the header and the body of one sheet could describe two
+    // different days.
+    let hourly = store.export_sales_by_hour()?;
     let breakdown = store.export_eod_breakdown()?;
     let voids = store.export_eod_voids()?;
     let collections = store.export_eod_receivable_collections()?;
 
-    let receivable_breakdown: Vec<PaymentBreakdown> = collections
+    // EOD-MIXED-CURRENCY-SUM-01: the breakdown rows are one per (method,
+    // currency), so the day's currencies are visible here. Fold them into one
+    // slice per currency and let the largest slice be the headline; the
+    // figures stay inside a single currency and the rest are reported beside
+    // them, never summed with them.
+    let mut slices: Vec<EodCurrencyTotal> = Vec::new();
+    for row in &breakdown {
+        match slices.iter_mut().find(|s| s.currency == row.currency) {
+            Some(slice) => {
+                slice.sale_count += row.sale_count;
+                slice.total_minor += row.total_minor;
+                slice.discount_count += row.discount_count;
+                slice.discount_total_minor += row.discount_total_minor;
+            }
+            None => slices.push(EodCurrencyTotal {
+                currency: row.currency.clone(),
+                sale_count: row.sale_count,
+                total_minor: row.total_minor,
+                discount_count: row.discount_count,
+                discount_total_minor: row.discount_total_minor,
+                void_count: 0,
+                void_total_minor: 0,
+            }),
+        }
+    }
+    // Voids belong to a currency too: a voided USD sale and a voided IDR sale
+    // cannot be added, so each slice carries its own void line. A currency that
+    // was only ever voided still gets a slice, so the money stays on the sheet.
+    for v in &voids {
+        match slices.iter_mut().find(|s| s.currency == v.currency) {
+            Some(slice) => {
+                slice.void_count += v.void_count;
+                slice.void_total_minor += v.void_total_minor;
+            }
+            None => slices.push(EodCurrencyTotal {
+                currency: v.currency.clone(),
+                sale_count: 0,
+                total_minor: 0,
+                discount_count: 0,
+                discount_total_minor: 0,
+                void_count: v.void_count,
+                void_total_minor: v.void_total_minor,
+            }),
+        }
+    }
+    // Largest takings first; the code breaks ties so two runs on the same day
+    // always pick the same headline.
+    slices.sort_by(|a, b| {
+        b.total_minor
+            .cmp(&a.total_minor)
+            .then_with(|| a.currency.cmp(&b.currency))
+    });
+    let mixed_currency = slices.len() > 1;
+    let headline = slices.first().cloned();
+
+    // A day can settle piutang without ringing a single sale. The headline is
+    // the currency carrying the day's money, and on a sales-free day that is
+    // the collections' currency — otherwise the fallback would pick USD and
+    // then filter the very collections the sheet exists to show.
+    let currency = match &headline {
+        Some(slice) => slice.currency.clone(),
+        None => collections
+            .iter()
+            .max_by_key(|c| c.total_minor)
+            .map(|c| c.currency.clone())
+            .unwrap_or_else(|| "USD".into()),
+    };
+
+    // Payment breakdown — the same rows the totals are summed from, narrowed
+    // to the headline currency so a two-currency day cannot print two `cash`
+    // rows that look like one method in one currency.
+    let payment_rows: Vec<PaymentBreakdown> = breakdown
+        .iter()
+        .filter(|r| r.currency == currency)
+        .map(|r| PaymentBreakdown {
+            method: r.payment_method.clone(),
+            count: r.sale_count,
+            total: r.total_minor,
+        })
+        .collect();
+
+    let total_sales = headline.as_ref().map(|s| s.sale_count).unwrap_or(0);
+    let total_revenue = headline.as_ref().map(|s| s.total_minor).unwrap_or(0);
+    let discount_count = headline.as_ref().map(|s| s.discount_count).unwrap_or(0);
+    let discount_total = headline
+        .as_ref()
+        .map(|s| s.discount_total_minor)
+        .unwrap_or(0);
+
+    // The same rule as the sales figures above, for the same reason: the
+    // receivable block is denominated in `currency`, so a collection in another
+    // currency must not be added to it (measured: an IDR 60 000 collection plus
+    // a USD 999 collection used to report 60 999 "IDR"). `receivable_payments`
+    // is grouped by `(method, currency)`, so the filter is exact.
+    let receivable_rows: Vec<&EodReceivableCollectionRow> = collections
+        .iter()
+        .filter(|r| r.currency == currency)
+        .collect();
+    let receivable_breakdown: Vec<PaymentBreakdown> = receivable_rows
         .iter()
         .map(|r| PaymentBreakdown {
             method: r.method.clone(),
@@ -468,44 +607,28 @@ fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeError>
         })
         .collect();
 
-    let receivable_collections_count: i64 = collections.iter().map(|c| c.collection_count).sum();
-    let receivable_collections_total: i64 = collections.iter().map(|c| c.total_minor).sum();
-
-    // Payment breakdown — the same rows the totals are summed from.
-    let payment_rows: Vec<PaymentBreakdown> = breakdown
-        .iter()
-        .map(|r| PaymentBreakdown {
-            method: r.payment_method.clone(),
-            count: r.sale_count,
-            total: r.total_minor,
-        })
-        .collect();
-
-    // Discount stats — a slice of the same completed sales, so
-    // `discount_total` is bounded by `total_revenue` by construction.
-    let discount_count: i64 = breakdown.iter().map(|r| r.discount_count).sum();
-    let discount_total: i64 = breakdown.iter().map(|r| r.discount_total_minor).sum();
-
-    let total_sales = daily.len() as i64;
-    let total_revenue: i64 = daily.iter().map(|r| r.total_minor).sum();
-    let currency = daily
-        .first()
-        .map(|r| r.currency.clone())
-        .unwrap_or_else(|| "USD".into());
+    let receivable_collections_count: i64 =
+        receivable_rows.iter().map(|c| c.collection_count).sum();
+    let receivable_collections_total: i64 = receivable_rows.iter().map(|c| c.total_minor).sum();
 
     Ok(EodReport {
         total_sales,
         total_revenue,
         currency,
         payment_breakdown: payment_rows,
-        void_count: voids.void_count,
-        void_total: voids.void_total_minor,
+        // Voids are reported for the headline currency only, the same rule the
+        // sales totals follow; every currency's own void line is in
+        // `totals_by_currency`.
+        void_count: headline.as_ref().map(|s| s.void_count).unwrap_or(0),
+        void_total: headline.as_ref().map(|s| s.void_total_minor).unwrap_or(0),
         discount_count,
         discount_total,
         hourly_breakdown: hourly,
         receivable_collections_count,
         receivable_collections_total,
         receivable_breakdown,
+        totals_by_currency: slices,
+        mixed_currency,
     })
 }
 

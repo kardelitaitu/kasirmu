@@ -347,6 +347,26 @@ impl Store<'_> {
         // `compute_tax_reads_charges_from_the_sale_not_from_its_own_output` in
         // `sales_tests.rs`, so a future caller that feeds back an
         // already-adjusted sale goes red there.
+        // NEGATIVE-CHARGE-UNDERCHARGE-01: these fields are ADDED to the
+        // collectible total below, so a negative value silently reduces what
+        // the customer owes. The settlement doors reject it too, but this is
+        // the point where a bad sign becomes a bad total — refusing here keeps
+        // the preview path (which never settles) honest as well.
+        if sale.tip_minor < 0 {
+            return Err(CoreError::Validation {
+                field: "tip_minor",
+                message: format!("tip must be non-negative, got {}", sale.tip_minor),
+            });
+        }
+        if sale.service_charge_minor < 0 {
+            return Err(CoreError::Validation {
+                field: "service_charge_minor",
+                message: format!(
+                    "service charge must be non-negative, got {}",
+                    sale.service_charge_minor
+                ),
+            });
+        }
         let charges = sale
             .tip_minor
             .checked_add(sale.service_charge_minor)
@@ -412,7 +432,7 @@ impl Store<'_> {
             // and a negative "tax" preview (the front-end renders it raw). The
             // cart model never allows negative qty/price, so reject them with a
             // structured Validation error naming the offending field.
-            if line.qty < 0 {
+            if line.qty <= 0 {
                 return Err(CoreError::Validation {
                     field: "qty",
                     message: format!("qty must be positive, got {}", line.qty),

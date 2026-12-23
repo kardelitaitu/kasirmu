@@ -235,6 +235,62 @@ fn stamp_after(floor: &str) -> String {
     rendered
 }
 
+/// The upper bound a delivery stamp may reach: now plus the tolerated clock
+/// skew. Shared so a restamp computed inside a backend transaction and one
+/// computed before it agree on the ceiling.
+pub(super) fn delivery_ceiling() -> chrono::DateTime<chrono::Utc> {
+    chrono::Utc::now() + chrono::Duration::seconds(MAX_CLOCK_SKEW_SECS)
+}
+
+/// Rewrite every item's `created_at` so the batch sorts strictly after `mark`,
+/// the tenant's stored high-water mark, preserving an already-ahead stamp.
+///
+/// Pure: the caller supplies the mark, so this can run INSIDE the transaction
+/// that inserts the rows (see `pg::pg_push_batch_multirow`). That placement is
+/// the point - a mark read in a transaction of its own is a snapshot another
+/// push can invalidate, and a row stamped from a stale mark is invisible to
+/// every peer that has already pulled past it (`SYNC-PUSH-STALE-MARK-01`).
+pub(super) fn restamp_against_mark(
+    items: &[OfflineQueueItem],
+    mark: Option<&str>,
+    ceiling: chrono::DateTime<chrono::Utc>,
+) -> Vec<OfflineQueueItem> {
+    // A mark that does not parse cannot order anything: comparing against it
+    // would stamp every later row BELOW it as text, so the whole batch would be
+    // stored and never delivered. Treat it as no mark at all — the pull cursor
+    // is repaired out of band, not by compounding it.
+    let mut previous = mark.and_then(|stored| {
+        chrono::DateTime::parse_from_rfc3339(stored)
+            .ok()
+            .map(|_| clamp_future_stamp(stored, ceiling))
+    });
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let mut item = item.clone();
+        // The cursor is a TEXT comparison, so a stamp that does not parse is a
+        // stamp that can WEDGE the tenant: MAX(created_at) returns it as the
+        // high-water mark, and every real RFC 3339 timestamp sorts below it, so
+        // no device pulls anything again. The wire is not a validator and the
+        // envelope stamp is relay metadata (every applier reads
+        // `payload.created_at`), so a malformed one is REPLACED rather than
+        // stored: it carries no business meaning this server can honour.
+        let candidate = match chrono::DateTime::parse_from_rfc3339(&item.created_at) {
+            Ok(_) => clamp_future_stamp(&item.created_at, ceiling),
+            Err(_) => match previous.as_deref() {
+                Some(floor) => stamp_after(floor),
+                None => stamp_after(&render_stamp(ceiling - chrono::Duration::seconds(1))),
+            },
+        };
+        item.created_at = match previous.as_deref() {
+            Some(floor) if candidate.as_str() <= floor => stamp_after(floor),
+            _ => candidate,
+        };
+        previous = Some(item.created_at.clone());
+        out.push(item);
+    }
+    out
+}
+
 impl SyncStore {
     /// Build a SQLite-backed store from the shared connection.
     pub fn sqlite(conn: Arc<Mutex<Connection>>) -> Self {
@@ -307,23 +363,9 @@ impl SyncStore {
         items: &[OfflineQueueItem],
         tenant_id: &str,
     ) -> Result<Vec<OfflineQueueItem>, String> {
-        let ceiling = chrono::Utc::now() + chrono::Duration::seconds(MAX_CLOCK_SKEW_SECS);
-        let mut previous = self
-            .newest_created_at(tenant_id)
-            .await?
-            .map(|stored| clamp_future_stamp(&stored, ceiling));
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            let mut item = item.clone();
-            let candidate = clamp_future_stamp(&item.created_at, ceiling);
-            item.created_at = match previous.as_deref() {
-                Some(floor) if candidate.as_str() <= floor => stamp_after(floor),
-                _ => candidate,
-            };
-            previous = Some(item.created_at.clone());
-            out.push(item);
-        }
-        Ok(out)
+        let ceiling = delivery_ceiling();
+        let mark = self.newest_created_at(tenant_id).await?;
+        Ok(restamp_against_mark(items, mark.as_deref(), ceiling))
     }
 
     /// Persist a batch of offline queue items in **one transaction**.

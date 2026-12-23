@@ -113,7 +113,7 @@ fn require_product_id_by_sku_fails_not_found() {
 /// same shape of gap this campaign keeps finding in pins that exercise one branch.
 ///
 /// Why `NotFound` is actively wrong here rather than merely imprecise: the single
-/// production caller (`db/sales_lifecycle.rs:279`) reaches this only after
+/// production caller (`db/sales_lifecycle.rs:326`) reaches this only after
 /// `product_info_by_sku_in_tx` read the SAME row by the SAME SKU in the SAME
 /// transaction and succeeded, so a "product not found" verdict at that point
 /// contradicts a read that just worked. It can only mean the store became
@@ -175,4 +175,34 @@ fn allow_negative_reads_the_override() {
     .unwrap();
     let t = tx(&mut conn);
     assert!(allow_negative_at_in_tx(&t, "ws-neg", "loc-neg").unwrap());
+}
+
+#[test]
+fn location_opt_in_predicate_matches_the_trigger() {
+    // STOCK-ALLOW-NEGATIVE-IGNORED-01: the terminal-less predicate must answer the
+    // same question the `stock_summary_qty_nonnegative_*` triggers ask.
+    let mut conn = fresh();
+    seed_location(&conn, "loc-a");
+    seed_workspace_instance(&conn, "ws-a", "loc-a");
+    {
+        let t = tx(&mut conn);
+        assert!(
+            !location_opted_into_negative_in_tx(&t, "loc-a").unwrap(),
+            "a binding that did not opt in is strict"
+        );
+        assert!(
+            !location_opted_into_negative_in_tx(&t, "loc-none").unwrap(),
+            "a location with no binding has no opt-out to violate"
+        );
+    }
+    conn.execute(
+        "UPDATE workspace_inventory_locations SET allow_negative_stock = 1 WHERE location_id = 'loc-a'",
+        [],
+    )
+    .unwrap();
+    let t = tx(&mut conn);
+    assert!(
+        location_opted_into_negative_in_tx(&t, "loc-a").unwrap(),
+        "an opted-in binding allows the negative"
+    );
 }

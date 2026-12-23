@@ -46,8 +46,18 @@ fn normalise_barcode(barcode: Option<&str>) -> Option<String> {
 /// (`SQLITE_CONSTRAINT_FOREIGNKEY`). Spelled out rather than imported so the
 /// check reads the same in every crate that needs it (CATFK-01).
 const SQLITE_CONSTRAINT_FOREIGNKEY: i32 = 787;
+
+/// SQLite extended result code for a UNIQUE violation
+/// (`SQLITE_CONSTRAINT_UNIQUE`). The update path maps a duplicate barcode to
+/// the same `Conflict { entity: "product", field: "sku or barcode" }` the
+/// create path already returns (COR-UPDATE-BARCODE-CONFLICT-01).
+const SQLITE_CONSTRAINT_UNIQUE: i32 = 2067;
 impl Store<'_> {
     /// List all products, ordered by name, with category and stock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_products(&self) -> Result<Vec<ProductWithDetails>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT p.id, p.sku, p.name, p.price_minor, p.currency,
@@ -80,6 +90,10 @@ impl Store<'_> {
     /// where `store_id` is the soft-scoping column. The strict
     /// `store_id = ?1` predicate would return nothing there (all rows are
     /// NULL), which is why the NULL arm is included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_products_for_store(
         &self,
         store_id: &str,
@@ -109,6 +123,10 @@ impl Store<'_> {
     /// List inventory-tracked products only, ordered by name, with category
     /// and stock. Excludes service-type products (e.g. "car wash") that have
     /// no physical stock. Used by the warehouse/inventory workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_warehouse_products(&self) -> Result<Vec<ProductWithDetails>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT p.id, p.sku, p.name, p.price_minor, p.currency,
@@ -136,6 +154,10 @@ impl Store<'_> {
     /// Like [`list_warehouse_products`](Self::list_warehouse_products) but reads `stock_summary.qty` for
     /// the given `location_id` instead of summing across all locations.
     /// Returns 0 for products with no stock row at this location.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_warehouse_products_at_location(
         &self,
         location_id: &str,
@@ -162,6 +184,10 @@ impl Store<'_> {
     ///
     /// Checks the cache first; on cache miss, queries the database and
     /// populates the cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_product(&self, sku: &str) -> Result<Option<ProductWithDetails>, CoreError> {
         if let Some(cache) = &self.cache
             && let Some(product) = cache.get_product(sku)
@@ -204,6 +230,10 @@ impl Store<'_> {
     }
 
     /// Look up a single product by barcode, including category and stock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn lookup_product_with_details_by_barcode(
         &self,
         barcode: &str,
@@ -248,6 +278,12 @@ impl Store<'_> {
     /// [`QuotaError::ProductLimit`](crate::subscription::QuotaError::ProductLimit) (surfaced as
     /// `SubscriptionLimitExceeded`, which the UI maps to an upgrade CTA).
     /// Unlimited tiers (`None`) pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::SubscriptionLimitExceeded`] when the tier's
+    /// product cap would be exceeded, and [`CoreError::Db`] if a database
+    /// query fails.
     pub fn enforce_product_quota(&self, tier: &SubscriptionTier) -> Result<(), CoreError> {
         // W4-S1: decision centralized in `quota_gate`; same limit source
         // (`max_products`), same products count (`count_products`), same
@@ -257,6 +293,14 @@ impl Store<'_> {
 
     /// Insert a new product and optionally an inventory row.
     /// `product_type` defaults to `"retail"` when `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::create_product_with_attributes`]:
+    /// [`CoreError::Validation`] for invalid input, [`CoreError::Conflict`]
+    /// for a duplicate SKU or barcode,
+    /// [`CoreError::SubscriptionLimitExceeded`] when an armed product
+    /// quota cap is exceeded, and [`CoreError::Db`] on database failure.
     #[allow(clippy::too_many_arguments)]
     pub fn create_product(
         &self,
@@ -284,6 +328,15 @@ impl Store<'_> {
     ///
     /// [`Store::create_product`] delegates here with default attributes so the
     /// ~100 legacy call sites are untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the SKU or name is empty or
+    /// overlong, the price or initial stock is negative, the currency bytes
+    /// are not valid UTF-8, or `category_id` names no existing category;
+    /// [`CoreError::Conflict`] if the SKU or barcode is already taken;
+    /// [`CoreError::SubscriptionLimitExceeded`] if an armed product quota
+    /// cap is exceeded; and [`CoreError::Db`] on database failure.
     #[allow(clippy::too_many_arguments)]
     pub fn create_product_with_attributes(
         &self,
@@ -336,6 +389,18 @@ impl Store<'_> {
             return Err(CoreError::Validation {
                 field: "initial_stock",
                 message: "initial_stock must be ≥ 0".into(),
+            });
+        }
+        // COST-SIGN-01: `cost_minor` had no guard on either door and the column has
+        // no CHECK (`20260813_init.sql:452`, rebuilt by `20261020_product_type_check.sql`),
+        // so a negative cost was persisted and then FROZEN into
+        // `sale_lines.cost_minor` at checkout — the value COGS and profit read.
+        // `price` and `initial_stock` are validated right here; cost is the same
+        // kind of money field and was the one that got missed.
+        if attrs.cost_minor < 0 {
+            return Err(CoreError::Validation {
+                field: "cost_minor",
+                message: format!("cost must be non-negative, got {}", attrs.cost_minor),
             });
         }
 
@@ -525,6 +590,11 @@ impl Store<'_> {
     /// activity event and refreshes the popularity score in the same
     /// transaction (ADR #37 D2/D3). Returns [`CoreError::NotFound`] when the
     /// SKU does not exist and no-op when the patch is empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no product has `sku`, and
+    /// [`CoreError::Db`] on database failure. An empty patch is a no-op.
     pub fn update_product_attributes(
         &self,
         sku: &str,
@@ -548,6 +618,14 @@ impl Store<'_> {
         }
 
         if let Some(cost) = attrs.cost_minor {
+            // COST-SIGN-01: the same rule as the create door. This is the door the
+            // product form saves through, so it is the one an operator edits.
+            if cost < 0 {
+                return Err(CoreError::Validation {
+                    field: "cost_minor",
+                    message: format!("cost must be non-negative, got {cost}"),
+                });
+            }
             sets.push("cost_minor = ?".into());
             values.push(Box::new(cost));
         }
@@ -622,6 +700,15 @@ impl Store<'_> {
     /// modified the product concurrently. When `None`, the update is
     /// performed unconditionally (backward-compat for callers that do
     /// not track versions).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the name is empty or overlong,
+    /// the price is negative, the currency bytes are not valid UTF-8, or
+    /// `category_id` names no existing category; [`CoreError::Conflict`]
+    /// if `expected_version` does not match the stored version;
+    /// [`CoreError::NotFound`] if no product has `sku`; and
+    /// [`CoreError::Db`] on database failure.
     #[allow(clippy::too_many_arguments)]
     pub fn update_product(
         &self,
@@ -729,6 +816,16 @@ impl Store<'_> {
                     message: "no category exists with that id".into(),
                 });
             }
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::ConstraintViolation
+                    && e.extended_code == SQLITE_CONSTRAINT_UNIQUE =>
+            {
+                tx.rollback()?;
+                return Err(CoreError::Conflict {
+                    entity: "product",
+                    field: "sku or barcode",
+                });
+            }
             Err(e) => return Err(e.into()),
         };
         if rows == 0 {
@@ -798,6 +895,10 @@ impl Store<'_> {
     }
 
     /// Look up a product by barcode (without enrichment).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_product_by_barcode(&self, barcode: &str) -> Result<Option<Product>, CoreError> {
         if barcode.trim().is_empty() {
             return Ok(None);
@@ -815,6 +916,11 @@ impl Store<'_> {
     }
 
     /// Set the `track_serial` flag for a product identified by SKU.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no product has `sku`, and
+    /// [`CoreError::Db`] on database failure.
     pub fn set_product_track_serial(&self, sku: &str, track_serial: bool) -> Result<(), CoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let rows = tx.execute(
@@ -846,6 +952,10 @@ impl Store<'_> {
     }
 
     /// Look up the `track_serial` flag for a single SKU directly without wide joins.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_product_track_serial(&self, sku: &str) -> Result<Option<bool>, CoreError> {
         let mut stmt = self
             .conn
@@ -863,6 +973,10 @@ impl Store<'_> {
     ///
     /// Avoids executing full multi-table joins per SKU. Batches queries in chunks of 200
     /// to stay comfortably below SQLite parameter limits (O-H08 / O-M29).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_products_track_serial_batch(
         &self,
         skus: &[String],
@@ -897,6 +1011,10 @@ impl Store<'_> {
     /// Avoids executing full multi-table joins per SKU. Batches queries in chunks of 200
     /// to stay comfortably below SQLite parameter limits. Also validates `price_minor` to
     /// preserve DB error propagation on corrupted table rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_products_category_batch(
         &self,
         skus: &[&str],
@@ -932,6 +1050,11 @@ impl Store<'_> {
     }
 
     /// Delete a product by SKU.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no product has `sku`, and
+    /// [`CoreError::Db`] on database failure.
     pub fn delete_product(&self, sku: &str) -> Result<(), CoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let rows = tx.execute("DELETE FROM products WHERE sku = ?1", params![sku])?;
@@ -1028,6 +1151,10 @@ impl Store<'_> {
     /// max_servings = MIN(ingredient_stock / quantity_required).
     /// Overwrites `stock_qty` with `Some(max_servings)`.
     /// Products without recipe rows retain their existing `stock_qty`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn attach_recipe_stock(
         &self,
         products: &mut [ProductWithDetails],

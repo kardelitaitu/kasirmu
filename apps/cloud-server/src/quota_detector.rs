@@ -15,10 +15,11 @@
 //!   an account or lock out a POS till (ADR #57 §2.4 response policy).
 //! - Cooldown: 7 days minimum between repeat alerts for the same tenant and condition.
 //! - Fail-safe logging: unconfigured SMTP logs at WARN without recording cooldown.
-//! - A read that could not run is never reported as a clean result: enumeration,
-//!   the per-axis counts and the whole scan all return `Err` / `Result` rather
-//!   than an empty list or a `0` count, because both are the HEALTHY answer and
-//!   a detector that has gone blind must not look like a detector that saw nothing.
+//! - A read that could not run is never reported as a clean result: the tier
+//!   lookup, the enumeration, the per-axis counts and the whole scan all return
+//!   `Err` / `Result` rather than an empty list, a `0` count or the Free default,
+//!   because those are the HEALTHY answer and a detector that has gone blind
+//!   must not look like a detector that saw nothing.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -153,28 +154,45 @@ impl QuotaAlertState {
 /// Priority:
 /// 1. `tenant_subscription.tier_key`
 /// 2. `tenant_plans.plan`
-/// 3. Fail-closed default: `SubscriptionTier::Free`.
+/// 3. No row in either table -> `Ok(SubscriptionTier::Free)`.
+///
+/// A read that could not RUN is `Err`, not Free. The old signature returned a
+/// bare `SubscriptionTier` and collapsed both `query_row` failures into the
+/// Free default, so a missing `tenant_subscription` table -- or a locked
+/// database -- silently resolved a **paid** tenant as Free and reported it
+/// against the Free caps (200 products / 1 staff / 1 location) instead of
+/// `Err`. The whole detector's rule is that a failure must never look like a
+/// healthy answer; "no row" and "the read failed" were the one place it still
+/// did.
 pub fn resolve_tenant_tier_sqlite(
     conn: &rusqlite::Connection,
     tenant_id: &str,
-) -> SubscriptionTier {
-    if let Ok(tier_key) = conn.query_row(
-        "SELECT tier_key FROM tenant_subscription WHERE tenant_id = ?1",
-        params![tenant_id],
-        |row| row.get::<_, String>(0),
-    ) {
-        return SubscriptionTier::from_db(&tier_key);
+) -> Result<SubscriptionTier, rusqlite::Error> {
+    use rusqlite::OptionalExtension as _;
+
+    let tier_key: Option<String> = conn
+        .query_row(
+            "SELECT tier_key FROM tenant_subscription WHERE tenant_id = ?1",
+            params![tenant_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    if let Some(tier_key) = tier_key {
+        return Ok(SubscriptionTier::from_db(&tier_key));
     }
 
-    if let Ok(plan) = conn.query_row(
-        "SELECT plan FROM tenant_plans WHERE tenant_id = ?1",
-        params![tenant_id],
-        |row| row.get::<_, String>(0),
-    ) {
-        return SubscriptionTier::from_db(&plan);
+    let plan: Option<String> = conn
+        .query_row(
+            "SELECT plan FROM tenant_plans WHERE tenant_id = ?1",
+            params![tenant_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    if let Some(plan) = plan {
+        return Ok(SubscriptionTier::from_db(&plan));
     }
 
-    SubscriptionTier::Free
+    Ok(SubscriptionTier::Free)
 }
 
 /// Count products for a tenant on SQLite.
@@ -238,7 +256,7 @@ pub fn check_tenant_quota_sqlite(
     conn: &rusqlite::Connection,
     tenant_id: &str,
 ) -> Result<Vec<TenantQuotaViolation>, rusqlite::Error> {
-    let tier = resolve_tenant_tier_sqlite(conn, tenant_id);
+    let tier = resolve_tenant_tier_sqlite(conn, tenant_id)?;
     let mut violations = Vec::new();
 
     // Check products axis
@@ -336,28 +354,36 @@ pub fn scan_all_tenants_quota_sqlite(
 // ── PostgreSQL Queries ───────────────────────────────────────────────
 
 /// Resolve a tenant's subscription tier on PostgreSQL.
+///
+/// The PG sibling of [`resolve_tenant_tier_sqlite`], with the same rule: no
+/// row in either table resolves `Free`, and a query that failed returns `Err`
+/// rather than silently resolving a paid tenant as Free. The two lookups are
+/// now distinct statements rather than two `if let Ok(Some(row))` arms whose
+/// failure was indistinguishable from "no row".
 pub async fn resolve_tenant_tier_pg(
     client: &deadpool_postgres::Client,
     tenant_id: &str,
 ) -> Result<SubscriptionTier, String> {
-    if let Ok(Some(row)) = client
+    let row = client
         .query_opt(
             "SELECT tier_key FROM tenant_subscription WHERE tenant_id = $1",
             &[&tenant_id],
         )
         .await
-    {
+        .map_err(|e| e.to_string())?;
+    if let Some(row) = row {
         let tier_key: String = row.get(0);
         return Ok(SubscriptionTier::from_db(&tier_key));
     }
 
-    if let Ok(Some(row)) = client
+    let row = client
         .query_opt(
             "SELECT plan FROM tenant_plans WHERE tenant_id = $1",
             &[&tenant_id],
         )
         .await
-    {
+        .map_err(|e| e.to_string())?;
+    if let Some(row) = row {
         let plan: String = row.get(0);
         return Ok(SubscriptionTier::from_db(&plan));
     }
@@ -427,7 +453,7 @@ pub async fn count_tenant_staff_pg(
 ///
 /// What makes this a finding rather than a footnote: products and users DO
 /// reach PostgreSQL — via the copier's `DEFAULT_TABLES` and via
-/// crates/kasirmu-api/src/pg/users.rs:78 and pg/products.rs:671
+/// crates/kasirmu-api/src/pg/users.rs:78 and pg/products.rs:698
 /// two axes are live and meaningful. locations is the only counted axis with no
 /// PG writer and no copy entry.
 ///
@@ -500,6 +526,14 @@ pub async fn check_tenant_quota_pg(
 }
 
 /// Scan all active tenants on PostgreSQL and return all quota violations.
+///
+/// Returns `Err` when ANY tenant's check could not run, mirroring the SQLite
+/// sibling [`scan_all_tenants_quota_sqlite`] and the module invariant. The old
+/// body `warn!`-logged the failing tenant and continued, so the scan answered
+/// `Ok` with only the tenants whose reads happened to succeed — a database
+/// fault that blinded one tenant was indistinguishable from that tenant being
+/// compliant. The tenant id is kept in the error so the operator knows WHICH
+/// read broke.
 pub async fn scan_all_tenants_quota_pg(
     pool: &deadpool_postgres::Pool,
 ) -> Result<Vec<TenantQuotaViolation>, String> {
@@ -508,12 +542,10 @@ pub async fn scan_all_tenants_quota_pg(
     let mut all_violations = Vec::new();
 
     for tenant_id in &tenants {
-        match check_tenant_quota_pg(&client, tenant_id).await {
-            Ok(violations) => all_violations.extend(violations),
-            Err(e) => {
-                warn!(tenant = %tenant_id, error = %e, "quota_detector (pg): tenant check failed");
-            }
-        }
+        let violations = check_tenant_quota_pg(&client, tenant_id)
+            .await
+            .map_err(|e| format!("quota_detector (pg): tenant {tenant_id}: {e}"))?;
+        all_violations.extend(violations);
     }
 
     Ok(all_violations)

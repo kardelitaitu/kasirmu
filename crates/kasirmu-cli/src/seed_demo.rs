@@ -15,7 +15,7 @@ next: none | perf: one transaction for ~10k demo rows (faster than autocommit, a
 
 use anyhow::{Context, Result};
 use rand::Rng;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::cli::SeedDemoArgs;
 
@@ -91,6 +91,30 @@ fn is_store_db_filename(fname: &str) -> bool {
 /// products, categories, inventory, customers). The per-store databases
 /// are used by ADR #7 scoped commands (`list_products_scoped`, etc.).
 pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
+    // CLI-SEED-DEMO-NO-SLICE-01: a bare `seed-demo` printed "No slice
+    // selected" but carried on: it opened the database, ran migrations, wrote
+    // the demo opening-stock ledger into whatever store it pointed at, printed
+    // "Done." and exited 0. `scripts/dev/setup-dev.ps1` even reported "Demo
+    // data loaded" for that run. Refuse before touching the connection — a
+    // selection is required, not optional.
+    if !args.all && !args.retail && !args.restaurant {
+        anyhow::bail!(
+            "seed-demo needs a slice: pass --retail, --restaurant or --all (a bare seed-demo selected nothing, yet it still migrated the database and wrote the demo opening-stock ledger before reporting success). Nothing was read, migrated or written."
+        );
+    }
+
+    // CLI-SEED-DEMO-ZERO-DAYS-01: `--days 0` is accepted by clap (u32) and the
+    // sales loop `0..days` is empty, so the command seeded 35 products and 35
+    // inventory rows but zero sales, printed "0 sales over 0 days", and exited
+    // 0 — a "demo store" with nothing to demo. The history window is a
+    // required positive count, not optional; refuse before touching the
+    // database so the run leaves nothing behind.
+    if args.days == 0 {
+        anyhow::bail!(
+            "seed-demo --days must be at least 1 (0 would seed products but no sales history). Nothing was read, migrated or written."
+        );
+    }
+
     // Disable FK checks during bulk seeding for performance and to avoid
     // ordering issues. Demo data is self-consistent; FKs will be checked
     // when re-enabled at the end.
@@ -104,6 +128,18 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
         kasirmu_core::migrations::run(&mut mig_conn).context("applying migrations before seed")?;
     }
 
+    // CLI-SEED-DEMO-RERUN-FK-01: earlier builds generated a fresh product id
+    // per run with `INSERT OR IGNORE`, so a second `seed-demo` wrote
+    // `inventory` rows keyed to a product id that was never inserted (FKs are
+    // off during the bulk slice) and then died with `FOREIGN KEY constraint
+    // failed` in the opening-stock pass, leaving the store half-mutated.
+    // Remove any such orphans left behind before reseeding so a damaged store
+    // heals on the next run.
+    conn.execute(
+        "DELETE FROM inventory WHERE product_id NOT IN (SELECT id FROM products)",
+        [],
+    )?;
+
     let days = args.days;
 
     // ── Seed main database ──────────────────────────────────────
@@ -115,25 +151,100 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
         eprintln!("Seeding restaurant POS demo data ({days} days)...");
         seed_restaurant(conn, days)?;
     }
-    if !args.all && !args.retail && !args.restaurant {
-        eprintln!("No slice selected. Use --retail, --restaurant, or --all.");
-        eprintln!("Example: kasir seed-demo --all --days 90");
-    }
-
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+
+    // DEMO-SEED-NO-OPENING-LEDGER-01: the slices above write sales, products
+    // and `inventory` rows, but NOT the canonical stock surfaces. Measured on
+    // a freshly seeded store: 35 `inventory` rows, 126 sales, and ZERO
+    // `stock_movements` and `stock_summary` rows. The product list hides that
+    // (it COALESCEs onto `inventory.qty`) and checkout now tolerates it (round
+    // 20's legacy fallback), but the stock-variance report — the command whose
+    // whole job is to compare the ledger against the summary — can never see
+    // anything on demo data: it compares only (item, location) pairs that HAVE
+    // movement history, and there is none. Writing an explicit opening-stock
+    // movement per stocked product makes the demo store honest on both
+    // surfaces and gives the variance report something real to verify.
+    seed_opening_stock_baseline(conn)?;
 
     // ── Seed per-store databases ────────────────────────────────
     // ADR #7: the desktop app uses per-store SQLite files for domain
     // data. Products, categories, inventory, and customers need to be
     // present in those files too (but not sales — those are different
     // per store).
-    let db_dir = std::path::Path::new(db_path)
-        .parent()
-        .unwrap_or(std::path::Path::new("."));
-    seed_store_databases(db_dir, args, db_path)?;
+    let db_dir = store_db_directory(db_path);
+    seed_store_databases(&db_dir, args, db_path)?;
 
     eprintln!("Done.");
     Ok(())
+}
+
+/// Write each demo product's opening stock into the canonical surfaces.
+///
+/// One `stock_movements` row per stocked product (reason `demo-opening-stock`,
+/// delta = the `inventory` quantity) plus the matching `stock_summary` row at
+/// the canonical default location, so `SUM(delta) == summary.qty` holds for
+/// every seeded item and `stock-variance` reports an honest clean store rather
+/// than a vacuous one. Products that already carry ledger history are skipped,
+/// so re-running the seeder never doubles the opening balance.
+fn seed_opening_stock_baseline(conn: &Connection) -> Result<usize> {
+    let tx = conn
+        .unchecked_transaction()
+        .context("opening stock: starting transaction")?;
+
+    let mut seeded = 0usize;
+    {
+        let mut stmt = tx.prepare(
+            "SELECT i.product_id, i.qty
+               FROM inventory i
+              WHERE i.qty <> 0
+                AND NOT EXISTS (SELECT 1 FROM stock_movements m WHERE m.item_id = i.product_id)",
+        )?;
+        let pairs = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<(String, i64)>>>()?;
+
+        for (product_id, qty) in pairs {
+            tx.execute(
+                "INSERT INTO stock_movements (id, item_id, delta, reason, created_at) \
+                 VALUES (?1, ?2, ?3, 'demo-opening-stock', ?4)",
+                params![
+                    uuid::Uuid::now_v7().to_string(),
+                    product_id,
+                    qty,
+                    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO stock_summary (item_id, location_id, qty, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(item_id, location_id) DO UPDATE SET qty = excluded.qty",
+                params![
+                    product_id,
+                    kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+                    qty,
+                    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                ],
+            )?;
+            seeded += 1;
+        }
+    }
+    tx.commit().context("opening stock: committing")?;
+    Ok(seeded)
+}
+
+/// Resolve the directory that holds the per-store databases beside `db_path`.
+///
+/// A bare relative filename has an EMPTY `p.parent()` (`Some("")`), which
+/// `read_dir("")` rejects; the old `.parent().unwrap_or(".")` therefore
+/// silently skipped per-store seeding for `--db kasir.db`. The empty parent
+/// resolves to the current directory instead.
+fn store_db_directory(db_path: &str) -> std::path::PathBuf {
+    match std::path::Path::new(db_path).parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    }
 }
 
 /// Find and seed all `store-*.sqlite` databases in `db_dir` with
@@ -146,43 +257,49 @@ fn seed_store_databases(
 ) -> Result<()> {
     let mut found = false;
 
-    if let Ok(dir) = std::fs::read_dir(db_dir) {
-        for entry in dir.flatten() {
-            let path = entry.path();
-            let fname = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
+    let dir = std::fs::read_dir(db_dir)
+        .with_context(|| format!("reading per-store database directory {}", db_dir.display()))?;
+    for entry in dir {
+        let entry = entry.with_context(|| {
+            format!(
+                "reading a directory entry under per-store database directory {}",
+                db_dir.display()
+            )
+        })?;
+        let path = entry.path();
+        let fname = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
 
-            // Match store-*.sqlite but exclude WAL/SHM/index files
-            if !is_store_db_filename(&fname) {
-                continue;
-            }
-            // Skip journal/WAL files that happen to match the pattern
-            if fname.ends_with("-wal") || fname.ends_with("-shm") {
-                continue;
-            }
-
-            found = true;
-            eprintln!("\nSeeding per-store DB: {fname}");
-
-            let store_conn = rusqlite::Connection::open(&path)
-                .with_context(|| format!("opening store db {}", path.display()))?;
-            store_conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
-
-            // Run migrations on the store DB (idempotent)
-            {
-                let mut mconn = rusqlite::Connection::open(&path)?;
-                kasirmu_core::migrations::run(&mut mconn)
-                    .with_context(|| format!("migrating store db {}", path.display()))?;
-            }
-
-            // Copy reference data from main to store DB
-            copy_reference_data(main_db_path, &store_conn)?;
-
-            store_conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-            eprintln!("  ✅ store DB seeded");
+        // Match store-*.sqlite but exclude WAL/SHM/index files
+        if !is_store_db_filename(&fname) {
+            continue;
         }
+        // Skip journal/WAL files that happen to match the pattern
+        if fname.ends_with("-wal") || fname.ends_with("-shm") {
+            continue;
+        }
+
+        found = true;
+        eprintln!("\nSeeding per-store DB: {fname}");
+
+        let store_conn = rusqlite::Connection::open(&path)
+            .with_context(|| format!("opening store db {}", path.display()))?;
+        store_conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+
+        // Run migrations on the store DB (idempotent)
+        {
+            let mut mconn = rusqlite::Connection::open(&path)?;
+            kasirmu_core::migrations::run(&mut mconn)
+                .with_context(|| format!("migrating store db {}", path.display()))?;
+        }
+
+        // Copy reference data from main to store DB
+        copy_reference_data(main_db_path, &store_conn)?;
+
+        store_conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        eprintln!("  ✅ store DB seeded");
     }
 
     if !found {
@@ -224,6 +341,9 @@ fn copy_reference_data(main_db_path: &str, store_conn: &Connection) -> Result<()
         // (rusqlite-0.31.0/src/types/from_sql.rs:249-254, `Ok(value.into())`) and
         // the index is bounded by `cols.len()`. Recorded so a later sweep does not
         // re-open it, and so a future change that CAN fail here is noticed.
+        // comment-citation: allow: names the vendored crate's source (resolved in
+        // the cargo registry, not in this tree), so the citation gate cannot grade
+        // it and must not count it as an unexamined gap.
         let cols: Vec<String> = main_conn
             .prepare(&format!("PRAGMA table_info({table})"))?
             .query_map([], |row| row.get::<_, String>(1))?
@@ -274,6 +394,26 @@ fn copy_reference_data(main_db_path: &str, store_conn: &Connection) -> Result<()
 // ═══════════════════════════════════════════════════════════════════
 //  Retail POS
 // ═══════════════════════════════════════════════════════════════════
+
+/// Resolve the id of a demo product by its natural key (SKU).
+///
+/// The seeder inserts products with a freshly generated UUID and
+/// `INSERT OR IGNORE`; on a re-run the row already exists under the id from
+/// the first run, so that generated id is not in `products` at all. Writing
+/// `inventory` / `stock_summary` rows against it produced orphan inventory
+/// rows while `PRAGMA foreign_keys = OFF` (the bulk slice) and then died with
+/// `FOREIGN KEY constraint failed` in the opening-stock pass (which runs with
+/// FKs on). Reading the id back after the insert keeps every later row
+/// pointing at the product that actually exists.
+fn existing_product_id_by_sku(conn: &Connection, sku: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM products WHERE sku = ?1",
+            params![sku],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
 
 fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
     let mut rng = rand::thread_rng();
@@ -376,14 +516,18 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
 
     let mut product_ids: Vec<String> = Vec::new();
     for (sku, name, price, cat_id, stock) in products {
-        let pid = uuid::Uuid::now_v7().to_string();
         tx.execute(
             "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency, cost_minor, category_id, product_type, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',0,?5,'retail',?6,?6)",
-            params![pid, sku, name, price, cat_id, now],
+            params![uuid::Uuid::now_v7().to_string(), sku, name, price, cat_id, now],
         )?;
+        let pid = existing_product_id_by_sku(&tx, sku)?
+            .with_context(|| format!("demo product {sku} missing after its insert"))?;
         if *stock > 0 {
+            // INSERT OR IGNORE: the inventory PK is product_id, so a re-run
+            // must not double the opening quantity of a product that is
+            // already tracked.
             tx.execute(
-                "INSERT INTO inventory (product_id, qty, updated_at) VALUES (?1,?2,?3)",
+                "INSERT OR IGNORE INTO inventory (product_id, qty, updated_at) VALUES (?1,?2,?3)",
                 params![pid, stock, now],
             )?;
         }
@@ -427,11 +571,27 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
 
     let mut customer_ids: Vec<String> = Vec::new();
     for (name, email, phone) in &customer_data {
-        let cid = uuid::Uuid::now_v7().to_string();
-        tx.execute(
-            "INSERT OR IGNORE INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at) VALUES (?1,?2,?3,?4,'',0,0,'IDR',?5,?5)",
-            params![cid, name, email, phone, now],
-        )?;
+        // customers.email is not UNIQUE, so `INSERT OR IGNORE` never ignored:
+        // every re-run inserted another copy of each demo customer. Reuse the
+        // existing row by its natural key instead.
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT id FROM customers WHERE email = ?1 LIMIT 1",
+                params![email],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let cid = match existing {
+            Some(cid) => cid,
+            None => {
+                let cid = uuid::Uuid::now_v7().to_string();
+                tx.execute(
+                    "INSERT INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at) VALUES (?1,?2,?3,?4,'',0,0,'IDR',?5,?5)",
+                    params![cid, name, email, phone, now],
+                )?;
+                cid
+            }
+        };
         customer_ids.push(cid);
     }
     eprintln!("  ✅ {} customers", customer_data.len());
@@ -536,6 +696,22 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
     }
     eprintln!("  ✅ {total_sales} sales over {days} days");
 
+    // CLI-SEED-CUSTOMER-SPEND-01: the seeded sales carry `customer_id` on
+    // ~40% of rows, but nothing ever accrued a completed sale into the
+    // customer's `total_spent_minor` (the sale lifecycle does that through
+    // `Store::accrue_lifetime_spend_in_tx`, which the bulk INSERT loop
+    // bypasses). `kasir customer get` then printed `Spent: 0 IDR` for a demo
+    // customer with attributed completed sales. Derive the column from the
+    // rows this seeder just wrote: it is the whole demo store's completed
+    // attribution, so a re-run recomputes the same total instead of doubling.
+    tx.execute(
+        "UPDATE customers
+         SET total_spent_minor = COALESCE(
+             (SELECT SUM(s.total_minor) FROM sales s
+              WHERE s.customer_id = customers.id AND s.status = 'completed'), 0)",
+        [],
+    )?;
+
     tx.commit()?;
     Ok(())
 }
@@ -628,11 +804,20 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
 
     let mut menu_ids: Vec<String> = Vec::new();
     for (sku, name, price, cat_id) in menu {
-        let pid = uuid::Uuid::now_v7().to_string();
         tx.execute(
-            "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency, cost_minor, category_id, product_type, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',?5,?6,'retail',?7,?7)",
-            params![pid, sku, name, price, *price * 40 / 100, cat_id, now],
+            "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency, cost_minor, category_id, product_type, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',?5,?6,'restaurant',?7,?7)",
+            params![
+                uuid::Uuid::now_v7().to_string(),
+                sku,
+                name,
+                price,
+                *price * 40 / 100,
+                cat_id,
+                now
+            ],
         )?;
+        let pid = existing_product_id_by_sku(&tx, sku)?
+            .with_context(|| format!("demo menu item {sku} missing after its insert"))?;
         menu_ids.push(pid);
     }
     eprintln!("  ✅ {} menu items", menu.len());

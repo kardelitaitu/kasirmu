@@ -436,7 +436,13 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         3,
         &["PRODUCTS_CREATE", "PRODUCTS_DELETE", "PRODUCTS_UPDATE"],
     ),
-    ("currencies", 3, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // Tablet: the four rows below went to ZERO calls on 2026-12-23 because the
+    // bodies moved to the bridge (8bfdd80de features and promotions, 9f2940ddb
+    // currencies and exchange rates) and this census has ONE root. The gates
+    // still run: they are pinned under PINNED_DESKTOP, whose second root is
+    // crates/kasirmu-bridge/src. Same arrangement, and same reason, as the
+    // `fiscal` row below.
+    ("currencies", 0, &[]),
     (
         "customers",
         1,
@@ -453,8 +459,8 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("data", 0, &[]),
     ("desktop_link", 0, &[]),
     ("edc", 0, &[]),
-    ("exchange_rates", 5, &["SETTINGS_EDIT", "SETTINGS_READ"]),
-    ("features", 2, &["SETTINGS_EDIT"]),
+    ("exchange_rates", 0, &[]),
+    ("features", 0, &[]),
     // STAYS 0, and the reason is worth recording because the desktop row reads 7.
     // The tablet census has ONE root (its own src/commands) and no bridge root, so
     // it never sees the gates: the desktop row is 0 from the shell PLUS 7 from
@@ -526,16 +532,7 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         ],
     ),
     ("products_images", 0, &[]),
-    (
-        "promotions",
-        4,
-        &[
-            "PROMOTIONS_APPLY",
-            "PROMOTIONS_CREATE",
-            "PROMOTIONS_DELETE",
-            "PROMOTIONS_EDIT",
-        ],
-    ),
+    ("promotions", 0, &[]),
     ("purchasing", 0, &[]),
     // Tablet mirrors the QRIS auto-rail landing with two gated calls; same
     // key, reviewed at the round-14 census repair.

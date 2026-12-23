@@ -237,3 +237,63 @@ async fn version_scoped_rejects_an_unknown_session() {
             .is_err()
     );
 }
+
+/// A settings read that FAILS is not the same fact as a missing setting.
+///
+/// The old body read `Settings::get(...)` with `if let Ok(Some(..))`, so a
+/// database fault (missing table, locked DB) fell through to provisioning
+/// adoption and returned a device id anyway — and if provisioning was also
+/// unreadable (`.unwrap_or_default()`) it minted a fresh random UUID. Either
+/// way the tablet reported an identity it never stored, and the next call
+/// could report a different one.
+#[test]
+fn resolve_persistent_device_id_fails_when_the_settings_read_fails() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    conn.execute("DROP TABLE settings", []).unwrap();
+
+    let resolved = resolve_persistent_device_id(&conn, true);
+    assert!(
+        resolved.is_err(),
+        "an unreadable settings table must fail the resolve, not mint a fresh id: {resolved:?}"
+    );
+}
+
+/// If the resolved id cannot be persisted, the call must report failure.
+/// Otherwise the tablet gets an id that disappears on the next launch, so the
+/// terminal binding changes between boots.
+#[test]
+fn resolve_persistent_device_id_fails_when_it_cannot_persist_the_id() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_terminal_id_write
+         BEFORE INSERT ON settings
+         BEGIN
+             SELECT RAISE(ABORT, 'disk full');
+         END;",
+    )
+    .unwrap();
+
+    let resolved = resolve_persistent_device_id(&conn, true);
+    assert!(
+        resolved.is_err(),
+        "a device id that could not be stored must not be returned as stable: {resolved:?}"
+    );
+}
+
+/// The provisioning read was `.unwrap_or_default()`, so a failed query looked
+/// like "no provisioning rows" and minted a new random UUID that then became
+/// the terminal's identity.
+#[test]
+fn resolve_persistent_device_id_fails_when_the_provisioning_read_fails() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    conn.execute("DROP TABLE provisioning", []).unwrap();
+
+    let resolved = resolve_persistent_device_id(&conn, true);
+    assert!(
+        resolved.is_err(),
+        "an unreadable provisioning table must not be read as zero rows: {resolved:?}"
+    );
+}

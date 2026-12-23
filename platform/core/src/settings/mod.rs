@@ -19,6 +19,10 @@ pub mod keys;
 // three items is enough: `raw` itself stays private, so the delta-ledger and
 // transaction internals do not become public surface.
 pub use raw::{IngestPolicy, IngestPolicyKind, is_manager_owned_key};
+/// The three states a stored LAN pre-shared key can be in. Re-exported because
+/// both shells must classify the key the same way; the enum is what makes the
+/// "corrupt" and "absent" answers impossible to conflate.
+pub use typed::LanPskState;
 
 #[cfg(test)]
 mod split_tests;

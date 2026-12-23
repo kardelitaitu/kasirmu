@@ -47,28 +47,40 @@ async fn throwaway_pool() -> Option<(deadpool_postgres::Pool, String)> {
 
     // Clean up stale throwaway DBs from crashed runs.
     //
-    // ONLY databases with no live connections, and that clause is load-bearing.
-    // Measured 2026-10-01: a parallel `cargo test -p kasirmu-cloud --all-features`
-    // failed 1 test with "connection to the new database ... refused" on every
-    // run, and passed 412/412 with `--test-threads=1`. The name pattern
-    // `oz_sync_test_%` matches EVERY throwaway DB on the server, including ones
-    // created seconds earlier by a test still running in this same binary, and
-    // `WITH (FORCE)` terminates their sessions. So this cleanup was killing a
-    // concurrent test's database mid-use -- which then failed to connect.
+    // TWO filters, because either one alone loses a race:
+    //   1. no live session (`pg_stat_activity`), and
+    //   2. the name's embedded PID is not THIS process.
     //
-    // `datallowconn` is Postgres's own flag for exactly this and is the cheaper
-    // predicate; it is false while any session is attached. Matching on it rather
-    // than on age or on PID: the name embeds the process id, but parallel tests
-    // inside ONE process share that id, so a PID filter would not separate them.
+    // Filter 2 is what closes the remaining window: a DB is created and then
+    // takes a moment to get its first connection, so between `CREATE DATABASE`
+    // and `pool.get()` it has no session and would look "stale" to a sibling
+    // test — `WITH (FORCE)` would then drop it mid-`PG_INIT`. The name already
+    // contains the creating PID (`oz_sync_test_{pid}_{uuid}`), so this process's
+    // in-flight DBs are excluded by construction. Databases from a previous
+    // crashed run carry a different PID and are still collected.
+    //
+    // `datallowconn` was the predicate here until 2026-12-23 and it is wrong:
+    // it is a catalog FLAG (false only for databases like template0), not a
+    // live-session indicator — it reads `true` for every ordinary database
+    // whether or not anyone is attached. Filtering on it selected EVERY
+    // throwaway DB, including ones in use, which is why the parallel PG suite
+    // lost a different test per run while `--test-threads=1` passed 497/497.
+    let own_prefix = format!("oz_sync_test_{}_", std::process::id());
     let stale: Vec<String> = match admin
         .query(
-            "SELECT datname FROM pg_database
-             WHERE datname LIKE 'oz_sync_test_%' AND datallowconn",
+            "SELECT d.datname FROM pg_database d
+             WHERE d.datname LIKE 'oz_sync_test_%'
+               AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a
+                               WHERE a.datname = d.datname)",
             &[],
         )
         .await
     {
-        Ok(rows) => rows.iter().map(|r| r.get::<_, String>(0)).collect(),
+        Ok(rows) => rows
+            .iter()
+            .map(|r| r.get::<_, String>(0))
+            .filter(|name| !name.starts_with(&own_prefix))
+            .collect(),
         Err(e) => {
             eprintln!("throwaway_pool: listing stale oz_sync_test_ databases failed: {e}");
             return None;
@@ -257,9 +269,45 @@ async fn sqlite_snapshot_carries_tax_rate_scope_and_window() {
             .unwrap();
     }
 
+    // A statutory rounding directive authored at the hub (D64 binding
+    // condition (a), migration 20260929) must leave in the snapshot too. The
+    // client struct defaults an ABSENT key to "", and `upsert_tax_rates` writes
+    // `rounding_mode = excluded.rounding_mode` unconditionally on conflict, so a
+    // column omitted here does not merely fail to propagate: every pull RESETS
+    // the branch's hub-authored statutory mode to the store preference.
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, \
+                                        tenant_id, rounding_mode) \
+                 VALUES ('tax-round', 'Hub Truncating Rate', 1100, 0, 0, 'tenant-hub', \
+                         'truncate')",
+                [],
+            )
+            .unwrap();
+    }
+
     let store = SyncStore::sqlite(conn);
     let (_, tax_rates, _) = store.snapshot_all("tenant-hub").await.unwrap();
-    assert_eq!(tax_rates.len(), 1);
+    assert_eq!(tax_rates.len(), 2);
+    let rated = tax_rates
+        .iter()
+        .find(|row| row["id"] == "tax-round")
+        .expect("the truncating rate is in the snapshot");
+    assert_eq!(
+        rated["rounding_mode"], "truncate",
+        "the hub-authored statutory rounding mode must reach the branch; omitting the \
+         column makes every pull flatten it to the store preference"
+    );
+    let plain = tax_rates
+        .iter()
+        .find(|row| row["id"] == "tax-hub")
+        .expect("the scoped rate is in the snapshot");
+    assert_eq!(
+        plain["rounding_mode"], "",
+        "a rate with no directive carries the empty sentinel explicitly, not a missing key"
+    );
     assert_eq!(tax_rates[0]["location_id"], "loc-hub");
     assert_eq!(tax_rates[0]["effective_from"], "2026-01-01");
     assert_eq!(tax_rates[0]["effective_to"], "2027-01-01");
@@ -268,6 +316,205 @@ async fn sqlite_snapshot_carries_tax_rate_scope_and_window() {
         serde_json::Value::Null,
         "location-scoped, not entity-scoped: the other column stays null rather than \
          being invented"
+    );
+}
+
+/// The tax-rate projection must carry exactly the keys the wire contract
+/// declares — no more, no fewer.
+///
+/// SYNC-ROUNDING-DROPPED-01 was found by counting keys by hand: both
+/// `sqlite_snapshot_tax_rates` and `pg_snapshot_tax_rates` emitted eleven of
+/// `SnapshotTaxRate`'s twelve fields, and the missing one was the E1 statutory
+/// rounding directive — which the client silently defaults to `""` and then
+/// writes over the branch's own value on every pull. Counting by hand is not a
+/// guard. This test derives the expected key set from the typed struct the
+/// cloud server already depends on (`platform_sync::transport`), so a field
+/// that exists on the contract and not in the projection fails HERE instead of
+/// flattening at a branch.
+#[tokio::test]
+async fn sqlite_tax_rate_projection_carries_every_contract_field() {
+    let contract_keys = contract_keys_for_tax_rate();
+
+    let conn = fresh_db();
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, tenant_id) \
+                 VALUES ('tax-keys', 'Key Set Probe', 0, 0, 0, 'tenant-keys')",
+                [],
+            )
+            .unwrap();
+    }
+
+    let store = SyncStore::sqlite(conn);
+    let (_, tax_rates, _) = store.snapshot_all("tenant-keys").await.unwrap();
+    assert_eq!(tax_rates.len(), 1);
+    assert_key_sets_match("tax rate", &tax_rates[0], &contract_keys);
+}
+
+/// The key set the wire contract declares for a tax-rate row.
+fn contract_keys_for_tax_rate() -> std::collections::BTreeSet<String> {
+    let sample = platform_sync::transport::SnapshotTaxRate {
+        id: "tax-keys".into(),
+        name: "Key Set Probe".into(),
+        rate_bps: 0,
+        is_default: false,
+        is_inclusive: false,
+        created_at: None,
+        updated_at: None,
+        legal_entity_id: None,
+        location_id: None,
+        effective_from: None,
+        effective_to: None,
+        rounding_mode: String::new(),
+    };
+    keys_of(&serde_json::to_value(&sample).expect("the typed rate serializes"))
+}
+
+/// The product projection must carry exactly the keys the wire contract
+/// declares, for a row that HAS every optional value.
+///
+/// The tax-rate twin of this test found SYNC-ROUNDING-DROPPED-01 by hand-count;
+/// this is the same assertion for the widest section of the envelope. The
+/// optional columns are emitted only when non-null (`.ok()`-style omission is
+/// itself the shape SNAP-OPTIONAL-DECODE-01 repaired), so the fixture sets all
+/// seven: a NULL-keyed row would legitimately omit keys, and the drift this
+/// guards against is a key that never travels at all.
+#[tokio::test]
+async fn sqlite_product_projection_carries_every_contract_field() {
+    let contract_keys = contract_keys_for_product();
+
+    let conn = fresh_db();
+    {
+        let guard = conn.lock().await;
+        // The two FK targets have to exist: `category_id` and `store_id` are the
+        // only optional product columns with a foreign key, and a probe row that
+        // cannot be inserted proves nothing about the projection.
+        guard
+            .execute(
+                "INSERT INTO categories (id, name) VALUES ('cat-1', 'Probe Category')",
+                [],
+            )
+            .unwrap();
+        guard
+            .execute(
+                "INSERT INTO locations (id, name, tenant_id) \
+                 VALUES ('loc-1', 'Probe Store', 'tenant-keys')",
+                [],
+            )
+            .unwrap();
+        guard
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, category_id, \
+                                       barcode, store_id, brand, rack_location, notes, unit, \
+                                       track_serial, is_active, tenant_id) \
+                 VALUES ('prod-keys', 'KEY-1', 'Key Set Probe', 500, 'MUR', 'cat-1', \
+                         '5901234123457', 'loc-1', 'Brand', 'Rack A1', 'Notes', 'pcs', \
+                         1, 1, 'tenant-keys')",
+                [],
+            )
+            .unwrap();
+    }
+
+    let store = SyncStore::sqlite(conn);
+    let (products, _, _) = store.snapshot_all("tenant-keys").await.unwrap();
+    assert_eq!(products.len(), 1);
+    assert_key_sets_match("product", &products[0], &contract_keys);
+}
+
+/// The user projection must carry exactly the keys the wire contract declares.
+///
+/// SYNC-06 rides on this one too: `SnapshotUser` deliberately has no credential
+/// field, and an unexpected key from the producer would be a payload the
+/// `deny_unknown_fields` client refuses wholesale.
+#[tokio::test]
+async fn sqlite_user_projection_carries_every_contract_field() {
+    let contract_keys = contract_keys_for_user();
+
+    let conn = fresh_db();
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "INSERT INTO roles (id, name) VALUES ('role-keys', 'Key Set Probe Role')",
+                [],
+            )
+            .unwrap();
+        guard
+            .execute(
+                "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, tenant_id) \
+                 VALUES ('user-keys', 'probe', '!probe!', 'Key Set Probe', 'role-keys', 1, 'tenant-keys')",
+                [],
+            )
+            .unwrap();
+    }
+
+    let store = SyncStore::sqlite(conn);
+    let (_, _, users) = store.snapshot_all("tenant-keys").await.unwrap();
+    assert_eq!(users.len(), 1);
+    assert_key_sets_match("user", &users[0], &contract_keys);
+}
+
+/// The key set the wire contract declares for a product row, derived from the
+/// typed struct rather than typed out by hand.
+fn contract_keys_for_product() -> std::collections::BTreeSet<String> {
+    let sample = platform_sync::transport::SnapshotProduct {
+        id: "prod-keys".into(),
+        sku: "KEY-1".into(),
+        name: "Key Set Probe".into(),
+        price_minor: 500,
+        currency: "MUR".into(),
+        category_id: Some("cat-1".into()),
+        barcode: Some("5901234123457".into()),
+        created_at: None,
+        updated_at: None,
+        price_updated_at: None,
+        track_serial: true,
+        store_id: Some("loc-1".into()),
+        brand: Some("Brand".into()),
+        rack_location: Some("Rack A1".into()),
+        notes: Some("Notes".into()),
+        unit: Some("pcs".into()),
+        is_active: true,
+    };
+    keys_of(&serde_json::to_value(&sample).expect("the typed product serializes"))
+}
+
+/// The key set the wire contract declares for a user row.
+fn contract_keys_for_user() -> std::collections::BTreeSet<String> {
+    let sample = platform_sync::transport::SnapshotUser {
+        id: "user-keys".into(),
+        username: "probe".into(),
+        display_name: "Key Set Probe".into(),
+        role_id: "role-keys".into(),
+        is_active: true,
+        created_at: None,
+        updated_at: None,
+    };
+    keys_of(&serde_json::to_value(&sample).expect("the typed user serializes"))
+}
+
+/// The keys of a serialized contract struct, as a set.
+fn keys_of(value: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    match value {
+        serde_json::Value::Object(map) => map.keys().cloned().collect(),
+        other => panic!("expected a JSON object, got {other:?}"),
+    }
+}
+
+/// Assert an emitted row's keys equal the contract's exactly.
+fn assert_key_sets_match(
+    section: &str,
+    row: &serde_json::Value,
+    contract_keys: &std::collections::BTreeSet<String>,
+) {
+    let emitted = keys_of(row);
+    let missing: Vec<&String> = contract_keys.difference(&emitted).collect();
+    let extra: Vec<&String> = emitted.difference(contract_keys).collect();
+    assert!(
+        missing.is_empty() && extra.is_empty(),
+        "{section} projection drifted from the wire contract: missing {missing:?}, unexpected {extra:?}"
     );
 }
 
@@ -3103,4 +3350,352 @@ fn sqlite_only_a_constraint_violation_is_a_row_verdict() {
         !sqlite_error_is_row_verdict(&rusqlite::Error::InvalidQuery),
         "a non-SQLite error is never a row verdict"
     );
+}
+
+/// A Postgres row-decode failure on the anchor/high-water reads must not be
+/// collapsed into "empty queue" — `Ok(None)`.
+///
+/// The SQLite arm already propagates a decode error from `query_row`, but the
+/// Postgres arms ended in `.try_get(...).ok().flatten()`, which returned
+/// `Ok(None)` for a failed decode. `newest_created_at` then reported an empty
+/// queue, so `restamp_for_delivery` could store a row behind the tenant's real
+/// high-water mark and the peer would never pull it.
+#[tokio::test]
+async fn sqlite_anchor_and_high_water_decode_failures_are_errors() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let before = crate::metrics::SYNC_ANCHOR_CHECK_SKIPPED_TOTAL.get();
+
+    // A schema whose MIN/MAX result cannot decode as Option<String>.
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute_batch(
+                "DROP TABLE offline_queue;
+             CREATE TABLE offline_queue (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, created_at INTEGER NOT NULL);
+             INSERT INTO offline_queue (id, tenant_id, created_at) VALUES ('i1', 'tenant-a', 100);",
+            )
+            .expect("replace fixture");
+    }
+
+    // The min-scan keeps returning None by design, but it must be REPORTED.
+    assert!(store.oldest_created_at("tenant-a").await.is_none());
+    assert_eq!(
+        crate::metrics::SYNC_ANCHOR_CHECK_SKIPPED_TOTAL.get(),
+        before + 1.0,
+        "a decode failure on the anchor read must be counted, not silently look like an empty queue"
+    );
+
+    // The high-water read has no `None` fallback: a decode failure is an error.
+    let err = store
+        .newest_created_at("tenant-a")
+        .await
+        .expect_err("a decode failure on the high-water read must not look like an empty queue");
+    assert!(!err.is_empty());
+}
+
+/// The same contract against Postgres: a decode failure on `newest_created_at`
+/// is `Err`, and `oldest_created_at` still returns None while counting the skip.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_anchor_and_high_water_decode_failures_are_errors() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable");
+    };
+    let store = SyncStore::postgres(pool.clone());
+
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(
+                "DROP TABLE offline_queue;
+                 CREATE TABLE offline_queue (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, created_at BIGINT NOT NULL);
+                 INSERT INTO offline_queue (id, tenant_id, created_at) VALUES ('i1', 'tenant-a', 100);",
+            )
+            .await
+            .unwrap();
+    }
+
+    let before = crate::metrics::SYNC_ANCHOR_CHECK_SKIPPED_TOTAL.get();
+    assert!(store.oldest_created_at("tenant-a").await.is_none());
+    assert_eq!(
+        crate::metrics::SYNC_ANCHOR_CHECK_SKIPPED_TOTAL.get(),
+        before + 1.0,
+        "a Postgres decode failure on the anchor read must be counted, not silently look like an empty queue"
+    );
+
+    let err = store.newest_created_at("tenant-a").await.expect_err(
+        "a Postgres decode failure on the high-water read must not look like an empty queue",
+    );
+    assert!(!err.is_empty());
+
+    // Cleanup: drop the throwaway database (same pattern as the sibling PG tests).
+    drop(store);
+    drop(pool);
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let config = tokio_postgres::Config::from_str(&url).unwrap();
+    let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let admin = deadpool_postgres::Pool::builder(mgr)
+        .max_size(1)
+        .build()
+        .unwrap();
+    let client = admin.get().await.unwrap();
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
+}
+
+/// A product snapshot must not silently omit an optional column whose decode
+/// fails. Before SNAP-OPTIONAL-DECODE-01 the SQLite arm used
+/// `if let Ok(Some(v)) = row.get::<_, Option<String>>(*col)`, so a corrupt
+/// `barcode`/`category_id` produced a product snapshot with the field absent
+/// and a 200 response — the terminal then treated the product as having no
+/// barcode or no category instead of the snapshot failing (SYNC-10).
+#[tokio::test]
+async fn sqlite_snapshot_fails_when_an_optional_product_column_cannot_be_decoded() {
+    let conn = fresh_db();
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id) \
+                 VALUES ('p-opt', 'SKU-OPT', 'Optional Column', 100, 'USD', 'tenant-opt')",
+                [],
+            )
+            .unwrap();
+        // Invalid UTF-8 BLOB in a TEXT-affinity column: SQLite keeps it a
+        // BLOB, so `Option<String>` decoding fails.
+        guard
+            .execute("UPDATE products SET barcode = x'FF' WHERE id = 'p-opt'", [])
+            .unwrap();
+    }
+
+    let store = SyncStore::sqlite(conn);
+    let err = store
+        .snapshot_all("tenant-opt")
+        .await
+        .expect_err("an undecodable optional product column must fail the snapshot");
+    let text = format!("{err:?}");
+    assert!(
+        text.contains("products") || text.contains("decode"),
+        "the snapshot error must name the failed decode, got: {text}"
+    );
+}
+
+/// The Postgres twin of the optional-column decode guard: an unreadable
+/// `barcode` must fail `snapshot_all`, not come back with the key omitted.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_snapshot_fails_when_an_optional_product_column_cannot_be_decoded() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable");
+    };
+    let tenant = format!("pg-snap-opt-{}", uuid::Uuid::now_v7());
+
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(
+                "ALTER TABLE products ALTER COLUMN barcode DROP DEFAULT; \
+                 ALTER TABLE products ALTER COLUMN barcode TYPE INTEGER USING NULL;",
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, barcode) \
+                 VALUES ($1, $2, 'Optional Column', 100, 'USD', $3, 12345)",
+                &[
+                    &format!("p-opt-{tenant}"),
+                    &format!("SKU-OPT-{tenant}"),
+                    &tenant,
+                ],
+            )
+            .await
+            .unwrap();
+    }
+
+    let store = SyncStore::postgres(pool.clone());
+    let err = store
+        .snapshot_all(&tenant)
+        .await
+        .expect_err("an undecodable optional product column must fail the PG snapshot");
+    assert!(!err.is_empty(), "expected a decode error, got empty string");
+
+    drop(pool);
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let config = tokio_postgres::Config::from_str(&url).unwrap();
+    let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let admin = deadpool_postgres::Pool::builder(mgr)
+        .max_size(1)
+        .build()
+        .unwrap();
+    let client = admin.get().await.unwrap();
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
+}
+
+/// ACCEPTANCE for `SYNC-PUSH-STALE-MARK-01`: a batch restamped from a STALE
+/// high-water mark must still be delivered.
+///
+/// The window is manufactured explicitly instead of raced: a competing writer
+/// holds the tenant's advisory lock and a stamped row in an open transaction,
+/// the push blocks on that lock (so the mark it read before its transaction is
+/// provably stale), the competitor commits, and the push then proceeds. Its
+/// stamps must land above the competing row - otherwise the pull below,
+/// cursored at that row, silently skips the whole batch.
+///
+/// Skips (does not fail) when no PostgreSQL server is reachable, matching the
+/// other PG legs here.
+#[tokio::test]
+async fn pg_push_stamps_above_a_mark_that_moved_under_the_lock() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("pg_push_stamps_above_a_mark_that_moved_under_the_lock: no PG server, skipped");
+        return;
+    };
+    let tenant = "tenant-stale-mark";
+    let store = std::sync::Arc::new(SyncStore::postgres(pool.clone()));
+
+    let a = sample_item("stale-mark-a");
+    store
+        .push_batch(std::slice::from_ref(&a), tenant)
+        .await
+        .expect("seed push");
+
+    // The mark the next push reads before it opens its transaction.
+    let stale_mark = store
+        .newest_created_at(tenant)
+        .await
+        .expect("mark read")
+        .expect("the seed push stored a row");
+
+    // A competing writer lands a row ABOVE that mark and holds the tenant lock,
+    // keeping its transaction open.
+    let mut rival = pool.get().await.expect("rival connection");
+    let rival_tx = rival.transaction().await.expect("rival tx");
+    rival_tx
+        .execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            &[&tenant],
+        )
+        .await
+        .expect("rival lock");
+    let rival_stamp = super::stamp_after(&stale_mark);
+    rival_tx
+        .execute(
+            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, \
+             created_at, synced_at, tenant_id, origin_terminal_id, sale_id) \
+             VALUES ($1, 'complete_sale', '{}', 'pending', 0, NULL, $2, NULL, $3, NULL, NULL)",
+            &[&"stale-mark-rival", &rival_stamp, &tenant],
+        )
+        .await
+        .expect("rival insert");
+
+    // The push blocks on the advisory lock, so the mark it read before the
+    // transaction is guaranteed older than the rival row.
+    let b = sample_item("stale-mark-b");
+    let push = tokio::spawn({
+        let store = std::sync::Arc::clone(&store);
+        async move { store.push_batch(std::slice::from_ref(&b), tenant).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    rival_tx.commit().await.expect("rival commit");
+
+    let outcomes = push.await.expect("push task").expect("push");
+    assert!(
+        matches!(outcomes.as_slice(), [PushOutcome::Accepted]),
+        "the push must be accepted, got {outcomes:?}"
+    );
+
+    // The delivery assertion: a peer that has already pulled past the rival row
+    // must still receive the pushed batch.
+    let page = store
+        .pull_items(
+            tenant,
+            None,
+            None,
+            Some((rival_stamp.as_str(), "stale-mark-rival")),
+            100,
+        )
+        .await
+        .expect("pull");
+    assert!(
+        page.iter().any(|row| row.id == "stale-mark-b"),
+        "SYNC-PUSH-STALE-MARK-01: the batch was stored behind the peer's cursor and is \
+         undeliverable; page ids = {:?}",
+        page.iter().map(|row| row.id.as_str()).collect::<Vec<_>>()
+    );
+
+    // Cleanup: drop the throwaway database.
+    drop(store);
+    drop(pool);
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let config = tokio_postgres::Config::from_str(&url).unwrap();
+    let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let admin = deadpool_postgres::Pool::builder(mgr)
+        .max_size(1)
+        .build()
+        .unwrap();
+    let client = admin.get().await.unwrap();
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
+}
+
+fn restamp_item(created_at: &str) -> kasirmu_core::offline::OfflineQueueItem {
+    let mut item = kasirmu_core::offline::OfflineQueueItem::new("sale", "{}");
+    item.created_at = created_at.to_owned();
+    item
+}
+
+/// The pull cursor is a TEXT comparison, so a stamp that does not parse can
+/// become `MAX(created_at)` and sort ABOVE every real RFC 3339 timestamp —
+/// blinding the tenant's entire pull stream. Such a stamp is relay metadata,
+/// not business data, so the server replaces it rather than storing it.
+#[test]
+fn restamp_replaces_a_malformed_stamp_instead_of_storing_it() {
+    let ceiling = chrono::Utc::now() + chrono::Duration::seconds(300);
+    let out = restamp_against_mark(&[restamp_item("not-a-timestamp")], None, ceiling);
+    let stamp = &out[0].created_at;
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(stamp).is_ok(),
+        "a replaced stamp must parse, got {stamp}"
+    );
+}
+
+#[test]
+fn restamp_places_a_malformed_stamp_after_a_valid_mark() {
+    let ceiling = chrono::Utc::now() + chrono::Duration::seconds(300);
+    let mark = "2026-06-01T12:00:00Z";
+    let out = restamp_against_mark(&[restamp_item("zzz")], Some(mark), ceiling);
+    let stamp = &out[0].created_at;
+    assert!(
+        stamp.as_str() > mark,
+        "{stamp} must sort after the mark as text"
+    );
+    let parsed = chrono::DateTime::parse_from_rfc3339(stamp).expect("still RFC 3339");
+    assert!(parsed > chrono::DateTime::parse_from_rfc3339(mark).unwrap());
+}
+
+/// A mark that does not parse cannot order anything; comparing against it
+/// would stamp the batch BELOW it as text, so the rows would be stored and
+/// never delivered. It is treated as no mark at all.
+#[test]
+fn restamp_treats_a_malformed_mark_as_no_mark() {
+    let ceiling = chrono::Utc::now() + chrono::Duration::seconds(300);
+    let valid = "2026-06-01T12:00:00.123Z";
+    let out = restamp_against_mark(&[restamp_item(valid)], Some("zzz"), ceiling);
+    assert_eq!(out[0].created_at, valid, "a valid stamp is kept verbatim");
 }

@@ -944,3 +944,64 @@ fn drift_pin_manager_prefix_literals_still_match_the_key_constants() {
         );
     }
 }
+
+/// DB-08: migration 116's UNIQUE `(key, terminal_id, version)` index plus the
+/// standalone writer's `BEGIN IMMEDIATE` retry loop must record GAPLESS
+/// versions even when several CONNECTIONS allocate concurrently. This is the
+/// one test that runs the real allocation race: the sibling tests each use a
+/// single in-memory connection, where `MAX(version) + 1` can never collide,
+/// so they cannot see a retry loop that lost a delta. File-backed on purpose —
+/// two connections to one in-memory database are not two writers.
+///
+/// A lost delta here is silent: the ledger is an audit trail, nothing in the
+/// product re-reads it, so only the versions themselves can prove the write
+/// happened.
+#[test]
+fn delta_versions_stay_gapless_under_concurrent_connections() {
+    let dir = std::env::temp_dir().join(format!("kasirmu-delta-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("probe.db");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
+             CREATE TABLE setting_updated (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, value TEXT NOT NULL, terminal_id TEXT NOT NULL DEFAULT 'unknown', version INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
+             CREATE UNIQUE INDEX idx_setting_updated_unique_version ON setting_updated(key, terminal_id, version);",
+        ).unwrap();
+    }
+    let mut handles = Vec::new();
+    for _ in 0..20 {
+        let p = path.clone();
+        handles.push(std::thread::spawn(move || {
+            let c = rusqlite::Connection::open(&p).unwrap();
+            c.busy_timeout(std::time::Duration::from_millis(2000))
+                .unwrap();
+            Settings::write_delta(&c, "gapless.k", "v", "term-x").unwrap();
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let rows: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM setting_updated WHERE key='gapless.k'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 20, "no delta may be dropped");
+    let versions: Vec<i64> = c
+        .prepare("SELECT version FROM setting_updated WHERE key='gapless.k' ORDER BY version")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        versions,
+        (1..=20).collect::<Vec<i64>>(),
+        "every concurrent writer must land exactly one gapless version"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

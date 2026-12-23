@@ -19,6 +19,10 @@ vi.mock('@/api/purchasing', () => ({
   listSuppliers: vi.fn(),
 }));
 
+vi.mock('@/api/locations', () => ({
+  listLocationsScoped: vi.fn(),
+}));
+
 // Line totals render via the store default currency (USD fixtures → 45.00).
 // Mutable so a case can bill the store in another currency — the form is meant to
 // follow it (minorUnitExponent), and the placeholder is part of that contract.
@@ -29,9 +33,16 @@ vi.mock('@/contexts/CurrencyContext', () => ({
 
 import PurchaseOrderForm from '@/features/purchasing/PurchaseOrderForm';
 import { createPurchaseOrder, listSuppliers } from '@/api/purchasing';
+import { listLocationsScoped } from '@/api/locations';
 
 const mockCreatePO = createPurchaseOrder as ReturnType<typeof vi.fn>;
 const mockListSuppliers = listSuppliers as ReturnType<typeof vi.fn>;
+const mockListLocations = listLocationsScoped as ReturnType<typeof vi.fn>;
+
+const sampleLocations = [
+  { id: 'loc-main', name: 'Main Store', is_primary: true },
+  { id: 'loc-b', name: 'Store B', is_primary: false },
+];
 
 // Fluent bundle for the PurchaseOrderForm component.
 const poBundle = new FluentBundle('en-US');
@@ -74,8 +85,10 @@ function clickButton(name: string | RegExp) {
 }
 
 async function selectOption(_label: string | RegExp, value: string) {
+  // There are TWO comboboxes since the receiving-location field landed
+  // (PO-RECEIVE-IGNORES-LOCATION-01); the supplier one is named by its label.
   const user = userEvent.setup();
-  await user.selectOptions(screen.getByRole('combobox'), value);
+  await user.selectOptions(screen.getByRole('combobox', { name: /supplier/i }), value);
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
@@ -83,6 +96,7 @@ async function selectOption(_label: string | RegExp, value: string) {
 describe('PurchaseOrderForm', () => {
   beforeEach(() => {
     mockListSuppliers.mockResolvedValue(sampleSuppliers);
+    mockListLocations.mockResolvedValue(sampleLocations);
   });
 
   it('renders the form with title and fields', async () => {
@@ -393,5 +407,41 @@ describe('PurchaseOrderForm', () => {
     await vi.waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent('Failed to create purchase order');
     });
+  });
+});
+
+describe('receiving location', () => {
+  beforeEach(() => {
+    mockListSuppliers.mockResolvedValue(sampleSuppliers);
+    mockListLocations.mockResolvedValue(sampleLocations);
+  });
+
+  it('sends the chosen location so the delivery lands at the store that ordered it', async () => {
+    // PO-RECEIVE-IGNORES-LOCATION-01. Receipts used to land at the canonical default
+    // no matter which store ordered, because this form had no location field and the
+    // bridge args carried none.
+    renderForm(<PurchaseOrderForm editingId={null} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await vi.waitFor(() => {
+      expect(screen.getByText('Acme Corp (SUP001)')).toBeInTheDocument();
+    });
+    await vi.waitFor(() => {
+      expect(screen.getByRole('option', { name: 'Store B' })).toBeInTheDocument();
+    });
+
+    fillField('PO-001', 'PO-002');
+    await selectOption(/supplier/i, 'sup-1');
+    fillField('SKU', 'SKU-001');
+    fireEvent.change(screen.getByPlaceholderText('Product Name'), { target: { value: 'Test Product' } });
+    fireEvent.change(screen.getByTestId('po-form-location'), { target: { value: 'loc-b' } });
+
+    await act(async () => {
+      clickButton(/create po/i);
+    });
+
+    await vi.waitFor(() => {
+      expect(mockCreatePO).toHaveBeenCalledTimes(1);
+    });
+    const args = mockCreatePO.mock.calls[0]?.[1] as { location_id?: string } | undefined;
+    expect(args?.location_id).toBe('loc-b');
   });
 });

@@ -3,6 +3,7 @@ import { Localized } from '@fluent/react';
 import { Card } from '@/components/Card';
 import { listReceivablesScoped, getArAgingReportScoped, type Receivable } from '@/api/receivables';
 import { listPayablesScoped, getApAgingReportScoped, type PayableDto } from '@/api/payables';
+import { joinPerCurrency, sumRowsByCurrency } from '@/utils/moneyByCurrency';
 import { formatMoney } from '@/types/domain';
 import { buildCsv, downloadCsv } from './csv';
 import { isTabletShell } from '@/utils/shellKind';
@@ -90,14 +91,21 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
   const recDueSoon = activeRecs.filter(
     (r) => !r.isOverdue && r.dueDate && r.dueDate >= todayStr && r.dueDate <= threeDaysFromNow,
   );
-  const recTotalMinor = activeRecs.reduce((sum, r) => sum + (r.balance?.minor_units ?? 0), 0);
+  // One outstanding total per currency. Each receivable carries its own balance
+  // currency, so a single `reduce` stamped with the workspace code reported a sum
+  // of rupiah and dollars as if it were rupiah.
+  const recTotals = sumRowsByCurrency(
+    activeRecs.map((r) => ({ total_minor: r.balance.minor_units, currency: r.balance.currency })),
+  );
 
   const activePays = payables.filter((p) => p.status === 'open' || p.status === 'partial');
   const payOverdue = activePays.filter((p) => p.is_overdue);
   const payDueSoon = activePays.filter(
     (p) => !p.is_overdue && p.due_date && p.due_date >= todayStr && p.due_date <= threeDaysFromNow,
   );
-  const payTotalMinor = activePays.reduce((sum, p) => sum + (p.balance?.minor_units ?? 0), 0);
+  const payTotals = sumRowsByCurrency(
+    activePays.map((p) => ({ total_minor: p.balance.minor_units, currency: p.balance.currency })),
+  );
 
   const isAllHealthy =
     recOverdue.length === 0 &&
@@ -106,12 +114,19 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
     payDueSoon.length === 0;
 
   const fmt = (minor: number) => formatMoney({ minor_units: minor, currency });
+  // Aging rows and buckets carry their OWN currency (AR-AGING-MIXED-CURRENCY-01),
+  // so the export must format with that code -- `fmt` stays for the workspace-code
+  // surfaces that genuinely hold one currency.
+  const fmtIn = (minor: number, code: string) => formatMoney({ minor_units: minor, currency: code });
+  const fmtTotals = (sums: ReturnType<typeof sumRowsByCurrency>) =>
+    sums.length > 0 ? joinPerCurrency(sums, (minor, code) => formatMoney({ minor_units: minor, currency: code })) : fmt(0);
 
   const handleExportArAging = async () => {
     try {
       const report = await getArAgingReportScoped(sessionToken);
       const headers = [
         'Customer Name',
+        'Currency',
         'Phone',
         'Current (0-30 days)',
         '31-60 days',
@@ -122,24 +137,34 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
       ];
       const rows = report.customers.map((c) => [
         c.customerName,
+        c.currency,
         c.customerPhone ?? '',
-        fmt(c.currentMinor),
-        fmt(c.days3160Minor),
-        fmt(c.days6190Minor),
-        fmt(c.daysOver90Minor),
-        fmt(c.totalMinor),
+        fmtIn(c.currentMinor, c.currency),
+        fmtIn(c.days3160Minor, c.currency),
+        fmtIn(c.days6190Minor, c.currency),
+        fmtIn(c.daysOver90Minor, c.currency),
+        fmtIn(c.totalMinor, c.currency),
         String(c.openCount),
       ]);
-      rows.push([
-        'TOTAL',
-        '',
-        fmt(report.summary.currentMinor),
-        fmt(report.summary.days3160Minor),
-        fmt(report.summary.days6190Minor),
-        fmt(report.summary.daysOver90Minor),
-        fmt(report.summary.totalOutstandingMinor),
-        String(report.customers.reduce((sum, c) => sum + c.openCount, 0)),
-      ]);
+      // One TOTAL line per currency: a single line would have had to add the
+      // buckets together, which is the defect this column exists to prevent.
+      for (const bucket of report.summary) {
+        rows.push([
+          'TOTAL',
+          bucket.currency,
+          '',
+          fmtIn(bucket.currentMinor, bucket.currency),
+          fmtIn(bucket.days3160Minor, bucket.currency),
+          fmtIn(bucket.days6190Minor, bucket.currency),
+          fmtIn(bucket.daysOver90Minor, bucket.currency),
+          fmtIn(bucket.totalOutstandingMinor, bucket.currency),
+          String(
+            report.customers
+              .filter((c) => c.currency === bucket.currency)
+              .reduce((sum, c) => sum + c.openCount, 0),
+          ),
+        ]);
+      }
       const csv = buildCsv(headers, rows);
       downloadCsv(csv, `ar-aging-report-${report.asOfDate}.csv`);
       setExportFailed(null);
@@ -168,6 +193,7 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
       const report = await getApAgingReportScoped(sessionToken);
       const headers = [
         'Vendor / Supplier Name',
+        'Currency',
         'Current (0-30 days)',
         '31-60 days',
         '61-90 days',
@@ -177,22 +203,30 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
       ];
       const rows = report.vendors.map((v) => [
         v.vendorName,
-        fmt(v.currentMinor),
-        fmt(v.days3160Minor),
-        fmt(v.days6190Minor),
-        fmt(v.daysOver90Minor),
-        fmt(v.totalMinor),
+        v.currency,
+        fmtIn(v.currentMinor, v.currency),
+        fmtIn(v.days3160Minor, v.currency),
+        fmtIn(v.days6190Minor, v.currency),
+        fmtIn(v.daysOver90Minor, v.currency),
+        fmtIn(v.totalMinor, v.currency),
         String(v.openCount),
       ]);
-      rows.push([
-        'TOTAL',
-        fmt(report.summary.currentMinor),
-        fmt(report.summary.days3160Minor),
-        fmt(report.summary.days6190Minor),
-        fmt(report.summary.daysOver90Minor),
-        fmt(report.summary.totalOutstandingMinor),
-        String(report.vendors.reduce((sum, v) => sum + v.openCount, 0)),
-      ]);
+      for (const bucket of report.summary) {
+        rows.push([
+          'TOTAL',
+          bucket.currency,
+          fmtIn(bucket.currentMinor, bucket.currency),
+          fmtIn(bucket.days3160Minor, bucket.currency),
+          fmtIn(bucket.days6190Minor, bucket.currency),
+          fmtIn(bucket.daysOver90Minor, bucket.currency),
+          fmtIn(bucket.totalOutstandingMinor, bucket.currency),
+          String(
+            report.vendors
+              .filter((v) => v.currency === bucket.currency)
+              .reduce((sum, v) => sum + v.openCount, 0),
+          ),
+        ]);
+      }
       const csv = buildCsv(headers, rows);
       downloadCsv(csv, `ap-aging-report-${report.asOfDate}.csv`);
       setExportFailed(null);
@@ -226,8 +260,8 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
           </div>
 
           <div className="dashboard-debt-panel-outstanding">
-            <Localized id="dashboard-outstanding" vars={{ amount: fmt(recTotalMinor) }}>
-              <span>Outstanding: {fmt(recTotalMinor)}</span>
+            <Localized id="dashboard-outstanding" vars={{ amount: fmtTotals(recTotals) }}>
+              <span>Outstanding: {fmtTotals(recTotals)}</span>
             </Localized>
           </div>
 
@@ -305,8 +339,8 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
           </div>
 
           <div className="dashboard-debt-panel-outstanding">
-            <Localized id="dashboard-outstanding" vars={{ amount: fmt(payTotalMinor) }}>
-              <span>Outstanding: {fmt(payTotalMinor)}</span>
+            <Localized id="dashboard-outstanding" vars={{ amount: fmtTotals(payTotals) }}>
+              <span>Outstanding: {fmtTotals(payTotals)}</span>
             </Localized>
           </div>
 

@@ -99,7 +99,7 @@ pub fn require_product_id_by_sku_in_tx(
     // Was `.map_err(|_| CoreError::NotFound { .. })`, which folded EVERY error —
     // including a read failure — into "no product carries the SKU". That is not a
     // benign default on this path: the single production caller
-    // (`db/sales_lifecycle.rs:279`) reaches it only after
+    // (`db/sales_lifecycle.rs:326`) reaches it only after
     // `product_info_by_sku_in_tx` has ALREADY read that same row by the same SKU in
     // the same transaction, so a `NotFound` here contradicts a read that just
     // succeeded — it can only mean the store became unreadable, and the operator
@@ -162,6 +162,40 @@ pub fn allow_negative_at_in_tx(
     )
     .optional()
     .map(|v| v.unwrap_or(0) == 1)
+    .map_err(CoreError::from)
+}
+
+/// Whether negative stock is allowed at a location when the caller has NO
+/// terminal to name an instance with, inside the caller's transaction.
+///
+/// This is the instance-agnostic predicate the `stock_summary_qty_nonnegative_*`
+/// triggers use (`20261012_stock_summary_qty_nonnegative.sql`): a location with
+/// no binding has no opt-out to violate (false), and a location with at least one
+/// binding that opts in is allowed (true). `adjust_stock_at_location_with_reason`
+/// used to read the flag through a terminal only, so a back-office caller (stock
+/// count, inventory transaction, transfer — all pass `terminal_id: None`) refused
+/// a negative that the SQL layer would have accepted. Layer 1 must not be
+/// stricter than Layer 2 about the same question.
+///
+/// # Errors
+///
+/// Returns `CoreError::Db` on a read failure.
+pub fn location_opted_into_negative_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    location_id: &str,
+) -> Result<bool, CoreError> {
+    tx.query_row(
+        "SELECT CASE
+                  WHEN NOT EXISTS (SELECT 1 FROM workspace_inventory_locations \
+                                   WHERE location_id = ?1) THEN 0
+                  WHEN EXISTS (SELECT 1 FROM workspace_inventory_locations \
+                               WHERE location_id = ?1 AND allow_negative_stock = 1) THEN 1
+                  ELSE 0
+                END",
+        rusqlite::params![location_id],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|v| v == 1)
     .map_err(CoreError::from)
 }
 

@@ -445,9 +445,6 @@ staged-scoped form is what the hook uses; the whole-tree form is what CI uses.
   handle and how domain types cross the IPC boundary.
 - **[`tdd`](../tdd/SKILL.md)** — the red-green-refactor loop to use when fixing a
   migration or a `Store` bug.
-- **[`codebase-memory`](../codebase-memory/SKILL.md)** — graph-first discovery, which
-  `AGENTS.md` requires before grepping for symbols. Useful for tracing every caller of a
-  `Store` method before you change its signature.
 - **[`skill-drift-guard`](../skill-drift-guard/SKILL.md)** — run it after a migration
   rename, a column change, or any edit that invalidates a path or count quoted here.
 

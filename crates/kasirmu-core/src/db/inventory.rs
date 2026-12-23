@@ -1,8 +1,6 @@
 //! Inventory management DB methods — locations CRUD, shifts, transaction logs, thresholds.
 /*
-last audited (date unknown) by DSH-Agent
-crate: kasirmu-core (inventory) | status: SAFE | lint: CLEAN
-findings: COR-11 FIXED (date unknown) — deactivate_inventory_location + shift-start guard queries now propagate DB errors (?) instead of unwrap_or(0), so a read error fails closed instead of satisfying the zero-stock/zero-transfer constraint. COR-13 FIXED 2026-10-04 — the 3 read mappers (list_inventory_transactions :577, get_inventory_transaction :611, and the staff/location/shift-window list at :782) previously coerced an unknown stored `type` via from_stored_str().unwrap_or(ManualAdjustment), relabelling a future-migration row as a manager override; they now surface inventory_transaction::ParseError, honouring the enum's documented 'fails LOUDLY' contract; positives: create_inventory_transaction writes header+lines+adjustments in ONE tx via the canonical adjust_stock_at_location_with_reason; set_stock_threshold distinguishes NoRows from real DB errors
+findings: COR-13 FIXED 2026-10-04 — the 3 read mappers (list_inventory_transactions :577, get_inventory_transaction :611, and the staff/location/shift-window list at :782) previously coerced an unknown stored `type` via from_stored_str().unwrap_or(ManualAdjustment), relabelling a future-migration row as a manager override; they now surface inventory_transaction::ParseError, honouring the enum's documented 'fails LOUDLY' contract; positives: create_inventory_transaction writes header+lines+adjustments in ONE tx via the canonical adjust_stock_at_location_with_reason; set_stock_threshold distinguishes NoRows from real DB errors
 next: none | perf: N/A
 */
 
@@ -22,9 +20,16 @@ pub struct InventoryTransactionLineInput {
     pub sku: String,
     /// Product Name.
     pub product_name: String,
-    /// Positive magnitude of change.
+    /// The quantity this line RECORDS — what was counted, scanned or tallied.
+    ///
+    /// It is not the size of the stock movement: see [`Self::delta`]. The two are
+    /// independent by design, because a count records what is on the shelf while the
+    /// adjustment records what the stock then changes by. A test fixture in
+    /// `inventory_tests.rs` relies on exactly that (counted 10, adjusted −5).
     pub qty: i64,
-    /// Signed delta adjustment.
+    /// The signed change actually posted to stock; `0` records without moving stock.
+    ///
+    /// Read alone when reconciling a movement; never assume it equals ±[`Self::qty`].
     pub delta: i64,
     /// Optional barcode value scanned.
     pub barcode_scanned: Option<String>,
@@ -34,6 +39,10 @@ impl Store<'_> {
     // ── Locations CRUD ──────────────────────────────────────────────────
 
     /// Count active warehouse-type inventory locations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn count_warehouse_locations(&self) -> Result<i64, CoreError> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM inventory_locations WHERE type = 'warehouse' AND is_active = 1",
@@ -48,6 +57,12 @@ impl Store<'_> {
     ///
     /// Only fires for `type = "warehouse"` — store, transit, damaged,
     /// and virtual locations are not warehouse-counted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::SubscriptionLimitExceeded`] when the tier's
+    /// warehouse cap would be exceeded, and [`CoreError::Db`] if a database
+    /// query fails. Non-warehouse location types pass without error.
     pub fn enforce_warehouse_quota(
         &self,
         tier: &SubscriptionTier,
@@ -63,6 +78,15 @@ impl Store<'_> {
     }
 
     /// Create a new inventory location.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the name is empty or the
+    /// location type is not one of `store`, `warehouse`, `transit`,
+    /// `damaged`, `virtual`; [`CoreError::Conflict`] if an active location
+    /// with the same name exists; [`CoreError::SubscriptionLimitExceeded`]
+    /// if an armed warehouse quota cap is exceeded; and [`CoreError::Db`]
+    /// on database failure.
     pub fn create_inventory_location(
         &self,
         name: &str,
@@ -153,6 +177,10 @@ impl Store<'_> {
     }
 
     /// List all inventory locations (including inactive ones).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_inventory_locations(&self) -> Result<Vec<InventoryLocation>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, type, description, is_active, created_at, updated_at \
@@ -179,6 +207,13 @@ impl Store<'_> {
     }
 
     /// Update an existing inventory location's details.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the name is empty or the
+    /// location type is invalid; [`CoreError::Conflict`] if another active
+    /// location has the same name; [`CoreError::NotFound`] if no location
+    /// has `id`; and [`CoreError::Db`] on database failure.
     pub fn update_inventory_location(
         &self,
         id: &str,
@@ -237,6 +272,13 @@ impl Store<'_> {
     /// Deactivate an inventory location. Enforces constraints that the location
     /// must exist, be active, have a zero stock balance (positive or negative),
     /// and have no pending in-flight transfers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no location has `id`;
+    /// [`CoreError::Validation`] if the location is already inactive, has a
+    /// non-zero stock balance, or has pending stock transfers; and
+    /// [`CoreError::Db`] on database failure.
     pub fn deactivate_inventory_location(&self, id: &str) -> Result<(), CoreError> {
         let tx = self.conn.unchecked_transaction()?;
 
@@ -267,8 +309,18 @@ impl Store<'_> {
         // Constraint 1: Block deactivation when ANY balance is non-zero. A
         // negative balance would otherwise be hidden from active-location
         // workflows while its ledger still needs reconciliation.
+        //
+        // Legacy-aware (LOCATION-DEACTIVATE-MISSES-LEGACY-01): `stock_summary` only
+        // carries rows written since migration 079. A product whose quantity lives
+        // solely in the `inventory` aggregate has no summary rows anywhere, and the
+        // adjust path treats that aggregate as its stock at every location — so the
+        // balance check has to ask the same question, or deactivation orphans stock
+        // that every reader still believes is on the shelf.
         let stock_count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM stock_summary WHERE location_id = ?1 AND qty <> 0",
+            "SELECT (SELECT COUNT(*) FROM stock_summary WHERE location_id = ?1 AND qty <> 0) \
+                  + (SELECT COUNT(*) FROM inventory i \
+                     WHERE i.qty <> 0 \
+                       AND NOT EXISTS (SELECT 1 FROM stock_summary s WHERE s.item_id = i.product_id))",
             params![id],
             |row| row.get(0),
         )?;
@@ -308,6 +360,10 @@ impl Store<'_> {
     // ── Workspace Locations ─────────────────────────────────────────────
 
     /// Set locations associated with a workspace instance, with priority and allowance settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn set_workspace_inventory_locations(
         &self,
         instance_id: &str,
@@ -349,6 +405,10 @@ impl Store<'_> {
     }
 
     /// Retrieve the locations associated with a workspace instance.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_workspace_inventory_locations(
         &self,
         instance_id: &str,
@@ -381,6 +441,11 @@ impl Store<'_> {
 
     /// Start a new inventory shift for a user at a location.
     /// Checks that the user does not already have an open shift at that location.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the user already has an active
+    /// shift at this location, and [`CoreError::Db`] on database failure.
     pub fn start_inventory_shift(
         &self,
         user_id: &str,
@@ -431,6 +496,11 @@ impl Store<'_> {
     }
 
     /// Close an active inventory shift.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no active shift has `shift_id`,
+    /// and [`CoreError::Db`] on database failure.
     pub fn end_inventory_shift(&self, shift_id: &str) -> Result<(), CoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -458,6 +528,10 @@ impl Store<'_> {
     /// per-user/location invariant. The existing IPC shape returns one
     /// optional shift, so the UI receives the latest one; history remains
     /// available through `list_inventory_shifts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_active_inventory_shift(
         &self,
         user_id: &str,
@@ -489,6 +563,10 @@ impl Store<'_> {
     }
 
     /// List all inventory shifts, ordered by started_at descending.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_inventory_shifts(&self) -> Result<Vec<InventoryShift>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, user_id, location_id, terminal_id, started_at, ended_at, status, notes \
@@ -517,6 +595,14 @@ impl Store<'_> {
     // ── Inventory Transactions ──────────────────────────────────────────
 
     /// Create a new inventory transaction audit log session and execute adjustments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if any line records a
+    /// non-positive quantity; [`CoreError::NotFound`] if a line's SKU does
+    /// not exist; [`CoreError::InsufficientStockAtLocation`] if a stock
+    /// deduction exceeds the available balance; and [`CoreError::Db`] on
+    /// database failure.
     pub fn create_inventory_transaction(
         &self,
         transaction_type: crate::inventory_transaction::InventoryTransactionType,
@@ -525,6 +611,21 @@ impl Store<'_> {
         notes: &str,
         lines: &[InventoryTransactionLineInput],
     ) -> Result<String, CoreError> {
+        // A zero/negative recorded quantity is refused HERE with a named field, because
+        // the schema's `CHECK (qty > 0)` (`20260813_init.sql`) otherwise surfaces as a
+        // bare `CoreError::Db`, which no caller can act on and no operator can read.
+        for line in lines {
+            if line.qty <= 0 {
+                return Err(CoreError::Validation {
+                    field: "qty",
+                    message: format!(
+                        "line '{}' must record a positive quantity; use delta 0 for a record-only line",
+                        line.sku
+                    ),
+                });
+            }
+        }
+
         let tx = self.conn.unchecked_transaction()?;
         let id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -574,6 +675,11 @@ impl Store<'_> {
     }
 
     /// List all inventory transaction headers, sorted by created_at descending.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if a query fails, including when a stored
+    /// transaction `type` cannot be parsed.
     pub fn list_inventory_transactions(&self) -> Result<Vec<InventoryTransaction>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, type, location_id, staff_id, transfer_id, purchase_order_id, notes, created_at \
@@ -612,6 +718,11 @@ impl Store<'_> {
     }
 
     /// Retrieve a single transaction by ID and all of its details lines.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if a query fails, including when a stored
+    /// transaction `type` cannot be parsed.
     pub fn get_inventory_transaction(
         &self,
         id: &str,
@@ -677,6 +788,10 @@ impl Store<'_> {
     }
 
     /// Configure a stock threshold alert boundary for a product at a location.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn set_stock_threshold(
         &self,
         product_id: &str,
@@ -684,6 +799,17 @@ impl Store<'_> {
         threshold: i64,
         enabled: bool,
     ) -> Result<(), CoreError> {
+        // The schema refuses this (`CHECK (threshold >= 0)`, 20260813_init.sql:752),
+        // but only as `Db(SqliteFailure { ConstraintViolation, 275 })` — a slipped
+        // digit in the reorder threshold reached the operator as an internal
+        // database error naming a SQL constraint. Every other quantity door in this
+        // crate answers a bad value with a field-named Validation at entry.
+        if threshold < 0 {
+            return Err(CoreError::Validation {
+                field: "threshold",
+                message: format!("threshold must be non-negative, got {threshold}"),
+            });
+        }
         let tx = self.conn.unchecked_transaction()?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
@@ -730,6 +856,10 @@ impl Store<'_> {
     }
 
     /// List all stock thresholds configured for a location (or global if location_id is None).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_stock_thresholds(
         &self,
         location_id: Option<&str>,
@@ -777,6 +907,11 @@ impl Store<'_> {
     ///
     /// This is used by the inventory shift summary to avoid client-side
     /// filtering of all transactions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if a query fails, including when a stored
+    /// transaction `type` cannot be parsed.
     pub fn list_inventory_transactions_for_shift(
         &self,
         staff_id: &str,
@@ -822,6 +957,10 @@ impl Store<'_> {
     }
 
     /// Delete a stock threshold configuration by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn delete_stock_threshold(&self, id: &str) -> Result<(), CoreError> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM stock_thresholds WHERE id = ?1", params![id])?;

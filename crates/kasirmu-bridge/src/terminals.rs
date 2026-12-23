@@ -81,7 +81,7 @@ fn sign_binding(
 /// short-circuits on the first differing byte, so the time to rejection leaks
 /// how many leading hex characters of a forgery were correct. That is a
 /// byte-at-a-time oracle against a value the caller can submit as often as it
-/// likes. [`crate::workspaces::verify_binding_hmac`] already does this
+/// likes. `crate::workspaces::verify_binding_hmac` already does this
 /// correctly via `Mac::verify_slice` and its module records the same repair;
 /// this is the second site, and the only one that still had it.
 ///

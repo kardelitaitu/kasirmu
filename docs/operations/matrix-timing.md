@@ -8,8 +8,8 @@ Measured 2026-10-23 on branch `0.0.41`, AMD Ryzen 9 7950X, steps 1-36 of `script
 > moved to macOS (Apple Silicon) on 2026-12-07, and none of this has been re-measured there.
 > Read the ratios — one step is half the runtime, half the steps are free — as the durable
 > finding; treat the absolute seconds as one host's snapshot. The step COUNT is the one figure
-> that travels: `check.sh` carries 230 `step` invocations today, which is what the "230 today"
-> below was counting.
+> that travels: `scripts/check.sh` carries 254 `step` invocations today (250 distinct labels),
+> up from the 230 this page's 2026-12-08 pass counted.
 
 ```
 36 steps measured    total 538 s
@@ -66,8 +66,9 @@ finds that two jobs dominate the static half, so the achievable figure is lower.
 
 ## Why this file exists
 
-`check.sh` has grown from 134 steps (round 45) to 230 today, and five of the last five
-commits touching it ADDED a step. "The matrix is too big" became a recurring note in the
+`scripts/check.sh` has grown from 134 steps (round 45) to 254 today (230 on 2026-12-08;
+the growth since then landed 2026-12-09..14, and the last two commits touching the file
+added none), and five of the five commits touching it in the 2026-12-08 pass ADDED a step. "The matrix is too big" became a recurring note in the
 round agenda with no number behind it.
 
 The number says the size is not the problem — **the shape is.** One step is half the
@@ -128,9 +129,10 @@ writes an intentionally BROKEN script (unterminated quote) and leaves it on disk
 
 Two consequences, and only one needs concurrency to bite:
 
-1. `check.sh` runs the plain checker and its self-test as ADJACENT STEPS (the
-   `verify-shell-syntax.py` pair sits at `check.sh:1201-1202`, `:1209-1210` for the PowerShell
-   variant; re-derive the pair rather than trusting a hand-copied line number). A
+1. `scripts/check.sh` runs the plain checker and its self-test as ADJACENT STEPS (the
+   `verify-shell-syntax.py` pair: the `shell syntax` step at `scripts/check.sh:1258-1259`,
+   `:1266-1267` for the `powershell syntax` variant; re-derive the pair rather than trusting a
+   hand-copied line number). A
    concurrent rewrite would schedule them together, and the plain run could read the
    half-written file and report a PARSE ERROR on a clean tree. **Ten deliberate trials did not
    reproduce this**, so it is recorded as LATENT, not demonstrated.
@@ -139,8 +141,10 @@ Two consequences, and only one needs concurrency to bite:
    for a reason that is not a scope bug. This one needs no concurrency at all.
 
 Fixed (`538f9472c`) by moving the probe to `target/`, which is gitignored and therefore never
-counted by the git path. Every assertion is unchanged: `check()` takes any path. Verified: 7/7
-self-test cases, real run green at 63 scripts, and `scripts/` is clean of the probe afterwards.
+counted by the git path. Every assertion is unchanged: `check()` takes any path. Verified at that commit
+(`538f9472c`): 7/7 self-test cases and a real run green at 63 shell entry points; the
+self-test reports 15 cases and the real run 69 entry points today, and `scripts/` is
+clean of the probe.
 
 ### What this means for the parallelisation proposal
 
@@ -160,10 +164,11 @@ uniform sizes, which this measurement disproves.
      branch 0.0.41, and the development host moved to macOS (Apple Silicon) on 2026-12-07
      without these numbers being re-taken. The page now says so at the top, and separates the
      finding that travels (the ratios) from the one that does not (the absolute seconds).
-     RE-VERIFIED: the step count "230 today" is still exact — `scripts/check.sh` carries 230
-     `step` invocations (226 distinct labels); the shell/self-test adjacency the hazard note
-     describes is still real, `step "shell syntax"` at `scripts/check.sh:1201` and the
-     PowerShell pair at `:1209`; the probe that hazard is about now lands in `_scratch_dir`
+     RE-VERIFIED 2026-12-22: the count was 230 when this stamp was written; it is now 254
+     `step` invocations (250 distinct labels) in `scripts/check.sh`; the shell/self-test
+     adjacency the hazard note describes is still real: the `shell syntax` step at
+     `scripts/check.sh:1258` (self-test `:1259`) and the `powershell syntax` pair at `:1266-1267`; the
+     probe that hazard is about still lands in `_scratch_dir`
      (`scratch` at `scripts/verify/verify-shell-syntax.py:420`), which is `ROOT / "target"`, so the fix described is
      the fix shipped; and
      `scripts/verify/verify-selftest-sweep.py`, the tool the ranking rests on, still exists.

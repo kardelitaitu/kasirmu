@@ -758,3 +758,187 @@ async fn shadow_mode_withholds_revisions_from_terminal_pull() {
     let pull_json2 = body_json(pull_resp2).await;
     assert_eq!(pull_json2["revisions"].as_array().unwrap().len(), 0);
 }
+
+/// A settings table that cannot be read must NOT be read as "kill switch off".
+///
+/// The kill switch is the emergency brake for centralized web authoring. Both
+/// helpers fell back to the environment variable on ANY error from the settings
+/// read (`unwrap_or_else(|_| env …)`), so a missing or broken `settings` table
+/// silently disabled the brake: `plan` computed a diff and `publish` appended a
+/// signed revision while an operator believed the switch was working.
+#[tokio::test]
+async fn kill_switch_read_failure_blocks_plan_and_publish_instead_of_failing_open() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-kill-read-fail", "pro", 2);
+        conn.execute("DROP TABLE settings", []).unwrap();
+    }
+
+    let plan_req = authed_req(
+        "POST",
+        "/api/v1/topology/plan",
+        Some("tenant-kill-read-fail"),
+        Some(&serde_json::json!({"branch_id": "branch-1", "nodes": [], "wires": []}).to_string()),
+    );
+    let plan_resp = app.clone().oneshot(plan_req).await.unwrap();
+    assert_eq!(
+        plan_resp.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "an unreadable kill switch must refuse the plan, not run it"
+    );
+    let plan_json = body_json(plan_resp).await;
+    assert_eq!(plan_json["error"], "rollout_control_check_failed");
+
+    let (nodes, wires) = sample_valid_graph("branch-kill-read-fail");
+    let pub_req = authed_req(
+        "POST",
+        "/api/v1/topology/publish",
+        Some("tenant-kill-read-fail"),
+        Some(
+            &serde_json::json!({
+                "branch_id": "branch-kill-read-fail",
+                "nodes": nodes,
+                "wires": wires,
+            })
+            .to_string(),
+        ),
+    );
+    let pub_resp = app.oneshot(pub_req).await.unwrap();
+    assert_eq!(
+        pub_resp.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "an unreadable kill switch must refuse the publish, not run it"
+    );
+    let pub_json = body_json(pub_resp).await;
+    assert_eq!(pub_json["error"], "rollout_control_check_failed");
+
+    let conn = db.lock().await;
+    let revs: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM topology_revisions WHERE branch_id = 'branch-kill-read-fail'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        revs, 0,
+        "no revision may be published while the kill switch is unreadable"
+    );
+}
+
+/// An unreadable shadow-mode setting must NOT be read as "shadow mode off".
+///
+/// Shadow mode's contract is that terminals do not apply revisions while it is
+/// on. The helper treated a settings read failure as "off" (falling through to
+/// the env default), so a broken `settings` table handed terminals the revision
+/// list an operator had meant to withhold.
+#[tokio::test]
+async fn shadow_mode_read_failure_refuses_pull_instead_of_returning_revisions() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-shadow-read-fail", "pro", 2);
+    }
+
+    let (nodes, wires) = sample_valid_graph("branch-shadow-read-fail");
+    let pub_req = authed_req(
+        "POST",
+        "/api/v1/topology/publish",
+        Some("tenant-shadow-read-fail"),
+        Some(
+            &serde_json::json!({
+                "branch_id": "branch-shadow-read-fail",
+                "nodes": nodes,
+                "wires": wires,
+            })
+            .to_string(),
+        ),
+    );
+    let pub_resp = app.clone().oneshot(pub_req).await.unwrap();
+    assert_eq!(pub_resp.status(), StatusCode::CREATED);
+
+    {
+        let conn = db.lock().await;
+        conn.execute("DROP TABLE settings", []).unwrap();
+    }
+
+    let pull_req = authed_req(
+        "GET",
+        "/api/v1/topology/revisions/pull?branch_id=branch-shadow-read-fail&since_revision=0",
+        Some("tenant-shadow-read-fail"),
+        None,
+    );
+    let pull_resp = app.oneshot(pull_req).await.unwrap();
+    assert_eq!(
+        pull_resp.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "an unreadable shadow-mode switch must refuse the pull, not hand terminals revisions"
+    );
+    let pull_json = body_json(pull_resp).await;
+    assert_eq!(pull_json["error"], "rollout_control_check_failed");
+    assert!(
+        pull_json["revisions"].is_null(),
+        "no revision list may be returned when shadow mode could not be read"
+    );
+}
+
+/// A row that cannot be decoded must fail the whole pull — never be silently
+/// dropped. The terminal advances its watermark from what it receives; a
+/// dropped revision behind that watermark is never fetched again.
+#[tokio::test]
+async fn pull_fails_closed_when_a_revision_row_cannot_be_decoded() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-pull-decode-fail", "pro", 2);
+    }
+
+    let (nodes, wires) = sample_valid_graph("branch-pull-decode-fail");
+    let pub_req = authed_req(
+        "POST",
+        "/api/v1/topology/publish",
+        Some("tenant-pull-decode-fail"),
+        Some(
+            &serde_json::json!({
+                "branch_id": "branch-pull-decode-fail",
+                "nodes": nodes,
+                "wires": wires,
+            })
+            .to_string(),
+        ),
+    );
+    let pub_resp = app.clone().oneshot(pub_req).await.unwrap();
+    assert_eq!(pub_resp.status(), StatusCode::CREATED);
+
+    {
+        let conn = db.lock().await;
+        conn.execute(
+            "UPDATE topology_revisions SET contract_schema_version = 'not-a-number' \
+             WHERE branch_id = 'branch-pull-decode-fail'",
+            [],
+        )
+        .unwrap();
+    }
+
+    let pull_resp = app
+        .oneshot(authed_req(
+            "GET",
+            "/api/v1/topology/revisions/pull?branch_id=branch-pull-decode-fail&since_revision=0",
+            Some("tenant-pull-decode-fail"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        pull_resp.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "an undecodable revision row must refuse the pull, not drop one revision"
+    );
+    let pull_json = body_json(pull_resp).await;
+    assert_eq!(pull_json["error"], "database_error");
+    assert!(
+        pull_json["revisions"].is_null(),
+        "no partial revision list may be returned"
+    );
+}

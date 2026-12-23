@@ -192,6 +192,13 @@ pub(in crate::pos) fn build_preview_cart(
     };
     let mut cart = kasirmu_core::Cart::new(parse_currency(&first.unit_price_currency)?);
     for l in lines {
+        // F08 (round 109): qty is the caller's, and `CartLine::new` asserts it.
+        if l.qty <= 0 {
+            return Err(BridgeError::Invalid(format!(
+                "qty must be positive, got {}",
+                l.qty
+            )));
+        }
         cart.add_line(kasirmu_core::CartLine::new(
             kasirmu_core::Sku::new(l.sku.clone()),
             l.qty,

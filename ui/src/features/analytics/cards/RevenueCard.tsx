@@ -17,26 +17,55 @@ import { Visual } from './shared/Visual';
 import { useCardDataCompare } from './shared/useCardData';
 import { useGetString } from './shared/useGetString';
 import { useMoney } from './shared/useMoney';
+import { joinPerCurrency } from '@/utils/moneyByCurrency';
 
 export function RevenueCard({ q, title, expanded, compare }: { q: AnalyticsQuery; title: string; expanded?: boolean | undefined; compare?: boolean | undefined }) {
   const { l10n } = useLocalization();
-  const { fmt, short } = useMoney();
+  const { fmt, fmtIn, short } = useMoney();
   const getString = useGetString();
   const { data, prev, error } = useCardDataCompare<Bucket[]>('revenue', q, compare ?? false);
   const prevData = prev ?? NO_BUCKETS;
-  const total = data ? data.reduce((s, d) => s + d.value, 0) : 0;
-  const prevTotal = prevData.reduce((s, d) => s + d.value, 0);
-  const peak = data && data.length ? data.reduce((a, b) => (b.value > a.value ? b : a)) : null;
-  const low = data && data.length ? data.reduce((a, b) => (b.value < a.value ? b : a)) : null;
+  // REP-06: buckets carry their own currency. Summing them into one `total` and
+  // formatting it in the workspace code printed IDR 100 000 + USD 50 as one
+  // figure true in neither, so the KPI is now one label per currency.
+  const totalsByCurrency = (data ?? []).reduce<Array<{ currency: string; total_minor: number }>>(
+    (acc, b) => {
+      const code = b.currency ?? '';
+      const found = acc.find((t) => t.currency === code);
+      if (found) found.total_minor += b.value;
+      else acc.push({ currency: code, total_minor: b.value });
+      return acc;
+    },
+    [],
+  );
+  const multiCurrency = totalsByCurrency.length > 1;
+  const totalLabel = multiCurrency
+    ? joinPerCurrency(totalsByCurrency, (minor, code) => (code ? fmtIn(minor, code) : fmt(minor)))
+    : null;
+  // Peak/low read a single series; with more than one currency they are
+  // reported for the first (the one the KPI shows first) and the chart shows
+  // the full breakdown.
+  const primary = multiCurrency ? (data ?? []).filter((b) => b.currency === totalsByCurrency[0]?.currency) : (data ?? []);
+  const primaryTotal = primary.reduce((s, b) => s + b.value, 0);
+  const prevTotal = prevData.reduce((s, b) => s + b.value, 0);
+  const peak = primary.length ? primary.reduce((a, b) => (b.value > a.value ? b : a)) : null;
+  const low = primary.length ? primary.reduce((a, b) => (b.value < a.value ? b : a)) : null;
   // Compare mode replaces the in-period trend with the true period-over-
-  // period change; off-mode keeps the existing series delta.
-  const delta = compare ? periodDelta(total, prevTotal) : data ? seriesDelta(data) : null;
+  // period change; off-mode keeps the existing series delta. A period spanning
+  // currencies has no single percentage change, so the chip is withheld.
+  const delta = multiCurrency
+    ? null
+    : compare
+      ? periodDelta(primaryTotal, prevTotal)
+      : data
+        ? seriesDelta(primary)
+        : null;
   if (error) return <CardError error={error} />;
   if (!data) return <CardLoading />;
   return (
     <Visual className="analytics-card-visual--revenue">
       <div className="analytics-kpi-row">
-        <Kpi value={short(total)} label={l10n.getString('analytics-card-total-revenue')} />
+        <Kpi value={totalLabel ?? short(primaryTotal)} label={l10n.getString('analytics-card-total-revenue')} />
         <div className="analytics-kpi-actions">
           {delta !== null && <DeltaChip value={delta} compare={compare === true} />}
           <ExportCsvButton ariaLabel={l10n.getString('analytics-export-revenue-aria')} onClick={() => exportTrendCsv('revenue', l10n.getString('analytics-export-col-revenue'), data, q.from, q.to, (id) => l10n.getString(id), fmt)} />

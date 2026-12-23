@@ -75,6 +75,9 @@
       The floors are a ratchet two points below the 2026-09-27 measurement, and
       they are PER-CRATE because a workspace average hides the risky crate),
       `cargo-nextest`,
+      `rls-cutover-acceptance` (builds a throwaway database from the generated
+      Postgres schema, runs both cutover scripts, logs in as the application
+      role and requires an enforced posture; superuser service role required),
       `ui-test` (typecheck → lint → vitest → tz-invariance), `i18n`,
       `release-bridge-test` (push-only; runs `cargo nextest run -p
       kasirmu-bridge --release`. Since the 19-09-26 ruling the release profile
@@ -88,7 +91,7 @@
       `go-gate` (gofmt, go vet, go test -short on license-server; path-gated on
       the new apps/license-server/ route), `ipc-parity` (the IPC parity checker
       and its self-test; path-gated on rust or ui),
-      `release-readiness` (updater signing chain), `northflank-deploy`.
+      `release-readiness` (updater signing chain), `northflank-deploy`, `migration` (SQLite migrate-up smoke + idempotency on a scratch database).
       `release.yml` is live again as of 0.0.36 (desktop-only): `release-validate`
       → `release-build` → `release-publish`. It runs on a `v*` tag, not on a PR,
       so nothing here proves it works — see its header comment for what is and is

@@ -1063,9 +1063,16 @@ async fn spawn_poison_remote_mock_sync_server() -> String {
     let port = listener.local_addr().unwrap().port();
 
     async fn handle_pull(Json(_req): Json<serde_json::Value>) -> Json<PullResponse> {
-        // A malformed payload is CoreError::Internal (TRANSIENT): the item
-        // stays retryable until the three-attempt budget is spent.
-        let mut item = kasirmu_core::offline::OfflineQueueItem::new("complete_sale", "{not json");
+        // A malformed payload is PERMANENT now and quarantines on the first
+        // attempt — it cannot become parseable on a replay. This fixture needs
+        // the other budget, so it fails on a FOREIGN KEY violation (a Db
+        // error, hence transient) and stays retryable until the three
+        // attempts are spent. The product row exists so the sku lookup cannot
+        // answer NotFound first, which would be permanent too.
+        let mut item = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"P1","delta":5,"location_id":"00000000-0000-0000-0000-000000000000"}"#,
+        );
         item.id = "remote-poison-1".into();
         item.created_at = "2026-01-03T00:00:00.000Z".into();
         Json(PullResponse {
@@ -1105,6 +1112,16 @@ async fn daemon_does_not_skip_retryable_item_beside_dead_letter() {
             "INSERT INTO sync_remote_failures
                     (item_id, action, payload, attempts, last_error, dead_lettered)
                  VALUES ('remote-poison-dead', 'complete_sale', '{}', 3, 'permanent', 1)",
+            [],
+        )
+        .unwrap();
+        // The retry item fails on the location FOREIGN KEY (a Db error, so a
+        // transient one). Without the product row the sku lookup would answer
+        // NotFound instead — permanent, quarantined on the first attempt — and
+        // the fixture would stop being a retryable item at all.
+        conn.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency)
+                 VALUES ('P1', 'P1', 'Widget', 500, 'IDR')",
             [],
         )
         .unwrap();
@@ -1299,8 +1316,16 @@ async fn spawn_poison_remote_mock_server_with_two_items() -> String {
         dead.id = "remote-poison-dead".into();
         dead.created_at = "2026-01-03T00:00:00.000Z".into();
         // The retry item must fail TRANSIENTLY, or it would be
-        // quarantined on its first failure like the dead one below.
-        let mut retry = kasirmu_core::offline::OfflineQueueItem::new("complete_sale", "{not json");
+        // quarantined on its first failure like the dead one below. A
+        // malformed payload is NOT a transient failure — it is permanent and
+        // quarantined on the first attempt (SETTINGS-SYNC... round 13 made the
+        // refusal explicit). A FOREIGN KEY violation on the location is a Db
+        // error and therefore transient, which is the budget this fixture
+        // needs.
+        let mut retry = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"P1","delta":5,"location_id":"00000000-0000-0000-0000-000000000000"}"#,
+        );
         retry.id = "remote-poison-retry".into();
         retry.created_at = "2026-01-03T00:00:01.000Z".into();
         Json(PullResponse {
@@ -1337,6 +1362,12 @@ async fn daemon_retains_anchor_until_remote_item_is_dead_lettered() {
         let conn = db_setup.blocking_lock();
         Settings::set_sync_enabled(&conn, true).unwrap();
         Settings::set_sync_server_url(&conn, &url).unwrap();
+        conn.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency)
+                 VALUES ('P1', 'P1', 'Widget', 500, 'IDR')",
+            [],
+        )
+        .unwrap();
     })
     .await
     .unwrap();
@@ -3619,4 +3650,332 @@ async fn daemon_telemetry_heartbeat_stress_queue_retry_intervals_and_metrics() {
             kasirmu_core::offline::OfflineQueueStatus::Synced
         );
     }
+}
+
+// ── Auth-refresh retry: resume at the failed batch, never re-upload ────
+
+/// A 401 mid-backlog must retry the batches that had not completed. The old
+/// retry re-sent EVERY batch, so acknowledged items were uploaded again and
+/// counted a second time in `last_pushed` (the server's duplicate-id rejection
+/// keeps data correct, so the harm is wasted upload + a lying counter).
+#[tokio::test]
+async fn push_retry_after_401_resends_only_the_unfinished_batches() {
+    use crate::test_helpers::spawn_scripted_auth_server;
+
+    let (server_url, state) = spawn_scripted_auth_server().await;
+    let db = setup_db();
+    let db_clone = db.clone();
+    let url = server_url.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        Settings::set_sync_enabled(&conn, true).unwrap();
+        Settings::set_sync_server_url(&conn, &url).unwrap();
+        for i in 0..5 {
+            // ~4 KB payloads: with the 64 KiB transport budget that is two items
+            // per batch, so five items make THREE batches and the 401 lands on
+            // the second one.
+            store
+                .enqueue_offline(
+                    "settings.update",
+                    &format!(r#"{{"key":"k{i}","value":"{}"}}"#, "x".repeat(4000)),
+                )
+                .unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    let daemon = SyncDaemon::with_interval(Duration::from_millis(100));
+    daemon.start(db.clone()).await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let pushes = state.pushes.lock().unwrap().len();
+        let pending = daemon.status().await.pending_count;
+        if pushes >= 4 && pending == 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "daemon never drained the backlog (pushes={pushes}, pending={pending})"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let pushes = state.pushes.lock().unwrap().clone();
+    assert_eq!(pushes.len(), 4, "one 401 plus two retried batches");
+    assert_eq!(
+        state.tokens.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the key is refreshed exactly once"
+    );
+
+    // No item may be uploaded twice by a SUCCESSFUL request. The 401'd request
+    // never landed, so its items legitimately repeat in the retry — that is the
+    // resume working. An acknowledged batch appearing again would mean the old
+    // send-everything behaviour.
+    let rejected = state.rejected.lock().unwrap().clone();
+    let accepted: Vec<&String> = pushes
+        .iter()
+        .zip(rejected.iter())
+        .filter(|(_, was_rejected)| !**was_rejected)
+        .flat_map(|(ids, _)| ids.iter())
+        .collect();
+    let distinct: std::collections::HashSet<&String> = accepted.iter().copied().collect();
+    assert_eq!(
+        accepted.len(),
+        distinct.len(),
+        "an acknowledged item was re-uploaded by the retry: {pushes:?}"
+    );
+    assert_eq!(
+        distinct.len(),
+        5,
+        "every queued item reached the server once"
+    );
+
+    daemon.stop().await;
+    wait_for_stopped(&daemon).await;
+}
+
+// ── Anchor recovery with a co-expired key ───────────────────────────────
+
+/// Pull answers 410 (anchor expired) and the snapshot endpoint answers 401
+/// `token_expired` until the client has minted a key at `/api/v1/tokens`.
+///
+/// Returns `(url, snapshot_hits, token_hits)`.
+async fn spawn_anchor_expired_and_auth_server() -> (
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use axum::{
+        Json, Router,
+        extract::State,
+        http::StatusCode,
+        response::IntoResponse,
+        routing::{get, post},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let snapshot_hits = Arc::new(AtomicUsize::new(0));
+    let token_hits = Arc::new(AtomicUsize::new(0));
+
+    #[derive(Clone)]
+    struct S {
+        snapshot_hits: Arc<AtomicUsize>,
+        token_hits: Arc<AtomicUsize>,
+    }
+
+    async fn handle_pull() -> impl IntoResponse {
+        (
+            StatusCode::GONE,
+            Json(serde_json::json!({"error": "anchor_expired", "oldest_available": "2026-01-01T00:00:00.000Z"})),
+        )
+            .into_response()
+    }
+    async fn handle_snapshot(State(s): State<S>) -> impl IntoResponse {
+        s.snapshot_hits.fetch_add(1, Ordering::SeqCst);
+        if s.token_hits.load(Ordering::SeqCst) == 0 {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({"error": "token_expired"})),
+            )
+                .into_response();
+        }
+        Json(serde_json::json!({"version": 1, "products": [], "tax_rates": [], "users": []}))
+            .into_response()
+    }
+    async fn handle_token(State(s): State<S>) -> impl IntoResponse {
+        s.token_hits.fetch_add(1, Ordering::SeqCst);
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({"token": {"token": "fresh-key", "expires_at": null}})),
+        )
+    }
+
+    let app = Router::new()
+        .route("/api/sync/pull", post(handle_pull))
+        .route("/api/sync/snapshot", get(handle_snapshot))
+        .route("/api/v1/tokens", post(handle_token))
+        .with_state(S {
+            snapshot_hits: snapshot_hits.clone(),
+            token_hits: token_hits.clone(),
+        });
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    (
+        format!("http://localhost:{port}"),
+        snapshot_hits,
+        token_hits,
+    )
+}
+
+/// A device whose anchor expired AND whose stored key expired cannot recover:
+/// the 410 routes to the snapshot path, the snapshot 401 is swallowed as a
+/// message, and nothing ever mints a key — every tick repeats the same failure.
+#[tokio::test]
+async fn co_expired_key_recovers_the_expired_anchor() {
+    use std::sync::atomic::Ordering;
+
+    let (server_url, snapshot_hits, token_hits) = spawn_anchor_expired_and_auth_server().await;
+    let db = setup_db();
+    let db_setup = db.clone();
+    let url = server_url.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db_setup.blocking_lock();
+        let store = Store::new(&conn);
+        Settings::set_sync_enabled(&conn, true).unwrap();
+        Settings::set_sync_server_url(&conn, &url).unwrap();
+        store
+            .set_sync_pull_state(Some("2025-01-01T00:00:00.000Z"), None)
+            .unwrap();
+    })
+    .await
+    .unwrap();
+
+    let status = Arc::new(RwLock::new(DaemonStatus::default()));
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+
+    assert_eq!(
+        token_hits.load(Ordering::SeqCst),
+        1,
+        "the co-expired key is refreshed"
+    );
+    assert_eq!(
+        snapshot_hits.load(Ordering::SeqCst),
+        2,
+        "the snapshot fetch is retried once with the fresh key"
+    );
+    let state = tokio::task::spawn_blocking({
+        let db = db.clone();
+        move || {
+            let conn = db.blocking_lock();
+            Store::new(&conn).get_sync_pull_state().unwrap()
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        state.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor advances to the server's oldest retained row"
+    );
+    assert!(
+        status.read().await.last_error.is_none(),
+        "recovery completes without an error: {:?}",
+        status.read().await.last_error
+    );
+}
+
+// ── A blank ADR #11 redirect must not disable sync ──────────────────────
+
+/// A 421 whose `new_url` is empty. Parsing it as a redirect persists "" as the
+/// sync server; the next tick then treats sync as unconfigured and skips it
+/// silently — the backlog grows with no error and no pull.
+fn spawn_blank_redirect_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = std::net::TcpListener::bind("localhost:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+
+    let hits_for_handler = hits.clone();
+    let body = serde_json::json!({"error": "server_migrated", "new_url": ""});
+    let app = Router::new()
+        .route(
+            "/api/sync/push",
+            post(move || {
+                let hits = hits_for_handler.clone();
+                let body = body.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::MISDIRECTED_REQUEST, Json(body)).into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/sync/pull",
+            post(|| async move {
+                (
+                    StatusCode::MISDIRECTED_REQUEST,
+                    Json(serde_json::json!({"error": "server_migrated", "new_url": ""})),
+                )
+                    .into_response()
+            }),
+        );
+    let rt = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            axum::serve(listener, app).await.unwrap();
+        });
+    });
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    (format!("http://localhost:{port}"), hits)
+}
+
+/// A blank migration URL is not a migration. The configured server must survive
+/// the tick and the failure must stay visible, so the daemon keeps syncing to
+/// the address the operator set instead of going quiet.
+#[tokio::test]
+async fn a_blank_migration_url_never_overwrites_the_configured_server() {
+    use std::sync::atomic::Ordering;
+
+    let (server_url, hits) = spawn_blank_redirect_server();
+    let db = setup_db();
+    let db_setup = db.clone();
+    let url = server_url.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db_setup.blocking_lock();
+        let store = Store::new(&conn);
+        Settings::set_sync_enabled(&conn, true).unwrap();
+        Settings::set_sync_server_url(&conn, &url).unwrap();
+        store
+            .enqueue_offline("settings.update", r#"{"key":"k","value":"v"}"#)
+            .unwrap();
+    })
+    .await
+    .unwrap();
+
+    let status = Arc::new(RwLock::new(DaemonStatus::default()));
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+
+    let configured = tokio::task::spawn_blocking({
+        let db = db.clone();
+        move || {
+            let conn = db.blocking_lock();
+            Settings::get_sync_server_url(&conn).unwrap()
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        configured.as_deref(),
+        Some(server_url.as_str()),
+        "a blank redirect must not replace the configured server"
+    );
+    assert!(
+        status.read().await.last_error.is_some(),
+        "the rejected redirect stays visible as an error"
+    );
+
+    daemon_tick::run_tick(&db, &status, &noop_settings_sink()).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "the next tick still contacts the configured server"
+    );
 }

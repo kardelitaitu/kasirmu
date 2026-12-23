@@ -212,3 +212,24 @@ describe('DailyTotalWidget', () => {
     }
   });
 });
+
+describe('DailyTotalWidget mixed currency', () => {
+  it('reports one total per currency instead of one mixed figure', async () => {
+    // Rows are one per SALE and carry their own currency. Reducing them into a
+    // single number stamped with `summary[0].currency` printed IDR 100 000 +
+    // USD 5 000 as one "Rp 105.000" -- a day's takings that is true in neither
+    // currency. The old reduce is what would make the `not.toMatch` below fail.
+    mockExportDailySummary.mockResolvedValue([
+      createRow({ total_minor: 100_000, currency: 'IDR' }),
+      createRow({ total_minor: 5_000, currency: 'USD' }),
+    ]);
+    const { container } = renderWithFluentSync(<DailyTotalWidget />, salesFtl);
+
+    await waitFor(() => {
+      const text = container.querySelector('.reporting-widget-kpi-value--primary')?.textContent ?? '';
+      expect(text).toContain('Rp');
+      expect(text).toContain('$');
+      expect(text).not.toMatch(/105[.,]000/);
+    });
+  });
+});

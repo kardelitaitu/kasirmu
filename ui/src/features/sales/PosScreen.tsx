@@ -2581,6 +2581,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       {total && (
         <LocalizedErrorBoundary onReset={() => setShowPayment(false)}>
         <PaymentModal
+          cartTaxExclusive={cartTaxExclusive}
           open={showPayment}
           lineItems={lines}
           total={total && cartTaxExclusive && cartTax > 0 && cartTaxFresh

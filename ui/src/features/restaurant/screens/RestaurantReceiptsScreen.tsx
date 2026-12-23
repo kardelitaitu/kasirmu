@@ -9,11 +9,17 @@ import { useToast } from '@/components/Toast';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { readScoped, writeScoped } from '@/utils/scopedStorage';
+import { thousandsSepFor } from '@/utils/storage';
 import { useSubscription } from '@/contexts/SubscriptionContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTerminalHardware } from '@/hooks/useTerminalHardware';
 import { FEATURES, useFeatures } from '@/hooks/useFeatures';
-import { setReceiptSettingsScoped, setUserPreferencesScoped, getUserPreferencesScoped } from '@/api/settings';
+import {
+  setReceiptSettingsScoped,
+  setUserPreferencesScoped,
+  getUserPreferencesScoped,
+  setSettingScoped,
+} from '@/api/settings';
 import { getReceiptFormatScoped, setReceiptLayoutScoped } from '@/api/receipt-format';
 import { getPrimaryLocationScoped } from '@/api/locations';
 import { printSalesReceipt } from '@/api/sales';
@@ -54,7 +60,15 @@ const FALLBACK_SETTINGS = {
     marginRight: 3,
     taxRoundingMode: 'half_up',
   },
-  store: { name: '', address: '', taxId: '', currency: 'IDR', branch: '', logo: '' },
+  store: {
+    name: '',
+    address: '',
+    taxId: '',
+    currency: 'IDR',
+    branch: '',
+    logo: '',
+    thousandsSeparator: 'none',
+  },
 };
 
 export const MAX_HEADER_TITLE_LENGTH = 26;
@@ -290,7 +304,14 @@ export default function RestaurantReceiptsScreen({
     let initialShowStaff = true;
     let initialShowFooter = true;
     let initialShowItemNotes = true;
-    let initialShowThousandsSep = false;
+    // The toggle mirrors the setting the PRINTER reads
+    // (`currency.thousands_separator`, hardware.rs:441-460). Initialising it to
+    // `false` regardless made the preview disagree with the paper on every store
+    // that had configured grouping — and the save below only wrote the
+    // localStorage key `resto_rcpt_thousands_sep`, which no Rust code reads
+    // (RESTO-RCPT-GROUPING-TOGGLE-INERT-01).
+    let initialShowThousandsSep =
+      thousandsSepFor(settings.store.thousandsSeparator) !== 'none';
     let initialShowDecimals = false;
     let initialTaxRate = 10;
     let initialLogoPos: ReceiptLogoPosition = 'left';
@@ -317,8 +338,14 @@ export default function RestaurantReceiptsScreen({
       if (localFooter !== null) initialShowFooter = localFooter === 'true';
       const localItemNotes = readScoped('resto_rcpt_show_item_notes', resolvedStoreId);
       if (localItemNotes !== null) initialShowItemNotes = localItemNotes === 'true';
+      // The STORE setting is authoritative: it is what the printer reads, so a
+      // cached browser value must not resurrect a choice another terminal has since
+      // changed. The cache still seeds the toggle when the store row carries no
+      // value at all (an older bridge, or a store that never set the key).
       const localThousandsSep = readScoped('resto_rcpt_thousands_sep', resolvedStoreId);
-      if (localThousandsSep !== null) initialShowThousandsSep = localThousandsSep === 'true';
+      if (localThousandsSep !== null && settings.store.thousandsSeparator == null) {
+        initialShowThousandsSep = localThousandsSep === 'true';
+      }
       const localShowDecimals = readScoped('resto_rcpt_show_decimals', resolvedStoreId);
       if (localShowDecimals !== null) initialShowDecimals = localShowDecimals === 'true';
       const localTaxRate = readScoped('resto_rcpt_tax_rate', resolvedStoreId);
@@ -521,7 +548,18 @@ export default function RestaurantReceiptsScreen({
     }
     // `reloadNonce` is the Retry control's re-run trigger. The init guard above
     // is a ref, so Retry must clear it too (see the handler).
-  }, [settings.receipt, settings.store.logo, settings.store.name, settings.store.address, sessionToken, hw.profile, settingsCtx?.loading, reloadNonce, resolvedStoreId]);
+  }, [
+    settings.receipt,
+    settings.store.logo,
+    settings.store.name,
+    settings.store.address,
+    settings.store.thousandsSeparator,
+    sessionToken,
+    hw.profile,
+    settingsCtx?.loading,
+    reloadNonce,
+    resolvedStoreId,
+  ]);
 
   // Overlay the SCOPED receipt format (the same layer the Settings → Business
   // Defaults card owns) on top of the legacy base above, and remember the
@@ -1170,6 +1208,20 @@ export default function RestaurantReceiptsScreen({
         tasks.push(hw.save());
       }
 
+      // 3b. Persist the digit-grouping choice where the PRINTED receipt reads it.
+      //     `currency.thousands_separator` is the printer's own key (receipt.rs:193
+      //     via ReceiptConfig.grouping); the localStorage key written below lives
+      //     only in the browser and cannot reach a thermal printer.
+      if (sessionToken) {
+        tasks.push(
+          setSettingScoped(
+            sessionToken,
+            'currency.thousands_separator',
+            showThousandsSeparator ? (settings.store.currency === 'IDR' ? 'dot' : 'comma') : 'none',
+          ),
+        );
+      }
+
       // 4. Save extended toggles & preferences
       if (sessionToken) {
         tasks.push(
@@ -1297,6 +1349,7 @@ export default function RestaurantReceiptsScreen({
     hw,
     showCurrency,
     showThousandsSeparator,
+    settings.store.currency,
     showDecimals,
     settings.receipt.decimalSeparator,
     showTax,
@@ -1395,7 +1448,7 @@ export default function RestaurantReceiptsScreen({
   const sampleSubtotal = preview.subtotal;
   const sampleTax = preview.tax;
   const sampleTotal = preview.total;
-  const sampleCash = 100000;
+  const sampleCash = preview.cash;
   const sampleChange = preview.change;
 
   return (

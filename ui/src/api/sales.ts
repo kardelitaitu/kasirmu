@@ -904,8 +904,11 @@ export interface DailySummaryRow {
 }
 
 /** A row in the sales-by-hour breakdown. */
+/** One hour's takings in ONE currency (HOURLY-EXPORT-MIXED-CURRENCY-01). */
 export interface SalesByHourRow {
   hour: number;
+  /** ISO-4217 code — rows are one per (hour, currency), never a mixed sum. */
+  currency: string;
   total_minor: number;
   sale_count: number;
 }
@@ -931,6 +934,26 @@ export interface EodReport {
   receivable_collections_count?: number;
   receivable_collections_total?: number;
   receivable_breakdown?: PaymentBreakdown[];
+  /**
+   * One slice per currency traded that day, largest first. The totals above
+   * describe `currency` only — never a sum of different currencies
+   * (EOD-MIXED-CURRENCY-SUM-01). Absent on older backends.
+   */
+  totals_by_currency?: EodCurrencyTotal[];
+  /** True when the day held completed sales in more than one currency. */
+  mixed_currency?: boolean;
+}
+
+/** One currency's slice of an EOD report. */
+export interface EodCurrencyTotal {
+  currency: string;
+  sale_count: number;
+  total_minor: number;
+  discount_count: number;
+  discount_total_minor: number;
+  /** Voided sales in this currency; their totals are in `void_total_minor`. */
+  void_count?: number;
+  void_total_minor?: number;
 }
 
 /** Export the daily sales summary. */
@@ -1005,6 +1028,18 @@ export interface PrintSalesReceiptArgs {
   isInvoice?: boolean | undefined;
   statutoryNumber?: string | null | undefined;
   customerName?: string | null | undefined;
+  customerPhone?: string | null | undefined;
+  /** Credit/kasbon due date, when the sale carries terms. */
+  dueDate?: string | null | undefined;
+  /** Outstanding debt after a credit sale (prints the credit-terms block). */
+  outstandingBalance?: MoneyDto | null | undefined;
+  /**
+   * Money still owed after an under-total tender (RECEIPT-UNVERIFIED-PAYMENTS-01).
+   * Printed as an explicit `BALANCE DUE:` line so the paper cannot read as
+   * settled. The Rust twin at `crates/kasirmu-bridge/src/hardware.rs` carries
+   * the same field.
+   */
+  balanceDue?: MoneyDto | undefined;
   customerTaxId?: string | null | undefined;
   printerTarget?: string | null | undefined;
 }

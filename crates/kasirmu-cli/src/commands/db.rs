@@ -22,15 +22,70 @@ pub(crate) fn run_migrate(mut conn: Connection) -> Result<()> {
 }
 
 /// Seed the database with default settings and a feature preset.
-pub(crate) fn run_init_db(conn: &Connection, args: &InitDbArgs) -> Result<()> {
+///
+/// Every write lands in ONE transaction (started below and committed at the
+/// end): the settings, feature rows, currencies, preset roles and admin user
+/// are one unit of work. The retired code issued them as separate autocommit
+/// statements / their own transactions, so a failure at the admin-user insert
+/// — the last write — left a database marked setup-complete with roles and
+/// currencies seeded and NO admin user to log in with. `Settings::save_features`
+/// cannot be used here because it opens its own transaction; the in-tx form
+/// `set_batch_with_policy(&tx, .., TrustedLocal)` writes the same rows inside
+/// the caller's transaction.
+pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()> {
     eprintln!("seeding database with preset: {}", args.preset);
 
-    let store = Store::new(conn);
+    // CLI-INIT-DB-NEEDS-MIGRATE-01: this command seeds `settings`,
+    // `feature_flags`, `currencies` and `roles`, and the lane guard in
+    // `open_for_command` says it "legitimately PROVISION[s] a database on first
+    // run". It did not: on an empty `--db` path it made the file, then died on
+    // `no such table: settings`, leaving a 4 KiB ghost the very lane boundary
+    // promises to have provisioned — and the CLI-READ-GHOST-01 doc already
+    // tells every read lane that `init-db` "creates". Applying the pending
+    // migrations here makes the promise true and removes the ordering trap
+    // (`kasir migrate` then `kasir init-db`) that the message never named. An
+    // already-migrated store pays one sqlite_master lookup.
+    let has_schema: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_schema == 0 {
+        eprintln!("applying migrations before seeding (fresh database)");
+        kasirmu_core::migrations::run(conn).context("applying migrations before seeding")?;
+    }
+
+    // CLI-INITDB-RESETS-LIVE-STORE-01: `init-db` is a FIRST-RUN provisioner,
+    // but it unconditionally wrote `store.name = My Store`, `currency.default
+    // = USD` and re-applied the requested feature preset. Re-running it on a
+    // live store (a plausible typo: `--db live.db init-db --preset restaurant`)
+    // silently re-denominated the store to USD and reset its name while
+    // printing "database initialised successfully". Refuse a store that is
+    // already initialised (setup complete or a store name already set) before
+    // touching anything.
+    let setup_complete = Settings::get(conn, kasirmu_core::settings::keys::SETUP_COMPLETE)
+        .context("reading setup-complete flag")?;
+    let store_name = Settings::get_store_name(conn).context("reading store name")?;
+    if setup_complete.as_deref() == Some("true") || store_name.is_some() {
+        anyhow::bail!(
+            "kasir init-db refuses to re-seed an already initialised store (setup complete = {:?}, store name = {:?}). Re-running would reset store.name to 'My Store', currency.default to 'USD' and the feature preset to the one requested, overwriting the live configuration. Nothing was changed. If you really want a fresh store, point --db at a new path.",
+            setup_complete.as_deref().unwrap_or("<unset>"),
+            store_name.as_deref()
+        );
+    }
+
+    // One transaction for the whole init: a failed step must leave nothing
+    // behind, not a half-initialised store. Everything below writes through
+    // `tx` (which derefs to `&Connection`), and the single commit is last.
+    let tx = conn
+        .unchecked_transaction()
+        .context("starting init-db transaction")?;
+    let store = Store::new(&tx);
 
     // --- Default settings ---
-    Settings::set_store_name(conn, "My Store").context("setting store name")?;
-    Settings::set_default_currency(conn, "USD").context("setting default currency")?;
-    Settings::set(conn, kasirmu_core::settings::keys::SETUP_COMPLETE, "true")
+    Settings::set_store_name(&tx, "My Store").context("setting store name")?;
+    Settings::set_default_currency(&tx, "USD").context("setting default currency")?;
+    Settings::set(&tx, kasirmu_core::settings::keys::SETUP_COMPLETE, "true")
         .context("marking setup complete")?;
 
     // --- Feature preset ---
@@ -46,14 +101,20 @@ pub(crate) fn run_init_db(conn: &Connection, args: &InitDbArgs) -> Result<()> {
     };
 
     let feature_count = registry.count();
-    store
-        .save_features(&registry)
-        .context("saving feature flags")?;
+    // In-tx form of `Settings::save_features` (which opens its own
+    // transaction and would be a nested BEGIN here). TrustedLocal because
+    // init-db owns the database it is provisioning.
+    kasirmu_core::Settings::set_batch_with_policy(
+        &tx,
+        &registry.to_settings_rows(),
+        kasirmu_core::settings::IngestPolicy::TrustedLocal,
+    )
+    .context("saving feature flags")?;
     eprintln!("  enabled {feature_count} feature(s)");
 
     // --- ISO-4217 Currencies ---
     eprintln!("  seeding currencies...");
-    conn.execute_batch(
+    tx.execute_batch(
         "INSERT OR IGNORE INTO currencies (code, numeric_code, name, minor_exponent, symbol) VALUES
             ('USD', '840', 'US Dollar',               2, '$'),
             ('EUR', '978', 'Euro',                    2, '\u{20ac}'),
@@ -116,12 +177,14 @@ pub(crate) fn run_init_db(conn: &Connection, args: &InitDbArgs) -> Result<()> {
     let default_admin_pin = "1234";
     let admin_pin_hash = kasirmu_core::auth::hash_pin(default_admin_pin)
         .map_err(|e| anyhow::anyhow!("hashing default admin PIN: {e}"))?;
-    conn.execute(
+    tx.execute(
         "INSERT OR IGNORE INTO users (id, username, pin_hash, display_name, role_id) VALUES (?1, ?2, ?3, ?4, ?5)",
         rusqlite::params!["user-admin", "admin", admin_pin_hash, "Admin", "role-owner"],
     )
     .context("seeding admin user")?;
     eprintln!("  NOTE: default admin PIN is '1234' — change it immediately after first login.");
+
+    tx.commit().context("committing init-db transaction")?;
 
     eprintln!("database initialised successfully");
     Ok(())

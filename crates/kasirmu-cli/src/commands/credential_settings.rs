@@ -313,7 +313,7 @@ impl SettingFormRow {
 /// It reads key and value, because the value is what a crypto family is asked
 /// about, and prints neither: what leaves this function is a canonical key name,
 /// a count and a form label. Membership comes through
-/// [`canonical_credential_key`] and so through [`is_secret_setting_key`], the
+/// [`canonical_credential_key`] and so through `is_secret_setting_key`, the
 /// SAME shared predicate the ledger count, the write funnel and the read-back
 /// use, so this tool holds exactly one fold and no second opinion about what a
 /// credential key is. A key the predicate claims but the fold cannot label is an

@@ -16,6 +16,7 @@ next: none | perf: N/A (both API-2 halves landed — see note)
 //! tokens are valid until their `exp` claim expires.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -472,6 +473,67 @@ async fn authenticate(req: &mut Request, secret: Option<&str>) -> Result<(), Res
 /// `missing_token`) plus `WWW-Authenticate: Bearer` so clients can tell
 /// why auth failed (ADR sync-auth-hardening P4).
 ///
+/// How many requests [`require_tenant_claim_middleware`] has refused for
+/// carrying no tenant claim, since process start.
+///
+/// Kept here rather than in a metrics crate because the decision lives here:
+/// the embedding server (today `kasirmu-cloud`) samples this counter at scrape
+/// time and publishes it. Counts refusals only — the single-tenant exemption
+/// is not a refusal — so a nonzero value always means a real request was
+/// turned away.
+static TENANTLESS_REJECTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Total tenantless refusals since process start, for metric publication.
+///
+/// Monotonic; sampled by the embedding server as a Prometheus counter.
+pub fn tenantless_rejections_total() -> u64 {
+    TENANTLESS_REJECTIONS.load(Ordering::Relaxed)
+}
+
+/// Refuse a request whose token carries NO `tenant_id` claim, unless the surface
+/// declared itself single-tenant.
+///
+/// CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01. The route readers coalesced a missing
+/// claim to the literal `"default"` (`claims.tenant_id.as_deref().unwrap_or(
+/// "default")` at ~40 sites), so a token minted without one read and wrote that
+/// tenant's data: absent scope became granted scope. Rejecting at ONE door is the
+/// only version of this that cannot be re-opened by the next route.
+///
+/// The exemption is a marker, not an env var: `kasirmu-local-api` inserts
+/// [`crate::routes::tokens::SingleTenantSurface`] on every request it serves, and on
+/// that surface "no tenant" has always meant "the one store". The cloud server never
+/// inserts it.
+///
+/// Runs INSIDE auth (layered after it), so `ApiTokenClaims` are present when a token
+/// was accepted; a request with no claims is a public route and passes.
+#[allow(clippy::result_large_err)]
+pub async fn require_tenant_claim_middleware(
+    req: Request,
+    next: Next,
+) -> Result<Response, Response> {
+    let single_tenant = req
+        .extensions()
+        .get::<crate::routes::tokens::SingleTenantSurface>()
+        .is_some();
+    if single_tenant {
+        return Ok(next.run(req).await);
+    }
+    if let Some(claims) = req.extensions().get::<ApiTokenClaims>()
+        && claims.tenant_id.is_none()
+    {
+        TENANTLESS_REJECTIONS.fetch_add(1, Ordering::Relaxed);
+        return Err((
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "error": "tenant_claim_required",
+                "message": "this token carries no tenant; mint one with a tenant_id",
+            })),
+        )
+            .into_response());
+    }
+    Ok(next.run(req).await)
+}
+
 /// Resolves the signing secret from the environment — use
 /// [`auth_middleware_with_state`] when the server carries its own secret
 /// in [`crate::AppState`] (the desktop local API does).

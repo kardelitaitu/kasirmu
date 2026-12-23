@@ -75,6 +75,15 @@ pub struct PrintSalesReceiptArgs {
     pub total: MoneyDto,
     /// Payments.
     pub payments: Vec<PaymentDto>,
+    /// Amount still owed after the tenders above (`None` when the sale was
+    /// settled). The desktop path gained this marker in round 62
+    /// (`RECEIPT-UNVERIFIED-PAYMENTS-01`) but the tablet's own copy of the
+    /// args struct did not, and serde ignores unknown keys — so a short-tendered
+    /// sale printed on the tablet looked settled while the same receipt on the
+    /// desktop carried `BALANCE DUE`. Forwarded so both shells print the same
+    /// paper.
+    #[serde(default)]
+    pub balance_due: Option<MoneyDto>,
     #[serde(default)]
     /// Table Number.
     pub table_number: Option<String>,
@@ -486,6 +495,7 @@ pub async fn print_sales_receipt_scoped(
         subtotal: args.subtotal.to_money()?,
         tax: args.tax.map(|t| t.to_money()).transpose()?,
         total: args.total.to_money()?,
+        balance_due: args.balance_due.map(|b| b.to_money()).transpose()?,
         payments: args
             .payments
             .into_iter()

@@ -625,6 +625,40 @@ fn create_category_duplicate_name() {
 }
 
 #[test]
+fn create_category_empty_id() {
+    // CLI-CATEGORY-EMPTY-ID-01: `category create ""` used to insert a row
+    // with an empty primary key that no command could address predictably.
+    for bad in ["", "   "] {
+        let conn = fresh();
+        let err = store(&conn)
+            .create_category(bad, "Drinks", "#000", "")
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "id"),
+            "empty category id must be a validation error, got {err:?}"
+        );
+        assert!(store(&conn).list_categories().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn create_category_duplicate_id_reports_the_id_not_the_name() {
+    // CLI-CATEGORY-CONFLICT-FIELD-01: a duplicate PRIMARY KEY was reported as
+    // a duplicate NAME, naming a field that was not actually the conflict.
+    let conn = fresh();
+    store(&conn)
+        .create_category("cat-dup", "First", "#000", "")
+        .unwrap();
+    let err = store(&conn)
+        .create_category("cat-dup", "Second", "#fff", "")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Conflict { field, .. } if field == "id"),
+        "duplicate id must report field=id, got {err:?}"
+    );
+}
+
+#[test]
 fn create_category_empty_name() {
     let conn = fresh();
     let err = store(&conn)
@@ -642,6 +676,46 @@ fn delete_category_removes_row() {
     store(&conn).delete_category("cat-orphan").unwrap();
     let cat = store(&conn).get_category("cat-orphan").unwrap();
     assert!(cat.is_none());
+}
+
+#[test]
+fn delete_category_in_use_is_a_validation_error_and_keeps_both_rows() {
+    // CLI-CATEGORY-DELETE-FK-01: deleting a referenced category surfaced as a
+    // raw `database error: FOREIGN KEY constraint failed`; the caller could
+    // not tell a stale reference from an I/O fault.
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_category("cat-used", "Used", "#000", "").unwrap();
+    s.create_product(
+        "SKU-USED",
+        "Uses cat",
+        price(100),
+        Some("cat-used"),
+        None,
+        0,
+        None,
+    )
+    .unwrap();
+
+    let err = s.delete_category("cat-used").unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "id"),
+        "an in-use category must be a validation error naming the field, got {err:?}"
+    );
+    assert!(
+        s.get_category("cat-used").unwrap().is_some(),
+        "category row must survive"
+    );
+    assert!(
+        s.get_product("SKU-USED")
+            .unwrap()
+            .unwrap()
+            .product
+            .category_id
+            .as_deref()
+            == Some("cat-used"),
+        "product category must be untouched by the refused delete"
+    );
 }
 
 #[test]
@@ -3356,4 +3430,52 @@ fn update_product_rejects_an_unknown_category() {
         CoreError::Validation { field, .. } => assert_eq!(field, "category_id"),
         other => panic!("expected a category_id validation error, got {other:?}"),
     }
+}
+
+#[test]
+fn create_category_rejects_a_non_hex_colour() {
+    // The UI's CAT-09 comment claims client-side validation "mirrors the
+    // backend's authoritative rules (non-empty name, unique ID, valid colour)",
+    // but the core accepted any colour string: `category create c3 Bad zzz`
+    // stored `zzz` and exited 0, and an empty colour stored `""` — both render
+    // as invalid CSS in every category chip. Only `#RGB` / `#RRGGBB` is a colour.
+    for bad in [
+        "", "zzz", "red", "#12", "#12345", "#1234567", "06b6d4", "#gggggg",
+    ] {
+        let conn = fresh();
+        let err = store(&conn)
+            .create_category("cat-bad", "Bad", bad, "")
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "colour"),
+            "colour {bad:?} must be a validation error on colour, got {err:?}"
+        );
+        assert!(store(&conn).list_categories().unwrap().is_empty());
+    }
+    // Both accepted forms survive unaffected.
+    for good in ["#fff", "#10b981"] {
+        let conn = fresh();
+        store(&conn)
+            .create_category("cat-ok", "Ok", good, "")
+            .unwrap_or_else(|e| panic!("colour {good:?} must be accepted: {e:?}"));
+    }
+}
+
+#[test]
+fn update_category_rejects_a_non_hex_colour_and_keeps_the_row() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_category("cat-1", "Drinks", "#06b6d4", "").unwrap();
+    for bad in ["", "zzz"] {
+        let err = s.update_category("cat-1", "Drinks", bad, "").unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "colour"),
+            "colour {bad:?} must be rejected on update, got {err:?}"
+        );
+    }
+    let cat = s.get_category("cat-1").unwrap().unwrap();
+    assert_eq!(
+        cat.colour, "#06b6d4",
+        "the refused update must not rewrite it"
+    );
 }

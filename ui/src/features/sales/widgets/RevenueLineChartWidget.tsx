@@ -8,20 +8,12 @@ import { Skeleton } from '@/components/Skeleton';
 import CanvasLineChart from '@/components/charts/CanvasLineChart';
 import type { LineChartPoint } from '@/components/charts/CanvasLineChart';
 import { useCurrency } from '@/contexts/CurrencyContext';
-import { minorUnitExponent } from '@/types/domain';
+import { fmtWidgetMoney } from './widgetMoney';
+import { groupRowsByCurrency, joinPerCurrency } from '@/utils/moneyByCurrency';
 import { isoToday, isoDaysAgo } from '@/features/analytics/analytics-data';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 
-/** Exponent-driven currency formatting for widget KPIs (shared by the canvas widgets). */
-function fmtWidgetMoney(minor: number, currency: string): string {
-  const exp = minorUnitExponent(currency);
-  return new Intl.NumberFormat('en', {
-    style: 'currency',
-    currency,
-    minimumFractionDigits: exp,
-    maximumFractionDigits: exp,
-  }).format(minor / 10 ** exp);
-}
+
 
 /** Canvas 2D revenue line chart widget for the reporting dashboard. */
 export default function RevenueLineChartWidget() {
@@ -34,7 +26,12 @@ export default function RevenueLineChartWidget() {
 // provider, so the hook's throw-outside-provider path is unreachable here.
 const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
-  const [data, setData] = useState<LineChartPoint[]>([]);
+  // One series per currency. `get_daily_revenue` emits a row per (date,
+  // currency) (REP-06), and a single series both drew two points under one
+  // MM-DD label and formatted both with the workspace code.
+  const [series, setSeries] = useState<
+    Array<{ currency: string; points: LineChartPoint[]; totalMinor: number }>
+  >([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // REP-03: read once, use everywhere — a per-widget copy of the fetch is what
@@ -61,12 +58,17 @@ const { sessionToken: rawToken } = useWorkspace();
         isoToday(storeTz),
         sessionToken,
       );
-      // Convert to chart points — show MM/DD labels
-      const points: LineChartPoint[] = rows.map((r) => ({
-        label: r.date.slice(5), // "MM-DD"
-        value: r.total_minor,
-      }));
-      setData(points);
+      // Convert to chart points — show MM/DD labels, one series per currency.
+      setSeries(
+        groupRowsByCurrency(rows, currency).map((group) => ({
+          currency: group.currency,
+          points: group.rows.map((r) => ({
+            label: r.date.slice(5), // "MM-DD"
+            value: r.total_minor,
+          })),
+          totalMinor: group.rows.reduce((sum, r) => sum + r.total_minor, 0),
+        })),
+      );
     } catch (e) {
       // ERR-05: never render raw backend messages — map to user-safe copy.
       setError(l10nErrorMessage(e, l10n, 'app-error-generic'));
@@ -74,13 +76,17 @@ const { sessionToken: rawToken } = useWorkspace();
       setLoading(false);
       setHasLoaded(true);
     }
-  }, [sessionToken, l10n, storeTz]);
+  }, [sessionToken, l10n, storeTz, currency]);
 
   useEffect(() => { load(); }, [load]);
 
-  const totalRevenue = useMemo(
-    () => data.reduce((s, d) => s + d.value, 0),
-    [data],
+  const totals = useMemo(
+    () => series.map((s) => ({ currency: s.currency, total_minor: s.totalMinor })),
+    [series],
+  );
+  const totalLabel = useMemo(
+    () => joinPerCurrency(totals, (minor, code) => fmtWidgetMoney(minor, code)),
+    [totals],
   );
 
   if (loading && !hasLoaded) {
@@ -114,26 +120,31 @@ const { sessionToken: rawToken } = useWorkspace();
           <h3 className="reporting-widget-title">Revenue (14d)</h3>
         </Localized>
         <span className="reporting-widget-kpi-value reporting-widget-kpi-value--primary" style={{ fontSize: 'var(--text-base)', marginTop: 'var(--space-1)' }}>
-          {fmtWidgetMoney(totalRevenue, currency)}
+          {totalLabel || fmtWidgetMoney(0, currency)}
         </span>
       </div>
-      <CanvasLineChart
-        data={data}
-        label={requiredLocalized(l10n, 'sales-dashboard-revenue-aria')}
-        summary={requiredLocalized(l10n, 'sales-dashboard-revenue-summary', {
-          total: fmtWidgetMoney(totalRevenue, currency),
-          days: String(data.length),
-        })}
-        formatValue={(v) =>
-          new Intl.NumberFormat('en', {
-            style: 'currency',
-            currency,
-            minimumFractionDigits: 0,
-            maximumFractionDigits: minorUnitExponent(currency),
-          }).format(v / 10 ** minorUnitExponent(currency))
-        }
-        minHeight="200px"
-      />
+      {series.map((s) => (
+        <div
+          key={s.currency}
+          data-testid="revenue-series"
+          data-currency={s.currency}
+          className="reporting-widget-currency-group"
+        >
+          {series.length > 1 && (
+            <span className="reporting-widget-currency-label">{s.currency}</span>
+          )}
+          <CanvasLineChart
+            data={s.points}
+            label={`${requiredLocalized(l10n, 'sales-dashboard-revenue-aria')} (${s.currency})`}
+            summary={requiredLocalized(l10n, 'sales-dashboard-revenue-summary', {
+              total: fmtWidgetMoney(s.totalMinor, s.currency),
+              days: String(s.points.length),
+            })}
+            formatValue={(v) => fmtWidgetMoney(v, s.currency)}
+            minHeight="200px"
+          />
+        </div>
+      ))}
     </div>
   );
 }

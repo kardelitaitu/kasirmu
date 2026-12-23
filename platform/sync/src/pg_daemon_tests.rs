@@ -98,8 +98,17 @@ fn remote_poison_sale(id: &str) -> OfflineQueueItem {
 
 /// A payload the sale arm cannot deserialize: [CoreError::Internal], which is
 /// TRANSIENT, so it keeps the three-attempt retry budget.
-fn remote_transient_sale(id: &str) -> OfflineQueueItem {
-    let mut item = OfflineQueueItem::new("complete_sale", "{not json");
+fn remote_transient_item(id: &str) -> OfflineQueueItem {
+    // A malformed payload is PERMANENT (it cannot parse on a replay) and is
+    // quarantined on the first attempt. This helper must produce a TRANSIENT
+    // failure — the three-attempt budget — so it targets a FOREIGN KEY
+    // violation on the location, which is a Db error. The caller must have
+    // seeded the `COFFEE` product, or the sku lookup answers NotFound first
+    // and the failure becomes permanent.
+    let mut item = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"sku":"COFFEE","delta":5,"location_id":"00000000-0000-0000-0000-000000000000"}"#,
+    );
     item.id = id.into();
     item.created_at = "2026-01-01T00:00:00.000Z".into();
     item
@@ -250,10 +259,11 @@ fn apply_pulled_page_replay_is_idempotent() {
 #[test]
 fn apply_pulled_page_retains_anchor_on_retryable_failure() {
     let conn = migrations::fresh_db();
+    seed_product_and_inventory(&conn);
     let store = Store::new(&conn);
-    // A malformed payload is Internal (transient), so the item stays
+    // A Db failure (the location FOREIGN KEY) is transient, so the item stays
     // retryable after one attempt and the anchor is retained.
-    let page = vec![remote_transient_sale("pg-poison-1")];
+    let page = vec![remote_transient_item("pg-poison-1")];
 
     let new_since = apply_pulled_page(&store, &page, None, &noop_settings_sink());
     assert!(
@@ -670,9 +680,9 @@ fn apply_pulled_page_retains_anchor_when_a_page_item_is_retryable() {
     let conn = migrations::fresh_db();
     seed_product_and_inventory(&conn);
     let store = Store::new(&conn);
-    // A malformed payload is Internal (transient), so the item keeps its
-    // three-attempt budget and the page must not advance.
-    let page = vec![remote_transient_sale("pg-poison-movement")];
+    // A Db failure (the location FOREIGN KEY) is transient, so the item keeps
+    // its three-attempt budget and the page must not advance.
+    let page = vec![remote_transient_item("pg-poison-movement")];
 
     let outcome = apply_pulled_page(&store, &page, None, &noop_settings_sink());
     assert!(
@@ -1737,4 +1747,110 @@ fn pg_apply_push_outcomes_truncated_results_leave_trailing_items_pending() {
         "pending",
         "an item with no outcome must stay pending, never inherit a neighbour's"
     );
+}
+
+// ── SYNC-09 mid-pull rewind vs the tick-end rebuild restore ────────────
+
+/// The mid-pull guard's predicate: the durable pair moving away from the pair
+/// the page was fetched with is what "an operator rewind landed" looks like.
+#[test]
+fn anchor_moved_detects_the_operator_rewind() {
+    assert!(
+        anchor_moved(None, None, Some("2026-01-01T00:00:00.000Z"), Some("c")),
+        "a NULL durable pair against a fetched pair is the rewind"
+    );
+    assert!(
+        anchor_moved(
+            Some("2026-01-01T00:00:00.000Z"),
+            Some("c2"),
+            Some("2026-01-01T00:00:00.000Z"),
+            Some("c")
+        ),
+        "a cursor-only move is also a concurrent writer"
+    );
+    assert!(
+        !anchor_moved(
+            Some("2026-01-01T00:00:00.000Z"),
+            Some("c"),
+            Some("2026-01-01T00:00:00.000Z"),
+            Some("c")
+        ),
+        "an unchanged pair is not a rewind"
+    );
+    assert!(
+        !anchor_moved(None, None, None, None),
+        "first sync, no rewind"
+    );
+}
+
+/// A rewound tick must NOT restore its own in-memory (advanced) anchor when the
+/// tick-end rebuild fails: that write would clobber the operator's rewind and
+/// the requeued dead-lettered item would never be re-fetched. Restoring NULL —
+/// the operator's own value — keeps the next tick a full re-pull, which retries
+/// the rebuild too.
+#[test]
+fn a_rewound_tick_does_not_restore_its_advanced_anchor_over_the_rewind() {
+    assert_eq!(
+        rebuild_failure_restore(
+            true,
+            Some("2026-02-01T00:00:00.000Z"),
+            Some("cursor-after-pages")
+        ),
+        (None, None),
+        "the rewind is the operator's intent and must survive the rebuild failure"
+    );
+    assert_eq!(
+        rebuild_failure_restore(
+            false,
+            Some("2026-02-01T00:00:00.000Z"),
+            Some("cursor-after-pages")
+        ),
+        (
+            Some("2026-02-01T00:00:00.000Z".into()),
+            Some("cursor-after-pages".into())
+        ),
+        "without a rewind, restoring the captured pair is what forces a retry"
+    );
+}
+
+// ── PG sync enabled with no reachable target ──────────────────────
+
+/// Enabling PG sync with an empty host: the tick must SAY something. A silent
+/// skip (status error None) would let the operator believe sync is on while
+/// nothing is ever attempted — the same lie the HTTP URL guard refuses at save
+/// time.
+#[tokio::test]
+async fn pg_enabled_with_no_host_surfaces_a_status_error() {
+    let db = setup_db();
+    {
+        let db_clone = db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db_clone.blocking_lock();
+            Settings::set_pg_sync_enabled(&conn, true).unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    let daemon = PgSyncDaemon::with_interval(Duration::from_millis(30));
+    daemon.start(db).await;
+    wait_for_pg_daemon(&daemon, "a completed first tick", |s| {
+        s.last_sync_at.is_some()
+    })
+    .await;
+
+    let status = daemon.status().await;
+    assert!(
+        status.last_error.is_some(),
+        "an enabled-but-unreachable PG target must report an error, not skip silently: {status:?}"
+    );
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("pg_sync.host")),
+    );
+
+    daemon.stop().await;
+    wait_for_pg_daemon(&daemon, "stopped", |s| !s.running).await;
 }

@@ -1,13 +1,13 @@
 //! KDS order lifecycle - creation, queries, and status/item updates.
 //!
-//! Key functions: create_kds_order (plus routed/fanout variants),
-//! list_kds_orders(+_for_instance), instance-visibility filtering,
-//! get_kds_order(+_by_sale), update_kds_order_items, update_kds_status,
+//! Key functions: `create_kds_order` (plus routed/fanout variants),
+//! `list_kds_orders`(+_`for_instance`), instance-visibility filtering,
+//! `get_kds_order`(+_`by_sale`), `update_kds_order_items`, `update_kds_status`,
 //! and the queue getters.
 //!
 //! Invariants: creation cores shared with the fanout path live in the
 //! parent module (private visibility reaches all child parts); fanout
-//! tickets are normalized via kds_order_targets so each zone gets
+//! tickets are normalized via `kds_order_targets` so each zone gets
 //! exactly one ticket; instance scoping is defense-in-depth.
 
 use crate::db::Store;
@@ -95,7 +95,7 @@ impl Store<'_> {
         Ok(order)
     }
 
-    /// List KDS orders, optionally filtered by status. Ordered by received_at DESC.
+    /// List KDS orders, optionally filtered by status. Ordered by `received_at` DESC.
     pub fn list_kds_orders(&self, status_filter: Option<&str>) -> Result<Vec<KdsOrder>, CoreError> {
         let mut sql = String::from(LIST_KDS_ORDERS_BASE_SQL);
         let params: Vec<Box<dyn rusqlite::types::ToSql>> = if let Some(s) = status_filter {
@@ -276,7 +276,7 @@ impl Store<'_> {
     /// Used when FOH adds items to an order mid-preparation, or when
     /// kitchen staff correct the items shown on a ticket.
     ///
-    /// When `input.line_items` is `Some`, the existing kds_line_items
+    /// When `input.line_items` is `Some`, the existing `kds_line_items`
     /// for this order are deleted and replaced with the new ones, and
     /// the summary/count are re-derived from the structured data.
     /// Update an order only when it belongs to the current KDS instance.
@@ -411,7 +411,7 @@ impl Store<'_> {
     }
 
     /// Update the status of a KDS order. Automatically sets the corresponding
-    /// timestamp field (started_at, ready_at, served_at) based on the new status.
+    /// timestamp field (`started_at`, `ready_at`, `served_at`) based on the new status.
     ///
     /// Transitions are FORWARD-ONLY: `pending → preparing → ready → served`,
     /// plus `cancelled` from any non-terminal state. A regression (e.g. a
@@ -694,7 +694,7 @@ impl Store<'_> {
     }
 
     /// Get the kitchen queue: orders with status 'pending', 'preparing', or 'ready',
-    /// ordered by status priority then received_at ASC (oldest first).
+    /// ordered by status priority then `received_at` ASC (oldest first).
     ///
     /// When `zone_filter` is `Some(zone)`, only orders with that `kitchen_zone`
     /// value are returned. Pass `Some("")` to match orders with no zone assigned.

@@ -46,9 +46,14 @@ pub(crate) fn run_export(conn: &Connection, kind: &str) -> Result<()> {
             wtr.flush()?;
         }
         other => {
-            eprintln!("unknown export kind '{other}'");
-            eprintln!("available kinds: daily-summary, sales-by-hour");
-            return Err(anyhow::anyhow!("unknown export kind '{other}'"));
+            // CLI-EXPORT-CSV-UNKNOWN-KIND-01: the handler printed the
+            // refusal itself and then returned an Err the shell also prints,
+            // so an unknown kind produced the same sentence twice. Put the
+            // available kinds in the error so the shell prints one message
+            // that names the typo and the valid choices.
+            return Err(anyhow::anyhow!(
+                "unknown export kind '{other}'; available kinds: daily-summary, sales-by-hour"
+            ));
         }
     }
 
@@ -66,14 +71,28 @@ pub(crate) fn run_export(conn: &Connection, kind: &str) -> Result<()> {
 /// candidate, takes the pre-restore snapshot, deletes both sidecars and
 /// performs the atomic swap — the same validator and the same swap the
 /// future in-app restore path uses (C8 slice S2).
+///
+/// A connection that has no file on disk — `Connection::open_in_memory()` or
+/// a temporary database — cannot be restored by swapping a file. The retired
+/// code passed the empty `conn.path()` straight to `restore_from`, which
+/// failed deep in the swap with "failed to move the verified candidate into
+/// place at ''" — and its `unwrap_or("kasir.db")` fallback would have swapped
+/// a cwd file the caller never opened. Both cases are refused up front with a
+/// message that names the real problem.
 pub(crate) fn run_restore(conn: Connection, input: &str) -> Result<()> {
     eprintln!("restoring from {input}...");
 
     // Close the existing connection cleanly, then let core perform the swap.
     let db_path = conn
         .path()
+        .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("kasir.db"));
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "cannot restore an in-memory or temporary database: the connection has no \
+                 database file on disk to replace (open a file-backed database with --db)"
+            )
+        })?;
 
     // Fold any WAL frames back into the main file so nothing live is
     // stranded in the sidecars, then close. Core's pre-restore snapshot reads

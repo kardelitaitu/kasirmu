@@ -95,7 +95,12 @@ describe('approxCols', () => {
 describe('formatPrice', () => {
   it('renders the major part verbatim, matching the ESC/POS renderer (no grouping)', () => {
     expect(formatPrice(85255, false, 'IDR')).toBe('85255');
-    expect(formatPrice(93000, false, 'USD')).toBe('93000');
+    // PREVIEW-CURRENCY-MAJOR-UNITS-01: amounts are MINOR units, as everywhere else in
+    // the app and as the renderer's `format_money` reads them — 93 000 cents is
+    // $930.00. Before this the integer was printed raw, which coincided with the
+    // truth only for an exp-0 currency (IDR, the default screen), and was 100× out
+    // for every other one.
+    expect(formatPrice(93000, false, 'USD')).toBe('930.00');
   });
 
   it('prefixes IDR with "Rp "', () => {
@@ -103,9 +108,15 @@ describe('formatPrice', () => {
     expect(formatPrice(85255, true, '')).toBe('Rp 85255'); // empty currency defaults to IDR
   });
 
-  it('prefixes other currencies with the code + space', () => {
-    expect(formatPrice(85255, true, 'USD')).toBe('USD 85255');
-    expect(formatPrice(85255, true, 'SGD')).toBe('SGD 85255');
+  it('prefixes other currencies with the symbol the receipt prints', () => {
+    // PREVIEW-CURRENCY-PREFIX-01: the paper prefixes `currency_symbol`
+    // (receipt.rs:403-421) — `$` for USD/SGD/HKD, the code itself for an unknown one.
+    // The preview used to print the raw code, so an SGD store previewed `SGD 35000`
+    // for a receipt that prints `$350`.
+    // The currency's exponent decides the fraction, so 85 255 cents is $852.55 —
+    // the paper prints the cents whatever the Show Decimals toggle says.
+    expect(formatPrice(85255, true, 'USD')).toBe('$ 852.55');
+    expect(formatPrice(85255, true, 'SGD')).toBe('$ 852.55');
   });
 
   it('handles zero', () => {
@@ -120,10 +131,10 @@ describe('formatPrice', () => {
     expect(formatPrice(85255, true, 'IDR', 'dot', 2)).toBe('Rp 85255');
     expect(formatPrice(85255, true, 'IDR', 'comma', 2)).toBe('Rp 85255');
     expect(formatPrice(85255, true, 'IDR', 'none', 2)).toBe('Rp 85255');
-    expect(formatPrice(85255, true, 'USD', 'dot', 2)).toBe('USD 85255.00');
-    expect(formatPrice(85255, true, 'USD', 'comma', 2)).toBe('USD 85255,00');
+    expect(formatPrice(85255, true, 'USD', 'dot', 2)).toBe('$ 852.55');
+    expect(formatPrice(85255, true, 'USD', 'comma', 2)).toBe('$ 852,55');
     // whole minor units render identically under dot/comma
-    expect(formatPrice(85255, true, 'USD', 'comma')).toBe('USD 85255');
+    expect(formatPrice(85255, true, 'USD', 'comma')).toBe('$ 852,55');
   });
 
   it('renders a negative amount with a leading minus', () => {
@@ -139,10 +150,13 @@ describe('formatPrice', () => {
     expect(formatPrice(10000, false, 'IDR', 'comma', 2, false)).toBe('10000');
 
     // With dot decimal separator (US convention): thousand separator is comma ','
-    expect(formatPrice(10000, false, 'USD', 'dot', 0, true)).toBe('10,000');
-    expect(formatPrice(10000, false, 'USD', 'dot', 0, false)).toBe('10000');
-    expect(formatPrice(10000, false, 'USD', 'dot', 2, true)).toBe('10,000.00');
-    expect(formatPrice(10000, false, 'USD', 'dot', 2, false)).toBe('10000.00');
+    expect(formatPrice(10000, false, 'IDR', 'dot', 0, true)).toBe('10,000');
+    expect(formatPrice(10000, false, 'IDR', 'dot', 0, false)).toBe('10000');
+    // 10 000 cents is $100.00; grouping applies to the integer part only.
+    expect(formatPrice(10000, false, 'USD', 'dot', 2, true)).toBe('100.00');
+    expect(formatPrice(1000000, false, 'USD', 'dot', 2, true)).toBe('10,000.00');
+    // Ungrouped, the same $100.00 — the fraction is never a grouping artefact.
+    expect(formatPrice(10000, false, 'USD', 'dot', 2, false)).toBe('100.00');
 
     // With currency prefix and large numbers
     expect(formatPrice(1250000, true, 'IDR', 'comma', 0, true)).toBe('Rp 1.250.000');
@@ -172,7 +186,7 @@ describe('computeReceiptPreview', () => {
     expect(r.subtotal).toBe(GROSS);
     expect(r.tax).toBe(0);
     expect(r.total).toBe(GROSS);
-    expect(r.change).toBe(0); // 100.000 - 109.000 floors at zero
+    expect(r.change).toBe(11000); // 120.000 - 109.000
   });
 
   it('applies half-up rounding on tax with a 10% rate', () => {
@@ -189,11 +203,40 @@ describe('computeReceiptPreview', () => {
     expect(r.total).toBe(109000);
   });
 
-  it('applies truncate rounding on the same tax figure', () => {
+  it('prints rows that add up to the subtotal at 11% (the default PPN rate)', () => {
+    // At 10% the rounded line totals happen to sum to the rounded exact sum, so
+    // the divergence was invisible. At 11% they do not: the three rows printed
+    // 31.532 + 28.829 + 37.838 = 98.199 while the subtotal line said 98.198, and
+    // the receipt's own arithmetic failed on the document a customer keeps.
+    const r = computeReceiptPreview({ taxRatePercent: 11, showTax: true, taxRoundingMode: 'half_up' });
+    const lineSum = r.itemPrices.reduce((sum, v) => sum + v, 0);
+    expect(r.subtotal).toBe(lineSum);
+    expect(r.total).toBe(lineSum + r.tax);
+  });
+
+  it('extracts the tax per line the way the DB does, so the total is what the customer pays', () => {
+    // PREVIEW-TOTAL-DRIFTS-FROM-GROSS-01. The DB computes an inclusive rate per
+    // LINE: `tax_i = round(gross_i * bps / (10000 + bps))` (sales.rs:752-779) and
+    // the line's net is the remainder, which is why `subtotal + tax` always lands
+    // on the gross total. Rounding the aggregate instead printed
+    // 98.199 + 10.802 = 109.001 for a 109.000 sale.
+    const r = computeReceiptPreview({ taxRatePercent: 11, showTax: true, taxRoundingMode: 'half_up' });
+    // Per line: 35.000 -> 3.468 tax / 31.532 net; 32.000 -> 3.171 / 28.829;
+    // 42.000 -> 4.162 / 37.838. (The previous aggregate rounding said 10.802.)
+    expect(r.tax).toBe(3468 + 3171 + 4162);
+    expect(r.itemPrices).toEqual([35000 - 3468, 32000 - 3171, 42000 - 4162]);
+    expect(r.subtotal + r.tax).toBe(109000);
+    expect(r.total).toBe(109000);
+  });
+
+  it('applies truncate rounding PER LINE on the inclusive extraction', () => {
     const r = computeReceiptPreview({ taxRatePercent: 10, showTax: true, taxRoundingMode: 'truncate' });
-    // rawTax = 9909.09... -> truncated 9909
-    expect(r.tax).toBe(9909);
-    expect(r.total).toBe(99091 + 9909);
+    // Per line, floor(gross * 1000 / 11000): 3181 + 2909 + 3818 = 9908 — the
+    // aggregate truncation that used to be applied here said 9909, which is why
+    // the receipt could not add up. Total stays the gross either way.
+    expect(r.tax).toBe(3181 + 2909 + 3818);
+    expect(r.subtotal + r.tax).toBe(109000);
+    expect(r.total).toBe(109000);
   });
 
   it('handles a 0% tax rate (net = gross)', () => {
@@ -202,7 +245,7 @@ describe('computeReceiptPreview', () => {
     expect(r.subtotal).toBe(GROSS);
     expect(r.tax).toBe(0);
     expect(r.total).toBe(GROSS);
-    expect(r.change).toBe(0);
+    expect(r.change).toBe(11000);
   });
 
   it('preserves the gross line sum at any rate (net-of-tax math)', () => {
@@ -212,7 +255,7 @@ describe('computeReceiptPreview', () => {
     expect(r.subtotal).toBe(54500);
     expect(r.tax).toBe(54500);
     expect(r.total).toBe(GROSS);
-    expect(r.change).toBe(0);
+    expect(r.change).toBe(11000);
   });
 
   it('prices each row as a LINE TOTAL, because the real receipt multiplies qty', () => {
@@ -232,6 +275,6 @@ describe('computeReceiptPreview', () => {
     expect(r.subtotal).toBe(99091);
     expect(r.tax).toBe(9909);
     expect(r.total).toBe(109000);
-    expect(r.change).toBe(0);
+    expect(r.change).toBe(11000);
   });
 });

@@ -114,6 +114,26 @@ describe('parseMoneyInput across all currencies', () => {
       expect(parseMoneyInput('5.12', 'KWD')).toBe(5120);
       expect(parseMoneyInput('5.1234', 'KWD')).toBeNull();
     });
+
+    // MONEY-PARSE-EXP3-GROUPING-01, pinned rather than repaired because the
+    // repair is a MONEY semantics ruling, not a code choice. The SAME typed
+    // string means different amounts depending on the currency's exponent:
+    //   "1,234"  KWD -> 1234 minor (read as 1.234, comma = decimal)
+    //   "1,234"  USD -> null      (the same shape is refused)
+    //   "1,234"  IDR -> 1234 minor (read as grouping, comma = thousands)
+    // A KWD till expecting an en-US grouped integer therefore books 1.234 KWD
+    // where the cashier meant 1,234 KWD -- 1000x under. Two comma groups are
+    // unambiguous and are read as grouping on every exponent.
+    it('reads a single comma group at exponent 3 as a decimal fraction', () => {
+      expect(parseMoneyInput('1,234', 'KWD')).toBe(1234);
+      expect(parseMoneyInput('5,123', 'KWD')).toBe(5123);
+      expect(parseMoneyInput('1,234.5', 'KWD')).toBe(1234500);
+    });
+
+    it('reads two or more comma groups as thousands separators', () => {
+      expect(parseMoneyInput('1,234,567', 'KWD')).toBe(1234567000);
+      expect(parseMoneyInput('1.234,56', 'KWD')).toBe(1234560);
+    });
   });
 });
 
@@ -184,6 +204,56 @@ describe('two-way round-trip stability', () => {
     for (const minor of samples) {
       const formatted = formatMoneyInput(minor, 'USD');
       expect(parseMoneyInput(formatted, 'USD')).toBe(minor);
+    }
+  });
+});
+
+// ── The exponent sweep. Two separate defects in this family were only caught
+//    by hand-probing a currency whose exponent was not 2 (4-digit grouping
+//    swallowed as thousands at exp 3 — round 9 — and the zero phantom —
+//    round 12). This pins the whole class instead of the two values.
+
+const EXPONENT_SAMPLES: Array<[string, number]> = [
+  ['IDR', 0],
+  ['USD', 2],
+  ['KWD', 3],
+];
+
+describe('exponent sweep: minorUnitsToInputString ⇄ parseMoneyInput', () => {
+  it('round-trips the samples that triggered past defects, per exponent', () => {
+    const minors = [
+      0, 1, 2, 5, 9, 10, 99, 100, 101, 999, 1000, 1001, 1234, 9999, 10_000,
+      123_456, 1_000_000, 9_999_999,
+    ];
+    for (const [currency, exp] of EXPONENT_SAMPLES) {
+      for (const minor of minors) {
+        const text = minorUnitsToInputString(minor, exp);
+        expect(parseMoneyInput(text, currency)).toBe(minor);
+      }
+    }
+  });
+
+  it('never treats a 4-digit group as thousands for a 3-exponent currency', () => {
+    // KWD 1.234 is one dinar and 234 fils, NOT 1234 dinars.
+    expect(parseMoneyInput('1.234', 'KWD')).toBe(1234);
+    expect(minorUnitsToInputString(1234, 3)).toBe('1.234');
+    expect(minorUnitsToInputString(1000, 3)).toBe('1.000');
+    expect(parseMoneyInput('1.000', 'KWD')).toBe(1000);
+  });
+
+  it('keeps the zero phantom out of the exp-3 and exp-0 inputs', () => {
+    expect(parseMoneyInput(minorUnitsToInputString(0, 3), 'KWD')).toBe(0);
+    expect(parseMoneyInput('0', 'KWD')).toBe(0);
+    expect(parseMoneyInput('', 'KWD')).toBeNull();
+    expect(parseMoneyInput('0', 'IDR')).toBe(0);
+    expect(parseMoneyInput('', 'IDR')).toBeNull();
+  });
+
+  it('formatMoneyInput round-trips through parseMoneyInput for every exponent', () => {
+    for (const [currency] of EXPONENT_SAMPLES) {
+      for (const minor of [0, 7, 70, 700, 1234, 543_210]) {
+        expect(parseMoneyInput(formatMoneyInput(minor, currency), currency)).toBe(minor);
+      }
     }
   });
 });

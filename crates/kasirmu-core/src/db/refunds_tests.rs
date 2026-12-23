@@ -71,6 +71,60 @@ fn seed_split_location_sale(conn: &Connection) {
     ).unwrap();
 }
 
+/// REFUND-AUDIT-UNCHAINED-01: a refund's audit row must join the hash chain.
+///
+/// `create_refund` hand-rolled its `audit_log` INSERT with the eight legacy
+/// columns, so the row was born with `hash = ''` — and `VERIFY_AUDIT_CHAIN_SQL`
+/// walks `WHERE hash != ''` (a filter that exists to grandfather pre-chain
+/// rows). The refund row was therefore *skipped*, not failed: an operator can
+/// edit or delete the audit record of a money refund and `verify_audit_chain`
+/// still answers `is_valid: true` with an unchanged `total_checked`. Same
+/// family as TOPOLOGY-AUDIT-02, which repaired the publish row by writing it
+/// through `Store::log_audit_in_tx`.
+#[test]
+fn a_refund_audit_row_is_visible_to_the_hash_chain_walk() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+
+    let line = RefundLine::new("ref-sl-1", "COFFEE", 2, price(350), price(700));
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "customer changed mind",
+        "",
+        "user-1",
+        vec![line],
+    );
+    s.create_refund(&refund).unwrap();
+
+    let verification = s.verify_audit_chain().unwrap();
+    assert!(verification.is_valid, "the chain itself must be unbroken");
+
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))
+        .unwrap();
+    let chained: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log WHERE hash != ''", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let actions: Vec<String> = conn
+        .prepare("SELECT action FROM audit_log ORDER BY action")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        rows, chained,
+        "every audit row must join the hash chain, but this refund left {actions:?} with \
+         hash = '' — those rows are SKIPPED by the walk, so their audit record can be \
+         tampered with and verify_audit_chain still reports a clean log"
+    );
+    assert_eq!(verification.total_checked as i64, chained);
+}
+
 #[test]
 fn create_refund_persists() {
     let conn = fresh();
@@ -509,6 +563,24 @@ fn refund_legacy_sale_with_null_deduction_locations() {
         warn_count, 1,
         "legacy fallback should emit a warning audit entry"
     );
+
+    // REFUND-AUDIT-UNCHAINED-01 covers this writer too: the warning row is
+    // chained like the primary one, so a deleted or edited legacy-fallback
+    // record breaks `verify_audit_chain` instead of vanishing from it.
+    let verification = s.verify_audit_chain().unwrap();
+    assert!(verification.is_valid, "the chain must be unbroken");
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))
+        .unwrap();
+    let chained: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log WHERE hash != ''", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        rows, chained,
+        "every audit row written by a refund must join the hash chain"
+    );
 }
 
 /// Verify that a refund correctly updates the stock_movements ledger.
@@ -806,6 +878,52 @@ fn a_negative_refund_total_does_not_credit_lifetime_spend() {
     assert_eq!(
         spent, 5000,
         "a negative refund total must not increase lifetime spend"
+    );
+}
+
+/// The base-currency conversion must not wrap into a CREDIT.
+///
+/// `reverse_customer_spend_on_refund` prorates the refund into base currency as
+/// `refund_total × base_total / sale_total` (half-up in i128), then narrowed the
+/// quotient with `as i64`. When the conversion factor is large — a client-supplied
+/// `sale_base_total_minor` far above `sale_total_minor`, which no column bounds
+/// against the other — the quotient exceeds `i64::MAX` and the cast wraps
+/// NEGATIVE, so the clamped `MAX(total_spent_minor - ?, 0)` subtracts a negative
+/// and credits the customer. Measured: refund 1000 at base `i64::MAX` against a
+/// sale total of 1 wraps to exactly -1000, so spend 500 would become 1500.
+///
+/// A conversion that cannot be represented means "the whole lifetime spend is
+/// refunded", never "the customer gains" — hence the clamp at zero.
+#[test]
+fn a_base_currency_conversion_cannot_wrap_into_a_credit() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "INSERT INTO customers (id, name, total_spent_minor, created_at, updated_at) VALUES
+            ('cust-wrap', 'Wrap', 500, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    crate::db::refunds::reverse_customer_spend_on_refund(
+        &conn,
+        "cust-wrap",
+        1000,
+        1,
+        Some(i64::MAX),
+        "2025-02-01T00:00:00.000Z",
+    )
+    .unwrap();
+
+    let spent: i64 = conn
+        .query_row(
+            "SELECT total_spent_minor FROM customers WHERE id = 'cust-wrap'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        spent, 0,
+        "an overflowing conversion must clamp at zero, never credit the customer"
     );
 }
 
@@ -1314,7 +1432,7 @@ fn create_refund_quantity_bound_is_per_line_not_per_sale() {
 // exists. refund_lines.sale_line_id carries NO foreign key
 // (migrations/20260813_init.sql:537-539), so a bogus id inserts cleanly, and a
 // legacy or imported sale — create_sale never writes deduction_locations
-// (sales_lifecycle.rs:527-531) — routes restoration to
+// (sales_crud.rs:150-156) — routes restoration to
 // credit_refund_to_default_location, which credited refund_line.qty with
 // neither a per-line nor a cumulative bound. The money cap cannot see it
 // either: it folds the CALLER-SUPPLIED line total, so a refund priced at zero
@@ -2056,9 +2174,15 @@ fn total_refunded_for_sale_reports_an_error_instead_of_a_bogus_zero() {
 
 /// Seed like `seed_completed_sale` but with a deduction entry that carries NO
 /// `qty` key, and a sale line that sold MORE than the counted deductions sum:
-/// sold 5, deductions contribute 2. Probes the DIRECTION of the `filter_map`
-/// at refunds.rs:589 — whether dropping a qty-less entry understates the bound
-/// (refuses more, fail CLOSED) or overstates what may be credited (fail open).
+/// sold 5, deductions contribute 2. Probes the DIRECTION of the bound's entry
+/// reader — the historical `filter_map(..).sum()` that skipped a qty-less entry
+/// (leaving the bound too LOW) versus the fail-closed loop that now refuses it
+/// at `refunds/credit.rs:84-98`.
+///
+/// `refunds.rs:589` was this citation when the seed was written; `5e287684f`
+/// moved the reader into `refunds/credit.rs`, and this docstring kept pointing
+/// at a blank line in the old file (the gate only checks non-blankness, so it
+/// passed until a re-point).
 fn seed_sale_with_a_qty_less_deduction(conn: &Connection) {
     conn.execute_batch(
         "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
@@ -2602,5 +2726,220 @@ fn partial_refund_recipe_sale_restores_proportional_ingredient_stock() {
     assert_eq!(
         ing_stock_after, 80,
         "partial refund of 1 dish must restore exactly 10 ingredient units"
+    );
+}
+
+// ── Exponent hardening: a 3-exponent currency through the refund guard.
+//    The over-refund bound compares MINOR units against the sale's own total,
+//    so a rescale anywhere in this path would loosen or tighten it silently.
+
+fn kwd() -> Currency {
+    "KWD".parse().unwrap()
+}
+
+fn kwd_price(minor: i64) -> Money {
+    Money {
+        minor_units: minor,
+        currency: kwd(),
+    }
+}
+
+fn seed_completed_kwd_sale(conn: &Connection) {
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+            ('kwd-p1', 'DINAR', 'Dinar', 1234, 'KWD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO stock_summary (item_id, location_id, qty) VALUES
+            ('kwd-p1', '01926b3a-0000-7000-8000-000000000001', 0)
+            ON CONFLICT(item_id, location_id) DO UPDATE SET qty = 0;
+         INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at,
+                            deduction_locations) VALUES
+            ('kwd-sale-1', 1234, 'KWD', 1, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+             '{\"version\":1,\"lines\":[{\"sale_line_id\":\"kwd-sl-1\",\"sku\":\"DINAR\",\"deductions\":[{\"location_id\":\"01926b3a-0000-7000-8000-000000000001\",\"qty\":1}]}]}');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES
+            ('kwd-sl-1', 'kwd-sale-1', 'DINAR', 1, 1234, 1234, 'KWD', 1);",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_three_exponent_refund_stays_in_minor_units_and_credits_stock() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_completed_kwd_sale(&conn);
+
+    let refund = Refund::new(
+        "kwd-sale-1",
+        kwd_price(1234),
+        "full refund",
+        "",
+        "user-1",
+        vec![crate::RefundLine::new(
+            "kwd-sl-1",
+            "DINAR",
+            1,
+            kwd_price(1234),
+            kwd_price(1234),
+        )],
+    );
+    s.create_refund(&refund).unwrap();
+
+    let (total, currency): (i64, String) = conn
+        .query_row(
+            "SELECT total_minor, currency FROM refunds WHERE sale_id = 'kwd-sale-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(total, 1234, "1.234 KWD must be stored as 1234 minor units");
+    assert_eq!(currency, "KWD");
+
+    let refunded = s.total_refunded_for_sale("kwd-sale-1").unwrap();
+    assert_eq!(refunded.minor_units, 1234);
+    assert_eq!(refunded.currency, kwd());
+    assert_eq!(
+        foundation::money::format_minor(refunded.minor_units, kwd()),
+        "1.234"
+    );
+
+    let credited: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 'kwd-p1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(credited, 1, "the refunded unit must return to stock");
+
+    // The over-refund guard is a MINOR-unit bound against the sale total; a
+    // second full refund must still be refused in this currency.
+    let second = Refund::new(
+        "kwd-sale-1",
+        kwd_price(1),
+        "again",
+        "",
+        "user-1",
+        vec![crate::RefundLine::new(
+            "kwd-sl-1",
+            "DINAR",
+            1,
+            kwd_price(1),
+            kwd_price(1),
+        )],
+    );
+    assert!(
+        s.create_refund(&second).is_err(),
+        "a sale refunded in full cannot be refunded again"
+    );
+}
+
+// ── The partial branch of the recipe credit. The sibling test refunds a full
+//    line, which takes the FORWARD loop over every recorded deduction; a
+//    partial refund takes the REVERSE branch with `refund_qty × qty_per_unit`
+//    and nothing covered it. Also pins the no-phantom-dish property: the
+//    deduction JSON records the dish line even when the dish itself was never
+//    decremented (`tracks_inventory: false`), and crediting it would invent
+//    stock for a product whose stock is its recipe.
+
+#[test]
+fn partial_refund_of_a_recipe_sale_credits_only_the_refunded_units() {
+    let conn = fresh();
+    let s = store(&conn);
+    let default_loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+
+    let ing_id = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES (?1, 'ING-PARTIAL', 'Flour', 200, 'USD', 'retail')",
+        rusqlite::params![ing_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, 50)",
+        rusqlite::params![ing_id, default_loc],
+    )
+    .unwrap();
+
+    let dish_id = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES (?1, 'DISH-PARTIAL', 'Pizza', 1500, 'USD', 'restaurant')",
+        rusqlite::params![dish_id],
+    )
+    .unwrap();
+    s.set_recipe(
+        &dish_id,
+        &[crate::recipe::RecipeIngredientInput {
+            ingredient_product_id: ing_id.clone(),
+            quantity_required: 5,
+            unit: "pcs".to_string(),
+        }],
+    )
+    .unwrap();
+
+    let sale = make_single_line_sale("DISH-PARTIAL", 2, 1500);
+    s.complete_sale_deduction_with_locations(
+        &sale,
+        None,
+        &[crate::inventory::LocationId::from(default_loc)],
+        &tender(3000),
+        "cashier-1",
+        None,
+        &[],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sales SET status = 'completed' WHERE id = ?1",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+
+    let ing_qty = |sku_item: &str| -> i64 {
+        conn.query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = ?1 AND location_id = ?2",
+            rusqlite::params![sku_item, default_loc],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        ing_qty(&ing_id),
+        40,
+        "two dishes deduct ten ingredient units"
+    );
+
+    // ONE of the two dishes comes back: 5 ingredient units, not 10.
+    let refund = Refund::new(
+        &sale.id,
+        price(1500),
+        "one returned",
+        "",
+        "cashier-1",
+        vec![RefundLine::new(
+            &sale.lines[0].id,
+            "DISH-PARTIAL",
+            1,
+            price(1500),
+            price(1500),
+        )],
+    );
+    s.create_refund(&refund)
+        .expect("partial refund must succeed");
+
+    assert_eq!(
+        ing_qty(&ing_id),
+        45,
+        "a one-dish refund credits qty × qty_per_unit (5), not the whole line"
+    );
+
+    let dish_rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_summary WHERE item_id = ?1",
+            rusqlite::params![dish_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        dish_rows, 0,
+        "the dish tracks no stock of its own, so a refund must not mint a row for it"
     );
 }

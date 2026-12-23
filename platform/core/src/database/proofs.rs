@@ -3,10 +3,10 @@
 //! The migration runner's drift re-apply skips a statement only when one of two
 //! proofs answers for it, and this module owns both:
 //!
-//! * [`already_satisfied`] — handed a statement SQLite just refused plus the
+//! * `already_satisfied` — handed a statement SQLite just refused plus the
 //!   error it raised, decides whether the intended change is *provably* already
 //!   in the database, so the error can be ignored.
-//! * [`insert_would_insert_nothing`] — answers *before* execution whether an
+//! * `insert_would_insert_nothing` — answers *before* execution whether an
 //!   `INSERT OR IGNORE` seed would insert nothing, because executing an
 //!   already-satisfied seed is not free: SQLite allocates a rowid per attempted
 //!   row, so an `AUTOINCREMENT` table's `sqlite_sequence` entry advances, and a
@@ -19,7 +19,7 @@
 //! error types, which is what makes it directly testable.
 //!
 //! The text understanding this needs — tokenizing, the canonical DDL form,
-//! the parsing of `ADD COLUMN` and `CREATE` headers — is [`super::statements`]'s;
+//! the parsing of `ADD COLUMN` and `CREATE` headers — is `super::statements`'s;
 //! this module adds only the reading of the live catalogue (`pragma_table_info`,
 //! `sqlite_master`, `pragma_index_list`) the comparison runs against. It never
 //! touches the migration ledger: it knows no `Migration`, no `schema_migrations`

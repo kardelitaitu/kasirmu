@@ -164,94 +164,21 @@ pub async fn export_sales_by_hour(
 }
 
 // ── EOD (End-of-Day) Report ──────────────────────────────────────
-
-#[derive(Debug, Serialize)]
-/// Eodreport.
-pub struct EodReport {
-    /// Total Sales.
-    pub total_sales: i64,
-    /// Total Revenue.
-    pub total_revenue: i64,
-    /// ISO-4217 currency code.
-    pub currency: String,
-    /// Payment Breakdown.
-    pub payment_breakdown: Vec<PaymentBreakdown>,
-    /// Void Count.
-    pub void_count: i64,
-    /// Void Total.
-    pub void_total: i64,
-    /// Discount Count.
-    pub discount_count: i64,
-    /// Discount Total.
-    pub discount_total: i64,
-    /// Hourly Breakdown.
-    pub hourly_breakdown: Vec<SalesByHourRow>,
-}
-
-#[derive(Debug, Serialize)]
-/// Paymentbreakdown.
-pub struct PaymentBreakdown {
-    /// Method.
-    pub method: String,
-    /// Count.
-    pub count: i64,
-    /// Total amount in minor currency units.
-    pub total: i64,
-}
+//
+// ONE shape, ONE builder. The tablet used to carry its own copies of both the
+// DTO and the aggregation; the copy drifted (it summed currencies until round
+// 89, EOD-MOBILE-MIXED-CURRENCY-SUM-01). Both shells now re-export the bridge's
+// types and call `kasirmu_bridge::history::build_eod_report`, so the tablet
+// sheet cannot disagree with the desktop sheet again.
+pub use kasirmu_bridge::history::{EodReport, PaymentBreakdown};
 
 /// Fetch the full EOD (End-of-Day) report for today.
 #[command]
 pub async fn export_eod_report(state: State<'_, AppState>) -> Result<EodReport, AppError> {
     let db = state.db.lock().await;
-    let store = Store::new(&db);
-
-    let daily = store.export_daily_summary()?;
-    let hourly = store.export_sales_by_hour()?;
-
-    // C5b: every money figure below comes from a Store query that shares ONE
-    // day definition with export_daily_summary above - the store-local business
-    // date (REP-03), completed sales only. They used to be built here from bare
-    // date(created_at) = date('now') clauses, which is the UTC day even for a
-    // +07:00 store, so the header and the body of one sheet could describe two
-    // different days. Mirrors the desktop bridge (C5).
-    let breakdown = store.export_eod_breakdown()?;
-    let voids = store.export_eod_voids()?;
-
-    // Payment breakdown - the same rows the totals are summed from.
-    let payment_rows: Vec<PaymentBreakdown> = breakdown
-        .iter()
-        .map(|r| PaymentBreakdown {
-            method: r.payment_method.clone(),
-            count: r.sale_count,
-            total: r.total_minor,
-        })
-        .collect();
-
-    // Discount stats - a slice of the same completed sales, so discount_total
-    // is bounded by total_revenue by construction.
-    let discount_count: i64 = breakdown.iter().map(|r| r.discount_count).sum();
-    let discount_total: i64 = breakdown.iter().map(|r| r.discount_total_minor).sum();
-
-    let total_sales = daily.len() as i64;
-    let total_revenue: i64 = daily.iter().map(|r| r.total_minor).sum();
-    let currency = daily
-        .first()
-        .map(|r| r.currency.clone())
-        .unwrap_or_else(|| "USD".into());
-
+    let report = kasirmu_bridge::history::build_eod_report(&db)?;
     drop(db);
-
-    Ok(EodReport {
-        total_sales,
-        total_revenue,
-        currency,
-        payment_breakdown: payment_rows,
-        void_count: voids.void_count,
-        void_total: voids.void_total_minor,
-        discount_count,
-        discount_total,
-        hourly_breakdown: hourly,
-    })
+    Ok(report)
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
@@ -276,9 +203,9 @@ pub async fn export_eod_report(state: State<'_, AppState>) -> Result<EodReport, 
 /// bound does not exist in `kasirmu-core`:
 ///
 /// * `Store::list_sales_with_history_cap(&self, days: Option<i64>)
-///   -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:288`)
+///   -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:437`)
 ///   builds its clause from a `FROM …` fragment and forwards to the private
-///   `list_sales_sql` (`:302`), which appends no LIMIT. Its callers are
+///   `list_sales_sql` (`:469`), which appends no LIMIT. Its callers are
 ///   `crates/kasirmu-bridge/src/history.rs:87` (the DESKTOP path), this file
 ///   at `:68` and `:302`, and `crates/kasirmu-core/src/db/sales_tests.rs:149,158`.
 ///   Five call sites, so adding `Option<u64>` bounds is feasible here — but it
@@ -286,7 +213,7 @@ pub async fn export_eod_report(state: State<'_, AppState>) -> Result<EodReport, 
 ///   the same sibling method (`…_paged`) rather than a param change.
 /// * The precedent to mirror already exists: `Store::list_sales_for_customer`
 ///   runs a real `ORDER BY created_at DESC LIMIT ?2 OFFSET ?3`
-///   (`crates/kasirmu-core/src/db/sales_crud.rs:432`).
+///   (`crates/kasirmu-core/src/db/sales_crud.rs:578`).
 ///
 /// What bounds the read TODAY is the tier's history window
 /// (`sales_history_days()`: Free 3 months, Plus 1 year, Pro 5 years), which
@@ -405,62 +332,15 @@ pub async fn export_eod_report_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<EodReport, AppError> {
+    // The bridge re-checks this permission (F-017); naming it here keeps the
+    // tablet command's gate visible to eodReportExportPermissionDrift, which
+    // pins the route/command token mismatch.
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::REPORTS_EXPORT).await?;
-    let conn_arc = state.resolve_store(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
-
-    let daily = store.export_daily_summary()?;
-    let hourly = store.export_sales_by_hour()?;
-
-    // C5b: every money figure below comes from a Store query that shares ONE
-    // day definition with export_daily_summary above - the store-local business
-    // date (REP-03), completed sales only. They used to be built here from bare
-    // date(created_at) = date('now') clauses, which is the UTC day even for a
-    // +07:00 store, so the header and the body of one sheet could describe two
-    // different days. Mirrors the desktop bridge (C5).
-    let breakdown = store.export_eod_breakdown()?;
-    let voids = store.export_eod_voids()?;
-
-    // Payment breakdown - the same rows the totals are summed from.
-    let payment_rows: Vec<PaymentBreakdown> = breakdown
-        .iter()
-        .map(|r| PaymentBreakdown {
-            method: r.payment_method.clone(),
-            count: r.sale_count,
-            total: r.total_minor,
-        })
-        .collect();
-
-    // Discount stats - a slice of the same completed sales, so discount_total
-    // is bounded by total_revenue by construction.
-    let discount_count: i64 = breakdown.iter().map(|r| r.discount_count).sum();
-    let discount_total: i64 = breakdown.iter().map(|r| r.discount_total_minor).sum();
-
-    let total_sales = daily.len() as i64;
-    let total_revenue: i64 = daily.iter().map(|r| r.total_minor).sum();
-    let currency = daily
-        .first()
-        .map(|r| r.currency.clone())
-        .unwrap_or_else(|| "USD".into());
-
-    drop(db);
-
-    Ok(EodReport {
-        total_sales,
-        total_revenue,
-        currency,
-        payment_breakdown: payment_rows,
-        void_count: voids.void_count,
-        void_total: voids.void_total_minor,
-        discount_count,
-        discount_total,
-        hourly_breakdown: hourly,
-    })
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::history::export_eod_report_scoped(&ctx, &session_token)
+        .await
+        .map_err(Into::into)
 }
 
 /// Stamp a DJP-approved NSFP onto a completed sale.

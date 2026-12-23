@@ -25,37 +25,52 @@ pub async fn register_terminal(
     label: &str,
     tenant_id: Option<&str>,
 ) -> Result<(), PgError> {
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     if let Some(tenant) = tenant_id {
         // RLS: scope to the tenant (LOCAL setting — auto-resets on commit).
         // A `None` tenant is a legacy/NULL-tenant row: no GUC can be set, and
         // under FORCE the RLS WITH CHECK rejects the write anyway.
         tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant])
             .await
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     }
-    tx.execute(
-        "INSERT INTO sync_terminals (terminal_id, secret_hash, label, tenant_id, created_at)
+    // CLOUD-TERMINAL-HIJACK-01 (PG twin of the SQLite guard in
+    // routes/terminals.rs): the update is conditional on the row already belonging
+    // to the same tenant, so re-registering another tenant's terminal id cannot
+    // rebind the row or replace its secret. `IS NOT DISTINCT FROM` keeps legacy
+    // NULL-tenant rows rotatable. Zero rows changed means the id is taken.
+    let written = tx
+        .execute(
+            "INSERT INTO sync_terminals (terminal_id, secret_hash, label, tenant_id, created_at)
          VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (terminal_id) DO UPDATE SET
             secret_hash = excluded.secret_hash,
-            label = excluded.label,
-            tenant_id = excluded.tenant_id",
-        &[
-            &terminal_id,
-            &secret_hash,
-            &label,
-            &tenant_id,
-            &now_rfc3339(),
-        ],
-    )
-    .await
-    .map_err(|e| PgError::Db(e.to_string()))?;
-    tx.commit().await.map_err(|e| PgError::Db(e.to_string()))?;
+            label = excluded.label
+         WHERE sync_terminals.tenant_id IS NOT DISTINCT FROM excluded.tenant_id",
+            &[
+                &terminal_id,
+                &secret_hash,
+                &label,
+                &tenant_id,
+                &now_rfc3339(),
+            ],
+        )
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    if written == 0 {
+        tx.rollback().await.ok();
+        return Err(PgError::Conflict);
+    }
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(())
 }
 
@@ -76,11 +91,14 @@ pub async fn verify_terminal_credentials(
     client_secret: &str,
 ) -> Result<Option<RegisteredTerminal>, PgError> {
     let digest = crate::routes::terminals::hash_secret(client_secret);
-    let mut client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let tx = client
         .transaction()
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
     // Terminal credential verification is a PRE-tenant read: the whole
     // point of the lookup is to learn the tenant_id. After RLS cutover
@@ -99,12 +117,12 @@ pub async fn verify_terminal_credentials(
             &[],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
         .get(0);
     if is_discovery_member {
         tx.execute("SET LOCAL ROLE oz_email_discovery", &[])
             .await
-            .map_err(|e| PgError::Db(e.to_string()))?;
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     }
 
     let row = tx
@@ -113,12 +131,16 @@ pub async fn verify_terminal_credentials(
             &[&client_id, &digest],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let result = row
         .map(|r| {
             Ok(RegisteredTerminal {
-                terminal_id: r.try_get(0).map_err(|e| PgError::Db(e.to_string()))?,
-                tenant_id: r.try_get(1).map_err(|e| PgError::Db(e.to_string()))?,
+                terminal_id: r
+                    .try_get(0)
+                    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
+                tenant_id: r
+                    .try_get(1)
+                    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
             })
         })
         .transpose();

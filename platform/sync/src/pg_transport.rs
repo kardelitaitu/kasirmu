@@ -69,7 +69,7 @@ const PG_PULL_FETCH_LIMIT: i64 = 501;
 
 /// One column of the push INSERT, in insertion order.
 ///
-/// Each row binds exactly the [`PushColumn::BIND`] columns, in tuple order,
+/// Each row binds exactly the `PushColumn::BINDS_PER_ROW` columns, in tuple order,
 /// so the emitted placeholder numbers and the bind list are derived from
 /// this ONE list and cannot disagree — see [`pg_insert_sql`].
 #[derive(Clone, Copy)]

@@ -38,7 +38,7 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 /// WHAT "BASE TOTAL" COSTS, since the reason above is about currency and the
 /// consequence is about trust. `base_total_minor` is CLIENT-SUPPLIED
 /// (`CompleteSaleWithResolvedShortfallsArgs.base_total_minor`, copied straight
-/// in pos/checkout.rs:427) and no server read re-derives it -- the server
+/// in `crates/kasirmu-bridge/src/pos/checkout.rs:464`) and no server read re-derives it -- the server
 /// re-derives `sale.total` but not this. It is also stored faithfully: SQLite
 /// `INTEGER` is an AFFINITY, not a 32-bit cap, so an i64 round-trips exactly
 /// (verified against the real schema). So the earn basis is exactly what the
@@ -83,7 +83,19 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
             return;
         }
     };
-    let earn_total = base_total_minor.unwrap_or(total_minor);
+    // The earn basis must never REDUCE a customer's recorded spend. `base_total_minor`
+    // is client-supplied and unvalidated (see the doc block above), so a negative
+    // value from a buggy or hostile client used to accrue `total_spent_minor + -X`
+    // here — a silent downward write to a CRM balance, on the same path that is
+    // supposed to only add to it. LOYALTY-01 already stops non-positive points
+    // (`earn_points_with_conn` returns None), but the spend accrual below had no
+    // such floor. A non-positive base is therefore not believed at all and the
+    // server-re-derived sale total is used instead; `max(0)` keeps a corrupt total
+    // from reaching the ledger as a debit.
+    let earn_total = match base_total_minor {
+        Some(base) if base > 0 => base,
+        _ => total_minor.max(0),
+    };
     // CRM-06: accrue lifetime spend in the SAME base-currency amount the
     // award uses, through the core-owned crm surface (Phase 5 P5.3):
     // `Store::accrue_lifetime_spend_in_tx` in `db/customers.rs` is the single
@@ -228,13 +240,18 @@ impl Store<'_> {
         checkout_applications: &[crate::PromotionApplication],
         stock_locations: &[crate::inventory::LocationId],
     ) -> Result<crate::sale_deduction::CompleteSaleResult, CoreError> {
+        // NEGATIVE-CHARGE-UNDERCHARGE-01: this door also inserts the sale row
+        // directly; a negative tip/service charge would otherwise be stored and
+        // would reduce the amount collected without a grant.
+        crate::db::sales::validate_sale_charges(sale)?;
+
         use crate::inventory_transaction::InventoryTransactionId;
         use crate::sale_deduction::ResolvedShortfall;
 
         // MONEY-03 follow-up: same negative-qty rejection as
         // complete_sale_deduction — a negative qty would credit stock.
         for line in &sale.lines {
-            if line.qty < 0 {
+            if line.qty <= 0 {
                 return Err(CoreError::Validation {
                     field: "qty",
                     message: format!("sale line quantity must be positive, got {}", line.qty),
@@ -262,8 +279,9 @@ impl Store<'_> {
 
         // Resolve primary/default location once for non-resolution lines.
         //
-        // PROPAGATES rather than falling back, matching all four bridge callers
-        // (`bridge/pos/checkout.rs:441,572,764,822`, `bridge/pos/cart.rs:152,157`),
+        // PROPAGATES rather than falling back, matching every bridge caller
+        // (`crates/kasirmu-bridge/src/pos/checkout.rs:485`, `:629`, `:870`, `:940`, `:973`;
+        // `crates/kasirmu-bridge/src/pos/cart.rs:165` and `:170`),
         // `None` means LEGACY SINGLE-LOCATION, and the canonical default LOCATION is
         // the right answer for that — the same correction as the sibling in
         // `sales_checkout.rs`, and for the same reason. This used to substitute the

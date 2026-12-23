@@ -31,6 +31,46 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// Move a receivable's paid total by `delta` minor units inside the caller's
+/// transaction, refusing the write when it would leave the receivable
+/// over-collected.
+///
+/// Returns rows changed: `0` means refused - the receivable is no longer
+/// `open`/`partial`, or `paid_minor + delta` would exceed `amount_minor`. The
+/// refusal lives in the WHERE clause on purpose, so it holds against a snapshot
+/// a concurrent collector invalidated between the caller's read and this
+/// statement (see `record_payment`).
+///
+/// `status` and `settled_at` are derived in SQL, not passed in: inside one
+/// UPDATE's SET list every expression sees the OLD row, so `paid_minor + delta`
+/// is the same authoritative post-payment total the balance predicate is judged
+/// on, while a Rust-side value would be the stale snapshot's answer.
+fn apply_paid_delta_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    tenant_id: &str,
+    receivable_id: &str,
+    delta: i64,
+    paid_at: &str,
+) -> Result<usize, CoreError> {
+    let changed = tx.execute(
+        "UPDATE receivables
+         SET paid_minor = paid_minor + ?2,
+             status = CASE
+                 WHEN paid_minor + ?2 >= amount_minor THEN 'paid'
+                 WHEN paid_minor + ?2 > 0 THEN 'partial'
+                 ELSE 'open'
+             END,
+             settled_at = CASE WHEN paid_minor + ?2 >= amount_minor THEN ?3 ELSE NULL END,
+             updated_at = ?3
+         WHERE tenant_id = ?1
+           AND id = ?4
+           AND status IN ('open','partial')
+           AND paid_minor + ?2 <= amount_minor",
+        params![tenant_id, delta, paid_at, receivable_id],
+    )?;
+    Ok(changed)
+}
+
 impl Store<'_> {
     /// Create a receivable (money a customer owes the store). The id, timestamps,
     /// `status = open`, and `paid = 0` are assigned here; the caller supplies
@@ -287,35 +327,17 @@ impl Store<'_> {
                 ),
             });
         }
-        let new_status = ReceivableStatus::from_amounts(new_paid, receivable.amount.minor_units);
         let paid_at = now_iso();
-        let settled_at = if new_status == ReceivableStatus::Paid {
-            Some(paid_at.clone())
-        } else {
-            None
-        };
         let payment_id = uuid::Uuid::now_v7().to_string();
         let currency = amount.currency.to_string();
 
         let tx = self.conn.unchecked_transaction()?;
-        let changed = tx.execute(
-            "UPDATE receivables
-             SET paid_minor = ?2, status = ?3, settled_at = ?4, updated_at = ?5
-             WHERE tenant_id = ?1 AND id = ?6 AND status IN ('open','partial')",
-            params![
-                tenant_id,
-                new_paid,
-                new_status.as_str(),
-                settled_at,
-                paid_at,
-                receivable_id
-            ],
-        )?;
+        let changed =
+            apply_paid_delta_in_tx(&tx, tenant_id, receivable_id, amount.minor_units, &paid_at)?;
         if changed == 0 {
             return Err(CoreError::Validation {
                 field: "status",
-                message: "receivable was settled or written off concurrently; payment not recorded"
-                    .into(),
+                message: "receivable was settled, written off, or fully paid concurrently; payment not recorded".into(),
             });
         }
         tx.execute(
@@ -488,9 +510,6 @@ impl Store<'_> {
             _ => chrono::Utc::now().format("%Y-%m-%d").to_string(),
         };
 
-        let currency =
-            crate::Settings::get_default_currency(self.conn)?.unwrap_or_else(|| "IDR".to_string());
-
         let mut stmt = self.conn.prepare(
             "SELECT
                 COALESCE(c.id, r.customer_id),
@@ -501,11 +520,12 @@ impl Store<'_> {
                 COALESCE(SUM(CASE WHEN CAST(julianday(?2) - julianday(DATE(r.created_at)) AS INTEGER) > 60 AND CAST(julianday(?2) - julianday(DATE(r.created_at)) AS INTEGER) <= 90 THEN r.amount_minor - r.paid_minor ELSE 0 END), 0) AS days_61_90_minor,
                 COALESCE(SUM(CASE WHEN CAST(julianday(?2) - julianday(DATE(r.created_at)) AS INTEGER) > 90 THEN r.amount_minor - r.paid_minor ELSE 0 END), 0) AS days_over_90_minor,
                 COALESCE(SUM(r.amount_minor - r.paid_minor), 0) AS total_minor,
-                COUNT(r.id) AS open_count
+                COUNT(r.id) AS open_count,
+                r.currency AS currency
              FROM receivables r
              LEFT JOIN customers c ON r.customer_id = c.id
              WHERE r.tenant_id = ?1 AND r.status IN ('open', 'partial')
-             GROUP BY COALESCE(c.id, r.customer_id), c.name, c.phone
+             GROUP BY COALESCE(c.id, r.customer_id), c.name, c.phone, r.currency
              ORDER BY total_minor DESC",
         )?;
 
@@ -514,6 +534,7 @@ impl Store<'_> {
                 customer_id: row.get(0)?,
                 customer_name: row.get(1)?,
                 customer_phone: row.get(2)?,
+                currency: row.get(9)?,
                 current_minor: row.get(3)?,
                 days_31_60_minor: row.get(4)?,
                 days_61_90_minor: row.get(5)?,
@@ -524,28 +545,36 @@ impl Store<'_> {
         })?;
 
         let mut customers = Vec::new();
-        let mut summary = ReceivableAgingBucket {
-            current_minor: 0,
-            days_31_60_minor: 0,
-            days_61_90_minor: 0,
-            days_over_90_minor: 0,
-            total_outstanding_minor: 0,
-        };
+        // One bucket per currency, keyed so the output is deterministic. A
+        // single bucket summed every customer's balance regardless of code;
+        // the store default was then printed as if it labelled the sum.
+        let mut summary: std::collections::BTreeMap<String, ReceivableAgingBucket> =
+            std::collections::BTreeMap::new();
 
         for row in rows {
             let c = row?;
-            summary.current_minor += c.current_minor;
-            summary.days_31_60_minor += c.days_31_60_minor;
-            summary.days_61_90_minor += c.days_61_90_minor;
-            summary.days_over_90_minor += c.days_over_90_minor;
-            summary.total_outstanding_minor += c.total_minor;
+            let bucket =
+                summary
+                    .entry(c.currency.clone())
+                    .or_insert_with(|| ReceivableAgingBucket {
+                        currency: c.currency.clone(),
+                        current_minor: 0,
+                        days_31_60_minor: 0,
+                        days_61_90_minor: 0,
+                        days_over_90_minor: 0,
+                        total_outstanding_minor: 0,
+                    });
+            bucket.current_minor += c.current_minor;
+            bucket.days_31_60_minor += c.days_31_60_minor;
+            bucket.days_61_90_minor += c.days_61_90_minor;
+            bucket.days_over_90_minor += c.days_over_90_minor;
+            bucket.total_outstanding_minor += c.total_minor;
             customers.push(c);
         }
 
         Ok(ReceivableAgingReport {
             as_of_date: date_str,
-            currency,
-            summary,
+            summary: summary.into_values().collect(),
             customers,
         })
     }

@@ -336,6 +336,18 @@ impl Store<'_> {
                 message: "can only add lines to a draft transfer".into(),
             });
         }
+        // The schema's `CHECK (qty > 0)` already refuses this row, but it does so
+        // as `Db(SqliteFailure { ConstraintViolation, 275 })` — a keypad slip
+        // reaches the operator as an internal database error naming a SQL
+        // constraint. `send_transfer` has answered the same quantity with
+        // `Validation { field: "qty" }` all along, and every other quantity door
+        // (`sales_checkout.rs`, `product_bundles.rs`) validates at entry too.
+        if qty <= 0 {
+            return Err(CoreError::Validation {
+                field: "qty",
+                message: format!("transfer line quantity must be positive, got {qty}"),
+            });
+        }
 
         let id = uuid::Uuid::now_v7().to_string();
         self.conn.execute(

@@ -468,7 +468,7 @@ UPDATE shifts
     },
     # C46 — 20260910_memo_child_tenant_id.sql. RANK 1 of the six: this is the
     # only one with a LIVE PostgreSQL writer of the affected rows.
-    # `crates/kasirmu-api/src/pg/memos.rs:238` INSERTs into memo_recipients (the
+    # `crates/kasirmu-api/src/pg/memos.rs:241` INSERTs into memo_recipients (the
     # memo fan-out), and the migration text itself says the tenant_id
     # denormalization exists so those tables "can be tenant-filtered by
     # predicate (SQLite) and covered by RLS (Postgres)" — memo_recipients IS
@@ -1060,6 +1060,7 @@ RLS_TABLES = [
     "sale_lines",
     "sales",
     "sent_reports",
+    "snapshot_versions",
     "stripe_customers",
     "sync_conflicts",
     "sync_entity_vectors",
@@ -1069,6 +1070,7 @@ RLS_TABLES = [
     "tenant_subscription",
     "users",
     "locations",
+    "webhook_endpoints",
 ]
 
 # Deliberate non-coverage: every tenant_id-bearing table that is NOT in
@@ -1169,9 +1171,6 @@ RLS_EXEMPT = {
         "no PG write path yet; local AR ledger (Piutang) — "
         "cover when receivables cloud sync lands"
     ),
-    "snapshot_versions": (
-        "no PG write path audited; cover when snapshot sync reaches PG"
-    ),
     "terminals": (
         "tenant_id added schema-side (56653839) ahead of multi-tenant "
         "writes; cover when create_terminal-class PG writes arrive"
@@ -1182,10 +1181,6 @@ RLS_EXEMPT = {
     "over_quota_markers": (
         "tenant_id added schema-side ahead of multi-tenant writes; "
         "no PG write path audited yet -- cover when cloud sync lands"
-    ),
-    "webhook_endpoints": (
-        "no PG write path audited; cover when the admin surface "
-        "writes it on PG"
     ),
     "user_location_access": (
         "no writer anywhere in the repo — no production INSERT/UPDATE exists; "

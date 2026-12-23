@@ -52,6 +52,7 @@ import type {
 import { getStaffAnalyticsScoped } from '@/api/analytics';
 import type { StaffAnalyticsRow } from '@/api/analytics';
 import type { Granularity, WorkspaceView } from './utils/dateRangePresets';
+import type { CurrencySum } from '../../utils/moneyByCurrency';
 
 // ── Shared layout shapes ────────────────────────────────────────────
 
@@ -59,6 +60,12 @@ import type { Granularity, WorkspaceView } from './utils/dateRangePresets';
 export interface Bucket {
   label: string;
   value: number;
+  /**
+   * ISO-4217 code this bucket is denominated in, when the loader kept the
+   * currency dimension (REP-06). A bucket without one is a legacy/workspace
+   * aggregate and must not be added to a bucket that has one.
+   */
+  currency?: string;
 }
 
 /** One row of a ranked list (top products, staff, discount codes, …). */
@@ -411,14 +418,23 @@ function parseIsoDate(iso: string): Date {
 
 /** Aggregated raw revenue + order count for one heatmap cell key. */
 interface HeatTotals {
+  /**
+   * Sum of every currency's minor units under this key. This is the INTENSITY
+   * basis only (levels, peak/low selection) — it is not a money figure and
+   * must never be rendered; `totalsByCurrency` is what a human reads.
+   */
   minor: number;
   orders: number;
+  /** Money per ISO-4217 code in this key — the only renderable amounts. */
+  byCurrency: Map<string, number>;
 }
 
 /** One heatmap cell's value: raw totals plus the normalized 0–4 level. */
 export interface HeatCell extends HeatTotals {
   /** 0–4 heat level normalized against the strongest cell in the set. */
   level: number;
+  /** Per-currency revenue for the tooltip/insight copy, largest first. */
+  totalsByCurrency: CurrencySum[];
 }
 
 /** The yearly heatmap's `YYYY-MM:week` cell key for a Monday week_start. */
@@ -449,28 +465,30 @@ function heatTotals(
   data: { daily?: DailyRevenueRow[]; hourly?: HourlyHeatmapRow[]; weekly?: WeeklyRevenueRow[] },
 ): Map<string, HeatTotals> {
   const totals = new Map<string, HeatTotals>();
-  const add = (key: string, minor: number, orders: number) => {
-    const t = totals.get(key) ?? { minor: 0, orders: 0 };
+  const add = (key: string, minor: number, orders: number, currency: string) => {
+    const t = totals.get(key) ?? { minor: 0, orders: 0, byCurrency: new Map<string, number>() };
     t.minor += minor;
     t.orders += orders;
+    const code = currency || '';
+    if (code) t.byCurrency.set(code, (t.byCurrency.get(code) ?? 0) + minor);
     totals.set(key, t);
   };
   if (g === 'monthly') {
     for (const r of data.daily ?? []) {
-      add(String(parseIsoDate(r.date).getUTCDate()), r.total_minor, r.sale_count);
+      add(String(parseIsoDate(r.date).getUTCDate()), r.total_minor, r.sale_count, r.currency);
     }
   } else if (g === 'yearly') {
     for (const r of data.weekly ?? []) {
-      add(yearlyWeekKey(r.week_start), r.total_minor, r.sale_count);
+      add(yearlyWeekKey(r.week_start), r.total_minor, r.sale_count, r.currency);
     }
   } else if (g === 'weekly') {
     for (const r of data.hourly ?? []) {
-      add(`${mondayFirst(r.day_of_week)}:${r.hour}`, r.total_minor, r.sale_count);
+      add(`${mondayFirst(r.day_of_week)}:${r.hour}`, r.total_minor, r.sale_count, r.currency);
     }
   } else {
     // daily + custom: the 7-day weekday view aggregated from hourly rows.
     for (const r of data.hourly ?? []) {
-      add(String(mondayFirst(r.day_of_week)), r.total_minor, r.sale_count);
+      add(String(mondayFirst(r.day_of_week)), r.total_minor, r.sale_count, r.currency);
     }
   }
   return totals;
@@ -490,7 +508,15 @@ export function buildHeatmapCells(
   const levels = normalizeTotals(totals);
   const cells = new Map<string, HeatCell>();
   for (const [key, t] of totals) {
-    cells.set(key, { ...t, level: levels.get(key) ?? 0 });
+    cells.set(key, {
+      minor: t.minor,
+      orders: t.orders,
+      byCurrency: t.byCurrency,
+      level: levels.get(key) ?? 0,
+      totalsByCurrency: [...t.byCurrency.entries()]
+        .map(([currency, total_minor]) => ({ currency, total_minor }))
+        .sort((a, b) => b.total_minor - a.total_minor),
+    });
   }
   return cells;
 }
@@ -640,15 +666,24 @@ function bucketKeys(g: Granularity, from: string, to: string): string[] {
 export async function loadRevenue(q: AnalyticsQuery): Promise<Bucket[]> {
   const g = bucketGranularity(q.granularity, q.from, q.to);
   const rows = await revenueRows(g, q);
-  // Sum per raw key — the backend can emit one row per (day, currency).
+  // One bucket per (key, currency). The backend emits one row per
+  // (day/week/month, currency) (REP-06); summing them per key and stamping the
+  // result with one code produced a point that was true in no currency, and
+  // the line chart drew IDR and USD under the same axis.
+  const currencies = [...new Set(rows.map((r) => r.currency).filter((c): c is string => !!c))];
   const byKey = new Map<string, number>();
   for (const r of rows) {
-    byKey.set(rowKey(r), (byKey.get(rowKey(r)) ?? 0) + r.total_minor);
+    const key = `${rowKey(r)}\u0000${r.currency ?? ''}`;
+    byKey.set(key, (byKey.get(key) ?? 0) + r.total_minor);
   }
-  return bucketKeys(g, q.from, q.to).map((key) => ({
-    label: revenueLabel(g, key, rangeSpansYears(q)),
-    value: byKey.get(key) ?? 0,
-  }));
+  const codes = currencies.length > 0 ? currencies : [undefined];
+  return bucketKeys(g, q.from, q.to).flatMap((key) =>
+    codes.map((code) => ({
+      label: revenueLabel(g, key, rangeSpansYears(q)),
+      value: byKey.get(`${key}\u0000${code ?? ''}`) ?? 0,
+      ...(code ? { currency: code } : {}),
+    })),
+  );
 }
 
 /**
@@ -656,12 +691,30 @@ export async function loadRevenue(q: AnalyticsQuery): Promise<Bucket[]> {
  * range) plus the range totals so the KPI can compute the true weighted
  * average (revenue ÷ orders) instead of an unweighted mean of daily AOVs.
  */
-export interface AovTrend {
-  /** Per-bucket AOV (total_minor ÷ sale_count), zero-filled to the range. */
-  buckets: Bucket[];
-  /** Total revenue across the range in minor units. */
+/** One currency's range totals, the basis for its own weighted AOV. */
+export interface AovCurrencyTotal {
+  currency: string;
   total_minor: number;
-  /** Total completed orders across the range. */
+  total_orders: number;
+}
+
+export interface AovTrend {
+  /** Per-bucket AOV, one bucket per (key, currency), zero-filled to the range. */
+  buckets: Bucket[];
+  /**
+   * Range totals PER CURRENCY. Never add these together: revenue in different
+   * denominations does not sum, and dividing one sum by all orders is an AOV
+   * that is true in no currency (REP-06).
+   */
+  totalsByCurrency: AovCurrencyTotal[];
+  /**
+   * @deprecated Single-currency convenience: the totals ONLY when exactly one
+   * currency is present, 0 otherwise. Never divide one of these by the other
+   * without checking `totalsByCurrency.length === 1` — that is the mixed
+   * division the per-currency totals exist to prevent.
+   */
+  total_minor: number;
+  /** @deprecated see `total_minor`. */
   total_orders: number;
 }
 
@@ -669,28 +722,44 @@ export interface AovTrend {
 export async function loadAov(q: AnalyticsQuery): Promise<AovTrend> {
   const g = bucketGranularity(q.granularity, q.from, q.to);
   const rows = await revenueRows(g, q);
+  // Aggregate per (key, currency): both the per-bucket average and the range
+  // average must stay inside one denomination.
   const byKey = new Map<string, { total: number; count: number }>();
+  const totalsByCurrency = new Map<string, { total: number; count: number }>();
   for (const r of rows) {
-    const key = rowKey(r);
+    const code = r.currency || '';
+    const key = `${rowKey(r)}\u0000${code}`;
     const agg = byKey.get(key) ?? { total: 0, count: 0 };
     agg.total += r.total_minor;
     agg.count += r.sale_count;
     byKey.set(key, agg);
+    const range = totalsByCurrency.get(code) ?? { total: 0, count: 0 };
+    range.total += r.total_minor;
+    range.count += r.sale_count;
+    totalsByCurrency.set(code, range);
   }
-  const buckets = bucketKeys(g, q.from, q.to).map((key) => {
-    const agg = byKey.get(key);
-    return {
-      label: revenueLabel(g, key, rangeSpansYears(q)),
-      value: agg && agg.count > 0 ? Math.round(agg.total / agg.count) : 0,
-    };
-  });
-  let totalMinor = 0;
-  let totalOrders = 0;
-  for (const [, agg] of byKey) {
-    totalMinor += agg.total;
-    totalOrders += agg.count;
-  }
-  return { buckets, total_minor: totalMinor, total_orders: totalOrders };
+  const codes = [...totalsByCurrency.keys()].filter((c) => c !== '');
+  const bucketCodes = codes.length > 0 ? codes : [''];
+  const buckets = bucketKeys(g, q.from, q.to).flatMap((key) =>
+    bucketCodes.map((code) => {
+      const agg = byKey.get(`${key}\u0000${code}`);
+      return {
+        label: revenueLabel(g, key, rangeSpansYears(q)),
+        value: agg && agg.count > 0 ? Math.round(agg.total / agg.count) : 0,
+        ...(code ? { currency: code } : {}),
+      };
+    }),
+  );
+  const sums = [...totalsByCurrency.entries()].filter(([code]) => code !== '');
+  const single = sums.length === 1 ? sums[0]![1] : null;
+  return {
+    buckets,
+    total_minor: single ? single.total : 0,
+    total_orders: single ? single.count : 0,
+    totalsByCurrency: [...totalsByCurrency.entries()]
+      .filter(([code]) => code !== '')
+      .map(([currency, v]) => ({ currency, total_minor: v.total, total_orders: v.count })),
+  };
 }
 
 /** Staff analytics (shared Staff Performance + restaurant Top Waitstaff). */

@@ -109,7 +109,10 @@ pub fn validate_exchange_rate_request(
 /// Full rate history, ordered like the local repository (CUR-04):
 /// pair-major, newest effective date first WITHIN each pair.
 pub async fn list_exchange_rates_pg(pool: &Pool) -> Result<Vec<ExchangeRateDto>, PgError> {
-    let client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let rows = client
         .query(
             &format!(
@@ -119,7 +122,7 @@ pub async fn list_exchange_rates_pg(pool: &Pool) -> Result<Vec<ExchangeRateDto>,
             &[],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(rows.iter().map(row_to_exchange_rate).collect())
 }
 
@@ -128,7 +131,10 @@ pub async fn list_exchange_rates_pg(pool: &Pool) -> Result<Vec<ExchangeRateDto>,
 /// within-pair ties impossible, so the ordering is deterministic without
 /// a rowid-style tail (PG has no rowid; ids are UUIDs).
 pub async fn list_latest_exchange_rates_pg(pool: &Pool) -> Result<Vec<ExchangeRateDto>, PgError> {
-    let client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let rows = client
         .query(
             "SELECT er.id, er.from_currency, er.to_currency, er.rate_millionths,
@@ -145,7 +151,7 @@ pub async fn list_latest_exchange_rates_pg(pool: &Pool) -> Result<Vec<ExchangeRa
             &[],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     Ok(rows.iter().map(row_to_exchange_rate).collect())
 }
 
@@ -156,7 +162,10 @@ pub async fn get_latest_exchange_rate_pg(
     from_currency: &str,
     to_currency: &str,
 ) -> Result<ExchangeRateDto, PgError> {
-    let client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let row = client
         .query_opt(
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
@@ -167,7 +176,7 @@ pub async fn get_latest_exchange_rate_pg(
             &[&from_currency.to_string(), &to_currency.to_string()],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     row.as_ref()
         .map(row_to_exchange_rate)
         .ok_or(PgError::NotFound)
@@ -184,7 +193,10 @@ pub async fn create_exchange_rate_pg(
     source: &str,
     effective_date: &str,
 ) -> Result<ExchangeRateDto, PgError> {
-    let client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let id = uuid::Uuid::now_v7().to_string();
     let now = now_rfc3339();
     let source = if source.trim().is_empty() {
@@ -213,7 +225,7 @@ pub async fn create_exchange_rate_pg(
                 "from_currency/to_currency must be seeded currencies".into(),
             ));
         }
-        return Err(PgError::Db(e.to_string()));
+        return Err(PgError::Db(crate::pg::error::db_detail(&e)));
     }
     Ok(ExchangeRateDto {
         id,
@@ -229,14 +241,17 @@ pub async fn create_exchange_rate_pg(
 /// Delete a rate by id; `NotFound` when nothing matched (mirrors the
 /// scoped IPC command).
 pub async fn delete_exchange_rate_pg(pool: &Pool, id: &str) -> Result<(), PgError> {
-    let client = pool.get().await.map_err(|e| PgError::Db(e.to_string()))?;
+    let client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let n = client
         .execute(
             "DELETE FROM exchange_rates WHERE id = $1",
             &[&id.to_string()],
         )
         .await
-        .map_err(|e| PgError::Db(e.to_string()))?;
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     if n == 0 {
         return Err(PgError::NotFound);
     }

@@ -1813,13 +1813,14 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   // one act() batch both reach the handler (RetailPosScreen.test.tsx 'settles a credit sale
   // once for a double tap'), and both are SENT.
   //
-  // The backend does not refuse the replay: `settle_credit_scoped` runs
-  //   UPDATE payments SET settled_at = ?1 WHERE sale_id = ?2 AND method = 'credit'
-  // (crates/kasirmu-bridge/src/settings.rs:657) with no status predicate and no idempotency
-  // key, and it does not check the matched row count -- so it also reports success for a sale
-  // that was already settled or was never a credit sale. A double tap therefore moves
-  // `settled_at` to a LATER timestamp and the first one is lost: the payment record claims the
-  // credit was cleared twice. The round-143 last-write-wins shape, on a payment.
+  // The backend now agrees (SETTLE-CREDIT-SILENT-NOOP-01, crates/kasirmu-bridge/src/settings.rs):
+  // `settle_credit_in_tx` refuses an unknown sale and a sale with no credit tender, and its
+  // UPDATE carries `AND settled_at IS NULL`, so a replay keeps the FIRST settlement time
+  // instead of moving it forward (the round-143 last-write-wins shape, on a payment).
+  //
+  // This ref is still worth keeping, for a reason the backend cannot supply: the second
+  // dispatch of one double tap would otherwise round-trip an IPC call whose result the UI
+  // discards, and the row would be filtered from `creditSales` twice.
   //
   // Per-row, not global, and deliberately so: two DIFFERENT credit rows can be settled
   // concurrently and must not block each other. The set is mutated in place so the guard is
@@ -2040,6 +2041,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
       // reload the app, which would log the cashier out mid-transaction.
       <LocalizedErrorBoundary onReset={() => setShowPayment(false)}>
       <PaymentModal
+        cartTaxExclusive={cartTaxExclusive}
         open
         lineItems={lines.map((l) => ({
           ...l, sku: l.sku, name: l.name ?? '', qty: l.qty, unit_price: l.unit_price,

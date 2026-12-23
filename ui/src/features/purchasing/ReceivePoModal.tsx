@@ -53,6 +53,16 @@ export default function ReceivePoModal({ po, sessionToken, onClose, onReceived }
     //     operator is told the receipt failed while a debt against the supplier exists.
     if (savingRef.current) return;
     savingRef.current = true;
+    // PO-RECEIVE-PAYABLE-UNATOMIC-01. On the On-Account path the receipt lands FIRST
+    // and `createPayableScoped` runs second; it refuses `<= 0` (`payables.rs:69-72`),
+    // so a zero-total order used to move the stock, lose the debt and still report
+    // "failed to receive". The guard below keeps that order out of the receipt
+    // entirely — there is nothing to owe, so cash is the only honest term for it.
+    if (paymentTerm === 'on_account' && po.total_minor <= 0) {
+      savingRef.current = false;
+      setError(requiredLocalized(l10n, 'po-error-on-account-zero-total'));
+      return;
+    }
     setSaving(true);
     setError(null);
     try {

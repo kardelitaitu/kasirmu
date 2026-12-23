@@ -109,6 +109,8 @@ export const writeOffReceivableScoped = (
   loggedInvoke<Receivable>('write_off_receivable_scoped', { sessionToken, receivableId });
 
 export interface ReceivableAgingBucket {
+  /** ISO-4217 code these amounts are denominated in — one bucket per currency. */
+  currency: string;
   currentMinor: number;
   days3160Minor: number;
   days6190Minor: number;
@@ -120,6 +122,8 @@ export interface CustomerAgingRow {
   customerId: string;
   customerName: string;
   customerPhone?: string | null;
+  /** ISO-4217 code this row's amounts are denominated in. */
+  currency: string;
   currentMinor: number;
   days3160Minor: number;
   days6190Minor: number;
@@ -130,8 +134,9 @@ export interface CustomerAgingRow {
 
 export interface ReceivableAgingReport {
   asOfDate: string;
-  currency: string;
-  summary: ReceivableAgingBucket;
+  /** One bucket per currency. There is no report-level currency: a tenant can
+   * hold receivables in several, and a single total would have to add them. */
+  summary: ReceivableAgingBucket[];
   customers: CustomerAgingRow[];
 }
 

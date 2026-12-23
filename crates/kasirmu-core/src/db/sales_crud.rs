@@ -27,7 +27,7 @@ use rusqlite::OptionalExtension;
 /// (shared by `create_sale` and `create_sale_in_tx`).
 fn validate_sale_money(sale: &Sale) -> Result<(), CoreError> {
     for line in &sale.lines {
-        if line.qty < 0 {
+        if line.qty <= 0 {
             return Err(CoreError::Validation {
                 field: "qty",
                 message: format!("sale line quantity must be positive, got {}", line.qty),
@@ -79,12 +79,129 @@ fn validate_sale_money(sale: &Sale) -> Result<(), CoreError> {
             ),
         });
     }
+    // TENDER-NEGATIVE-01: the tender sign is checked by `validate_sale_charges`
+    // below, which this function calls last and every settlement door calls
+    // directly. It used to be checked here as well; two copies of one rule is how
+    // the settlement doors drifted away from it in the first place.
+    validate_sale_charges(sale)?;
+    Ok(())
+}
+
+/// NEGATIVE-CHARGE-UNDERCHARGE-01: the surcharge fields are ADDED to the sale
+/// total on the way in (`compute_sale_tax_for_location`: `total + tip + service`),
+/// so a negative value is not a quirk — it is a discount the cashier never
+/// granted, applied to the amount the customer is asked to pay. Measured
+/// before this guard: a USD 10.00 cart with `tip_minor = -500` and
+/// `service_charge_minor = -300` settled at a stored total of 200. Both fields
+/// are non-negative by definition, and `discount_percent` is documented 0-100;
+/// the range check keeps a wrapped or hand-edited percentage out of reporting.
+///
+/// Shared by every settlement door: the legacy deduction door and the
+/// shortfall-resolution door insert the sale row directly and never pass
+/// through `validate_sale_money`, so each calls this at its entry.
+pub fn validate_sale_charges(sale: &Sale) -> Result<(), CoreError> {
+    if sale.tip_minor < 0 {
+        return Err(CoreError::Validation {
+            field: "tip_minor",
+            message: format!("tip must be non-negative, got {}", sale.tip_minor),
+        });
+    }
+    if sale.service_charge_minor < 0 {
+        return Err(CoreError::Validation {
+            field: "service_charge_minor",
+            message: format!(
+                "service charge must be non-negative, got {}",
+                sale.service_charge_minor
+            ),
+        });
+    }
+    if !(0..=100).contains(&sale.discount_percent) {
+        return Err(CoreError::Validation {
+            field: "discount_percent",
+            message: format!(
+                "discount percent must be between 0 and 100, got {}",
+                sale.discount_percent
+            ),
+        });
+    }
+    // TENDER-NEGATIVE-01: `validate_sale_money` has refused a negative tender
+    // since it was written, but the two SETTLEMENT doors deliberately call only
+    // this function (their own comments say so), and `sales.tendered_minor` has
+    // no CHECK — so a negative tender was persisted verbatim and read back by the
+    // receipt and the sale history as if it were an observation. The tender is a
+    // charge-side quantity like tip and service, so its guard belongs here, where
+    // every settlement door passes.
     if let Some(tendered) = sale.tendered_minor
         && tendered < 0
     {
         return Err(CoreError::Validation {
             field: "tendered_minor",
             message: format!("tendered amount must be non-negative, got {tendered}"),
+        });
+    }
+    validate_tender_currency_metadata(sale)?;
+    Ok(())
+}
+
+/// CUR-02 consistency gate for the tender-currency metadata.
+///
+/// `base_currency`, `base_total_minor` and `tender_rate_millionths` are
+/// CALLER-SUPPLIED (the shells pass the UI's conversion result through), and
+/// until 2026-12-23 a COMPLETE triple was written verbatim: a sale could record
+/// a base total its own rate does not produce, and base-currency reporting reads
+/// that column — the stored base amount is what month-end sums, so such a row is
+/// a wrong number nobody can audit later.
+///
+/// Deliberately narrow, so it does not relitigate the documented stances next to
+/// it: an INCOMPLETE or negative triple keeps its existing accept-and-bound
+/// behaviour (see `a_negative_client_base_total_cannot_reduce_lifetime_spend`,
+/// where the spend fallback is the defence). Only a triple that claims to be a
+/// conversion must BE one, to within ONE base minor unit — the shells' last
+/// digit rounds differently and that is not a defect.
+///
+/// Exponents matter: minor units are per-currency, so a USD base (exp 2) and an
+/// IDR sale (exp 0) differ by 10^2. `rate` is millionths of sale units per base
+/// unit, so `base = sale * 10^(exp_base - exp_sale) * 1e6 / rate`.
+pub fn validate_tender_currency_metadata(sale: &Sale) -> Result<(), CoreError> {
+    let (Some(base_currency), Some(base_total), Some(rate)) = (
+        sale.base_currency.as_deref(),
+        sale.base_total_minor,
+        sale.tender_rate_millionths,
+    ) else {
+        return Ok(());
+    };
+
+    let base: crate::Currency = base_currency.parse().map_err(|e| CoreError::Validation {
+        field: "base_currency",
+        message: format!("not an ISO-4217 code: {e}"),
+    })?;
+    if rate <= 0 {
+        return Err(CoreError::Validation {
+            field: "tender_rate_millionths",
+            message: format!("rate must be strictly positive, got {rate}"),
+        });
+    }
+
+    // Scale by the exponent gap in i128: a 10^3 gap times a 1e6 rate times a
+    // large total would overflow i64 long before it overflowed i128.
+    let exponent_gap =
+        i64::from(base.minor_unit_exponent()) - i64::from(sale.currency.minor_unit_exponent());
+    let mut numerator = i128::from(sale.total.minor_units) * 1_000_000;
+    if exponent_gap >= 0 {
+        numerator *= 10_i128.pow(u32::try_from(exponent_gap).unwrap_or(0));
+    } else {
+        numerator /= 10_i128.pow(u32::try_from(-exponent_gap).unwrap_or(0));
+    }
+    let denominator = i128::from(rate);
+    let expected = (numerator + denominator / 2) / denominator;
+    let diff = (i128::from(base_total) - expected).abs();
+    if diff > 1 {
+        return Err(CoreError::Validation {
+            field: "base_total_minor",
+            message: format!(
+                "base total {base_total} does not match sale total {} minor in {} at rate {rate} (expected {expected})",
+                sale.total.minor_units, sale.currency
+            ),
         });
     }
     Ok(())
@@ -231,16 +348,16 @@ impl Store<'_> {
     /// flattened away here.
     ///
     /// SYNC OUTBOX - lane one, deliberately unwired. Three doors produce a
-    /// `SaleCompleted`; two of them (sales_checkout.rs:813,
-    /// sales_lifecycle.rs:524) now write the `complete_sale` outbox row inside
+    /// `SaleCompleted`; two of them (`sales_checkout.rs:813`,
+    /// `sales_lifecycle.rs:524`) now write the `complete_sale` outbox row inside
     /// the settlement transaction. This one cannot: the legacy `complete_sale`
-    /// command completes a sale across THREE separate transactions - create_sale
+    /// command completes a sale across THREE separate transactions - `create_sale`
     /// here, then `update_sale_status(Active)`, then
     /// `update_sale_status(Completed)` (apps/mobile-tauri/src/commands/pos.rs
     /// :978-982) - so no transaction spans completion and there is no commit
     /// point to hang the row on. Restructuring it is a different change with a
     /// different risk, on the deprecated path. It keeps relying on
-    /// SaleSyncEnqueuer, which still enqueues whenever no pending row exists for
+    /// `SaleSyncEnqueuer`, which still enqueues whenever no pending row exists for
     /// the sale id - the two mechanisms are per-lane, not one stale and one
     /// live. What this lane keeps is exactly the window the wired lanes closed:
     /// a crash, or a handler error the bus swallows (event_bus.rs:259-281),
@@ -259,9 +376,9 @@ impl Store<'_> {
     /// matching read-and-transition doors.
     ///
     /// MONEY-07: this legacy global-db door deserializes a Sale straight from
-    /// import/CLI JSON (kasirmu-cli) — CartLine::new's qty > 0 assert never runs.
+    /// import/CLI JSON (kasirmu-cli) — `CartLine::new`'s qty > 0 assert never runs.
     /// Reject the same negative money/qty class MONEY-06 guards on the
-    /// complete_sale* entry points, or a hostile import writes negative
+    /// `complete_sale`* entry points, or a hostile import writes negative
     /// ledger rows. Zero-total (free) sales with empty lines stay legal.
     pub fn create_sale_for_tenant(&self, sale: &Sale, tenant_id: &str) -> Result<(), CoreError> {
         validate_sale_money(sale)?;
@@ -399,13 +516,13 @@ impl Store<'_> {
         rows.map(|r| Ok(r?)).collect()
     }
 
-    /// List sales filtered by user_id (most recent first).
+    /// List sales filtered by `user_id` (most recent first).
     ///
     /// Multi-terminal: when combined with the shifts table (which maps
-    /// user_id + terminal_id), this enables terminal-grouped reporting.
-    /// Example: SELECT terminal_id, SUM(total_minor) FROM sales JOIN shifts
-    /// ON sales.user_id = shifts.user_id WHERE shifts.status = 'closed'
-    /// GROUP BY terminal_id;
+    /// `user_id` + `terminal_id`), this enables terminal-grouped reporting.
+    /// Example: SELECT `terminal_id`, `SUM(total_minor)` FROM sales JOIN shifts
+    /// ON `sales.user_id` = `shifts.user_id` WHERE shifts.status = 'closed'
+    /// GROUP BY `terminal_id`;
     pub fn list_sales_by_user(&self, user_id: &str) -> Result<Vec<Sale>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, total_minor, currency, line_count, status,

@@ -250,7 +250,7 @@ fn sync_settings_no_url_disabled() {
 // Consequence for anyone totalling a run: both profiles now carry one arm of
 // this pair, so **debug total − release total is 0**, not the 1 that
 // `sync_tests.rs` used to account for on its own. A gap of 1 now means a real
-// test is missing from one side; see `todo-open-debt-program.md:111`.
+// test is missing from one side; see `docs/plans/_done/done-todo-open-debt-program.md:111`.
 #[cfg(debug_assertions)]
 #[test]
 fn sync_probe_falls_back_to_cloud_url_when_unconfigured() {
@@ -337,6 +337,63 @@ fn update_sync_settings_data_clear_url_writes_empty_row() {
         Settings::get_sync_server_url(&conn).unwrap(),
         Some("".into())
     );
+}
+
+/// Enabling sync without a server URL used to succeed, leaving the install in
+/// a state the Settings screen calls "configured" (`enabled` is true) while the
+/// daemon skips every tick because `server_url` is empty — the not-configured
+/// hint is hidden too, because it requires `!enabled`. The atomic save must
+/// refuse that pair rather than persist a lie.
+#[test]
+fn enabling_sync_without_a_server_url_is_refused() {
+    let conn = crate::testing::temp_conn();
+    Settings::set_sync_server_url(&conn, "https://old.example.com").unwrap();
+    Settings::set_sync_enabled(&conn, false).unwrap();
+
+    let args = UpdateSyncSettingsArgs {
+        server_url: None,
+        api_key: None,
+        enabled: true,
+    };
+    let err = update_sync_settings_data(&conn, &args).unwrap_err();
+    assert!(err.to_string().contains("server URL"), "got: {err}");
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://old.example.com"),
+        "the refused save writes nothing"
+    );
+    assert!(!Settings::is_sync_enabled(&conn).unwrap());
+}
+
+/// A schemeless or whitespace target cannot be reached by the transport, so it
+/// must not be enabled either (the daemon would log a transport failure every
+/// tick while the Settings screen reports sync on).
+#[test]
+fn enabling_sync_with_an_unusable_url_is_refused() {
+    let conn = crate::testing::temp_conn();
+
+    for bad in ["sync.example.com", "   ", "ftp://sync.example.com"] {
+        let args = UpdateSyncSettingsArgs {
+            server_url: Some(bad.into()),
+            api_key: None,
+            enabled: true,
+        };
+        let err = update_sync_settings_data(&conn, &args).unwrap_err();
+        assert!(err.to_string().contains("server URL"), "{bad:?}: {err}");
+    }
+    assert!(!Settings::is_sync_enabled(&conn).unwrap());
+
+    // The same value is fine while sync stays disabled: the operator may still
+    // be editing, and an unconfigured install must not be blocked from saving.
+    update_sync_settings_data(
+        &conn,
+        &UpdateSyncSettingsArgs {
+            server_url: Some("sync.example.com".into()),
+            api_key: None,
+            enabled: false,
+        },
+    )
+    .unwrap();
 }
 
 #[test]
@@ -531,6 +588,76 @@ fn update_pg_sync_settings_data_roundtrip() {
     assert!(dto.require_tls);
 }
 
+/// Enabling PG sync with no connection target used to save, and the daemon
+/// then collapsed the config to `None` (the "disabled" shape) and reported a
+/// clean idle tick — sync on, nothing ever attempted.
+#[test]
+fn enabling_pg_sync_without_a_target_is_refused() {
+    let conn = crate::testing::temp_conn();
+    let args = UpdatePgSyncSettingsArgs {
+        enabled: true,
+        host: None,
+        port: None,
+        dbname: None,
+        user: None,
+        password: None,
+        require_tls: None,
+    };
+    let err = update_pg_sync_settings_data(&conn, &args).unwrap_err();
+    assert!(err.to_string().contains("host"), "got: {err}");
+    assert!(err.to_string().contains("database name"), "got: {err}");
+    assert!(!run_get_pg_sync_settings(&conn).unwrap().enabled);
+}
+
+/// A port the transport cannot use must be refused at save time: the daemon's
+/// `port.parse().unwrap_or(5432)` would otherwise silently retarget
+/// 5432.
+#[test]
+fn enabling_pg_sync_with_an_invalid_port_is_refused() {
+    let conn = crate::testing::temp_conn();
+    for bad in ["abc", "70000", "0"] {
+        let args = UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: Some("db.example.com".into()),
+            port: Some(bad.into()),
+            dbname: Some("oz_sync".into()),
+            user: Some("sync_user".into()),
+            password: None,
+            require_tls: None,
+        };
+        let err = update_pg_sync_settings_data(&conn, &args).unwrap_err();
+        assert!(err.to_string().contains("port"), "{bad:?}: {err}");
+    }
+    // A blank port is "use the default", not an invalid value.
+    update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: Some("db.example.com".into()),
+            port: Some("  ".into()),
+            dbname: Some("oz_sync".into()),
+            user: Some("sync_user".into()),
+            password: None,
+            require_tls: None,
+        },
+    )
+    .unwrap();
+    // The same fields save fine while disabled (operator mid-edit).
+    update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: false,
+            host: Some("db.example.com".into()),
+            port: Some("abc".into()),
+            dbname: Some("oz_sync".into()),
+            user: Some("sync_user".into()),
+            password: None,
+            require_tls: None,
+        },
+    )
+    .unwrap();
+}
+
 #[test]
 fn update_pg_sync_settings_data_disabled_default() {
     let conn = crate::testing::temp_conn();
@@ -594,11 +721,13 @@ fn update_pg_sync_settings_data_password_preserved_when_none() {
     update_pg_sync_settings_data(
         &conn,
         &UpdatePgSyncSettingsArgs {
+            // Valid target: the guard refuses an enabled save with blank
+            // connection fields, and this test is about the password.
             enabled: true,
-            host: None,
+            host: Some("db.example.com".into()),
             port: None,
-            dbname: None,
-            user: None,
+            dbname: Some("oz_sync".into()),
+            user: Some("sync_user".into()),
             password: Some("secret".into()),
             require_tls: None,
         },
@@ -613,8 +742,8 @@ fn update_pg_sync_settings_data_password_preserved_when_none() {
             enabled: true,
             host: Some("db.example.com".into()),
             port: None,
-            dbname: None,
-            user: None,
+            dbname: Some("oz_sync".into()),
+            user: Some("sync_user".into()),
             password: None,
             require_tls: Some(true),
         },
@@ -1082,4 +1211,89 @@ async fn store_linked_terminal_mints_token_when_server_url_configured() {
         Some("jwt-token-minted-xyz")
     );
     assert!(Settings::is_sync_enabled(&conn).unwrap());
+}
+
+/// A pasted URL that arrives with whitespace validates (the guard trims before
+/// checking) but used to be STORED verbatim, so `format!("{base}/api/sync/push")`
+/// produced a URL reqwest refuses on every cycle: the Settings screen says
+/// configured, the daemon fails forever, and the pasted string is what the
+/// field shows back — nothing tells the operator the space is the cause.
+/// The storage boundary has to keep the URL the guard actually approved.
+#[test]
+fn a_padded_server_url_is_stored_trimmed() {
+    let conn = crate::testing::temp_conn();
+    let args = UpdateSyncSettingsArgs {
+        server_url: Some("  https://sync.example.com/  ".into()),
+        api_key: None,
+        enabled: true,
+    };
+    update_sync_settings_data(&conn, &args).unwrap();
+
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap(),
+        Some("https://sync.example.com/".into()),
+        "the stored target must be the trimmed one the validator approved"
+    );
+}
+
+/// The debug health probe resolves the same stored string; padding there makes
+/// every probe a malformed-URL failure, so the indicator stays red on a target
+/// that is actually reachable.
+#[test]
+fn the_probe_url_is_trimmed_before_use() {
+    assert_eq!(
+        resolve_sync_probe_url(Some(" https://sync.example.com ".into()), None, false),
+        Some("https://sync.example.com".to_string())
+    );
+    assert_eq!(
+        resolve_sync_probe_url(None, Some("\thttps://saved.example.com\n".into()), false),
+        Some("https://saved.example.com".to_string())
+    );
+}
+
+/// The PG twin of `SYNC-PADDED-URL-STORED-VERBATIM-01`. `validate_pg_target`
+/// trims before it checks presence and before it parses the port, so a pasted
+/// `" db.example.com "` / `" 5432 "` passes the guard — and the writer used to
+/// store both verbatim. The daemon then hands those strings to the transport as
+/// the connection target, so the install reads "PostgreSQL sync enabled",
+/// fails every attempt against a host with a leading space, and the field shows
+/// the padding back with nothing naming it as the cause. Port is worse: the
+/// transport parses it as a number, so any surrounding whitespace is a
+/// permanent parse failure on a value the guard already accepted.
+#[test]
+fn a_padded_pg_target_is_stored_trimmed() {
+    let conn = crate::testing::temp_conn();
+    let args = UpdatePgSyncSettingsArgs {
+        enabled: true,
+        host: Some("  db.example.com ".into()),
+        port: Some(" 5432\n".into()),
+        dbname: Some("\tkasirmu ".into()),
+        user: Some(" kasirmu_user  ".into()),
+        password: Some("secret".into()),
+        require_tls: Some(false),
+    };
+    update_pg_sync_settings_data(&conn, &args).unwrap();
+
+    assert_eq!(
+        Settings::get_pg_sync_host(&conn).unwrap().as_deref(),
+        Some("db.example.com")
+    );
+    assert_eq!(
+        Settings::get_pg_sync_port(&conn).unwrap().as_deref(),
+        Some("5432")
+    );
+    assert_eq!(
+        Settings::get_pg_sync_dbname(&conn).unwrap().as_deref(),
+        Some("kasirmu")
+    );
+    assert_eq!(
+        Settings::get_pg_sync_user(&conn).unwrap().as_deref(),
+        Some("kasirmu_user")
+    );
+    // A password is a secret, not a target: it is stored byte-for-byte, because
+    // trimming it would silently change a credential.
+    assert_eq!(
+        Settings::get_pg_sync_password(&conn).unwrap().as_deref(),
+        Some("secret")
+    );
 }

@@ -74,7 +74,7 @@ pub(crate) fn run_category_create(
             CoreError::Conflict { entity, field } => {
                 anyhow::anyhow!("Conflict: {entity} already exists ({field})")
             }
-            _ => anyhow::anyhow!("Error: {e}"),
+            _ => anyhow::anyhow!("{e}"),
         })?;
 
     println!("Created category: {} ({})", cat.name, cat.id);
@@ -85,7 +85,7 @@ pub(crate) fn run_category_create(
 pub(crate) fn run_category_delete(store: &Store<'_>, id: &str) -> Result<()> {
     store.delete_category(id).map_err(|e| match &e {
         CoreError::NotFound { .. } => anyhow::anyhow!("Category not found: {id}"),
-        _ => anyhow::anyhow!("Error: {e}"),
+        _ => anyhow::anyhow!("{e}"),
     })?;
 
     println!("Deleted category: {id}");
@@ -121,14 +121,39 @@ pub(crate) fn run_inventory_get(store: &Store<'_>, sku: &str) -> Result<()> {
     Ok(())
 }
 
+/// The reason a CLI stock adjustment records in the delta ledger. Named, not
+/// free text, so an operator can separate a hand adjustment from the register's
+/// sales movements with one query.
+pub(crate) const CLI_ADJUST_REASON: &str = "cli-inventory-adjust";
+
 /// Adjust stock by `delta`.
+///
+/// CLI-INVENTORY-ADJUST-UNATTRIBUTED-01: this was the LAST live caller of the
+/// deprecated `adjust_stock` wrapper, and it passed neither a reason nor an
+/// actor — every CLI adjustment landed in `stock_movements` and the audit log
+/// as `reason NULL`, `source_user_id NULL`, user `system`, which is also what a
+/// machine reaper looks like. The wrapper still owns the read (its ADR-19 §3.4
+/// demotion is a deferred design item, per its own doc comment), but the reason
+/// and the actor are free to supply and the ledger is what an operator reads
+/// when stock does not match the shelf.
 #[allow(deprecated)]
 pub(crate) fn run_inventory_adjust(store: &Store<'_>, sku: &str, delta: i64) -> Result<()> {
-    let new_qty = store.adjust_stock(sku, delta).map_err(|e| match &e {
-        CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
-        CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-        _ => anyhow::anyhow!("Error: {e}"),
-    })?;
+    // CLI-INVENTORY-ZERO-DELTA-01: a zero delta was accepted, wrote a
+    // zero-delta `stock_movements` row and printed "Stock restocked … new
+    // qty: N" with exit 0 — a hand adjustment that changes nothing. Refuse
+    // before opening a write; a no-op is not an adjustment.
+    if delta == 0 {
+        anyhow::bail!(
+            "inventory adjust needs a non-zero delta for {sku} (positive restocks, negative removes); got 0 — nothing was changed"
+        );
+    }
+    let new_qty = store
+        .adjust_stock_with_reason(sku, delta, Some(CLI_ADJUST_REASON), None, Some("system"))
+        .map_err(|e| match &e {
+            CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
+            CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
+            _ => anyhow::anyhow!("{e}"),
+        })?;
 
     let verb = if delta >= 0 { "restocked" } else { "sold" };
     println!("Stock {verb} for {sku} (delta: {delta:+}) — new qty: {new_qty}");

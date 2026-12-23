@@ -6,7 +6,7 @@ findings: COR-35 FIXED 25-07-26 for VALUES only — bind variables take row valu
 next: COR-17/30 FIXED 2026-10-04 — the BigQuery service-account key and the Snowflake password are now sealed at rest by seal_cloud_export_credentials/unseal_cloud_export_credentials (crate::crypto CloudExportAtRest family), so the stored cloud_export_config JSON carries ciphertext for its two secret fields while identifiers stay legible; a pre-sealing plaintext row is still read as legacy and re-sealed on next save. Remaining: wire save/get_cloud_export_config to a caller — neither has one today, which is the only reason the above are latent. The "carry the http_client() pattern to the 15 remaining COR-31 sites" clause is STRUCK 2026-10-04: the findings above already corrected that count to 7 sites in 4 files, all fixed in round L, and the last genuine site (the image-push daemon, platform/sync/src/image_push.rs) was bounded 2026-10-04. The four conflict-list/resolve commands the 2026-10-04 sweep named are now bounded: the tablet pair went through `bounded_conflict_client()` in 1704147fc (apps/mobile-tauri/src/commands/sync.rs:600, :649), and the desktop pair through the same helper added 2026-10-04 (apps/desktop-tauri/src/commands/sync.rs:389, :437). User-initiated UI calls, but a hang there pins the operator's spinner forever, so both shells bound connect (10s) and total (30s). | perf: 50-row batched inserts
 */
 //!
-//! Defines export targets (BigQuery, Snowflake) and their respective
+//! Defines export targets (`BigQuery`, Snowflake) and their respective
 //! connection configurations. The [`CloudExporter`] trait provides a
 //! uniform interface for sending the `AnalyticsBundle` (its sibling in this
 //! module) to each destination via REST/HTTP.
@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 /// Supported cloud warehouse destinations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ExportDestination {
-    /// Google BigQuery — requires a service-account JSON key.
+    /// Google `BigQuery` — requires a service-account JSON key.
     BigQuery(BigQueryConfig),
     /// Snowflake — requires account URL + user credentials.
     Snowflake(SnowflakeConfig),
@@ -52,14 +52,14 @@ impl ExportDestination {
     }
 }
 
-/// BigQuery connection configuration.
+/// `BigQuery` connection configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BigQueryConfig {
     /// GCP project ID.
     pub project_id: String,
-    /// BigQuery dataset name.
+    /// `BigQuery` dataset name.
     pub dataset: String,
-    /// BigQuery table name.
+    /// `BigQuery` table name.
     pub table: String,
     /// Service-account JSON key (base64-encoded for safe storage).
     pub service_account_key_b64: String,
@@ -68,7 +68,7 @@ pub struct BigQueryConfig {
 }
 
 impl BigQueryConfig {
-    /// Create a new BigQuery config.
+    /// Create a new `BigQuery` config.
     pub fn new(
         project_id: impl Into<String>,
         dataset: impl Into<String>,
@@ -260,7 +260,7 @@ impl CloudExporter {
         }
     }
 
-    /// Send analytics data to Google BigQuery via the Storage Write API
+    /// Send analytics data to Google `BigQuery` via the Storage Write API
     /// (REST endpoint using service-account authentication).
     async fn export_to_bigquery(
         bundle: &super::AnalyticsBundle,
@@ -543,7 +543,7 @@ fn is_safe_sql_identifier(s: &str) -> bool {
 }
 
 /// Is `s` a GCP project ID? Separate rule because project IDs legitimately
-/// contain hyphens (`my-project-123`), which Snowflake and BigQuery
+/// contain hyphens (`my-project-123`), which Snowflake and `BigQuery`
 /// identifiers must not — applying the SQL rule here rejected real configs.
 /// A hyphen cannot break out of a URL path segment, so it is safe to allow;
 /// `.`, `/`, `?`, `#`, whitespace and quotes stay rejected.
@@ -555,7 +555,7 @@ fn is_safe_gcp_project_id(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// Build the BigQuery `tabledata.insertAll` URL.
+/// Build the `BigQuery` `tabledata.insertAll` URL.
 ///
 /// Extracted so the identifiers can be checked without an HTTP server.
 /// The host is a literal, so a hostile value cannot redirect the request
@@ -646,7 +646,7 @@ fn snowflake_insert_statement(
     Ok(sql)
 }
 
-/// Convert an AnalyticsBundle to NDJSON rows, one per report type.
+/// Convert an `AnalyticsBundle` to NDJSON rows, one per report type.
 fn bundle_to_ndjson(bundle: &super::AnalyticsBundle) -> Vec<serde_json::Value> {
     let mut rows = Vec::new();
     let meta = &bundle.metadata;
@@ -743,7 +743,7 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     Engine::decode(&engine, input.as_bytes()).map_err(|e| format!("base64 decode: {e}"))
 }
 
-/// Obtain a GCP OAuth2 access token using a service-account JSON key.
+/// Obtain a GCP `OAuth2` access token using a service-account JSON key.
 async fn get_gcp_access_token(key_json: &str) -> Result<String, String> {
     let key: serde_json::Value =
         serde_json::from_str(key_json).map_err(|e| format!("parse key: {e}"))?;

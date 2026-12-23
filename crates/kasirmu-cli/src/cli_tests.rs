@@ -278,6 +278,27 @@ fn cli_parse_inventory_adjust() {
     ));
 }
 
+/// CLI-INVENTORY-ADJUST-NEGATIVE-FLAG-01: the documented form `inventory
+/// adjust <sku> -3` was rejected by clap at exit 2 ("unexpected argument
+/// '-3' found … use '--'"), although the help text says "-3 to sell". Negative
+/// deltas are the primary use; both `-3` and the `-- -3` alias must parse to
+/// the signed value.
+#[test]
+fn cli_parse_inventory_adjust_negative_delta() {
+    let bare: [&str; 5] = ["oz", "inventory", "adjust", "SKU-001", "-3"];
+    let separated: [&str; 6] = ["oz", "inventory", "adjust", "SKU-001", "--", "-3"];
+    for argv in [&bare[..], &separated[..]] {
+        let cli =
+            Cli::try_parse_from(argv).expect("negative delta must parse without the -- workaround");
+        match cli.command {
+            Some(Command::Inventory(InventoryArgs {
+                action: InventoryAction::Adjust { delta, .. },
+            })) => assert_eq!(delta, -3),
+            _ => panic!("expected inventory adjust"),
+        }
+    }
+}
+
 /// C12b: the surface an operator actually types. Defaults must be the safe
 /// ones — a report that silently returns everything on a big store is not.
 #[test]
@@ -350,5 +371,106 @@ fn cli_parse_export_with_types_and_password() {
             assert_eq!(types, "products,customers");
         }
         _ => panic!("expected Export"),
+    }
+}
+
+// ── CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01: the README promises full product
+//    CRUD "(SKU, name, price in minor units, category, barcode)" and `update`
+//    accepts `--category-id` / `--barcode`, but `create` rejected both flags
+//    with clap's "unexpected argument", so a new product could only be
+//    categorised or barcoded by a follow-up update.
+#[test]
+fn cli_parse_product_create_accepts_category_and_barcode() {
+    let cli = Cli::try_parse_from([
+        "oz",
+        "product",
+        "create",
+        "SKU-1",
+        "Widget",
+        "999",
+        "--category-id",
+        "cat-1",
+        "--barcode",
+        "BAR-1",
+    ])
+    .expect("product create must accept --category-id and --barcode");
+    match cli.command {
+        Some(Command::Product(ProductArgs {
+            action:
+                ProductAction::Create {
+                    sku,
+                    name,
+                    price,
+                    category_id,
+                    barcode,
+                    ..
+                },
+        })) => {
+            assert_eq!(sku, "SKU-1");
+            assert_eq!(name, "Widget");
+            assert_eq!(price, 999);
+            assert_eq!(category_id.as_deref(), Some("cat-1"));
+            assert_eq!(barcode.as_deref(), Some("BAR-1"));
+        }
+        _ => panic!("expected Product::Create"),
+    }
+}
+
+// ── CLI-EXPORT-CSV-TIME-WINDOW-CLAIM-01: the top-level command doc promised
+//    "a CSV report for the given time window", but the command has no
+//    --from/--to window flags and the core query is fixed to the current
+//    store-local day — a promise about a parameter that does not exist.
+#[test]
+fn export_csv_help_does_not_promise_a_time_window() {
+    use clap::CommandFactory;
+    let mut cmd = Cli::command();
+    let help = cmd.render_long_help().to_string();
+    assert!(
+        help.contains("current store-local day"),
+        "the export-csv help must state the day scope it actually has: {help}"
+    );
+    assert!(
+        !help.contains("for the given time window"),
+        "the help must not promise a window the command cannot take: {help}"
+    );
+}
+
+// ── CLI-PRODUCT-TYPE-01: product create/update accept --product-type.
+#[test]
+fn cli_parse_product_create_and_update_accept_product_type() {
+    let cli = Cli::try_parse_from([
+        "kasir",
+        "product",
+        "create",
+        "RM-1",
+        "Nasi Goreng",
+        "25000",
+        "--product-type",
+        "restaurant",
+    ])
+    .expect("product create must accept --product-type");
+    match cli.command {
+        Some(Command::Product(ProductArgs {
+            action: ProductAction::Create { product_type, .. },
+        })) => assert_eq!(product_type.as_deref(), Some("restaurant")),
+        _ => panic!("expected Product::Create"),
+    }
+
+    let cli = Cli::try_parse_from([
+        "kasir",
+        "product",
+        "update",
+        "RM-1",
+        "Nasi Goreng",
+        "25000",
+        "--product-type",
+        "service",
+    ])
+    .expect("product update must accept --product-type");
+    match cli.command {
+        Some(Command::Product(ProductArgs {
+            action: ProductAction::Update { product_type, .. },
+        })) => assert_eq!(product_type.as_deref(), Some("service")),
+        _ => panic!("expected Product::Update"),
     }
 }

@@ -1,6 +1,4 @@
 /*
-last audited (date unknown) by DSH-Agent
-crate: kasirmu-lua | status: SAFE | lint: CLEAN
 findings: 2 actual unsafe blocks verified — both `unsafe impl Send/Sync for LuaRuntime` with item-scoped #[allow(unsafe_code)] + documented SAFETY rationale (mlua is Send+Sync; LuaRuntime holds an Arc<Mutex<...>>) — crate root #![deny(unsafe_code)] holds. LUA-3 RESOLVED — removed detect_overwrites(): dead code (never called anywhere) whose overwrite detection was a no-op (counted duplicates in the input list, not VM overwrites). LUA-2 already fixed (percent range at parse site). Sandbox hardening verified: io/loadfile/dofile/require/package/debug removed, os reduced, 10 MiB memory cap, 100K instruction hook, MONEY-05 float hand-off documented. Default::default() .expect() is documented-infallible (LuaRuntime::new cannot fail).
 next: none — crate stable | perf: N/A
 */
@@ -478,8 +476,8 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
             // added to the sale total (`db/sales_tax.rs:194-202`).
             //
             // The documented shape is `{rate_bps, is_inclusive}` or `nil`
-            // (`lib.rs:36`, `docs/guides/developer/plugin-guide.md:190`,
-            // `README.md:16`), with `nil` as the way to return nothing, so `None`
+            // (`lib.rs:34`, `docs/guides/developer/plugin-guide.md:190`,
+            // `crates/kasirmu-lua/README.md:16`), with `nil` as the way to return nothing, so `None`
             // is the contract-conformant answer for a half-formed table -- and the
             // fail-SAFE one: the override is dropped and the line falls back to the
             // DB-resolved rate rather than being priced by a flag never stated.

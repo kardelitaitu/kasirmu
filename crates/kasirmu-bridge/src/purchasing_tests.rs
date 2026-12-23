@@ -183,6 +183,21 @@ fn purchase_order_line_dto_serialize() {
     assert_eq!(json["qty"], 10);
 }
 
+#[test]
+fn purchase_order_line_dto_carries_the_received_quantities() {
+    // PO-RECEIVE-SKIPS-LINE-COLUMNS-01 (bridge half). `ui/src/api/purchasing.ts:69-70`
+    // declares `received_qty` and `damaged_qty` as REQUIRED fields, but the DTO
+    // dropped both, so the wire carried `undefined` into every `short_qty`
+    // computation on the client. The core now writes the columns; the DTO has to
+    // carry them or the screen still cannot see them.
+    let mut line = make_po_line();
+    line.received_qty = 7;
+    line.damaged_qty = 2;
+    let json = serde_json::to_value(PurchaseOrderLineDto::from(line)).unwrap();
+    assert_eq!(json["received_qty"], 7);
+    assert_eq!(json["damaged_qty"], 2);
+}
+
 // ── PurchaseOrderDto ────────────────────────────────────────────────
 
 #[test]
@@ -196,6 +211,7 @@ fn purchase_order_dto_debug() {
             order_date: "2025-01-01".into(),
             expected_date: "2025-01-15".into(),
             received_date: None,
+            location_id: None,
             subtotal_minor: 50000,
             tax_minor: 5000,
             total_minor: 55000,
@@ -223,6 +239,7 @@ fn purchase_order_dto_serialize() {
             order_date: "2025-02-01".into(),
             expected_date: "2025-02-15".into(),
             received_date: None,
+            location_id: None,
             subtotal_minor: 100000,
             tax_minor: 10000,
             total_minor: 110000,
@@ -338,12 +355,29 @@ fn create_purchase_order_args_deserialize_full() {
 }
 
 #[test]
+fn create_purchase_order_args_carry_an_optional_receiving_location() {
+    // PO-RECEIVE-IGNORES-LOCATION-01: the field is additive, so an older caller
+    // (no key at all) still deserializes — and therefore still gets the canonical
+    // default location rather than an error.
+    let bare: CreatePurchaseOrderArgs =
+        serde_json::from_str(r#"{"po_number":"PO-003","supplier_id":"sup-1","lines":[]}"#).unwrap();
+    assert_eq!(bare.location_id, None);
+
+    let located: CreatePurchaseOrderArgs = serde_json::from_str(
+        r#"{"po_number":"PO-004","supplier_id":"sup-1","location_id":"loc-b","lines":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(located.location_id.as_deref(), Some("loc-b"));
+}
+
+#[test]
 fn create_purchase_order_args_debug() {
     let args = CreatePurchaseOrderArgs {
         po_number: "P1".into(),
         supplier_id: "S1".into(),
         expected_date: None,
         notes: None,
+        location_id: None,
         lines: vec![],
     };
     let d = format!("{args:?}");

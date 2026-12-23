@@ -10,16 +10,24 @@ fn fresh_db() -> Connection {
     kasirmu_core::migrations::fresh_db()
 }
 
-/// Create a test JWT token scoped to the given tenant.
+/// Create a test JWT token scoped to the given tenant (default tenant for fixtures).
 fn test_token(tenant_id: Option<&str>) -> String {
-    kasirmu_api::auth::create_token("test", Some(24), tenant_id, None)
+    kasirmu_api::auth::create_token("test", Some(24), tenant_id.or(Some("default")), None)
+        .unwrap()
+        .token
+}
+
+/// Create a cryptographically valid JWT without a tenant claim.
+fn tenantless_token() -> String {
+    kasirmu_api::auth::create_token("test", Some(24), None, None)
         .unwrap()
         .token
 }
 
 /// Helper: build an authorized request builder with a Bearer token.
 fn authed(method: axum::http::Method, uri: &str, tenant_id: Option<&str>) -> Request<Body> {
-    let token = test_token(tenant_id);
+    // Historically, omitted fixture scopes exercised the cloud's default tenant.
+    let token = test_token(tenant_id.or(Some("default")));
     Request::builder()
         .method(method)
         .uri(uri)
@@ -31,7 +39,8 @@ fn authed(method: axum::http::Method, uri: &str, tenant_id: Option<&str>) -> Req
 
 /// Helper: build an authorized POST request with a JSON body.
 fn authed_post(uri: &str, body: &str, tenant_id: Option<&str>) -> Request<Body> {
-    let token = test_token(tenant_id);
+    // Historically, omitted fixture scopes exercised the cloud's default tenant.
+    let token = test_token(tenant_id.or(Some("default")));
     Request::builder()
         .method("POST")
         .uri(uri)
@@ -223,6 +232,47 @@ async fn test_router_with_plan(tenant: &str, plan: &str, enforce: bool) -> Route
 // ── Auth enforcement ─────────────────────────────────────────────
 
 #[tokio::test]
+async fn every_sync_route_rejects_a_valid_token_without_tenant_scope() {
+    let app = test_router();
+    let token = tenantless_token();
+    let routes = [
+        (axum::http::Method::POST, "/api/sync/push", "[]"),
+        (
+            axum::http::Method::POST,
+            "/api/sync/pull",
+            r#"{"since":null}"#,
+        ),
+        (axum::http::Method::GET, "/api/sync/status", ""),
+        (axum::http::Method::GET, "/api/sync/snapshot", ""),
+        (axum::http::Method::GET, "/api/sync/conflicts", ""),
+        (
+            axum::http::Method::POST,
+            "/api/sync/conflicts/conflict-a/resolve",
+            r#"{"resolution":"keep_local"}"#,
+        ),
+    ];
+
+    for (method, uri, body) in routes {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "{uri} must reject a cryptographically valid tenantless JWT"
+        );
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error"], "tenant_claim_required", "{uri}");
+    }
+}
+
+#[tokio::test]
 async fn push_rejects_without_auth() {
     let app = test_router();
     let req = Request::builder()
@@ -273,7 +323,11 @@ async fn snapshot_rejects_without_auth() {
 #[tokio::test]
 async fn snapshot_returns_data_with_auth() {
     let app = test_router();
-    let req = authed(axum::http::Method::GET, "/api/sync/snapshot", None);
+    let req = authed(
+        axum::http::Method::GET,
+        "/api/sync/snapshot",
+        Some("default"),
+    );
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
@@ -362,7 +416,11 @@ async fn snapshot_query_failure_returns_500_not_empty_success() {
         conn.execute("DROP TABLE products", []).unwrap();
     }
 
-    let req = authed(axum::http::Method::GET, "/api/sync/snapshot", None);
+    let req = authed(
+        axum::http::Method::GET,
+        "/api/sync/snapshot",
+        Some("default"),
+    );
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
@@ -448,7 +506,11 @@ async fn snapshot_cache_hit_returns_200() {
     // the raw-bytes cache-hit path (SOTA finding C) is wire-compatible
     // with the original axum::Json response.
     let app = test_router();
-    let req1 = authed(axum::http::Method::GET, "/api/sync/snapshot", None);
+    let req1 = authed(
+        axum::http::Method::GET,
+        "/api/sync/snapshot",
+        Some("default"),
+    );
     let resp1 = app.clone().oneshot(req1).await.unwrap();
     assert_eq!(resp1.status(), StatusCode::OK);
     assert_eq!(
@@ -465,7 +527,11 @@ async fn snapshot_cache_hit_returns_200() {
 
     // Second request hits the cache: same status, same content-type,
     // same JSON.
-    let req2 = authed(axum::http::Method::GET, "/api/sync/snapshot", None);
+    let req2 = authed(
+        axum::http::Method::GET,
+        "/api/sync/snapshot",
+        Some("default"),
+    );
     let resp2 = app.oneshot(req2).await.unwrap();
     assert_eq!(resp2.status(), StatusCode::OK);
     assert_eq!(
@@ -487,7 +553,11 @@ async fn snapshot_returns_etag_and_handles_if_none_match_304() {
     let app = test_router();
 
     // 1. Initial snapshot request returns 200 OK with an ETag and Cache-Control
-    let req1 = authed(axum::http::Method::GET, "/api/sync/snapshot", None);
+    let req1 = authed(
+        axum::http::Method::GET,
+        "/api/sync/snapshot",
+        Some("default"),
+    );
     let resp1 = app.clone().oneshot(req1).await.unwrap();
     assert_eq!(resp1.status(), StatusCode::OK);
     let etag = resp1
@@ -509,7 +579,7 @@ async fn snapshot_returns_etag_and_handles_if_none_match_304() {
     );
 
     // 2. Request with matching If-None-Match returns 304 Not Modified with zero body
-    let token = test_token(None);
+    let token = test_token(Some("default"));
     let req2 = Request::builder()
         .method("GET")
         .uri("/api/sync/snapshot")
@@ -1633,7 +1703,7 @@ async fn snapshot_tenant_isolation() {
 #[tokio::test]
 async fn push_empty_array_returns_ok() {
     let app = test_router();
-    let req = authed_post("/api/sync/push", "[]", None);
+    let req = authed_post("/api/sync/push", "[]", Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 }
@@ -1658,7 +1728,7 @@ async fn push_inserts_items_with_existing_ids() {
             {{"id":"{id2}","action":"update","payload":"{{\"x\":1}}","status":"pending","retry_count":0,"last_error":null,"created_at":"2026-01-01T00:01:00Z","synced_at":null}}
         ]"#
     );
-    let req = authed_post("/api/sync/push", &body, None);
+    let req = authed_post("/api/sync/push", &body, Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
@@ -1709,7 +1779,7 @@ async fn push_duplicate_id_returns_rejected() {
     let body = format!(
         r#"[{{"id":"{dup_id}","action":"create","payload":"{{}}","status":"pending","retry_count":0,"last_error":null,"created_at":"2026-01-01T00:00:00Z","synced_at":null}}]"#
     );
-    let req = authed_post("/api/sync/push", &body, None);
+    let req = authed_post("/api/sync/push", &body, Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
@@ -1748,7 +1818,7 @@ async fn push_rejects_invalid_non_uuid_id() {
             {{"id":"{valid}","action":"create","payload":"{{}}","status":"pending","retry_count":0,"last_error":null,"created_at":"2026-01-01T00:00:00Z","synced_at":null}}
         ]"#
     );
-    let req = authed_post("/api/sync/push", &body, None);
+    let req = authed_post("/api/sync/push", &body, Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
@@ -1836,7 +1906,7 @@ async fn handler_mixed_batch_invalid_uuid_valid_duplicate() {
             {{"id":"{dup_id}","action":"create","payload":"{{}}","status":"pending","retry_count":0,"last_error":null,"created_at":"2026-01-01T00:00:00Z","synced_at":null}}
         ]"#
     );
-    let req = authed_post("/api/sync/push", &body, None);
+    let req = authed_post("/api/sync/push", &body, Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
@@ -1913,7 +1983,7 @@ async fn push_outcomes_preserve_request_order_with_mixed_batch() {
             {{"id":"{last}","action":"create","payload":"{{}}","status":"pending","retry_count":0,"last_error":null,"created_at":"2026-01-01T00:00:00Z","synced_at":null}}
         ]"#
     );
-    let req = authed_post("/api/sync/push", &body, None);
+    let req = authed_post("/api/sync/push", &body, Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
@@ -1961,7 +2031,7 @@ async fn push_batch_skip_validation_flag_accepts_non_uuid() {
     let body = format!(
         r#"[{{"id":"{non_uuid}","action":"create","payload":"{{}}","status":"pending","retry_count":0,"last_error":null,"created_at":"2026-01-01T00:00:00Z","synced_at":null}}]"#
     );
-    let req = authed_post("/api/sync/push", &body, None);
+    let req = authed_post("/api/sync/push", &body, Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
@@ -2109,7 +2179,7 @@ async fn pull_filters_by_since_and_tenant() {
 #[tokio::test]
 async fn status_returns_ok() {
     let app = test_router();
-    let req = authed(axum::http::Method::GET, "/api/sync/status", None);
+    let req = authed(axum::http::Method::GET, "/api/sync/status", Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 }
@@ -2117,7 +2187,7 @@ async fn status_returns_ok() {
 #[tokio::test]
 async fn status_returns_json() {
     let app = test_router();
-    let req = authed(axum::http::Method::GET, "/api/sync/status", None);
+    let req = authed(axum::http::Method::GET, "/api/sync/status", Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
@@ -2563,7 +2633,7 @@ async fn status_endpoint_also_gated_by_plan() {
 #[tokio::test]
 async fn push_response_uses_transport_types() {
     let app = test_router();
-    let req = authed_post("/api/sync/push", "[]", None);
+    let req = authed_post("/api/sync/push", "[]", Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let push_resp: PushResponse = serde_json::from_slice(&body_bytes).unwrap();
@@ -2573,7 +2643,7 @@ async fn push_response_uses_transport_types() {
 #[tokio::test]
 async fn pull_response_uses_transport_types() {
     let app = test_router();
-    let req = authed_post("/api/sync/pull", r#"{"since":null}"#, None);
+    let req = authed_post("/api/sync/pull", r#"{"since":null}"#, Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let pull_resp: PullResponse = serde_json::from_slice(&body_bytes).unwrap();
@@ -2585,7 +2655,7 @@ async fn pull_response_uses_transport_types() {
 #[tokio::test]
 async fn push_rejects_malformed_json() {
     let app = test_router();
-    let token = test_token(None);
+    let token = test_token(Some("default"));
     let req = Request::builder()
         .method("POST")
         .uri("/api/sync/push")
@@ -2691,15 +2761,96 @@ async fn pull_null_since_never_expired() {
 
     // Initial sync (since = null) should always succeed regardless
     // of what's in the DB.
-    let req = authed_post("/api/sync/pull", r#"{"since":null}"#, None);
+    let req = authed_post("/api/sync/pull", r#"{"since":null}"#, Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// An EMPTY queue plus a stale anchor must fail closed: the rows the client
+/// is missing may simply have been pruned, and an empty 200 would make the
+/// terminal believe it is current forever. There is no retained row to name,
+/// so the response carries no `oldest_available` and the client resyncs.
+#[tokio::test]
+async fn pull_returns_410_when_the_queue_is_empty_and_the_anchor_predates_retention() {
+    let state = SyncState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        snapshot_cache: SnapshotCache::new(),
+        rate_limiter: RateLimiterState::new(),
+        pg: None,
+        skip_push_validation: false,
+        tenant_count_cache: TenantCountCache::default(),
+    };
+    let app = test_router_with_state(state);
+
+    let stale = (chrono::Utc::now() - chrono::Duration::days(200)).to_rfc3339();
+    let req = authed_post(
+        "/api/sync/pull",
+        &format!(r#"{{"since":"{stale}"}}"#),
+        Some("default"),
+    );
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::GONE);
+    let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(json["error"], "anchor_expired");
+    assert!(
+        json.get("oldest_available").is_none(),
+        "nothing is retained to hand out: {json}"
+    );
+}
+
+/// The companion direction: an empty queue with a FRESH anchor proves the
+/// client is current (everything it could be missing is still inside the
+/// horizon), so it must not be pushed into a pointless resync.
+#[tokio::test]
+async fn pull_succeeds_when_the_queue_is_empty_and_the_anchor_is_recent() {
+    let state = SyncState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        snapshot_cache: SnapshotCache::new(),
+        rate_limiter: RateLimiterState::new(),
+        pg: None,
+        skip_push_validation: false,
+        tenant_count_cache: TenantCountCache::default(),
+    };
+    let app = test_router_with_state(state);
+
+    let recent = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
+    let req = authed_post(
+        "/api/sync/pull",
+        &format!(r#"{{"since":"{recent}"}}"#),
+        None,
+    );
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// A non-parseable anchor against an empty queue cannot be ordered against
+/// the horizon at all, so it takes the same fail-closed answer.
+#[tokio::test]
+async fn pull_returns_410_for_an_unparseable_anchor_when_the_queue_is_empty() {
+    let state = SyncState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        snapshot_cache: SnapshotCache::new(),
+        rate_limiter: RateLimiterState::new(),
+        pg: None,
+        skip_push_validation: false,
+        tenant_count_cache: TenantCountCache::default(),
+    };
+    let app = test_router_with_state(state);
+
+    let req = authed_post(
+        "/api/sync/pull",
+        r#"{"since":"not-a-timestamp"}"#,
+        Some("default"),
+    );
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::GONE);
 }
 
 #[tokio::test]
 async fn pull_rejects_malformed_json() {
     let app = test_router();
-    let token = test_token(None);
+    let token = test_token(Some("default"));
     let req = Request::builder()
         .method("POST")
         .uri("/api/sync/pull")
@@ -2964,7 +3115,7 @@ async fn pg_integration_push_returns_500_when_pool_exhausted() {
     let body = format!(
         r#"[{{"id":"{id}","action":"create","payload":"{{}}","status":"pending","retry_count":0,"last_error":null,"created_at":"2026-01-01T00:00:00Z","synced_at":null}}]"#
     );
-    let req = authed_post("/api/sync/push", &body, None);
+    let req = authed_post("/api/sync/push", &body, Some("default"));
 
     // Guard with 15s: a regression that removes the 5s wait_timeout
     // fails the test instead of hanging the whole suite.
@@ -3001,7 +3152,7 @@ async fn pg_integration_pool_recovers_after_exhaustion() {
         let body = format!(
             r#"[{{"id":"{id}","action":"create","payload":"{{}}","status":"pending","retry_count":0,"last_error":null,"created_at":"2026-01-01T00:00:00Z","synced_at":null}}]"#
         );
-        let req = authed_post("/api/sync/push", &body, None);
+        let req = authed_post("/api/sync/push", &body, Some("default"));
         let resp =
             tokio::time::timeout(std::time::Duration::from_secs(15), app.clone().oneshot(req))
                 .await
@@ -3015,7 +3166,7 @@ async fn pg_integration_pool_recovers_after_exhaustion() {
     let body = format!(
         r#"[{{"id":"{id}","action":"create","payload":"{{}}","status":"pending","retry_count":0,"last_error":null,"created_at":"2026-01-01T00:00:00Z","synced_at":null}}]"#
     );
-    let req = authed_post("/api/sync/push", &body, None);
+    let req = authed_post("/api/sync/push", &body, Some("default"));
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(
         resp.status(),

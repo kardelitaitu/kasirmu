@@ -120,6 +120,72 @@ async fn sale(
     (status, id)
 }
 
+/// A token minted with NO `tenant_id` claim, hitting a tenant-scoped read on a
+/// surface that never declared itself single-tenant.
+///
+/// CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01. Every reader in this crate did
+/// `claims.tenant_id.as_deref().unwrap_or("default")`, so an unscoped token read and
+/// wrote the literal `default` tenant's data — ABSENT scope became GRANTED scope,
+/// and `routes/terminals.rs` lets anyone register `"default"` as an ordinary tenant
+/// id. The embedded (local) surface is exempt ON PURPOSE: it declares itself with
+/// `SingleTenantSurface`, so absent really does mean "the one store".
+#[tokio::test]
+async fn a_tenantless_token_is_refused_by_a_multi_tenant_surface() {
+    let ctx = ctx();
+    let req = Request::builder()
+        .uri("/api/v1/products")
+        .header("authorization", format!("Bearer {}", token(None)))
+        .body(Body::empty())
+        .unwrap();
+    let res = ctx.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::FORBIDDEN,
+        "an unscoped token must not be promoted to the `default` tenant"
+    );
+    let body: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes())
+        .unwrap_or(Value::Null);
+    assert_eq!(body["error"], "tenant_claim_required");
+}
+
+#[tokio::test]
+async fn a_scoped_token_still_reads_on_a_multi_tenant_surface() {
+    let ctx = ctx();
+    let req = Request::builder()
+        .uri("/api/v1/products")
+        .header("authorization", format!("Bearer {}", token(Some(TENANT_A))))
+        .body(Body::empty())
+        .unwrap();
+    let res = ctx.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_tenantless_token_still_reads_on_a_single_tenant_surface() {
+    // The embedded surface marks every request with `SingleTenantSurface` (the same
+    // layering `kasirmu-local-api` installs), and there absent means the one store.
+    use crate::routes::tokens::SingleTenantSurface;
+    use axum::middleware;
+    let state = AppState::test(kasirmu_core::migrations::fresh_db());
+    let app = router(state).layer(middleware::from_fn(
+        |mut req: Request<Body>, next: middleware::Next| async move {
+            req.extensions_mut().insert(SingleTenantSurface);
+            next.run(req).await
+        },
+    ));
+    let req = Request::builder()
+        .uri("/api/v1/products")
+        .header("authorization", format!("Bearer {}", token(None)))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "the embedded surface keeps working with its long-standing tenantless token"
+    );
+}
+
 async fn get_sale(app: &axum::Router, tenant: &str, id: &str) -> (StatusCode, Value) {
     let res = app
         .clone()
@@ -248,5 +314,137 @@ async fn a_sale_booked_by_one_tenant_cannot_be_transitioned_by_another() {
         again,
         StatusCode::OK,
         "and still cannot, after A acted on it"
+    );
+}
+
+/// The cloud door infers the sale currency from the FIRST line and relies on the
+/// cart to refuse a mixed basket. Nothing pinned that at the HTTP surface, so a
+/// future "infer once, trust the rest" edit could book a sale whose lines are in
+/// different currencies — the line totals would then be added as if they shared
+/// one unit. Refusal is `400 VALIDATION`, and no sale id is returned.
+#[tokio::test]
+async fn a_mixed_currency_basket_is_refused_at_the_cloud_door() {
+    let app_ctx = ctx();
+    let body = serde_json::json!({
+        "lines": [
+            { "sku": "SKU-USD", "qty": 1, "unit_price": { "minor_units": 100, "currency": "USD" } },
+            { "sku": "SKU-IDR", "qty": 1, "unit_price": { "minor_units": 200, "currency": "IDR" } }
+        ]
+    });
+
+    let res = app_ctx
+        .app
+        .clone()
+        .oneshot(post(
+            Some("tenant-a"),
+            Some("mixed-currency-key"),
+            &body,
+            "POST",
+            "/api/v1/sales",
+        ))
+        .await
+        .unwrap();
+    // 422, not 400: the cart reports `CurrencyMismatch`, and this surface maps
+    // that variant to UNPROCESSABLE_ENTITY (the 400 arm is `Validation`).
+    assert_eq!(
+        res.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a mixed-currency basket must be refused, not booked"
+    );
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    assert!(
+        json.get("id").is_none(),
+        "a refused sale must not return an id: got {json:?}"
+    );
+    // The refusal must be the CURRENCY rule, not a later product lookup: a
+    // same-currency basket with the same unknown SKUs is refused 404/422 for a
+    // different reason, so naming the unit is what makes this leg specific.
+    let text = serde_json::to_string(&json)
+        .unwrap_or_default()
+        .to_lowercase();
+    assert!(
+        text.contains("currency"),
+        "the refusal must name the currency mismatch: got {json:?}"
+    );
+}
+
+/// F08 (round 109): a non-positive qty is REFUSED at the door. Before this
+/// guard the value reached `CartLine::new`, whose `assert!(qty > 0)` panicked
+/// INSIDE the handler -- measured, qty 0 panicked at foundation/src/cart.rs:96,
+/// so a caller holding any valid token could turn one integer into a dropped
+/// connection and a server-side panic. Refusal is the same 422 the empty-basket
+/// and mixed-currency arms answer, and it must NOT create a sale.
+#[tokio::test]
+async fn a_non_positive_line_quantity_is_refused_at_the_cloud_door() {
+    let ctx = ctx();
+    for qty in [0_i64, -3] {
+        let body = serde_json::json!({
+            "lines": [ { "sku": "SKU-1", "qty": qty, "unit_price": { "minor_units": 100, "currency": "USD" } } ]
+        });
+        let res = ctx
+            .app
+            .clone()
+            .oneshot(post(
+                Some("org-a"),
+                Some("qty-key"),
+                &body,
+                "POST",
+                "/api/v1/sales",
+            ))
+            .await
+            .expect("the door must ANSWER a non-positive qty, not drop the connection");
+        assert_eq!(
+            res.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "qty {qty} must be refused with 422"
+        );
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        let text = serde_json::to_string(&json).unwrap_or_default();
+        assert!(
+            text.contains("quantity must be positive"),
+            "the refusal must name the rule, got {json:?}"
+        );
+        assert!(
+            json.get("id").is_none(),
+            "a refused sale must not return an id: got {json:?}"
+        );
+    }
+}
+
+/// F09 (round 110): the neighbour of the qty door — a NEGATIVE unit price is
+/// refused with a named rule, not stored. Measured before this pin: the store's
+/// negative-value rejection answers 400 "sale line total must be non-negative,
+/// got -100", which is the same boundary the core validators own; the door must
+/// keep answering a validation error (not 500 and not a created sale).
+#[tokio::test]
+async fn a_negative_unit_price_is_refused_at_the_cloud_door() {
+    let ctx = ctx();
+    let body = serde_json::json!({
+        "lines": [ { "sku": "SKU-1", "qty": 1, "unit_price": { "minor_units": -100, "currency": "USD" } } ]
+    });
+    let res = ctx
+        .app
+        .clone()
+        .oneshot(post(
+            Some("org-a"),
+            Some("neg-price-key"),
+            &body,
+            "POST",
+            "/api/v1/sales",
+        ))
+        .await
+        .expect("the door must answer a negative price, not drop the connection");
+    assert_eq!(
+        res.status(),
+        StatusCode::BAD_REQUEST,
+        "a negative unit price must be a 400 validation error"
+    );
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        text.contains("must be non-negative"),
+        "the refusal must name the rule, got {text}"
     );
 }

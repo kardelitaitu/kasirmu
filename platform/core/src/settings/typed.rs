@@ -21,16 +21,16 @@
 //!   local-API secret is exactly 64 lowercase hex characters (valid base64, decodes past
 //!   the 12 + 16 bar), so gating on shape would brick every existing install. The
 //!   exception is bounded by a POSITIVE test of the legacy shape (see the doc on
-//!   [`get_local_api_secret`] and its sibling [`decrypt_local_api_secret_or_legacy`]).
-//! - The two JSON-blob families — `smtp_config.password` (in [`Store::get_smtp_config`],
-//!   via [`crate::crypto::decrypt_smtp_at_rest`]) and the credential fields inside
-//!   `cloud_export_config` (in [`unseal_cloud_export_credentials`], via
-//!   [`crate::crypto::decrypt_cloud_export_secret`]) — use branch-tolerant decryptors with
+//!   `get_local_api_secret` and its sibling `decrypt_local_api_secret_or_legacy`).
+//! - The two JSON-blob families — `smtp_config.password` (in `Store::get_smtp_config`,
+//!   via `kasirmu_crypto::decrypt_smtp_at_rest`) and the credential fields inside
+//!   `cloud_export_config` (in `unseal_cloud_export_credentials`, via
+//!   `kasirmu_crypto::decrypt_cloud_export_secret`) — use branch-tolerant decryptors with
 //!   format-gated legacy passthrough, for the same reason.
 //!
 //! **The one gap worth naming — the machine-bound API key path.** The portable families
 //! above derive through the static/install master-key machinery; the machine-bound API key
-//! (`license.api_key`, decrypted via [`crate::crypto::decrypt_api_key`] with a machine id)
+//! (`license.api_key`, decrypted via `kasirmu_crypto::decrypt_api_key` with a machine id)
 //! is a different derivation. Its reads on the license path
 //! (`crates/kasirmu-bridge/src/license.rs`) use `unwrap_or_else(|e| { warn; value })`,
 //! which is the pre-upgrade passthrough shape — fail-open on a decrypt failure. That is
@@ -55,6 +55,24 @@
 use super::{Settings, keys};
 use crate::error::PlatformError;
 use rusqlite::Connection;
+
+/// The three states a stored LAN pre-shared key can be in.
+///
+/// `Unset` and `Unreadable` are NOT interchangeable. An absent key is a
+/// legitimately unauthenticated store LAN (`LanClientConfig.psk = None` dials
+/// in CLEARTEXT by documentation), while a key that exists and will not decrypt
+/// is a credential integrity failure that must stop a reader rather than let it
+/// fall back to cleartext.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LanPskState {
+    /// No key saved, or one that is blank: the LAN is unauthenticated on purpose.
+    Unset,
+    /// The key exists but could not be decrypted under any known derivation.
+    Unreadable,
+    /// A usable key, returned exactly as stored (never trimmed: a key with
+    /// significant surrounding space must still match the server's bytes).
+    Set(String),
+}
 
 impl Settings {
     /// Get the store display name.
@@ -351,10 +369,25 @@ impl Settings {
     }
 
     /// Get maximum credit limit in minor units (0 = no limit).
+    ///
+    /// # Errors
+    ///
+    /// `PlatformError::Internal` when the stored value is not an integer. It must NOT be
+    /// read as `0`: `0` is the value that means "no ceiling", so the silent fallback
+    /// (`CREDIT-LIMIT-UNREADABLE-MEANS-UNLIMITED-01`) turned one corrupt settings row into
+    /// unlimited credit for the whole store — silently, in the direction that extends
+    /// unsecured credit.
     pub fn get_credit_max_limit(conn: &Connection) -> Result<i64, PlatformError> {
-        Ok(Self::get(conn, keys::CREDIT_MAX_LIMIT)?
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0))
+        let Some(raw) = Self::get(conn, keys::CREDIT_MAX_LIMIT)? else {
+            return Ok(0);
+        };
+        raw.trim().parse::<i64>().map_err(|_| {
+            PlatformError::Internal(format!(
+                "setting '{}' holds {raw:?}, which is not an integer; refusing to read it as 0, \
+                 because 0 means no credit limit",
+                keys::CREDIT_MAX_LIMIT
+            ))
+        })
     }
 
     /// Set maximum credit limit in minor units.
@@ -724,6 +757,24 @@ impl Settings {
             decrypt_or_fail_closed(keys::LAN_SERVER_PSK, &v, kasirmu_crypto::decrypt_lan_psk)
         })
         .transpose()
+    }
+
+    /// Classify the stored LAN pre-shared key for a reader that must not
+    /// confuse a corrupt key with an absent one.
+    ///
+    /// [`Self::get_lan_server_psk`] already distinguishes the two - `Ok(None)`
+    /// for "never set", `Err` for "present but undecryptable" - but every reader
+    /// had to reproduce the distinction by hand, and two of them disagreed: the
+    /// desktop shell filtered with `!s.is_empty()` (whitespace counted as a key)
+    /// while the tablet filtered with `!s.trim().is_empty()` (whitespace counted
+    /// as none). One classifier, used by both, is the only way the two halves of
+    /// a LAN handshake can agree on whether a key exists at all.
+    pub fn lan_psk_state(conn: &Connection) -> LanPskState {
+        match Self::get_lan_server_psk(conn) {
+            Ok(Some(v)) if !v.trim().is_empty() => LanPskState::Set(v),
+            Ok(_) => LanPskState::Unset,
+            Err(_) => LanPskState::Unreadable,
+        }
     }
 
     /// Set the LAN server pre-shared key (transparently encrypted at rest).

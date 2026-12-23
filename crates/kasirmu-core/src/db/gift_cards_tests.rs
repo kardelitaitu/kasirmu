@@ -55,6 +55,59 @@ fn issue_gift_card_creates_card_and_transaction() {
 }
 
 #[test]
+fn top_up_on_an_expired_card_is_refused() {
+    // GIFT-CARD-TOPUP-IGNORES-EXPIRY-01: `redeem_gift_card` refuses a card past its
+    // expiry, but top-up did not look at `expiry_date` at all — so a top-up took the
+    // customer's money onto a card whose own redemption path would never release it.
+    let conn = fresh();
+    seed_user(&conn, "staff-1");
+    let s = store(&conn);
+    s.issue_gift_card(IssueGiftCardInput {
+        card_number: "GC-EXPIRED".into(),
+        initial_amount_minor: 5000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: Some("2020-01-01T00:00:00.000Z".into()),
+    })
+    .unwrap();
+
+    let err = s.top_up_gift_card("GC-EXPIRED", 1000, None).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "expiry_date",
+                ..
+            }
+        ),
+        "expected a validation refusal, got {err:?}"
+    );
+    // Nothing was credited.
+    let card = s.get_gift_card("GC-EXPIRED").unwrap().unwrap();
+    assert_eq!(card.current_balance_minor, 5000);
+}
+
+#[test]
+fn top_up_on_a_card_that_expires_later_still_works() {
+    let conn = fresh();
+    seed_user(&conn, "staff-1");
+    let s = store(&conn);
+    s.issue_gift_card(IssueGiftCardInput {
+        card_number: "GC-LATER".into(),
+        initial_amount_minor: 5000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: Some("2099-01-01T00:00:00.000Z".into()),
+    })
+    .unwrap();
+
+    let topped = s.top_up_gift_card("GC-LATER", 1000, None).unwrap();
+    assert_eq!(topped.card.current_balance_minor, 6000);
+}
+
+#[test]
 fn issue_gift_card_with_zero_amount_fails() {
     let conn = fresh();
     seed_user(&conn, "staff-1");
@@ -1267,4 +1320,74 @@ fn redeem_and_top_up_refuse_a_mismatched_currency() {
         .top_up_gift_card("GC-CUR-1", 10000, Some("KWD"))
         .expect("a matching currency must be accepted");
     assert_eq!(ok.card.current_balance_minor, 60000);
+}
+
+#[test]
+fn second_redemption_of_a_different_amount_on_the_same_sale_is_refused() {
+    let conn = fresh();
+    seed_user(&conn, "staff-1");
+    let card = store(&conn)
+        .issue_gift_card(IssueGiftCardInput {
+            card_number: "GC-AMT-1".into(),
+            initial_amount_minor: 1000,
+            currency: "USD".into(),
+            issued_to: None,
+            created_by: "staff-1".into(),
+            expiry_date: None,
+        })
+        .unwrap();
+    assert_eq!(card.card.current_balance_minor, 1000);
+
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at) \
+         VALUES ('sale-amt-1', 500, 'USD', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    let first = store(&conn)
+        .redeem_gift_card("GC-AMT-1", 200, "sale-amt-1", Some("USD"))
+        .unwrap();
+    assert_eq!(first.transaction.amount_minor, -200);
+    assert_eq!(first.card.current_balance_minor, 800);
+
+    // GIFT-CARD-REDEEM-AMOUNT-REPLAY-01: (card, sale) is single-use; a different
+    // amount must be REFUSED, not answered with the earlier transaction while the
+    // caller books a tender for money the card never gave up.
+    let err = store(&conn)
+        .redeem_gift_card("GC-AMT-1", 300, "sale-amt-1", Some("USD"))
+        .unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "amount_minor", "wrong field: {field}");
+            assert!(
+                message.contains("already redeemed") && message.contains("3.00"),
+                "message must name the conflict: {message}"
+            );
+        }
+        other => panic!("expected a Validation, got {other:?}"),
+    }
+
+    // Balance untouched by the refused call, and exactly one ledger row exists.
+    let balance = store(&conn).get_gift_card_balance("GC-AMT-1").unwrap();
+    assert_eq!(
+        balance.map(|b| b.0),
+        Some(800),
+        "a refused replay must not debit"
+    );
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM gift_card_transactions WHERE gift_card_id = (SELECT id FROM gift_cards WHERE card_number = 'GC-AMT-1') AND txn_type = 'redeem'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "a refused replay writes no ledger row");
+
+    // An exact replay (same amount) stays idempotent.
+    let replay = store(&conn)
+        .redeem_gift_card("GC-AMT-1", 200, "sale-amt-1", Some("USD"))
+        .unwrap();
+    assert_eq!(replay.transaction.id, first.transaction.id);
+    assert_eq!(replay.card.current_balance_minor, 800);
 }

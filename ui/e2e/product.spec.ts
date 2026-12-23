@@ -9,7 +9,8 @@ import { loginAs, selectWorkspace, WORKSPACES } from './helpers';
  *
  * Dev-mock returns 18 products (MOCK_PRODUCTS in tauri-api.ts).
  *
- * CSS contract (ProductManagementScreen.tsx):
+ * CSS contract (from the deleted `ProductManagementScreen.tsx`; the `.product-mgmt*` rules
+ * now live only in `ui/src/theme/components.css`, and no component renders them):
  *   .product-mgmt               — container
  *   .product-mgmt-table         — product table
  *   .product-mgmt-cell-sku      — SKU cell
@@ -28,10 +29,13 @@ test.describe('Product Management', () => {
   //
   // They drive `ProductManagementScreen`, which is ARCHIVED: `features/products/register.tsx:18-22`
   // says *"ARCHIVED: 'inventory' route ... no longer registered as a navigable route"*, and the
-  // ONLY import of that component anywhere in `ui/src` is its own unit test. The selectors below
-  // (`.product-mgmt`, `.product-mgmt-table`, `.product-mgmt-cell-sku`) survive in
-  // `VariantManagementScreen.tsx:170/207/261` — a CHILD of the archived page — so they resolve in
-  // the source and not in a running app.
+  // ONLY import of that component anywhere in `ui/src` is its own unit test. Both the page and
+  // its VariantManagementScreen child were then DELETED on 2026-10-25 — `dfce5752d` took
+  // ProductManagementScreen.tsx/.css and its 24-case test, `2078454cb` took
+  // VariantManagementScreen.tsx and its test — so the selectors below (`.product-mgmt`,
+  // `.product-mgmt-table`, `.product-mgmt-cell-sku`) no longer resolve in the source either:
+  // their only remaining home is the rule set in `ui/src/theme/components.css`. A running app
+  // cannot match them, and neither can a grep of the components.
   //
   // `selectWorkspace(page, WORKSPACES.INVENTORY)` lands on the warehouse workspace, which now
   // mounts `WarehouseScreen`. So `page.waitForSelector('.product-mgmt')` would time out rather

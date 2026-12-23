@@ -86,42 +86,94 @@ export type DecimalSeparator = 'dot' | 'comma' | 'none';
  * separators, as it does on paper, so the knob only diverges where an
  * exp-0 currency is rendered against a finer request — which is the cap below.
  */
+/**
+ * The symbol the PRINTED receipt puts in front of an amount.
+ *
+ * PREVIEW-CURRENCY-PREFIX-01: `formatPrice` used to prefix `${currency} `, so an SGD
+ * store previewed `SGD 35000.00` while the paper prints `$35.00`. This mirrors
+ * `currency_symbol` (kasirmu-hal/src/drivers/receipt.rs:403-421) arm for arm — the
+ * test `receiptPreviewPrintAgreement` reads that function's source and fails if the
+ * two tables drift. Note it is deliberately NOT `formatMoney`'s table (domain.ts:594):
+ * the printer maps SGD and HKD to `$`, and the preview's job is to match the paper.
+ *
+ * An unknown code falls back to the code itself, exactly as the printer does.
+ */
+export function receiptCurrencySymbol(currency: string | null | undefined): string {
+  switch ((currency ?? '').toUpperCase()) {
+    case 'USD':
+    case 'SGD':
+    case 'HKD':
+      return '$';
+    case 'EUR':
+      return '€';
+    case 'GBP':
+      return '£';
+    case 'JPY':
+      return '¥';
+    case 'IDR':
+      return 'Rp';
+    case 'MYR':
+      return 'RM';
+    case 'PHP':
+      return '₱';
+    case 'THB':
+      return '฿';
+    case 'KRW':
+      return '₩';
+    case 'BRL':
+      return 'R$';
+    default:
+      return (currency ?? '').toUpperCase();
+  }
+}
+
 export const formatPrice = (
-  amount: number,
+  amountMinor: number,
   showCurrency: boolean,
   currency: string,
   decimalSeparator: DecimalSeparator = 'dot',
   fractionDigits = 0,
   showThousandsSeparator = false,
 ): string => {
-  const negative = amount < 0;
-  const rawMajor = Math.abs(Math.trunc(amount)).toString();
-  const isIdr = (currency || 'IDR') === 'IDR';
+  const negative = amountMinor < 0;
+  // PREVIEW-CURRENCY-MAJOR-UNITS-01: the sample figures are MINOR units, exactly like
+  // every `Money` in the app and like the renderer's `format_money`
+  // (kasirmu-hal/src/drivers/receipt.rs:357), which divides by the currency exponent
+  // before printing. This function used to print the raw integer, so for an exp-0
+  // currency (IDR — the default screen) nothing looked wrong, while a USD/SGD store
+  // previewed `$ 35000` for a receipt that prints `$350.00`: a hundredfold error on
+  // every line of the document a merchant uses to check the paper.
+  // An empty code keeps the screen's long-standing IDR default (exp 0), the same
+  // fallback the prefix below uses.
+  const code = currency || 'IDR';
+  const exponent = minorUnitExponent(code);
+  const factor = 10 ** exponent;
+  const abs = Math.abs(Math.trunc(amountMinor));
+  const rawMajor = Math.trunc(abs / factor).toString();
+  const rawFrac = abs % factor;
+
   const sep = decimalSeparator === 'comma' ? ',' : '.';
   const thousandChar = sep === ',' ? '.' : ',';
   const major = showThousandsSeparator
     ? rawMajor.replace(/\B(?=(\d{3})+(?!\d))/g, thousandChar)
     : rawMajor;
   // The fraction is capped by the CURRENCY'S canonical exponent, because that is the
-  // only thing the printer can render. `format_money`
-  // (kasirmu-hal/src/drivers/receipt.rs:333-365) delegates the decimal math to
-  // `foundation::format_minor`, which uses the currency's exponent — IDR is exp-0, so
-  // it yields a bare major part and `frac` is None. The renderer then falls to its
-  // `(_, _)` arm and prints the major ALONE, whatever `decimal_separator` says.
+  // only thing the printer can render (receipt.rs:357-389 delegates the decimal math
+  // to `foundation::format_minor`). IDR is exp-0, so asking for 2 digits yields none —
+  // the preview used to render `Rp 1.500,00` while the paper printed `Rp 1500`.
   //
-  // Without this cap, a caller passing `showDecimals ? 2 : 0` (as
-  // `RestaurantReceiptsScreen.tsx` does) made the IDR preview render
-  // `Rp 1.500,00` while the paper printed `Rp 1500`. The decimals knob is
-  // preview-only by construction: `ReceiptConfig` (receipt.rs:175-198) has no
-  // fraction-digits field, so no value for it can reach the printer. Verified
-  // 2026-10-13: the OTHER two knobs ARE on ReceiptConfig — `grouping` (:193,
-  // since D6) and `decimal_separator` (:181) — so only this one is preview-only,
-  // and the header above now says so instead of claiming a blanket symmetry.
-  const exponent = minorUnitExponent(currency);
-  const effectiveDigits = Math.min(fractionDigits, exponent);
-  const showFrac = decimalSeparator !== 'none' && effectiveDigits > 0;
-  const fraction = showFrac ? `${sep}${'0'.repeat(effectiveDigits)}` : '';
-  const prefix = showCurrency ? (isIdr ? 'Rp ' : `${currency || 'IDR'} `) : '';
+  // The EXPONENT decides, exactly as the renderer's does. `fractionDigits` is kept for
+  // signature compatibility but cannot shorten the fraction: a caller asking for 0 on
+  // a USD amount would otherwise print `$ 852` for $852.55 — a wrong number rather
+  // than a shorter one. The paper prints the cents whatever the preview toggle says,
+  // so the faithful choice is to print them too.
+  void fractionDigits;
+  const showsFraction = decimalSeparator !== 'none' && exponent > 0;
+  const fraction = showsFraction ? `${sep}${String(rawFrac).padStart(exponent, '0')}` : '';
+  // The paper prefixes the symbol and no space (`Rp109.000`); the preview keeps one
+  // space for legibility, which is the ONE difference this formatter still owns.
+  // An empty code keeps the screen's long-standing IDR default.
+  const prefix = showCurrency ? `${receiptCurrencySymbol(code)} ` : '';
   return `${negative ? '-' : ''}${prefix}${major}${fraction}`;
 };
 
@@ -148,50 +200,96 @@ export interface ReceiptPreviewResult {
   subtotal: number;
   tax: number;
   total: number;
-  /** Change from a fixed Rp 100.000 cash note. */
+  /**
+   * The fixed cash note the sample tenders (Rp 120.000).
+   *
+   * PREVIEW-SAMPLE-CASH-SPLIT-01: the screen printed its own literal
+   * `sampleCash = 100000` while this function tendered 120000, so the preview
+   * showed `Cash 100000` and `Change 11000` — a document whose own two numbers
+   * do not subtract to its change, and whose cash line is below its total. The
+   * note is part of the sample, so it is returned here and displayed from here.
+   */
+  cash: number;
+  /**
+   * Change from the fixed Rp 120.000 cash note.
+   *
+   * The sample used to tender Rp 100.000 against a Rp 109.000 bill, so every preview
+   * showed `Change Rp 0` — a document whose headline number says the customer
+   * underpaid. A preview exists to show what a COMPLETED sale prints; the tender is
+   * part of the sample, so it has to clear the total
+   * (PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01).
+   */
   change: number;
 }
 
 /**
  * Compute the thermal-preview sample totals.
  *
- * The three sample unit prices (35.000 / 16.000 / 42.000) are netted to
- * `100/(100+rate)` when tax is shown. Quantities (1 / 2 / 1) are then applied, so
- * `itemPrices` holds LINE TOTALS — exactly the convention the real receipt uses
- * (`completedSale.ts:132` and `:221` both compute `unit_price.minor_units * qty`).
- * The preview labels its rows by those same quantities, so a row reading `2x` now
- * carries twice the unit figure. subtotal is the rounded net sum, tax is derived
- * from the unrounded net subtotal and rounded per the rounding mode, and the grand
- * total is subtotal + tax. With tax hidden, gross prices are used and the subtotal
- * is the rounded gross line sum. Change is floored at zero.
+ * The three sample unit prices (35.000 / 16.000 / 42.000) carry quantities
+ * (1 / 2 / 1), so `itemPrices` holds LINE TOTALS — the convention the real
+ * receipt uses (`completedSale.ts:132`, `:221` both compute
+ * `unit_price.minor_units * qty`).
+ *
+ * With tax shown, each line's tax is extracted with the DB's own inclusive
+ * formula (`gross * bps / (10_000 + bps)`, `sales.rs:752-779`, rounded per the
+ * configured mode) and the displayed row is the net remainder — so
+ * `Σ rows + Σ tax` reproduces the gross total exactly at every rate, which is
+ * what the customer paid. With tax hidden, gross lines are shown and the total
+ * is their sum. Change is floored at zero.
  */
 export const computeReceiptPreview = ({
   taxRatePercent,
   showTax,
   taxRoundingMode,
 }: ReceiptPreviewInput): ReceiptPreviewResult => {
-  const taxMultiplier = showTax ? 100 / (100 + taxRatePercent) : 1;
   // The quantities the preview's own labels assert: 1x / 2x / 1x.
   const QUANTITIES: [number, number, number] = [1, 2, 1];
-  const item1Exact = 35000 * taxMultiplier * QUANTITIES[0];
-  const item2Exact = 16000 * taxMultiplier * QUANTITIES[1];
-  const item3Exact = 42000 * taxMultiplier * QUANTITIES[2];
-
-  const itemPrices: [number, number, number] = [
-    Math.round(item1Exact),
-    Math.round(item2Exact),
-    Math.round(item3Exact),
+  const GROSS_UNITS: [number, number, number] = [35000, 16000, 42000];
+  const grossLines: [number, number, number] = [
+    GROSS_UNITS[0] * QUANTITIES[0],
+    GROSS_UNITS[1] * QUANTITIES[1],
+    GROSS_UNITS[2] * QUANTITIES[2],
   ];
+  const grossTotal = grossLines[0] + grossLines[1] + grossLines[2];
 
-  const exactSubtotal = item1Exact + item2Exact + item3Exact;
-  const subtotal = Math.round(exactSubtotal);
-  const rawTax = showTax ? exactSubtotal * (taxRatePercent / 100) : 0;
-  const tax = taxRoundingMode === 'truncate' ? Math.floor(rawTax) : Math.round(rawTax);
-  const total = showTax ? subtotal + tax : subtotal;
-  const cash = 100000;
+  // PREVIEW-TOTAL-DRIFTS-FROM-GROSS-01: the tax is extracted PER LINE with the
+  // same formula the DB uses — `compute_line_tax(base, bps, inclusive=true)`
+  // = `base * bps / (10_000 + bps)` (kasirmu-core/src/db/sales.rs:752-779) — and
+  // the line's net is the remainder. Rounding the aggregate instead made
+  // `subtotal + tax` miss the gross total by a unit at 11% (98.199 + 10.802 =
+  // 109.001 for a 109.000 sale). Because every figure is derived from the same
+  // per-line split, `subtotal + tax` now always equals what the customer paid.
+  const bps = Math.round(taxRatePercent * 100);
+  const divisor = 10_000 + bps;
+  const extract = (gross: number): number => {
+    const numerator = gross * bps;
+    return taxRoundingMode === 'truncate'
+      ? Math.floor(numerator / divisor)
+      : Math.round(numerator / divisor);
+  };
+  const taxPerLine: [number, number, number] = [
+    extract(grossLines[0]),
+    extract(grossLines[1]),
+    extract(grossLines[2]),
+  ];
+  // Net rows are the displayed figures when tax is shown (the preview's
+  // documented inclusive mode, see docs/records/audits/two-samples-two-tax-modes.md).
+  const itemPrices: [number, number, number] = showTax
+    ? [
+        grossLines[0] - taxPerLine[0],
+        grossLines[1] - taxPerLine[1],
+        grossLines[2] - taxPerLine[2],
+      ]
+    : [grossLines[0], grossLines[1], grossLines[2]];
+  const subtotal = itemPrices.reduce((sum, price) => sum + price, 0);
+  const tax = showTax ? taxPerLine.reduce((sum, t) => sum + t, 0) : 0;
+  // Inclusive pricing never adds tax on top: the total IS the gross, and the
+  // tax line reports the part already inside it.
+  const total = showTax ? subtotal + tax : grossTotal;
+  const cash = 120000;
   const change = Math.max(0, cash - total);
 
-  return { itemPrices, subtotal, tax, total, change };
+  return { itemPrices, subtotal, tax, total, cash, change };
 };
 
 // ── Test Print Result Codes & Logic ────────────────────────────────

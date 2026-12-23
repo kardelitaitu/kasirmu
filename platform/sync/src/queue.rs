@@ -51,7 +51,8 @@ use appliers::{
     StockAdjustmentPayload, StockMovementPayload, VoidSalePayload, apply_refund_with_sale_in_tx,
     apply_sale_line_deduction_in_tx, apply_stock_adjustment_delta_in_tx, apply_void_sale_in_tx,
     credit_refund_effect_without_sale, envelope_deltas, insert_payment_in_tx,
-    payment_already_applied, refund_already_applied, remote_effect_key, remote_sync_admits,
+    payment_already_applied, record_refund_effect, refund_already_applied,
+    refund_effect_already_applied, remote_effect_key, remote_sync_admits,
     sale_completed_here_in_tx,
 };
 
@@ -320,6 +321,13 @@ impl SyncQueue {
             )?
         };
         if already {
+            // The effect was applied by an earlier delivery, so the mutation
+            // is skipped — but a skip with no receipt is re-delivered on every
+            // page forever. Record the DELIVERY (effect key `None`: the effect
+            // is already claimed by the row that made this one redundant, and
+            // the unique effect index would refuse a second claim anyway).
+            store.mark_remote_item_applied_in_tx(&tx, &item.id, &item.action)?;
+            store.clear_remote_failure_in_tx(&tx, &item.id)?;
             tx.commit()?;
             return Ok(ApplyOutcome::default());
         }
@@ -371,8 +379,11 @@ impl SyncQueue {
     ) -> Result<(), CoreError> {
         match item.action.as_str() {
             "complete_sale" => {
-                let payload: SalePayload = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid sale payload: {e}")))?;
+                let payload: SalePayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 // C3 (slice S4) SECONDARY guard: the origin column is absent on
                 // every row written before the schema slice and on any producer
                 // that did not stamp it, so the pre-transaction gate cannot see
@@ -406,11 +417,17 @@ impl SyncQueue {
                 }
             }
             "stock.adjusted" => {
-                let payload: Value = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid stock payload: {e}")))?;
+                let payload: Value =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 let apply_one = |value: Value| -> Result<(), CoreError> {
-                    let sub: StockAdjustmentPayload = serde_json::from_value(value)
-                        .map_err(|e| CoreError::Internal(format!("invalid stock payload: {e}")))?;
+                    let sub: StockAdjustmentPayload =
+                        serde_json::from_value(value).map_err(|e| CoreError::Validation {
+                            field: "payload",
+                            message: format!("invalid pull payload: {e}"),
+                        })?;
                     apply_stock_adjustment_delta_in_tx(tx, &sub)?;
                     Ok(())
                 };
@@ -419,8 +436,11 @@ impl SyncQueue {
                 }
             }
             "product.created" => {
-                let payload: Value = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid product payload: {e}")))?;
+                let payload: Value =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 let sku = payload["sku"].as_str().unwrap_or("");
                 let name = payload["name"].as_str().unwrap_or("");
                 let price_minor = payload["price_minor"].as_i64().unwrap_or(-1);
@@ -429,7 +449,10 @@ impl SyncQueue {
                     currency
                         .parse()
                         .map_err(|e: kasirmu_core::money::InvalidCurrencyCode| {
-                            CoreError::Internal(format!("invalid currency in sync payload: {e}"))
+                            CoreError::Validation {
+                                field: "payload",
+                                message: format!("invalid pull payload: {e}"),
+                            }
                         })?;
                 let initial_stock = payload["initial_stock"].as_i64().unwrap_or(0);
                 // The `ProductCreated` domain event has no `product_type` field
@@ -455,26 +478,30 @@ impl SyncQueue {
                 )?;
             }
             "stock.movement" => {
-                let payload: Value = serde_json::from_str(&item.payload).map_err(|e| {
-                    CoreError::Internal(format!("invalid stock.movement payload: {e}"))
-                })?;
-                let apply_one = |value: &Value| -> Result<(), CoreError> {
-                    let m: StockMovementPayload =
-                        serde_json::from_value(value.clone()).map_err(|e| {
-                            CoreError::Internal(format!("invalid stock.movement payload: {e}"))
-                        })?;
-                    Store::new(tx).insert_stock_movement_in_tx(
-                        tx,
-                        &m.id,
-                        &m.item_id,
-                        m.delta,
-                        m.reason.as_deref(),
-                        m.source_terminal_id.as_deref(),
-                        m.source_user_id.as_deref(),
-                        &m.store_id,
-                        &m.created_at,
-                    )
-                };
+                let payload: Value =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
+                let apply_one =
+                    |value: &Value| -> Result<(), CoreError> {
+                        let m: StockMovementPayload = serde_json::from_value(value.clone())
+                            .map_err(|e| CoreError::Validation {
+                                field: "payload",
+                                message: format!("invalid pull payload: {e}"),
+                            })?;
+                        Store::new(tx).insert_stock_movement_in_tx(
+                            tx,
+                            &m.id,
+                            &m.item_id,
+                            m.delta,
+                            m.reason.as_deref(),
+                            m.source_terminal_id.as_deref(),
+                            m.source_user_id.as_deref(),
+                            &m.store_id,
+                            &m.created_at,
+                        )
+                    };
                 for delta in envelope_deltas(&payload) {
                     apply_one(&delta)?;
                 }
@@ -486,8 +513,11 @@ impl SyncQueue {
             // row still landed) and the change is still reported so the UI
             // refetches (matches `set_tracked`'s delta philosophy).
             "settings.update" | "settings.change" => {
-                let payload: SettingsUpdatePayload = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid settings payload: {e}")))?;
+                let payload: SettingsUpdatePayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 // The funnel accessor decides AND warns (key + policy label,
                 // never the value). A false return is a refusal — the row and its
                 // delta are both skipped and the batch continues; an Err is a SQL
@@ -515,15 +545,21 @@ impl SyncQueue {
             // pending forever. `finalize_sale` is idempotent (only
             // transitions status='pending' → 'completed').
             "finalize_sale" => {
-                let payload: FinalizeSalePayload = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid finalize payload: {e}")))?;
+                let payload: FinalizeSalePayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 Store::finalize_sale_in_tx(tx, &payload.sale_id)?;
             }
             // C4 (slice S1): a refund recorded on another terminal. Idempotent
             // on the refund's OWN durable row, never on the queue receipt.
             "refund_sale" => {
-                let payload: RefundPayload = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid refund payload: {e}")))?;
+                let payload: RefundPayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 if refund_already_applied(tx, &payload.id)? {
                     return Ok(());
                 }
@@ -540,7 +576,21 @@ impl SyncQueue {
                     // sales row for it. The EFFECT still applies, and the item
                     // is consumed rather than dead-lettered — an absent sale is
                     // a topology fact, not a malformed payload.
+                    //
+                    // REFUND-ABSENT-SALE-REPLAY-01: the `refund_already_applied`
+                    // probe above gates on the refunds ROW, and this branch
+                    // writes none — so without its own receipt a re-delivery
+                    // (a crash between apply and `mark_synced`, or the cloud
+                    // re-sending the page) credited the stock AGAIN. Measured:
+                    // qty 2 → 4 on the second apply, refunds untouched. The C3
+                    // effect ledger is the record this branch owes: keyed by the
+                    // refund, not the item, because a retry of the same refund
+                    // is a second effect the ledger must refuse.
+                    if refund_effect_already_applied(tx, &payload.id)? {
+                        return Ok(());
+                    }
                     credit_refund_effect_without_sale(tx, &payload)?;
+                    record_refund_effect(tx, &item.id, &payload.id)?;
                 }
             }
             // C4 (slice S1): a void recorded on another terminal. The status
@@ -548,14 +598,20 @@ impl SyncQueue {
             // disambiguated so a benign replay and a genuine conflict are not
             // the same outcome.
             "void_sale" => {
-                let payload: VoidSalePayload = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid void payload: {e}")))?;
+                let payload: VoidSalePayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 apply_void_sale_in_tx(tx, &payload)?;
             }
             // C4 (slice S1): a tender recorded on another terminal.
             "payment.recorded" => {
-                let payload: PaymentPayload = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid payment payload: {e}")))?;
+                let payload: PaymentPayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 if payment_already_applied(tx, &payload)? {
                     return Ok(());
                 }
@@ -572,10 +628,16 @@ impl SyncQueue {
                 // no loyalty, and this arm must never fabricate a sales row.
             }
             _ => {
-                return Err(CoreError::Internal(format!(
-                    "unsupported remote sync action: {}",
-                    item.action
-                )));
+                // A permanent refusal, not a transient one: no replay of an
+                // action this build does not implement will ever succeed, so
+                // it belongs on the first-failure budget like the malformed
+                // payloads above. As `Internal` it burned all three attempts
+                // before quarantining the exact items the failure-site comment
+                // promises are quarantined immediately.
+                return Err(CoreError::Validation {
+                    field: "action",
+                    message: format!("unsupported remote sync action: {}", item.action),
+                });
             }
         }
         Ok(())
@@ -594,8 +656,11 @@ impl SyncQueue {
         match item.action.as_str() {
             // A sale completed on another terminal — deduct stock.
             "complete_sale" => {
-                let payload: SalePayload = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid sale payload: {e}")))?;
+                let payload: SalePayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 for line in &payload.line_items {
                     store.adjust_stock(&line.sku, -line.qty)?;
                 }
@@ -611,11 +676,17 @@ impl SyncQueue {
             // winner must be prevented by the caller's replay ledger / queue
             // dedup (the daemon's sync_applied_items + mark-synced guards).
             "stock.adjusted" => {
-                let payload: Value = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid stock payload: {e}")))?;
+                let payload: Value =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 let apply_one = |value: Value| -> Result<(), CoreError> {
-                    let sub: StockAdjustmentPayload = serde_json::from_value(value)
-                        .map_err(|e| CoreError::Internal(format!("invalid stock payload: {e}")))?;
+                    let sub: StockAdjustmentPayload =
+                        serde_json::from_value(value).map_err(|e| CoreError::Validation {
+                            field: "payload",
+                            message: format!("invalid pull payload: {e}"),
+                        })?;
                     // Same dispatch as the atomic arm: both pull paths must
                     // land a delta identically, located or not. Each delta
                     // commits in its own rusqlite transaction.
@@ -639,7 +710,7 @@ impl SyncQueue {
             // "Non-production" is MEASURED, not inferred from the name. `apply_remote`
             // (this fn) has ZERO production callers — every production path goes
             // through `apply_remote_atomic` / `apply_remote_atomic_full`
-            // (`lib.rs:964`, `daemon_tick.rs:954`, `pg_daemon.rs:1153`), and this
+            // (`lib.rs:999`, `daemon_tick.rs:954`, `pg_daemon.rs:1153`), and this
             // function is reached only from `queue_tests.rs`. The LIVE
             // `product.created` arm above dispatches to
             // `create_product_if_absent_with_tx`, which probes with
@@ -670,8 +741,11 @@ impl SyncQueue {
             //     so the empty-string checks fire. The live arm's defaults all land
             //     on a REFUSAL; this arm's all land on a plausible product.
             "product.created" => {
-                let payload: serde_json::Value = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid product payload: {e}")))?;
+                let payload: serde_json::Value =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 let sku = payload["sku"].as_str().unwrap_or("");
                 let name = payload["name"].as_str().unwrap_or("Unknown");
                 let price_minor = payload["price_minor"].as_i64().unwrap_or(0);
@@ -680,7 +754,10 @@ impl SyncQueue {
                     currency
                         .parse()
                         .map_err(|e: kasirmu_core::money::InvalidCurrencyCode| {
-                            CoreError::Internal(format!("invalid currency in sync payload: {e}"))
+                            CoreError::Validation {
+                                field: "payload",
+                                message: format!("invalid pull payload: {e}"),
+                            }
                         })?;
                 if !sku.is_empty() && store.get_product(sku).ok().flatten().is_none() {
                     let price = kasirmu_core::Money {
@@ -709,25 +786,29 @@ impl SyncQueue {
             // accepts the SYNC-05 CRDT merge envelope (all rows inserted, including
             // a flattened re-merge's `extra` deltas).
             "stock.movement" => {
-                let payload: Value = serde_json::from_str(&item.payload).map_err(|e| {
-                    CoreError::Internal(format!("invalid stock.movement payload: {e}"))
-                })?;
-                let apply_one = |value: &Value| -> Result<(), CoreError> {
-                    let m: StockMovementPayload =
-                        serde_json::from_value(value.clone()).map_err(|e| {
-                            CoreError::Internal(format!("invalid stock.movement payload: {e}"))
-                        })?;
-                    store.insert_stock_movement(
-                        &m.id,
-                        &m.item_id,
-                        m.delta,
-                        m.reason.as_deref(),
-                        m.source_terminal_id.as_deref(),
-                        m.source_user_id.as_deref(),
-                        &m.store_id,
-                        &m.created_at,
-                    )
-                };
+                let payload: Value =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
+                let apply_one =
+                    |value: &Value| -> Result<(), CoreError> {
+                        let m: StockMovementPayload = serde_json::from_value(value.clone())
+                            .map_err(|e| CoreError::Validation {
+                                field: "payload",
+                                message: format!("invalid pull payload: {e}"),
+                            })?;
+                        store.insert_stock_movement(
+                            &m.id,
+                            &m.item_id,
+                            m.delta,
+                            m.reason.as_deref(),
+                            m.source_terminal_id.as_deref(),
+                            m.source_user_id.as_deref(),
+                            &m.store_id,
+                            &m.created_at,
+                        )
+                    };
                 for delta in envelope_deltas(&payload) {
                     apply_one(&delta)?;
                 }
@@ -736,8 +817,11 @@ impl SyncQueue {
             // SYNC-10 parity: the legacy (non-atomic) dispatcher applies
             // remote settings changes with the same row + delta semantics.
             "settings.update" | "settings.change" => {
-                let payload: SettingsUpdatePayload = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid settings payload: {e}")))?;
+                let payload: SettingsUpdatePayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 // Same accessor as the atomic arm, and the ONLY value write
                 // on this arm: a refusal returns false (the accessor warned,
                 // nothing was written) and the early return consumes the item
@@ -772,8 +856,11 @@ impl SyncQueue {
             // Stripe/Square webhook) — finalize the pending sale locally.
             // Idempotent: only transitions status='pending' → 'completed'.
             "finalize_sale" => {
-                let payload: FinalizeSalePayload = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid finalize payload: {e}")))?;
+                let payload: FinalizeSalePayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 store.finalize_sale(&payload.sale_id)?;
                 Ok(())
             }
@@ -782,8 +869,11 @@ impl SyncQueue {
             // The caller's connection is used directly - the legacy path owns
             // no transaction and must not open one here.
             "refund_sale" => {
-                let payload: RefundPayload = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid refund payload: {e}")))?;
+                let payload: RefundPayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 let already: i64 = store.conn().query_row(
                     "SELECT EXISTS(SELECT 1 FROM refunds WHERE id = ?1)",
                     rusqlite::params![payload.id],
@@ -801,22 +891,36 @@ impl SyncQueue {
                 if sale_present {
                     apply_refund_with_sale_in_tx(&tx, &payload)?;
                 } else {
+                    // Same receipt as the atomic arm; see REFUND-ABSENT-SALE-
+                    // REPLAY-01 there. The legacy dispatcher opens its own
+                    // transaction, so the probe and the receipt are in it.
+                    if refund_effect_already_applied(&tx, &payload.id)? {
+                        tx.commit()?;
+                        return Ok(());
+                    }
                     credit_refund_effect_without_sale(&tx, &payload)?;
+                    record_refund_effect(&tx, &item.id, &payload.id)?;
                 }
                 tx.commit()?;
                 Ok(())
             }
             "void_sale" => {
-                let payload: VoidSalePayload = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid void payload: {e}")))?;
+                let payload: VoidSalePayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 let tx = store.conn().unchecked_transaction()?;
                 apply_void_sale_in_tx(&tx, &payload)?;
                 tx.commit()?;
                 Ok(())
             }
             "payment.recorded" => {
-                let payload: PaymentPayload = serde_json::from_str(&item.payload)
-                    .map_err(|e| CoreError::Internal(format!("invalid payment payload: {e}")))?;
+                let payload: PaymentPayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
                 if payment_already_applied(store.conn(), &payload)? {
                     return Ok(());
                 }

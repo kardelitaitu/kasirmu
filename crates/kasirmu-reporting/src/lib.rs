@@ -1,6 +1,4 @@
 /*
-last audited (date unknown) by DSH-Agent
-crate: kasirmu-reporting | status: SAFE | lint: CLEAN
 findings: 0 unsafe blocks. 12 production .expect() calls in metrics.rs — all prometheus metric registration with literal static opts (documented-invariant: fresh construction + registration cannot fail at runtime; standard prometheus pattern). Parameterized SQL queries, integer minor units throughout. No defects found.
 NOTE 2026-09-30: the `metrics.rs` half of that finding is now HISTORICAL — the module was retired on
 2026-09-30 (checklist C29, decision D13). `default = []` and `metrics = ["dep:prometheus"]` were

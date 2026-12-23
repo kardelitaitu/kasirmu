@@ -192,6 +192,235 @@ fn kasirpkg_export_still_carries_ordinary_settings() {
 
 // ── ingress: `kasir import` ────────────────────────────────────────
 
+/// The package import runs the settlement validators, so a sale whose
+/// tender-currency triple is incoherent is refused — and the refusal names the
+/// SALE, not only the field, because that is the row an operator has to repair.
+///
+/// Standing: fail closed on money. A pre-2026-12-23 package (or another tool's
+/// export) that carries such a triple will not import until it is fixed; that is
+/// the intended trade against importing a wrong base amount into month-end sums.
+#[test]
+fn kasirpkg_import_refuses_a_sale_with_an_incoherent_tender_triple() {
+    let conn = import_target_db();
+    let usd: kasirmu_core::Currency = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-incoherent".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        line_count: 0,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(100),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: Vec::new(),
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: Some("EUR".into()),
+        base_total_minor: Some(1),
+        tender_rate_millionths: Some(1_000_000),
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("an incoherent tender triple must refuse the import");
+    let message = format!("{err:#}");
+    assert!(
+        message.contains("sale-incoherent") && message.contains("base_total_minor"),
+        "the refusal must name the sale and the field: got {message}"
+    );
+    let imported: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(imported, 0, "the refused sale must not be half-written");
+}
+
+/// F09 (round 112): the package import is the OTHER import door named in the
+/// MONEY-07 comment, and it deserializes `Sale` rows straight from the package
+/// (`kasirpkg.rs` `decode_import_row`), bypassing `CartLine`'s assert. A
+/// package carrying a zero-quantity sale line must be REFUSED by the sale
+/// validators with a message naming the sale and the field -- before the fix it
+/// reached the storage CHECK and the operator saw a bare constraint error.
+#[test]
+fn kasirpkg_import_refuses_a_sale_with_a_zero_quantity_line() {
+    let conn = import_target_db();
+    let usd: kasirmu_core::Currency = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-zero-qty".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(0),
+        line_count: 1,
+        currency: usd,
+        payment_method: None,
+        tendered_minor: None,
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![kasirmu_core::SaleLine {
+            id: "line-zero".to_owned(),
+            sale_id: "sale-zero-qty".to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 0,
+            unit_price: money(100),
+            line_total: money(0),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: None,
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(0),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("a zero-quantity sale line must refuse the import");
+    let message = format!("{err:#}");
+    // The VALIDATION text, not merely "qty": the storage CHECK
+    // ("CHECK constraint failed: qty > 0") also contains "qty", so an assertion
+    // on the word alone passed against the very defect this pins (measured --
+    // the first version of this test was green with the boundary reverted).
+    assert!(
+        message.contains("sale-zero-qty")
+            && message.contains("sale line quantity must be positive, got 0"),
+        "the refusal must name the sale and the validation rule: got {message}"
+    );
+    let imported: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(imported, 0, "the refused sale must not be half-written");
+}
+
+/// F10 (round 113): the package header's `line_count` is not authoritative --
+/// the rows are. Before this reconciliation a package whose header claimed 5
+/// lines while carrying 1 imported a sale whose history row said 5 and whose
+/// detail showed 1 (the export-side sibling is CLI-EXPORT-SALES-LINES-01). The
+/// import must still SUCCEED (older packages carry the drift), and the stored
+/// count must match the rows written.
+#[test]
+fn kasirpkg_import_reconciles_a_line_count_that_disagrees_with_its_rows() {
+    let conn = import_target_db();
+    let usd: kasirmu_core::Currency = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-count-drift".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        // The lie: the header claims five items.
+        line_count: 5,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(100),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![kasirmu_core::SaleLine {
+            id: "line-only".to_owned(),
+            sale_id: "sale-count-drift".to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 1,
+            unit_price: money(100),
+            line_total: money(100),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: None,
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("a line-count disagreement must not refuse the import");
+
+    let stored: i64 = conn
+        .query_row(
+            "SELECT line_count FROM sales WHERE id = 'sale-count-drift'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sale_lines WHERE sale_id = 'sale-count-drift'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "exactly the carried line is written");
+    assert_eq!(
+        stored, rows,
+        "the stored line_count must match the rows the package actually carried"
+    );
+}
+
 #[test]
 fn kasirpkg_import_leaves_install_secrets_byte_identical() {
     // The half people forget. An older package still carries the source
@@ -758,6 +987,72 @@ fn kasirpkg_export_refuses_to_write_a_package_it_could_not_serialize() {
     // proving the check is a filter on failure, not a blanket refusal.
     assert!(export_arm(&[product_fixture("PRD-OK", "Tea", 500, None)], "products").is_ok());
     assert!(!path.exists(), "nothing may be left behind by a failed arm");
+}
+
+#[test]
+fn kasirpkg_export_refuses_unknown_types_instead_of_writing_an_empty_package() {
+    // The retired export treated `--types` as a pure membership filter: an
+    // unknown name matched no arm, wrote a package with every arm empty, and
+    // exited 0. A typo such as `--types product` therefore looked like a
+    // successful export of a store with no products.
+    let conn = seeded_source_db();
+    let (path, _dir) = temp_path("unknown-type");
+
+    let err = run_export_kasirpkg(&conn, path.to_str().unwrap(), "product", PWD)
+        .expect_err("an unknown --types name must refuse the export");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("product"),
+        "the error must name the unknown type: {rendered}"
+    );
+    assert!(
+        rendered.contains("products"),
+        "the error must list the accepted types: {rendered}"
+    );
+    assert!(
+        !path.exists(),
+        "a refused export must leave no package file behind"
+    );
+
+    // Mixed input is refused for the same reason: dropping the unknown half
+    // would silently write a partial package the caller did not ask for.
+    let err = run_export_kasirpkg(&conn, path.to_str().unwrap(), "products,bogus", PWD)
+        .expect_err("a known-by-unknown mix must refuse the export");
+    let rendered = format!("{err:#}");
+    assert!(rendered.contains("bogus"), "error must name it: {rendered}");
+    assert!(
+        !path.exists(),
+        "a refused export must leave no package file behind"
+    );
+
+    // CLI-EXPORT-DUPLICATE-TYPES-01: a repeated token is refused by name
+    // instead of being silently collapsed.
+    let err = run_export_kasirpkg(&conn, path.to_str().unwrap(), "products,products", PWD)
+        .expect_err("a duplicate --types name must refuse the export");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("duplicate") && rendered.contains("products"),
+        "error must name the duplicate: {rendered}"
+    );
+    assert!(
+        !path.exists(),
+        "a refused export must leave no package file behind"
+    );
+
+    // An empty or whitespace-only list selects nothing, which is not a valid
+    // export request either.
+    for empty in ["", "  "] {
+        let err = run_export_kasirpkg(&conn, path.to_str().unwrap(), empty, PWD)
+            .expect_err("an empty --types value must refuse the export");
+        assert!(
+            !format!("{err:#}").is_empty(),
+            "the refusal must carry a message"
+        );
+        assert!(
+            !path.exists(),
+            "a refused export must leave no package file behind"
+        );
+    }
 }
 
 /// One package payload for the import tests, every portable arm populated.
@@ -1661,4 +1956,488 @@ fn kasirpkg_import_names_the_missing_role_when_no_fallback_is_seeded() {
         0,
         "the refused import must roll back completely"
     );
+}
+
+// ── CLI-EXPORT-SELF-TARGET-01: export must not overwrite the store ───────
+
+/// A file-backed, migrated store with one seeded row, plus its temp-dir guard.
+fn file_backed_seeded_db(
+    tag: &str,
+) -> (
+    std::path::PathBuf,
+    Connection,
+    kasirmu_test_support::ScratchDir,
+) {
+    let dir = kasirmu_test_support::ScratchDir::new(&format!("kasirmu-cli-{tag}"));
+    let db_path = dir.path().join("live.db");
+    let mut conn = Connection::open(&db_path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    Settings::set(&conn, keys::STORE_NAME, "Warung Sedap").unwrap();
+    (db_path, conn, dir)
+}
+
+#[test]
+fn kasirpkg_export_refuses_to_write_over_the_live_database() {
+    // `kasir --db live.db export -o live.db --password …` wrote the encrypted
+    // package straight over the SQLite file, reported "exported to live.db
+    // (1125 bytes)" and exited 0. The store was destroyed and the next command
+    // failed with "file is not a database". The output guard must refuse before
+    // the store is read or a byte is written.
+    let (db_path, conn, _dir) = file_backed_seeded_db("export-self");
+    let before = std::fs::read(&db_path).unwrap();
+
+    let err = run_export_kasirpkg(&conn, db_path.to_str().unwrap(), "settings", PWD)
+        .expect_err("exporting over the live database must be refused");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.to_lowercase().contains("live database")
+            || rendered.to_lowercase().contains("same file"),
+        "the refusal must name the real cause: {rendered}"
+    );
+    assert_eq!(
+        std::fs::read(&db_path).unwrap(),
+        before,
+        "the live database must be byte-identical after the refusal"
+    );
+    // A relative alias of the same file must be refused too.
+    let alias = db_path
+        .parent()
+        .unwrap()
+        .join(".")
+        .join(db_path.file_name().unwrap());
+    let err = run_export_kasirpkg(&conn, alias.to_str().unwrap(), "settings", PWD)
+        .expect_err("an alias of the live database must be refused too");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.to_lowercase().contains("live database")
+            || rendered.to_lowercase().contains("same file"),
+        "{rendered}"
+    );
+    assert_eq!(std::fs::read(&db_path).unwrap(), before);
+}
+
+#[test]
+fn kasirpkg_export_refuses_to_write_over_a_sidecar_of_the_live_database() {
+    // CLI-EXPORT-SIDECAR-TARGET-01: `export -o live.db-wal` wrote the package
+    // over the WAL file. The command exited 0 and the next connection to the
+    // store failed with "disk I/O error". Both sidecars must be refused.
+    let (db_path, conn, _dir) = file_backed_seeded_db("export-sidecar");
+    let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    Settings::set(&conn, keys::STORE_NAME, "Warung Sedap").unwrap();
+    let wal = db_path.with_file_name(format!(
+        "{}-wal",
+        db_path.file_name().unwrap().to_string_lossy()
+    ));
+    if !wal.exists() {
+        std::fs::write(&wal, b"hot wal frames").unwrap();
+    }
+    let before = std::fs::read(&wal).unwrap();
+
+    for suffix in ["-wal", "-shm"] {
+        let path = db_path.with_file_name(format!(
+            "{}{suffix}",
+            db_path.file_name().unwrap().to_string_lossy()
+        ));
+        let err = run_export_kasirpkg(&conn, path.to_str().unwrap(), "settings", PWD)
+            .expect_err("exporting over a live database sidecar must be refused");
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("live database") || rendered.contains("sidecar"),
+            "the refusal must name the real cause: {rendered}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(&wal).unwrap(),
+        before,
+        "the live WAL sidecar must be untouched after the refusal"
+    );
+    // The store still reads.
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))
+        .unwrap();
+    assert!(n > 0);
+}
+
+// CLI-IMPORT-UNMIGRATED-STORE-01: importing into an empty SQLite file (or a
+// non-kasirmu SQLite file) passed the path guard — it exists as a file — and
+// then died with `no such table: categories` inside the transaction, while
+// `--dry-run` on the same store exited 0.
+
+#[test]
+fn kasirpkg_import_refuses_an_unmigrated_store_with_an_explicit_message() {
+    let (path, _dir) = package_for(&first_import_payload());
+    let target = kasirmu_test_support::tempdir();
+    let db_path = target.path().join("empty.db");
+    let conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch("CREATE TABLE unrelated (a INTEGER);")
+        .unwrap();
+
+    let tables_before: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("an unmigrated target must be refused before the transaction opens");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("not a migrated kasir.mu store") && rendered.contains("settings"),
+        "the refusal must name the missing schema: {rendered}"
+    );
+    assert!(
+        !rendered.contains("no such table"),
+        "the raw SQL error must not be the first thing the operator sees: {rendered}"
+    );
+    let tables_after: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        tables_before, tables_after,
+        "the refused import must write nothing"
+    );
+
+    // Dry-run still prints the package metadata and writes nothing: it reads
+    // the package, not the target schema.
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, true)
+        .expect("dry-run must stay a package read even against an unmigrated store");
+}
+
+// ── CLI-IMPORT-SALES-BEFORE-CUSTOMERS-01: the import arms ran Sales BEFORE
+//    Customers, but `sales.customer_id` is a foreign key to `customers(id)`.
+//    A package carrying a sale linked to a customer therefore died with
+//    `FOREIGN KEY constraint failed` even though the same package carried the
+//    customer — and the transaction rolled the whole import back.
+#[test]
+fn kasirpkg_import_applies_customers_before_sales_that_reference_them() {
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-1".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        line_count: 0,
+        currency: usd,
+        payment_method: None,
+        tendered_minor: None,
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: Vec::new(),
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: Some("cust-1".to_owned()),
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: Some(vec![
+            serde_json::to_value(customer_fixture(
+                "cust-1",
+                "Alice",
+                Some("alice@example.com"),
+            ))
+            .unwrap(),
+        ]),
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("a package with a sale linked to one of its own customers must import");
+
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales WHERE id = 'sale-1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sales, 1, "the sale must be present after import");
+    let customer: String = conn
+        .query_row(
+            "SELECT customer_id FROM sales WHERE id = 'sale-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(customer, "cust-1");
+}
+
+// ── CLI-EXPORT-SALES-LINES-01: `Store::list_sales()` returns headers with
+//    `lines: Vec::new()`, so the package exported every sale with an empty
+//    `lines` array while `line_count` still claimed the items — an import
+//    then produced a sale with no sale_lines rows.
+#[test]
+fn kasirpkg_export_carries_the_sale_lines_not_only_headers() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency)
+             VALUES ('p1','COFFEE','Coffee',350,'USD');
+         INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES ('sale-1','u1','completed',700,'cash','USD',2,700,0,
+                     '2026-12-22T11:00:00.000Z','2026-12-22T11:00:00.000Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+             VALUES ('l1','sale-1','COFFEE',1,350,350,'USD',1),
+                    ('l2','sale-1','COFFEE',1,350,350,'USD',2);",
+    )
+    .unwrap();
+    let (path, _dir) = temp_path("sale-lines");
+
+    run_export_kasirpkg(&conn, path.to_str().unwrap(), "sales", PWD).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let (_header, payload) = import_kasirpkg(&bytes, PWD).unwrap();
+    let sales = payload.sales.expect("sales arm present");
+    assert_eq!(sales.len(), 1);
+    let lines = sales[0]["lines"].as_array().expect("lines array present");
+    assert_eq!(lines.len(), 2, "the exported sale must carry its two lines");
+    assert_eq!(lines[0]["sku"], "COFFEE");
+    assert_eq!(lines[1]["line_position"], 2);
+}
+
+// ── CLI-IMPORT-SALE-TAX-RATE-FK-01: `sale_lines.tax_rate_id` is a FK to
+//    `tax_rates(id)` and tax rates are NOT an exported arm. A package from a
+//    store that applied a tax rate (e.g. tax-ppn-11) imported into a freshly
+//    migrated store (no tax_rates rows) died with `FOREIGN KEY constraint
+//    failed` and rolled the whole import back.
+#[test]
+fn kasirpkg_import_nulls_a_sale_line_tax_rate_the_target_store_lacks() {
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-tax".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(110),
+        line_count: 1,
+        currency: usd,
+        payment_method: None,
+        tendered_minor: None,
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![kasirmu_core::SaleLine {
+            id: "line-1".to_owned(),
+            sale_id: "sale-tax".to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 1,
+            unit_price: money(100),
+            line_total: money(100),
+            line_position: 1,
+            tax_amount: money(10),
+            tax_rate_id: Some("tax-ppn-11".to_owned()),
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(100),
+        tax_total: money(10),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+    conn.execute("DELETE FROM tax_rates", []).unwrap();
+
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("a sale line naming a missing tax rate must not abort the import");
+
+    let lines: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sale_lines WHERE sale_id = 'sale-tax'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(lines, 1, "the line must still be imported");
+    let rate: Option<String> = conn
+        .query_row(
+            "SELECT tax_rate_id FROM sale_lines WHERE sale_id = 'sale-tax'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(rate.is_none(), "the dangling tax_rate_id must be nulled");
+    let tax: i64 = conn
+        .query_row(
+            "SELECT tax_minor FROM sale_lines WHERE sale_id = 'sale-tax'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tax, 10, "the recorded tax amount must survive");
+}
+
+// ── CLI-IMPORT-SALE-CUSTOMER-FK-01: `sales.customer_id` is a FK to
+//    `customers(id)`. A `--types sales`-only package whose sale names a
+//    customer (the customer arm not included) imported into a store without
+//    that customer died with `FOREIGN KEY constraint failed`.
+#[test]
+fn kasirpkg_import_nulls_a_sale_customer_the_target_store_lacks() {
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-cust".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        line_count: 0,
+        currency: usd,
+        payment_method: Some("cash".to_owned()),
+        tendered_minor: None,
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: Vec::new(),
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: Some("cust-missing".to_owned()),
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("a sale naming a missing customer must not abort the import");
+
+    let (sales, customer): (i64, Option<String>) = conn
+        .query_row(
+            "SELECT COUNT(*), MAX(customer_id) FROM sales WHERE id = 'sale-cust'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(sales, 1, "the sale must still be imported");
+    assert!(
+        customer.is_none(),
+        "the dangling customer_id must be nulled, got {customer:?}"
+    );
+}
+
+// ── CLI-IMPORT-SKIPPED-SALES-COUNT-01: a re-import of an existing sale is
+//    skipped by the `SELECT 1 FROM sales WHERE id = ?` probe (existing sales
+//    are never updated), yet the summary still incremented `total` for it, so
+//    importing an all-existing 62-sale package printed "62 records written"
+//    while writing zero rows. The completion counter must not claim a skip.
+#[test]
+fn kasirpkg_import_counts_a_skipped_existing_sale_as_skipped_not_written() {
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-reimport".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        line_count: 0,
+        currency: usd,
+        payment_method: None,
+        tendered_minor: None,
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: Vec::new(),
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+
+    let first = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("first import of a new sale must succeed");
+    assert_eq!(first.records_written, 1, "the first import writes the sale");
+    assert_eq!(
+        first.sales_skipped, 0,
+        "nothing is skipped on the first import"
+    );
+
+    let second = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("re-import of an existing sale must succeed");
+    assert_eq!(
+        second.records_written, 0,
+        "a skipped existing sale must not be counted as a written record"
+    );
+    assert_eq!(
+        second.sales_skipped, 1,
+        "the skipped existing sale must be reported as skipped"
+    );
+    let sales: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sales WHERE id = 'sale-reimport'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sales, 1, "a re-import must not duplicate the sale");
 }

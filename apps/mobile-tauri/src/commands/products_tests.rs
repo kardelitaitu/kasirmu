@@ -342,3 +342,48 @@ fn page_window_never_returns_end_before_start() {
     assert_eq!(page_window(0, Some(3), Some(6)), (0, 0));
     assert_eq!(page_window(0, None, None), (0, 0));
 }
+
+#[test]
+fn list_products_fails_when_the_tax_rate_read_fails() {
+    let conn = fresh_conn();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+            ('p1', 'TEA', 'Green Tea', 275, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         DROP TABLE product_taxes;",
+    )
+    .unwrap();
+
+    // A failed tax-assignment batch read must not degrade into an empty
+    // `tax_rate_ids`: the checkout would price the item untaxed.
+    let err = run_list_products(&conn).expect_err("failed tax read must propagate");
+    let text = format!("{err:?}");
+    assert!(text.contains("product_taxes"), "unexpected error: {text}");
+}
+
+#[test]
+fn lookup_by_barcode_fails_when_the_tax_rate_read_fails() {
+    let conn = fresh_conn();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, barcode, created_at, updated_at) VALUES
+            ('p1', 'LATTE', 'Caffè Latte', 450, 'USD', '4901234567890', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         DROP TABLE product_taxes;",
+    )
+    .unwrap();
+
+    let err = run_lookup_by_barcode(&conn, "4901234567890")
+        .expect_err("failed tax read must propagate on lookup");
+    let text = format!("{err:?}");
+    assert!(text.contains("product_taxes"), "unexpected error: {text}");
+}
+
+#[test]
+fn serial_track_batch_fails_when_the_products_read_fails() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    conn.execute_batch("DROP TABLE products;").unwrap();
+
+    let err = run_get_product_track_serial_batch(&store, &["TRACKED".to_string()])
+        .expect_err("failed serial-flag read must propagate");
+    let text = format!("{err:?}");
+    assert!(text.contains("products"), "unexpected error: {text}");
+}

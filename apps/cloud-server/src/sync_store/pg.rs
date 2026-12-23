@@ -45,6 +45,38 @@ pub(super) async fn pg_push_batch_multirow(
         .await
         .map_err(|e| e.to_string())?;
 
+    // SYNC-PUSH-STALE-MARK-01: the delivery stamp is computed HERE, inside the
+    // transaction that stores the rows and behind a per-tenant advisory lock.
+    //
+    // `push_batch` already restamped the page from a mark it read in its own
+    // transaction (`super::SyncStore::restamp_for_delivery`). That read is a
+    // snapshot, and reading the mark inside this transaction alone would not
+    // close the gap either: at READ COMMITTED two transactions can both read the
+    // old MAX, and their INSERTs do not conflict on different ids. The advisory
+    // lock serialises pushes for one tenant, so the mark this statement
+    // restamps against is the last one any committed push left behind - a row
+    // stamped below a peer's cursor is exactly what the lock now prevents.
+    //
+    // `pg_advisory_xact_lock` is released at COMMIT/ROLLBACK, so a failed
+    // statement does not strand the tenant.
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&tenant_id],
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let in_tx_mark: Option<String> = tx
+        .query_opt(
+            "SELECT MAX(created_at) FROM offline_queue WHERE tenant_id = $1",
+            &[&tenant_id],
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .and_then(|row| row.get::<_, Option<String>>(0));
+    let items =
+        super::restamp_against_mark(items, in_tx_mark.as_deref(), super::delivery_ceiling());
+    let items = items.as_slice();
+
     let mut results = Vec::with_capacity(items.len());
 
     for chunk in items.chunks(MULTIROW_CHUNK) {
@@ -351,7 +383,12 @@ pub(super) async fn pg_snapshot_products(
             ("notes", "notes"),
             ("unit", "unit"),
         ] {
-            if let Ok(Some(v)) = row.try_get::<_, Option<String>>(*col) {
+            // Same rule as the SQLite arm: an unreadable optional column is a
+            // snapshot failure, not a silently omitted field.
+            if let Some(v) = row
+                .try_get::<_, Option<String>>(*col)
+                .map_err(|e| e.to_string())?
+            {
                 m.insert(key.to_string(), serde_json::Value::String(v));
             }
         }
@@ -369,7 +406,7 @@ pub(super) async fn pg_snapshot_tax_rates(
     let stmt = client
         .prepare_cached(
             "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at, \
-                    legal_entity_id, location_id, effective_from, effective_to \
+                    legal_entity_id, location_id, effective_from, effective_to, rounding_mode \
              FROM tax_rates WHERE tenant_id = $1",
         )
         .await
@@ -394,6 +431,10 @@ pub(super) async fn pg_snapshot_tax_rates(
                 "location_id": row.try_get::<_, Option<String>>("location_id").map_err(|e| e.to_string())?,
                 "effective_from": row.try_get::<_, Option<String>>("effective_from").map_err(|e| e.to_string())?,
                 "effective_to": row.try_get::<_, Option<String>>("effective_to").map_err(|e| e.to_string())?,
+                // Scope/window twins carry their comment in `sqlite.rs`; this
+                // column exists for the same reason (D64 (a)) and must not drift
+                // between the two backends.
+                "rounding_mode": row.try_get::<_, String>("rounding_mode").map_err(|e| e.to_string())?,
             }),
         );
     }

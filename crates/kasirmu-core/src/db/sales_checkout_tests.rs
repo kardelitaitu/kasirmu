@@ -325,6 +325,84 @@ fn credit_tender(amount_minor: i64, customer_name: Option<&str>) -> Vec<crate::P
     }]
 }
 
+/// CREDIT-LIMIT-ANONYMOUS-BYPASS-01. The outstanding-credit query matched on
+/// `s.customer_id` or the credit split's `gateway_reference`. With NEITHER set it
+/// matched no row at all, so `outstanding_minor` was 0 on every anonymous credit sale
+/// and a configured ceiling could be exceeded indefinitely — one sale at a time, each
+/// one individually under the limit.
+#[test]
+fn credit_checkout_applies_the_limit_to_anonymous_credit_sales() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "CREDIT-SKU-ANON");
+    crate::Settings::set_credit_enabled(&conn, true).unwrap();
+    crate::Settings::set_credit_max_limit(&conn, 5000).unwrap();
+
+    let complete = |total: i64| {
+        let mut sale = single_line_sale("CREDIT-SKU-ANON", Some("cashier-1"));
+        sale.total = price(total);
+        s.complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[],
+            &credit_tender(total, None),
+            "cashier-1",
+            None,
+            &[],
+            false,
+        )
+    };
+
+    complete(3000).expect("the first anonymous credit sale is within the ceiling");
+    let err = complete(3000).unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "credit_limit", "got: {message}");
+            assert!(message.contains("credit limit exceeded"), "got: {message}");
+        }
+        other => panic!("expected a credit_limit refusal, got {other:?}"),
+    }
+}
+
+/// CREDIT-LIMIT-UNREADABLE-MEANS-UNLIMITED-01. The typed getter parsed the stored value
+/// with `unwrap_or(0)`, and `0` is the value that means "no ceiling". A single corrupt
+/// settings row therefore removed the credit ceiling for the whole store — silently, and
+/// in the direction that extends credit.
+#[test]
+fn credit_checkout_refuses_when_the_stored_limit_cannot_be_read() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "CREDIT-SKU-CORRUPT");
+    crate::Settings::set_credit_enabled(&conn, true).unwrap();
+    crate::Settings::set_credit_max_limit(&conn, 5000).unwrap();
+    // A hand edit, a migration, or an import writes something that is not an integer.
+    conn.execute(
+        "UPDATE settings SET value = '5,000' WHERE key = 'credit.max_limit'",
+        [],
+    )
+    .unwrap();
+
+    let mut sale = single_line_sale("CREDIT-SKU-CORRUPT", Some("cashier-1"));
+    sale.total = price(9_000_000);
+    let err = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[],
+            &credit_tender(9_000_000, Some("Customer C")),
+            "cashier-1",
+            None,
+            &[],
+            false,
+        )
+        .unwrap_err();
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("credit.max_limit") || message.contains("credit limit"),
+        "an unreadable limit must refuse the sale, not lift the ceiling: got {message}"
+    );
+}
+
 #[test]
 fn credit_checkout_rejects_when_credit_facility_is_disabled() {
     let conn = fresh();
@@ -693,4 +771,485 @@ fn checkout_snapshots_bom_cost_for_recipe_product() {
         Some(1500),
         "sale line cost_minor must snapshot the BOM recipe cost of 1500"
     );
+}
+
+// ── CHECKOUT-BLIND-ON-LEGACY-STOCK-01: the availability read consulted
+//    `stock_summary` ONLY, while the product list COALESCEs onto legacy
+//    `inventory.qty` and the adjust path reads legacy-aware. A store whose
+//    stock lives in the legacy table therefore listed stock and refused to
+//    sell it. The demo seeder writes exactly that shape (inventory rows, no
+//    summary rows), so the state is one `kasir seed-demo` away.
+
+#[test]
+fn availability_sees_stock_that_only_the_legacy_table_holds() {
+    let conn = fresh();
+    let pid = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES (?1, 'LEGACY', 'Legacy', 1000, 'USD', 'retail')",
+        rusqlite::params![pid],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO inventory_locations (id, name, type) VALUES (?1, 'Default', 'store')",
+        rusqlite::params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+    // The legacy shape: an inventory row and NOTHING in stock_summary.
+    conn.execute(
+        "INSERT INTO inventory (product_id, qty, updated_at) VALUES (?1, 5, '2026-12-22T00:00:00.000Z')",
+        rusqlite::params![pid],
+    )
+    .unwrap();
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let loc = crate::inventory::LocationId::from(crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID);
+    let availability = stock_at_locations(&tx, &pid, &[loc]).unwrap();
+
+    assert_eq!(
+        availability[0].qty_available, 5,
+        "the availability read must see legacy inventory stock, or the till \
+         refuses a sale of stock the product list says the store owns"
+    );
+}
+
+// ── Exponent hardening on the settlement path. The UI's money-input sweep
+//    (ui/src/__tests__/domain-parse-money.test.ts) cannot reach this layer;
+//    a 3-exponent currency going through cart → sale → settlement → payments
+//    is where a hardcoded /100 would show up.
+
+#[test]
+fn a_three_exponent_currency_settles_in_its_own_minor_units() {
+    let conn = fresh();
+    let kwd: Currency = "KWD".parse().unwrap();
+    let pid = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES (?1, 'DINAR', 'Dinar', 1234, 'KWD', 'retail')",
+        rusqlite::params![pid],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO inventory_locations (id, name, type) VALUES (?1, 'Default', 'store')",
+        rusqlite::params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, 3)",
+        rusqlite::params![pid, crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+
+    let mut cart = Cart::new(kwd);
+    cart.add_line(CartLine::new(
+        Sku::new("DINAR"),
+        1,
+        Money {
+            minor_units: 1234,
+            currency: kwd,
+        },
+    ))
+    .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    sale.user_id = Some("cashier-1".to_owned());
+
+    let s = store(&conn);
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale,
+        None,
+        &[],
+        &[crate::PaymentSplitArg {
+            method: "cash".into(),
+            amount_minor: 1234,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        }],
+        "cashier-1",
+        None,
+        &[],
+        false,
+    )
+    .unwrap();
+
+    let stored = s.get_sale(&sale.id).unwrap().unwrap();
+    assert_eq!(
+        stored.total.minor_units, 1234,
+        "the sale total is 1.234 KWD"
+    );
+    assert_eq!(stored.total.currency, kwd);
+    assert_eq!(
+        foundation::money::format_minor(stored.total.minor_units, kwd),
+        "1.234",
+        "the display form of a 3-exponent total must keep three decimals"
+    );
+
+    let paid: i64 = conn
+        .query_row(
+            "SELECT SUM(amount_minor) FROM payments WHERE sale_id = ?1",
+            rusqlite::params![sale.id.as_str()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(paid, 1234, "the tender row must stay in KWD minor units");
+}
+
+// ── The production two-step lane, end to end. The legacy settlement door
+//    commits the sale as `pending` and the caller finalizes it; LOY-06 hangs
+//    the loyalty award and the customer's lifetime-spend accrual on that
+//    transition (`finalize_sale`). Nothing pinned the seam between the two:
+//    the door alone MUST accrue nothing (it returns a pending sale that a
+//    reaper could still void), and the finalize MUST accrue exactly once even
+//    when the caller retries.
+
+#[test]
+fn the_pending_then_finalize_lane_accrues_lifetime_spend_once() {
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    let loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    let usd: Currency = "USD".parse().unwrap();
+
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES ('ff-1', 'FF-1', 'Item', 1000, 'USD', 'retail');
+         INSERT INTO customers (id, name, notes, created_at, updated_at) \
+         VALUES ('ff-cust', 'Lane Customer', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('ff-1', ?1, 10)",
+        rusqlite::params![loc],
+    )
+    .unwrap();
+
+    let mut cart = Cart::new(usd);
+    cart.add_line(CartLine::new(
+        Sku::new("FF-1"),
+        2,
+        Money {
+            minor_units: 500,
+            currency: usd,
+        },
+    ))
+    .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    sale.customer_id = Some("ff-cust".into());
+    sale.user_id = Some("u1".into());
+
+    let res = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[crate::inventory::LocationId::from(loc)],
+            &[crate::PaymentSplitArg {
+                method: "cash".into(),
+                amount_minor: 1000,
+                gateway_reference: None,
+                gateway_status: None,
+                gateway_response: None,
+                idempotency_key: None,
+            }],
+            "u1",
+            Some("term-1"),
+            &[],
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        res.status,
+        SaleStatus::Pending,
+        "the settlement door hands back a pending sale for the caller to finalize"
+    );
+
+    let spent = || -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(total_spent_minor, 0) FROM customers WHERE id = 'ff-cust'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        spent(),
+        0,
+        "an unfinalized (still pending) sale must not accrue lifetime spend"
+    );
+
+    s.finalize_sale(&sale.id).unwrap();
+    assert_eq!(spent(), 1000, "finalize accrues the sale total");
+
+    // A retried finalize is a no-op: `WHERE status = 'pending'` matches nothing.
+    s.finalize_sale(&sale.id).unwrap();
+    assert_eq!(spent(), 1000, "a retried finalize must not double-accrue");
+}
+
+// ── LOYALTY-SPEND-NEGATIVE-BASE-01. `base_total_minor` is client-supplied and
+//    the server does not re-derive it; before this guard a negative value flew
+//    straight into `total_spent_minor + ?`, so one crafted checkout could run a
+//    customer's recorded spend DOWNWARD (or to zero) through the path whose only
+//    job is to add to it. Points were already floored (earn_points returns None
+//    for a non-positive award); spend was not. Pins the floor: a non-positive
+//    base is not believed, and the server-re-derived total is the basis instead.
+
+#[test]
+fn a_negative_client_base_total_cannot_reduce_lifetime_spend() {
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    let loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    let usd: Currency = "USD".parse().unwrap();
+
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES ('nb-1', 'NB-1', 'Item', 1000, 'USD', 'retail');
+         INSERT INTO customers (id, name, notes, created_at, updated_at) \
+         VALUES ('nb-cust', 'Neg Customer', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('nb-1', ?1, 10)",
+        rusqlite::params![loc],
+    )
+    .unwrap();
+
+    let mut cart = Cart::new(usd);
+    cart.add_line(CartLine::new(
+        Sku::new("NB-1"),
+        1,
+        Money {
+            minor_units: 1000,
+            currency: usd,
+        },
+    ))
+    .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    sale.customer_id = Some("nb-cust".into());
+    sale.user_id = Some("u1".into());
+    sale.base_total_minor = Some(-1000);
+
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale,
+        None,
+        &[crate::inventory::LocationId::from(loc)],
+        &[crate::PaymentSplitArg {
+            method: "cash".into(),
+            amount_minor: 1000,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        }],
+        "u1",
+        None,
+        &[],
+        false,
+    )
+    .expect("the door accepts the row; the value is bounded where it is used");
+    s.finalize_sale(&sale.id).unwrap();
+
+    let spent: i64 = conn
+        .query_row(
+            "SELECT COALESCE(total_spent_minor, 0) FROM customers WHERE id = 'nb-cust'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        spent, 1000,
+        "a negative base_total must not reduce lifetime spend: the sale total is the basis"
+    );
+    let earns: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM loyalty_transactions WHERE txn_type = 'earn'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        earns, 1,
+        "once the basis falls back to the sale total, the award is a normal positive earn"
+    );
+}
+
+// ── NEGATIVE-CHARGE-UNDERCHARGE-01. `tip_minor`/`service_charge_minor` are
+//    ADDED to the collectible total (`compute_sale_tax_for_location`) and are
+//    client-supplied on the checkout args. Before the guard a negative tip was
+//    a discount the cashier never granted: measured, a 1000-minor cart with
+//    tip -500 and service -300 settled at a stored total of 200. The doors now
+//    refuse the sign, and the tax step that turns it into a total refuses first.
+
+#[test]
+fn negative_surcharges_cannot_reduce_the_amount_collected() {
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    let loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    let usd: Currency = "USD".parse().unwrap();
+
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES ('nc-1', 'NC-1', 'Item', 1000, 'USD', 'retail');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('nc-1', ?1, 10)",
+        rusqlite::params![loc],
+    )
+    .unwrap();
+
+    let cart = || {
+        let mut cart = Cart::new(usd);
+        cart.add_line(CartLine::new(
+            Sku::new("NC-1"),
+            1,
+            Money {
+                minor_units: 1000,
+                currency: usd,
+            },
+        ))
+        .unwrap();
+        cart
+    };
+
+    // 1. The tax step (which ADDS the charges) refuses the sign.
+    let mut sale = Sale::from_cart(&cart()).unwrap();
+    sale.tip_minor = -500;
+    let err = s
+        .compute_sale_tax_for_location(&mut sale, &[], crate::tax_rate::RoundingMode::HalfUp, None)
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "tip_minor"),
+        "the tax step must refuse a negative tip, got {err:?}"
+    );
+
+    // 2. The settlement door refuses it as well, even when the split covers the
+    //    unadjusted cart total, and nothing is persisted or deducted.
+    let mut sale = Sale::from_cart(&cart()).unwrap();
+    sale.tip_minor = -500;
+    sale.service_charge_minor = -300;
+    let err = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[crate::inventory::LocationId::from(loc)],
+            &[crate::PaymentSplitArg {
+                method: "cash".into(),
+                amount_minor: 1000,
+                gateway_reference: None,
+                gateway_status: None,
+                gateway_response: None,
+                idempotency_key: None,
+            }],
+            "u1",
+            None,
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "tip_minor"),
+        "the settlement door must refuse a negative tip, got {err:?}"
+    );
+
+    let sales_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sales_rows, 0, "a refused sale persists no row");
+    let stock: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 'nc-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stock, 10, "a refused sale deducts no stock");
+
+    // 3. Discount percent is documented 0-100; outside the range is refused.
+    let mut sale = Sale::from_cart(&cart()).unwrap();
+    sale.discount_percent = 101;
+    let err = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[crate::inventory::LocationId::from(loc)],
+            &[crate::PaymentSplitArg {
+                method: "cash".into(),
+                amount_minor: 1000,
+                gateway_reference: None,
+                gateway_status: None,
+                gateway_response: None,
+                idempotency_key: None,
+            }],
+            "u1",
+            None,
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "discount_percent"),
+        "an out-of-range discount must be refused, got {err:?}"
+    );
+
+    // 4. A non-negative tip still settles (the guard is a sign check, not a ban).
+    let mut sale = Sale::from_cart(&cart()).unwrap();
+    sale.tip_minor = 500;
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale,
+        None,
+        &[crate::inventory::LocationId::from(loc)],
+        &[crate::PaymentSplitArg {
+            method: "cash".into(),
+            amount_minor: 1000,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        }],
+        "u1",
+        None,
+        &[],
+        false,
+    )
+    .expect("a positive tip must keep settling");
+}
+
+/// A tender cannot be negative, and the legacy `create_sale` door has said so all
+/// along (`validate_sale_money`, `crates/kasirmu-core/src/db/sales_crud.rs:83-91`).
+/// The two SETTLEMENT doors deliberately do not call that function — their own
+/// comment says so — and they called only `validate_sale_charges`, which checks
+/// tip/service/percent but NOT the tender. `sales.tendered_minor` has no CHECK
+/// (`20260813_init.sql:609`), so the value was stored verbatim: the receipt and
+/// history read back a negative tender, and the repair report has no way to tell
+/// it from a real one.
+#[test]
+fn settlement_refuses_a_negative_tendered_amount() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "NEG-TENDER-SKU");
+    let mut sale = single_line_sale("NEG-TENDER-SKU", Some("cashier-1"));
+    sale.tendered_minor = Some(-500);
+
+    let err = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[],
+            &tender(1000),
+            "cashier-1",
+            None,
+            &[],
+            false,
+        )
+        .expect_err("a negative tender must be refused");
+
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "tendered_minor"),
+        other => panic!("expected Validation{{field: tendered_minor}}, got {other:?}"),
+    }
+
+    // Refused before any row: the sale never happened and the stock was not touched.
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sales, 0, "a refused settlement writes no sale row");
 }

@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Filename infix of the pre-pull backup written by [`sync_pull_scoped`].
+/// Filename infix of the pre-pull backup written by [`crate::sync::sync_pull_scoped`].
 ///
 /// The full shape is `<db-stem>.sync-pull-<YYYYMMDDHHMMSS>.backup.db`: the
 /// database's own extension replaced by a timestamped marker. Both disposal
@@ -42,7 +42,7 @@ const PRE_PULL_BACKUPS_KEPT: usize = 1;
 ///
 /// The caller passes the `store` database, not the shell's main database,
 /// because that is the file being cloned: `/data/store-7.sqlite` yields
-/// `/data/store-7.sync-pull-<ts>.backup.db`. [`Path::set_extension`]
+/// `/data/store-7.sync-pull-<ts>.backup.db`. `Path::set_extension`
 /// replaces everything after the last dot, so the result is always a sibling of
 /// the database it was taken from — store DBs live in the same directory as the
 /// main one, which is why the pile has not moved.

@@ -55,6 +55,7 @@ use platform_core::settings::Settings as TrackedSettings;
 use platform_core::settings::is_manager_owned_key;
 use platform_core::settings::keys::{LAN_SERVER_PSK, LOCAL_API_SECRET, normalised_candidate};
 use platform_core::terminal_profile::TerminalProfile;
+use rusqlite::OptionalExtension;
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
@@ -309,13 +310,19 @@ pub async fn get_hardware_settings(
     // fell through to the file otherwise.
     {
         let conn = ctx.db.lock().await;
+        // **SETTINGS-HW-PROFILE-READ-FAILOPEN-01.** `.optional()?` instead of
+        // `.ok()`: "no row for this terminal" is the ABSENT case and legitimately
+        // falls through to the JSON seed; a query FAILURE (missing table, column
+        // mismatch, locked/corrupt DB) is not the same fact, and collapsing it
+        // with `.ok()` made a broken read look like a first run — re-seeding
+        // from a JSON/legacy source the row was meant to supersede. Propagate.
         let profile_json: Option<String> = conn
             .query_row(
                 "SELECT profile_json FROM hardware_profiles WHERE terminal_id = ?1",
                 rusqlite::params![&terminal_id],
                 |row| row.get(0),
             )
-            .ok();
+            .optional()?;
         if let Some(json) = profile_json {
             return match serde_json::from_str::<TerminalProfile>(&json) {
                 Ok(profile) => Ok(HardwareSettingsDto::from(profile)),
@@ -376,33 +383,45 @@ pub async fn get_hardware_settings(
             "failed to save migrated hardware settings to JSON — will retry"
         );
     }
-    if let Err(e) = conn.execute(
+    // Whether the canonical row landed gates the cleanup below: the JSON file is a
+    // convenience copy, not the authority (`hw_db_row_wins_over_json_file`), so a
+    // failed DB write means the migration did NOT happen.
+    let canonical_row_written = match conn.execute(
         "INSERT OR REPLACE INTO hardware_profiles (terminal_id, profile_json, schema_version, updated_at)
          VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
         rusqlite::params![&terminal_id, &json, profile.schema_version],
     ) {
-        tracing::warn!(
-            terminal_id = %terminal_id,
-            error = %e,
-            "failed to save migrated hardware settings to DB — will retry next read"
-        );
-    }
-
-    // Clean up old SQLite keys after successful migration.
-    let hw_keys = [
-        "printer.connection",
-        "printer.device_path",
-        "printer.paper_size",
-        "scanner.device_id",
-        "scanner.input_mode",
-    ];
-    for key in hw_keys {
-        if let Err(e) = Settings::remove(&conn, key) {
+        Ok(_) => true,
+        Err(e) => {
             tracing::warn!(
-                key,
+                terminal_id = %terminal_id,
                 error = %e,
-                "failed to remove orphaned SQLite hardware setting"
+                "failed to save migrated hardware settings to DB — will retry next read"
             );
+            false
+        }
+    };
+
+    // Clean up old SQLite keys after successful migration — gated on the row. The
+    // keys are the only copy of these settings; deleting them after a failed write
+    // reset the terminal's printer and scanner to defaults with a `warn!` as the
+    // only trace. Keeping them means the next read retries the migration.
+    if canonical_row_written {
+        let hw_keys = [
+            "printer.connection",
+            "printer.device_path",
+            "printer.paper_size",
+            "scanner.device_id",
+            "scanner.input_mode",
+        ];
+        for key in hw_keys {
+            if let Err(e) = Settings::remove(&conn, key) {
+                tracing::warn!(
+                    key,
+                    error = %e,
+                    "failed to remove orphaned SQLite hardware setting"
+                );
+            }
         }
     }
 
@@ -651,12 +670,56 @@ pub async fn settle_credit_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let tx = db.unchecked_transaction()?;
+    settle_credit_in_tx(&tx, sale_id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Settle a credit sale's tender row inside an open transaction.
+///
+/// SETTLE-CREDIT-SILENT-NOOP-01: the statement used to carry no status predicate and
+/// its row count was discarded, so an unknown sale, a sale with no credit tender, and
+/// a replay all answered "settled". The replay also MOVED `settled_at` forward, losing
+/// the time the credit was actually cleared — the round-143 last-write-wins shape on a
+/// payment record.
+///
+/// The three cases are now distinguishable and ordered:
+/// 1. the sale must exist (a typo or a foreign id is not a settlement);
+/// 2. it must carry a `credit` tender row (settling a cash sale records nothing);
+/// 3. the UPDATE only touches rows still unsettled, so a replay keeps the first
+///    timestamp and returns success without rewriting history.
+pub fn settle_credit_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+) -> Result<(), BridgeError> {
+    let sale_exists: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM sales WHERE id = ?1",
+        rusqlite::params![sale_id],
+        |row| row.get(0),
+    )?;
+    if sale_exists == 0 {
+        return Err(BridgeError::Invalid(format!(
+            "sale '{sale_id}' does not exist; nothing was settled"
+        )));
+    }
+
+    let credit_rows: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM payments WHERE sale_id = ?1 AND method = 'credit'",
+        rusqlite::params![sale_id],
+        |row| row.get(0),
+    )?;
+    if credit_rows == 0 {
+        return Err(BridgeError::Invalid(format!(
+            "sale '{sale_id}' has no credit tender to settle"
+        )));
+    }
+
     let now = chrono::Utc::now().to_rfc3339();
     tx.execute(
-        "UPDATE payments SET settled_at = ?1 WHERE sale_id = ?2 AND method = 'credit'",
+        "UPDATE payments SET settled_at = ?1
+         WHERE sale_id = ?2 AND method = 'credit' AND settled_at IS NULL",
         rusqlite::params![now, sale_id],
     )?;
-    tx.commit()?;
     Ok(())
 }
 

@@ -60,6 +60,20 @@ fn transport_strips_trailing_slash() {
     assert_eq!(transport.base_url, "http://localhost:3099");
 }
 
+/// A stored URL with surrounding whitespace (pasted, or saved before the
+/// storage boundary started trimming) used to reach `format!("{base}/api/...")`
+/// untouched: every request then failed to parse, so the daemon retried a
+/// malformed host forever while the Settings screen called it configured.
+#[test]
+fn transport_trims_surrounding_whitespace() {
+    let transport = SyncTransport::new("  http://localhost:3099  ", None);
+    assert_eq!(transport.base_url, "http://localhost:3099");
+    assert_eq!(
+        format!("{}/api/sync/push", transport.base_url),
+        "http://localhost:3099/api/sync/push"
+    );
+}
+
 #[test]
 fn transport_with_api_key() {
     let transport = SyncTransport::new("http://localhost:3099", Some("sk-test"));
@@ -82,6 +96,21 @@ fn parse_server_migrated_ignores_other_errors() {
     assert_eq!(super::parse_server_migrated(r#"{"error":"timeout"}"#), None);
     assert_eq!(super::parse_server_migrated(r#"{"status":"ok"}"#), None);
     assert_eq!(super::parse_server_migrated("not json"), None);
+}
+
+/// ADR #11: a redirect naming no server is not a redirect. Blank (or
+/// whitespace) `new_url` must not parse, or the caller persists "" as the sync
+/// server and the daemon silently stops syncing forever.
+#[test]
+fn parse_server_migrated_rejects_a_blank_new_url() {
+    assert_eq!(
+        super::parse_server_migrated(r#"{"error":"server_migrated","new_url":""}"#),
+        None
+    );
+    assert_eq!(
+        super::parse_server_migrated(r#"{"error":"server_migrated","new_url":"   "}"#),
+        None
+    );
 }
 
 #[test]

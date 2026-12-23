@@ -233,13 +233,22 @@ fn insufficient_scope() -> Response {
 /// - Claims with `permissions: Some(list)` → check the current
 ///   (method, path) against [`READ_KEY_MAP`]; if found, assert
 ///   `has_permission(key)`; if denied → 403 `insufficient_scope`.
-/// - Routes not in the map (sync, public, write-only) → pass through.
+/// - Routes not in the map (sync, public, write-only) → pass through. This arm is
+///   the one that fails open, so `read_tiers_tests::every_get_route_is_gated_or_
+///   explicitly_public` parses the router and fails when a GET is neither mapped nor
+///   on its reasoned public allowlist.
 #[allow(clippy::result_large_err)]
 pub async fn read_gate_middleware(req: Request, next: Next) -> Result<Response, Response> {
     // Claims inserted by auth_middleware — must be ordered after it.
     let Some(claims) = req.extensions().get::<ApiTokenClaims>() else {
-        // No claims → not authenticated. This should not happen if the
-        // middleware is ordered after auth_middleware, but handle gracefully.
+        // No claims means PUBLIC BY CONSTRUCTION, not a missing check: this
+        // middleware is layered after `auth_middleware`, which rejects a protected
+        // route with no (or a bad) token before this runs. The routes that reach
+        // here unclaimed are the ones auth deliberately lets through — health,
+        // openapi.json, the webhook receivers — and gating them on a read key would
+        // break them. What must NOT happen is a protected path arriving unclaimed;
+        // the auth layer owns that, and `every_get_route_is_gated_or_explicitly_
+        // public` keeps the map side honest (CLOUD-READ-GATE-FAILS-OPEN-01).
         return Ok(next.run(req).await);
     };
 

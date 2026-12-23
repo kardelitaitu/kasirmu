@@ -89,6 +89,7 @@ po-empty-filtered = No purchase orders with status "{ $status }".
 po-error-load = Failed to load purchase orders
 po-error-update = Failed to update purchase order
 po-error-receive = Failed to receive purchase order
+po-error-on-account-zero-total = This order's total is zero, so there is nothing to owe — receive it as a cash purchase instead
 
 suppliers-no-results = No suppliers match your search.
 suppliers-clear-search = Clear search
@@ -200,3 +201,6 @@ vendor-bills-error-writeoff-failed = Could not write off this vendor debt
 vendor-bills-error-create-failed = Could not record this vendor bill
 vendor-bills-title-writeoff = Write off debt?
 
+
+po-form-location-label = Receiving location
+po-form-location-default = Main location (default)

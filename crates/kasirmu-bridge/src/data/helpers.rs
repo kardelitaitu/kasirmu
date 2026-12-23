@@ -80,6 +80,83 @@ pub fn exportable_settings_rows(rows: Vec<(String, String)>) -> Vec<serde_json::
         .collect()
 }
 
+/// The arms a `.kasirpkg` export can carry, in package order.
+///
+/// One list, read twice: [`resolve_export_types`] filters it to decide which arms
+/// the command selects, and `data_types` in the wire result is built from it in
+/// exactly this order, so the reported order never depends on the caller's
+/// spelling. The wildcard `all` names no arm and is therefore not a member.
+pub(super) const EXPORT_ARMS: [&str; 6] = [
+    "products",
+    "categories",
+    "sales",
+    "customers",
+    "users",
+    "settings",
+];
+
+/// Resolve the `types` argument of an export (BRIDGE-EXPORT-TYPES-UNKNOWN-01).
+///
+/// `Ok(None)` is the wildcard — an absent argument, or one whose only token is
+/// `all`. `Ok(Some(arms))` is an explicit selection, canonically ordered by
+/// [`EXPORT_ARMS`] rather than by the caller's spelling.
+///
+/// A token that names no arm is an `Invalid` REFUSAL. The retired matcher was a
+/// per-arm `any(|t| t == name)`, so any token that named nothing simply matched
+/// nothing: the export omitted the collection the caller asked for, wrote a
+/// package that looked complete, and returned success beside it. The CLI twin
+/// refuses the same class in `crates/kasirmu-cli/src/commands/kasirpkg.rs`
+/// (CLI-EXPORT-TYPES-UNKNOWN-01, 2026-12-22); this is the bridge-scoped mirror
+/// that finding recorded as its follow-up.
+///
+/// The grammar matches the CLI's on purpose, so a caller can move between the two
+/// lanes: each element may carry a comma-separated list, and case plus
+/// surrounding whitespace are ignored. An empty token (`""`, or the tail of
+/// `"products,"`) is refused rather than skipped — skipping is precisely the
+/// silent-omission behaviour this function exists to remove.
+pub(super) fn resolve_export_types(types: &[String]) -> Result<Option<Vec<String>>, BridgeError> {
+    if types.is_empty() {
+        return Ok(None);
+    }
+    let mut tokens: Vec<String> = Vec::new();
+    for element in types {
+        for part in element.split(',') {
+            tokens.push(part.trim().to_ascii_lowercase());
+        }
+    }
+    // `all` is a wildcard only on its own, exactly as the CLI accepts it: mixed
+    // with named arms it names no arm, so it falls through to the refusal below
+    // instead of silently widening a request that also asked to narrow.
+    if tokens.len() == 1 && tokens[0] == "all" {
+        return Ok(None);
+    }
+    let unknown: Vec<&str> = tokens
+        .iter()
+        .filter(|token| !EXPORT_ARMS.contains(&token.as_str()))
+        .map(|token| {
+            if token.is_empty() {
+                "<empty>"
+            } else {
+                token.as_str()
+            }
+        })
+        .collect();
+    if !unknown.is_empty() {
+        return Err(BridgeError::Invalid(format!(
+            "unknown export type(s): {}; accepted types: all, {}",
+            unknown.join(", "),
+            EXPORT_ARMS.join(", ")
+        )));
+    }
+    Ok(Some(
+        EXPORT_ARMS
+            .iter()
+            .filter(|arm| tokens.iter().any(|token| token.as_str() == **arm))
+            .map(|arm| (*arm).to_string())
+            .collect(),
+    ))
+}
+
 /// The inclusive day window an export may be restricted to (BR-C3).
 ///
 /// Both ends are `NaiveDate`s, not the caller's strings, so the comparison in

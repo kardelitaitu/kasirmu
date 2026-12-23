@@ -733,16 +733,25 @@ describe('RestaurantReceiptsScreen — Font Size & Table Number Gating', () => {
     expect(screen.getByText('99091')).toBeInTheDocument();
     expect(screen.getByText('9909')).toBeInTheDocument();
     expect(screen.getByText('109000')).toBeInTheDocument();
-    expect(screen.getByText('0')).toBeInTheDocument();
+    // The sample tenders Rp 120.000 (PREVIEW-SAMPLE-CASH-BELOW-TOTAL-01): the
+    // cash row and the change row must subtract to each other, so `Cash 120000`
+    // and `Change 11000` — the old assertion expected the 100.000/0 pair that
+    // read as an underpaid document.
+    expect(screen.getByText('120000')).toBeInTheDocument();
+    expect(screen.getByText('11000')).toBeInTheDocument();
 
     // Switch to Truncate (Legacy)
     const truncateBtn = screen.getByRole('button', { name: 'Truncate (Legacy)' });
     await user.click(truncateBtn);
 
-    // In truncate mode:
-    // 99090.9090... * 0.10 = 9909.0909... -> floor = 9909 -> Total: 99091 + 9909 = 109000
+    // In truncate mode the extraction happens PER LINE, as the DB does it
+    // (`compute_line_tax` = `gross * bps / (10000 + bps)`, sales.rs:752-779):
+    // floor(35.000*1000/11000)=3181, floor(32.000*1000/11000)=2909,
+    // floor(42.000*1000/11000)=3818 -> tax 9.908 and net rows 31.819/29.091/38.182.
+    // Truncating the AGGREGATE instead (the old behaviour) said 9.909, which no
+    // per-line computation can produce and made subtotal + tax miss the gross.
     expect(screen.getByText('PB1/TAX (10%)')).toBeInTheDocument();
-    expect(screen.getByText('9909')).toBeInTheDocument();
+    expect(screen.getByText('9908')).toBeInTheDocument();
     expect(screen.getByText('109000')).toBeInTheDocument();
 
     // Switch back to Round Half Up

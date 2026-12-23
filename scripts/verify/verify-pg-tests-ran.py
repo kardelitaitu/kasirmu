@@ -99,18 +99,25 @@ ARM_RE = re.compile(r'eprintln!\s*\(\s*"[^"]*skip', re.IGNORECASE)
 # ARM_CRATES bounds the membership, and a partition that sums correctly can still
 # be walking a silently narrowed population.
 #
-# Measured baseline: 97 arms across 16 test files in 3 crates. Moved 64 -> 66 -> 68 -> 84 -> 88 -> 95 -> 97:
+# Measured baseline: 103 arms across 16 test files in 3 crates. Moved 64 -> 66 -> 68 -> 84 -> 88 -> 95 -> 97 -> 103:
 # +16 across cloud-server (quota detector, reconciliation, stock guard, trigger ports)
 # and platform-sync; +4 measured 2026-09-27; +7 measured 2026-10-22 (+4 in kasirmu-api/src/pg_tests.rs
 # to 19, plus email_pg and db_tests additions); +2 measured 2026-12-10, BOTH landing in the ONE
 # file it already counted (kasirmu-api/src/pg_tests.rs 19 -> 21, one arm apiece from d32121f0c
-# and 0df08b108, while every other arm file held its count exactly). The floor is NOT moved with
-# it: 97 received arms push the
+# and 0df08b108, while every other arm file held its count exactly); +6 measured 2026-12-22 on the
+# in-window tree -- case 3 of this self-test reported 103 and failed the pin at 97, which is the
+# signal working as designed. The membership channel stayed empty, so every extra arm sits in a
+# file the census already counted: the population grew in size, not in scope. The floor is NOT
+# moved with it: 103 received arms push the
 # census further above the floor, which is the direction this guard is meant to
 # tolerate, and re-raising the floor would erode the headroom that absorbs a
 # legitimate conversion.
+#
+# +5 measured 2026-12-23: the same 16 files grew (kasirmu-api/src/pg_tests.rs
+# 21 -> 23, plus single arms in the cloud-server and sync stores). Membership is
+# unchanged, so this is population size, not scope; the floor stays put.
 ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on drift
-ARM_BASELINE = 97  # measured 2026-12-10 -- see the census history above for where the +2 came from
+ARM_BASELINE = 108  # measured 2026-12-23 -- see the census history above for the +5
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
@@ -537,7 +544,7 @@ def grade(text: str, arms: int, per_file: dict[str, int], *, proven: bool,
         # have been captured with --nocapture is UNPROVABLE, and an earlier version
         # of this script printed a warning here and then exited 0 -- reproducing,
         # inside the tool built to catch it, the exact vacuous-green failure that
-        # `todo-refactor-cloud-sync-agents-1.md:64` was wrong about all evening.
+        # `.agents/reviews/done-todo-refactor-cloud-sync-agents-1.md:64` was wrong about all evening.
         print("FAIL  LOG: zero skip events, but the run is UNPROVEN.")
         print("      libtest suppresses a passing test's stdout, so a log captured")
         print("      without `-- --nocapture` reads identical whether 36 cases")

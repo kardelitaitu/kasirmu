@@ -228,6 +228,17 @@ def load_gates() -> list[dict] | None:
             print("error: gate manifest entry missing non-empty string 'id'", file=sys.stderr)
             return None
         gid = g["id"]
+        # A slug is the contract, not a style: ids are what scripts, prose and this
+        # gate's own messages name, and a record whose id is six hundred characters
+        # of pasted prose is invisible to every key that looks for a gate name. One
+        # such row shipped (the `shell-syntax` history note landed in its id field).
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", gid):
+            print(
+                f"error: gate id {gid[:60]!r} is not a slug ([a-z0-9-]); a name field "
+                f"holding prose is not a gate name",
+                file=sys.stderr,
+            )
+            return None
         if gid in seen_ids:
             print(f"error: duplicate gate id '{gid}' in gates.json", file=sys.stderr)
             return None
@@ -365,6 +376,172 @@ def dangling_ci_refs(
                 f"gate '{g['id']}': ci.job '{job}' is not defined in {wf} "
                 f"(that workflow defines: {have})"
             )
+    return out
+
+
+def job_body_from_text(text: str, job: str) -> str | None:
+    """The body of one job: its lines under `  <job>:` up to the next job.
+
+    Same 2-space job grammar `workflow_jobs` and `job_coe_from_text` read, kept
+    separate because this one returns the BODY -- the lines a check has to search --
+    rather than the names or one step's `run:` block.
+
+    Returns None when the job is not declared. Callers stay silent on that: a job
+    that does not exist is `dangling_ci_refs`' finding, and repeating it here would
+    teach readers the two checks disagree.
+    """
+    body: list[str] = []
+    in_jobs = False
+    in_job = False
+    found = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not in_jobs:
+            if stripped == "jobs:":
+                in_jobs = True
+            continue
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if m:
+            in_job = m.group(1) == job
+            found = found or in_job
+            continue
+        if line and not line.startswith(" ") and not stripped.startswith("#"):
+            in_jobs = False  # a column-0 key ends the jobs: mapping
+            continue
+        if in_job:
+            body.append(line)
+    return "\n".join(body) if found else None
+
+
+def declared_step_names(text: str, job: str) -> set[str] | None:
+    """Step names of `job` that are really steps, ignoring block scalars.
+
+    A `run: |` body carries arbitrary shell text, and all four live workflows
+    contain lines there that read `- name: ...`. Matching the raw job body lets such
+    a decoy count as a declared step, so a record naming the decoy grades green
+    while enforcing nothing -- the silent-coverage failure this check exists for,
+    recreated one level down. Everything indented deeper than a `key: |` / `key: >`
+    line is text, not YAML, and is skipped here.
+
+    Returns None when the job is not declared; callers stay silent on that and
+    leave the finding to dangling_ci_refs.
+    """
+    body = job_body_from_text(text, job)
+    if body is None:
+        return None
+    names: set[str] = set()
+    block_indent: int | None = None
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if block_indent is not None:
+            if indent > block_indent:
+                continue  # inside a block scalar: text, never a step
+            block_indent = None
+        m = re.match(r"^\s*-\s+name:\s*(.+?)\s*$", line)
+        if m:
+            names.add(m.group(1).strip().strip("\"'"))
+        if re.match(r"^\s*(?:-\s+)?[\w.-]+:\s*[|>][-+]?\s*$", line):
+            block_indent = indent
+    return names
+
+
+def ci_steps_inside_claimed_job(
+    gates: list[dict], texts: dict[str, str] | None = None
+) -> list[str]:
+    """Active gates whose `ci.steps` names a step that the claimed job does not run.
+
+    `dangling_ci_refs` proves the workflow and the job exist. It says nothing about
+    the STEPS a record claims that job runs, and `ci.steps` is the field the rest of
+    the tooling trusts when it says "dev-ci.yml#static-gates runs this". A step
+    renamed or moved inside the workflow therefore leaves the record asserting a CI
+    step nobody runs, while every schema rule and the existence check still pass --
+    the same silent-coverage failure `dangling_ci_refs` exists for, one level down.
+
+    Scoped to the CLAIMED job's body on purpose: a step name appearing elsewhere in
+    the workflow is not evidence, and neither a name inside a comment nor a `name:`
+    line inside a `run: |` block is a step. Records
+    with no `ci.steps` make no claim and are skipped.
+
+    Both spellings are graded: `ci.steps` (the list, the normal form) and `ci.step`
+    (the singular, used by five records). The singular field was previously read only
+    by the `advisory_at == "step"` path, so a rename inside its job was invisible
+    here -- a claim nobody graded, which is the defect this function exists for.
+
+    `texts` maps workflow file name -> content so the self-test never touches
+    .github/. Default None reads the live tree.
+    """
+    if texts is None:
+        texts = {}
+        if WORKFLOWS_DIR.is_dir():
+            for wf in _live_workflows(WORKFLOWS_DIR):
+                try:
+                    texts[wf.name] = wf.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+    out: list[str] = []
+    for g in gates:
+        if g.get("status") == "retired":
+            continue
+        ci = g.get("ci")
+        if not isinstance(ci, dict):
+            continue
+        wf, job, steps = ci.get("workflow"), ci.get("job"), ci.get("steps")
+        if not (isinstance(wf, str) and isinstance(job, str)):
+            continue
+        if steps is None:
+            steps = []  # a singular `ci.step` record carries no list
+        elif not isinstance(steps, list):
+            continue
+        text = texts.get(wf)
+        if text is None:
+            continue
+        declared = declared_step_names(text, job)
+        if declared is None:
+            continue
+        claims: list[tuple[str, str]] = []
+        for step in steps:
+            if isinstance(step, str) and step.strip():
+                claims.append(("ci.steps", step.strip()))
+        single = ci.get("step")
+        if isinstance(single, str) and single.strip():
+            claims.append(("ci.step", single.strip()))
+        for field, step in claims:
+            if step.strip("\"'") not in declared:
+                out.append(
+                    f"gate '{g['id']}': {field} names '{step}', but no step in "
+                    f"{wf}#{job} carries that name -- it was either renamed or "
+                    f"moved to another job"
+                )
+    return out
+
+
+def bare_ci_pairs(gates: list[dict]) -> list[str]:
+    """Active gates that name a CI job but no step inside it.
+
+    A `ci` mapping with a workflow and a job but no `steps`/`step` asserts that the
+    job exists and says nothing about what it runs, so `ci_steps_inside_claimed_job`
+    has no claim to grade. That is legitimate for a gate whose evidence is a command
+    the step runs from a variable (a cargo/npm job); it is also exactly what a
+    forgotten step annotation looks like. The two are indistinguishable from the
+    record alone, so this stays INFORMATIONAL -- but it is reported on every run, so
+    the remainder is a number a reader can see rather than prose in a register.
+    """
+    out: list[str] = []
+    for g in gates:
+        if g.get("status") == "retired":
+            continue
+        ci = g.get("ci")
+        if not isinstance(ci, dict):
+            continue
+        wf, job = ci.get("workflow"), ci.get("job")
+        if not (isinstance(wf, str) and isinstance(job, str)):
+            continue
+        if ci.get("steps") or ci.get("step"):
+            continue
+        out.append(f"{g['id']} ({wf}#{job})")
     return out
 
 
@@ -827,9 +1004,12 @@ def self_test() -> int:
         check("the job grammar is declared once in check-gate-runners.py",
               (ROOT / "scripts" / "checks" / "check-gate-runners.py").read_text(
                   encoding="utf-8", errors="replace").count(grammar), 1)
-        check("... and applied at both of drift's job extractors",
+        check("... and applied at all of drift's job extractors",
               Path(__file__).read_text(
-                  encoding="utf-8", errors="replace").count(grammar), 2)
+                  encoding="utf-8", errors="replace").count(grammar), 3)
+        # Third extractor added 2026-12-22 (job_body_from_text, for the ci.steps
+        # check). It is a body reader, not a name reader, so it needs the same
+        # header grammar; this count is the witness that all three still agree.
 
         print("\n  hook_body_scripts")
         # A script named only in the step PROSE is not an invocation. This is the
@@ -946,6 +1126,91 @@ def self_test() -> int:
         check("an empty manifest reports nothing rather than everything",
               dangling_ci_refs([], LIVE, BAKS), [])
 
+        print("\n  ci_steps_inside_claimed_job")
+        # Fixtures: the claimed job runs one named step; a second job runs another.
+        STEP_WF = (
+            "name: fixtures\n"
+            "on: push\n"
+            "jobs:\n"
+            "  static-gates:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - name: Rendered artifacts are tracked\n"
+            "        run: python3 scripts/verify/verify-ftl-orphans.py\n"
+            "      # a COMMENT naming a step is not a step\n"
+            "      - name: \"Quoted step name\"\n"
+            "        run: |\n"
+            "          set -e\n"
+            "          - name: decoy-not-a-step\n"
+            "  other-job:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - name: A step that lives elsewhere\n"
+            "        run: \"true\"\n"
+        )
+        STEP_DOCS = {"dev-ci.yml": STEP_WF}
+
+        def step_rec(steps, job="static-gates", wf="dev-ci.yml"):
+            return [dict({"id": "g", "label": "G", "status": "required",
+                          "ci": {"workflow": wf, "job": job, "steps": steps}})]
+
+        check("a step the claimed job runs resolves",
+              ci_steps_inside_claimed_job(
+                  step_rec(["Rendered artifacts are tracked"]), STEP_DOCS), [])
+        check("a renamed step is reported",
+              len(ci_steps_inside_claimed_job(
+                  step_rec(["Rendered artifacts were tracked"]), STEP_DOCS)), 1)
+        # Job scoping: the step exists, in a different job. A whole-file search
+        # would call this clean, which is the blind spot this check exists for.
+        check("a step that lives in a DIFFERENT job is still reported",
+              len(ci_steps_inside_claimed_job(
+                  step_rec(["A step that lives elsewhere"]), STEP_DOCS)), 1)
+        check("a record with no ci.steps makes no claim to check",
+              ci_steps_inside_claimed_job(step_rec([]), STEP_DOCS), [])
+        # Anti-duplication: a missing job is dangling_ci_refs' finding, not repeated
+        # here -- two checks disagreeing over one defect reads as noise.
+        check("a missing job is left to dangling_ci_refs",
+              ci_steps_inside_claimed_job(
+                  step_rec(["Rendered artifacts are tracked"], job="ghost"),
+                  STEP_DOCS), [])
+        check("a quoted step name resolves",
+              ci_steps_inside_claimed_job(step_rec(["Quoted step name"]), STEP_DOCS), [])
+        # A decoy: the line IS in the job body, inside a run: | block, so it is
+        # shell text rather than a step. An optional-dash regex counts it, and the
+        # rule then goes deaf for any record naming that decoy.
+        check("a name: line inside a run block is not a declared step",
+              len(ci_steps_inside_claimed_job(step_rec(["decoy-not-a-step"]), STEP_DOCS)), 1)
+        def single_rec(step, job="static-gates"):
+            return [dict({"id": "g", "label": "G", "status": "required",
+                          "ci": {"workflow": "dev-ci.yml", "job": job,
+                                 "step": step}})]
+
+        check("a singular ci.step the claimed job runs resolves",
+              ci_steps_inside_claimed_job(
+                  single_rec("Rendered artifacts are tracked"), STEP_DOCS), [])
+        check("a renamed singular ci.step is reported",
+              len(ci_steps_inside_claimed_job(
+                  single_rec("Rendered artifacts were tracked"), STEP_DOCS)), 1)
+        # Control: the manifest as it stands makes no such claim.
+        check("current gates.json claims no step its job does not run",
+              ci_steps_inside_claimed_job(full), [])
+
+        print("\n  bare_ci_pairs")
+        bare = lambda steps_key, **kw: [dict({"id": "g", "label": "G",
+                                              "status": "required",
+                                              "ci": {"workflow": "dev-ci.yml",
+                                                     "job": "static-gates", **steps_key}}, **kw)]
+        check("a record with ci.steps is not a bare pair",
+              bare_ci_pairs(bare({"steps": ["A"]})), [])
+        check("a record with the singular ci.step is not a bare pair",
+              bare_ci_pairs(bare({"step": "A"})), [])
+        check("a workflow/job pair with no step is listed",
+              len(bare_ci_pairs(bare({}))), 1)
+        check("a retired bare pair is exempt",
+              bare_ci_pairs(bare({}, status="retired")), [])
+        check("a record with no ci mapping is not this check's business",
+              bare_ci_pairs([dict({"id": "g", "status": "required"})]), [])
+
         print("\n  unrecorded_active_gates")
         # Control: the manifest as it stands answers every active gate with either a
         # job or a reason.
@@ -1025,6 +1290,12 @@ def self_test() -> int:
             ]}), encoding="utf-8")
             if load_gates() is not None:
                 failed.append("load_gates: a string runners value must fail closed")
+            globals()["GATES_MANIFEST"].write_text(json.dumps({"gates": [
+                {"id": "shell-syntax RUST DOC PATHS ADDED 2026-10-23", "status": ok_status,
+                 "runners": {"check.sh": ["one-needle"]}},
+            ]}), encoding="utf-8")
+            if load_gates() is not None:
+                failed.append("load_gates: a prose id must fail closed")
             globals()["GATES_MANIFEST"].write_text("{not json", encoding="utf-8")
             if load_gates() is not None:
                 failed.append("load_gates: invalid JSON must fail closed")
@@ -1429,9 +1700,14 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
     # `orphans`: an orphan is a step the manifest never saw, this is a gate the manifest
     # claims to track while recording nothing about whether anything enforces it.
     unrecorded = unrecorded_active_gates(gates)
+    bare_pairs = bare_ci_pairs(gates)
     # Gates whose ci mapping NAMES a workflow/job that cannot run. The schema rules above
     # cannot express this: a well-formed mapping to a retired job still passes every one.
     dangling = dangling_ci_refs(gates)
+    # Gates whose ci.steps claims a step the claimed job does not run. One level
+    # below `dangling`: that one asks whether the job exists, this asks whether it
+    # still runs what the record says it runs.
+    unrun_steps = ci_steps_inside_claimed_job(gates)
     # Hook prose pointing at a workflow GitHub never runs.
     pointers = hook_workflow_pointers()
 
@@ -1740,6 +2016,19 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
         for d in dangling:
             print(f"    {d}")
         print()
+    if unrun_steps:
+        print(
+            f"  GATES CLAIMING A CI STEP THE JOB DOES NOT RUN — {len(unrun_steps)}:\n"
+            "    dangling_ci_refs proves the workflow and the job exist; ci.steps is\n"
+            "    what the rest of the tooling trusts when it says this gate runs in\n"
+            "    CI. A step renamed or moved inside its job leaves the record\n"
+            "    asserting coverage that no longer exists, and every schema rule\n"
+            "    still passes. Fix by correcting ci.steps to the workflow's step\n"
+            "    name, or by retargeting the record at the job that does run it."
+        )
+        for s in unrun_steps:
+            print(f"    {s}")
+        print()
     if pointers:
         print(
             f"  HOOK COMMENTS CITING A DEAD WORKFLOW — {len(pointers)}:\n"
@@ -1810,6 +2099,13 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
             print(f"    {j}")
         print()
         print()
+    if bare_pairs:
+        print(
+            f"  note: {len(bare_pairs)} gate record(s) name a CI job but no step it "
+            f"runs (informational):"
+        )
+        print("    " + ", ".join(bare_pairs))
+        print()
     if sh_uncatalogued or ui_uncatalogued:
         extras = sh_uncatalogued + [f"[check:all] {x}" for x in ui_uncatalogued]
         print(
@@ -1852,6 +2148,13 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
         # document. Arrives green -- every live gate here resolves today -- so it cannot be
         # dismissed as a gate written to be bypassed.
         + len(dangling)
+        # Blocking on the same grounds, and named as its own class because the fix
+        # differs: dangling is a renamed job, this is a renamed STEP inside a job
+        # that still exists. The existence check cannot see it, so without this the
+        # record keeps asserting a CI step nobody runs. Arrives green -- every
+        # ci.steps entry here resolves today -- so it cannot be dismissed as a gate
+        # written to be bypassed.
+        + len(unrun_steps)
         # Escalated from informational to blocking. It was informational while it
         # compared against ci.yml's jobs, i.e. while it could never find anything;
         # pointed at the live workflows it immediately found four undocumented

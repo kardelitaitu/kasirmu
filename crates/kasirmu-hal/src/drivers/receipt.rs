@@ -331,6 +331,13 @@ pub struct SalesReceipt {
     pub total: Money,
     /// Payments tendered.
     pub payments: Vec<PaymentInfo>,
+    /// Amount still owed after the tendered total (an under-total tender).
+    ///
+    /// `RECEIPT-UNVERIFIED-PAYMENTS-01`: without this, a 47 000 bill tendered
+    /// with 40 000 printed a paid-looking receipt (`TOTAL 47 000` / `CASH
+    /// 40 000`) with no marker distinguishing it from a settled sale. Printed
+    /// as an explicit `BALANCE DUE:` line right after the payment lines.
+    pub balance_due: Option<Money>,
     /// Optional credit terms / customer debt info (for pay_later credit sales).
     pub credit_terms: Option<CreditTermsInfo>,
     /// Optional 17-digit DJP Faktur Pajak string (e-Faktur Coretax PER-11/PJ/2025).
@@ -727,6 +734,13 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
         }
     }
 
+    // An under-total tender must not read as settled: the marker sits directly
+    // under the payment lines, where an operator compares them to TOTAL.
+    if let Some(ref due) = r.balance_due {
+        b.blank();
+        b.bold(&right_line("BALANCE DUE:", &format_money(due, config), w));
+    }
+
     // ── Credit Terms & Customer Acknowledgment (pay_later / kasbon) ──
     let has_pay_later = r
         .payments
@@ -819,10 +833,21 @@ fn right_pad(s: &str, width: usize) -> String {
 /// margin that [`right_pad`]-padded line items and `separator()` reach —
 /// visible as the `Total` column edge jagging against the item rows.
 fn right_line(label: &str, value: &str, width: usize) -> String {
-    let gap_cells = width.saturating_sub(cell_width(label) + cell_width(value));
+    let cells = cell_width(label) + cell_width(value);
+    let gap_cells = width.saturating_sub(cells);
     if gap_cells == 0 {
-        // No room to align: emit a single space and let the line overflow.
-        format!("{label} {value}")
+        if cells == width {
+            // Exact fit: the label and value already fill the page, there is
+            // no cell left for a separator. Emitting one anyway made the line
+            // width+1 and a 32-cell printer wrapped the amount onto a line of
+            // its own — the one case where a "right-aligned" amount was not on
+            // the same line as its label.
+            format!("{label}{value}")
+        } else {
+            // Genuinely too long: keep the separator so the value stays
+            // readable; the line overflows and the printer wraps it.
+            format!("{label} {value}")
+        }
     } else {
         format!("{label}{}{value}", " ".repeat(gap_cells))
     }

@@ -14,6 +14,7 @@
 //! Invariant: each applier assumes it is already inside the caller transaction,
 //! so it takes `&Transaction`/`&Connection` and must never commit.
 
+use kasirmu_core::AuditEntry;
 use kasirmu_core::db::Store;
 use kasirmu_core::error::CoreError;
 use kasirmu_core::offline::OfflineQueueItem;
@@ -577,7 +578,17 @@ pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
         "payment.recorded" => Some(format!("payment:{}", field("id")?)),
         "stock.movement" if !is_crdt_envelope => Some(format!("stock_movement:{}", field("id")?)),
         "product.created" => Some(format!("product:{}:create", field("sku")?)),
-        "settings.update" | "settings.change" => Some(format!("setting:{}", field("key")?)),
+        // NOT keyed by the setting's NAME. The arm writes the VALUE
+        // (`set_with_policy` overwrites the row), so each update is a distinct
+        // effect on that value, not a repeat of the first write: two terminals
+        // setting the same key to different values are two effects, and a
+        // third change back to an earlier value is a THIRD effect, not a repeat
+        // of the first. A `setting:<key>` key made the pull apply only the
+        // first of them and silently drop the rest (SETTINGS-SYNC-LAST-WRITE-
+        // LOST-01, measured) — the newer value never landed on any terminal.
+        // Delivery-level dedup by item id is the honest receipt here; the
+        // arm's own ingest policy decides staleness.
+        "settings.update" | "settings.change" => None,
         // stock.adjusted, a CRDT-enveloped stock.movement, and any unknown
         // action: no single effect to name (see the doc comment).
         _ => None,
@@ -616,11 +627,104 @@ pub(super) fn apply_refund_with_sale_in_tx(
     // read, never substituted: a NULL local tenant binds NULL and the column's
     // own NOT NULL constraint refuses the row rather than the refund silently
     // becoming 'default'.
-    let tenant_id: Option<String> = tx.query_row(
-        "SELECT tenant_id FROM sales WHERE id = ?1",
+    let (tenant_id, sale_total, sale_currency): (Option<String>, i64, String) = tx.query_row(
+        "SELECT tenant_id, total_minor, currency FROM sales WHERE id = ?1",
         rusqlite::params![payload.sale_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    // ORIGINATOR PARITY (COR-26): `Store::create_refund` refuses a refund
+    // denominated in a currency other than the sale's, because the cumulative
+    // SUM below is per currency — a foreign-currency refund would compare
+    // minor units against the wrong total and, once recorded, escapes the
+    // cap that the next same-currency refund is measured against (so the
+    // originator would happily allow a second full refund in the sale's
+    // currency). The wire is not a validator: a corrupt or buggy peer can
+    // ship this payload. Measured 2026-12-22: a 5,000 refund applied against
+    // a 1,000 sale because this arm inserted the payload unchecked.
+    if payload.currency != sale_currency {
+        return Err(CoreError::CurrencyMismatch(
+            sale_currency,
+            payload.currency.clone(),
+        ));
+    }
+    // ORIGINATOR PARITY (COR-25): the cumulative money cap, read FAIL-CLOSED
+    // (a failed SUM must abort, never read as "no refunds yet").
+    let already_refunded: i64 = tx.query_row(
+        "SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1 AND currency = ?2",
+        rusqlite::params![payload.sale_id, payload.currency],
         |row| row.get(0),
     )?;
+    let after = already_refunded
+        .checked_add(payload.total_minor)
+        .ok_or_else(|| CoreError::Validation {
+            field: "total",
+            message: "refund total overflow".into(),
+        })?;
+    if after > sale_total {
+        return Err(CoreError::Validation {
+            field: "total",
+            message: format!(
+                "refund total {} exceeds refundable balance {} for sale {} (already refunded {})",
+                payload.total_minor,
+                sale_total - already_refunded,
+                payload.sale_id,
+                already_refunded
+            ),
+        });
+    }
+    // ORIGINATOR PARITY (create_refund step 0b): the per-line QUANTITY cap.
+    // The money cap above bounds VALUE, never UNITS: a sale line that sold N
+    // units can be refunded over and over in units while each refund stays
+    // priced low enough to keep the running money total under the sale total,
+    // and every one of those credits stock again. Measured 2026-12-22 before
+    // this guard: two remote refunds of one unit each on a ONE-unit sale line
+    // left stock at 51 (sold 1 of 50) with two refunds rows totalling 800 of
+    // the 1,000 sale — the money cap never fired. The units are aggregated per
+    // `sale_line_id` first, exactly like the originator: one refund carrying
+    // two lines for the same sale line counts as their sum.
+    let mut requested_qty: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    for line in &payload.lines {
+        if line.qty <= 0 {
+            return Err(CoreError::Validation {
+                field: "refund_line.qty",
+                message: format!(
+                    "refund line {} carries a non-positive qty ({})",
+                    line.id, line.qty
+                ),
+            });
+        }
+        *requested_qty.entry(line.sale_line_id.as_str()).or_insert(0) += line.qty;
+    }
+    for (sale_line_id, requested) in &requested_qty {
+        let sold_qty: Option<i64> = tx
+            .query_row(
+                "SELECT qty FROM sale_lines WHERE id = ?1 AND sale_id = ?2",
+                rusqlite::params![sale_line_id, payload.sale_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        // Sale lines never travel through sync: a peer's sale arrives as a row
+        // only, so an absent line means "not verifiable here", not "invalid".
+        // The money cap above still bounds every unverifiable refund.
+        let Some(sold_qty) = sold_qty else {
+            continue;
+        };
+        let already: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(rl.qty), 0) FROM refund_lines rl
+             JOIN refunds r ON r.id = rl.refund_id
+             WHERE r.sale_id = ?1 AND rl.sale_line_id = ?2",
+            rusqlite::params![payload.sale_id, sale_line_id],
+            |row| row.get(0),
+        )?;
+        if already + requested > sold_qty {
+            return Err(CoreError::Validation {
+                field: "refund_line.qty",
+                message: format!(
+                    "refund of {requested} unit(s) on sale line {sale_line_id} exceeds the {sold_qty} sold (already refunded {already})"
+                ),
+            });
+        }
+    }
     tx.execute(
         "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at, tenant_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -679,26 +783,98 @@ pub(super) fn apply_refund_with_sale_in_tx(
         );
     }
 
-    tx.execute(
-        "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at)
-         VALUES (?1, ?2, 'sale.refund', 'sale', ?3, ?4, 'success', ?5)",
-        rusqlite::params![
-            uuid::Uuid::now_v7().to_string(),
-            payload.processed_by,
-            payload.sale_id,
-            serde_json::json!({
-                "refund_id": payload.id,
-                "reason": payload.reason,
-                "total_minor": payload.total_minor,
-                "currency": payload.currency,
-                "line_count": payload.lines.len(),
-                "origin": "sync",
-            })
-            .to_string(),
-            payload.created_at,
-        ],
+    // REFUND-AUDIT-UNCHAINED-01, sync half: through the chain writer, not a
+    // hand-rolled eight-column INSERT. That shape left `hash = ''`, and
+    // `VERIFY_AUDIT_CHAIN_SQL` walks `WHERE hash != ''` — so on every terminal
+    // that receives this refund, the audit record of a money event was SKIPPED
+    // by the verifier rather than failed by it. The originator's half was
+    // repaired in `e3de27e8a`; `platform/sync/tests/refund_audit_chain.rs`
+    // drives this dispatch and fails without the chain.
+    //
+    // CHAIN ORDERING INVARIANT: the chain links in `(created_at, id)` order,
+    // and this transaction has already written rows stamped `now` (the stock
+    // adjustments above). `payload.created_at` was minted on the originator,
+    // microseconds or minutes earlier, so carrying it here would sort this
+    // entry BEHIND those rows and report tampering on an honest refund. `new()`
+    // stamps the entry at the moment it is written — the order the chain
+    // understands, and the idiom the originator uses.
+    Store::log_audit_in_tx(
+        tx,
+        &AuditEntry::new(
+            payload.processed_by.clone(),
+            "sale.refund",
+            Some("sale"),
+            Some(payload.sale_id.clone()),
+            Some(
+                serde_json::json!({
+                    "refund_id": payload.id,
+                    "reason": payload.reason,
+                    "total_minor": payload.total_minor,
+                    "currency": payload.currency,
+                    "line_count": payload.lines.len(),
+                    "origin": "sync",
+                })
+                .to_string(),
+            ),
+            "success",
+        ),
     )?;
     Ok(())
+}
+
+/// True when this terminal already applied the ABSENT-SALE half of a refund.
+///
+/// REFUND-ABSENT-SALE-REPLAY-01. The dispatch's `refund_already_applied` probe
+/// keys on the `refunds` ROW, and the absent-sale branch writes none — the FK
+/// (`refunds.sale_id REFERENCES sales(id)`) refuses it. So the branch's
+/// idempotency must live somewhere else, and the C3 effect ledger is that
+/// somewhere: `sync_applied_items.effect_key` is UNIQUE (partial, NULL-tolerant)
+/// and is written in the SAME transaction as the stock credit, which is what
+/// makes it a receipt for the effect rather than for the delivery.
+///
+/// The key names the REFUND, not the queue item: a different item carrying the
+/// same refund is the same effect and must be refused too.
+pub(super) fn refund_effect_already_applied(
+    tx: &rusqlite::Transaction<'_>,
+    refund_id: &str,
+) -> Result<bool, CoreError> {
+    let found: i64 = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_applied_items WHERE effect_key = ?1)",
+        rusqlite::params![absent_sale_refund_effect_key(refund_id)],
+        |row| row.get(0),
+    )?;
+    Ok(found == 1)
+}
+
+/// Record the absent-sale refund's stock credit as applied (see
+/// [`refund_effect_already_applied`]).
+///
+/// `item_id` is the DELIVERY receipt the ledger also keeps; it is `INSERT OR
+/// IGNORE`, so re-recording the same item is harmless. The effect key is what
+/// enforces once-ness.
+pub(super) fn record_refund_effect(
+    tx: &rusqlite::Transaction<'_>,
+    item_id: &str,
+    refund_id: &str,
+) -> Result<(), CoreError> {
+    Store::new(tx).mark_remote_item_applied_with_effect(
+        item_id,
+        "refund_sale",
+        Some(&absent_sale_refund_effect_key(refund_id)),
+    )
+}
+
+/// The effect key the absent-sale refund branch records and probes.
+///
+/// It MUST be the same string `remote_effect_key` derives for a `refund_sale`
+/// item (`refund:<id>`, see its `refund_sale` arm): the ledger's primary key is
+/// `item_id`, so the first row written for an item is the only one that lands.
+/// A private local spelling here claimed the item's row with a key the atomic
+/// receipt layer then could not add, leaving the refund's effect unrecorded —
+/// and a duplicate of the same refund under a second item id was applied again
+/// (measured: stock 2 → 4 through `apply_remote_atomic`).
+fn absent_sale_refund_effect_key(refund_id: &str) -> String {
+    format!("refund:{refund_id}")
 }
 
 /// Reverse the sale's loyalty award proportionally, on the caller's transaction.

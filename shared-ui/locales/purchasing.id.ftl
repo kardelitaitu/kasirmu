@@ -82,6 +82,7 @@ po-empty-filtered = Tidak ada pesanan pembelian dengan status "{ $status }".
 po-error-load = Gagal memuat pesanan pembelian
 po-error-update = Gagal memperbarui pesanan pembelian
 po-error-receive = Gagal menerima pesanan pembelian
+po-error-on-account-zero-total = Total pesanan ini nol, jadi tidak ada utang yang bisa dicatat — terima sebagai pembelian tunai
 
 suppliers-no-results = Tidak ada pemasok yang cocok dengan pencarian Anda.
 suppliers-clear-search = Hapus pencarian
@@ -192,3 +193,6 @@ vendor-bills-error-writeoff-failed = Hutang pemasok gagal dihapuskan
 vendor-bills-error-create-failed = Tagihan pemasok gagal dicatat
 vendor-bills-title-writeoff = Hapus hutang?
 
+
+po-form-location-label = Lokasi penerimaan
+po-form-location-default = Lokasi utama (bawaan)

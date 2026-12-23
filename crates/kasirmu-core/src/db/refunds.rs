@@ -23,6 +23,7 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
+use crate::audit::AuditEntry;
 use crate::error::CoreError;
 use crate::money::Currency;
 use crate::{Money, Refund, RefundLine};
@@ -464,25 +465,44 @@ impl Store<'_> {
         }
 
         // ── 3. Write audit log inside the same transaction ─────────
-        tx.execute(
-            "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                uuid::Uuid::now_v7().to_string(),
-                refund.processed_by,
+        // REFUND-AUDIT-UNCHAINED-01: through the chain writer, not a
+        // hand-rolled eight-column INSERT. That shape left `hash = ''`, and
+        // `VERIFY_AUDIT_CHAIN_SQL` walks `WHERE hash != ''` — a filter that
+        // grandfathers pre-chain rows — so this row was SKIPPED by the walk
+        // rather than failed by it: the audit record of a money refund could be
+        // edited or deleted and `verify_audit_chain` still answered
+        // `is_valid: true`. Same family as TOPOLOGY-AUDIT-02, which repaired the
+        // topology publish row the same way.
+        // CHAIN ORDERING INVARIANT: `insert_audit` links the new row to the
+        // predecessor in `(created_at, id)` order, and `VERIFY_AUDIT_CHAIN_SQL`
+        // walks that same order — so an entry whose timestamp is OLDER than one
+        // already written in this transaction lands in the middle of the chain
+        // and breaks it at its own row. The stock deductions above wrote their
+        // `stock.adjust` entry with `AuditEntry::new` (now), while
+        // `refund.created_at` was stamped when the Refund value was built
+        // microseconds earlier; carrying it here would sort this row BEFORE the
+        // stock entry and report tampering on a perfectly honest refund. `new()`
+        // records the entry at the moment it is written, which is the ordering
+        // the chain understands, and is the idiom every other writer uses.
+        Store::log_audit_in_tx(
+            &tx,
+            &AuditEntry::new(
+                refund.processed_by.clone(),
                 "sale.refund",
-                "sale",
-                refund.sale_id,
-                serde_json::json!({
-                    "refund_id": refund.id,
-                    "reason": refund.reason,
-                    "total_minor": refund.total.minor_units,
-                    "currency": cur_str,
-                    "line_count": refund.lines.len(),
-                }).to_string(),
+                Some("sale"),
+                Some(refund.sale_id.clone()),
+                Some(
+                    serde_json::json!({
+                        "refund_id": refund.id,
+                        "reason": refund.reason,
+                        "total_minor": refund.total.minor_units,
+                        "currency": cur_str,
+                        "line_count": refund.lines.len(),
+                    })
+                    .to_string(),
+                ),
                 "success",
-                refund.created_at,
-            ],
+            ),
         )?;
 
         // ── 4. S3: cancel KDS tickets on full refund ────────────────
@@ -764,7 +784,18 @@ pub fn reverse_customer_spend_on_refund(
         (Some(base), total) if total > 0 && base != total => {
             let num = i128::from(refund_total_minor) * i128::from(base);
             let den = i128::from(total);
-            ((num * 2 + den) / (den * 2)) as i64
+            // Half-up in i128, then CLAMP rather than narrow with `as`: a
+            // client-supplied `base` far above `total` makes the quotient exceed
+            // `i64::MAX`, and `as` wraps it negative — which turns the clamped
+            // `MAX(total_spent_minor - ?, 0)` into a credit (measured: refund 1000
+            // at base `i64::MAX` against total 1 wraps to exactly -1000, so spend
+            // 500 became 1500). An unrepresentable conversion means "the whole
+            // lifetime spend is refunded", never "the customer gains".
+            num.checked_mul(2)
+                .and_then(|doubled| doubled.checked_add(den))
+                .map(|numerator| numerator / (den * 2))
+                .and_then(|quotient| i64::try_from(quotient).ok())
+                .unwrap_or(i64::MAX)
         }
         _ => refund_total_minor,
     };

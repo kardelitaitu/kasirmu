@@ -1,5 +1,17 @@
 # An archived screen still graded by 24 unit tests and 5 E2E tests (round 146)
 
+> **SUPERSEDED 2026-12-22 (bug-hunt round 72) — read the finding below as history.** Both
+> screens were DELETED on 2026-10-25, a month after this record was written: `dfce5752d`
+> removed `ProductManagementScreen.tsx`/`.css` and its 24-case test, and `2078454cb` removed
+> `VariantManagementScreen.tsx` and its test. So the central sentence below — "those selectors
+> still exist — but in `VariantManagementScreen.tsx`" — is no longer true; their only remaining
+> home is the `.product-mgmt*` rule set in `ui/src/theme/components.css`, which nothing renders.
+> The live replacement is `WarehouseConsole` (registered at `route: 'warehouse'` by
+> `ui/src/features/warehouse/register.tsx`), **not** the `WarehouseScreen` this record names —
+> that file has never existed, a correction `ui/src/features/products/register.tsx` already
+> carries. What still holds: the five `ui/e2e/product.spec.ts` cases are all `test.fixme`, and
+> the three questions at the end are still the ones to answer before they are deleted.
+
 ## Scope note first
 
 **This is outside the restaurant-POS objective.** `grep 'product-mgmt|VariantManagement'` under

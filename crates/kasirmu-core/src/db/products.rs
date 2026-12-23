@@ -353,7 +353,7 @@ impl Store<'_> {
         // the same mapping the bundle-item writer applies to its identical
         // `REFERENCES products(sku)` column. The parent SKU is free text in the
         // variant editor and the bridge only checks it is non-empty
-        // (`product_variants.rs:271`), so a typo would otherwise read as a
+        // (`crates/kasirmu-bridge/src/product_variants.rs:271`), so a typo would otherwise read as a
         // storage fault with no field to correct.
         let result = conn.execute(
             "INSERT INTO product_variants (id, parent_sku, name, sku, price_minor, currency, barcode,

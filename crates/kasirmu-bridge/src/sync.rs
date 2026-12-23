@@ -115,6 +115,34 @@ pub struct UpdateSyncSettingsArgs {
     pub enabled: bool,
 }
 
+/// Reject a save that would claim sync is on while it cannot run: `enabled`
+/// requires an absolute http(s) URL the transport can actually reach.
+///
+/// Without this an operator could clear the URL and leave the Enable toggle on;
+/// the row then says `enabled = true` (the Settings screen's "not configured"
+/// hint is keyed on `!enabled`, so it hides) while the daemon skips every tick
+/// because `server_url` is empty. A schemeless or non-http target is refused for
+/// the same reason: the transport would fail on every tick while the UI
+/// reported sync as on.
+pub fn validate_sync_target(server_url: Option<&str>, enabled: bool) -> Result<(), BridgeError> {
+    if !enabled {
+        return Ok(());
+    }
+    let Some(url) = server_url.map(str::trim).filter(|url| !url.is_empty()) else {
+        return Err(BridgeError::Invalid(
+            "enabling sync requires a server URL (for example https://sync.example.com)".into(),
+        ));
+    };
+    let absolute_http = (url.starts_with("http://") && url.len() > "http://".len())
+        || (url.starts_with("https://") && url.len() > "https://".len());
+    if !absolute_http {
+        return Err(BridgeError::Invalid(format!(
+            "enabling sync requires an absolute http(s) server URL, got {url:?}"
+        )));
+    }
+    Ok(())
+}
+
 /// Persist sync settings (server URL, API key, enabled flag) atomically.
 ///
 /// All three writes execute inside a single SQLite transaction so a
@@ -127,9 +155,17 @@ pub fn update_sync_settings_data(
     conn: &Connection,
     args: &UpdateSyncSettingsArgs,
 ) -> Result<(), BridgeError> {
+    validate_sync_target(args.server_url.as_deref(), args.enabled)?;
     let tx = conn.unchecked_transaction()?;
     // Always update server URL (passing `null` or empty string clears it).
-    let url = args.server_url.as_deref().unwrap_or("");
+    //
+    // STORED AS THE VALIDATOR SAW IT (round 63): `validate_sync_target` trims
+    // before checking, so a pasted `" https://host "` passed the guard and was
+    // then written verbatim. The daemon builds `format!("{base}/api/sync/push")`,
+    // which reqwest refuses for a padded base — the install looked configured
+    // and failed every cycle, with the padding invisible in the field. Trim here,
+    // once, at the only boundary all three hosts write through.
+    let url = args.server_url.as_deref().unwrap_or("").trim();
     Settings::set_sync_server_url(&tx, url)?;
     // Only update API key if `Some(key)` was passed from the UI.
     // When `args.api_key` is `None` (the masked API field on the front-end was not modified),
@@ -202,6 +238,48 @@ pub struct UpdatePgSyncSettingsArgs {
     pub require_tls: Option<bool>,
 }
 
+/// Reject an `enabled` PG sync save whose connection fields cannot work: the
+/// daemon would otherwise build no transport and skip every cycle (a silent
+/// "on" that pushes nothing).
+fn validate_pg_target(args: &UpdatePgSyncSettingsArgs) -> Result<(), BridgeError> {
+    if !args.enabled {
+        return Ok(());
+    }
+    let present = |value: Option<&str>| value.is_some_and(|value| !value.trim().is_empty());
+    let mut missing = Vec::new();
+    for (label, value) in [
+        ("host", args.host.as_deref()),
+        ("database name", args.dbname.as_deref()),
+        ("user", args.user.as_deref()),
+    ] {
+        if !present(value) {
+            missing.push(label);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(BridgeError::Invalid(format!(
+            "enabling PostgreSQL sync requires {}",
+            missing.join(", ")
+        )));
+    }
+    if let Some(port) = args
+        .port
+        .as_deref()
+        .map(str::trim)
+        .filter(|port| !port.is_empty())
+    {
+        match port.parse::<u16>() {
+            Ok(parsed) if parsed > 0 => {}
+            _ => {
+                return Err(BridgeError::Invalid(format!(
+                    "PostgreSQL port must be 1-65535, got {port:?}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Persist PG sync settings atomically in a single transaction.
 ///
 /// Extracted as a free function so the persistence contract (optional
@@ -211,14 +289,26 @@ pub fn update_pg_sync_settings_data(
     conn: &Connection,
     args: &UpdatePgSyncSettingsArgs,
 ) -> Result<(), BridgeError> {
+    validate_pg_target(args)?;
     let tx = conn.unchecked_transaction()?;
     Settings::set_pg_sync_enabled(&tx, args.enabled)?;
     // `None` (or an empty string) clears the field — the same row-presence
     // contract the HTTP sync URL handling uses.
-    Settings::set_pg_sync_host(&tx, args.host.as_deref().unwrap_or(""))?;
-    Settings::set_pg_sync_port(&tx, args.port.as_deref().unwrap_or(""))?;
-    Settings::set_pg_sync_dbname(&tx, args.dbname.as_deref().unwrap_or(""))?;
-    Settings::set_pg_sync_user(&tx, args.user.as_deref().unwrap_or(""))?;
+    //
+    // STORED AS THE VALIDATOR SAW IT (round 68, the PG twin of round 63's
+    // `SYNC-PADDED-URL-STORED-VERBATIM-01`): `validate_pg_target` trims before
+    // its presence checks and before parsing the port, so padded values passed
+    // the guard and were then written verbatim. The daemon hands these strings
+    // to the transport as the connection target, so the padding became a
+    // permanent connect/parse failure on a target the Settings screen called
+    // configured. `None` stays `None`; only the stored spelling changes.
+    let target = |value: Option<&str>| value.unwrap_or("").trim().to_string();
+    Settings::set_pg_sync_host(&tx, &target(args.host.as_deref()))?;
+    Settings::set_pg_sync_port(&tx, &target(args.port.as_deref()))?;
+    Settings::set_pg_sync_dbname(&tx, &target(args.dbname.as_deref()))?;
+    Settings::set_pg_sync_user(&tx, &target(args.user.as_deref()))?;
+    // A password is a credential, not a target: it is written byte-for-byte,
+    // because trimming it would silently change the secret.
     if let Some(ref password) = args.password {
         Settings::set_pg_sync_password(&tx, password)?;
     }
@@ -246,10 +336,10 @@ pub fn resolve_sync_probe_url(
     allow_local_fallback: bool,
 ) -> Option<String> {
     if let Some(url) = candidate.filter(|url| !url.trim().is_empty()) {
-        return Some(url);
+        return Some(url.trim().to_string());
     }
     if let Some(url) = saved.filter(|url| !url.trim().is_empty()) {
-        return Some(url);
+        return Some(url.trim().to_string());
     }
 
     // Every caller still passes this flag in every profile; only the debug arm below

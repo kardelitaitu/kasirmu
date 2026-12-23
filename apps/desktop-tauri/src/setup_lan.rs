@@ -40,12 +40,17 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         // way as an absent PSK -- external bind refused -- but LOUDLY,
         // because the operator must know the value is unreadable rather
         // than simply unset.
-        let psk = match platform_core::settings::Settings::get_lan_server_psk(&db) {
-            Ok(v) => v.filter(|s| !s.is_empty()),
-            Err(e) => {
+        // LAN-PSK-BLANK-01: the tablet classifies this same setting through
+        // `Settings::lan_psk_state`, so the server must too — otherwise a
+        // whitespace-only key counts as protection here and as "not configured"
+        // there, and an external bind stays up behind a blank password.
+        let psk = match platform_core::settings::Settings::lan_psk_state(&db) {
+            platform_core::settings::LanPskState::Set(v) => Some(v),
+            platform_core::settings::LanPskState::Unset => None,
+            platform_core::settings::LanPskState::Unreadable => {
                 tracing::error!(
-                    error = %e,
-                    "lan_server.psk could not be decrypted; treating it as unset and refusing any external bind"
+                    "lan_server.psk exists but could not be decrypted; treating it as unset and \
+                     refusing any external bind"
                 );
                 None
             }
@@ -257,26 +262,18 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         crate::lan_server::CrdtSyncEvent::DeltaBroadcast(delta) => {
                             for store_id in uplink_db_manager.open_store_ids() {
                                 if let Ok(conn) = uplink_db_manager.open_store(&store_id)
-                                    && let Ok(mut db) = conn.lock()
-                                    && let Ok(tx) = db.transaction()
+                                    && let Ok(db) = conn.lock()
                                 {
-                                    for item in &delta.batch {
-                                        let _ = tx.execute(
-                                                            "INSERT OR IGNORE INTO offline_queue
-                                                             (id, action, payload, status, retry_count, tenant_id, created_at, priority, origin_terminal_id)
-                                                             VALUES (?1, ?2, ?3, 'pending', 0, ?4, ?5, ?6, ?7)",
-                                                            rusqlite::params![
-                                                                item.id,
-                                                                item.action,
-                                                                item.payload,
-                                                                item.tenant_id,
-                                                                item.created_at,
-                                                                item.priority.as_str(),
-                                                                item.origin_terminal_id,
-                                                            ],
-                                                        );
+                                    // One transaction per store, integer priority tier,
+                                    // and a failed write is reported rather than dropped.
+                                    let store = kasirmu_core::db::Store::new(&db);
+                                    if let Err(e) = store.apply_crdt_delta_batch(&delta.batch) {
+                                        tracing::warn!(
+                                            error = %e,
+                                            store = %store_id,
+                                            "failed to apply a replicated CRDT delta batch"
+                                        );
                                     }
-                                    let _ = tx.commit();
                                 }
                             }
                             let _ = uplink_app_handle.emit(

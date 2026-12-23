@@ -725,3 +725,16 @@ fn an_unopenable_row_is_left_byte_identical_and_does_not_block_the_sweep() {
          than leaving it, because a key restore could still read it"
     );
 }
+
+// ── CLI-HELP-LEGACY-OZ-NAME-01: rekey's help named the retired `oz` binary.
+#[test]
+fn rekey_help_names_the_kasir_binary_not_oz() {
+    assert!(
+        BYTES_NOT_CONTENT.contains("kasir rekey --db <copy.db>"),
+        "the rekey help must name the shipped `kasir` binary"
+    );
+    assert!(
+        !BYTES_NOT_CONTENT.contains("oz rekey"),
+        "the help must not point at a binary that is not built"
+    );
+}

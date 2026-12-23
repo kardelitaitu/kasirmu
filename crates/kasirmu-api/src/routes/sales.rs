@@ -293,6 +293,24 @@ pub async fn create_sale(
         )
             .into_response();
     }
+    // F08 (development-goal round 109): a non-positive qty must be REFUSED here,
+    // not handed to `CartLine::new`, which asserts `qty > 0` and therefore
+    // PANICS inside the request handler -- one untrusted integer replaced a 422
+    // with a dropped connection (measured: qty 0 panicked at
+    // foundation/src/cart.rs:96). The empty-lines arm above already answers 422,
+    // and `pg::sales::create_sale` words the same rule, so this is the same
+    // refusal one layer earlier and in the same vocabulary.
+    for line in &body.lines {
+        if line.qty <= 0 {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({
+                    "error": format!("sale line quantity must be positive, got {}", line.qty)
+                })),
+            )
+                .into_response();
+        }
+    }
 
     // Infer the currency from the first line; all subsequent lines must match.
     let first = &body.lines[0];

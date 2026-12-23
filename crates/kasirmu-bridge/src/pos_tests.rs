@@ -1501,6 +1501,252 @@ async fn settle_replay_cart(
     .await
 }
 
+/// The tender-currency triple reaches `complete_sale_scoped` straight from the
+/// caller (the UI's conversion), and until `d779e6f18` the bridge door wrote it
+/// into the sale unchecked. This leg pins the gate at the DOOR the shells use,
+/// not only at `create_sale`: an inconsistent base total is refused, and a
+/// coherent one at a 1:1 rate — an EUR base of 3.50 against a USD 3.50 sale —
+/// still settles.
+#[tokio::test]
+async fn a_foreign_tender_base_total_must_match_its_rate_at_the_bridge_door() {
+    let bridge = replay_guard_bridge();
+    let cart_id = bridge_cart_350(&bridge).await;
+
+    let refused = bridge_settle_350(&bridge, cart_id, 1).await;
+    let message = format!(
+        "{}",
+        refused.expect_err("an inconsistent base total must be refused at the door")
+    );
+    assert!(
+        message.contains("base_total_minor"),
+        "the refusal must name the field: got {message}"
+    );
+
+    let cart_id = bridge_cart_350(&bridge).await;
+    let coherent = bridge_settle_350(&bridge, cart_id, 350).await;
+    assert!(
+        coherent.is_ok(),
+        "a coherent 1:1 conversion must still settle: got {coherent:?}"
+    );
+}
+
+/// One 3.50 item in a fresh cart, settled by [`bridge_settle_350`].
+async fn bridge_cart_350(bridge: &crate::testing::TestBridge) -> CartId {
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("REPLAY-COFFEE"),
+            qty: 1,
+            unit_price_minor: 350,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    started.cart_id
+}
+
+async fn bridge_settle_350(
+    bridge: &crate::testing::TestBridge,
+    cart_id: CartId,
+    base_total: i64,
+) -> Result<CompleteSaleResult, BridgeError> {
+    complete_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        CompleteSaleScopedArgs {
+            cart_id,
+            payment_method: "cash".into(),
+            tendered_minor: Some(350),
+            customer_id: None,
+            payment_splits: None,
+            customer_name: None,
+            serial_numbers: None,
+            base_currency: Some("EUR".into()),
+            base_total_minor: Some(base_total),
+            tender_rate_millionths: Some(1_000_000),
+            tip_minor: None,
+            service_charge_minor: None,
+            promotion_ids: None,
+            attempt_id: None,
+            tax_estimated: None,
+            document_kind: None,
+        },
+    )
+    .await
+}
+
+/// The tender ledger, pinned: one payments row per tender, and the row carries
+/// the TRADE allocated to it — never the cash tendered. A 3.50 cash sale handed
+/// a 50.00 note must record 3.50, or the shift report (which sums
+/// `payments.amount_minor`, `crates/kasirmu-core/src/db/shifts.rs:239-262`) adds
+/// the customer's change to the drawer expectation and flags the cashier short
+/// by exactly that change.
+#[tokio::test]
+async fn a_single_cash_tender_records_its_trade_not_the_note_handed_over() {
+    let bridge = replay_guard_bridge();
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("REPLAY-COFFEE"),
+            qty: 1,
+            unit_price_minor: 350,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    let sale = settle_replay_cart(&bridge, "replay-tok", started.cart_id, None)
+        .await
+        .unwrap();
+
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let rows: Vec<(String, i64)> = db
+        .prepare("SELECT method, amount_minor FROM payments WHERE sale_id = ?1")
+        .unwrap()
+        .query_map(rusqlite::params![sale.sale_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![("cash".to_string(), 350)],
+        "one tender, the trade, not the 5000 note"
+    );
+}
+
+/// A split sale with two tenders writes two rows and their sum IS the sale
+/// total — the property `validate_payment_splits_cover_total` checks below the
+/// total (over-tender is legal and is change), and the one the reprint path will
+/// one day read back.
+#[tokio::test]
+async fn a_split_tender_records_one_payment_row_per_method() {
+    let bridge = replay_guard_bridge();
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("REPLAY-COFFEE"),
+            qty: 1,
+            unit_price_minor: 350,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    let sale = complete_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        CompleteSaleScopedArgs {
+            cart_id: started.cart_id,
+            payment_method: "cash".into(),
+            tendered_minor: None,
+            customer_id: None,
+            payment_splits: Some(vec![
+                kasirmu_core::PaymentSplitArg {
+                    method: "cash".into(),
+                    amount_minor: 200,
+                    gateway_reference: None,
+                    gateway_status: None,
+                    gateway_response: None,
+                    idempotency_key: None,
+                },
+                kasirmu_core::PaymentSplitArg {
+                    method: "card".into(),
+                    amount_minor: 150,
+                    gateway_reference: None,
+                    gateway_status: None,
+                    gateway_response: None,
+                    idempotency_key: None,
+                },
+            ]),
+            customer_name: None,
+            serial_numbers: None,
+            base_currency: None,
+            base_total_minor: None,
+            tender_rate_millionths: None,
+            tip_minor: None,
+            service_charge_minor: None,
+            promotion_ids: None,
+            attempt_id: None,
+            tax_estimated: None,
+            document_kind: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let mut rows: Vec<(String, i64)> = db
+        .prepare(
+            "SELECT method, amount_minor FROM payments WHERE sale_id = ?1 ORDER BY amount_minor",
+        )
+        .unwrap()
+        .query_map(rusqlite::params![sale.sale_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![("card".to_string(), 150), ("cash".to_string(), 200)],
+        "every tender keeps its own row and its own amount"
+    );
+}
+
 #[tokio::test]
 async fn stale_attempt_id_on_a_different_cart_settles_a_new_sale() {
     // settle with att-x, void it, settle a DIFFERENT cart with att-x.
@@ -3151,4 +3397,27 @@ async fn shortfall_door_applies_the_same_plugin_tax_overrides_as_the_main_door()
         stored.lines[0].tax_rate_id.is_none(),
         "the override's provenance is a null rate id"
     );
+}
+
+/// F08 (round 109): the preview door is fed caller lines, so a non-positive qty
+/// must be REFUSED. Before this guard it reached `CartLine::new`, whose
+/// `assert!(qty > 0)` panicked inside the command — the same defect measured on
+/// the cloud door (`POST /api/v1/sales`, qty 0 → panic at foundation/src/cart.rs:96).
+#[test]
+fn build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking() {
+    for qty in [0_i64, -2] {
+        let line = PreviewLineArgs {
+            sku: "SKU-1".into(),
+            qty,
+            unit_price_minor: 10_000,
+            unit_price_currency: "USD".into(),
+        };
+        match build_preview_cart(std::slice::from_ref(&line), 0) {
+            Err(BridgeError::Invalid(message)) => assert!(
+                message.contains("qty must be positive"),
+                "the refusal must name the rule, got {message}"
+            ),
+            other => panic!("qty {qty} must be Invalid, got {other:?}"),
+        }
+    }
 }

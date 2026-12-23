@@ -731,9 +731,15 @@ async fn spawn_poison_engine_server() -> String {
         })
     }
     async fn handle_pull(Json(_req): Json<serde_json::Value>) -> Json<PullResponse> {
-        // A malformed payload is CoreError::Internal (TRANSIENT), so the
-        // engine keeps retrying it rather than quarantining on sight.
-        let mut item = kasirmu_core::offline::OfflineQueueItem::new("complete_sale", "{not json");
+        // A malformed payload is PERMANENT now (quarantined on the first
+        // attempt — it can never parse on a replay), so the transient fiction
+        // is a Db-class FOREIGN KEY violation on the location instead. The
+        // engine's store must carry the COFFEE product or the sku lookup
+        // would answer NotFound — also permanent.
+        let mut item = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"COFFEE","delta":5,"location_id":"00000000-0000-0000-0000-000000000000"}"#,
+        );
         item.id = "remote-engine-poison-1".into();
         item.created_at = "2026-01-03T00:00:00.000Z".into();
         Json(PullResponse {
@@ -757,7 +763,7 @@ async fn spawn_poison_engine_server() -> String {
 
 /// Engine-level dead-letter test (parity with the daemon's
 /// `daemon_retains_anchor_until_remote_item_is_dead_lettered`): a
-/// TRANSIENTLY failing remote item (a malformed payload -> Internal) must
+/// TRANSIENTLY failing remote item (a Db FOREIGN KEY violation) must
 /// retain the durable anchor while it is retryable, then allow the anchor
 /// to advance after the third failed attempt dead-letters it.
 #[tokio::test]
@@ -767,6 +773,15 @@ async fn engine_retains_anchor_until_remote_item_is_dead_lettered() {
 
     let server_url = spawn_poison_engine_server().await;
     let db = migrations::fresh_db();
+    // The poison payload targets a missing COFFEE product *location*; the
+    // product itself must exist so the failure lands on the FOREIGN KEY (Db,
+    // transient) and not on the sku lookup (NotFound, permanent).
+    db.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency)
+             VALUES ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD')",
+        [],
+    )
+    .unwrap();
     let store = Store::new(&db);
 
     let engine = SyncEngine::new(SyncConfig {
@@ -2167,4 +2182,144 @@ fn import_snapshot_refuses_a_tax_rate_above_the_authoring_ceiling() {
         )
         .unwrap();
     assert_eq!(ok, 1);
+}
+
+// ── Forward progress: a non-advancing cursor must not spin the pull ────
+
+/// A server that hands back the cursor it was given would be re-fetched on
+/// every iteration; the engine must stop after the page instead of looping
+/// for ever. Without the guard this test times out (the mock never changes its
+/// cursor), which is exactly the failure a shop till would show: a sync cycle
+/// that never returns.
+#[tokio::test]
+async fn engine_stops_pulling_when_the_server_repeats_the_cursor() {
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+
+    let server_url = crate::test_helpers::spawn_stuck_cursor_server().await;
+    let db = migrations::fresh_db();
+    {
+        db.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at)
+             VALUES ('prod-coffee', 50, '2026-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let store = Store::new(&db);
+    let engine = SyncEngine::new(SyncConfig {
+        server_url,
+        api_key: None,
+    });
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        engine.run_sync_cycle(&store),
+    )
+    .await
+    .expect("the engine must stop on a non-advancing cursor instead of looping for ever");
+
+    assert!(
+        result.is_ok(),
+        "the page still applied and the cycle completes: {result:?}"
+    );
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        51,
+        "the page applied exactly once — the ledger absorbed any repeat"
+    );
+}
+
+#[test]
+fn cursor_stalled_is_true_only_for_a_repeated_non_null_cursor() {
+    assert!(
+        crate::cursor_stalled(Some("c1"), Some("c1")),
+        "the same cursor is a stall"
+    );
+    assert!(
+        !crate::cursor_stalled(Some("c1"), Some("c2")),
+        "a new cursor is progress"
+    );
+    assert!(
+        !crate::cursor_stalled(None, None),
+        "no cursor at all ends the stream; that is the caller's break, not a stall"
+    );
+    assert!(
+        !crate::cursor_stalled(Some("c1"), None),
+        "the server ending the stream is not a stall"
+    );
+}
+
+// ── Batching: a large backlog must not become one request per item ──────
+
+/// The transport's per-item stamp margin is charged PER ITEM inside the
+/// chunker. The old accounting subtracted `margin * backlog_len` from the
+/// budget before batching, so at ~`MAX_BATCH_BYTES / STAMP_GROWTH_BYTES` (≈504)
+/// queued items the budget hit zero and EVERY item became its own POST — the
+/// drain collapsing exactly when a reconnect makes the queue largest.
+#[tokio::test]
+async fn engine_batches_a_large_backlog_instead_of_one_request_per_item() {
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+
+    let (server_url, requests) = crate::test_helpers::spawn_counting_push_server().await;
+    let db = migrations::fresh_db();
+    let store = Store::new(&db);
+    for i in 0..600 {
+        store
+            .enqueue_offline(
+                "settings.update",
+                &format!(r#"{{"key":"k{i}","value":"{i}"}}"#),
+            )
+            .unwrap();
+    }
+    // STAMPED — the margin only exists for a stamping transport, which is the
+    // shape this test is about (both shipped push paths stamp). Without this
+    // the old accounting would be invisible and the assertion vacuous.
+    let engine = SyncEngine::new(SyncConfig {
+        server_url,
+        api_key: None,
+    })
+    .with_vector_stamping("terminal-round-48", 1);
+    engine
+        .run_sync_cycle(&store)
+        .await
+        .expect("the cycle must drain the backlog");
+
+    let sent = requests.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(sent > 0, "the backlog must have been pushed");
+    assert!(
+        sent <= 60,
+        "600 queued items must batch, not send one request per item (sent {sent})"
+    );
+    assert_eq!(
+        store.pending_offline_count().unwrap(),
+        0,
+        "the whole backlog synced"
+    );
+}
+
+/// The chunker's own contract with a margin: every item is charged
+/// `estimate_item_bytes + margin`, so a budget that fits K items yields
+/// ceil(n/K) batches even when is the backlog is far larger than the budget.
+#[test]
+fn build_batches_charges_the_margin_per_item_not_per_backlog() {
+    let items: Vec<kasirmu_core::offline::OfflineQueueItem> = (0..2000)
+        .map(|i| {
+            kasirmu_core::offline::OfflineQueueItem::new(
+                "settings.update",
+                format!(r#"{{"key":"k{i}","value":"{i}"}}"#),
+            )
+        })
+        .collect();
+    let margin = transport_margin_per_item(true);
+    let batches = build_batches_with_margin(&items, push_batch_budget(), margin);
+    let total: usize = batches.iter().map(|b| b.len()).sum();
+    assert_eq!(total, items.len(), "no item is dropped or duplicated");
+    assert!(
+        batches.len() < 200,
+        "2000 items must not become 2000 single-item batches (got {})",
+        batches.len()
+    );
 }

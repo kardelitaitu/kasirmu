@@ -29,6 +29,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalization } from '@fluent/react';
+import { syncTargetProblem } from './syncTarget';
 import { useToast } from '@/components/Toast';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -185,6 +186,13 @@ export function useDataSyncDraft(): DataSyncDraft {
 
   const save = useCallback(async () => {
     if (!sessionToken) return false;
+    // Refuse locally first: the backend rejects this pair, and its generic
+    // "save failed" toast would leave the operator guessing which field.
+    const problem = syncTargetProblem({ serverUrl: syncServerUrl, enabled: sync.enabled });
+    if (problem) {
+      addToast({ message: l10n.getString(problem), type: 'error' });
+      return false;
+    }
     setSaving(true);
     try {
       await updateSyncSettingsScoped(sessionToken, {

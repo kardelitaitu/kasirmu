@@ -123,7 +123,16 @@ impl SyncStore {
                         .query_opt(&stmt, &[&tenant_id])
                         .await
                         .map_err(|e| e.to_string())?;
-                    Ok(row.and_then(|r| r.try_get::<_, Option<String>>(0).ok().flatten()))
+                    // `try_get(...).ok()` would collapse a row-decode failure
+                    // into the same `None` as "the queue is empty". The SQLite
+                    // arm reports that failure through `anchor_check_skipped`;
+                    // the Postgres arm must do the same, not skip silently.
+                    match row {
+                        Some(row) => row
+                            .try_get::<_, Option<String>>(0)
+                            .map_err(|e| e.to_string()),
+                        None => Ok(None),
+                    }
                 }
                 .await;
                 match outcome {
@@ -176,7 +185,15 @@ impl SyncStore {
                     .query_opt(&stmt, &[&tenant_id])
                     .await
                     .map_err(|e| e.to_string())?;
-                Ok(row.and_then(|r| r.try_get::<_, Option<String>>(0).ok().flatten()))
+                // A decode failure is a read failure: `.ok().flatten()` here
+                // would report `Ok(None)` ("empty queue") and let the caller
+                // store a backdated row behind the tenant high-water mark.
+                match row {
+                    Some(row) => row
+                        .try_get::<_, Option<String>>(0)
+                        .map_err(|e| e.to_string()),
+                    None => Ok(None),
+                }
             }
         }
     }

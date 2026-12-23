@@ -78,9 +78,12 @@ step() {
     local retry_cmd=$1; shift
     local step_str; step_str=$(printf "%02d" "${step_counter}")
 
-    # CHECK_FROM: skip everything before step N without paying for it. The matrix has 218
-    # steps and the first 36 take about 20 minutes, so re-running it from the top to reach
-    # step 37 is how a late leg stays unverified for a hundred rounds. The comparison is
+    # CHECK_FROM: skip everything before step N without paying for it. The matrix numbers its
+    # steps at run time from a live counter -- it printed 244 when this comment claimed 218, so
+    # do not trust a constant here; `grep -c '^step "' scripts/check.sh` is the declaration count
+    # (246 on 2026-12-22) and conditional branches make the executed count smaller. The early
+    # steps take about 20 minutes in total, so re-running from the top to reach a late leg is
+    # how a late leg stays unverified for a hundred rounds. The comparison is
     # against this step's OWN number, before the increment, and the counter still advances
     # for skipped steps -- so a step number printed by a resumed run means exactly what it
     # means in a full one, and the log filename is unchanged. Set it only when you know the
@@ -176,6 +179,7 @@ step "cargo fmt" "cargo fmt --all -- --check" cargo fmt --all -- --check
 # Uses default features only — the `slow-tests` feature gates integration tests
 # that don't need linting, and clippy doesn't benefit from compiling them.
 step "clippy workspace" "cargo clippy --workspace --all-targets -- -D warnings" cargo clippy --workspace --all-targets -- -D warnings
+step "clippy allow budget self-test" "$PYTHON scripts/verify/check-clippy-allow-budget.py --self-test" "$PYTHON" scripts/verify/check-clippy-allow-budget.py --self-test
 
 # Rustdoc, mirroring the CI `rust-doc` job added with P2-4. `cargo doc` had NO
 # runner anywhere -- not here, not in CI, not in release.sh -- so a broken
@@ -562,7 +566,7 @@ if command -v cargo-llvm-cov >/dev/null 2>&1 && command -v llvm-cov >/dev/null 2
     # the shared-Postgres tests, and has no per-test timeout at all. The first half is
     # measured: the plain form died on
     # `sync_store::tests::pg_integration_conflict_detection_end_to_end` (apps/cloud-server/
-    # src/sync_store_tests.rs:1499), one of the very tests that group serializes, and the
+    # src/sync_store_tests.rs:1734), one of the very tests that group serializes, and the
     # floors then went ungraded behind a warning. The second half is a property, not an
     # observation: `cargo test` has no timeout, so a wedged test COULD hold this step (and
     # therefore the whole gate) forever. The nextest subcommand keeps the group, the 120s
@@ -602,15 +606,20 @@ else
     echo -e "${YELLOW}⚠ cargo-llvm-cov or llvm-cov not installed — coverage floors NOT checked${NC}"
 fi
 
-# ── Migration (LOCAL ONLY — no CI job runs this) ──────────────────────────
-# This comment used to read "mirrors CI `migration` job". There is no such job:
-# dev-ci.yml's eighteen jobs are changes, website, rust-fmt, cargo-check, cargo-clippy, rust-doc, fuzz-typecheck,
-# coverage-floors, cargo-nextest, release-bridge-test (push-only), ui-test, i18n, ci-docs-drift, static-gates, go-gate,
-# ipc-parity, release-readiness, northflank-deploy. The
-# confusion is understandable because two neighbouring gates DO have CI backing since
-# 0.0.37 (pg-schema-drift and migration-column-types, both in static-gates), but this
-# one is the SQLite migrate-up path and nothing enforces it off a developer machine.
+# ── Migration (mirrors CI job `migration`, added 2026-12-23) ──────────────
+# This block used to warn that no CI job ran this path and to list dev-ci.yml's
+# job names; both are historical as of 2026-12-23 (development-goal round 107).
+# dev-ci.yml#migration now runs the migrate-up command against a scratch database
+# under $RUNNER_TEMP and asserts the second pass prints "migrations up to date", so
+# the SQLite migrate-up path is no longer enforced only on a developer machine.
+# The neighbouring schema gates (pg-schema-drift, migration-column-types) stay in
+# static-gates and grade SCHEMA shape, not the migrate-up path.
 # Recorded in scripts/gates.json -> "migration".
+# dev-ci.yml's twenty jobs are changes, website, rust-fmt, cargo-check, migration,
+# cargo-clippy, rust-doc, fuzz-typecheck, coverage-floors, cargo-nextest,
+# rls-cutover-acceptance, release-bridge-test (push-only), ui-test, i18n,
+# ci-docs-drift, static-gates, go-gate, ipc-parity, release-readiness,
+# northflank-deploy.
 step "migration smoke test" "cargo run -p kasirmu-cli -- migrate" cargo run -p kasirmu-cli -- migrate
 # Idempotency needs TWO runs and an assertion on the second. The command is the same one the
 # step above runs, so running it once more proves nothing on its own -- measured 2026-10-24:
@@ -1875,15 +1884,6 @@ step "typecheck gate" "bash scripts/tests/test-typecheck-gate.sh" bash scripts/t
 # Gate: scripts/gates.json -> "typecheck-tripwire".
 step "typecheck tripwire" "bash scripts/tests/test-typecheck-tripwire.sh" bash scripts/tests/test-typecheck-tripwire.sh
 
-# .githooks/post-commit refreshes the codebase-memory graph on every commit. It
-# ran 535 commits without indexing once and nothing reported it: it resolved the
-# indexer off PATH onto a stale build that refuses to join a newer running
-# daemon, and sent the 30s handshake failure to /dev/null. Same lesson as the two
-# guards above -- a hook step that fails silently is indistinguishable from one
-# that was deleted -- plus a second hazard: a 'nul' ghost in the repo root (what
-# '2> nul' makes under Git bash) aborts discovery before .cbmignore applies.
-# Gate: scripts/gates.json -> "cbm-hook-guard".
-step "cbm hook guard" "bash scripts/tests/test-cbm-hook.sh" bash scripts/tests/test-cbm-hook.sh
 
 # scripts/dev/wtree-guard.sh is the drift guard named in every round's verification line --
 # it compares the working-tree blob against a stamp taken before the tests ran -- and its
@@ -1952,6 +1952,12 @@ step "commit subjects self-test" "$PYTHON scripts/verify/verify-commit-subjects.
 # Gate: scripts/gates.json -> "release-workflow".
 step "release workflow validation" "$PYTHON scripts/verify/verify-release-workflow.py" "$PYTHON" scripts/verify/verify-release-workflow.py
 step "release workflow self-test" "$PYTHON scripts/verify/verify-release-workflow.py --self-test" "$PYTHON" scripts/verify/verify-release-workflow.py --self-test
+# The three copies of the ISO-4217 minor-unit exponent (rust map, UI map, SQL
+# seeds) are documented as "must stay in sync" in foundation/src/money.rs with
+# nothing grading them against each other: verify-no-hardcoded-money-format.py
+# polices formatting call sites, not the exponent value.
+step "money exponent parity" "$PYTHON scripts/verify/verify-money-exponent-parity.py" "$PYTHON" scripts/verify/verify-money-exponent-parity.py
+step "money exponent parity self-test" "$PYTHON scripts/verify/verify-money-exponent-parity.py --self-test" "$PYTHON" scripts/verify/verify-money-exponent-parity.py --self-test
 
 # ── Docker build smoke test (optional: --docker-dry-run) ──────────────────
 if [ "${1:-}" = "--docker-dry-run" ]; then

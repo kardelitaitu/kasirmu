@@ -594,7 +594,19 @@ impl Store<'_> {
             )
             .optional()?;
         let Some(perms) = perms else { return Ok(false) };
-        let granted: Vec<String> = serde_json::from_str(&perms).unwrap_or_default();
+        // ROLE-GRANTS-CORRUPT-FAILOPEN-01: this used `unwrap_or_default()`, so an
+        // unreadable grant set read as an EMPTY one and the answer to "does this role
+        // grant anything sensitive" became "no" — the allow direction, on a guard whose
+        // whole job is to deny. A role whose grants cannot be read is not a harmless
+        // role, and the safe answer is to refuse the assignment.
+        let granted: Vec<String> = serde_json::from_str(&perms).map_err(|e| {
+            CoreError::Validation {
+                field: "role",
+                message: format!(
+                    "role '{role_id}' has an unreadable permission grant set ({e}); refusing to treat it as harmless"
+                ),
+            }
+        })?;
         Ok(granted
             .iter()
             .any(|g| g == "*" || permission_registry::is_sensitive(g)))

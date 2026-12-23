@@ -1267,6 +1267,49 @@ async fn scoped_list_staff_lists_global_identity_db() {
     assert!(names.contains(&"cashier"));
 }
 
+/// ASSIGNMENT-CORRUPT-RENDERS-AS-GLOBAL-01: the staff list used to show a user whose
+/// assignment row cannot be read as `global` all/all — the widest scope there is — while
+/// the gates deny that same row. Missing and unreadable must not look the same on screen.
+#[tokio::test]
+async fn scoped_list_staff_marks_an_unreadable_assignment_as_such() {
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    conn.execute(
+        "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope)
+         VALUES ('user-cashier', 'role-lite', 'scoped', 'all', 'all')",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE assignments SET scope_mode = 'branch' WHERE user_id = 'user-cashier'",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+
+    let bridge =
+        scoped_state_with_token(conn, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = bridge.ctx();
+    let staff = list_staff_scoped("owner-token".into(), &ctx).await.unwrap();
+
+    let cashier = staff.iter().find(|s| s.username == "cashier").unwrap();
+    assert_eq!(
+        cashier.assignment.scope_mode, "unreadable",
+        "an unreadable row must not render as global"
+    );
+    assert!(
+        !cashier.assignment.branches_all && !cashier.assignment.workspaces_all,
+        "nothing about an unreadable row may render as all"
+    );
+    // The legacy path is unchanged: no row at all still means global all/all.
+    let owner = staff.iter().find(|s| s.username == "owner").unwrap();
+    assert_eq!(owner.assignment.scope_mode, "global");
+    assert!(owner.assignment.branches_all && owner.assignment.workspaces_all);
+}
+
 // ── STAFF-04 — two-store isolation ────────────────────────────────
 
 #[tokio::test]

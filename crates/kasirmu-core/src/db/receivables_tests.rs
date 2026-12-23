@@ -256,12 +256,67 @@ fn ar_aging_report_buckets() {
         .get_ar_aging_report("default", Some("2026-10-21"))
         .unwrap();
     assert_eq!(report.as_of_date, "2026-10-21");
-    assert_eq!(report.summary.current_minor, 100_000);
-    assert_eq!(report.summary.days_31_60_minor, 200_000);
-    assert_eq!(report.summary.days_61_90_minor, 300_000);
-    assert_eq!(report.summary.days_over_90_minor, 400_000);
-    assert_eq!(report.summary.total_outstanding_minor, 1_000_000);
+    let bucket = report
+        .summary
+        .iter()
+        .find(|b| b.currency == "IDR")
+        .expect("the report has an IDR bucket");
+    assert_eq!(bucket.current_minor, 100_000);
+    assert_eq!(bucket.days_31_60_minor, 200_000);
+    assert_eq!(bucket.days_61_90_minor, 300_000);
+    assert_eq!(bucket.days_over_90_minor, 400_000);
+    assert_eq!(bucket.total_outstanding_minor, 1_000_000);
+    assert_eq!(report.summary.len(), 1, "one currency, one bucket");
     assert_eq!(report.customers.len(), 2);
+}
+
+#[test]
+fn ar_aging_keeps_currencies_apart() {
+    // AR-AGING-MIXED-CURRENCY-01: the aging query grouped by customer only and
+    // summed `amount_minor - paid_minor` across every currency, then labelled
+    // the result with the store default. A customer owing IDR 100 000 and
+    // USD 5 000 showed up as one IDR 105 000 row -- a debt that is payable in
+    // neither currency, on the report used to chase it.
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+
+    let idr = nr("cust-1", 100_000, None);
+    let mut usd = nr("cust-1", 5_000, None);
+    usd.amount = money("USD", 5_000);
+    let _ = s.create_receivable(&idr).unwrap();
+    let _ = s.create_receivable(&usd).unwrap();
+
+    let report = s
+        .get_ar_aging_report("default", Some("2026-10-21"))
+        .unwrap();
+
+    assert_eq!(
+        report.customers.len(),
+        2,
+        "one row per (customer, currency)"
+    );
+    let idr_row = report
+        .customers
+        .iter()
+        .find(|r| r.currency == "IDR")
+        .expect("an IDR row");
+    let usd_row = report
+        .customers
+        .iter()
+        .find(|r| r.currency == "USD")
+        .expect("a USD row");
+    assert_eq!(idr_row.total_minor, 100_000);
+    assert_eq!(usd_row.total_minor, 5_000);
+
+    assert_eq!(report.summary.len(), 2, "one bucket per currency");
+    assert!(
+        report
+            .summary
+            .iter()
+            .all(|b| b.total_outstanding_minor != 105_000),
+        "no bucket may add rupiah to dollars"
+    );
 }
 
 /// Two PARTIAL payments of the same amount are both ACCEPTED, and the second overwrites
@@ -308,4 +363,209 @@ fn a_second_partial_payment_is_accepted_not_refused() {
         2,
         "both payments were recorded; nothing collapsed them"
     );
+}
+
+// ── the balance bound lives in the statement, not in a stale read ─────────
+
+/// A delta that would over-collect is REFUSED BY THE DATABASE, even when the
+/// caller's snapshot said it was fine.
+///
+/// This is the stale-read shape `record_payment` is exposed to: `get_receivable`
+/// runs outside the transaction, so between its read and the write another
+/// collector can move `paid_minor`. The helper is driven directly here with a
+/// delta sized against the OLD snapshot (paid = 0), while the row already holds
+/// 60_000 of a 100_000 receivable - exactly what the second collector's write
+/// sees. The statement must change nothing.
+#[test]
+fn over_collecting_delta_is_refused_by_the_statement() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    let r = s.create_receivable(&nr("cust-1", 100_000, None)).unwrap();
+    conn.execute(
+        "UPDATE receivables SET paid_minor = 60000, status = 'partial' WHERE id = ?1",
+        params![r.id],
+    )
+    .unwrap();
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let changed =
+        apply_paid_delta_in_tx(&tx, "default", &r.id, 60_000, "2026-12-22T00:00:00.000Z").unwrap();
+    tx.commit().unwrap();
+
+    assert_eq!(changed, 0, "an over-collecting delta must be refused");
+    let after = s.get_receivable("default", &r.id).unwrap().unwrap();
+    assert_eq!(
+        after.paid.minor_units, 60_000,
+        "the refused write must not move the total"
+    );
+    assert_eq!(after.status, ReceivableStatus::Partial);
+}
+
+/// The paid total and the payment ledger can never disagree, and a receivable
+/// never ends up collected past its amount.
+///
+/// The pre-fix statement wrote an ABSOLUTE total computed from a pre-transaction
+/// read, so two collectors could leave `paid_minor` at the first payment's value
+/// while `receivable_payments` held both - the invariant asserted here.
+#[test]
+fn paid_total_always_equals_the_payment_ledger() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    let r = s.create_receivable(&nr("cust-1", 100_000, None)).unwrap();
+
+    s.record_receivable_payment("default", &r.id, money("IDR", 40_000), "cash", None, "")
+        .unwrap();
+    let refused =
+        s.record_receivable_payment("default", &r.id, money("IDR", 70_000), "cash", None, "");
+    assert!(
+        refused.is_err(),
+        "a payment past the outstanding balance must be refused"
+    );
+    s.record_receivable_payment("default", &r.id, money("IDR", 60_000), "cash", None, "")
+        .unwrap();
+
+    let after = s.get_receivable("default", &r.id).unwrap().unwrap();
+    let ledger: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(amount_minor), 0) FROM receivable_payments WHERE receivable_id = ?1",
+            params![r.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        ledger, 100_000,
+        "the ledger holds exactly the two accepted payments"
+    );
+    assert_eq!(
+        after.paid.minor_units, ledger,
+        "the stored total must equal the ledger"
+    );
+    assert_eq!(after.status, ReceivableStatus::Paid);
+}
+
+/// The over-collection bound is the SQL predicate
+/// `paid_minor + ?2 <= amount_minor`, and it must hold even when the caller's
+/// snapshot is STALE. This drives the private applier directly with a stale
+/// expectation (`300` already paid, another `300` offered on a `500`
+/// receivable): the row is re-read by the UPDATE, no rows match, and the
+/// caller gets `0` instead of a silently over-collected ledger. Proven
+/// sensitive: dropping the predicate from the SQL makes this return `1`.
+#[test]
+fn the_sql_bound_refuses_a_delta_that_would_over_collect_a_stale_snapshot() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    let r = s
+        .create_receivable(&nr("cust-1", 500, Some("2026-12-31")))
+        .unwrap();
+    s.record_receivable_payment("default", &r.id, money("IDR", 300), "cash", None, "")
+        .unwrap();
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let changed =
+        apply_paid_delta_in_tx(&tx, "default", &r.id, 300, "2026-01-02T00:00:00.000Z").unwrap();
+    tx.rollback().unwrap();
+    assert_eq!(changed, 0, "a stale over-collection must match no row");
+
+    let after = s.get_receivable("default", &r.id).unwrap().unwrap();
+    assert_eq!(after.paid.minor_units, 300);
+}
+
+/// Two cashiers collecting against one receivable concurrently must never
+/// book more than the amount owed, and `receivables.paid_minor` must equal
+/// the sum of the history rows. The bound and the status derivation both live
+/// in the UPDATE's WHERE/SET clauses precisely because the read above the
+/// transaction may be stale; this test drives two real connections at the
+/// same file so the interleaving is the SQLite scheduler's, not the test's.
+/// Any interleaving is acceptable EXCEPT over-collection: if both 300
+/// payments on a 500 receivable were recorded, `paid_minor` would be 600 and
+/// the history would disagree with the aggregate.
+#[test]
+fn concurrent_payments_never_over_collect() {
+    for round in 0..10 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("receivable-race-{round}.sqlite"));
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrations::run(&mut conn).unwrap();
+            seed_customer(&conn, "cust-1");
+            store(&conn)
+                .create_receivable(&nr("cust-1", 500, Some("2026-12-31")))
+                .unwrap();
+        }
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let path = path.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                let conn = Connection::open(&path).unwrap();
+                conn.busy_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+                let store = Store::new(&conn);
+                barrier.wait();
+                let receivable = store
+                    .list_receivables("default", None)
+                    .unwrap()
+                    .into_iter()
+                    .next()
+                    .unwrap();
+                store.record_receivable_payment(
+                    "default",
+                    &receivable.id,
+                    money("IDR", 300),
+                    "cash",
+                    None,
+                    "",
+                )
+            }));
+        }
+        let mut successes = 0;
+        for handle in handles {
+            match handle.join().unwrap() {
+                Ok(_) => successes += 1,
+                // Refused either by the bound ("amount") or by the CAS
+                // ("status", when the rival's write already filled the row);
+                // both are the same guarantee, so accept either.
+                Err(CoreError::Validation { field, .. }) => {
+                    assert!(
+                        field == "amount" || field == "status",
+                        "refusal should name the bound or the race, got {field}"
+                    );
+                }
+                Err(CoreError::Db(error)) => panic!("unexpected DB error: {error:?}"),
+                Err(other) => panic!("unexpected refusal: {other:?}"),
+            }
+        }
+
+        let conn = Connection::open(&path).unwrap();
+        let store = Store::new(&conn);
+        let after = store
+            .list_receivables("default", None)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM receivable_payments WHERE receivable_id = ?1",
+                params![after.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            after.paid.minor_units,
+            rows * 300,
+            "the stored paid total must equal the payment history"
+        );
+        assert!(
+            after.paid.minor_units <= 500,
+            "over-collection: paid {} on a 500 receivable",
+            after.paid.minor_units
+        );
+        assert_eq!(i64::from(successes), rows, "a recorded payment per success");
+    }
 }

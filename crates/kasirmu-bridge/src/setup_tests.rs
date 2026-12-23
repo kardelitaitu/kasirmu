@@ -549,6 +549,7 @@ async fn pilot_merchant_first_run_provisioning_simulation_end_to_end() {
             kasirmu_hal::drivers::receipt::PaymentInfo::new("QRIS", money_idr(6_610), None),
         ],
         credit_terms: None,
+        balance_due: None,
         faktur_pajak: None,
     };
     let raw_chit = kasirmu_hal::drivers::receipt::format_sales_receipt(&test_receipt, &receipt_cfg);
@@ -847,4 +848,42 @@ async fn a_role_can_be_authored_after_provisioning_over_the_install_placeholder(
     .await
     .expect("authoring a role is the operation the user reported as not working");
     assert_eq!(created.name, "Night Manager");
+}
+
+#[tokio::test]
+async fn legacy_backfill_propagates_a_location_read_failure() {
+    // The backfill's location guard must distinguish "the row is gone" (NULL
+    // binding, as the migration's correlated subquery yields) from "the read
+    // failed". Old code used `.ok().flatten().is_some()`, so a broken
+    // `locations` read looked exactly like a vanished location and the
+    // backfill then persisted `location_id = NULL` for good — the row is
+    // written once and never overwritten, so the device is silently detached.
+    let tb = TestBridge::new();
+    plant_legacy_dismissal(&tb).await;
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "INSERT INTO locations (id, name) VALUES ('loc-1', 'Main');
+             INSERT INTO terminals (id, name, device_id, bound_location_id)
+                 VALUES ('term-legacy', 'Legacy till', 'legacy-host', 'loc-1');
+             ALTER TABLE locations RENAME COLUMN address TO address_unreadable;",
+        )
+        .unwrap();
+    }
+
+    let err = get_first_run_state(&tb.ctx(), "legacy-host")
+        .await
+        .expect_err("a failed location read must not become a NULL location binding");
+    let text = format!("{err:?}");
+    assert!(
+        text.contains("address_unreadable") || text.contains("locations"),
+        "unexpected error: {text}"
+    );
+
+    assert_eq!(
+        provisioning_rows(&tb, "legacy-host").await,
+        0,
+        "no provisioning row may be written while the location read is failing"
+    );
 }

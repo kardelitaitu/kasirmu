@@ -208,18 +208,22 @@ describe('DebtRemindersCard', () => {
     mockListPayablesScoped.mockResolvedValue([]);
     mockGetArAgingReportScoped.mockResolvedValue({
       asOfDate: '2026-10-21',
-      summary: {
-        currentMinor: 100000,
-        days3160Minor: 50000,
-        days6190Minor: 0,
-        daysOver90Minor: 0,
-        totalOutstandingMinor: 150000,
-      },
+      summary: [
+        {
+          currency: 'IDR',
+          currentMinor: 100000,
+          days3160Minor: 50000,
+          days6190Minor: 0,
+          daysOver90Minor: 0,
+          totalOutstandingMinor: 150000,
+        },
+      ],
       customers: [
         {
           customerId: 'cust-1',
           customerName: 'Budi Santoso',
           customerPhone: '08123456789',
+          currency: 'IDR',
           currentMinor: 100000,
           days3160Minor: 50000,
           days6190Minor: 0,
@@ -288,16 +292,30 @@ describe('DebtRemindersCard', () => {
       .mockRejectedValueOnce(new Error('transient'))
       .mockResolvedValueOnce({
         asOfDate: '2026-10-21',
-        summary: {
-          currentMinor: 200000,
-          days3160Minor: 0,
-          days6190Minor: 0,
-          daysOver90Minor: 0,
-          totalOutstandingMinor: 200000,
-        },
+        summary: [
+
+          {
+
+            currency: 'IDR',
+
+            currentMinor: 200000,
+
+            days3160Minor: 0,
+
+            days6190Minor: 0,
+
+            daysOver90Minor: 0,
+
+            totalOutstandingMinor: 200000,
+
+          },
+
+        ],
         vendors: [
           {
             vendorName: 'CV Sumber Makmur',
+
+            currency: 'IDR',
             currentMinor: 200000,
             days3160Minor: 0,
             days6190Minor: 0,
@@ -331,16 +349,30 @@ describe('DebtRemindersCard', () => {
     mockListPayablesScoped.mockResolvedValue([]);
     mockGetApAgingReportScoped.mockResolvedValue({
       asOfDate: '2026-10-21',
-      summary: {
-        currentMinor: 200000,
-        days3160Minor: 0,
-        days6190Minor: 0,
-        daysOver90Minor: 0,
-        totalOutstandingMinor: 200000,
-      },
+      summary: [
+
+        {
+
+          currency: 'IDR',
+
+          currentMinor: 200000,
+
+          days3160Minor: 0,
+
+          days6190Minor: 0,
+
+          daysOver90Minor: 0,
+
+          totalOutstandingMinor: 200000,
+
+        },
+
+      ],
       vendors: [
         {
           vendorName: 'CV Sumber Makmur',
+
+          currency: 'IDR',
           currentMinor: 200000,
           days3160Minor: 0,
           days6190Minor: 0,
@@ -390,5 +422,40 @@ describe('DebtRemindersCard', () => {
     // The control that DOES work on the tablet stays, so this case cannot pass by
     // the card having failed to render at all.
     expect(screen.getByText('Export AR Aging')).toBeTruthy();
+  });
+});
+
+describe('DebtRemindersCard outstanding totals', () => {
+  beforeEach(() => {
+    mockListReceivablesScoped.mockReset();
+    mockListPayablesScoped.mockReset();
+    mockGetArAgingReportScoped.mockReset();
+    mockGetApAgingReportScoped.mockReset();
+    mockDownloadCsv.mockReset();
+    shell.tablet = false;
+  });
+
+  it('shows one outstanding total per currency instead of one mixed figure', async () => {
+    // Each receivable carries its own balance currency, so a single reduce over
+    // `minor_units` and a workspace-code format printed IDR 100 000 + USD 5 000
+    // as one "Rp 105.000" of outstanding debt. Reverting the render to that
+    // reduce is what makes the `not.toMatch` below fail.
+    mockListReceivablesScoped.mockResolvedValue([
+      { id: 'rec-1', status: 'open', isOverdue: true, dueDate: '2026-01-01', balance: { minor_units: 100_000, currency: 'IDR' } },
+      { id: 'rec-2', status: 'open', isOverdue: false, dueDate: '2027-01-01', balance: { minor_units: 5_000, currency: 'USD' } },
+    ] as Partial<Receivable>[]);
+    mockListPayablesScoped.mockResolvedValue([]);
+
+    renderCard();
+
+    const block = await waitFor(() => {
+      const panel = screen.getByText('Customer Receivables (Piutang)').closest('.dashboard-debt-panel');
+      expect(panel).toBeTruthy();
+      return panel as HTMLElement;
+    });
+    const text = block.textContent ?? '';
+    expect(text).toContain('Rp');
+    expect(text).toContain('$');
+    expect(text).not.toMatch(/105[.,]000/);
   });
 });

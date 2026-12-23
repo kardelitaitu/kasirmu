@@ -423,6 +423,64 @@ fn update_sync_settings_data_rolls_back_on_partial_failure() {
     );
 }
 
+/// Tablet parity for the desktop guard: enabling sync without a server URL
+/// persisted a lie here too (`enabled = true` while every daemon tick skipped
+/// for lack of a target). The two shells share one rule, so this must refuse
+/// exactly what the bridge refuses.
+#[test]
+fn update_sync_settings_data_refuses_enabling_without_a_server_url() {
+    let conn = migrations::fresh_db();
+    Settings::set_sync_server_url(&conn, "https://old.example.com").unwrap();
+    Settings::set_sync_enabled(&conn, false).unwrap();
+
+    let args = UpdateSyncSettingsArgs {
+        server_url: None,
+        api_key: None,
+        enabled: true,
+    };
+    let err = update_sync_settings_data(&conn, &args).unwrap_err();
+    assert!(
+        matches!(&err, AppError::Invalid(m) if m.contains("server URL")),
+        "got: {err:?}"
+    );
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://old.example.com"),
+        "a refused save writes nothing"
+    );
+    assert!(!Settings::is_sync_enabled(&conn).unwrap());
+}
+
+/// A schemeless or whitespace target cannot be reached, so enabling it would
+/// leave the tablet reporting sync on while the transport failed every tick.
+#[test]
+fn update_sync_settings_data_refuses_enabling_with_an_unusable_url() {
+    let conn = migrations::fresh_db();
+    for bad in ["sync.example.com", "   ", "ftp://sync.example.com"] {
+        let args = UpdateSyncSettingsArgs {
+            server_url: Some(bad.into()),
+            api_key: None,
+            enabled: true,
+        };
+        let err = update_sync_settings_data(&conn, &args).unwrap_err();
+        assert!(
+            matches!(&err, AppError::Invalid(m) if m.contains("server URL")),
+            "{bad:?}: {err:?}"
+        );
+    }
+    // The same value saves fine while sync stays disabled (an operator may be
+    // mid-edit); only the enabled pair is refused.
+    update_sync_settings_data(
+        &conn,
+        &UpdateSyncSettingsArgs {
+            server_url: Some("sync.example.com".into()),
+            api_key: None,
+            enabled: false,
+        },
+    )
+    .unwrap();
+}
+
 #[test]
 fn update_sync_settings_data_commits_all_when_no_failure() {
     // Happy path: all three writes succeed and persist together.

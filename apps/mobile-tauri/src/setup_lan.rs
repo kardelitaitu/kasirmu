@@ -7,7 +7,9 @@
 //! and it only runs when a LAN server was configured.
 
 use crate::LAN_CLIENT_HANDLE;
+use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
 use crate::state::AppState;
+use platform_core::settings::LanPskState;
 use tauri::{Emitter, Manager};
 
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -58,7 +60,16 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     // and broadcasts them to the WebView via Tauri events.
     let lan_app_handle = app_handle.clone();
     platform_startup::spawn_daemon("tablet lan client", async move {
-        let mut backoff_check = std::time::Duration::from_secs(5);
+        // LAN-RECONNECT-BACKOFF-01: the wait is decided by `lan_backoff`, not by
+        // a counter that only ever grew. It used to double on every pass --
+        // including passes where no peer was configured, which is not a failure
+        // -- and never reset, so after a few desktop restarts the tablet sat on
+        // a 30-second reconnect cadence for the life of the process.
+        let mut backoff = LAN_BACKOFF_BASE;
+        // Logged once per streak, not once per pass: the ladder retries on the
+        // base cadence while the key stays unreadable, and a 2-second error line
+        // for the life of the process is how a real alert gets muted.
+        let mut unreadable_psk_logged = false;
         loop {
             let config_opt = if let Some(state) = lan_app_handle.try_state::<AppState>() {
                 let db = state.db.lock().await;
@@ -66,24 +77,51 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                     .ok()
                     .flatten()
                     .filter(|s| !s.trim().is_empty());
-                let psk = platform_core::settings::Settings::get_lan_server_psk(&db)
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty());
+                // LAN-PSK-BLANK-01: one classifier, shared with the desktop's
+                // bind guard, so the two halves of the handshake cannot
+                // disagree about whether a key exists.
+                let psk = platform_core::settings::Settings::lan_psk_state(&db);
                 let terminal_id = state.terminal_id.lock().await.clone();
                 drop(db);
-                server_addr.map(|addr| kasirmu_lan::LanClientConfig {
-                    server_addr: addr,
-                    psk,
-                    device_id: terminal_id,
-                    station_ids: vec![],
-                    want_queue: true,
-                    want_tables: true,
-                })
+                match psk {
+                    // MOBILE-LAN-PSK-CLEARTEXT-01: refuse the pass. Dialling
+                    // with `psk: None` would carry KDS, table and CRDT traffic
+                    // in cleartext off a credential that exists but cannot be
+                    // read — the desktop's bind guard answers the same failure
+                    // by refusing an external bind, and both sides must be loud.
+                    LanPskState::Unreadable => {
+                        if !unreadable_psk_logged {
+                            tracing::error!(
+                                "lan_client: the stored LAN pre-shared key exists but cannot be \
+                                 decrypted — refusing to dial. A None PSK connects in CLEARTEXT, \
+                                 so retrying would silently downgrade this keyed store LAN to an \
+                                 unauthenticated one. Re-enter or clear lan_server.psk."
+                            );
+                            unreadable_psk_logged = true;
+                        }
+                        None
+                    }
+                    psk => {
+                        unreadable_psk_logged = false;
+                        server_addr.map(|addr| kasirmu_lan::LanClientConfig {
+                            server_addr: addr,
+                            psk: match psk {
+                                LanPskState::Set(v) => Some(v),
+                                _ => None,
+                            },
+                            device_id: terminal_id,
+                            station_ids: vec![],
+                            want_queue: true,
+                            want_tables: true,
+                        })
+                    }
+                }
             } else {
                 None
             };
 
+            let had_config = config_opt.is_some();
+            let attempt_started = std::time::Instant::now();
             if let Some(config) = config_opt {
                 let (client_handle, mut rx) = kasirmu_lan::start_lan_client(config);
                 if let Ok(mut guard) = LAN_CLIENT_HANDLE.write() {
@@ -223,25 +261,15 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             kasirmu_lan::CrdtSyncEvent::DeltaBroadcast(delta),
                         ) => {
                             if let Some(state) = lan_app_handle.try_state::<AppState>() {
-                                let mut db = state.db.lock().await;
-                                if let Ok(tx) = db.transaction() {
-                                    for item in &delta.batch {
-                                        let _ = tx.execute(
-                                                        "INSERT OR IGNORE INTO offline_queue
-                                                         (id, action, payload, status, retry_count, tenant_id, created_at, priority, origin_terminal_id)
-                                                         VALUES (?1, ?2, ?3, 'pending', 0, ?4, ?5, ?6, ?7)",
-                                                        rusqlite::params![
-                                                            item.id,
-                                                            item.action,
-                                                            item.payload,
-                                                            item.tenant_id,
-                                                            item.created_at,
-                                                            item.priority.as_str(),
-                                                            item.origin_terminal_id,
-                                                        ],
-                                                    );
-                                    }
-                                    let _ = tx.commit();
+                                let db = state.db.lock().await;
+                                // One transaction for the batch, integer priority tier,
+                                // and a failed write is reported rather than dropped.
+                                let store = kasirmu_core::db::Store::new(&db);
+                                if let Err(e) = store.apply_crdt_delta_batch(&delta.batch) {
+                                    tracing::warn!(
+                                        error = %e,
+                                        "failed to apply a replicated CRDT delta batch"
+                                    );
                                 }
                             }
                             let _ = lan_app_handle.emit(
@@ -307,8 +335,11 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 }
             }
 
-            tokio::time::sleep(backoff_check).await;
-            backoff_check = std::cmp::min(backoff_check * 2, std::time::Duration::from_secs(30));
+            // A session that lasted decides the next wait: healthy resets the
+            // ladder, a flap doubles it, and "nothing configured" holds it at the
+            // base so a later configuration is picked up within seconds.
+            backoff = reconnect_delay(backoff, had_config, attempt_started.elapsed());
+            tokio::time::sleep(backoff).await;
         }
     });
     Ok(())

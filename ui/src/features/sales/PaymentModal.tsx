@@ -113,6 +113,9 @@ export default function PaymentModal({
   sessionToken,
   tableNumber,
   orderType = 'dine_in',
+  // RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01: the receipt's subtotal fallback is only
+  // correct when it knows whether tax is inside the total. Default false = inclusive.
+  cartTaxExclusive = false,
   // Omitted = not loaded / never written -> the model's default, which is to print.
   autoPrintKitchen = true,
   selectedCustomer: selectedCustomerProp,
@@ -1041,6 +1044,7 @@ retryCurrencyLoad,
           completedSale,
           cartLines: lineItemsInCartCurrency,
           cartCurrency,
+          taxExclusive: cartTaxExclusive,
           fallbackTotalMinor: effectiveTotalInCartCurrency,
           // The one field this site and the direct-checkout site below really
           // do differ: a gateway sale defaults to a single QRIS tender with no change,
@@ -1247,7 +1251,7 @@ retryCurrencyLoad,
     // still take the dine-in branch and claim a table.
     [sessionToken, lineItemsInCartCurrency, cartCurrency, tableNumber, orderType, addToast,
      loyaltyAccount, redeemPoints, loyaltyDiscount, selectedCustomer, effectiveTotalInCartCurrency,
-     giftCardApplied, publishFiredCourses, activeMarketProfile, paymentRails, printKitchenChits, loadKdsOrders],
+     giftCardApplied, publishFiredCourses, activeMarketProfile, paymentRails, printKitchenChits, loadKdsOrders, cartTaxExclusive],
   );
 
   // ── Manual QRIS (gateway tender, cashier-asserted reference) ─────────
@@ -1715,6 +1719,7 @@ retryCurrencyLoad,
           completedSale,
           cartLines: lineItemsInCartCurrency,
           cartCurrency,
+          taxExclusive: cartTaxExclusive,
           fallbackTotalMinor: effectiveTotalInCartCurrency,
           // Differs from the gateway site on purpose: split mode prints one row
           // per tender; a lone cash tender prints its real change.
@@ -1939,7 +1944,7 @@ retryCurrencyLoad,
     } finally {
       setProcessing(false);
     }
-  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary?.outstandingTotal.minor_units, giftCardApplied]);
+  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary?.outstandingTotal.minor_units, giftCardApplied, cartTaxExclusive]);
 
   useEffect(() => {
     if (!done || receiptArgs) return;

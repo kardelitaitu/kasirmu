@@ -1636,11 +1636,15 @@ fn brand_primary_colour_roundtrip_and_clear() {
 // Five typed getters in `typed.rs` read a secret as
 // `decrypt(value).unwrap_or(value)`:
 //
-//   typed.rs:381  get_sync_api_key          -> decrypt_sync_api_key
-//   typed.rs:412  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
-//   typed.rs:499  get_pg_sync_password      -> decrypt_pg_sync_password
-//   typed.rs:625  get_rate_sync_api_key     -> decrypt_rate_api_key
-//   typed.rs:721  get_lan_server_psk        -> decrypt_lan_psk
+//   typed.rs:414  get_sync_api_key          -> decrypt_sync_api_key
+//   typed.rs:445  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
+//   typed.rs:532  get_pg_sync_password      -> decrypt_pg_sync_password
+//   typed.rs:658  get_rate_sync_api_key     -> decrypt_rate_api_key
+//   typed.rs:754  get_lan_server_psk        -> decrypt_lan_psk
+//
+// (All five moved when `LanPskState` and `Settings::lan_psk_state` landed at
+// typed.rs:381 and :757; the map is by function name so a reader can re-derive
+// it with a grep rather than trusting the numbers.)
 //
 // That `unwrap_or` is load-bearing, not sloppiness. An install whose row
 // predates the setters encrypting still holds a PLAINTEXT `sync_api_key`,
@@ -1933,6 +1937,42 @@ fn fail_closed_lan_server_psk_rejects_shaped_undecryptable_bytes() {
 // Half one, restated for the fail-closed gate: the values that are NOT
 // ciphertext — an unset key, an empty string — must keep reading exactly as
 // they did before the gate existed. Neither is an error.
+
+// One classifier for both LAN readers: the server's bind guard and the
+// tablet's client must not disagree about whether a key exists.
+
+#[test]
+fn lan_psk_state_calls_a_whitespace_only_key_unset() {
+    let conn = fresh();
+    seed_bare_row(&conn, keys::LAN_SERVER_PSK, "   ");
+    assert_eq!(
+        Settings::lan_psk_state(&conn),
+        LanPskState::Unset,
+        "a blank password is not a password: the bind guard must refuse an external bind \
+         and the tablet must not treat it as a key it failed to read"
+    );
+}
+
+#[test]
+fn lan_psk_state_calls_shaped_undecryptable_bytes_unreadable() {
+    let conn = fresh();
+    seed_bare_row(&conn, keys::LAN_SERVER_PSK, SHAPED_UNDECRYPTABLE);
+    assert_eq!(
+        Settings::lan_psk_state(&conn),
+        LanPskState::Unreadable,
+        "a present-but-corrupt credential must never read as 'not configured'"
+    );
+}
+
+#[test]
+fn lan_psk_state_returns_a_stored_key_untrimmed() {
+    let conn = fresh();
+    Settings::set_lan_server_psk(&conn, " hunter2 ").unwrap();
+    assert_eq!(
+        Settings::lan_psk_state(&conn),
+        LanPskState::Set(" hunter2 ".to_string())
+    );
+}
 
 #[test]
 fn fail_closed_leaves_unset_and_empty_values_reading_back_as_before() {

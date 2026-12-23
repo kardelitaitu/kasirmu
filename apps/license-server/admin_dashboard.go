@@ -181,10 +181,17 @@ func handleAdminGetTenant(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
 		}
 
-		// Device list.
-		machines, _ := app.FindRecordsByFilter("tenant_machines",
+		// Device list. A read failure is NOT an empty device list: the
+		// support box would silently show "0 devices" for a tenant that may
+		// have several, which is the wrong answer to give an operator
+		// diagnosing why a till cannot activate. Fail closed with a 500.
+		machines, err := app.FindRecordsByFilter("tenant_machines",
 			"tenant_id = {:tid}", "-created", 0, 0,
 			map[string]any{"tid": tenant.Id})
+		if err != nil {
+			log.Printf("/admin/tenants/%s (get): device list read failed: %v", tenant.Id, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "failed to load the tenant's devices"})
+		}
 		devices := make([]map[string]any, 0, len(machines))
 		for _, m := range machines {
 			devices = append(devices, map[string]any{

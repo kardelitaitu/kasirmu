@@ -421,62 +421,56 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
-/// Report, at boot, whether the PostgreSQL connection can bypass row-level
-/// security — and, in production, REFUSE to start when it can.
+/// Report the live PostgreSQL tenant-isolation posture at boot.
 ///
-/// # Why this is fatal in production
-///
-/// The verdict was advisory until 2026-10-06, and the consequence was measured
-/// rather than imagined: production answered `rls_posture =
-/// "bypassed_by_owner_role"` on `/health`, meaning tenant isolation was inert on
-/// every protected table while the policies looked present. An advisory ERROR
-/// line did not stop that state from being the state.
-///
-/// The rule now matches the one `validate_production_secrets` already applies to
-/// a missing signing secret: a misconfigured public server refuses to serve
-/// rather than failing open. Losing tenant isolation is that class of problem —
-/// on a shared cloud database it means one tenant can read another's rows.
-///
-/// # What is fatal, and what is not
-///
-/// Fatal (production only): `BypassedBySuperuser`, `BypassedByOwnerRole`,
-/// `PartiallyEnforced`. Each means at least one protected table's policies are
-/// inert.
-///
-/// NOT fatal: `NoProtectedTables`. That verdict says this database carries no
-/// `tenant_isolation` policy at all — the legitimate shape for a single-tenant
-/// deployment or a database that has not had the schema applied. Treating it as
-/// a breach would refuse to boot a configuration that has nothing to isolate.
-///
-/// NOT fatal: a catalog read that failed. "Unknown" is not "enforced", but it is
-/// also not proof of a bypass, and grounding a deployment on a transient pool
-/// error would be its own outage. It warns loudly and continues.
-///
-/// # Escape hatch
-///
-/// `OZ_ALLOW_INERT_RLS=1` downgrades the refusal to an ERROR line. It exists for
-/// an operator mid-cutover who must restart the service before the FORCE
-/// migration has run — the state this gate is meant to make visible, not to make
-/// unrecoverable.
+/// Production requires positive evidence that the complete generated policy set
+/// exists, RLS and FORCE are enabled on every expected table, and the connection
+/// role cannot bypass RLS. Missing catalog evidence and an empty/incomplete schema
+/// fail closed just like an observed bypass. Non-production still warns rather
+/// than refusing startup. `OZ_ALLOW_INERT_RLS=1` is an explicit emergency
+/// override for either missing evidence or a non-enforced posture.
 ///
 /// # Errors
 ///
-/// Returns `Err` with an operator-facing message when production is set, the
-/// posture is a bypass, and the escape hatch is absent.
+/// Returns `Err` when production is set and RLS is not positively verified,
+/// unless the emergency override is enabled.
 async fn report_rls_posture(
     pool: &deadpool_postgres::Pool,
     production: bool,
 ) -> Result<(), String> {
+    let allow_inert = allow_inert_rls();
     let facts = match pool.get().await {
         Ok(client) => match crate::db::rls_facts(&client).await {
             Ok(facts) => facts,
             Err(e) => {
-                tracing::warn!(error = %e, "tenant-isolation posture unknown: could not read the catalog");
+                let message =
+                    format!("tenant-isolation posture unknown: could not read the catalog: {e}");
+                if rls_evidence_is_fatal(false, production, allow_inert) {
+                    tracing::error!(error = %e, "{}; refusing production startup", message);
+                    return Err(message);
+                }
+                tracing::warn!(error = %e, "{}", message);
+                if production {
+                    tracing::error!(
+                        "OZ_ALLOW_INERT_RLS=1 is set — starting without verified tenant isolation"
+                    );
+                }
                 return Ok(());
             }
         },
         Err(e) => {
-            tracing::warn!(error = %e, "tenant-isolation posture unknown: no connection from the pool");
+            let message =
+                format!("tenant-isolation posture unknown: no connection from the pool: {e}");
+            if rls_evidence_is_fatal(false, production, allow_inert) {
+                tracing::error!(error = %e, "{}; refusing production startup", message);
+                return Err(message);
+            }
+            tracing::warn!(error = %e, "{}", message);
+            if production {
+                tracing::error!(
+                    "OZ_ALLOW_INERT_RLS=1 is set — starting without verified tenant isolation"
+                );
+            }
             return Ok(());
         }
     };
@@ -489,15 +483,10 @@ async fn report_rls_posture(
         return Ok(());
     }
 
-    // Not a breach: this database carries no tenant_isolation policy at all, so
-    // no query can be leaking through one (a single-tenant deployment, or an
-    // unapplied schema). Warn and continue — see rls_verdict_is_fatal.
-    if matches!(posture, crate::db::RlsPosture::NoProtectedTables) {
-        tracing::warn!(rls_posture = posture.as_str(), "{}", message);
-        return Ok(());
-    }
-
-    // From here the posture IS a bypass. Report it at ERROR with the counts.
+    // The tenant tables and RLS policies are a required part of the cloud
+    // deployment. Anything other than a positive Enforced verdict is a failure
+    // in production, including no policies and partial policy-set drift.
+    // Report every non-enforced posture at ERROR with the measured counts.
     tracing::error!(
         rls_posture = posture.as_str(),
         role = %facts.role,
@@ -512,7 +501,7 @@ async fn report_rls_posture(
     // shape folded allow_inert_rls() into `fatal`, which made the
     // "starting anyway" branch below dead code (the hatch silently skipped the
     // ERROR that is its whole purpose).
-    if !rls_verdict_is_fatal(posture, production, allow_inert_rls()) {
+    if !rls_verdict_is_fatal(posture, production, allow_inert) {
         // Either production is off (dev/test connect as owner by design) or the
         // operator opted out. Only the opt-out needs saying out loud; a
         // non-production run is already covered by the ERROR above.
@@ -527,15 +516,16 @@ async fn report_rls_posture(
     }
 
     Err(format!(
-        "tenant isolation is NOT enforced (rls_posture={}, role={}, {}/{} protected tables forced). \
-         OZ_PRODUCTION=1 requires FORCE ROW LEVEL SECURITY: run scripts/db/rls-cutover.sql, then \
-         scripts/db/rls-cutover-force-remaining.sql, and confirm /health reports \
-         \"rls_posture\":\"enforced\". To start anyway during a migration window, set \
-         OZ_ALLOW_INERT_RLS=1.",
+        "tenant isolation is not positively verified (rls_posture={}, role={}, {}/{} protected tables FORCEd, {}/{} expected policies). \
+         OZ_PRODUCTION=1 requires all expected tenant policies, ENABLE ROW LEVEL SECURITY and FORCE ROW LEVEL SECURITY: \
+         run scripts/db/rls-cutover.sql, then scripts/db/rls-cutover-force-remaining.sql, and confirm /health \
+         reports \"rls_posture\":\"enforced\". OZ_ALLOW_INERT_RLS=1 is an explicit emergency override.",
         posture.as_str(),
         facts.role,
         facts.forced_tables,
-        facts.protected_tables
+        facts.protected_tables,
+        facts.expected_tables_present,
+        crate::db::EXPECTED_RLS_TABLES.len()
     ))
 }
 
@@ -556,30 +546,24 @@ fn allow_inert_rls() -> bool {
 /// Pure so the policy table is unit-testable without a database — the same split
 /// parse_worker_threads and RlsPosture::from_facts use.
 ///
-/// The rule in one sentence: a bypass is fatal in production; "nothing to
-/// isolate" never is.
-///
-/// - Enforced — nothing to gate.
-/// - NoProtectedTables — this database carries no tenant_isolation policy, so no
-///   query can be leaking through one. Legitimate for a single-tenant deployment
-///   or an unapplied schema; refusing to boot here would break a configuration
-///   with nothing to isolate.
-/// - BypassedBySuperuser / BypassedByOwnerRole / PartiallyEnforced — at least one
-///   protected table's policies are inert. Fatal under OZ_PRODUCTION=1 unless the
-///   operator opted out.
+/// The rule: only a positive `Enforced` verdict is acceptable in production;
+/// unknown evidence and every other posture fail closed unless explicitly
+/// overridden by the operator.
 fn rls_verdict_is_fatal(
     posture: crate::db::RlsPosture,
     production: bool,
     allow_inert: bool,
 ) -> bool {
-    use crate::db::RlsPosture;
-    let bypass = matches!(
-        posture,
-        RlsPosture::BypassedBySuperuser { .. }
-            | RlsPosture::BypassedByOwnerRole { .. }
-            | RlsPosture::PartiallyEnforced { .. }
-    );
-    bypass && production && !allow_inert
+    !posture.is_enforced() && production && !allow_inert
+}
+
+/// Whether missing catalog evidence must refuse production startup.
+///
+/// The same emergency override that softens a concrete non-enforced posture also
+/// softens an unreadable catalog, but production otherwise requires a positive
+/// `Enforced` verdict.
+fn rls_evidence_is_fatal(evidence_available: bool, production: bool, allow_inert: bool) -> bool {
+    !evidence_available && production && !allow_inert
 }
 
 /// Start the HTTP server on the configured port with graceful shutdown.
@@ -601,10 +585,16 @@ async fn serve(
         .map_err(|e| format!("failed to bind port {port}: {e}"))?;
     info!(port, "kasir.mu cloud server listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown::shutdown_signal())
-        .await
-        .map_err(|e| format!("server exited with error: {e}"))?;
+    // `into_make_service_with_connect_info` installs `ConnectInfo<SocketAddr>` on
+    // every request, which the mint rate limiter reads to key on an unforgeable
+    // peer address instead of a client-supplied header (CLOUD-RATELIMIT-XFF-KEYED-01).
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown::shutdown_signal())
+    .await
+    .map_err(|e| format!("server exited with error: {e}"))?;
 
     // Drain in-flight connections with a grace period.
     // After the shutdown signal, axum stops accepting new connections
@@ -646,10 +636,20 @@ struct HealthResponse {
     /// "no_protected_tables"), plus "not_applicable" on SQLite and "unknown"
     /// when the catalog could not be read.
     ///
-    /// A report only: the policies are enabled on 34 tenant tables, but a
-    /// superuser or a table owner bypasses them, so their presence is not the
-    /// same claim as their effect.
+    /// A report only: the policies are enabled on every table in
+    /// `EXPECTED_RLS_TABLES` (31 today), but a superuser or a table owner
+    /// bypasses them, so their presence is not the same claim as their effect.
     rls_posture: &'static str,
+    /// Counts behind `rls_posture`, read on the same client as the ping.
+    /// `None` on SQLite, or when the catalog read failed — the verdict already
+    /// says which; these numbers explain it without a second query.
+    rls_protected_tables: Option<u32>,
+    /// Protected tables with FORCE ROW LEVEL SECURITY enabled.
+    rls_forced_tables: Option<u32>,
+    /// Protected tables the connection role holds SELECT on. Below
+    /// `rls_protected_tables` means the posture reads `incomplete_policy_set`
+    /// even though every policy exists.
+    rls_granted_tables: Option<u32>,
     /// Which portable key derivation THIS process selected: true when the
     /// at-rest credential families derive through the master key, false when
     /// they derive through the legacy static path.
@@ -690,133 +690,159 @@ async fn health_handler(
     // P8-3: all DB queries in a single lock acquisition. On the Postgres
     // branch the queue depth / last-sync are read from the real database
     // (the in-memory SQLite fallback is empty by design).
-    let (db_connected, db_latency_us, sync_queue_depth, last_sync_at, db_kind, rls_posture) =
-        if let Some(pool) = &state.pg {
-            let db_start = std::time::Instant::now();
-            // The health endpoint must fail fast under pool saturation:
-            // the Docker healthcheck has its own --timeout=5s, so waiting
-            // the full 5s builder wait_timeout here would let the
-            // container be marked unhealthy during a burst. Bound the
-            // health-path wait to 2s — a degraded "db_connected: false"
-            // response is better than a container restart.
-            let (connected, last, posture) = match tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                pool.get(),
-            )
-            .await
-            {
-                Ok(Ok(client)) => {
-                    let last = client
-                        .query_one(
-                            "SELECT MAX(synced_at) FROM offline_queue \
+    type RlsCounts = (u32, u32, u32);
+    let (
+        db_connected,
+        db_latency_us,
+        sync_queue_depth,
+        last_sync_at,
+        db_kind,
+        rls_posture,
+        rls_counts,
+    ) = if let Some(pool) = &state.pg {
+        let db_start = std::time::Instant::now();
+        // The health endpoint must fail fast under pool saturation:
+        // the Docker healthcheck has its own --timeout=5s, so waiting
+        // the full 5s builder wait_timeout here would let the
+        // container be marked unhealthy during a burst. Bound the
+        // health-path wait to 2s — a degraded "db_connected: false"
+        // response is better than a container restart.
+        let (connected, last, posture, counts): (
+            bool,
+            Option<String>,
+            &'static str,
+            Option<RlsCounts>,
+        ) = match tokio::time::timeout(std::time::Duration::from_secs(2), pool.get()).await {
+            Ok(Ok(client)) => {
+                let last = client
+                    .query_one(
+                        "SELECT MAX(synced_at) FROM offline_queue \
                              WHERE synced_at IS NOT NULL",
-                            &[],
+                        &[],
+                    )
+                    .await
+                    .map(|r| r.get::<_, Option<String>>(0))
+                    .unwrap_or(None);
+                // Tenant-isolation posture, read on the SAME client the
+                // ping just used — one checkout, no extra pool slot. A
+                // catalog read that fails is reported as "unknown" rather
+                // than degrading the health status: whether RLS is in
+                // force and whether the DB answers are separate questions.
+                let (posture, counts) = match crate::db::rls_facts(&client).await {
+                    Ok(facts) => {
+                        let posture = crate::db::RlsPosture::from_facts(&facts);
+                        crate::metrics::record_rls_facts(&facts, posture.is_enforced());
+                        (
+                            posture.as_str(),
+                            Some((
+                                facts.protected_tables,
+                                facts.forced_tables,
+                                facts.granted_tables,
+                            )),
                         )
-                        .await
-                        .map(|r| r.get::<_, Option<String>>(0))
-                        .unwrap_or(None);
-                    // Tenant-isolation posture, read on the SAME client the
-                    // ping just used — one checkout, no extra pool slot. A
-                    // catalog read that fails is reported as "unknown" rather
-                    // than degrading the health status: whether RLS is in
-                    // force and whether the DB answers are separate questions.
-                    let posture = match crate::db::rls_facts(&client).await {
-                        Ok(facts) => crate::db::RlsPosture::from_facts(&facts).as_str(),
-                        Err(e) => {
-                            tracing::warn!(error = %e, "could not read the tenant-isolation posture");
-                            "unknown"
-                        }
-                    };
-                    (true, last, posture)
-                }
-                // Timeout (2s guard) OR deadpool error → degraded health.
-                Ok(Err(_)) => (false, None, "unknown"),
-                Err(_) => (false, None, "unknown"),
-            };
-            let latency = db_start.elapsed().as_micros() as u64;
-
-            // The queue-depth COUNT (indexed scan) is served from a 10s
-            // cache — the healthcheck probes every 5s, so consecutive
-            // probes reuse the same depth instead of re-scanning the
-            // queue. The live DB ping above is what the healthcheck
-            // actually needs; depth is informational.
-            let depth = match state.health_depth_cache.cached().await {
-                Some(d) => d,
-                None => {
-                    let fresh = if connected {
-                        match tokio::time::timeout(std::time::Duration::from_secs(2), pool.get())
-                            .await
-                        {
-                            Ok(Ok(client)) => client
-                                .query_one(
-                                    "SELECT COUNT(*) FROM offline_queue WHERE status = 'pending'",
-                                    &[],
-                                )
-                                .await
-                                .map(|r| r.get::<_, i64>(0))
-                                .unwrap_or(0),
-                            _ => 0,
-                        }
-                    } else {
-                        0
-                    };
-                    state.health_depth_cache.store(fresh).await;
-                    fresh
-                }
-            };
-
-            (connected, latency, depth, last, "postgres", posture)
-        } else {
-            let db_start = std::time::Instant::now();
-            let conn = state.db.lock().await;
-
-            let ping_result = conn.query_row("SELECT 1", [], |_| Ok(()));
-            let latency = db_start.elapsed().as_micros() as u64;
-            let connected = ping_result.is_ok();
-
-            // Same 10s depth cache on the SQLite branch. A count that could not
-            // be read is reported as -1, NOT as 0: the field is `sync_queue_depth`,
-            // and "0 pending items" is the answer an idle but healthy queue gives.
-            // A failed COUNT therefore used to render as a healthy empty queue on
-            // the very signal an operator watches for a stalled sync. The PG arm
-            // above carries the same 0-on-failure, but there it is guarded by
-            // `if connected` and by the 2s pool timeout, so the two rarely diverge;
-            // the SQLite arm has no such guard. -1 is the same "unknown" the
-            // `rls_posture` field already uses, and the field is documented as a
-            // report rather than a guarantee.
-            let depth = match state.health_depth_cache.cached().await {
-                Some(d) => d,
-                None => {
-                    let fresh = conn
-                        .query_row(
-                            "SELECT COUNT(*) FROM offline_queue WHERE status = 'pending'",
-                            [],
-                            |row| row.get::<_, i64>(0),
-                        )
-                        .unwrap_or(-1);
-                    state.health_depth_cache.store(fresh).await;
-                    fresh
-                }
-            };
-
-            // Likewise for `last_sync_at`: null means "nothing has synced yet",
-            // which is the correct answer for a fresh deployment and a lie for a
-            // database we could not read. A broken read is reported as null AND
-            // logged, so the value is not the only evidence.
-            let last = conn
-                .query_row(
-                    "SELECT MAX(synced_at) FROM offline_queue WHERE synced_at IS NOT NULL",
-                    [],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .map_err(|e| {
-                    tracing::warn!(error = %e, "could not read the last sync timestamp");
-                })
-                .unwrap_or(None);
-
-            // SQLite has no row-level security, so the question does not arise.
-            (connected, latency, depth, last, "sqlite", "not_applicable")
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "could not read the tenant-isolation posture");
+                        ("unknown", None)
+                    }
+                };
+                (true, last, posture, counts)
+            }
+            // Timeout (2s guard) OR deadpool error → degraded health.
+            Ok(Err(_)) => (false, None, "unknown", None),
+            Err(_) => (false, None, "unknown", None),
         };
+        let latency = db_start.elapsed().as_micros() as u64;
+
+        // The queue-depth COUNT (indexed scan) is served from a 10s
+        // cache — the healthcheck probes every 5s, so consecutive
+        // probes reuse the same depth instead of re-scanning the
+        // queue. The live DB ping above is what the healthcheck
+        // actually needs; depth is informational.
+        let depth = match state.health_depth_cache.cached().await {
+            Some(d) => d,
+            None => {
+                let fresh = if connected {
+                    match tokio::time::timeout(std::time::Duration::from_secs(2), pool.get()).await
+                    {
+                        Ok(Ok(client)) => client
+                            .query_one(
+                                "SELECT COUNT(*) FROM offline_queue WHERE status = 'pending'",
+                                &[],
+                            )
+                            .await
+                            .map(|r| r.get::<_, i64>(0))
+                            .unwrap_or(0),
+                        _ => 0,
+                    }
+                } else {
+                    0
+                };
+                state.health_depth_cache.store(fresh).await;
+                fresh
+            }
+        };
+
+        (connected, latency, depth, last, "postgres", posture, counts)
+    } else {
+        let db_start = std::time::Instant::now();
+        let conn = state.db.lock().await;
+
+        let ping_result = conn.query_row("SELECT 1", [], |_| Ok(()));
+        let latency = db_start.elapsed().as_micros() as u64;
+        let connected = ping_result.is_ok();
+
+        // Same 10s depth cache on the SQLite branch. A count that could not
+        // be read is reported as -1, NOT as 0: the field is `sync_queue_depth`,
+        // and "0 pending items" is the answer an idle but healthy queue gives.
+        // A failed COUNT therefore used to render as a healthy empty queue on
+        // the very signal an operator watches for a stalled sync. The PG arm
+        // above carries the same 0-on-failure, but there it is guarded by
+        // `if connected` and by the 2s pool timeout, so the two rarely diverge;
+        // the SQLite arm has no such guard. -1 is the same "unknown" the
+        // `rls_posture` field already uses, and the field is documented as a
+        // report rather than a guarantee.
+        let depth = match state.health_depth_cache.cached().await {
+            Some(d) => d,
+            None => {
+                let fresh = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM offline_queue WHERE status = 'pending'",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap_or(-1);
+                state.health_depth_cache.store(fresh).await;
+                fresh
+            }
+        };
+
+        // Likewise for `last_sync_at`: null means "nothing has synced yet",
+        // which is the correct answer for a fresh deployment and a lie for a
+        // database we could not read. A broken read is reported as null AND
+        // logged, so the value is not the only evidence.
+        let last = conn
+            .query_row(
+                "SELECT MAX(synced_at) FROM offline_queue WHERE synced_at IS NOT NULL",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .map_err(|e| {
+                tracing::warn!(error = %e, "could not read the last sync timestamp");
+            })
+            .unwrap_or(None);
+
+        // SQLite has no row-level security, so the question does not arise.
+        (
+            connected,
+            latency,
+            depth,
+            last,
+            "sqlite",
+            "not_applicable",
+            None,
+        )
+    };
 
     // P8-3: record health check Prometheus metrics.
     crate::metrics::HEALTH_CHECKS_TOTAL.inc();
@@ -835,6 +861,9 @@ async fn health_handler(
         sync_queue_depth,
         last_sync_at,
         rls_posture,
+        rls_protected_tables: rls_counts.map(|(protected, _, _)| protected),
+        rls_forced_tables: rls_counts.map(|(_, forced, _)| forced),
+        rls_granted_tables: rls_counts.map(|(_, _, granted)| granted),
         // Read per request, never cached: the answer describes the process
         // that is answering, and it costs one env read plus one hex decode.
         portable_derivation_uses_master_key: kasirmu_core::crypto::master_key_derivation_active(),

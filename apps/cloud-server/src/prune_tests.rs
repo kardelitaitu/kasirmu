@@ -290,7 +290,9 @@ async fn pg_integration_prune_ages_out_old_rows() {
             .unwrap();
     }
 
-    super::run_prune_cycle_pg(&pool).await;
+    super::run_prune_cycle_pg(&pool)
+        .await
+        .expect("prune cycle should succeed");
 
     {
         let client = pool.get().await.unwrap();
@@ -357,7 +359,9 @@ async fn pg_integration_prune_ages_out_old_sent_reports() {
             .unwrap();
     }
 
-    super::run_prune_cycle_pg(&pool).await;
+    super::run_prune_cycle_pg(&pool)
+        .await
+        .expect("prune cycle should succeed");
 
     {
         let client = pool.get().await.unwrap();
@@ -494,7 +498,9 @@ async fn pg_integration_prune_survives_rls_cutover() {
     // The REAL prune cycle, as the restricted role. Post-cutover it must
     // still delete the old row (the code must SET LOCAL ROLE
     // oz_email_discovery for the cross-tenant retention sweep).
-    super::run_prune_cycle_pg(&app_pool).await;
+    super::run_prune_cycle_pg(&app_pool)
+        .await
+        .expect("prune cycle should succeed");
 
     // Assert the old row is gone — from the OWNER's perspective (the probe
     // role cannot see the row under RLS regardless, so a probe-side query
@@ -531,4 +537,212 @@ async fn pg_integration_prune_survives_rls_cutover() {
     // them (nextest runs each test in its own process, so #[serial(pg_rls_cutover)] never
     // serialized). It is created IF NOT EXISTS and owns nothing, so leaving
     // it across runs is safe.
+}
+
+/// A membership query that could not run must fail the cycle, not be read
+/// as "not a member".
+///
+/// The prune gate ran `SELECT EXISTS(...)` against `pg_auth_members` and
+/// ended in `.unwrap_or(false)`: a fault in that catalog read therefore
+/// took the unscoped branch. Post-cutover (oz_app + FORCE RLS) that branch
+/// sees zero rows and deletes nothing, while the cycle reports success and
+/// the retention counter simply stops moving — a silent retention failure.
+///
+/// A session-local temp table named `pg_auth_members` (without a `roleid`
+/// column) shadows the catalog for this session, so the membership query
+/// raises `column m.roleid does not exist`. A pool of size 1 makes the
+/// cycle reuse that connection. The cycle must answer `Err`, and the old
+/// claim must still be present afterwards (a failed gate deletes nothing).
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_prune_fails_closed_when_membership_check_cannot_run() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let pool = match crate::db::DbPool::connect_postgres(&url, false, 1, true).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("PG prune integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let crate::db::DbPool::Postgres(pg_pool) = &pool else {
+        unreachable!("connect_postgres returns a Postgres pool");
+    };
+
+    let ns = format!("pg-prune-memberfail-{}", uuid::Uuid::now_v7());
+    {
+        let client = pg_pool.get().await.expect("client");
+        client
+            .execute(
+                "INSERT INTO sent_reports (tenant_id, period, report_id, sent_at)
+                 VALUES ($1, '2024-01-01', 'r-old', '2025-01-01T00:00:00Z')",
+                &[&ns],
+            )
+            .await
+            .expect("seed an old sent_reports claim");
+    }
+
+    // Shadow the catalog on the single pooled session and drop the handle so
+    // deadpool hands the same connection back to the cycle.
+    let client = pool.pg_client().await.expect("pg_client");
+    client
+        .batch_execute("CREATE TEMP TABLE pg_auth_members (bogus int)")
+        .await
+        .expect("shadow pg_auth_members with a session-local temp table");
+    drop(client);
+
+    let result = super::run_prune_cycle_pg(pg_pool).await;
+    assert!(
+        result.is_err(),
+        "a membership check that could not run must be Err, not Ok: {result:?}"
+    );
+
+    let client = pg_pool.get().await.expect("client");
+    let remaining: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM sent_reports WHERE tenant_id = $1",
+            &[&ns],
+        )
+        .await
+        .expect("count remaining claims")
+        .get(0);
+    assert_eq!(
+        remaining, 1,
+        "a cycle that failed its membership gate must delete nothing"
+    );
+    client
+        .execute("DELETE FROM sent_reports WHERE tenant_id = $1", &[&ns])
+        .await
+        .expect("cleanup seeded claim");
+}
+
+/// A refused `SET LOCAL ROLE` must fail the cycle, not run the sweep
+/// unscoped and delete rows with partial privilege.
+///
+/// A role can be a member of `oz_email_discovery` yet be denied the right
+/// to SET it (`GRANT ... WITH SET FALSE`). The membership EXISTS read then
+/// answers true, and `SET LOCAL ROLE` is refused. The old code swallowed
+/// that refusal in the `sent_reports` branch (`let _ = tx.execute(...)`)
+/// and still ran the unscoped DELETE, deleting old rows while reporting
+/// success — and the queue branch merely `break`ed, also returning unit.
+///
+/// The cycle must answer `Err`, name the scope failure, and leave the seeded
+/// claim untouched.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+#[serial(pg_rls_cutover)]
+async fn pg_integration_prune_fails_closed_when_set_local_role_is_refused() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let Some((db_url, db_name, admin_pool)) = throwaway_pg_db(&url, "oz_prune_setfalse").await
+    else {
+        return;
+    };
+    let pool = match crate::db::DbPool::connect_postgres(&db_url, false, 20, true).await {
+        Ok(crate::db::DbPool::Postgres(pool)) => pool,
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG prune setfalse integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let owner = pool.get().await.expect("owner client");
+
+    // Restricted role with table grants, but membership WITHOUT the SET
+    // privilege: `SET LOCAL ROLE oz_email_discovery` is refused.
+    let role = "oz_prune_setfalse_probe";
+    owner
+        .batch_execute(&format!(
+            "DO $$ BEGIN
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN
+                    EXECUTE 'DROP OWNED BY {role}';
+                    EXECUTE 'DROP ROLE {role}';
+                END IF;
+             END $$;
+             CREATE ROLE {role} LOGIN PASSWORD 'oz_prune_pw';
+             GRANT USAGE ON SCHEMA public TO {role};
+             GRANT SELECT, DELETE ON offline_queue, sent_reports TO {role};
+             DO $$ BEGIN
+                 IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'oz_email_discovery') THEN
+                     CREATE ROLE oz_email_discovery NOLOGIN BYPASSRLS;
+                 END IF;
+             END $$;
+             GRANT USAGE ON SCHEMA public TO oz_email_discovery;
+             GRANT SELECT, DELETE ON offline_queue, sent_reports TO oz_email_discovery;
+             GRANT oz_email_discovery TO {role} WITH SET FALSE;"
+        ))
+        .await
+        .expect("setfalse probe role setup should succeed");
+
+    // Seed an old claim that an unscoped sweep would delete.
+    let ns = format!("pg-prune-setfalse-{}", uuid::Uuid::now_v7());
+    owner
+        .execute(
+            "INSERT INTO sent_reports (tenant_id, period, report_id, sent_at)
+             VALUES ($1, '2024-01-01', 'r-old', '2025-01-01T00:00:00Z')",
+            &[&ns],
+        )
+        .await
+        .expect("seed an old sent_reports claim");
+    drop(owner);
+
+    // The app pool: connects AS the restricted role, to the throwaway DB.
+    let scheme_end = db_url.find("://").expect("URL has a scheme") + 3;
+    let at = db_url.find('@').expect("URL has credentials");
+    let app_url = format!(
+        "{}oz_prune_setfalse_probe:oz_prune_pw@{}",
+        &db_url[..scheme_end],
+        &db_url[at + 1..]
+    );
+    let app_pool = {
+        use deadpool_postgres::Manager;
+        use std::str::FromStr;
+        let config = tokio_postgres::Config::from_str(&app_url).expect("valid app URL");
+        let manager = Manager::new(config, tokio_postgres::NoTls);
+        deadpool_postgres::Pool::builder(manager)
+            .max_size(2)
+            .build()
+            .expect("app pool build")
+    };
+
+    let result = super::run_prune_cycle_pg(&app_pool).await;
+    let err = result.expect_err("a refused SET LOCAL ROLE must fail the cycle");
+    assert!(
+        err.contains("failed to scope to oz_email_discovery"),
+        "the error must name the scope failure, got: {err}"
+    );
+
+    // The owner sees the row: an unscoped DELETE would have removed it.
+    let owner = pool.get().await.expect("owner client");
+    let remaining: i64 = owner
+        .query_one(
+            "SELECT COUNT(*) FROM sent_reports WHERE tenant_id = $1",
+            &[&ns],
+        )
+        .await
+        .expect("count remaining claims")
+        .get(0);
+    assert_eq!(
+        remaining, 1,
+        "a cycle that could not scope to the discovery role must delete nothing"
+    );
+
+    // Cleanup: drop handles, then throwaway DB, then role.
+    drop(app_pool);
+    drop(owner);
+    let admin = admin_pool.get().await.unwrap();
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .unwrap();
+    admin
+        .batch_execute(&format!("DROP ROLE IF EXISTS {role};"))
+        .await
+        .unwrap();
 }

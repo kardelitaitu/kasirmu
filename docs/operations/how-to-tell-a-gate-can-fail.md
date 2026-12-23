@@ -13,7 +13,7 @@ mechanisms, and only the first is detectable by grepping for a flag:
 | Shape | Example | How to recognise it |
 |---|---|---|
 | `--self-test` flag | `verify-shell-syntax.py --self-test` | the literal string, wired as a `step` |
-| A companion test | `check-replay-fork.py` + `scripts/tests/test-replay-fork.py` (`check.sh:808`, self-test at `:813`) | a `test-<name>.py|sh` beside it |
+| A companion test | `check-replay-fork.py` + `scripts/tests/test-replay-fork.py` (`scripts/check.sh:861`, self-test at `scripts/check.sh:866`) | a `test-<name>.py|sh` beside it |
 | A proof the checker RUNS first | `check-query-plans.py --check` runs the Rust test `forcing_a_scan_fails_the_probe` before grading | grep the checker for a subprocess call |
 | An inline liveness guard | `check-scratch-leaks.py::detector_still_sees_a_call()` | grep for `exit 2` / `refus` / `drifted` |
 
@@ -52,10 +52,10 @@ Recorded so the next reader does not re-derive them:
 | `check-debt-ledger.py` | cross-checks the ledger against `git log`; emptying either side is caught by the other |
 | `verify-fluent-dynamic-families.py` | an empty locale corpus makes every family a gap -> rc 1 |
 | `check-unified-routes.mjs` | three census guards, each exiting 2; two of them say "the parser drifted" (unresolved route registrations, no `/api` prefixes) and the third catches an empty `handle` block list in the Caddyfile |
-| `check-replay-fork.py` | has a companion test, wired at `check.sh:808` (self-test `:813`) |
+| `check-replay-fork.py` | has a companion test, wired at `scripts/check.sh:861` (self-test `scripts/check.sh:866`) |
 | `check-ui.mjs` | an AGGREGATOR (runs lint/tsc/vitest); it has no detector of its own |
 | `check-font-claims.mjs` | 15 `check()` rows; 7 of them are liveness guards (`if (!probe.ran) exit 2`) and the rest assert an exact count, so an empty corpus lands on a false predicate rather than a pass |
-| `verify-scoped-coverage.sh` / `verify-scoped-authorization.sh` | corpus floors: coverage passes two per shell — a twin floor of 1 and a registered-command floor of 50, in `run_shell` (`scripts/verify/verify-scoped-coverage.sh:431-432`) — and authorization fails when its awk floor sees fewer than 150 scanned `_scoped` fns (`scripts/verify/verify-scoped-authorization.sh:135`) |
+| `verify-scoped-coverage.sh` / `verify-scoped-authorization.sh` | corpus floors: coverage passes two per shell — a twin floor of 1 and a registered-command floor of 50 on desktop, 100 and 40 on tablet, passed to `run_shell` (`scripts/verify/verify-scoped-coverage.sh:484-485`; the floors are enforced at `:121` and `:128`) — and authorization fails when its awk floor sees fewer than 150 scanned `_scoped` fns (`scripts/verify/verify-scoped-authorization.sh:135`) |
 | `check-query-plans.py` / `check-scratch-leaks.py` | run a proof before grading (see above) |
 
 ## The one rule
@@ -83,7 +83,7 @@ something it should have failed.**
      150 is correct (`scripts/verify/verify-scoped-authorization.sh:135`).
      RE-VERIFIED AND KEPT: `verify-shell-syntax.py --self-test` is wired as its own step
      (`scripts/check.sh:1259`); `check-replay-fork.py` has the companion test this table claims,
-     wired at `scripts/check.sh:861` with the self-test at `:867`; `check-query-plans.py` really
+     wired at `scripts/check.sh:861` with the self-test at `:866`; `check-query-plans.py` really
      does run the Rust proof before grading, via `FALSIFICATION_TEST` and a `cargo test`
      subprocess; `check-scratch-leaks.py` really carries `detector_still_sees_a_call()` and
      refuses on it; and `check-debt-ledger.py` really does cross-check against history -- its

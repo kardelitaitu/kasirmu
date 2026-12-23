@@ -307,6 +307,22 @@ impl Store<'_> {
     /// previous snapshot survives at generation 1 — see [`BACKUP_GENERATIONS`].
     pub fn backup(&self, output_path: &str) -> Result<(), CoreError> {
         let destination = Path::new(output_path);
+        // A backup whose destination IS the live database is not a backup: the
+        // promotion below rotates the old destination to generation 1 and
+        // renames the snapshot over the live path. The open source connection
+        // then keeps writing to the rotated file while readers open the new
+        // one, splitting one store into two. Refuse before writing anything.
+        // Compared by canonicalized path so `./live.db`, a symlink to the live
+        // file and an absolute spelling are all caught, not just equal strings.
+        if self.destination_is_source(destination) {
+            return Err(CoreError::Validation {
+                field: "backup destination",
+                message: format!(
+                    "backup destination '{}' is the same file as the live database; write the backup to a different path",
+                    destination.display()
+                ),
+            });
+        }
         let snapshot = self.write_verified_snapshot(destination)?;
         // The verified snapshot exists, so the old destination can be moved out
         // of the way. A rotation failure discards the new snapshot and leaves
@@ -324,6 +340,23 @@ impl Store<'_> {
                 "failed to move the verified backup into place at '{output_path}': {e}"
             ))
         })
+    }
+
+    /// Whether `destination` names the database file this connection reads.
+    ///
+    /// Two paths can name one file: `./live.db` vs `live.db`, a symlink, or
+    /// case-insensitive names on macOS. The source path is what SQLite
+    /// reports for the open connection; resolve both sides with
+    /// `canonicalize` when destination exists, or compare the canonicalized
+    /// parent plus the file name when it does not exist yet. An in-memory
+    /// connection has no source path, so nothing is refused.
+    fn destination_is_source(&self, destination: &Path) -> bool {
+        let Some(source) = self.conn.path().filter(|p| !p.is_empty()) else {
+            return false;
+        };
+        // The main file, `./live.db`, a symlink, and the live `-wal` / `-shm`
+        // sidecars all resolve through the one shared predicate.
+        recovery::path_targets_live_database(Path::new(source), destination)
     }
 
     /// Write a verified snapshot of the live database to a temporary file

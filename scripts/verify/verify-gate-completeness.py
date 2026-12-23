@@ -120,6 +120,13 @@ def workflow_jobs(text: str) -> set[str]:
     return set(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):\s*$", text[m.end():]))
 
 
+def _unquote_step(name: str) -> str:
+    """A step name with YAML's optional surrounding quotes removed."""
+    if len(name) >= 2 and name[0] == name[-1] and name[0] in "\"'":
+        return name[1:-1]
+    return name
+
+
 def job_steps(text: str, job: str) -> list[str] | None:
     """The `- name:` values inside one job's block, or None when the job is absent."""
     m = re.search(r"(?m)^  " + re.escape(job) + r":\s*$", text)
@@ -128,7 +135,16 @@ def job_steps(text: str, job: str) -> list[str] | None:
     rest = text[m.end():]
     nxt = re.search(r"(?m)^  [A-Za-z0-9_-]+:\s*$", rest)
     block = rest[:nxt.start()] if nxt else rest
-    return re.findall(r"(?m)^\s*- name:\s*(.+?)\s*$", block)
+    # Compare by the step's YAML VALUE, not by its source spelling. A name that
+    # needs a `#` or a leading bracket MUST be quoted, and the quotes are YAML
+    # punctuation rather than part of the name -- measured 2026-12-22 on
+    # dev-ci.yml's `- name: "Panic inventory (ADR #33)"`, which this function
+    # returned WITH its quotes while gates.json (and the drift checker, which
+    # strips them) held the bare name. The two checkers then disagreed about a
+    # claim that was true, which is the worst shape for a pair meant to
+    # corroborate each other.
+    return [_unquote_step(name)
+            for name in re.findall(r"(?m)^\s*- name:\s*(.+?)\s*$", block)]
 
 
 def ci_findings_in(ci: dict, workflow_text: str) -> list[str]:
@@ -649,6 +665,23 @@ def _shell_ladder_body() -> int:
                   "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
         shell += 1
+        # rung 7b: a QUOTED step name is the same step. YAML requires the quotes
+        # where the name holds a `#` (ADR numbers do), so a checker that returned
+        # them would call a true claim false -- and did, for the panic inventory.
+        root = build(tmp, steps=("alpha",), labels=("alpha",),
+                     extra_gate={"id": "ci2", "label": "C2", "status": "required",
+                                 "runners": {"check.sh": ["alpha"]},
+                                 "ci": {"workflow": "ci.yml", "job": "real-job",
+                                        "step": "Quoted Step (ADR #9)"}},
+                     workflows={"ci.yml": "jobs:\n  real-job:\n    steps:\n"
+                                          "      - name: \"Quoted Step (ADR #9)\"\n"})
+        rc, said = run(root)
+        if rc != 0 or "OK: every check.sh step is named" not in said:
+            print("  x rung 7b: a quoted step name must match its unquoted claim "
+                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+            return 1
+        shell += 1
+
         # rung 8: the refusal floor -- no evidence files, refused rc 2
         root = build(tmp, write_evidence=False)
         rc, said = run(root)

@@ -324,7 +324,7 @@ fn get_product_track_serial_batch_maps_known_and_unknown_skus() {
         "PLAIN".to_string(),
         "MISSING".to_string(),
     ];
-    let rows = run_get_product_track_serial_batch(&store, &skus);
+    let rows = run_get_product_track_serial_batch(&store, &skus).unwrap();
 
     assert_eq!(rows.len(), 3);
     assert!(rows[0].track_serial);
@@ -341,7 +341,7 @@ fn get_product_track_serial_batch_maps_known_and_unknown_skus() {
 fn get_product_track_serial_batch_empty_input() {
     let conn = fresh_conn();
     let store = Store::new(&conn);
-    let rows = run_get_product_track_serial_batch(&store, &[]);
+    let rows = run_get_product_track_serial_batch(&store, &[]).unwrap();
     assert!(rows.is_empty());
 }
 
@@ -838,4 +838,97 @@ async fn recipe_scoped_commands_reject_invalid_token() {
 
     let del_res = delete_recipe_scoped(&ctx, "invalid-token", "prod-1").await;
     assert!(matches!(del_res, Err(BridgeError::InvalidSession)));
+}
+
+#[test]
+fn list_products_fails_when_the_tax_rate_read_fails() {
+    let conn = fresh_conn();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+            ('p1', 'TEA', 'Green Tea', 275, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         DROP TABLE product_taxes;",
+    )
+    .unwrap();
+
+    // A failed tax-assignment batch read must not degrade into an empty
+    // `tax_rate_ids`: the checkout would price the item untaxed.
+    let err = run_list_products(&conn).expect_err("failed tax read must propagate");
+    let text = format!("{err:?}");
+    assert!(text.contains("product_taxes"), "unexpected error: {text}");
+}
+
+#[test]
+fn lookup_by_barcode_fails_when_the_tax_rate_read_fails() {
+    let conn = fresh_conn();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, barcode, created_at, updated_at) VALUES
+            ('p1', 'LATTE', 'Caffè Latte', 450, 'USD', '4901234567890', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         DROP TABLE product_taxes;",
+    )
+    .unwrap();
+
+    let err = run_lookup_by_barcode(&conn, "4901234567890")
+        .expect_err("failed tax read must propagate on lookup");
+    let text = format!("{err:?}");
+    assert!(text.contains("product_taxes"), "unexpected error: {text}");
+}
+
+#[test]
+fn serial_track_batch_fails_when_the_products_read_fails() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    conn.execute_batch("DROP TABLE products;").unwrap();
+
+    let err = run_get_product_track_serial_batch(&store, &["TRACKED".to_string()])
+        .expect_err("failed serial-flag read must propagate");
+    let text = format!("{err:?}");
+    assert!(text.contains("products"), "unexpected error: {text}");
+}
+
+/// The scoped "Adjust stock" command must actually land.
+///
+/// The command minted a fresh `InventoryTransactionId` and handed it to the
+/// canonical writer, which stores it on `stock_movements.inventory_transaction_id`
+/// — a column with `REFERENCES inventory_transactions(id)` (`20260813_init.sql`,
+/// the `stock_movements` tail) — while NOBODY ever inserted that transaction row.
+/// Every connection opens with `PRAGMA foreign_keys=ON` (`migrations::fresh_db`
+/// mirrors production), so the first adjustment died with
+/// `FOREIGN KEY constraint failed`: the UI button was dead on every store, and
+/// the sibling writers (transfers, counts) were fine because they pass `None`.
+#[tokio::test]
+async fn adjusting_stock_through_the_scoped_command_lands() {
+    let bridge = TestBridge::new();
+    let token = bridge
+        .token_granting(kasirmu_core::permissions::INVENTORY_ADJUST)
+        .await;
+
+    // The command opens the SESSION's store (`store-pin`), so the product and its
+    // starting stock belong in that store DB, not in the global one.
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at, price_updated_at)
+                VALUES ('p-adj', 'SKU-ADJ', 'Adjustable', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty) VALUES ('p-adj', 10);
+             INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+                VALUES ('p-adj', '01926b3a-0000-7000-8000-000000000001', 10, '2025-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+
+    let ctx = bridge.ctx();
+    let new_qty = crate::products::stock::adjust_stock_scoped(
+        &ctx,
+        &token,
+        &crate::products::stock::AdjustStockArgs {
+            sku: "SKU-ADJ".into(),
+            delta: 5,
+            reason: "count".into(),
+        },
+    )
+    .await
+    .expect("the adjust command must land");
+
+    assert_eq!(new_qty, 15, "10 + 5");
 }

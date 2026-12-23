@@ -133,6 +133,11 @@ struct PushRunOutcome {
     /// than pattern-matching on message text. Later failures are only logged —
     /// a repeat is rarely the new information.
     error: Option<SyncError>,
+    /// Index of the batch whose REQUEST failed (transport-level), when one did.
+    /// The auth-refresh retry resumes at this batch: earlier batches are
+    /// already committed and counted, so re-sending them would re-upload
+    /// acknowledged items and make `pushed` count them twice.
+    failed_at: Option<usize>,
 }
 
 /// Push one cycle's backlog as a sequence of independently-committed batches.
@@ -177,6 +182,7 @@ async fn push_batches(
     let mut run = PushRunOutcome {
         pushed: 0,
         error: None,
+        failed_at: None,
     };
     let total_batches = batches.len();
     for (idx, batch) in batches.into_iter().enumerate() {
@@ -213,6 +219,7 @@ async fn push_batches(
                 if run.error.is_none() {
                     run.error = Some(e);
                 }
+                run.failed_at = Some(idx);
                 break;
             }
         }
@@ -222,6 +229,9 @@ async fn push_batches(
 
 /// ADR sync-auth-hardening P1/P4: refresh the persisted API key and retry
 /// the push exactly once after an `AuthExpired` rejection.
+///
+/// `batches` are the batches that had NOT completed (the caller resumes at the
+/// failed index), so acknowledged items are never re-uploaded or double-counted.
 ///
 /// `batches` must already be split (see [`push_batches`]). Returns
 /// `(pushed, error)`: `pushed` counts the outcomes accepted by the retry's
@@ -272,6 +282,12 @@ async fn push_retry_after_auth_refresh(
 /// the new server. Best-effort (a failure just keeps the old URL for one more
 /// cycle).
 async fn persist_migration_url(db: &DbConnection, new_url: &str) {
+    // Belt to `parse_server_migrated`'s braces: no caller may overwrite the
+    // configured server with a blank target, which would disable sync silently.
+    if new_url.trim().is_empty() {
+        tracing::warn!("ignoring a blank migration URL — the configured server is kept");
+        return;
+    }
     let db = db.clone();
     let url = new_url.to_owned();
     let _ = tokio::task::spawn_blocking(move || {
@@ -288,6 +304,7 @@ async fn persist_migration_url(db: &DbConnection, new_url: &str) {
 /// (None when the snapshot was imported cleanly).
 async fn recover_expired_anchor(
     db: &DbConnection,
+    cfg: &SyncConfig,
     transport: &SyncTransport,
     oldest_available: Option<String>,
 ) -> Option<String> {
@@ -296,24 +313,44 @@ async fn recover_expired_anchor(
         "sync anchor expired — fetching snapshot to recover"
     );
     match transport.fetch_snapshot().await {
-        Ok(snapshot) => {
-            let db_clone = db.clone();
-            let anchor = oldest_available.clone();
-            let recovery = tokio::task::spawn_blocking(move || {
-                let conn = db_clone.blocking_lock();
-                let store = Store::new(&conn);
-                let imported = import_snapshot(&store, &snapshot)?;
-                store.set_sync_pull_state(anchor.as_deref(), None)?;
-                Ok::<usize, SyncError>(imported)
-            })
-            .await;
-            match recovery {
-                Ok(Ok(imported)) => {
-                    tracing::info!(imported, "snapshot imported after daemon anchor expiry");
-                    None
+        Ok(snapshot) => finish_snapshot_recovery(db, snapshot, &oldest_available).await,
+        Err(SyncError::AuthExpired) => {
+            // The anchor and the stored key expired together (or the key was
+            // revoked while the device sat offline). Without this branch the
+            // 401 is only reported as a message and no key is ever minted, so
+            // every tick repeats the same failure and the device wedges until
+            // an operator intervenes. Refresh once, rebuild the transport from
+            // the persisted key, and retry the snapshot in-tick — the import
+            // has not started, so nothing can be double-applied.
+            tracing::warn!(
+                "snapshot recovery rejected (401) — refreshing API key and retrying once"
+            );
+            if !refresh_persisted_api_key(db, &cfg.server_url).await {
+                return Some("snapshot recovery fetch failed: 401 and token refresh failed".into());
+            }
+            let key = {
+                let db = db.clone();
+                tokio::task::spawn_blocking(move || {
+                    let conn = db.blocking_lock();
+                    Settings::get_sync_api_key(&conn).ok().flatten()
+                })
+                .await
+                .unwrap_or(None)
+            };
+            let retry = match SyncTransport::try_new(&cfg.server_url, key.as_deref()) {
+                Ok(t) => t.fetch_snapshot().await,
+                Err(e) => Err(SyncError::Transport(format!(
+                    "snapshot retry transport: {e}"
+                ))),
+            };
+            match retry {
+                Ok(snapshot) => finish_snapshot_recovery(db, snapshot, &oldest_available).await,
+                Err(e) => {
+                    if let SyncError::ServerMigrated { new_url } = &e {
+                        persist_migration_url(db, new_url).await;
+                    }
+                    Some(format!("snapshot recovery fetch failed: {e}"))
                 }
-                Ok(Err(e)) => Some(format!("snapshot recovery failed: {e}")),
-                Err(e) => Some(format!("snapshot recovery panicked: {e}")),
             }
         }
         Err(e) => {
@@ -322,6 +359,33 @@ async fn recover_expired_anchor(
             }
             Some(format!("snapshot recovery fetch failed: {e}"))
         }
+    }
+}
+
+/// Import a snapshot and reset the pull state to the server's oldest retained
+/// row. Shared by the first snapshot attempt and the post-refresh retry.
+async fn finish_snapshot_recovery(
+    db: &DbConnection,
+    snapshot: crate::transport::SyncSnapshotResponse,
+    oldest_available: &Option<String>,
+) -> Option<String> {
+    let db_clone = db.clone();
+    let anchor = oldest_available.clone();
+    let recovery = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        let imported = import_snapshot(&store, &snapshot)?;
+        store.set_sync_pull_state(anchor.as_deref(), None)?;
+        Ok::<usize, SyncError>(imported)
+    })
+    .await;
+    match recovery {
+        Ok(Ok(imported)) => {
+            tracing::info!(imported, "snapshot imported after daemon anchor expiry");
+            None
+        }
+        Ok(Err(e)) => Some(format!("snapshot recovery failed: {e}")),
+        Err(e) => Some(format!("snapshot recovery panicked: {e}")),
     }
 }
 
@@ -413,13 +477,11 @@ pub(super) async fn run_tick(
                 // ESTIMATE, so it must be handed the budget left after the
                 // transport's own additions — the stamp's payload regrowth when
                 // this transport stamps, and the body's brackets/separators.
-                let budget = crate::MAX_BATCH_BYTES
-                    .saturating_sub(
-                        crate::transport_margin_per_item(transport.stamps_payloads())
-                            * pending.len(),
-                    )
-                    .saturating_sub(crate::TRANSPORT_MARGIN_BASE_BYTES);
-                let batches = crate::build_batches(&pending, budget);
+                let batches = crate::build_batches_with_margin(
+                    &pending,
+                    crate::push_batch_budget(),
+                    crate::transport_margin_per_item(transport.stamps_payloads()),
+                );
 
                 // Phase 3: push + apply, batch by batch. `push_batches` applies
                 // each batch's outcomes before sending the next (SYNC-02: the
@@ -443,8 +505,14 @@ pub(super) async fn run_tick(
                     // An explicit `invalid_token` is a config problem and must
                     // not be masked by a refresh.
                     if let SyncError::AuthExpired = e {
+                        // Resume at the batch whose request failed: the batches
+                        // before it committed and were counted, so re-sending
+                        // them would re-upload acknowledged items and add them
+                        // to `pushed` a second time.
+                        let resume_at = run.failed_at.unwrap_or(0);
+                        let remaining: Vec<_> = batches.into_iter().skip(resume_at).collect();
                         let (retry_pushed, retry_err) =
-                            push_retry_after_auth_refresh(db, cfg, batches).await;
+                            push_retry_after_auth_refresh(db, cfg, remaining).await;
                         // Batches before the failing one are already committed
                         // and counted, so the retry ADDS to `pushed` — it never
                         // replaces it (that would drop acknowledged items).
@@ -579,7 +647,7 @@ pub(super) async fn run_tick(
                         pulled = 0;
                         if sync_error.is_none() {
                             sync_error =
-                                recover_expired_anchor(db, &transport, oldest_available).await;
+                                recover_expired_anchor(db, cfg, &transport, oldest_available).await;
                         }
                     }
                     Err(e) => {
@@ -1059,11 +1127,7 @@ fn apply_pulled_page(
                 "operator rewind detected mid-pull — retaining rewound anchor for full re-pull"
             );
         } else {
-            let new_since = page
-                .iter()
-                .map(|i| i.created_at.clone())
-                .max()
-                .or_else(|| prev_since.map(str::to_owned));
+            let new_since = monotonic_anchor(prev_since, page);
             if let Err(e) = store.set_sync_pull_state(new_since.as_deref(), next_cursor) {
                 tracing::error!(
                     error = %e,
@@ -1082,3 +1146,25 @@ fn apply_pulled_page(
     // the recovery action in daemon status and logs.
     anchor_error
 }
+
+/// The durable pull anchor to persist after a successfully applied page.
+///
+/// MONOTONIC: the later of the captured anchor and the page's newest
+/// `created_at` watermark. Taking the page max alone (`.or_else` on the
+/// previous anchor) moves the anchor BACKWARDS whenever a page arrives whose
+/// rows all predate it — a skewed stamp, a late delivery, or a page the
+/// server handed back from before the captured position — and every later
+/// cycle then re-fetches history from the older point. ISO-8601 timestamps are
+/// fixed-format, so lexicographic ordering equals chronological ordering.
+///
+/// Shared with the PostgreSQL daemon (`pg_daemon::apply_pulled_page`) and
+/// computed the same way as `SyncEngine`'s pull loop (`lib.rs`), so all three
+/// paths advance the anchor by one rule.
+pub(crate) fn monotonic_anchor(prev: Option<&str>, page: &[OfflineQueueItem]) -> Option<String> {
+    let page_max = page.iter().map(|i| i.created_at.as_str()).max();
+    std::cmp::max(prev, page_max).map(str::to_owned)
+}
+
+#[cfg(test)]
+#[path = "daemon_tick_tests.rs"]
+mod tests;

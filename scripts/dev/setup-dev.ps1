@@ -120,7 +120,9 @@ step -Label "demo data seed" -Block {
     # Try to seed demo data; skip gracefully if subcommand unavailable.
     # Run via cmd.exe to suppress PowerShell error records from 2>&1
     # that would otherwise become terminating errors under $ErrorActionPreference = "Stop".
-    $output = & cmd /c "cargo run -p kasirmu-cli -- seed-demo 2>nul"
+    # A bare `seed-demo` selects no slice and (since CLI-SEED-DEMO-NO-SLICE-01)
+    # exits non-zero without writing; pass --all so onboarding actually seeds.
+    $output = & cmd /c "cargo run -p kasirmu-cli -- seed-demo --all 2>nul"
     if ($LASTEXITCODE -eq 0) {
         Write-Host "  Demo data loaded"
     } else {

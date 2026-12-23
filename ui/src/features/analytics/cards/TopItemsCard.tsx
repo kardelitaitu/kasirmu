@@ -18,16 +18,20 @@ import { useMoney } from './shared/useMoney';
 
 export function TopItemsCard({ q, title, expanded, compare }: { q: AnalyticsQuery; title: string; expanded?: boolean | undefined; compare?: boolean | undefined }) {
   const { l10n } = useLocalization();
-  const { short, fmt } = useMoney();
+  // `fmtIn` — rows are per (product, currency) (REP-06) and the API type says so
+  // in as many words: "Format with THIS code, never the workspace default — that
+  // is what previously labelled a USD row as Rp." The workspace's `short` was
+  // doing exactly that, understating a USD 50.00 row as "Rp 50" under IDR.
+  const { fmtIn, fmt } = useMoney();
   const { data: raw, prev: prevRaw, error } = useCardDataCompare<(TopProductRow | MenuEngineeringRow)[]>('top-items', q, compare ?? false);
   if (error) return <CardError error={error} />;
   if (!raw) return <CardLoading />;
   if (raw.length === 0) return <CardEmpty message={l10n.getString('analytics-empty-generic')} />;
   const buildRows = (list: (TopProductRow | MenuEngineeringRow)[]): RankRow[] => list.map((r) => {
     if ('total_qty' in r) {
-      return { name: r.name, value: r.total_minor, display: `${short(r.total_minor)} · ${r.total_qty}×` };
+      return { name: r.name, value: r.total_minor, display: `${fmtIn(r.total_minor, r.currency)} · ${r.total_qty}×` };
     }
-    return { name: r.name, value: r.total_revenue_minor, display: `${short(r.total_revenue_minor)} · ${r.total_volume}×` };
+    return { name: r.name, value: r.total_revenue_minor, display: `${fmtIn(r.total_revenue_minor, r.currency)} · ${r.total_volume}×` };
   });
   const rows = rowDeltas(buildRows(raw), prevRaw ? buildRows(prevRaw) : null);
   const total = rows.reduce((s, r) => s + r.value, 0);

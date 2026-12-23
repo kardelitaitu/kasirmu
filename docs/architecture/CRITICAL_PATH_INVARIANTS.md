@@ -75,7 +75,7 @@ construction — that path is meant to succeed.
 - `foundation/src/inventory_tests.rs:307` — `inventory_new_rejects_negative_qty`
 - `foundation/src/inventory_proptests.rs:167` — `inventory_rejects_negative_qty_at_construction` (property: any `qty` in `i64::MIN..0` panics)
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_overselling_the_same_stock_contain_the_overspend` (two partitioned devices sell 30 of 50 each; the pair converges at 20, having REFUSED the other's duplicate deduction)
-- `crates/kasirmu-core/src/db/products_tests.rs:2753` — `negative_stock_event_fires_when_allow_negative_enabled` (pins the OPT-IN path, so the conditional clause above is tested rather than merely documented)
+- `crates/kasirmu-core/src/db/products_tests.rs:2827` — `negative_stock_event_fires_when_allow_negative_enabled` (pins the OPT-IN path, so the conditional clause above is tested rather than merely documented)
 
 ---
 
@@ -89,8 +89,8 @@ mutates a `Sale` directly — which the negative-value guards then catch.
 - `foundation/src/cart_tests.rs:748` — `cart_with_multiple_lines_total`
 - `foundation/src/cart_tests.rs:322` — `cart_line_total_calculated`
 - `foundation/src/cart_tests.rs:93` — `total_overflow_returns_none` (the sum is checked, not wrapping)
-- `crates/kasirmu-core/src/db/sales_tests.rs:292` — `create_sale_rejects_negative_line_total`
-- `crates/kasirmu-core/src/db/sales_tests.rs:303` — `create_sale_rejects_negative_total`
+- `crates/kasirmu-core/src/db/sales_tests.rs:340` — `create_sale_rejects_negative_line_total`
+- `crates/kasirmu-core/src/db/sales_tests.rs:351` — `create_sale_rejects_negative_total`
 
 **Caveat, stated because it is the weak point.** There is no single test asserting
 "header == Σ lines" over arbitrary carts. The invariant holds because
@@ -119,13 +119,13 @@ defaulting to `0`, so an unreadable ledger refuses the refund instead of
 admitting an unbounded one.
 
 **Enforced by:**
-- `crates/kasirmu-core/src/db/refunds_tests.rs:140` — `create_refund_rejects_over_refund`
-- `crates/kasirmu-core/src/db/refunds_tests.rs:228` — `over_refund_guard_fails_closed_when_cumulative_sum_unreadable`
-- `crates/kasirmu-core/src/db/refunds_tests.rs:435` — `refund_qty_exceeds_original_deduction_fails`
+- `crates/kasirmu-core/src/db/refunds_tests.rs:194` — `create_refund_rejects_over_refund`
+- `crates/kasirmu-core/src/db/refunds_tests.rs:282` — `over_refund_guard_fails_closed_when_cumulative_sum_unreadable`
+- `crates/kasirmu-core/src/db/refunds_tests.rs:489` — `refund_qty_exceeds_original_deduction_fails`
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_cannot_refund_more_than_was_sold`
 
 **Scope note.** `platform/sync` deliberately does NOT re-derive these bounds when
-replaying a refund (`platform/sync/src/queue/appliers.rs:598-603`, the
+replaying a refund (`platform/sync/src/queue/appliers.rs:615-620`, the
 `apply_refund_with_sale_in_tx` docstring): a partially-replicated
 history would reject legitimate items. The bound is the originator's, and the
 converged pair must not compound it — which is what the adversarial test asserts.

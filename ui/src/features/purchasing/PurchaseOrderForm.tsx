@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
+import { listLocationsScoped, type LocationProfile } from '@/api/locations';
 import { Localized, useLocalization } from '@fluent/react';
 import {
   createPurchaseOrder,
@@ -57,6 +58,10 @@ export default function PurchaseOrderForm({ editingId, onClose, onSaved }: Props
   const [supplierId, setSupplierId] = useState('');
   const [expectedDate, setExpectedDate] = useState('');
   const [notes, setNotes] = useState('');
+  // Receiving location (PO-RECEIVE-IGNORES-LOCATION-01). Empty means the canonical
+  // default location, which is what every store used before this field existed.
+  const [locationId, setLocationId] = useState('');
+  const [locations, setLocations] = useState<LocationProfile[]>([]);
   const [lines, setLines] = useState<LineItem[]>([
     { sku: '', product_name: '', qty: 1, unit_cost_minor: 0 },
   ]);
@@ -93,6 +98,15 @@ export default function PurchaseOrderForm({ editingId, onClose, onSaved }: Props
       addToast({ message: requiredLocalized(l10nRef.current, 'po-form-error-suppliers-failed'), type: 'error' });
     });
   }, [addToast, sessionToken]); // l10n via ref — stable dep chain
+
+  // Feeds the receiving-location dropdown only. A stale read costs a wrong DEFAULT
+  // choice, and the write is scoped plus FK-checked (`create_purchase_order_at`
+  // validates the id against `inventory_locations`), so it fails closed.
+  useEffect(() => {
+    listLocationsScoped(sessionToken)
+      .then(setLocations)
+      .catch(() => setLocations([]));
+  }, [sessionToken]);
 
   const addLine = useCallback(() => {
     setLines((prev) => [...prev, { sku: '', product_name: '', qty: 1, unit_cost_minor: 0 }]);
@@ -181,6 +195,7 @@ export default function PurchaseOrderForm({ editingId, onClose, onSaved }: Props
       };
       if (expectedDate) args.expected_date = expectedDate;
       if (notes) args.notes = notes;
+      if (locationId) args.location_id = locationId;
       await createPurchaseOrder(sessionToken, args);
       onSaved();
     } catch (err) {
@@ -189,7 +204,7 @@ export default function PurchaseOrderForm({ editingId, onClose, onSaved }: Props
       submitPendingRef.current = false;
       setSaving(false);
     }
-  }, [poNumber, supplierId, expectedDate, notes, lines, onSaved, sessionToken]); // l10n via ref — stable dep chain
+  }, [poNumber, supplierId, expectedDate, notes, locationId, lines, onSaved, sessionToken]); // l10n via ref — stable dep chain
 
   return (
     <div className="po-form-overlay" role="dialog" aria-modal="true" aria-label={l10n.getString('po-form-aria-label')}>
@@ -223,6 +238,24 @@ export default function PurchaseOrderForm({ editingId, onClose, onSaved }: Props
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>{s.name} ({s.code})</option>
                 ))}
+              </select>
+            </label>
+            <label className="po-form-field">
+              <Localized id="po-form-location-label">
+                <span className="po-form-label">Receiving location</span>
+              </Localized>
+              <select
+                className="po-form-input po-form-select"
+                value={locationId}
+                onChange={(e) => setLocationId(e.target.value)}
+                data-testid="po-form-location"
+              >
+                <option value="">{l10n.getString('po-form-location-default')}</option>
+                {locations
+                  .filter((loc) => !loc.is_primary)
+                  .map((loc) => (
+                    <option key={loc.id} value={loc.id}>{loc.name}</option>
+                  ))}
               </select>
             </label>
           </div>

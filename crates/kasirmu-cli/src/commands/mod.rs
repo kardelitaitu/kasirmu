@@ -86,8 +86,8 @@ pub(crate) fn open_db(path: &str) -> Result<Connection> {
 /// Open the store for `credential-deltas` ONLY, refusing a `--db` path that this
 /// command would have to CREATE before `open_db` gets the chance to do it.
 ///
-/// The footgun, measured rather than assumed: `--db` defaults to ./kasir.db in
-/// the CURRENT directory and `Connection::open` CREATES a missing path, so a
+/// The footgun, measured rather than assumed: `--db` defaults to var/kasir.db
+/// (relative to the working directory) and `Connection::open` CREATES a missing path, so a
 /// mistyped database opened an empty file, every count came back zero, and the
 /// command reported nothing-to-delete about a file it had just made — and left
 /// the ghost and its sidecars behind even though it deleted nothing.
@@ -105,7 +105,7 @@ pub(crate) fn open_db(path: &str) -> Result<Connection> {
 pub(crate) fn open_store_for_credential_deltas(path: &str) -> Result<Connection> {
     if !std::path::Path::new(path).is_file() {
         anyhow::bail!(
-            "kasir credential-deltas never opens a store it would have to create: no database exists at {path}. --db defaults to ./kasir.db in the CURRENT directory, so a mistyped or relative path lands here as a file that is not there, and this command inspects an existing store rather than provisioning one (unlike migrate / init-db / restore, which do create). If you meant to inspect a live store, take a copy first and run against the copy: kasir backup --output <copy.db>, then kasir credential-deltas --db <copy.db>. Nothing was created, read, or deleted."
+            "kasir credential-deltas never opens a store it would have to create: no database exists at {path}. --db defaults to var/kasir.db relative to the working directory, so a mistyped or relative path lands here as a file that is not there, and this command inspects an existing store rather than provisioning one (unlike migrate / init-db / restore, which do create). If you meant to inspect a live store, take a copy first and run against the copy: kasir backup --output <copy.db>, then kasir credential-deltas --db <copy.db>. Nothing was created, read, or deleted."
         );
     }
     open_db(path)
@@ -115,7 +115,7 @@ pub(crate) fn open_store_for_credential_deltas(path: &str) -> Result<Connection>
 /// have to CREATE before `open_db` gets the chance to do it.
 ///
 /// The same footgun as `credential-deltas`, with a sharper edge: `--db` defaults
-/// to ./kasir.db in the CURRENT directory and `Connection::open` CREATES a
+/// to var/kasir.db relative to the working directory and `Connection::open` CREATES a
 /// missing path, so a mistyped database would be opened as an empty file, the
 /// rotation would find nothing to sweep, and the command would report a
 /// successful rotation of a store it had just made. A rotation is a write, so
@@ -129,7 +129,7 @@ pub(crate) fn open_store_for_rekey(path: &str) -> Result<Connection> {
     if !std::path::Path::new(path).is_file() {
         anyhow::bail!(
             "kasir rekey never opens a store it would have to create: no database exists at \
-             {path}. --db defaults to ./kasir.db in the CURRENT directory, so a mistyped or \
+             {path}. --db defaults to var/kasir.db relative to the working directory, so a mistyped or \
              relative path lands here as a file that is not there, and rotating a store that was \
              just created would report success against nothing. If you meant to rotate a live \
              store, take a copy first and run against the copy: kasir backup --output <copy.db>, \
@@ -138,58 +138,154 @@ pub(crate) fn open_store_for_rekey(path: &str) -> Result<Connection> {
     }
     open_db(path)
 }
+/// Open an EXISTING store for a lane that never provisions one.
+///
+/// `--db` defaults to `var/kasir.db`, and `Connection::open` CREATES a missing
+/// path. Every read/inspection lane — and `backup`, whose source has to exist —
+/// therefore used to open a ghost database, create its `-wal`/`-shm` sidecars,
+/// then fail later with `no such table: products` about a file the command
+/// itself had just made (measured: `product list`, `backup`, `export`,
+/// `export-csv`, `sale get`, `customer get`, `user get`, `inventory get` each
+/// left a 4 KiB empty `typo.db` behind and `backup` exited 0 with a 4 KiB
+/// "backup" of it). Refuse BEFORE the open so there is no ghost, no sidecar
+/// and nothing to misread.
+///
+/// Provisioning lanes (`migrate`, `init-db`, `seed-demo`, `restore`) call
+/// [`open_db`] directly and are unaffected.
+pub(crate) fn open_store_existing(path: &str, lane: &str) -> Result<Connection> {
+    if !std::path::Path::new(path).is_file() {
+        let hint = if lane == "backup" {
+            "Point --db at the live database file."
+        } else {
+            "Check the path, or take a copy of a live store first: kasir backup --output <copy.db>, then rerun with --db <copy.db>."
+        };
+        anyhow::bail!(
+            "kasir {lane} reads an existing store and never creates one: no database exists at {path}. --db defaults to var/kasir.db; opening a missing path would create an empty database, and the command would then report on a file it had just made. {hint} Nothing was created, read, or written."
+        );
+    }
+    open_db(path)
+}
+
+/// The lane name used in the refusal message of [`open_store_existing`].
+fn lane_name(command: &Command) -> &'static str {
+    match command {
+        Command::Migrate => "migrate",
+        Command::InitDb(_) => "init-db",
+        Command::Product(_) => "product",
+        Command::Backup { .. } => "backup",
+        Command::ExportCsv { .. } => "export-csv",
+        Command::Category(_) => "category",
+        Command::Inventory(_) => "inventory",
+        Command::Sale(_) => "sale",
+        Command::Customer(_) => "customer",
+        Command::User(_) => "user",
+        Command::Restore { .. } => "restore",
+        Command::Export { .. } => "export",
+        Command::Import { .. } => "import",
+        Command::SeedDemo(_) => "seed-demo",
+        Command::CredentialDeltas(_) => "credential-deltas",
+        Command::StockVariance(_) => "stock-variance",
+        Command::Rekey(_) => "rekey",
+    }
+}
+
+/// Open the store a subcommand needs, applying each lane's path guard.
+///
+/// The guard is per-command because `migrate`, `init-db`, `restore` and
+/// `seed-demo` legitimately PROVISION a database on first run, while every
+/// read/inspection lane — and `backup`, whose source must already exist —
+/// refuses a `--db` path it would have to create. Pulled out of [`run`] so the
+/// dispatch decision itself is testable without parsing argv.
+pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connection> {
+    match command {
+        // CLI-SEED-DEMO-NO-SLICE-01: validate the slice BEFORE opening so a
+        // bare `seed-demo --db typo.db` creates neither the database nor its
+        // WAL sidecars. `run_seed_demo` keeps the same check as a second line
+        // of defence for direct callers.
+        Command::SeedDemo(args) if !args.all && !args.retail && !args.restaurant => {
+            anyhow::bail!(
+                "seed-demo needs a slice: pass --retail, --restaurant or --all (a bare seed-demo selected nothing, yet it still migrated the database and wrote the demo opening-stock ledger before reporting success). Nothing was created, migrated or written."
+            );
+        }
+        // CLI-SEED-DEMO-ZERO-DAYS-01: same pre-open guard for `--days 0` —
+        // the refusal in `run_seed_demo` is too late to stop `open_db` from
+        // creating a 4 KiB ghost store at the --db path.
+        Command::SeedDemo(args) if args.days == 0 => {
+            anyhow::bail!(
+                "seed-demo --days must be at least 1 (0 would seed products but no sales history). Nothing was created, migrated or written."
+            );
+        }
+        // CLI-RESTORE-GHOST-DB-01: restore legitimately provisions the
+        // destination database, but only for a VALID backup. `open_db` ran
+        // first, so `restore --input /tmp/no-such-backup.db` left a fresh
+        // 4 KiB ghost database on disk even though the candidate was rejected
+        // as "not a readable file". Validate the candidate read-only BEFORE
+        // opening (and therefore creating) the destination; `restore_from`
+        // repeats the validation as its own line of defence.
+        Command::Restore { input } => {
+            let candidate = std::path::Path::new(input);
+            kasirmu_core::db::validate_candidate(candidate)
+                .into_result(candidate)
+                .map_err(anyhow::Error::from)?;
+            open_db(path)
+        }
+        Command::Migrate | Command::InitDb(_) | Command::SeedDemo(_) => open_db(path),
+        Command::CredentialDeltas(_) => open_store_for_credential_deltas(path),
+        // A variance report over a file the command just created would read as a
+        // clean ledger. Same footgun, same guard — see open_store_for_stock_variance.
+        Command::StockVariance(_) => open_store_for_stock_variance(path),
+        // A rotation is a WRITE: rotating a file this command just created would
+        // report success against nothing. Same footgun, same guard — see
+        // open_store_for_rekey.
+        Command::Rekey(_) => open_store_for_rekey(path),
+        other => open_store_existing(path, lane_name(other)),
+    }
+}
+
 /// Parse CLI arguments and dispatch to the matching subcommand.
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
 
-    // Every lane but one opens through the shared helper, WAL pragma and all.
-    // credential-deltas is refused a path it would have to create BEFORE the
-    // open: a report computed against a freshly created empty file is not a clean
-    // database, it is a lie about one. See open_store_for_credential_deltas.
-    let conn = match cli.command {
-        Some(Command::CredentialDeltas(_)) => open_store_for_credential_deltas(&cli.db)?,
-        // A variance report over a file the command just created would read as a
-        // clean ledger. Same footgun, same guard — see open_store_for_stock_variance.
-        Some(Command::StockVariance(_)) => open_store_for_stock_variance(&cli.db)?,
-        // A rotation is a WRITE: rotating a file this command just created would
-        // report success against nothing. Same footgun, same guard — see
-        // open_store_for_rekey.
-        Some(Command::Rekey(_)) => open_store_for_rekey(&cli.db)?,
-        _ => open_db(&cli.db)?,
+    // No subcommand means "show usage". Do it BEFORE opening anything: the
+    // old order opened the database first, so a bare `kasir` created
+    // var/kasir.db just to print help.
+    let Some(command) = cli.command else {
+        let mut cmd = Cli::command();
+        cmd.print_help()?;
+        println!();
+        return Ok(());
     };
 
-    match cli.command {
-        Some(Command::Migrate) => run_migrate(conn),
-        Some(Command::InitDb(args)) => run_init_db(&conn, &args),
-        Some(Command::Product(args)) => run_product(&conn, args),
-        Some(Command::Backup { output }) => run_backup(&conn, &output),
-        Some(Command::ExportCsv { kind }) => run_export(&conn, &kind),
-        Some(Command::Category(args)) => run_category(&conn, args),
-        Some(Command::Inventory(args)) => run_inventory(&conn, args),
-        Some(Command::Sale(args)) => run_sale(&conn, args),
-        Some(Command::Customer(args)) => run_customer(&conn, args),
-        Some(Command::User(args)) => run_user(&conn, args),
-        Some(Command::Restore { input }) => run_restore(conn, &input),
-        Some(Command::Export {
+    // Each lane opens through the helper that applies its path guard, WAL
+    // pragma and all. See open_for_command.
+    let mut conn = open_for_command(&command, &cli.db)?;
+
+    match command {
+        Command::Migrate => run_migrate(conn),
+        Command::InitDb(args) => run_init_db(&mut conn, &args),
+        Command::Product(args) => run_product(&conn, args),
+        Command::Backup { output } => run_backup(&conn, &output),
+        Command::ExportCsv { kind } => run_export(&conn, &kind),
+        Command::Category(args) => run_category(&conn, args),
+        Command::Inventory(args) => run_inventory(&conn, args),
+        Command::Sale(args) => run_sale(&conn, args),
+        Command::Customer(args) => run_customer(&conn, args),
+        Command::User(args) => run_user(&conn, args),
+        Command::Restore { input } => run_restore(conn, &input),
+        Command::Export {
             output,
             types,
             password,
-        }) => run_export_kasirpkg(&conn, &output, &types, &password),
-        Some(Command::Import {
+        } => run_export_kasirpkg(&conn, &output, &types, &password),
+        Command::Import {
             input,
             password,
             dry_run,
-        }) => run_import_kasirpkg(&conn, &input, &password, dry_run),
-        Some(Command::SeedDemo(args)) => run_seed_demo(&conn, &args),
-        Some(Command::CredentialDeltas(args)) => run_credential_deltas(&conn, &args),
-        Some(Command::StockVariance(args)) => run_stock_variance(&conn, &args),
-        Some(Command::Rekey(args)) => run_rekey(&conn, &args),
-        None => {
-            let mut cmd = Cli::command();
-            cmd.print_help()?;
-            println!();
-            Ok(())
-        }
+        } => run_import_kasirpkg(&conn, &input, &password, dry_run).map(|_| ()),
+        Command::SeedDemo(args) => run_seed_demo(&conn, &args),
+        Command::CredentialDeltas(args) => run_credential_deltas(&conn, &args),
+        Command::StockVariance(args) => run_stock_variance(&conn, &args),
+        Command::Rekey(args) => run_rekey(&conn, &args),
     }
 }
 

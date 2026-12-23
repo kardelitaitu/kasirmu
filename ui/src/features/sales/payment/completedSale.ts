@@ -24,6 +24,7 @@
  * default. A third caller has to state its tenders; it cannot inherit one
  * site's answer by accident.
  */
+import { allocateProportionally } from './receiptTaxAllocation';
 import { courseLabel, type CartLine, type Money } from '@/types/domain';
 import type { PaymentDto, PrintSalesReceiptArgs, SaleDetail } from '@/api/sales';
 import type { ActiveMarketProfile } from '@/api/regional';
@@ -48,6 +49,12 @@ export interface CompletedSaleReceiptInput {
   fallbackTotalMinor: number;
   /** The tenders to print. See the header: deliberately has no default. */
   payments: PaymentDto[];
+  /**
+   * Whether the cart's tax is added on top of the line totals (exclusive) or sits
+   * inside them (inclusive). Only consulted by the SUBTOTAL FALLBACK below, and
+   * only when the read-back omitted the subtotal. Omitted/false = inclusive.
+   */
+  taxExclusive?: boolean;
   /** Restaurant table, printed only when present. */
   tableNumber?: string | undefined;
   /** Market profile for fiscal tax regime, rounding, and tax registration label. */
@@ -95,6 +102,23 @@ export function formatReceiptLineNote(
  *    degrades to a receipt built from the cart instead of a hole, and
  *    `taxAmount` is spread conditionally so an untaxed line never carries
  *    `taxAmount: undefined`.
+ *
+ *    WHY POSITIONAL IS THE CORRECT KEY HERE, verified 2026-12-22 (round 98) rather
+ *    than assumed: `foundation/src/sales.rs:186-195` numbers the sale lines
+ *    `i + 1` while enumerating `cart.lines()`, so `line_position` IS the cart
+ *    order; both readers order by it (`crates/kasirmu-core/src/db/sales_crud.rs:594`
+ *    on SQLite, `crates/kasirmu-api/src/pg/sales.rs:627` on Postgres); the shell
+ *    hands this function `lineItemsInCartCurrency`, which maps `lineItems` 1:1 and
+ *    does not sort (`useTenderMath.ts:168-178`); and the one sort in this file is
+ *    in `buildKitchenChitReceipt` (course order), which prints no tax column.
+ *    Keying by SKU instead would be a REGRESSION, not a fix: a cart may legally
+ *    hold the same SKU twice (different modifiers, different notes) and the
+ *    read-back carries no client line id to disambiguate them, so index is the
+ *    only key that cannot merge two lines.
+ *
+ *    The column is all-or-nothing, see RECEIPT-SHORT-READBACK-TAX-01 below: a run
+ *    of taxed lines followed by untaxed ones is a column that sums short of the
+ *    printed total, which is a worse lie than printing no column at all.
  *  - `subtotal` prefers the read-back but `total` never does — `total` is the
  *    authoritative `saleResult.total` with the client estimate behind it. That
  *    asymmetry is the original behaviour of BOTH copies, kept exactly as found.
@@ -109,6 +133,7 @@ export function buildCompletedSaleReceipt({
   payments,
   tableNumber,
   marketProfile,
+  taxExclusive = false,
   isInvoice: isInvoiceProp,
   statutoryNumber: statutoryNumberProp,
   customerName,
@@ -140,6 +165,37 @@ export function buildCompletedSaleReceipt({
     ? marketProfile.tax_regime
     : undefined;
 
+  // RECEIPT-SHORT-READBACK-TAX-01 (round 99): the per-line tax column is printed
+  // only when the read-back COVERS the cart. With fewer read-back lines than cart
+  // lines, the covered lines used to print a tax and the rest print none, so the
+  // column summed SHORT of the printed tax total while looking complete. A partial
+  // column invites the customer to add it up and find the difference, so it is
+  // omitted entirely and only the total tax prints.
+  const readBackLineCount = completedSale?.lines?.length ?? 0;
+  const taxColumnIsComplete = readBackLineCount >= cartLines.length;
+
+  // RECEIPT-UNVERIFIED-PAYMENTS-01 (round 62): the change-add-back below makes
+  // each payment row the TRADE, not the applied amount, so summing the
+  // transformed rows is the tendered total. A tender short of it leaves a
+  // balance the paper has to show; credit sales are excluded because their
+  // shortfall is already explained by the credit-terms block.
+  const receiptPayments = payments.map((payment) =>
+    payment.change && payment.change.minorUnits > 0
+      ? {
+          ...payment,
+          amount: {
+            minorUnits: payment.amount.minorUnits + payment.change.minorUnits,
+            currency: payment.amount.currency,
+          },
+        }
+      : payment,
+  );
+  const receiptTotalMinor = saleTotal?.minor_units ?? fallbackTotalMinor;
+  const tenderedMinor = receiptPayments.reduce((sum, p) => sum + p.amount.minorUnits, 0);
+  const isCreditSale =
+    outstandingBalance != null || payments.some((p) => p.method.toLowerCase() === 'pay_later');
+  const balanceDueMinor = isCreditSale ? 0 : Math.max(0, receiptTotalMinor - tenderedMinor);
+
   return {
     date: new Date().toLocaleDateString('en-US', {
       year: 'numeric', month: 'short', day: 'numeric',
@@ -147,7 +203,7 @@ export function buildCompletedSaleReceipt({
     receiptNumber: (isInvoice && statutoryNumber) ? statutoryNumber : (completedSale?.displayCode ?? `SALE-${saleId}`),
     items: cartLines.map((line, i) => {
       const computedLine = completedSale?.lines?.[i];
-      const tax = computedLine?.tax_amount
+      const tax = taxColumnIsComplete && computedLine?.tax_amount
         ? { minorUnits: computedLine.tax_amount.minor_units, currency: computedLine.tax_amount.currency }
         : null;
       const note = formatReceiptLineNote(line.modifiers, line.note);
@@ -181,12 +237,38 @@ export function buildCompletedSaleReceipt({
     subtotal:
       completedSale?.subtotal != null
         ? { minorUnits: completedSale.subtotal.minor_units, currency: cartCurrency }
-        : { minorUnits: saleTotal?.minor_units ?? fallbackTotalMinor, currency: cartCurrency },
+        : {
+            // RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01: the fallback has to agree with
+            // the tax line printed below it. In the EXCLUSIVE model the paper reads
+            // SUBTOTAL + TAX = TOTAL, so the subtotal is the total MINUS the tax; in
+            // the INCLUSIVE model the tax sits inside the total and the subtotal IS
+            // the total. The old fallback always used the total, which was wrong by
+            // exactly the tax in exclusive mode.
+            minorUnits:
+              taxExclusive && completedSale?.taxTotal != null && completedSale.taxTotal.minor_units > 0
+                ? Math.max(0, (saleTotal?.minor_units ?? fallbackTotalMinor) - completedSale.taxTotal.minor_units)
+                : (saleTotal?.minor_units ?? fallbackTotalMinor),
+            currency: cartCurrency,
+          },
     ...(completedSale && completedSale.taxTotal && completedSale.taxTotal.minor_units > 0
       ? { tax: { minorUnits: completedSale.taxTotal.minor_units, currency: cartCurrency } }
       : {}),
     total: { minorUnits: saleTotal?.minor_units ?? fallbackTotalMinor, currency: cartCurrency },
-    payments,
+    // PRINTED-CASH-TENDER-UNDERSTATED-01 (round 100): a caller passes the amount
+    // APPLIED to the sale, and the renderer prints `CASH <amount>` directly above
+    // `CHANGE: <change>` (crates/kasirmu-hal/src/drivers/receipt.rs:713-727). A
+    // 47_000 bill tendered with 50_000 therefore printed `CASH 47_000` /
+    // `CHANGE 3_000` — change out of a payment that does not contain it.
+    //
+    // The trade, not the applied amount, is what a payment line has to show, so the
+    // excess is added back here: tendered === applied + change by construction
+    // (useTenderMath.ts:188-195, change = tendered - total, only on the cash path).
+    // Split rows and gateway sales carry `change: null` and pass through untouched,
+    // and their amounts still sum to the total.
+    payments: receiptPayments,
+    ...(balanceDueMinor > 0
+      ? { balanceDue: { minorUnits: balanceDueMinor, currency: cartCurrency } }
+      : {}),
     ...(tableNumber ? { tableNumber } : {}),
     ...(taxIdLabel ? { taxIdLabel } : {}),
     ...(taxRegime ? { taxRegime } : {}),
@@ -237,12 +319,21 @@ export function buildPreCheckoutBillReceipt({
     : undefined;
   const taxRegime = marketProfile?.tax_regime ?? undefined;
 
+  const perLineTax = allocateProportionally(
+    taxAmount && taxAmount.minor_units > 0 ? taxAmount.minor_units : 0,
+    cartLines.map((line) => line.unit_price.minor_units * line.qty),
+  );
+
   return {
     date: new Date().toISOString(),
     receiptNumber: billNumber ?? (tableNumber ? `CHECK-${tableNumber.trim()}` : `BILL-${Date.now().toString().slice(-6)}`),
-    items: cartLines.map((line) => {
-      const lineTax = taxAmount && cartLines.length > 0 && taxAmount.minor_units > 0
-        ? { minorUnits: Math.round(taxAmount.minor_units / cartLines.length), currency: cartCurrency }
+    items: cartLines.map((line, index) => {
+      // BILL-LINE-TAX-EVEN-SPLIT-01: proportional to the line's own gross and
+      // exactly summing to the printed tax. Dividing by the line COUNT both
+      // mis-stated every line and dropped the rounding residue.
+      const share = perLineTax?.[index] ?? 0;
+      const lineTax = taxAmount && share > 0
+        ? { minorUnits: share, currency: cartCurrency }
         : undefined;
       const note = formatReceiptLineNote(line.modifiers, line.note);
       return {

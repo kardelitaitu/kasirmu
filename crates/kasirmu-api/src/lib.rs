@@ -1,6 +1,4 @@
 /*
-last audited (date unknown) by DSH-Agent
-crate: kasirmu-api | status: SAFE | lint: CLEAN
 findings: 0 unsafe blocks. 2 production panic-on-invariant calls in tokens.rs — both "HMAC accepts any key length" with fixed-size key input (documented-invariant, same pattern as kasirmu-crypto). Doc-comment example in lib.rs also uses a panic-on-invariant call in a //! block (not production code). Security headers, CORS fail-closed, production-secret validation (API-1). Clean server scaffold.
 next: none | perf: N/A
 */
@@ -405,6 +403,10 @@ pub fn router_with_openapi(
         )
         // Read-tier gate runs INSIDE auth (auth inserts claims first, then
         // this gates GETs against them) — spec 0047 F3.
+        // Tenant-claim guard: a token with NO tenant is refused instead of being
+        // silently promoted to `"default"`, unless the surface is single-tenant
+        // (CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01). Inside auth, like the read gate.
+        .layer(middleware::from_fn(auth::require_tenant_claim_middleware))
         .layer(middleware::from_fn(read_tiers::read_gate_middleware));
 
     // Write-audit runs INSIDE auth (added before the auth layer, so auth
@@ -514,9 +516,14 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .await
         .map_err(|e| format!("failed to bind API port {port}: {e}"))?;
     info!(port, "kasir.mu API server listening");
-    axum::serve(listener, router(state))
-        .await
-        .map_err(|e| format!("API server exited with error: {e}"))?;
+    // Peer address available to middleware that keys on the client
+    // (the mint rate limiter; see CLOUD-RATELIMIT-XFF-KEYED-01).
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .map_err(|e| format!("API server exited with error: {e}"))?;
     Ok(())
 }
 

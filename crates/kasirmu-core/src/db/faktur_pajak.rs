@@ -212,20 +212,37 @@ impl crate::db::Store<'_> {
 
         // Read the status itself instead of an EXISTS probe: the guard needs it, and
         // .optional() keeps "no such sale" distinct from "could not read the sale".
-        let status: Option<String> = tx
+        //
+        // EFAKTUR-RESTAMP-RESETS-PENGGANTI-01: the NSFP is read too. `faktur_pajak_status`
+        // is the replacement counter, and this statement writes `'00'` — so stamping an
+        // already-stamped sale reset a corrected invoice's pengganti chain and overwrote the
+        // approved NSFP, which is that invoice's DJP identity. A mistyped NSFP has one
+        // sanctioned remedy (a faktur pengganti), so the stamp now refuses instead.
+        let row: Option<(String, Option<String>)> = tx
             .query_row(
-                "SELECT status FROM sales WHERE id = ?1",
+                "SELECT status, faktur_pajak_nsfp FROM sales WHERE id = ?1",
                 params![sale_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
 
-        let Some(status) = status else {
+        let Some((status, stamped_nsfp)) = row else {
             return Err(CoreError::NotFound {
                 entity: "sale",
                 id: sale_id.to_string(),
             });
         };
+
+        if let Some(existing) = stamped_nsfp.filter(|n| !n.trim().is_empty()) {
+            return Err(CoreError::Validation {
+                field: "faktur_pajak",
+                message: format!(
+                    "sale '{sale_id}' already carries e-Faktur {existing}; re-stamping would \
+                     overwrite its NSFP and reset the pengganti counter — issue a faktur \
+                     pengganti instead"
+                ),
+            });
+        }
 
         if status != SaleStatus::Completed.as_stored_str() {
             return Err(CoreError::Validation {
@@ -245,7 +262,7 @@ impl crate::db::Store<'_> {
              SET faktur_pajak_nsfp = ?1,
                  faktur_pajak_kode_transaksi = ?2,
                  faktur_pajak_status = '00'
-             WHERE id = ?3 AND status = ?4",
+             WHERE id = ?3 AND status = ?4 AND faktur_pajak_nsfp IS NULL",
             params![
                 nsfp_trimmed,
                 kode,
@@ -255,10 +272,14 @@ impl crate::db::Store<'_> {
         )?;
 
         if changed != 1 {
+            // Zero rows under an `IS NULL` predicate means a concurrent writer either
+            // voided the sale or stamped it first; the message names both, because the
+            // caller cannot tell them apart from here.
             return Err(CoreError::Validation {
                 field: "faktur_pajak",
                 message: format!(
-                    "cannot stamp e-Faktur on sale '{sale_id}': the sale is no longer completed"
+                    "cannot stamp e-Faktur on sale '{sale_id}': it is no longer completed \
+                     or has been stamped concurrently"
                 ),
             });
         }
@@ -284,16 +305,21 @@ impl crate::db::Store<'_> {
     pub fn create_faktur_pengganti(&self, sale_id: &str) -> Result<FakturPajakInfo, CoreError> {
         let tx = self.conn.unchecked_transaction()?;
 
-        let row: Option<(Option<String>, String, String)> = tx
+        // EFAKTUR-PENGGANTI-IGNORES-SALE-STATUS-01: the sale's own status is read too.
+        // A pengganti revises a DJP-visible invoice for a sale that happened, so it takes
+        // the same `completed` guard the stamp does — a voided sale must not produce a
+        // replacement invoice, nor advance the counter.
+        let row: Option<(Option<String>, String, String, String)> = tx
             .query_row(
-                "SELECT faktur_pajak_nsfp, faktur_pajak_kode_transaksi, faktur_pajak_status
+                "SELECT faktur_pajak_nsfp, faktur_pajak_kode_transaksi, faktur_pajak_status,
+                        status
                  FROM sales WHERE id = ?1",
                 params![sale_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
 
-        let Some((maybe_nsfp, kode_transaksi, status_str)) = row else {
+        let Some((maybe_nsfp, kode_transaksi, status_str, sale_status)) = row else {
             return Err(CoreError::NotFound {
                 entity: "sale",
                 id: sale_id.to_string(),
@@ -308,6 +334,16 @@ impl crate::db::Store<'_> {
                 ),
             });
         };
+
+        if sale_status != SaleStatus::Completed.as_stored_str() {
+            return Err(CoreError::Validation {
+                field: "faktur_pajak",
+                message: format!(
+                    "cannot create faktur pengganti for sale '{sale_id}': sale status is \
+                     '{sale_status}', not 'completed'"
+                ),
+            });
+        }
 
         if nsfp.trim().is_empty() {
             return Err(CoreError::Validation {
@@ -335,12 +371,26 @@ impl crate::db::Store<'_> {
         let new_status = current_status + 1;
         let new_status_str = format!("{new_status:02}");
 
-        tx.execute(
+        // The status predicate rides the write as well as the read: a sale voided
+        // between the SELECT and here must not receive the revision.
+        let changed = tx.execute(
             "UPDATE sales
              SET faktur_pajak_status = ?1
-             WHERE id = ?2",
-            params![new_status_str, sale_id],
+             WHERE id = ?2 AND status = ?3",
+            params![
+                new_status_str,
+                sale_id,
+                SaleStatus::Completed.as_stored_str()
+            ],
         )?;
+        if changed != 1 {
+            return Err(CoreError::Validation {
+                field: "faktur_pajak",
+                message: format!(
+                    "cannot create faktur pengganti for sale '{sale_id}': it is no longer completed"
+                ),
+            });
+        }
 
         tx.commit()?;
 

@@ -818,13 +818,19 @@ pub fn load_active_market_profile(
         )
         .map_err(crate::CoreError::Db)?;
 
+    // **REGIONAL-RAIL-READ-FAILOPEN-01.** A row whose `rail_code` cannot be
+    // decoded is a read failure, not an absent rail: collecting with
+    // `Result<_, _>::ok` would silently drop that rail from the whitelist,
+    // and the tender UI treats a SHORT whitelist as authoritative. Propagate
+    // the error so a corrupt page/type mismatch cannot silently withhold a
+    // configured tender.
     let rails: Vec<String> = stmt
         .query_map(rusqlite::params![legal_entity_id, location_id], |row| {
             row.get(0)
         })
         .map_err(crate::CoreError::Db)?
-        .filter_map(std::result::Result::ok)
-        .collect();
+        .collect::<Result<Vec<String>, _>>()
+        .map_err(crate::CoreError::Db)?;
 
     // Deduplicate while preserving location-wins-over-entity order:
     // location rows come first (ORDER BY scope_type), so the first occurrence

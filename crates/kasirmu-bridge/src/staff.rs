@@ -162,6 +162,24 @@ pub fn assignment_dto(assignment: Option<&Assignment>) -> AssignmentDto {
     }
 }
 
+/// Render an assignment the gates will REFUSE (unreadable scope columns).
+///
+/// Deliberately not `global`: the wire value is what an admin reads before deciding, and
+/// showing the widest scope for a row that grants nothing is how a corrupt row looks like
+/// a promotion. Every list is empty and both `*_all` flags are false, so nothing here
+/// renders as wider than it is.
+pub fn assignment_dto_unreadable() -> AssignmentDto {
+    AssignmentDto {
+        scope_mode: "unreadable".to_string(),
+        branches_all: false,
+        branch_ids: vec![],
+        workspaces_all: false,
+        workspace_keys: vec![],
+        scope_type: "unreadable".to_string(),
+        scope_id: None,
+    }
+}
+
 /// Parse the wire `scope_mode` string, rejecting anything else.
 pub fn parse_scope_mode(s: &str) -> Result<ScopeMode, BridgeError> {
     ScopeMode::parse(s).ok_or_else(|| BridgeError::Invalid(format!("invalid scope_mode: {s}")))
@@ -362,7 +380,7 @@ pub async fn list_staff_scoped(
     // O-H05: load all profiles, assignments, and badge codes in three batched queries
     // instead of 3N queries in a per-user loop while holding the global lock.
     let mut profiles = store.list_user_profiles_map()?;
-    let mut assignments = store.list_assignments_map()?;
+    let (mut assignments, unreadable) = store.list_assignments_map_with_corrupt()?;
     let mut staff_codes = store.list_staff_codes_map()?;
 
     let mut dtos = Vec::with_capacity(users.len());
@@ -376,6 +394,13 @@ pub async fn list_staff_scoped(
             .to_string();
         let mut dto =
             to_staff_dto_with_role_name(u, role_name, profile.as_ref(), assignment.as_ref());
+        // ASSIGNMENT-CORRUPT-RENDERS-AS-GLOBAL-01: the map drops unreadable rows, and
+        // `assignment_dto(None)` renders a missing row as global all/all — the widest
+        // scope there is. For a row the gates DENY that is the opposite of the truth, so
+        // say so on the wire instead of showing a promotion.
+        if unreadable.contains(&u.id) {
+            dto.assignment = assignment_dto_unreadable();
+        }
         dto.staff_code = staff_codes.remove(&u.id);
         dtos.push(dto);
     }

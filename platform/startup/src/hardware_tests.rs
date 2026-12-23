@@ -230,6 +230,27 @@ fn an_unparsable_database_row_falls_back_instead_of_failing_startup() {
     assert_eq!(loaded.printer_connection, "usb");
 }
 
+/// HARDWARE-READ-FAILOPEN-01. The row read used `.ok()`, so a FAILED query — a missing
+/// table is the cleanest stand-in for a schema mismatch or a corrupt DB — was
+/// indistinguishable from "no row yet", and the absent case falls through to the profile
+/// file. Boot then registered the file's devices, which the settings screen (which
+/// propagates the read failure) could never have shown.
+#[test]
+fn a_failed_row_read_does_not_resurrect_the_profile_file() {
+    let dir = kasirmu_test_support::ScratchDir::new("startup-hardware-profile");
+    let conn = Connection::open_in_memory().expect("in-memory db");
+    // Deliberately NO hardware_profiles table: every read fails.
+    let path = TerminalProfile::profile_path(dir.path(), "term-4");
+    profile(r#"{"printer_connection":"serial","printer_device_path":"COM4"}"#)
+        .save(&path)
+        .expect("save file profile");
+
+    assert!(
+        load_profile(&conn, "term-4", dir.path()).is_none(),
+        "a failed read must register nothing, not resurrect the superseded file"
+    );
+}
+
 #[test]
 fn no_profile_anywhere_is_none_not_a_panic() {
     let dir = kasirmu_test_support::ScratchDir::new("startup-hardware-profile");

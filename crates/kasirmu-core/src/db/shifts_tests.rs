@@ -48,6 +48,36 @@ fn open_shift_with_inactive_user_rejected() {
     );
 }
 
+/// A read of the local `users` table that FAILS is not the same fact as an
+/// empty `users` table. The empty table means "store-scoped DB, authorization
+/// was upstream" (ADR #4/#35) and the local `is_active` guard is skipped; a
+/// failed read means the guard could not be evaluated at all and the open must
+/// be refused, not silently allowed. The pre-fix code collapsed both into
+/// `false` via `.unwrap_or(false)`.
+#[test]
+fn open_shift_propagates_a_users_table_read_failure() {
+    let conn = fresh();
+    // Rename rather than DROP: a rename leaves the schema consistent for every
+    // other table and still makes `SELECT ... FROM users` fail with
+    // "no such table: users", which is the error path under test.
+    conn.execute_batch("ALTER TABLE users RENAME TO users_away;")
+        .unwrap();
+    let s = store(&conn);
+    let result = s.open_shift("user-ghost", None, 100);
+    assert!(
+        matches!(result, Err(CoreError::Db(_))),
+        "a failed users read must fail the open, got: {result:?}"
+    );
+    let open_rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM shifts WHERE user_id = 'user-ghost' AND status = 'open'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(open_rows, 0, "the refused open must leave no shift row");
+}
+
 #[test]
 fn open_shift_duplicate_rejected() {
     let conn = fresh();
@@ -71,7 +101,7 @@ fn open_shift_duplicate_rejected() {
 /// status = 'open'` (`:92-94`) — which is what makes the invariant structural.
 ///
 /// The stamp in `shifts.rs` asserted the opposite in as many words: *"still NO
-/// partial unique index behind it (verified init.sql:1259-1263 — only plain
+/// partial unique index behind it (verified crates/kasirmu-core/migrations/20260813_init.sql:1259-1263 — only plain
 /// indexes)"*. The check was real but its SCOPE was wrong: `init.sql` only holds
 /// the baseline schema, while this index is added by a later migration file. The
 /// conclusion was drawn from an incomplete referent set, which is the same error
@@ -1115,4 +1145,32 @@ fn open_shift_race_cannot_create_a_second_open_shift() {
 
     drop(check);
     drop(conn_a);
+}
+
+/// A counted drawer cannot be negative, and `open_shift` has said so since it was
+/// written (`opening_balance_minor` ≥ 0). `close_shift` accepted any i64, so a
+/// negative count — a keypad slip, a corrupt payload — was persisted as the
+/// shift's `closing_balance_minor` AND produced a `cash_difference_minor` that
+/// accounting had no way to read as a mistake. The two doors take the same
+/// physical quantity and must agree on what is not a quantity.
+#[test]
+fn close_shift_refuses_a_negative_counted_balance() {
+    let conn = fresh();
+    seed_user(&conn);
+    let s = store(&conn);
+    let shift = s.open_shift("user-1", Some("term-1"), 50_000).unwrap();
+
+    let err = s
+        .close_shift(&shift.id, -100, None)
+        .expect_err("negative count refused");
+
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "closing_balance_minor"),
+        other => panic!("expected Validation{{field: closing_balance_minor}}, got {other:?}"),
+    }
+
+    // The shift must still be open: a refused close cannot half-apply.
+    let after = s.get_shift(&shift.id).unwrap().expect("shift row");
+    assert!(!after.is_closed(), "the refused close left the shift open");
+    assert_eq!(after.closing_balance_minor, None, "no balance was written");
 }

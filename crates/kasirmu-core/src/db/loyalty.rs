@@ -28,25 +28,25 @@ const POINTS_TO_MINOR_RATIO: i64 = 1;
 /// multiplier_millionths / (100 × 1_000_000))` in i128 — no floats
 /// anywhere. The old `(base as f64)/100.0 × multiplier` mis-rounded every
 /// product landing on an exact .5 boundary (a $22.50 sale at
-/// points_per_unit=1 with a 1.4× tier earned 31 where decimal gives 32).
+/// `points_per_unit=1` with a 1.4× tier earned 31 where decimal gives 32).
 /// Half-up is defined toward +∞, the house convention shared with
 /// `refunds.rs` (CRM-06). Inputs are non-negative in practice (sale
-/// totals × positive points_per_unit); the floor-division normalization
+/// totals × positive `points_per_unit`); the floor-division normalization
 /// keeps the rule uniform for any sign.
 ///
 /// SATURATION is deliberate, and `compute_points_extremes_do_not_overflow`
-/// (loyalty_tests.rs) pins it: an out-of-range result becomes the largest
+/// (`loyalty_tests.rs`) pins it: an out-of-range result becomes the largest
 /// possible award rather than wrapping. Saturating is the right choice for a
 /// LADDER -- wrapping would hand a customer a top tier after an enormous
 /// purchase, which is the same wrong answer by a different route.
 ///
 /// What the saturation inherits, though, is the trustworthiness of `base`.
 /// That is not always a server-computed total: it arrives as
-/// `total_minor.saturating_mul(points_per_unit)` at earn_points_with_conn
+/// `total_minor.saturating_mul(points_per_unit)` at `earn_points_with_conn`
 /// (:677), and that `total_minor` is the earn basis chosen at
-/// sales_lifecycle.rs:58 as `base_total_minor.unwrap_or(total)` -- where
+/// `sales_lifecycle.rs:58` as `base_total_minor.unwrap_or(total)` -- where
 /// `base_total_minor` is CLIENT-SUPPLIED (pos/checkout.rs:427) and re-derived
-/// by no server read. A client claiming a `base_total_minor` near i64::MAX
+/// by no server read. A client claiming a `base_total_minor` near `i64::MAX`
 /// therefore saturates at the multiplication AND at the narrowing.
 ///
 /// So the saturation is correct and the INPUT is the open question, and
@@ -55,7 +55,7 @@ const POINTS_TO_MINOR_RATIO: i64 = 1;
 /// differently by design rather than by weakness:
 /// `accrue_lifetime_spend_in_tx` (customers.rs) is a plain SQL
 /// `total_spent_minor + ?1`, so SQLite RAISES on overflow and
-/// sales_lifecycle.rs logs it non-fatally. Points saturate, spend refuses.
+/// `sales_lifecycle.rs` logs it non-fatally. Points saturate, spend refuses.
 pub(crate) fn compute_points(base: i64, multiplier_millionths: i64) -> i64 {
     const DEN: i128 = 100 * 1_000_000;
     let num = i128::from(base) * i128::from(multiplier_millionths);
@@ -346,9 +346,9 @@ impl Store<'_> {
     }
 
     /// Earn points for a purchase.
-    /// points_earned = round_half_up(total_minor * tier.points_per_unit
-    ///                               × tier.earn_multiplier_millionths
-    ///                               / (100 × 1_000_000))   — exact i128
+    /// `points_earned` = `round_half_up(total_minor` * `tier.points_per_unit`
+    ///                               × `tier.earn_multiplier_millionths`
+    ///                               / (100 × `1_000_000`))   — exact i128
     ///
     /// Thin transactional wrapper over `earn_points_with_conn`; kept for
     /// the standalone IPC path. `Ok(None)` (total too small) maps to the
@@ -359,6 +359,48 @@ impl Store<'_> {
         sale_id: &str,
         total_minor: i64,
     ) -> Result<LoyaltyTransaction, CoreError> {
+        // The IPC earns against a caller-chosen sale and a caller-computed
+        // total. Points are stored value (100 points = 100 minor units when
+        // redeemed), so the total must come from the SALE ROW, not from the
+        // renderer: before this guard a renderer could name a 1.00 sale and
+        // pass `total_minor = 100_000`, earning 10,000 redeemable points
+        // (measured 2026-12-22, EAR-01). The completion path is unaffected:
+        // it calls `earn_points_with_conn` directly, where the total is the
+        // server-re-derived one.
+        let (sale_customer_id, sale_total_minor, sale_status): (Option<String>, i64, String) = self
+            .conn
+            .query_row(
+                "SELECT customer_id, total_minor, status FROM sales WHERE id = ?1",
+                params![sale_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound {
+                    entity: "sale",
+                    id: sale_id.to_owned(),
+                },
+                other => CoreError::Db(other),
+            })?;
+        if sale_customer_id.as_deref() != Some(customer_id) {
+            return Err(CoreError::Validation {
+                field: "customer_id",
+                message: "sale does not belong to this customer".into(),
+            });
+        }
+        if sale_status != "completed" {
+            return Err(CoreError::Validation {
+                field: "sale_id",
+                message: "points can only be earned on a completed sale".into(),
+            });
+        }
+        if total_minor != sale_total_minor {
+            return Err(CoreError::Validation {
+                field: "total_minor",
+                message: format!(
+                    "earn total {total_minor} does not match the sale total {sale_total_minor}"
+                ),
+            });
+        }
         let tx = self.conn.unchecked_transaction()?;
         match earn_points_with_conn(&tx, customer_id, sale_id, total_minor) {
             Ok(Some(t)) => {
@@ -449,7 +491,24 @@ impl Store<'_> {
         if let Some(existing) =
             self.get_loyalty_transaction_for_sale(&account.id, sale_id, "redeem")?
         {
-            return Ok((existing.clone(), existing.points.saturating_abs()));
+            // The key `(account, sale, 'redeem')` is single-use (the INSERT
+            // below is guarded by the same uniqueness), so a second redemption
+            // can only be honoured if it asks for the SAME amount. Returning
+            // the earlier transaction for a different request told the caller
+            // `Ok` for a redemption that never happened — the gift-card
+            // `GIFT-CARD-REDEEM-AMOUNT-REPLAY-01` (2026-12-22) fix made the
+            // same refusal; let the two value-loss paths agree.
+            let already = existing.points.saturating_abs();
+            if already != points {
+                return Err(CoreError::Validation {
+                    field: "points",
+                    message: format!(
+                        "loyalty points already redeemed {already} for sale {sale_id}; \
+                         a second redemption of {points} is not possible on the same sale"
+                    ),
+                });
+            }
+            return Ok((existing.clone(), already));
         }
 
         if account.points < points {
@@ -855,6 +914,18 @@ pub fn reverse_loyalty_on_refund(
     let txn_id = format!("loyalty-reversal-{refund_id}");
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let description = format!("Reversed {deduct} points for refund on sale");
+    // The reversal is a two-write unit: the ledger row is the replay TOKEN and
+    // the account update is the EFFECT. The caller (refunds.rs step 2b) treats
+    // a reversal failure as non-fatal and COMMITS the surrounding transaction,
+    // so writing the token first left it behind on a failed effect: the ledger
+    // claimed the points back, the balance did not move, and the deterministic
+    // id then blocked every retry as a "replay" (measured 2026-12-22,
+    // LOYALTY-REVERSAL-ORPHAN-TOKEN-01). A savepoint makes the pair atomic
+    // inside the caller's transaction: no effect → no token.
+    conn.execute_batch("SAVEPOINT loyalty_reversal")?;
+    let rollback_savepoint = |conn: &rusqlite::Connection| {
+        let _ = conn.execute_batch("ROLLBACK TO loyalty_reversal; RELEASE loyalty_reversal");
+    };
     match conn.execute(
         "INSERT INTO loyalty_transactions (id, account_id, sale_id, points, txn_type, description, created_at)
          VALUES (?1, ?2, ?3, ?4, 'refund_reversal', ?5, ?6)",
@@ -864,14 +935,34 @@ pub fn reverse_loyalty_on_refund(
         Err(rusqlite::Error::SqliteFailure(ref code, _))
             if code.code == rusqlite::ErrorCode::ConstraintViolation =>
         {
-            // Replay of the same refund id: the first reversal stands.
-            return Ok(None);
+            // Only a row carrying THIS id is the replay of the same refund.
+            // Any other constraint failure is a real error and must surface.
+            let replay = conn
+                .query_row(
+                    "SELECT 1 FROM loyalty_transactions WHERE id = ?1",
+                    params![txn_id],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            rollback_savepoint(conn);
+            if replay {
+                // Replay of the same refund id: the first reversal stands.
+                return Ok(None);
+            }
+            return Err(CoreError::Db(rusqlite::Error::SqliteFailure(
+                *code,
+                None,
+            )));
         }
-        Err(e) => return Err(e.into()),
+        Err(e) => {
+            rollback_savepoint(conn);
+            return Err(e.into());
+        }
     }
 
     // Balance floors at zero; lifetime drops and the tier recomputes.
-    conn.execute(
+    if let Err(e) = conn.execute(
         "UPDATE loyalty_accounts
          SET points = MAX(points - ?1, 0),
              lifetime_points = MAX(lifetime_points - ?1, 0),
@@ -881,11 +972,18 @@ pub fn reverse_loyalty_on_refund(
              updated_at = ?2
          WHERE id = ?3",
         params![deduct, now, account_id],
-    )?;
+    ) {
+        rollback_savepoint(conn);
+        return Err(e.into());
+    }
 
     // MSL-4: keep the customers.loyalty_points projection in step. Phase 5 P5.3:
     // through the core-owned crm surface (the account-keyed shape).
-    crate::db::Store::project_loyalty_points_for_account_in_tx(conn, &account_id)?;
+    if let Err(e) = crate::db::Store::project_loyalty_points_for_account_in_tx(conn, &account_id) {
+        rollback_savepoint(conn);
+        return Err(e);
+    }
+    conn.execute_batch("RELEASE loyalty_reversal")?;
 
     Ok(Some(LoyaltyTransaction {
         id: txn_id,

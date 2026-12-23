@@ -27,7 +27,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { formatPrice } from '@/features/restaurant/screens/receiptLogic';
+import { formatPrice, receiptCurrencySymbol } from '@/features/restaurant/screens/receiptLogic';
 
 /**
  * A path from the repo root, for citing a file this test does not own.
@@ -53,18 +53,19 @@ describe('receipt preview/print agreement (IDR)', () => {
     ).toBe(printed);
   });
 
-  it('caps the fraction for every exp-0 currency, and keeps 2 for USD', () => {
-    // The cap is the exponent rule, not an IDR special case.
+  it('lets the currency exponent decide the fraction, for every currency', () => {
+    // PREVIEW-CURRENCY-MAJOR-UNITS-01 (round 127) rewrote what this case measures. It
+    // used to pin the MAJOR-unit convention — "15" meaning fifteen dollars — because
+    // that is what the formatter did. The app's `Money` is minor units everywhere and
+    // so is the renderer's input, so 15 is fifteen CENTS: `0.15`.
+    // exp-0 currencies still print no fraction at all.
     expect(formatPrice(1500, false, 'JPY', 'dot', 2, false)).toBe('1500');
     expect(formatPrice(1500, false, 'KRW', 'dot', 2, false)).toBe('1500');
-    // An exp-2 currency is unchanged: the caller asking for 2 gets 2.
-    // (`formatPrice` takes the MAJOR number and renders `fractionDigits` zeros after
-    // the separator — it is a display formatter, not a minor-unit converter.)
-    expect(formatPrice(15, false, 'USD', 'dot', 2, false)).toBe('15.00');
-    // KWD is exp-3; a caller asking for 2 must not be RAISED to 3.
-    expect(formatPrice(15, false, 'KWD', 'dot', 2, false)).toBe('15.00');
-    // ...but a caller asking for 3 on KWD gets 3.
-    expect(formatPrice(15, false, 'KWD', 'dot', 3, false)).toBe('15.000');
+    expect(formatPrice(15, false, 'USD', 'dot', 2, false)).toBe('0.15');
+    // A caller cannot shorten the fraction below the exponent: that would print a
+    // wrong number, not a shorter one. KWD (exp 3) keeps all three digits.
+    expect(formatPrice(15, false, 'KWD', 'dot', 2, false)).toBe('0.015');
+    expect(formatPrice(15, false, 'KWD', 'dot', 3, false)).toBe('0.015');
   });
 
   it('groups thousands when configured, which D6 made the printer able to do', () => {
@@ -180,8 +181,16 @@ describe('receipt preview/print agreement (IDR)', () => {
             salesReceiptStart,
             nextFormatter === -1 ? undefined : nextFormatter,
           );
+    // Comments are stripped first: `b.text(&right_line("BALANCE DUE:", …))` grew a
+    // comment mentioning a cashier on 2026-11-22 (160734e90), and this probe went
+    // red on prose while the CODE had gained nothing — a guard that reports a
+    // comment is a guard that gets muted.
+    const salesReceiptCode = salesReceipt
+      .split('\n')
+      .filter((line) => !/^\s*\//.test(line))
+      .join('\n');
     expect(
-      /staff|cashier/i.test(salesReceipt),
+      /staff|cashier/i.test(salesReceiptCode),
       'the ESC/POS renderer now mentions a staff/cashier line. The receipt preview has a ' +
         'Show Staff Name toggle whose preview line previously had NO printed counterpart — ' +
         'if the printer renders one now, that toggle became meaningful and this case (and ' +
@@ -189,3 +198,43 @@ describe('receipt preview/print agreement (IDR)', () => {
     ).toBe(false);
   });
 });
+
+describe('preview currency symbols match the printer\'s table', () => {
+  // PREVIEW-CURRENCY-PREFIX-01. `formatPrice` used to render `${currency} `, so an
+  // SGD store previewed "SGD 35000.00" while the paper prints "$35.00" — a different
+  // symbol AND a different magnitude. The symbol half is fixable here; the table is
+  // read out of `currency_symbol` (receipt.rs:403-421) so the two cannot drift.
+  const printerSource = fs.readFileSync(
+    path.resolve(process.cwd(), '../crates/kasirmu-hal/src/drivers/receipt.rs'),
+    'utf-8',
+  );
+
+  // Parse the Rust match arms rather than hard-coding them: `"USD" | "SGD" | "HKD" =>
+  // "$",` and `_ => code,` are the two shapes `currency_symbol` uses.
+  const printerSymbols = ((): Map<string, string> => {
+    const start = printerSource.indexOf('fn currency_symbol');
+    const body = printerSource.slice(start, printerSource.indexOf('fn truncate', start));
+    const table = new Map<string, string>();
+    for (const line of body.split('\n')) {
+      const arrow = line.indexOf('=>');
+      if (arrow === -1) continue;
+      const symbol = /^\s*"([^"]+)"/.exec(line.slice(arrow + 2));
+      if (!symbol?.[1]) continue;
+      for (const match of line.slice(0, arrow).matchAll(/"([A-Z]{3})"/g)) {
+        if (match[1]) table.set(match[1], symbol[1]);
+      }
+    }
+    return table;
+  })();
+
+  it.each(['USD', 'SGD', 'HKD', 'EUR', 'GBP', 'JPY', 'IDR', 'MYR', 'PHP', 'THB', 'KRW', 'BRL', 'CHF', 'INR'])(
+    'renders %s with the symbol the receipt prints',
+    (code) => {
+      const rendered = formatPrice(350, true, code);
+      expect(rendered.startsWith(`${receiptCurrencySymbol(code)} `)).toBe(true);
+      // Unknown codes fall back to the code itself in BOTH implementations.
+      expect(receiptCurrencySymbol(code)).toBe(printerSymbols.get(code) ?? code);
+    },
+  );
+});
+

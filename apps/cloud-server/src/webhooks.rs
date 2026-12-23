@@ -511,6 +511,23 @@ fn verify_square_signature(
     let body_str = std::str::from_utf8(payload).unwrap_or("");
     let signed_payload = format!("{webhook_url}.{body_str}.{timestamp}");
 
+    // CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01: the timestamp used to be an HMAC
+    // preimage component and nothing else, so a captured delivery stayed valid
+    // forever. The Stripe verifier above has rejected |Δ| > 300 since CS-2; Square
+    // now matches. Square's header is RFC 3339, not unix seconds, and an
+    // unparseable timestamp is a rejection rather than "no clock to compare with".
+    let signed_at = match chrono::DateTime::parse_from_rfc3339(timestamp) {
+        Ok(at) => at.timestamp(),
+        Err(_) => return false,
+    };
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if (now_unix - signed_at).abs() > 300 {
+        return false;
+    }
+
     let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
         Ok(m) => m,
         Err(_) => return false,

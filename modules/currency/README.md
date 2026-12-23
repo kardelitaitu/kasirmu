@@ -127,7 +127,7 @@ Nothing on this page had drifted; every method it lists still exists where it sa
 
 One thing this page does not claim, and should not be read as claiming: the thousands-separator
 setter performs no validation of its own
-(`platform/core/src/settings/typed.rs:708`) — the `comma|dot|space|none` vocabulary is enforced
+(`platform/core/src/settings/typed.rs:741`) — the `comma|dot|space|none` vocabulary is enforced
 on the UI side. That is a code observation, not a documentation defect.
 
 > last audited 09-12-26 by docs-auditor

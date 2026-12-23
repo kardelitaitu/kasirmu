@@ -443,6 +443,49 @@ fn client_ip_prefers_x_forwarded_for() {
 }
 
 #[test]
+fn client_ip_prefers_an_unforgeable_peer_address() {
+    // CLOUD-RATELIMIT-XFF-KEYED-01. The mint bucket keyed on the first
+    // X-Forwarded-For hop, which the CLIENT controls unless the edge strips it — so
+    // rotating the header dodged the 30/min limit on the endpoint that guards the
+    // admin key. A PUBLIC peer address cannot be forged; only when the peer is
+    // loopback/private (i.e. we are behind a proxy) is the header the better key.
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
+
+    let mut req = Request::builder()
+        .uri("/api/v1/tokens")
+        .header("x-forwarded-for", "1.2.3.4")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 9], 5555))));
+    assert_eq!(
+        client_ip(&req),
+        "203.0.113.9",
+        "a public peer address must win over a client-supplied header"
+    );
+}
+
+#[test]
+fn client_ip_uses_the_forwarded_header_behind_a_private_peer() {
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
+
+    let mut req = Request::builder()
+        .uri("/api/v1/tokens")
+        .header("x-forwarded-for", "1.2.3.4, 10.0.0.1")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], 5555))));
+    assert_eq!(
+        client_ip(&req),
+        "1.2.3.4",
+        "behind a proxy the forwarded hop is the only per-client signal"
+    );
+}
+
+#[test]
 fn client_ip_falls_back_to_x_real_ip_then_unknown() {
     let req = Request::builder()
         .uri("/api/v1/tokens")

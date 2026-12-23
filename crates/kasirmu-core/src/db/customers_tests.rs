@@ -596,3 +596,64 @@ fn the_customer_seam_writes_a_table_crm_owns() {
         "the P5.3 seam writes `customers`; its owner is the crm module"
     );
 }
+
+/// The four read doors (`get_customer`, `list_customers`, `list_customers_for_store`,
+/// `search_customers`) now share one row mapper and one column list. This pins that the
+/// SAME row comes back through all four: the dedupe must not have dropped a column, and a
+/// column added to only one door would show up here as a disagreement.
+#[test]
+fn every_customer_read_door_projects_the_same_fields() {
+    let conn = crate::migrations::fresh_db();
+    let s = crate::db::Store::new(&conn);
+    let created = s
+        .create_customer(
+            "Dewi Lestari",
+            Some("dewi@example.com"),
+            Some("+62 812 3456 7890"),
+            Some("prefers WhatsApp"),
+        )
+        .unwrap();
+
+    let by_id = s.get_customer(&created.id).unwrap().expect("row exists");
+    let listed = s
+        .list_customers()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == created.id)
+        .expect("row in the full list");
+    let scoped = s
+        .list_customers_for_store("store-1")
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == created.id)
+        .expect("row visible to the store");
+    let (hits, total) = s.search_customers("Dewi", 10, 0).unwrap();
+    let searched = hits
+        .into_iter()
+        .find(|c| c.id == created.id)
+        .expect("row in the search page");
+
+    assert_eq!(total, 1);
+    for (door, got) in [
+        ("get_customer", by_id),
+        ("list_customers", listed),
+        ("list_customers_for_store", scoped),
+        ("search_customers", searched),
+    ] {
+        assert_eq!(got.id, created.id, "{door}: id");
+        assert_eq!(got.name, "Dewi Lestari", "{door}: name");
+        assert_eq!(
+            got.email.as_ref().map(Email::as_str),
+            Some("dewi@example.com"),
+            "{door}: email"
+        );
+        assert_eq!(
+            got.phone.as_ref().map(Phone::as_str),
+            Some("+62 812 3456 7890"),
+            "{door}: phone"
+        );
+        assert_eq!(got.notes, "prefers WhatsApp", "{door}: notes");
+        assert_eq!(got.currency, created.currency, "{door}: currency");
+        assert_eq!(got.created_at, created.created_at, "{door}: created_at");
+    }
+}

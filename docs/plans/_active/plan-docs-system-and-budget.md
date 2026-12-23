@@ -5,8 +5,8 @@
 
 **Status (2026-12-08):** written after owner ruling. **P0, P1, P2 and P4 are EXECUTED** (see the
 checked boxes and §8's log); P3 is scheduled by its cohort schedule (first batch 2026-12-28); P5's
-runnable chain passes end-to-end with two named host gaps. Oversized set: **14 → 2**, both blocked
-on measured grounds (machine-read citations / D2). Measurements re-derived 2026-12-08 against branch
+runnable chain passes end-to-end with two named host gaps. Oversized set: **14 → 6**, all allowlisted
+(re-measured 2026-12-23; deferrals remain subject to §6.1/D2). Measurements re-derived 2026-12-08 against branch
 `0.0.42`.
 
 | Owner decision (2026-12-07) | Ruling |
@@ -23,11 +23,11 @@ on measured grounds (machine-read citations / D2). Measurements re-derived 2026-
 |---|---|
 | **Goal** | Make "can I act on this?" answerable from the path — **and keep it answered**. The last plan (`docs/plans/_active/todo-docs-restructure.md`, done 2026-10-02) fixed the *layout*; this one fixes the *weight and the regrowth*. |
 | **Not the goal** | A prettier tree. Topic reorganisation was rejected there and stays rejected (§10 of that plan). |
-| **Measured now** | *(re-derived 2026-12-08; the round-1 baseline of 2026-12-07 was 799/164k · 110/51k · 35 md/34k with 27 token files · 10+ oversized, worst 12,920 — the root line is this campaign's work, the docs/ growth is the lanes' plus this campaign's split parts)* docs/ **852 files / 203.9k lines** · .agents/ **122 files / 50.6k lines** · root **9 md files / 4,775 lines, of which 1 token file** · **2 oversized files**, both blocked on measured grounds (**superseded 2026-12-10**: the raw find now sees 4, all allowlisted — see the 2026-12-10 entry in §8) |
+| **Measured now** | *(re-derived 2026-12-08; the round-1 baseline of 2026-12-07 was 799/164k · 110/51k · 35 md/34k with 27 token files · 10+ oversized, worst 12,920 — the root line is this campaign's work, the docs/ growth is the lanes' plus this campaign's split parts)* docs/ **852 files / 203.9k lines** · .agents/ **122 files / 50.6k lines** · root **9 md files / 4,775 lines, of which 1 token file** · **6 oversized files**, all allowlisted (re-measured 2026-12-23; derivation command in §1) |
 | **Batches** | 6 phases (P0–P5), each independently committable and revertible |
 | **Blast radius** | Enumerable below — every move is a 100% rename; no claim bytes change |
 
-Re-derive any figure with the commands in §1 (they are the same commands `scripts/check-docs-budget.py`
+Re-derive any figure with the commands in §1 (they are the same commands `scripts/checks/check-docs-budget.py`
 will run — see P0). **Do not restate counts by hand** in any doc this plan touches; replace them with
 derivation commands, per the repo's established pattern and `docs/README.md`'s §A5 correction.
 
@@ -149,7 +149,7 @@ this file** — the last reorg died of six homes for one concept.
 
 ### P0 — the budget checker (permanent artefact; run first)
 
-- [x] Write `scripts/check-docs-budget.py`: B1 (2,000-line cap + dated allowlist), B3 (records
+- [x] Write `scripts/checks/check-docs-budget.py`: B1 (2,000-line cap + dated allowlist), B3 (records
       retention scan: closed-stamped audits >90d not in `superseded/`), and a report mode that prints
       the §1.1 table on demand. *Earned (`b4cbee2d2`), plus two later patches.*
 - [x] Wire into `scripts/check.sh` and the CI static-gates job. *Earned 2026-12-08 (`docs-budget`):
@@ -265,7 +265,7 @@ seconds. If it joins `check.sh`, it must stay under ~5s or it belongs in CI alon
 `done-` is earned only when this runs AND passes, in full, on the final commit (AGENTS.md §7.4):
 
 ```bash
-python3 scripts/check-docs-budget.py --baseline P1   # B1/B3 green, or every red is a dated allowlist entry
+python3 scripts/checks/check-docs-budget.py   # B1/B3 green, or every red is a dated allowlist entry
 python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py --self-test && python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py
 python3 .agents/skills/docs-auditor/scripts/check-adr-status.py
 node scripts/generate-records-index.mjs --check
@@ -1504,3 +1504,9 @@ website's Node-24 call, and the handoffs.
 - **The measured shape when it is split**: every live citation into part 8 sits at or below line 1342, so cutting from the first heading after it (the 2026-10-12 entry at line 1375) leaves part 8 at ~1,374 and part 9 at ~1,194 with no citation repointed. The overage itself is NOT repaired; this entry is the deferral §6.1 requires.
 - **State re-derived 2026-12-10**: `check-docs-budget.py` exits 0 with four allowlisted oversize files — the findings register (3765), `agent-gates.md` (3550), `manager-2-journal.md` (2752), `JOURNAL-part-8.md` (2066) — and the §7 acceptance comment's expected count is corrected in place (0 non-allowlisted + 0 un-allowlisted, not 3 + 0). The deferrals of `agent-gates.md` and `manager-2-journal.md` are unchanged; the "budget the same 2 blocked" phrasing of the 2026-12-08 standing-watch entries is superseded by this entry.
 - **Index refreshed** (`fbd681f1a`): `docs/records/journal/JOURNAL.md`'s parts table now reads 2066 / 162 KB for part 8 and 502 / 71 KB for part 9 (it said 1521 / 121 KB and 17 / 3.4 KB).
+
+**2026-12-23 — quality-debt week spot-check (O-M92).**
+
+- `python3.12 scripts/checks/check-debt-ledger.py` passes its self-test and reports 167 defined entries and 124 resolution sections. Five randomly selected closed entries were checked against their named acceptance commands: O-M21, O-M89, O-M99 and O-T11 passed; O-M92 passed its raw-parameter, i18n and gate-completeness checks but its skill-drift-guard suite was 39/40.
+- The failing case is `.agents/skills/skill-drift-guard/tests/clean-baseline.bats:29`: the clean-baseline `detect.sh` invocation exits nonzero. A direct `detect.sh --report` returned two findings: `onboarding-guide` has a possible missing skill reference `codebase-memory`, and `project-scaffold` claims eighteen dev-ci jobs while the workflow defines 19.
+- These are skills-lane findings under the standing D3 constraint. This pass records them and does not edit skill files or rewrite historical audit stamps.

@@ -1,59 +1,40 @@
 //! Unit tests for the tenant-isolation (RLS) posture decision.
 //!
-//! Checklist item C7, detection half. These exercise the PURE decision only —
-//! 'RlsPosture::from_facts' over hand-built 'RlsFacts' — so they run with no
-//! PostgreSQL, no connection and no schema. The database half ('rls_facts')
-//! and its wiring are covered by code review: this environment has no
-//! PostgreSQL, so no executed check reaches them.
+//! Pure posture decisions run without PostgreSQL; the catalog query's facts and
+//! live role/policy checks are covered by the separately gated integration test.
 
 use super::*;
 
-/// A REPRESENTATIVE protected-table count for the pure-decision fixtures below.
-///
-/// This is NOT a claim about the schema, and the earlier version of this comment
-/// was wrong for saying so: it read "the number of protected tenant tables the
-/// generated schema creates a 'tenant_isolation' policy for
-/// (init.pg.sql, RLS_TABLES)", but **measured, that list holds 29** — the
-/// generated FOREACH array in `20260813_init.pg.sql` enables RLS and creates
-/// `tenant_isolation` for exactly 29 tables, and `scripts/db/generate-pg-migration.py`'s
-/// `RLS_TABLES` is the same 29. Nor is 34 the count of tables carrying a
-/// `tenant_id` column (33 of 104 `CREATE TABLE` statements).
-///
-/// Nothing in this file compares it to a live count, so the value only has to be
-/// a plausible total — every assertion here drives `RlsPosture::from_facts` with
-/// it as a FIXTURE. The live comparison lives in `db_tests.rs`, whose query
-/// (`db.rs` `RLS_FACTS_SQL`) derives the real number from `pg_policies`
-/// deliberately, "rather than from a Rust constant, so it follows the generated
-/// schema instead of drifting away from it".
-///
-/// Kept at 34 rather than changed to 29: DO NOT introduce a false link between
-/// this fixture and the schema by making them agree, which is what the stale
-/// comment invited. Say what it is instead.
-const EXPECTED_TOTAL: u32 = 34;
+/// Expected protected-table count, pinned to the generator list below.
+const EXPECTED_TOTAL: u32 = EXPECTED_RLS_TABLES.len() as u32;
 
 fn facts(role: &str, is_superuser: bool, forced: u32, total: u32) -> RlsFacts {
+    let expected_count = EXPECTED_RLS_TABLES.len() as u32;
+    let expected_tables_present = if total == expected_count {
+        total
+    } else {
+        total.min(expected_count)
+    };
     RlsFacts {
         role: role.to_string(),
         is_superuser,
+        can_bypass_rls: false,
         forced_tables: forced,
         protected_tables: total,
+        expected_tables_present,
+        tenant_scoped_policy_tables: expected_tables_present,
+        rls_enabled_tables: expected_tables_present,
+        granted_tables: expected_tables_present,
     }
 }
 
 /// A superuser bypasses row-level security even where FORCE is set, so a
 /// fully-FORCEd schema still reads as bypassed.
-/// The generator's curated RLS list is the one this file's provenance note cites.
-///
-/// WHY THIS EXISTS. `EXPECTED_TOTAL`'s doc claimed the constant came from the generated
-/// schema's `RLS_TABLES`, while that list measures **29** and the constant is 34 — a
-/// provenance claim nothing checked, in the file a reader consults to learn how many
-/// tables are protected. The number itself is a fixture and stayed 34; what was wrong
-/// was the CLAIM about where it comes from, the same class of drift the sibling
-/// `rls-cutover.sql` fix addressed (a count written down with nothing comparing it to
-/// the list it names).
-///
-/// Runs WITHOUT PostgreSQL: it reads the GENERATOR, not a database, so it holds on any
-/// machine — which is the point, since the pg-gated tests cannot run without a cluster.
+/// This test pins the expected-table list against the schema generator so both
+/// the runtime posture check and its fixtures stay aligned when coverage changes.
+/// It compares the SET of names, not just the count: a same-count rename or
+/// replacement would otherwise pass while the runtime query protected a
+/// different set of tables than the generator.
 #[test]
 fn rls_table_reference_count_is_pinned_against_the_generator_list() {
     const GENERATOR: &str = include_str!("../../../scripts/db/generate-pg-migration.py");
@@ -65,28 +46,36 @@ fn rls_table_reference_count_is_pinned_against_the_generator_list() {
     let end = rest.find(']').expect("RLS_TABLES must be closed");
     let body = &rest[..end];
 
-    // One quoted name per line; the list is curated and hand-formatted, so this counts
-    // what a reader sees rather than trying to parse Python.
-    let listed = body
+    // One quoted name per line; the list is curated and hand-formatted, so this
+    // reads what a reader sees rather than trying to parse Python.
+    let listed: Vec<&str> = body
         .lines()
-        .filter(|line| line.trim().starts_with('"'))
-        .count();
+        .filter_map(|line| line.trim().strip_prefix('"'))
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
 
     assert!(
-        listed >= 20,
-        "expected the curated RLS_TABLES to hold the tenant tables; parsed {listed} — if the \
-         generator reformatted the list, fix THIS parse rather than the list"
+        listed.len() >= 20,
+        "expected the curated RLS_TABLES to hold the tenant tables; parsed {} — if the \
+         generator reformatted the list, fix THIS parse rather than the list",
+        listed.len()
     );
 
-    // PINNED. Adding or removing a table from the protected set is a security decision,
-    // so it must be deliberate: this fails on either direction and names the new count,
-    // so the reviewer sees which table moved rather than a silently different number.
-    assert_eq!(
-        listed, 29,
-        "the protected tenant-table set changed size. That is a security decision, not a \
-         refactor: confirm the new table has policies AND a tenant_id, update the cutover \
-         scripts to match, then update this literal deliberately."
+    let generated: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
+    let runtime: std::collections::BTreeSet<&str> = EXPECTED_RLS_TABLES.iter().copied().collect();
+
+    // PINNED. Adding or removing a table from the protected set is a security
+    // decision, so it must be deliberate; the diff names exactly which table
+    // moved rather than a silently different number.
+    let missing: Vec<&&str> = runtime.difference(&generated).collect();
+    let unexpected: Vec<&&str> = generated.difference(&runtime).collect();
+    assert!(
+        missing.is_empty() && unexpected.is_empty(),
+        "runtime EXPECTED_RLS_TABLES and the generator's RLS_TABLES diverged: \
+         runtime-only={missing:?} generator-only={unexpected:?}"
     );
+    assert_eq!(listed.len(), EXPECTED_RLS_TABLES.len());
+    assert_eq!(listed.len(), EXPECTED_TOTAL as usize);
 }
 
 #[test]
@@ -112,7 +101,34 @@ fn superuser_is_reported_as_bypassed_even_when_every_table_is_forced() {
     );
 }
 
-/// The shipped shape: the role owns the tables and FORCE was never applied.
+/// A cutover that FORCEs RLS but does not GRANT a protected table to the
+/// application role fails closed at request time (permission denied), not
+/// silently. Counting reachable tables keeps the boot verdict honest: the
+/// schema is policy-complete yet unusable, so it must not read `enforced`.
+#[test]
+fn missing_table_grant_is_reported_as_incomplete_not_enforced() {
+    let mut facts = facts("oz_app", false, EXPECTED_TOTAL, EXPECTED_TOTAL);
+    facts.granted_tables = EXPECTED_TOTAL - 1;
+
+    let posture = RlsPosture::from_facts(&facts);
+    assert_eq!(
+        posture,
+        RlsPosture::IncompletePolicySet {
+            present: EXPECTED_TOTAL,
+            actual: EXPECTED_TOTAL,
+            expected: EXPECTED_TOTAL,
+        },
+        "one unreachable table must downgrade the verdict"
+    );
+    assert!(!posture.is_enforced());
+    assert_eq!(posture.as_str(), "incomplete_policy_set");
+    assert!(
+        posture.message("oz_app").contains("grants"),
+        "the message must point at the grant gap: {}",
+        posture.message("oz_app")
+    );
+}
+
 #[test]
 fn owner_without_force_is_reported_as_bypassed() {
     let posture = RlsPosture::from_facts(&facts("kasirmu", false, 0, EXPECTED_TOTAL));
@@ -153,17 +169,59 @@ fn partially_forced_is_reported_with_both_counts() {
 
     let message = posture.message("kasirmu");
     assert!(message.contains("12"), "{message}");
-    assert!(message.contains("34"), "{message}");
+    assert!(message.contains(&EXPECTED_TOTAL.to_string()), "{message}");
     assert!(
-        message.contains("22"),
+        message.contains(&EXPECTED_TOTAL.saturating_sub(12).to_string()),
         "the message must state the remaining count: {message}"
     );
+}
+
+#[test]
+fn bypassrls_attribute_is_rejected_even_when_every_expected_table_is_forced() {
+    let mut posture_facts = facts("oz_app", false, EXPECTED_TOTAL, EXPECTED_TOTAL);
+    posture_facts.can_bypass_rls = true;
+    let posture = RlsPosture::from_facts(&posture_facts);
+    assert_eq!(
+        posture,
+        RlsPosture::BypassedByRoleAttribute {
+            tables: EXPECTED_TOTAL
+        }
+    );
+    assert!(!posture.is_enforced());
+    assert!(posture.message("oz_app").contains("BYPASSRLS"));
+}
+
+#[test]
+fn missing_policy_or_disabled_rls_is_not_reported_as_enforced() {
+    let mut missing_policy = facts("oz_app", false, EXPECTED_TOTAL - 1, EXPECTED_TOTAL - 1);
+    missing_policy.expected_tables_present = EXPECTED_TOTAL - 1;
+    missing_policy.tenant_scoped_policy_tables = EXPECTED_TOTAL - 1;
+    assert!(matches!(
+        RlsPosture::from_facts(&missing_policy),
+        RlsPosture::IncompletePolicySet { present, actual, expected }
+            if present == EXPECTED_TOTAL - 1 && actual == EXPECTED_TOTAL - 1 && expected == EXPECTED_TOTAL
+    ));
+
+    let mut altered_policy = facts("oz_app", false, EXPECTED_TOTAL, EXPECTED_TOTAL);
+    altered_policy.tenant_scoped_policy_tables = EXPECTED_TOTAL - 1;
+    assert!(matches!(
+        RlsPosture::from_facts(&altered_policy),
+        RlsPosture::IncompletePolicySet { .. }
+    ));
+
+    let mut disabled_rls = facts("oz_app", false, EXPECTED_TOTAL - 1, EXPECTED_TOTAL);
+    disabled_rls.rls_enabled_tables = EXPECTED_TOTAL - 1;
+    assert!(matches!(
+        RlsPosture::from_facts(&disabled_rls),
+        RlsPosture::IncompletePolicySet { .. }
+    ));
 }
 
 /// The post-cutover shape: a non-superuser role with every table FORCEd.
 #[test]
 fn fully_forced_non_superuser_is_enforced() {
-    let posture = RlsPosture::from_facts(&facts("oz_app", false, EXPECTED_TOTAL, EXPECTED_TOTAL));
+    let enforced_facts = facts("oz_app", false, EXPECTED_TOTAL, EXPECTED_TOTAL);
+    let posture = RlsPosture::from_facts(&enforced_facts);
     assert_eq!(
         posture,
         RlsPosture::Enforced {
@@ -178,9 +236,8 @@ fn fully_forced_non_superuser_is_enforced() {
     assert!(message.contains("ENFORCED"), "{message}");
 }
 
-/// Nothing to enforce — the schema was never applied to this database, or the
-/// server is pointed at the wrong one. Reported as its own verdict rather than
-/// as a failure, because it is not a bypass.
+/// No named policies yields its own missing-schema verdict. Production boot
+/// still rejects this because it is not evidence of tenant isolation.
 #[test]
 fn no_protected_tables_is_its_own_verdict() {
     let posture = RlsPosture::from_facts(&facts("kasirmu", false, 0, 0));
@@ -204,12 +261,26 @@ fn no_protected_tables_outranks_the_superuser_verdict() {
 fn is_enforced_is_true_for_exactly_one_verdict() {
     let all = [
         RlsPosture::NoProtectedTables,
-        RlsPosture::Enforced { tables: 34 },
-        RlsPosture::BypassedBySuperuser { tables: 34 },
-        RlsPosture::BypassedByOwnerRole { total: 34 },
+        RlsPosture::Enforced {
+            tables: EXPECTED_TOTAL,
+        },
+        RlsPosture::BypassedBySuperuser {
+            tables: EXPECTED_TOTAL,
+        },
+        RlsPosture::BypassedByRoleAttribute {
+            tables: EXPECTED_TOTAL,
+        },
+        RlsPosture::IncompletePolicySet {
+            present: EXPECTED_TOTAL - 1,
+            actual: EXPECTED_TOTAL,
+            expected: EXPECTED_TOTAL,
+        },
+        RlsPosture::BypassedByOwnerRole {
+            total: EXPECTED_TOTAL,
+        },
         RlsPosture::PartiallyEnforced {
             forced: 1,
-            total: 34,
+            total: EXPECTED_TOTAL,
         },
     ];
     let enforced: Vec<&'static str> = all
@@ -228,6 +299,19 @@ fn verdict_ids_are_stable() {
         "no_protected_tables"
     );
     assert_eq!(RlsPosture::Enforced { tables: 1 }.as_str(), "enforced");
+    assert_eq!(
+        RlsPosture::BypassedByRoleAttribute { tables: 1 }.as_str(),
+        "bypassed_by_role_attribute"
+    );
+    assert_eq!(
+        RlsPosture::IncompletePolicySet {
+            present: 0,
+            actual: 0,
+            expected: 1
+        }
+        .as_str(),
+        "incomplete_policy_set"
+    );
     assert_eq!(
         RlsPosture::BypassedBySuperuser { tables: 1 }.as_str(),
         "bypassed_by_superuser"
@@ -255,5 +339,27 @@ fn forced_above_total_still_reads_as_enforced() {
         RlsPosture::Enforced {
             tables: EXPECTED_TOTAL
         }
+    );
+}
+
+/// The catalog query must reject a protected table that carries more than the
+/// one expected policy: PostgreSQL ORs permissive policies together, so a second
+/// `USING (true)` policy would widen access even with `tenant_isolation` intact.
+/// It must also pin policy permissiveness and role applicability. Pinned as SQL
+/// text because the query's effect needs a live server; the matching integration
+/// acceptance is in `db_tests.rs`.
+#[test]
+fn catalog_query_rejects_extra_or_role_scoped_policies() {
+    assert!(
+        RLS_FACTS_SQL.contains("p.permissive = 'PERMISSIVE'"),
+        "the query must only count permissive policies"
+    );
+    assert!(
+        RLS_FACTS_SQL.contains("p.roles = ARRAY['public']::name[]"),
+        "the query must pin the policy's role applicability"
+    );
+    assert!(
+        RLS_FACTS_SQL.contains("pg_policies extra"),
+        "the query must require exactly one policy per protected table"
     );
 }

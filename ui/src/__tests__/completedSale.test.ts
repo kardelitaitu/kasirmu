@@ -116,6 +116,138 @@ describe('buildCompletedSaleReceipt', () => {
     expect(receipt.items).toHaveLength(1);
   });
 
+  it('prints the CASH TENDER, not the applied amount, when there is change', () => {
+    // PRINTED-CASH-TENDER-UNDERSTATED-01 (round 100). The caller passes the amount
+    // APPLIED to the sale, and the renderer prints `CASH <amount>` immediately above
+    // `CHANGE: <change>` (crates/kasirmu-hal/src/drivers/receipt.rs:713-727). With
+    // both as passed, a 47_000 bill tendered with 50_000 printed `CASH 47_000` and
+    // `CHANGE 3_000` — change out of a payment that does not contain it.
+    const receipt = buildCompletedSaleReceipt({
+      saleId: 'sale-uuid-1234',
+      saleTotal: makeMoney(47000),
+      completedSale: makeSaleDetail({ total: makeMoney(47000) }),
+      cartLines: [makeCartLine('Item', 1, 47000)],
+      cartCurrency: 'IDR',
+      fallbackTotalMinor: 47000,
+      payments: [
+        {
+          method: 'CASH',
+          amount: { minorUnits: 47000, currency: 'IDR' },
+          change: { minorUnits: 3000, currency: 'IDR' },
+        },
+      ],
+    });
+    expect(receipt.payments?.[0]?.amount.minorUnits).toBe(50000);
+    expect(receipt.payments?.[0]?.change?.minorUnits).toBe(3000);
+  });
+
+  it('leaves a split tender row alone (no change to add)', () => {
+    const receipt = buildCompletedSaleReceipt({
+      saleId: 'sale-uuid-1234',
+      saleTotal: makeMoney(47000),
+      completedSale: makeSaleDetail({ total: makeMoney(47000) }),
+      cartLines: [makeCartLine('Item', 1, 47000)],
+      cartCurrency: 'IDR',
+      fallbackTotalMinor: 47000,
+      payments: [
+        { method: 'CASH', amount: { minorUnits: 20000, currency: 'IDR' }, change: null },
+        { method: 'CARD', amount: { minorUnits: 27000, currency: 'IDR' }, change: null },
+      ],
+    });
+    expect((receipt.payments ?? []).map((p) => p.amount.minorUnits)).toEqual([20000, 27000]);
+  });
+
+  it('omits the per-line tax column ENTIRELY when the read-back is short', () => {
+    // RECEIPT-SHORT-READBACK-TAX-01 (round 99). A read-back with fewer lines than
+    // the cart used to hand tax to the lines it happened to cover and none to the
+    // rest, so the printed column summed SHORT of the printed tax total while
+    // looking complete. A partial column is worse than no column: it invites the
+    // customer to add it up and find the difference.
+    const sale = makeSaleDetail({
+      taxTotal: makeMoney(1000),
+      lines: [
+        {
+          id: 'line-1', sku: 'SKU-A', name: 'A', qty: 1,
+          unit_price: makeMoney(9000), total_minor: 9000,
+          tax_amount: makeMoney(550), tax_rate_id: null,
+        },
+      ],
+    });
+    const receipt = buildCompletedSaleReceipt({
+      saleId: 'sale-uuid-1234',
+      saleTotal: makeMoney(11000),
+      completedSale: sale,
+      cartLines: [makeCartLine('A', 1, 9000), makeCartLine('B', 1, 2000)],
+      cartCurrency: 'IDR',
+      fallbackTotalMinor: 11000,
+      payments: [makePayment('cash', 11000)],
+    });
+    // No line carries a tax, and the total tax still prints.
+    expect((receipt.items ?? []).map((i) => i.taxAmount)).toEqual([undefined, undefined]);
+    expect(receipt.tax?.minorUnits).toBe(1000);
+  });
+
+  it('CHARACTERISES the payment trust boundary: an under-total tender prints a paid-looking receipt', () => {
+    // RECEIPT-UNVERIFIED-PAYMENTS-01 (round 101), recorded rather than fixed: the
+    // builder prints whatever payments it is handed and never compares their sum to
+    // the total. The shell's `sufficient` gate is the only thing refusing a short
+    // tender (useTenderMath.ts:188-192), so a caller bug that passes an under-total
+    // cash row produces a receipt that reads as complete: TOTAL 47_000, CASH
+    // 40_000, no change line, no unpaid marker. `buildPreCheckoutBillReceipt` has
+    // that marker (payments: [], `isUnpaid`), this builder does not.
+    const receipt = buildCompletedSaleReceipt({
+      saleId: 'sale-uuid-1234',
+      saleTotal: makeMoney(47000),
+      completedSale: makeSaleDetail({ total: makeMoney(47000) }),
+      cartLines: [makeCartLine('Item', 1, 47000)],
+      cartCurrency: 'IDR',
+      fallbackTotalMinor: 47000,
+      payments: [makePayment('cash', 40000)],
+    });
+    expect((receipt.payments ?? []).reduce((sum, p) => sum + p.amount.minorUnits, 0)).toBe(40000);
+    expect(receipt.total.minorUnits).toBe(47000);
+    expect('outstandingBalance' in receipt).toBe(false);
+  });
+
+  it('subtracts the tax from the fallback subtotal when the cart is EXCLUSIVE', () => {
+    // RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01 (round 102). The fallback used to print
+    // the TOTAL as the SUBTOTAL, while the tax line still printed from taxTotal, so the
+    // paper read SUBTOTAL 11_000 + TAX 1_000 = TOTAL 11_000 — wrong by exactly the tax
+    // in the exclusive model. The mode now reaches the builder from the shell.
+    const sale = { ...makeSaleDetail(), subtotal: undefined } as unknown as SaleDetail;
+    const receipt = buildCompletedSaleReceipt({
+      saleId: 'sale-uuid-1234',
+      saleTotal: makeMoney(11000),
+      completedSale: sale,
+      cartLines: [makeCartLine('Item', 1, 10000)],
+      cartCurrency: 'IDR',
+      fallbackTotalMinor: 11000,
+      payments: [makePayment('cash', 11000)],
+      taxExclusive: true,
+    });
+    expect(receipt.subtotal.minorUnits).toBe(10000);
+    expect(receipt.tax?.minorUnits).toBe(1000);
+    expect(receipt.total.minorUnits).toBe(11000);
+  });
+
+  it('keeps the fallback subtotal equal to the total when the cart is INCLUSIVE', () => {
+    // The other half of the same rule: with tax inside the total, the subtotal IS the
+    // total, so subtracting would invent a discount that does not exist.
+    const sale = { ...makeSaleDetail(), subtotal: undefined } as unknown as SaleDetail;
+    const receipt = buildCompletedSaleReceipt({
+      saleId: 'sale-uuid-1234',
+      saleTotal: makeMoney(11000),
+      completedSale: sale,
+      cartLines: [makeCartLine('Item', 1, 11000)],
+      cartCurrency: 'IDR',
+      fallbackTotalMinor: 11000,
+      payments: [makePayment('cash', 11000)],
+      taxExclusive: false,
+    });
+    expect(receipt.subtotal.minorUnits).toBe(11000);
+    expect(receipt.tax?.minorUnits).toBe(1000);
+  });
+
   it('does not throw when the read-back omits total or taxTotal', () => {
     const sale = makeSaleDetail();
     const short = { ...sale, total: undefined, taxTotal: undefined } as unknown as SaleDetail;
@@ -304,6 +436,50 @@ describe('buildPreCheckoutBillReceipt', () => {
     expect(bill.tableNumber).toBe('Table 4');
     expect(bill.customerName).toBe('Alice');
     expect(bill.items?.[0]?.note).toBe('Mashed Potatoes | Sauce on side');
+  });
+});
+
+describe('buildPreCheckoutBillReceipt — per-line tax', () => {
+  // BILL-LINE-TAX-EVEN-SPLIT-01 (round 97): the bill used to stamp EVERY line
+  // with round(totalTax / lineCount), so two lines of very different prices
+  // carried the same tax and the sum of the line taxes missed the printed total
+  // by the rounding residue. These two cases pin the two halves of the law:
+  // proportional to the line's own gross, and summing to the tax exactly.
+  it('allocates tax in proportion to each line gross, not evenly', () => {
+    const lines: CartLine[] = [
+      makeCartLine('Coffee', 1, 10000),
+      makeCartLine('Laptop', 1, 990000),
+    ];
+    const bill = buildPreCheckoutBillReceipt({
+      billNumber: 'BILL-008',
+      cartLines: lines,
+      cartCurrency: 'IDR',
+      subtotal: makeMoney(1000000),
+      total: makeMoney(1110000),
+      taxAmount: makeMoney(110000),
+      tableNumber: 'Table 5',
+    });
+    const taxes = (bill.items ?? []).map((i) => i.taxAmount?.minorUnits);
+    expect(taxes).toEqual([1100, 108900]);
+  });
+
+  it('makes the per-line taxes sum to the printed tax total', () => {
+    const lines: CartLine[] = [
+      makeCartLine('Mie', 1, 33333),
+      makeCartLine('Teh', 1, 33333),
+      makeCartLine('Kopi', 1, 33334),
+    ];
+    const bill = buildPreCheckoutBillReceipt({
+      billNumber: 'BILL-009',
+      cartLines: lines,
+      cartCurrency: 'IDR',
+      subtotal: makeMoney(100000),
+      total: makeMoney(101000),
+      taxAmount: makeMoney(1000),
+      tableNumber: 'Table 6',
+    });
+    const taxes = (bill.items ?? []).map((i) => i.taxAmount?.minorUnits ?? 0);
+    expect(taxes.reduce((a, b) => a + b, 0)).toBe(1000);
   });
 });
 

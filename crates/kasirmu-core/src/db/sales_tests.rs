@@ -108,17 +108,46 @@ fn create_sale_persists_tender_currency_metadata() {
     let conn = fresh();
     let store = store(&conn);
 
-    // Multi-currency: base USD 700 charged in IDR at rate 16_000 (millionths).
-    let mut sale = Sale::from_cart(&make_cart()).unwrap();
+    // Multi-currency: USD 11.50 of base money charged in IDR at 1 USD = 16 000 IDR
+    // (rate in millionths), i.e. IDR 184 000. The triple must be COHERENT since
+    // 2026-12-23 (`validate_tender_currency_metadata`), so the sale currency is
+    // the tender currency here, not the base one.
+    let idr: Currency = "IDR".parse().unwrap();
+    let mut idr_cart = Cart::new(idr);
+    idr_cart
+        .add_line(CartLine::new(
+            Sku::new("COFFEE"),
+            2,
+            Money {
+                minor_units: 80_000,
+                currency: idr,
+            },
+        ))
+        .unwrap();
+    idr_cart
+        .add_line(CartLine::new(
+            Sku::new("BAGEL"),
+            1,
+            Money {
+                minor_units: 24_000,
+                currency: idr,
+            },
+        ))
+        .unwrap();
+    let mut sale = Sale::from_cart(&idr_cart).unwrap();
     sale.base_currency = Some("USD".into());
-    sale.base_total_minor = Some(700);
+    sale.base_total_minor = Some(1_150);
     sale.tender_rate_millionths = Some(16_000_000_000);
     store.create_sale(&sale).unwrap();
 
     let loaded = store.get_sale(&sale.id).unwrap().unwrap();
     assert_eq!(loaded.base_currency.as_deref(), Some("USD"));
-    assert_eq!(loaded.base_total_minor, Some(700));
+    assert_eq!(loaded.base_total_minor, Some(1_150));
     assert_eq!(loaded.tender_rate_millionths, Some(16_000_000_000));
+    assert_eq!(
+        loaded.currency, idr,
+        "the row is written in its tender currency"
+    );
 
     // Single-currency (default): all three must be None.
     let plain = Sale::from_cart(&make_cart()).unwrap();
@@ -285,6 +314,25 @@ fn create_sale_rejects_negative_line_qty() {
 
     let err = store(&conn).create_sale(&sale).unwrap_err();
     assert!(matches!(err, CoreError::Validation { field, .. } if field == "qty"));
+    assert!(store(&conn).get_sale(&sale.id).unwrap().is_none());
+}
+
+/// F09 (round 110): ZERO is not a quantity either. Every one of these
+/// boundaries tested `< 0` while its own message said "must be positive", so a
+/// line with `qty: 0` was accepted -- reachable through `create_sale`, the
+/// legacy import door the CLI and the sync drain deserialize into (no
+/// `CartLine` assert on that path), which books a zero-quantity sale line, a
+/// zero-value ledger row and a receipt line for nothing. Positive means `> 0`.
+#[test]
+fn create_sale_rejects_zero_line_qty() {
+    let conn = fresh();
+    let mut sale = Sale::from_cart(&make_cart()).unwrap();
+    sale.lines[0].qty = 0;
+
+    match store(&conn).create_sale(&sale) {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "qty"),
+        other => panic!("a zero-quantity line must be refused on qty, got {other:?}"),
+    }
     assert!(store(&conn).get_sale(&sale.id).unwrap().is_none());
 }
 
@@ -828,7 +876,7 @@ fn void_sale_refuses_a_second_void_and_writes_no_extra_audit_row() {
 fn count_void_audit_rows(s: &Store, sale_id: &str) -> i64 {
     s.conn
         .query_row(
-            // The action string is `sale.void` (sales_lifecycle.rs:924), not `void`: a
+            // The action string is `sale.void` (sales_lifecycle.rs:964), not `void`: a
             // first draft used the latter and read 0, which the liveness assertion below
             // is what caught.
             "SELECT COUNT(*) FROM audit_log WHERE target_id = ?1 AND action = 'sale.void'",
@@ -967,8 +1015,12 @@ fn export_daily_summary_counts_completed_sales_only() {
     // 5. The voided money is still reported, by the query that owns it —
     //    completed-only revenue must not make a void vanish from the sheet.
     let voids = s.export_eod_voids().unwrap();
-    assert_eq!(voids.void_count, 1);
-    assert_eq!(voids.void_total_minor, 1150);
+    let void_row = voids
+        .iter()
+        .find(|v| v.currency == "USD")
+        .expect("the void's currency must be on the row");
+    assert_eq!(void_row.void_count, 1);
+    assert_eq!(void_row.void_total_minor, 1150);
 }
 
 /// C5. The EOD body (`export_eod_breakdown`) and the header
@@ -1054,9 +1106,12 @@ fn export_eod_breakdown_reconciles_with_the_daily_summary() {
         "discount {discount_total} must sit inside revenue {header_total}"
     );
 
-    // The void is excluded from revenue and still reported on the sheet.
-    assert_eq!(voids.void_count, 1);
-    assert_eq!(voids.void_total_minor, voided_sale.total.minor_units);
+    // The void is excluded from revenue and still reported on the sheet, in
+    // its own currency's row.
+    let total_void_count: i64 = voids.iter().map(|v| v.void_count).sum();
+    let total_void_minor: i64 = voids.iter().map(|v| v.void_total_minor).sum();
+    assert_eq!(total_void_count, 1);
+    assert_eq!(total_void_minor, voided_sale.total.minor_units);
     assert_eq!(
         header_total,
         cash_sale.total.minor_units + card_sale.total.minor_units,
@@ -1102,11 +1157,99 @@ fn export_sales_by_hour_with_sales() {
     let cart = make_cart();
     let sale = Sale::from_cart(&cart).unwrap();
     s.create_sale(&sale).unwrap();
+    // A freshly created sale is Pending; only completed sales are revenue.
+    conn.execute(
+        "UPDATE sales SET status = 'completed' WHERE id = ?1",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
 
     let rows = s.export_sales_by_hour().unwrap();
     assert!(!rows.is_empty(), "should find today's hourly aggregation");
     assert_eq!(rows[0].sale_count, 1);
     assert_eq!(rows[0].total_minor, 1150);
+}
+
+/// Only COMPLETED sales are revenue, so the hourly export must exclude a
+/// pending or voided row — `void_sale` leaves `total_minor` intact, so an
+/// unfiltered SUM reports a cancelled sale as takings.
+///
+/// This is the same predicate `export_daily_summary` documents as "the whole
+/// point of this query" (`crates/kasirmu-core/src/db/sales.rs`), and the EOD
+/// screen prints both: the header sums the daily summary while the HOURLY
+/// BREAKDOWN bars come from this one, so omitting it here makes the bars
+/// disagree with the total printed directly above them.
+#[test]
+fn export_sales_by_hour_counts_only_completed_sales() {
+    let conn = fresh();
+    let s = store(&conn);
+    let cart = make_cart();
+
+    let completed = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&completed).unwrap();
+    conn.execute(
+        "UPDATE sales SET status = 'completed' WHERE id = ?1",
+        rusqlite::params![completed.id],
+    )
+    .unwrap();
+
+    // A voided sale keeps its total, and a pending one never counted.
+    let voided = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&voided).unwrap();
+    conn.execute(
+        "UPDATE sales SET status = 'voided' WHERE id = ?1",
+        rusqlite::params![voided.id],
+    )
+    .unwrap();
+    let _pending = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&_pending).unwrap();
+
+    let rows = s.export_sales_by_hour().unwrap();
+    assert_eq!(rows.len(), 1, "all three sales fall in the same hour");
+    assert_eq!(
+        rows[0].sale_count, 1,
+        "only the completed sale may be counted; a voided or pending row is not revenue"
+    );
+    assert_eq!(
+        rows[0].total_minor, 1150,
+        "the voided 1150 and the pending 1150 must not be summed as takings"
+    );
+}
+
+#[test]
+fn export_sales_by_hour_keeps_currencies_apart() {
+    // HOURLY-EXPORT-MIXED-CURRENCY-01: `sales.currency` is per sale, so one hour
+    // can hold takings in two denominations. Summing them produced a bar labelled
+    // in the workspace currency that was true in neither.
+    let conn = fresh();
+    let s = store(&conn);
+    let cart = make_cart();
+
+    let first = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&first).unwrap();
+    conn.execute(
+        "UPDATE sales SET status = 'completed', currency = 'IDR' WHERE id = ?1",
+        rusqlite::params![first.id],
+    )
+    .unwrap();
+
+    let second = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&second).unwrap();
+    conn.execute(
+        "UPDATE sales SET status = 'completed', currency = 'USD' WHERE id = ?1",
+        rusqlite::params![second.id],
+    )
+    .unwrap();
+
+    let rows = s.export_sales_by_hour().unwrap();
+    assert_eq!(
+        rows.len(),
+        2,
+        "one row per (hour, currency) — two denominations in one hour are two bars, not one sum"
+    );
+    let mut codes: Vec<&str> = rows.iter().map(|r| r.currency.as_str()).collect();
+    codes.sort_unstable();
+    assert_eq!(codes, vec!["IDR", "USD"]);
 }
 
 // ── Status transition edge cases ─────────────────────────────
@@ -2468,6 +2611,115 @@ fn tender(amount_minor: i64) -> Vec<crate::PaymentSplitArg> {
     }]
 }
 
+/// A non-cash tender that exceeds the bill is a double charge, not a change drawer.
+///
+/// PAYMENT-SPLIT-NON-CASH-OVERAGE-01. `validate_payment_splits_cover_total` accepted ANY
+/// over-collection (`sum >= total`), so a card leg above the bill was recorded as takings
+/// with no change column anywhere: the drawer expectation then included money the customer
+/// never parted with. Cash overpayment is different — it is the change the cashier hands
+/// back — so the excess is allowed up to the cash leg and refused beyond it.
+#[test]
+fn non_cash_tender_above_the_bill_is_refused() {
+    let splits = vec![crate::PaymentSplitArg {
+        method: "card".into(),
+        amount_minor: 6000,
+        gateway_reference: None,
+        gateway_status: None,
+        gateway_response: None,
+        idempotency_key: None,
+    }];
+    let err = validate_payment_splits_cover_total(&splits, 5000).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "payments",
+                ..
+            }
+        ),
+        "expected a payments validation refusal, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("cash change"),
+        "the message must explain the cash-change exception, got: {err}"
+    );
+}
+
+#[test]
+fn cash_tender_above_the_bill_is_allowed_so_change_can_be_given() {
+    // The counterpart: refusing this would break every cash payment where the
+    // customer pays with a round note and takes change.
+    validate_payment_splits_cover_total(&tender(6000), 5000).unwrap();
+}
+
+#[test]
+fn mixed_tender_may_exceed_the_bill_only_by_its_cash_leg() {
+    let split = |method: &str, amount_minor: i64| crate::PaymentSplitArg {
+        method: method.into(),
+        amount_minor,
+        gateway_reference: None,
+        gateway_status: None,
+        gateway_response: None,
+        idempotency_key: None,
+    };
+    // 6000 against a 5000 bill: the 1000 excess is covered by the 2000 cash leg.
+    validate_payment_splits_cover_total(&[split("card", 4000), split("cash", 2000)], 5000).unwrap();
+    // Exactly at the boundary: 1500 excess, 1500 cash.
+    validate_payment_splits_cover_total(&[split("card", 5000), split("cash", 1500)], 5000).unwrap();
+    // A card leg carrying the excess is refused.
+    let err =
+        validate_payment_splits_cover_total(&[split("card", 5500), split("cash", 1000)], 5000)
+            .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "payments",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+}
+
+/// The tender method is normalised at the WRITE, not trusted from the caller:
+/// `sales_checkout.rs:899` lowercases before the INSERT, and the `payments.method`
+/// CHECK constraint only admits the lowercase enum. Two bridge arms build splits
+/// with different normalisation (one lowercases, the retry arm passes the string
+/// through), so this core guarantee is what keeps the second arm safe — pin it so
+/// a future "trust the caller" refactor cannot reintroduce uppercase rows that the
+/// shift report's `tender = 'cash'` comparisons would silently miss.
+#[test]
+fn complete_sale_deduction_stores_lowercase_methods_from_shouty_callers() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product_with_stock(&conn, "COFFEE", 10);
+
+    let sale = make_single_line_sale("COFFEE", 2, 350); // total 700
+    let splits = vec![crate::PaymentSplitArg {
+        method: "CASH".into(),
+        amount_minor: 700,
+        gateway_reference: None,
+        gateway_status: None,
+        gateway_response: None,
+        idempotency_key: None,
+    }];
+    s.complete_sale_deduction(&sale, None, &splits, "cashier-1", None)
+        .unwrap();
+
+    let method: String = conn
+        .query_row(
+            "SELECT method FROM payments WHERE sale_id = ?1",
+            rusqlite::params![sale.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        method, "cash",
+        "the stored tender must be the enum spelling"
+    );
+}
+
 /// MONEY-04: payment splits must cover the ledger total. Over-tender is
 /// allowed (change back); under-payment must be rejected even though the
 /// old code happily persisted the sale — a hostile IPC caller could
@@ -2778,6 +3030,42 @@ fn complete_sale_deduction_rejects_negative_line_qty() {
         remaining, 10,
         "stock must not be credited by a negative qty"
     );
+}
+
+/// F09 (round 111): ZERO is not a quantity on the settlement door either.
+/// Before round 110 these loops tested `< 0`, so `qty: 0` reached the storage
+/// CHECK (`CHECK (qty > 0)`) and came back as a `ConstraintViolation` instead
+/// of the `Validation` the door documents. The sale must not complete and the
+/// stock must stay put.
+#[test]
+fn complete_sale_deduction_rejects_zero_line_qty() {
+    use crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product_with_stock(&conn, "COFFEE", 10);
+
+    let sale = make_single_line_sale("COFFEE", 0, 350);
+    match s.complete_sale_deduction(&sale, None, &tender(0), "cashier-1", None) {
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(field, "qty", "expected field 'qty', got '{field}'");
+            assert!(
+                message.contains("positive"),
+                "expected a positive-qty message, got: {message}"
+            );
+        }
+        other => panic!("zero qty must not complete the sale, got: {other:?}"),
+    }
+
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary \
+             WHERE item_id = (SELECT id FROM products WHERE sku = 'COFFEE') \
+             AND location_id = ?1",
+            rusqlite::params![CANONICAL_DEFAULT_LOCATION_UUID],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 10, "a zero qty must not move stock");
 }
 
 /// The resolved-shortfalls command shares the same ledger-write path.
@@ -3484,6 +3772,52 @@ fn void_sale_credits_back_to_original_deduction_source() {
     // Verify sale status is voided.
     let loaded = s.get_sale(&sale.id).unwrap().unwrap();
     assert_eq!(loaded.status, SaleStatus::Voided);
+}
+
+/// A multi-tenant file must freeze the sale's OWN tenant's cost.
+///
+/// `UNIQUE (tenant_id, sku)` (the 20260831 per-tenant unique rebuild) makes two
+/// tenants' identical SKU legal in one file, and `insert_sale_line` is handed the
+/// sale's tenant — but the product lookup filtered on `sku` alone, so the FIRST
+/// row the planner returned won. There was no ORDER BY either, so which tenant's
+/// cost got frozen was whichever row the b-tree yielded, and the margin was
+/// permanently attributed to the wrong tenant. The PG writer filters by tenant
+/// (`crates/kasirmu-api/src/pg/sales.rs`), so the two layers disagreed as well.
+#[test]
+fn a_multi_tenant_file_freezes_the_cost_of_the_sale_s_own_tenant() {
+    let conn = fresh();
+    let s = store(&conn);
+    // Same sku, two tenants, different costs. 'default' sorts/inserts first, so
+    // a sku-only lookup can only ever find its 1200.
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type, cost_minor, tenant_id) \
+         VALUES ('prod-cost-a', 'LATTE', 'House Latte', 500, 'USD', 'retail', 1200, 'default')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type, cost_minor, tenant_id) \
+         VALUES ('prod-cost-b', 'LATTE', 'House Latte', 500, 'USD', 'retail', 2500, 'tenant-b')",
+        [],
+    )
+    .unwrap();
+
+    let sale = make_single_line_sale("LATTE", 1, 500);
+    s.create_sale_for_tenant(&sale, "tenant-b")
+        .expect("create_sale_for_tenant");
+
+    let frozen: Option<i64> = conn
+        .query_row(
+            "SELECT cost_minor FROM sale_lines WHERE sale_id = ?1",
+            rusqlite::params![sale.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        frozen,
+        Some(2500),
+        "tenant-b's sale must freeze tenant-b's cost (2500), never the first row's (1200)"
+    );
 }
 
 #[test]

@@ -231,11 +231,15 @@ pub async fn get_product_track_serial_batch_scoped(
 /// Business logic for the batch serial-tracking lookup (extracted for testing).
 ///
 /// Thin adapter over `kasirmu_bridge::products::run_get_product_track_serial_batch`:
-/// the name, parameter list and `Vec<SerialTrackRow>` return are unchanged
-/// so the sibling test module keeps its assertions.
+/// the name, parameter list and `Result<_, AppError>` type are unchanged so
+/// the sibling test module keeps matching on `AppError::Core`.
 #[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests
-fn run_get_product_track_serial_batch(store: &Store<'_>, skus: &[String]) -> Vec<SerialTrackRow> {
+fn run_get_product_track_serial_batch(
+    store: &Store<'_>,
+    skus: &[String],
+) -> Result<Vec<SerialTrackRow>, AppError> {
     kasirmu_bridge::products::run_get_product_track_serial_batch(store, skus)
+        .map_err(AppError::from)
 }
 
 // ── Popularity search signal (ADR #37) ──────────────────────────────

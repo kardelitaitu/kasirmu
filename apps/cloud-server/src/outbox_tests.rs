@@ -523,3 +523,54 @@ async fn a_live_delivery_lease_is_left_alone() {
     let db = conn.lock().await;
     assert_eq!(get_entry(&db, &id).status, "delivering");
 }
+
+/// A dead letter is a delivery that will NEVER happen, and no admin route
+/// lists outbox rows. The transition must therefore be visible: one counter
+/// increment per death (by topic) and a standing-backlog gauge refreshed by
+/// the cycle that produced it.
+#[tokio::test]
+async fn a_dead_letter_is_observable_in_logs_and_metrics() {
+    let conn = shared_conn();
+    let id = {
+        let db = conn.lock().await;
+        enqueue_sqlite(&db, "webhook", "{}", 1, 0).unwrap()
+    };
+    let before = crate::metrics::OUTBOX_DEAD_LETTERED_TOTAL
+        .with_label_values(&["webhook"])
+        .get();
+    // Other tests in this process also drain; zero the standing gauge so only
+    // THIS cycle's refresh can satisfy the assertion below.
+    crate::metrics::OUTBOX_DEAD_LETTER_ROWS.set(0);
+
+    let deliver = |_conn: SharedSqliteConn, _topic: &str, _payload: &str| -> DeliverFuture {
+        Box::pin(async { Err("receiver refused".into()) })
+    };
+    drain_sqlite(&conn, &deliver).await.unwrap();
+
+    {
+        let db = conn.lock().await;
+        let entry = get_entry(&db, &id);
+        assert_eq!(entry.status, "dead_letter");
+        assert_eq!(entry.attempts, 1);
+        assert!(
+            entry
+                .last_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("receiver refused"),
+            "the operator needs the reason: {:?}",
+            entry.last_error
+        );
+    }
+    let after = crate::metrics::OUTBOX_DEAD_LETTERED_TOTAL
+        .with_label_values(&["webhook"])
+        .get();
+    assert!(
+        after > before,
+        "the dead-letter counter must move: {before} -> {after}"
+    );
+    assert!(
+        crate::metrics::OUTBOX_DEAD_LETTER_ROWS.get() >= 1,
+        "the standing backlog gauge must report the dead letter"
+    );
+}

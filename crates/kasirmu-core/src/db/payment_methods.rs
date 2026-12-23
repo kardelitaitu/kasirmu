@@ -11,7 +11,7 @@
 //!   server feature grants / entitlements caps DTO). This module never
 //!   imports an entitlement, no entitlement code reads these rows, and the
 //!   read model carries no tier field — "the plan includes QRIS" and "this
-//!   site offers QRIS" are different facts (todo-global-saas-2.md:2579: the
+//!   site offers QRIS" are different facts (.agents/archived/done-todo-global-saas-2.md: the
 //!   pre-design state conflated them). Pinned from both directions by
 //!   `payment_settings_carry_no_tier_answer` and
 //!   `tier_capability_is_not_inferable_from_payment_settings`.

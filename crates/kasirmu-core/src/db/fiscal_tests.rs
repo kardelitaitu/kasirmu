@@ -686,3 +686,124 @@ fn issue_tax_invoice_rejects_when_sequence_unconfigured() {
         other => panic!("expected Validation on document_number_sequences, got {other:?}"),
     }
 }
+
+/// `FISCAL-CLAIM-BURNS-NUMBER-ON-MISSING-SALE-01`. The claim increments
+/// `document_number_sequences.current_value` first and stamps
+/// `sales.statutory_number` afterwards, without looking at the sale at all. A claim for
+/// a sale row that does not exist (a stale id, a rolled-back create, a mistyped id)
+/// therefore consumed a statutory ordinal and returned it to a caller that has no
+/// document to print it on — a permanent gap in a sequence whose whole purpose is to
+/// have none.
+#[test]
+fn a_claim_for_a_missing_sale_does_not_burn_a_number() {
+    let store_db = migrations::fresh_db();
+    let store = store(&store_db);
+    seed_claim_fixture(&store, "ent-1", "loc-1", "sale-1");
+
+    let tx = tx_of(&store);
+    let refused = store.claim_statutory_number_for_sale(&tx, "sale-ghost", "loc-1", "receipt", NOW);
+    tx.commit().unwrap();
+
+    assert!(
+        refused.is_err(),
+        "a claim against a sale that does not exist must fail, got {refused:?}"
+    );
+    let after = store
+        .document_number_sequence("ent-1", "receipt")
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.current_value, 0, "no ordinal may have been consumed");
+
+    // The next real claim still gets 0001, not 0002.
+    let tx = tx_of(&store);
+    let n = store
+        .claim_statutory_number_for_sale(&tx, "sale-1", "loc-1", "receipt", NOW)
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(n.as_deref(), Some("INV/2026-09/0001"));
+}
+
+/// `FISCAL-CLAIM-OVERWRITES-STATUTORY-NUMBER-01`. A statutory number is issued once
+/// and printed on a document that exists outside the database; re-claiming bumps the
+/// counter again and REPLACES the number on the sale, so the printed paper and the row
+/// disagree and the intervening ordinal is lost. The second claim must return the
+/// number already issued, without touching the counter.
+#[test]
+fn a_second_claim_returns_the_number_already_issued() {
+    let store_db = migrations::fresh_db();
+    let store = store(&store_db);
+    seed_claim_fixture(&store, "ent-1", "loc-1", "sale-1");
+
+    let tx = tx_of(&store);
+    let first = store
+        .claim_statutory_number_for_sale(&tx, "sale-1", "loc-1", "receipt", NOW)
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(first.as_deref(), Some("INV/2026-09/0001"));
+
+    let tx = tx_of(&store);
+    let second = store
+        .claim_statutory_number_for_sale(&tx, "sale-1", "loc-1", "receipt", NOW)
+        .unwrap();
+    tx.commit().unwrap();
+
+    assert_eq!(
+        second, first,
+        "an issued statutory number is immutable; the re-claim must return it"
+    );
+    assert_eq!(
+        stamped_number(&store, "sale-1").as_deref(),
+        Some("INV/2026-09/0001")
+    );
+    let series = store
+        .document_number_sequence("ent-1", "receipt")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        series.current_value, 1,
+        "the counter must not advance twice"
+    );
+}
+
+/// `FISCAL-CLAIM-CROSS-KIND-NUMBER-COLLISION-01`. `sales.statutory_number` holds ONE
+/// number, but the claim takes a `document_kind` — and the immutability fix (round 88)
+/// made an existing number win unconditionally. So a sale that had been issued a
+/// receipt number and was then asked for an INVOICE number received the receipt's
+/// number back: the caller believed the invoice was issued, the invoice series never
+/// advanced, and `statutory_number` still held the receipt's value. The number and the
+/// document it certifies would disagree on every print.
+#[test]
+fn a_claim_for_a_second_document_kind_does_not_return_the_first_kind_number() {
+    let store_db = migrations::fresh_db();
+    let store = store(&store_db);
+    seed_claim_fixture(&store, "ent-1", "loc-1", "sale-1");
+    // A second series for the same entity, with its own prefix.
+    store
+        .upsert_document_number_sequence("ent-1", "invoice", "FAK/", ResetPeriod::Monthly, 4, NOW)
+        .unwrap();
+
+    let tx = tx_of(&store);
+    let receipt = store
+        .claim_statutory_number_for_sale(&tx, "sale-1", "loc-1", "receipt", NOW)
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(receipt.as_deref(), Some("INV/2026-09/0001"));
+
+    let tx = tx_of(&store);
+    let as_invoice = store.claim_statutory_number_for_sale(&tx, "sale-1", "loc-1", "invoice", NOW);
+    tx.commit().unwrap();
+
+    match &as_invoice {
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(&field[..], "statutory_number");
+            assert!(
+                message.contains("INV/2026-09/0001"),
+                "the refusal must name the number already held, got: {message}"
+            );
+        }
+        other => panic!(
+            "a sale that already carries a receipt number must not be handed it back as \
+             an invoice number, got {other:?}"
+        ),
+    }
+}

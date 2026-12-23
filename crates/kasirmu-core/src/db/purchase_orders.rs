@@ -20,7 +20,7 @@ impl Store<'_> {
             "SELECT po.id, po.po_number, po.supplier_id, po.status, po.order_date,
                     po.expected_date, po.received_date, po.subtotal_minor, po.tax_minor,
                     po.total_minor, po.notes, po.created_by, po.created_at, po.updated_at,
-                    s.name AS supplier_name
+                    po.location_id, s.name AS supplier_name
              FROM purchase_orders po
              LEFT JOIN suppliers s ON po.supplier_id = s.id
              ORDER BY po.created_at DESC",
@@ -40,6 +40,7 @@ impl Store<'_> {
                         tax_minor: row.get("tax_minor")?,
                         total_minor: row.get("total_minor")?,
                         notes: row.get("notes")?,
+                        location_id: row.get("location_id")?,
                         created_by: row.get("created_by")?,
                         created_at: row.get("created_at")?,
                         updated_at: row.get("updated_at")?,
@@ -95,7 +96,7 @@ impl Store<'_> {
             "SELECT po.id, po.po_number, po.supplier_id, po.status, po.order_date,
                     po.expected_date, po.received_date, po.subtotal_minor, po.tax_minor,
                     po.total_minor, po.notes, po.created_by, po.created_at, po.updated_at,
-                    s.name AS supplier_name
+                    po.location_id, s.name AS supplier_name
              FROM purchase_orders po
              LEFT JOIN suppliers s ON po.supplier_id = s.id
              WHERE po.id = ?1",
@@ -114,6 +115,7 @@ impl Store<'_> {
                     tax_minor: row.get("tax_minor")?,
                     total_minor: row.get("total_minor")?,
                     notes: row.get("notes")?,
+                    location_id: row.get("location_id")?,
                     created_by: row.get("created_by")?,
                     created_at: row.get("created_at")?,
                     updated_at: row.get("updated_at")?,
@@ -171,11 +173,62 @@ impl Store<'_> {
         created_by: Option<&str>,
         lines: &[CreatePoLineInput],
     ) -> Result<PurchaseOrderWithLines, CoreError> {
+        self.create_purchase_order_at(
+            po_number,
+            supplier_id,
+            expected_date,
+            notes,
+            created_by,
+            lines,
+            None,
+        )
+    }
+
+    /// Create a purchase order whose receipt lands at `location_id`.
+    ///
+    /// `None` keeps the canonical default location (the behaviour of every caller
+    /// that does not care). The location is validated here and written in the SAME
+    /// INSERT as the order, so an order can never exist pointing at a location the
+    /// table does not know — and a store other than the default names its own
+    /// location once, instead of moving stock after every delivery.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Validation`] for an empty po_number, a negative quantity or cost,
+    /// an unknown SKU (PO-FREE-TEXT-SKU-01), or an unknown location.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_purchase_order_at(
+        &self,
+        po_number: &str,
+        supplier_id: &str,
+        expected_date: &str,
+        notes: &str,
+        created_by: Option<&str>,
+        lines: &[CreatePoLineInput],
+        location_id: Option<&str>,
+    ) -> Result<PurchaseOrderWithLines, CoreError> {
         if po_number.trim().is_empty() {
             return Err(CoreError::Validation {
                 field: "po_number",
                 message: "PO number must not be empty".into(),
             });
+        }
+
+        if let Some(loc) = location_id {
+            let known: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM inventory_locations WHERE id = ?1",
+                    params![loc],
+                    |r| r.get(0),
+                )
+                .ok();
+            if known.is_none() {
+                return Err(CoreError::Validation {
+                    field: "location_id",
+                    message: format!("unknown location `{loc}`"),
+                });
+            }
         }
 
         let id = uuid::Uuid::now_v7().to_string();
@@ -213,13 +266,46 @@ impl Store<'_> {
                 })?;
         }
 
+        // PO-FREE-TEXT-SKU-01. A line's SKU is free text in the form
+        // (the purchase-order form screen) and receiving resolves it with
+        // `product_id_by_sku(...)?.ok_or_else(NotFound)` (`inventory/adjust.rs`). Nothing
+        // can edit a line afterwards, so one wrong character used to make the PO
+        // permanently unreceivable — and because receiving is all-or-nothing, it blocked
+        // the PO's OTHER lines too. Refuse at creation, where the operator can still fix
+        // the number and where the error can name the line.
+        for line in lines {
+            if line.sku.trim().is_empty() {
+                return Err(CoreError::Validation {
+                    field: "sku",
+                    message: "a purchase-order line needs a SKU".into(),
+                });
+            }
+            let known: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM products WHERE sku = ?1",
+                    params![line.sku.trim()],
+                    |r| r.get(0),
+                )
+                .ok();
+            if known.is_none() {
+                return Err(CoreError::Validation {
+                    field: "sku",
+                    message: format!(
+                        "unknown SKU `{}` — create the product first; receiving cannot stock an item the catalog does not have",
+                        line.sku.trim()
+                    ),
+                });
+            }
+        }
+
         let tx = self.conn.unchecked_transaction()?;
 
         tx.execute(
             "INSERT INTO purchase_orders (id, po_number, supplier_id, status, order_date,
                                           expected_date, subtotal_minor, tax_minor, total_minor,
-                                          notes, created_by, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 'draft', ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11)",
+                                          notes, created_by, created_at, updated_at, location_id)
+             VALUES (?1, ?2, ?3, 'draft', ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 id,
                 po_number.trim(),
@@ -231,7 +317,8 @@ impl Store<'_> {
                 notes,
                 created_by,
                 now,
-                now
+                now,
+                location_id
             ],
         )?;
 
@@ -289,6 +376,7 @@ impl Store<'_> {
                 tax_minor: 0,
                 total_minor: subtotal,
                 notes: notes.to_owned(),
+                location_id: location_id.map(std::borrow::ToOwned::to_owned),
                 created_by: created_by.map(std::borrow::ToOwned::to_owned),
                 created_at: now.clone(),
                 updated_at: now,
@@ -296,6 +384,57 @@ impl Store<'_> {
             lines: created_lines,
             supplier_name: None,
         })
+    }
+
+    /// Name the location this order's receipt lands in.
+    ///
+    /// `None` restores the canonical default location. Passing a location the
+    /// `inventory_locations` table does not know is refused here rather than at
+    /// receiving time, where the stock movement would already be half-done in the
+    /// caller's eyes. A received or cancelled order cannot be re-pointed: the stock
+    /// has already moved (or will never move).
+    pub fn set_purchase_order_location(
+        &self,
+        id: &str,
+        location_id: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let po = self
+            .get_purchase_order(id)?
+            .ok_or_else(|| CoreError::NotFound {
+                entity: "purchase_order",
+                id: id.to_owned(),
+            })?;
+        if matches!(po.order.status.as_str(), "received" | "cancelled") {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: format!(
+                    "cannot change the receiving location of a {} purchase order",
+                    po.order.status
+                ),
+            });
+        }
+        if let Some(loc) = location_id {
+            let known: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM inventory_locations WHERE id = ?1",
+                    params![loc],
+                    |r| r.get(0),
+                )
+                .ok();
+            if known.is_none() {
+                return Err(CoreError::Validation {
+                    field: "location_id",
+                    message: format!("unknown location `{loc}`"),
+                });
+            }
+        }
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        self.conn.execute(
+            "UPDATE purchase_orders SET location_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![location_id, now, id],
+        )?;
+        Ok(())
     }
 
     /// Update the status of a purchase order.
@@ -349,6 +488,34 @@ impl Store<'_> {
                 id: id.to_owned(),
             })?;
 
+        // PO-NO-STATUS-MACHINE-01. Membership alone is not a state machine, and
+        // the two edges it missed both cost real rows:
+        //
+        //   approved -> received  wrote the terminal state with NO stock movement
+        //                         and no `received_date`, and the order could then
+        //                         never be received for real (the receive verbs
+        //                         only accept `approved`);
+        //   received -> approved  re-opened a received order, so a second receive
+        //                         posted the same stock again and created a second
+        //                         payable for one delivery.
+        //
+        // `received` is therefore reachable ONLY through the receive verbs, and it
+        // is terminal: stock has moved, so the only correct repair is a new order
+        // (or an explicit return path, which does not exist yet).
+        if new_status == "received" {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "use receive_purchase_order to receive an order, not a status change"
+                    .into(),
+            });
+        }
+        if current == "received" {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "a received purchase order is terminal; create a new order instead".into(),
+            });
+        }
+
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
         let rows = tx.execute(
@@ -398,13 +565,37 @@ impl Store<'_> {
         // is responsible for BEGIN IMMEDIATE atomicity).
         let tx = self.conn.unchecked_transaction()?;
 
-        tx.execute(
-            "UPDATE purchase_orders SET status='received', received_date=?1, updated_at=?2 WHERE id=?3",
+        // The transition is CONDITIONAL on the state the check above read.
+        //
+        // The check runs on a row read before this transaction opens, so an
+        // unconditional `SET status='received'` lets a second receive that read
+        // `approved` too overwrite the first and adjust the same lines twice -
+        // the classic double-receive, and the shape COR-25 fixed in refunds. The
+        // `AND status='approved'` predicate moves the guard into the statement,
+        // where it holds against whatever the first receive committed in the
+        // window; zero rows changed means the caller's snapshot was stale.
+        let changed = tx.execute(
+            "UPDATE purchase_orders SET status='received', received_date=?1, updated_at=?2 \
+             WHERE id=?3 AND status='approved'",
             params![now, now, id],
         )?;
+        if changed == 0 {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "purchase order was received or cancelled concurrently; no stock adjusted"
+                    .into(),
+            });
+        }
 
-        let default_location = crate::inventory::LocationId::from(
-            crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID.to_string(),
+        // PO-RECEIVE-IGNORES-LOCATION-01. The order's own location wins; only an
+        // order that names none falls back to the canonical default. Stock used to
+        // land at the default regardless, so a receiving store other than the main
+        // one had to move everything a second time.
+        let receipt_location = crate::inventory::LocationId::from(
+            po.order
+                .location_id
+                .clone()
+                .unwrap_or_else(|| crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID.to_string()),
         );
         for line in &po.lines {
             if !line.sku.is_empty() {
@@ -416,13 +607,29 @@ impl Store<'_> {
                     &tx,
                     &line.sku,
                     line.qty,
-                    &default_location,
+                    &receipt_location,
                     Some("purchase_order_receive"),
                     None,
                     None,
                     None,
                 )?;
             }
+            // PO-RECEIVE-SKIPS-LINE-COLUMNS-01: a full receive means every ordered
+            // unit arrived in good condition. The sibling `_with_lines` path has
+            // always written these columns (`:562-565`); this one only adjusted
+            // stock and flipped the header, so `short_qty()` kept reporting the
+            // whole order as outstanding after it had been received.
+            tx.execute(
+                "UPDATE purchase_order_lines SET received_qty=?1, damaged_qty=0 WHERE id=?2",
+                params![line.qty, line.id],
+            )?;
+        }
+        // Keep the value returned to the caller truthful as well: it was read
+        // before the writes, so without this the fresh columns would only be
+        // visible on the next query.
+        for line in &mut po.lines {
+            line.received_qty = line.qty;
+            line.damaged_qty = 0;
         }
 
         tx.commit()?;
@@ -470,16 +677,40 @@ impl Store<'_> {
         }
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let default_location = crate::inventory::LocationId::from(
-            crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID.to_string(),
+        // PO-RECEIVE-IGNORES-LOCATION-01. The order's own location wins; only an
+        // order that names none falls back to the canonical default. Stock used to
+        // land at the default regardless, so a receiving store other than the main
+        // one had to move everything a second time.
+        let receipt_location = crate::inventory::LocationId::from(
+            po.order
+                .location_id
+                .clone()
+                .unwrap_or_else(|| crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID.to_string()),
         );
 
         let tx = self.conn.unchecked_transaction()?;
 
-        tx.execute(
-            "UPDATE purchase_orders SET status='received', received_date=?1, updated_at=?2 WHERE id=?3",
+        // The transition is CONDITIONAL on the state the check above read.
+        //
+        // The check runs on a row read before this transaction opens, so an
+        // unconditional `SET status='received'` lets a second receive that read
+        // `approved` too overwrite the first and adjust the same lines twice -
+        // the classic double-receive, and the shape COR-25 fixed in refunds. The
+        // `AND status='approved'` predicate moves the guard into the statement,
+        // where it holds against whatever the first receive committed in the
+        // window; zero rows changed means the caller's snapshot was stale.
+        let changed = tx.execute(
+            "UPDATE purchase_orders SET status='received', received_date=?1, updated_at=?2 \
+             WHERE id=?3 AND status='approved'",
             params![now, now, id],
         )?;
+        if changed == 0 {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "purchase order was received or cancelled concurrently; no stock adjusted"
+                    .into(),
+            });
+        }
 
         // Index the input by line id for O(1) lookup.
         let by_line: std::collections::HashMap<&str, &ReceivePoLineInput> =
@@ -536,7 +767,7 @@ impl Store<'_> {
                     &tx,
                     &line.sku,
                     received,
-                    &default_location,
+                    &receipt_location,
                     Some("purchase_order_receive"),
                     None,
                     None,

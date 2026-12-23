@@ -28,10 +28,12 @@ impl Store<'_> {
     /// window arrive as arguments here and leave through
     /// [`Self::tax_rate_scope`] / [`Self::tax_rate_window`].
     ///
-    /// Everything is checked BEFORE the transaction opens: name and rate bounds,
+    /// Everything is checked before the row is written — name and rate bounds,
     /// a strict `YYYY-MM-DD` window with `effective_from < effective_to`, and a
     /// scope target that is non-empty and actually exists
-    /// (`Self::validate_scope_target`).
+    /// (`Self::validate_scope_target`). The wrapper opens its transaction first
+    /// and lets [`Self::create_tax_rate_scoped_in_tx`] validate inside it; a
+    /// refused input rolls the (empty) transaction back.
     ///
     /// # Overlapping windows in one tier are legal
     ///
@@ -62,8 +64,56 @@ impl Store<'_> {
         self.validate_scope_target(scope)?;
 
         let tx = self.conn.unchecked_transaction()?;
+        let rate = Self::create_tax_rate_scoped_in_tx(
+            &tx,
+            name,
+            rate_bps,
+            is_default,
+            is_inclusive,
+            scope,
+            window,
+        )?;
+        tx.commit()?;
+        Ok(rate)
+    }
+
+    /// [`Self::create_tax_rate_scoped`] without its transaction: the caller
+    /// must already hold one on this connection.
+    ///
+    /// Split out for the hub's `POST /api/v1/tax-rates`, which has to write the
+    /// row *and* two columns core's signature has no parameter for — `tenant_id`
+    /// from the JWT and a hub-authored `rounding_mode` (E1-9, D61 ruling 3). The
+    /// plain door commits before it returns, so a failed stamp could only be
+    /// compensated after the fact (delete the row — round 86's first fix) rather
+    /// than rolled back. Same shape as
+    /// the `Store::create_user_in_tx` precedent (a crate-private body the
+    /// caller's transaction owns),
+    /// which exists for the identical nested-BEGIN reason.
+    ///
+    /// The validations run here, not only in the wrapper, because a caller that
+    /// opened its own transaction would otherwise reach the INSERT unchecked.
+    ///
+    /// # Errors
+    ///
+    /// Anything the validations or the INSERT refuse. The caller owns the
+    /// rollback: an `Err` return leaves the transaction open, and dropping it is
+    /// the rollback.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_tax_rate_scoped_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        name: &str,
+        rate_bps: i64,
+        is_default: bool,
+        is_inclusive: bool,
+        scope: &TaxRateScope,
+        window: &TaxRateWindow,
+    ) -> Result<TaxRate, CoreError> {
+        Self::validate_tax_rate_input(name, rate_bps)?;
+        window.validate()?;
+        Store::new(tx).validate_scope_target(scope)?;
+
         if is_default {
-            Self::clear_tier_default(&tx, scope)?;
+            Self::clear_tier_default(tx, scope)?;
         }
 
         let id = uuid::Uuid::now_v7().to_string();
@@ -88,7 +138,6 @@ impl Store<'_> {
                 window.effective_to
             ],
         )?;
-        tx.commit()?;
 
         Ok(TaxRate {
             id,
@@ -125,11 +174,52 @@ impl Store<'_> {
         scope: &TaxRateScope,
         window: &TaxRateWindow,
     ) -> Result<TaxRate, CoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let rate = Self::update_tax_rate_scoped_in_tx(
+            &tx,
+            id,
+            name,
+            rate_bps,
+            is_default,
+            is_inclusive,
+            scope,
+            window,
+        )?;
+        tx.commit()?;
+        Ok(rate)
+    }
+
+    /// [`Self::update_tax_rate_scoped`] without its transaction: the caller must
+    /// already hold one on this connection.
+    ///
+    /// Split out for the hub's `PATCH /api/v1/tax-rates/{id}`, which writes a
+    /// hub-authored `rounding_mode` core's signature has no parameter for
+    /// (E1-9, D61 ruling 3). The plain door commits before it returns, so a failed
+    /// stamp could only be reported over an already-changed row. Same shape and
+    /// same reason as [`Self::create_tax_rate_scoped_in_tx`].
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::NotFound`] when the id is missing or archived,
+    /// [`CoreError::Validation`] for a bad name, rate, window or scope target,
+    /// and [`CoreError::Db`] for the tier's default-claim conflict. The caller
+    /// owns the rollback: an `Err` return leaves the transaction open, and
+    /// dropping it is the rollback.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_tax_rate_scoped_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        name: &str,
+        rate_bps: i64,
+        is_default: bool,
+        is_inclusive: bool,
+        scope: &TaxRateScope,
+        window: &TaxRateWindow,
+    ) -> Result<TaxRate, CoreError> {
         Self::validate_tax_rate_input(name, rate_bps)?;
         window.validate()?;
-        self.validate_scope_target(scope)?;
+        Store::new(tx).validate_scope_target(scope)?;
 
-        let tx = self.conn.unchecked_transaction()?;
         // MSL-27: `.optional()?`, NOT `.ok()`. A bare `.ok()` collapses EVERY
         // rusqlite error to `None`, so a genuine DB failure here was reported to
         // the caller as `NotFound` -- "no such tax rate" while the database was
@@ -152,7 +242,7 @@ impl Store<'_> {
         };
 
         if is_default {
-            Self::clear_tier_default(&tx, scope)?;
+            Self::clear_tier_default(tx, scope)?;
         }
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -177,7 +267,6 @@ impl Store<'_> {
                 id
             ],
         )?;
-        tx.commit()?;
 
         Ok(TaxRate {
             id: id.to_owned(),
@@ -361,7 +450,7 @@ impl Store<'_> {
     // than left to mislead: the authoring doors landed
     // ([`Self::create_tax_rate_scoped`] / [`Self::update_tax_rate_scoped`]), and
     // [`Store::resolve_tax_rate_for_location`] is now the sale path's own
-    // level-3 lookup (`db/sales_tax.rs:577`, documented at `:487`). Writes to
+    // level-3 lookup (`db/sales_tax.rs:604`, documented at `:508`). Writes to
     // the window columns also arrive through `sync_pull`. What that old note
     // was protecting against is still true and still the reason resolution is
     // centralised here: one resolver, so the sale, the authoring UI and the

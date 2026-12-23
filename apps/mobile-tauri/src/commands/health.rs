@@ -106,19 +106,23 @@ pub(crate) fn resolve_persistent_device_id(
         return Ok(id);
     }
 
-    if let Ok(Some(existing_id)) = kasirmu_core::Settings::get(conn, "device.terminal_id")
+    // `?`, not `if let Ok(Some(..))`. Only an absent setting may fall through
+    // to provisioning adoption; a FAILED read (missing/locked settings table)
+    // must not look like "first boot", because the code below would then mint
+    // a fresh random device id and report an identity the tablet never stored.
+    if let Some(existing_id) = kasirmu_core::Settings::get(conn, "device.terminal_id")?
         && !existing_id.trim().is_empty()
     {
         return Ok(existing_id);
     }
 
-    let existing_rows: Vec<String> = conn
-        .prepare("SELECT terminal_id FROM provisioning")
-        .and_then(|mut stmt| {
-            let rows = stmt.query_map([], |r| r.get(0))?;
-            Ok(rows.filter_map(Result::ok).collect())
-        })
-        .unwrap_or_default();
+    // `?` for the same reason: an unreadable provisioning table is not "zero
+    // rows", and adopting the fresh-install UUID off a failed query strands
+    // the tablet on an identity that changes at the next resolve.
+    let mut stmt = conn.prepare("SELECT terminal_id FROM provisioning")?;
+    let existing_rows: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<_, _>>()?;
 
     let id = if existing_rows.len() == 1 {
         // Adopt the single existing provisioned terminal_id (e.g. legacy 'unknown-device')
@@ -128,9 +132,10 @@ pub(crate) fn resolve_persistent_device_id(
         format!("android-{}", uuid::Uuid::new_v4().simple())
     };
 
-    if let Err(e) = kasirmu_core::Settings::set(conn, "device.terminal_id", &id) {
-        tracing::warn!(error = %e, "failed to persist device.terminal_id to settings");
-    }
+    // A device identity that could not be persisted is not a stable identity:
+    // returning it would hand the caller a value that disappears on restart,
+    // so the terminal binding changes between boots.
+    kasirmu_core::Settings::set(conn, "device.terminal_id", &id)?;
 
     Ok(id)
 }

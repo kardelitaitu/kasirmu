@@ -290,3 +290,364 @@ fn demo_tender_rows_splits_a_split_sale_in_two() {
         "a one-minor-unit total cannot carry two non-zero tenders"
     );
 }
+
+/* ── per-store directory resolution and read errors ─────────────────── */
+
+/// A directory that cannot be read is not an empty directory.
+///
+/// `seed_store_databases` read `db_dir` with `if let Ok(dir) = read_dir(..)`,
+/// so an unreadable directory (permissions, wrong path) looked the same as
+/// "no store-*.sqlite files here": the per-store loop was skipped, the command
+/// printed its no-files note, and still exited 0 with `Done.`.
+#[test]
+fn seed_demo_without_a_slice_refuses_and_writes_nothing() {
+    // CLI-SEED-DEMO-NO-SLICE-01: a bare `seed-demo` printed "No slice
+    // selected", still migrated the store, wrote the opening-stock ledger and
+    // exited 0 — setup-dev.ps1 then reported "Demo data loaded".
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("no-slice.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    // A pre-existing inventory row that the old code would have turned into
+    // an opening-stock movement.
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('p1','COFFEE','Coffee',350,'USD','retail');
+         INSERT INTO inventory (product_id, qty, updated_at)
+             VALUES ('p1', 7, '2026-12-22T00:00:00.000Z');",
+    )
+    .unwrap();
+    let args = SeedDemoArgs {
+        retail: false,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+
+    let err = run_seed_demo(&conn, &args).expect_err("no slice must be refused");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("--retail") && rendered.contains("--all"),
+        "the refusal must name the slices: {rendered}"
+    );
+    let movements: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(movements, 0, "a refused run must write no opening ledger");
+    let products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(products, 1, "the store must be untouched");
+}
+
+#[test]
+fn seed_store_databases_propagates_a_directory_read_failure() {
+    let dir = kasirmu_test_support::tempdir();
+    let not_a_dir = dir.path().join("store-dir-is-a-file");
+    std::fs::write(&not_a_dir, b"not a directory").unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+
+    let err = seed_store_databases(&not_a_dir, &args, "unused-main.db")
+        .expect_err("an unreadable per-store directory must fail the seed");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("store-dir-is-a-file"),
+        "the error must name the directory: {rendered}"
+    );
+}
+
+/// A bare `--db kasir.db` has an EMPTY parent, not the current directory.
+///
+/// `Path::new("kasir.db").parent()` is `Some("")`, so the old
+/// `.parent().unwrap_or(".")` left `db_dir` empty and `read_dir("")` failed
+/// (silently, see above): per-store `store-*.sqlite` databases beside a bare
+/// relative `--db` were never seeded.
+#[test]
+fn store_db_directory_resolves_a_bare_filename_to_the_current_directory() {
+    use std::path::PathBuf;
+
+    assert_eq!(store_db_directory("kasir.db"), PathBuf::from("."));
+    assert_eq!(store_db_directory("var/kasir.db"), PathBuf::from("var"));
+    assert_eq!(store_db_directory("/tmp/kasir.db"), PathBuf::from("/tmp"));
+}
+
+// ── DEMO-SEED-NO-OPENING-LEDGER-01: a demo store carried inventory rows and
+//    sales but no ledger and no summary, so the stock-variance report could
+//    never see anything on it.
+
+#[test]
+fn opening_stock_baseline_makes_the_ledger_and_summary_agree() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('p1','COFFEE','Coffee',350,'USD','retail');
+         INSERT INTO inventory (product_id, qty, updated_at)
+             VALUES ('p1', 7, '2026-12-22T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    let seeded = super::seed_opening_stock_baseline(&conn).unwrap();
+    assert_eq!(seeded, 1);
+
+    let (delta, reason): (i64, String) = conn
+        .query_row(
+            "SELECT delta, reason FROM stock_movements WHERE item_id = 'p1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(delta, 7);
+    assert_eq!(reason, "demo-opening-stock");
+
+    let summary: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 'p1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(summary, 7);
+
+    let store = kasirmu_core::db::Store::new(&conn);
+    assert!(
+        store.stock_variance_report(1, 100).unwrap().is_empty(),
+        "the opening balance must leave ledger and summary in agreement"
+    );
+
+    // Idempotent: a second run must not double the opening balance.
+    assert_eq!(super::seed_opening_stock_baseline(&conn).unwrap(), 0);
+}
+
+// ── CLI-SEED-DEMO-RERUN-FK-01: re-running seed-demo on an already seeded
+//    store used to write inventory rows against a freshly generated product id
+//    that `INSERT OR IGNORE` had not inserted, then fail with
+//    `FOREIGN KEY constraint failed` in the opening-stock pass.
+
+#[test]
+fn seed_demo_can_be_run_twice_without_orphan_inventory_or_fk_failure() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("rerun.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+
+    // FK enforcement ON, exactly as the opening-stock pass runs after a seed.
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    run_seed_demo(&conn, &args).expect("first seed-demo run must succeed");
+    let first_products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    let first_inventory: i64 = conn
+        .query_row("SELECT COUNT(*) FROM inventory", [], |r| r.get(0))
+        .unwrap();
+    let first_customers: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(first_products, 35);
+    assert_eq!(first_inventory, 35);
+    assert_eq!(first_customers, 30);
+
+    let second = run_seed_demo(&conn, &args);
+    assert!(
+        second.is_ok(),
+        "a second seed-demo run must not fail with a foreign-key error: {second:?}"
+    );
+
+    let second_products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    let second_inventory: i64 = conn
+        .query_row("SELECT COUNT(*) FROM inventory", [], |r| r.get(0))
+        .unwrap();
+    let second_customers: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(second_products, 35, "products must be reused, not appended");
+    assert_eq!(
+        second_inventory, 35,
+        "inventory must not gain rows for duplicate products"
+    );
+    assert_eq!(
+        second_customers, 30,
+        "customers must be reused by email, not appended"
+    );
+
+    let orphan_inventory: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM inventory WHERE product_id NOT IN (SELECT id FROM products)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        orphan_inventory, 0,
+        "no inventory row may reference a missing product"
+    );
+
+    // The opening ledger is idempotent: one movement per stocked product.
+    let movements: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE reason = 'demo-opening-stock'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(movements, 35);
+
+    // The second run's sales still had valid product_ids/customer_ids to draw
+    // from (the random selection must not have panicked on an empty vector).
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert!(sales > 0);
+}
+
+#[test]
+fn seed_demo_refuses_zero_days_and_writes_nothing() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("zero-days.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 0,
+    };
+
+    let err = run_seed_demo(&conn, &args).expect_err("--days 0 must be refused");
+    assert!(
+        err.to_string().contains("--days must be at least 1"),
+        "unexpected message: {err}"
+    );
+
+    let products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        products, 0,
+        "nothing may be seeded when zero days is refused"
+    );
+    assert_eq!(sales, 0);
+}
+
+/* ── restaurant menu items carry the restaurant product type ────────── */
+
+/// `seed_restaurant` used to write `product_type = 'retail'` for every menu
+/// item. `ProductType::tracks_inventory()` is true only for Retail, so a
+/// restaurant menu item — which has no `inventory` row (the seeder writes
+/// none for the menu) — read as `Stock: (no inventory)` and `is_in_stock()`
+/// required ledger stock that a restaurant item is prepared to order without.
+/// A restaurant demo must label its menu items `restaurant`.
+#[test]
+fn seed_restaurant_marks_its_menu_items_as_restaurant_products() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("seed-restaurant-type.db");
+    let mut conn = Connection::open(&path).expect("open seeded db");
+    kasirmu_core::migrations::run(&mut conn).expect("migrate");
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .expect("relax fks during bulk seed");
+
+    seed_restaurant(&conn, 1).expect("the restaurant demo seeder must finish");
+
+    let mut stmt = conn
+        .prepare("SELECT sku, product_type FROM products ORDER BY sku")
+        .expect("read seeded menu types");
+    let rows: Vec<(String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("query seeded menu types")
+        .map(|r| r.expect("row"))
+        .collect();
+    assert!(
+        !rows.is_empty(),
+        "the restaurant seeder wrote no menu items"
+    );
+    for (sku, product_type) in &rows {
+        assert_eq!(
+            product_type, "restaurant",
+            "{sku} is a restaurant menu item and must carry product_type 'restaurant', not {product_type:?}"
+        );
+    }
+
+    // The retail slice keeps its own type — the two presets must not blur.
+    let path = dir.path().join("seed-retail-type.db");
+    let mut conn = Connection::open(&path).expect("open seeded db");
+    kasirmu_core::migrations::run(&mut conn).expect("migrate");
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .expect("relax fks during bulk seed");
+    seed_retail(&conn, 1).expect("the retail demo seeder must finish");
+    let retail_types: Vec<String> = conn
+        .prepare("SELECT DISTINCT product_type FROM products")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(
+        retail_types,
+        vec!["retail".to_owned()],
+        "the retail slice must stay retail"
+    );
+}
+
+// ── CLI-SEED-CUSTOMER-SPEND-01: `seed_retail` links 40% of its sales to a
+//    demo customer (and always to a completed or pending status), but never
+//    accrued the completed sale totals into `customers.total_spent_minor`.
+//    `kasir customer get` then printed `Spent: 0 IDR` for a customer who had
+//    attributed completed sales — the column the CRM/loyalty lanes read.
+
+#[test]
+fn seed_demo_records_customer_lifetime_spend_from_completed_sales() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("customer-spend.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    run_seed_demo(&conn, &args).expect("the retail demo seeder must succeed");
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.id,
+                    COALESCE((SELECT SUM(s.total_minor) FROM sales s
+                              WHERE s.customer_id = c.id AND s.status = 'completed'), 0),
+                    c.total_spent_minor
+             FROM customers c",
+        )
+        .unwrap();
+    let rows: Vec<(String, i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert!(!rows.is_empty(), "the seeder must create demo customers");
+    let mut attributed = 0i64;
+    for (id, expected, stored) in &rows {
+        attributed += expected;
+        assert_eq!(
+            stored, expected,
+            "customer {id} total_spent_minor must equal the completed sales attributed to it"
+        );
+    }
+    assert!(
+        attributed > 0,
+        "the one-day demo seed must attribute at least one completed sale to a customer"
+    );
+}

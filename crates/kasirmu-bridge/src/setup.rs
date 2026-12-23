@@ -335,11 +335,16 @@ fn backfill_legacy_provisioning(
 
     // The location binding, and only when it still RESOLVES. `provisioning.location_id`
     // is a FOREIGN KEY, so a stale binding must yield NULL rather than a dangling
-    // id — the same guard the migration's correlated subquery applies.
+    // id — the same guard the migration's correlated subquery applies. A failed
+    // read is NOT a missing location: `.ok().flatten().is_some()` would turn a
+    // database fault into a NULL binding that the backfill then persists for
+    // good (the row is written once and never overwritten), silently detaching
+    // the device from its location. Propagate the error instead.
     let bound = match store.get_terminal_by_device_id(terminal_id)? {
-        Some(t) => store
-            .get_terminal_bound_location(&t.id)?
-            .filter(|id| store.get_location_profile(id).ok().flatten().is_some()),
+        Some(t) => match store.get_terminal_bound_location(&t.id)? {
+            Some(id) if store.get_location_profile(&id)?.is_some() => Some(id),
+            _ => None,
+        },
         None => None,
     };
 

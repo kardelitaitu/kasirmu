@@ -604,24 +604,31 @@ describe('buildHeatmapCells — per-cell values for the heatmap card', () => {
   it('sums duplicate keys and normalizes the level against the peak', () => {
     const cells = buildHeatmapCells('weekly', { hourly });
     // Monday 10:00 sums 100 + 100 = 200 (peak) → level 4; orders 2 + 1 = 3.
-    expect(cells.get('0:10')).toEqual({ minor: 200, orders: 3, level: 4 });
+    expect(cells.get('0:10')).toMatchObject({ minor: 200, orders: 3, level: 4 });
+    expect(cells.get('0:10')?.totalsByCurrency).toEqual([{ currency: 'USD', total_minor: 200 }]);
     // Tuesday 11:00 = 50 → 25% of peak → level 1.
-    expect(cells.get('1:11')).toEqual({ minor: 50, orders: 3, level: 1 });
+    expect(cells.get('1:11')).toMatchObject({ minor: 50, orders: 3, level: 1 });
   });
 
-  it('sums multi-currency daily rows into one monthly cell', () => {
+  it('sums multi-currency daily rows into one intensity, keeping the money apart', () => {
     const daily = [
       { date: '2026-07-27', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100 },
       { date: '2026-07-27', total_minor: 50, currency: 'IDR', sale_count: 2, cogs_minor: 0, gross_profit_minor: 50, gross_margin_percent: 100 },
     ];
     const cells = buildHeatmapCells('monthly', { daily });
-    expect(cells.get('27')).toEqual({ minor: 150, orders: 3, level: 4 });
+    // `minor` is the INTENSITY basis only (levels/peak compare magnitudes);
+    // the renderable money keeps each code, never 150 under one label.
+    expect(cells.get('27')?.minor).toBe(150);
+    expect(cells.get('27')?.totalsByCurrency).toEqual([
+      { currency: 'USD', total_minor: 100 },
+      { currency: 'IDR', total_minor: 50 },
+    ]);
   });
 
   it('uses the yearly YYYY-MM:week key', () => {
     const weekly = [{ week_start: '2026-07-21', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100 }];
     const cells = buildHeatmapCells('yearly', { weekly });
-    expect(cells.get('2026-07:2')).toEqual({ minor: 100, orders: 1, level: 4 });
+    expect(cells.get('2026-07:2')).toMatchObject({ minor: 100, orders: 1, level: 4 });
   });
 
   it('heatPeak returns the strongest cell and ignores zero-activity cells', () => {
@@ -672,13 +679,13 @@ describe('loaders — raw rows mapped to card shapes', () => {
     expect(buckets[0]?.value).toBe(1250000);
   });
 
-  it('loadAov divides revenue by sale count and returns range totals', async () => {
+  it('loadAov divides revenue by sale count and returns range totals per currency', async () => {
     const result = await loadAov({
       workspace: 'retail', granularity: 'daily', from: '2026-07-27', to: '2026-07-27', sessionToken: 's',
     });
     expect(result.buckets[0]?.value).toBe(Math.round(1250000 / 12));
-    expect(result.total_minor).toBe(1250000);
-    expect(result.total_orders).toBe(12);
+    expect(result.buckets[0]?.currency).toBe('USD');
+    expect(result.totalsByCurrency).toEqual([{ currency: 'USD', total_minor: 1250000, total_orders: 12 }]);
   });
 
   it('loadRevenue zero-fills days without sales rows', async () => {
@@ -692,10 +699,12 @@ describe('loaders — raw rows mapped to card shapes', () => {
     });
     // The backend GROUP BYs completed sales per day (no zero-fill), so a
     // day without sales has no row — the axis must still cover it as 0.
+    // Every bucket now carries the row's currency (REP-06): the loader keeps
+    // the currency dimension instead of summing it away.
     expect(buckets).toEqual([
-      { label: '07-27', value: 1000 },
-      { label: '07-28', value: 0 },
-      { label: '07-29', value: 3000 },
+      { label: '07-27', value: 1000, currency: 'USD' },
+      { label: '07-28', value: 0, currency: 'USD' },
+      { label: '07-29', value: 3000, currency: 'USD' },
     ]);
   });
 
@@ -708,15 +717,15 @@ describe('loaders — raw rows mapped to card shapes', () => {
       workspace: 'retail', granularity: 'weekly', from: '2026-07-20', to: '2026-07-26', sessionToken: 's',
     });
     // Range Mon 07-20 → Sun 07-26 covers the week starting 07-20 only.
-    expect(buckets).toEqual([{ label: '07-20', value: 5000 }]);
+    expect(buckets).toEqual([{ label: '07-20', value: 5000, currency: 'USD' }]);
 
     // A two-week range (through Sun 08-02) adds the empty week 07-27.
     const two = await loadRevenue({
       workspace: 'retail', granularity: 'weekly', from: '2026-07-20', to: '2026-08-02', sessionToken: 's',
     });
     expect(two).toEqual([
-      { label: '07-20', value: 5000 },
-      { label: '07-27', value: 0 },
+      { label: '07-20', value: 5000, currency: 'USD' },
+      { label: '07-27', value: 0, currency: 'USD' },
     ]);
   });
 
@@ -729,9 +738,31 @@ describe('loaders — raw rows mapped to card shapes', () => {
       workspace: 'retail', granularity: 'monthly', from: '2026-07-01', to: '2026-08-31', sessionToken: 's',
     });
     expect(buckets).toEqual([
-      { label: '07', value: 7000 },
-      { label: '08', value: 0 },
+      { label: '07', value: 7000, currency: 'USD' },
+      { label: '08', value: 0, currency: 'USD' },
     ]);
+  });
+
+  it('loadAov divides each currency by its own orders, never across codes', async () => {
+    const { getDailyRevenue } = await import('@/api/reports');
+    (getDailyRevenue as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { date: '2026-07-27', total_minor: 10000, currency: 'USD', sale_count: 2, cogs_minor: 0, gross_profit_minor: 10000, gross_margin_percent: 100 },
+      { date: '2026-07-27', total_minor: 50000, currency: 'IDR', sale_count: 5, cogs_minor: 0, gross_profit_minor: 50000, gross_margin_percent: 100 },
+    ]);
+    const result = await loadAov({
+      workspace: 'retail', granularity: 'daily', from: '2026-07-27', to: '2026-07-27', sessionToken: 's',
+    });
+    // USD 100.00 / 2 orders = USD 50.00; IDR 50 000 / 5 orders = IDR 10 000.
+    expect(result.buckets).toEqual([
+      { label: '07-27', value: 5000, currency: 'USD' },
+      { label: '07-27', value: 10000, currency: 'IDR' },
+    ]);
+    expect(result.totalsByCurrency).toEqual([
+      { currency: 'USD', total_minor: 10000, total_orders: 2 },
+      { currency: 'IDR', total_minor: 50000, total_orders: 5 },
+    ]);
+    // The mixed-division defect would report 60000 / 7 = 8571 as one AOV.
+    expect(result.buckets.map((b) => b.value)).not.toContain(8571);
   });
 
   it('loadAov zero-fills the same gaps on the shared revenue axis', async () => {
@@ -743,13 +774,12 @@ describe('loaders — raw rows mapped to card shapes', () => {
       workspace: 'retail', granularity: 'daily', from: '2026-07-27', to: '2026-07-28', sessionToken: 's',
     });
     expect(result.buckets).toEqual([
-      { label: '07-27', value: 4000 },
-      { label: '07-28', value: 0 },
+      { label: '07-27', value: 4000, currency: 'USD' },
+      { label: '07-28', value: 0, currency: 'USD' },
     ]);
     // Zero-filled gaps contribute no orders, so the range totals come only
     // from the active bucket.
-    expect(result.total_minor).toBe(24000);
-    expect(result.total_orders).toBe(6);
+    expect(result.totalsByCurrency).toEqual([{ currency: 'USD', total_minor: 24000, total_orders: 6 }]);
   });
 
   it('loadBasketSize buckets daily rows with weighted averages', async () => {
@@ -821,10 +851,10 @@ describe('loaders — raw rows mapped to card shapes', () => {
     // Bare "MM-DD" week-start labels could repeat across years — the year
     // must show once the range spans calendar years.
     expect(buckets).toEqual([
-      { label: '12-29/25', value: 500 },
-      { label: '01-05/26', value: 0 },
-      { label: '01-12/26', value: 900 },
-      { label: '01-19/26', value: 0 },
+      { label: '12-29/25', value: 500, currency: 'USD' },
+      { label: '01-05/26', value: 0, currency: 'USD' },
+      { label: '01-12/26', value: 900, currency: 'USD' },
+      { label: '01-19/26', value: 0, currency: 'USD' },
     ]);
   });
 
@@ -839,10 +869,10 @@ describe('loaders — raw rows mapped to card shapes', () => {
     });
     // Bare "MM" labels would collide across years — the year must show.
     expect(buckets).toEqual([
-      { label: '11/25', value: 1000 },
-      { label: '12/25', value: 0 },
-      { label: '01/26', value: 3000 },
-      { label: '02/26', value: 0 },
+      { label: '11/25', value: 1000, currency: 'USD' },
+      { label: '12/25', value: 0, currency: 'USD' },
+      { label: '01/26', value: 3000, currency: 'USD' },
+      { label: '02/26', value: 0, currency: 'USD' },
     ]);
   });
 

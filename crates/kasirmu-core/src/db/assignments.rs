@@ -96,6 +96,12 @@ impl AssignmentSpec {
     /// before the SQL pair triggers abort the statement: the id is
     /// required for `legal_entity` / `location` and forbidden for
     /// `organization`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the (`scope_type`, `scope_id`)
+    /// pair is invalid: `organization` carrying a `scope_id`, or a narrower
+    /// scope type with a missing or empty `scope_id`.
     pub fn validate_resource_pair(&self) -> Result<(), CoreError> {
         match (self.scope_type, self.scope_id.as_deref()) {
             (ScopeType::Organization, None) => Ok(()),
@@ -235,11 +241,62 @@ impl Assignment {
     }
 }
 
+/// Parse a scope column strictly: only `all` and `list` are meaningful, and everything
+/// else is `None` ("this row cannot be read") rather than silently `all`.
+fn strict_scope_all(value: &str) -> Option<bool> {
+    match value {
+        "all" => Some(true),
+        "list" => Some(false),
+        _ => None,
+    }
+}
+
+/// What a `users` row's assignment actually loaded as.
+///
+/// The distinction that matters: [`AssignmentState::None`] means there IS no row (a
+/// legacy user, deliberately not scope-restricted per spec 0048 ruling 5), while
+/// [`AssignmentState::Corrupt`] means there IS a row that could not be read. Treating the
+/// two the same is what `ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01` was: a corrupt `scope_mode`
+/// silently released the resource scope, leaving only the role's permission set between
+/// the user and every location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AssignmentState {
+    /// No assignment row for this user (legacy / pre-0048 user).
+    None,
+    /// A row exists but cannot be interpreted; carries why.
+    Corrupt(String),
+    /// A fully parsed assignment.
+    Loaded(Assignment),
+}
+
 impl Store<'_> {
     /// Load a user's single effective assignment, or `None` when the user has
     /// none — legacy rows created before 0048, or a corrupt `scope_mode`
     /// (fail closed: no assignment means no grant).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn assignment_for_user(&self, user_id: &str) -> Result<Option<Assignment>, CoreError> {
+        Ok(match self.assignment_state_for_user(user_id)? {
+            AssignmentState::Loaded(a) => Some(a),
+            // Diagnostics callers (`assignment_covers_resource`, the availability
+            // resolver) keep the historical `None`, including for corrupt rows — their
+            // `None` means "no verdict". The AUTHORIZATION gates use
+            // `assignment_for_authorization`, which refuses `Corrupt` instead.
+            AssignmentState::None | AssignmentState::Corrupt(_) => None,
+        })
+    }
+
+    /// Load the assignment with the corrupt-vs-missing distinction preserved.
+    ///
+    /// `Err` is never returned for a missing row; unparsable rows come back as
+    /// [`AssignmentState::Corrupt`] so callers that make ACCESS decisions can refuse
+    /// instead of falling through to "not scope-restricted".
+    pub(crate) fn assignment_state_for_user(
+        &self,
+        user_id: &str,
+    ) -> Result<AssignmentState, CoreError> {
         let Some((role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)) = self
             .conn
             .query_row(
@@ -259,14 +316,16 @@ impl Store<'_> {
             )
             .optional()?
         else {
-            return Ok(None);
+            return Ok(AssignmentState::None);
         };
 
-        // Fail closed: an unparsable scope_mode is treated as no assignment
-        // (no grant). The schema CHECK makes this unreachable via SQL, but
-        // defense-in-depth keeps the rule in the model.
+        // The schema CHECK makes these unreachable via SQL, but defense-in-depth keeps
+        // the rule in the model — and the rule has TWO shapes, so the corrupt case is
+        // reported rather than collapsed into "no assignment".
         let Some(scope_mode) = ScopeMode::parse(&scope_mode) else {
-            return Ok(None);
+            return Ok(AssignmentState::Corrupt(format!(
+                "unparsable scope_mode {scope_mode:?}"
+            )));
         };
 
         // Same fail-closed rule for the ADR #47 scope axis: an unparsable
@@ -276,29 +335,90 @@ impl Store<'_> {
         // DEFAULT 'organization', so None here can only mean a hand-edited
         // DB — exactly the case the fail-closed rule exists for.
         let Some(scope_type) = scope_type.as_deref().and_then(ScopeType::parse) else {
-            return Ok(None);
+            return Ok(AssignmentState::Corrupt(format!(
+                "unparsable scope_type {scope_type:?}"
+            )));
+        };
+
+        // ASSIGNMENT-CORRUPT-BRANCH-SCOPE-WIDENS-01: these were `!= "list"`, so any value
+        // that was not the literal `list` — including a corrupt one — meant "all". Only
+        // the literal `all` may be read as all; anything else that is not `list` is a row
+        // this code cannot interpret, and the caller decides what that means.
+        let Some(branches_all) = strict_scope_all(&branch_scope) else {
+            return Ok(AssignmentState::Corrupt(format!(
+                "unparsable branch_scope {branch_scope:?}"
+            )));
+        };
+        let Some(workspaces_all) = strict_scope_all(&workspace_scope) else {
+            return Ok(AssignmentState::Corrupt(format!(
+                "unparsable workspace_scope {workspace_scope:?}"
+            )));
         };
 
         let branches = self.branch_ids_for(user_id)?;
         let workspaces = self.workspace_keys_for(user_id)?;
 
-        Ok(Some(Assignment {
+        Ok(AssignmentState::Loaded(Assignment {
             user_id: user_id.to_string(),
             role_id,
             scope_mode,
-            branches_all: branch_scope != "list",
+            branches_all,
             branches,
-            workspaces_all: workspace_scope != "list",
+            workspaces_all,
             workspaces,
             scope_type: Some(scope_type),
             scope_id,
         }))
     }
 
+    /// The assignment as AUTHORIZATION must see it.
+    ///
+    /// Missing row → `None` (spec 0048 ruling 5's not-scope-restricted legacy user).
+    /// Corrupt row → `PermissionDenied`, because `None` would skip the scope check
+    /// entirely and leave the role's permissions as the only limit
+    /// (`ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01`).
+    pub(crate) fn assignment_for_authorization(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<Assignment>, CoreError> {
+        match self.assignment_state_for_user(user_id)? {
+            AssignmentState::Loaded(a) => Ok(Some(a)),
+            AssignmentState::None => Ok(None),
+            AssignmentState::Corrupt(reason) => Err(CoreError::PermissionDenied(format!(
+                "assignment for user {user_id} is unreadable ({reason}); refusing to treat it as unrestricted"
+            ))),
+        }
+    }
+
     /// Load all assignments indexed by user_id in three queries (assignments, branches, workspaces).
+    ///
+    /// Rows whose scope columns cannot be read are OMITTED — see
+    /// [`Self::list_assignments_map_with_corrupt`] for the variant that also reports them,
+    /// which is what a caller must use if it would otherwise render a missing entry as the
+    /// widest possible scope.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_assignments_map(
         &self,
     ) -> Result<std::collections::HashMap<String, Assignment>, CoreError> {
+        Ok(self.list_assignments_map_with_corrupt()?.0)
+    }
+
+    /// [`Self::list_assignments_map`], plus the ids whose row was unreadable.
+    ///
+    /// A missing entry and an unreadable entry mean opposite things: the first is a
+    /// legacy user, the second is a row the gates will DENY. A display surface that
+    /// collapses both to "no assignment" shows a corrupt row as global all/all, which is
+    /// the widest scope there is (`ASSIGNMENT-CORRUPT-RENDERS-AS-GLOBAL-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
+    pub fn list_assignments_map_with_corrupt(
+        &self,
+    ) -> Result<(std::collections::HashMap<String, Assignment>, Vec<String>), CoreError> {
         let mut branches_map: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
         {
@@ -356,6 +476,7 @@ impl Store<'_> {
         })?;
 
         let mut map = std::collections::HashMap::new();
+        let mut corrupt = Vec::new();
         for r in rows {
             let (
                 user_id,
@@ -367,9 +488,21 @@ impl Store<'_> {
                 scope_id,
             ) = r?;
             let Some(scope_mode) = ScopeMode::parse(&scope_mode_str) else {
+                corrupt.push(user_id);
                 continue;
             };
             let Some(scope_type) = scope_type.as_deref().and_then(ScopeType::parse) else {
+                corrupt.push(user_id);
+                continue;
+            };
+            // Same strictness as `assignment_state_for_user`: only the literal `all` means
+            // all, so a corrupt scope column drops out of this display projection rather
+            // than being rendered as the widest possible scope.
+            let (Some(branches_all), Some(workspaces_all)) = (
+                strict_scope_all(&branch_scope),
+                strict_scope_all(&workspace_scope),
+            ) else {
+                corrupt.push(user_id);
                 continue;
             };
             let branches = branches_map.remove(&user_id).unwrap_or_default();
@@ -380,16 +513,16 @@ impl Store<'_> {
                     user_id,
                     role_id,
                     scope_mode,
-                    branches_all: branch_scope != "list",
+                    branches_all,
                     branches,
-                    workspaces_all: workspace_scope != "list",
+                    workspaces_all,
                     workspaces,
                     scope_type: Some(scope_type),
                     scope_id,
                 },
             );
         }
-        Ok(map)
+        Ok((map, corrupt))
     }
 
     /// The ADR #47 coverage decision for one already-loaded assignment,
@@ -457,6 +590,10 @@ impl Store<'_> {
     /// registry. Enforcement stays in
     /// [`Store::require_permission_for_resource`], which layers
     /// `authorize_with` on top of the same coverage decision.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn assignment_covers_resource(
         &self,
         user_id: &str,
@@ -489,6 +626,10 @@ impl Store<'_> {
     ///
     /// `None` is not a denial — ruling 5 leaves a row-less legacy user outside
     /// the scope contest entirely.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn assignment_covers_session(
         &self,
         user_id: &str,
@@ -512,6 +653,12 @@ impl Store<'_> {
     /// dimension rows. Safe to call inside an existing transaction — the
     /// statements join it (no nested BEGIN). Standalone callers should use
     /// [`Store::set_assignment`], which wraps this in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the spec's (`scope_type`,
+    /// `scope_id`) pair is invalid, and [`CoreError::Db`] if a database
+    /// statement or the transaction fails.
     pub fn write_assignment_scope(
         &self,
         user_id: &str,
@@ -547,6 +694,12 @@ impl Store<'_> {
     /// empty list is a deny, never an implicit "all"). The `role_id` is kept
     /// in sync with `users.role_id` by `update_user` / `create_user`; this
     /// write preserves it and only replaces the scope.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the spec's (`scope_type`,
+    /// `scope_id`) pair is invalid, and [`CoreError::Db`] if a database
+    /// statement or the transaction fails.
     pub fn set_assignment(
         &self,
         user_id: &str,

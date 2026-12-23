@@ -10,9 +10,24 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 
 use kasirmu_core::db::Store;
-use kasirmu_core::{CoreError, Currency, Money, format_minor};
+use kasirmu_core::{CoreError, Currency, Money, ProductType, format_minor};
 
 use crate::cli::{ProductAction, ProductArgs};
+
+/// Parse a `--product-type` spelling into the shared [`ProductType`].
+///
+/// The three accepted words are the ones [`ProductType::as_str`] stores and
+/// [`ProductType::parse_str`] reads back (`retail`, `restaurant`, `service`).
+/// Anything else is refused with a validation error that names all three
+/// instead of being written to `products.product_type` and silently read
+/// back as `retail` by `parse_stored_or_default`.
+pub(crate) fn parse_product_type(raw: &str) -> Result<ProductType> {
+    ProductType::parse_str(raw).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Validation error: invalid product type '{raw}'; expected one of: retail, restaurant, service"
+        )
+    })
+}
 
 /// Dispatch a product subcommand.
 pub(crate) fn run_product(conn: &Connection, args: ProductArgs) -> Result<()> {
@@ -26,15 +41,10 @@ pub(crate) fn run_product(conn: &Connection, args: ProductArgs) -> Result<()> {
             name,
             price,
             currency,
-        } => run_product_create(&store, &sku, &name, price, &currency),
-        ProductAction::Update {
-            sku,
-            name,
-            price,
-            currency,
             category_id,
             barcode,
-        } => run_product_update(
+            product_type,
+        } => run_product_create(
             &store,
             &sku,
             &name,
@@ -42,6 +52,25 @@ pub(crate) fn run_product(conn: &Connection, args: ProductArgs) -> Result<()> {
             &currency,
             category_id.as_deref(),
             barcode.as_deref(),
+            product_type.as_deref(),
+        ),
+        ProductAction::Update {
+            sku,
+            name,
+            price,
+            currency,
+            category_id,
+            barcode,
+            product_type,
+        } => run_product_update(
+            &store,
+            &sku,
+            &name,
+            price,
+            currency.as_deref(),
+            category_id.as_deref(),
+            barcode.as_deref(),
+            product_type.as_deref(),
         ),
         ProductAction::Delete { sku } => run_product_delete(&store, &sku),
     }
@@ -101,6 +130,7 @@ pub(crate) fn run_product_get(store: &Store<'_>, sku: &str) -> Result<()> {
                     .map(|b| b.as_str())
                     .unwrap_or("(none)")
             );
+            println!("Type:         {}", p.product.product_type.as_str());
             match p.stock_qty {
                 Some(q) => println!("Stock:        {q}"),
                 None => println!("Stock:        (no inventory)"),
@@ -117,12 +147,16 @@ pub(crate) fn run_product_get(store: &Store<'_>, sku: &str) -> Result<()> {
 }
 
 /// Create a product.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_product_create(
     store: &Store<'_>,
     sku: &str,
     name: &str,
     price_minor: i64,
     currency_code: &str,
+    category_id: Option<&str>,
+    barcode: Option<&str>,
+    product_type: Option<&str>,
 ) -> Result<()> {
     let currency = Currency::from_str(currency_code)
         .with_context(|| format!("invalid currency code: {currency_code}"))?;
@@ -131,14 +165,33 @@ pub(crate) fn run_product_create(
         currency,
     };
 
+    // CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01: `create` rejected
+    // `--category-id` / `--barcode` as unknown flags while `update` accepted
+    // them and the README promised category and barcode in product CRUD, so a
+    // new product had to be created bare and edited in a second command. An
+    // empty string is the same clear/no-value spelling `update` uses, which
+    // for a create means "leave unset".
+    let category = category_id.filter(|id| !id.is_empty());
+    let barcode = barcode.filter(|b| !b.is_empty());
+    // CLI-PRODUCT-TYPE-01: `products.product_type` decides whether the product
+    // tracks finished-goods stock and whether the KDS/recipe lanes treat it as
+    // a menu item. The CLI had no way to set it: `create` always wrote the
+    // core default `retail` and `update` passed `None` (leave alone), so every
+    // product an operator created was retail even when they had chosen a
+    // restaurant or service preset. Validate here because the core parser
+    // falls back to `retail` with a warning instead of refusing.
+    let product_type = match product_type.filter(|t| !t.is_empty()) {
+        Some(raw) => Some(parse_product_type(raw)?.as_str()),
+        None => None,
+    };
     let product = store
-        .create_product(sku, name, money, None, None, 0, None)
+        .create_product(sku, name, money, category, barcode, 0, product_type)
         .map_err(|e| match &e {
             CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
             CoreError::Conflict { entity, field } => {
                 anyhow::anyhow!("Conflict: {entity} already exists ({field})")
             }
-            _ => anyhow::anyhow!("Error: {e}"),
+            _ => anyhow::anyhow!("{e}"),
         })?;
 
     println!(
@@ -150,33 +203,77 @@ pub(crate) fn run_product_create(
 }
 
 /// Update a product.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_product_update(
     store: &Store<'_>,
     sku: &str,
     name: &str,
     price_minor: i64,
-    currency_code: &str,
+    currency_code: Option<&str>,
     category_id: Option<&str>,
     barcode: Option<&str>,
+    product_type: Option<&str>,
 ) -> Result<()> {
-    let currency = Currency::from_str(currency_code)
-        .with_context(|| format!("invalid currency code: {currency_code}"))?;
+    // Treat empty strings passed via --category-id or --barcode as None
+    // so the caller can clear a previously-set value — but ONLY when the
+    // flag is present. An OMITTED flag (`None`) means "leave alone": the
+    // retired code collapsed omitted and empty to `None` here, and
+    // `Store::update_product` writes its `Option` straight into the
+    // UPDATE as SQL NULL, so a plain `kasir product update SKU Name Price`
+    // wiped the product's category and barcode. Resolve an omitted flag
+    // from the current row so the UPDATE rewrites the same value.
+    let current = store
+        .get_product(sku)
+        .context("looking up product before update")?;
+
+    // CLI-PRODUCT-UPDATE-CURRENCY-01: an omitted `--currency` means "leave it
+    // alone", the same rule the category and barcode flags obey. The clap
+    // default ("USD") re-denominated every non-USD product on a plain edit —
+    // 15000 IDR became 15000 USD — and the money unit is the field no warning
+    // can undo. With the flag present, the explicit value wins.
+    let currency = match currency_code {
+        Some(code) => {
+            Currency::from_str(code).with_context(|| format!("invalid currency code: {code}"))?
+        }
+        None => match current.as_ref() {
+            Some(p) => p.product.price.currency,
+            None => anyhow::bail!("Product not found: {sku}"),
+        },
+    };
     let money = Money {
         minor_units: price_minor,
         currency,
     };
-
-    // Treat empty strings passed via --category-id or --barcode as None
-    // so the caller can clear a previously-set value.
-    let cat = category_id.filter(|s| !s.is_empty());
-    let bar = barcode.filter(|s| !s.is_empty());
+    let cat = match category_id {
+        Some("") => None,
+        Some(id) => Some(id),
+        None => current
+            .as_ref()
+            .and_then(|p| p.product.category_id.as_deref()),
+    };
+    let bar = match barcode {
+        Some("") => None,
+        Some(b) => Some(b),
+        None => current
+            .as_ref()
+            .and_then(|p| p.product.barcode.as_ref().map(|b| b.as_str())),
+    };
+    // CLI-PRODUCT-TYPE-01: an omitted flag means "leave alone" — `update_product`
+    // COALESCEs `None` against the stored column. An explicit value must be one
+    // of the three stored spellings. Empty is the clear/no-value spelling only
+    // for category/barcode, not for the type column, which is NOT NULL; treat it
+    // as omitted rather than writing an invalid empty string.
+    let ptype = match product_type {
+        Some("") | None => None,
+        Some(raw) => Some(parse_product_type(raw)?.as_str().to_owned()),
+    };
 
     let product = store
-        .update_product(sku, name, money, cat, bar, None, None)
+        .update_product(sku, name, money, cat, bar, ptype.as_deref(), None)
         .map_err(|e| match &e {
             CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
             CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-            _ => anyhow::anyhow!("Error: {e}"),
+            _ => anyhow::anyhow!("{e}"),
         })?;
 
     println!(
@@ -191,7 +288,7 @@ pub(crate) fn run_product_update(
 pub(crate) fn run_product_delete(store: &Store<'_>, sku: &str) -> Result<()> {
     store.delete_product(sku).map_err(|e| match &e {
         CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
-        _ => anyhow::anyhow!("Error: {e}"),
+        _ => anyhow::anyhow!("{e}"),
     })?;
 
     println!("Deleted product: {sku}");
