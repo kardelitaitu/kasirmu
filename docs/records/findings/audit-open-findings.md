@@ -10731,3 +10731,51 @@ column list and the same eight-field mapper three times; they now share `HELD_CA
 `row_to_held_cart` and one `list_held_carts_where` (−24 db lines before the guard). db **29029**
 against a 29035 ceiling, core **3865 passed**, clippy clean under the pin.
 
+
+
+## `BRIDGE-IMPORT-SALE-FK-01` — a dangling sale foreign key aborted the whole desktop import (FIXED 2026-12-23 `PENDING`)
+
+**Defect.** The bridge import (`crates/kasirmu-bridge/src/data.rs`) wrote a package sale straight
+through `create_sale_in_tx`, including its `customer_id` and each line's `tax_rate_id` — both real
+foreign keys — with no reconciliation against the target store. A package carrying a customer row
+this install lacks (a `--types sales` export, an older/hand-edited package, or a target that never
+had the customer) failed the whole import on `database error: FOREIGN KEY constraint failed`
+instead of refusing or nulling one reference. Measured with the two guards removed:
+`an unknown sale FK must not abort the import: Core { sub_kind: Db, message: "database error: FOREIGN KEY constraint failed" }`.
+
+This is the desktop half of `CLI-IMPORT-SALE-TAX-RATE-FK-01` / `CLI-IMPORT-SALE-CUSTOMER-FK-01`,
+which fixed the CLI lane on 2026-12-22 and recorded the other lane as a follow-up. The CLI only
+covered one lane, so this class survived its fix.
+
+**Fix.** Before the sales loop, load `existing_tax_rates` and `existing_customers` from the
+transaction; then null an unknown `sale.customer_id`, and null each sale line's unknown
+`tax_rate_id`, counting both and emitting one `tracing::warn` summary after the import. The sale's
+money is untouched by either null; only the reference is dropped.
+
+**Proof.** `import_nulls_a_sale_customer_and_line_tax_rate_the_store_lacks` seeds a package whose
+sale names a customer and a tax rate the store does not carry, imports it, and reads back
+`customer_id IS NULL` and `tax_rate_id IS NULL` on the inserted row. With the reconciliation
+removed it fails on the `FOREIGN KEY constraint failed` message above; with it, the import
+succeeds. `cargo test -p kasirmu-bridge --lib` → 1652 passed, 1 ignored.
+
+## `EDC-AMOUNT-SIGN-01` — the direction of a card transaction is the function, not the sign (FIXED `6240bde78`)
+
+`crates/kasirmu-bridge/src/edc.rs:310` `parse_amount` validated the CURRENCY and passed
+`amount_minor` through unchecked, and both card doors used it: `edc_sale` (`:372`) and
+`edc_refund` (`:445`). A negative `edc_sale` therefore reached the terminal as a charge request
+whose amount is negative. On a card-present terminal that is not "a negative charge" — several
+drivers execute a negative sale as a REFUND, and the operator who pressed Sale has just moved money
+the opposite way; the others reject it mid-flow, after the app has told the till a card payment is
+in progress.
+
+Fix: `parse_amount` refuses `amount_minor <= 0` (`BridgeError::Invalid`), so the direction is
+always the function the caller chose. Zero is refused with the negative: a zero-amount card
+transaction settles nothing and no terminal accepts it as a sale.
+
+Red: `a_card_amount_must_be_positive` — `edc_sale(…, -25_000, …)` reached the mock driver and
+returned a successful result. Green: negative and zero are both `Invalid`, and `25_000` still
+reaches the driver.
+
+Verified: bridge **1652 passed**, `cargo clippy -p kasirmu-bridge --all-targets -- -D warnings`
+exit 0 under the 1.98.1 pin.
+

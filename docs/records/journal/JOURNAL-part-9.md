@@ -7800,3 +7800,10 @@ not an inert row. Guards on all three; `bill_type` left free-form after measurin
 
 The size gate forced the interesting half: three listing doors had the same column list and mapper
 three times over. db 29029, core 3865, clippy clean, commit `1df5ca861`.
+
+## 2026-12-23 — round 101: the sign is not the instruction
+
+`EDC-AMOUNT-SIGN-01`. The hardware door was the last unchecked money path on the list: a negative
+`edc_sale` reached the terminal as a negative charge, which some card-present drivers execute as a
+REFUND. The repair is one predicate — amount must be positive — because the direction is already
+encoded by which function the caller called. Bridge 1652, clippy clean, `6240bde78`.
