@@ -8284,3 +8284,10 @@ but the money cap admits only what the customer PAID — so on a discounted cart
 reached it and the kitchen kept cooking food that had all come back. Full return is now a quantity
 question (every line's units refunded), with the money comparison kept only for line-less legacy sales.
 Both directions pinned. Core 3891, `8f110e9cd`.
+
+## 2026-12-24 — round 148: the daemon that was not there
+
+`KDS-SYNC-NEVER-CANCELLED-01`. The sync refund arm carried no KDS effect and said in a comment that the
+daemon handled it; no call exists anywhere in `platform/sync`. A peer that replayed a full return kept
+the ticket on the board. The in-tx cancel rule is now a free function both sides call, and the applier
+uses the originator's quantity predicate. platform-sync 545, core KDS 189, `da7a468bb`.
