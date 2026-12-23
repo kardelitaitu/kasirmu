@@ -277,10 +277,21 @@ fn an_unopenable_path_is_an_error_not_a_panic() {
 
 /// A capped report must SAY it is capped. A truncated list the operator cannot
 /// detect reads as "this is everything".
+fn variance_row(difference: i64) -> StockVarianceRow {
+    StockVarianceRow {
+        item_id: "item".into(),
+        location_id: "loc".into(),
+        stored_qty: difference,
+        ledger_qty: 0,
+        difference,
+    }
+}
+
 #[test]
 fn the_row_bound_surfaces_when_the_report_is_capped() {
     // Exactly at the limit: the note fires.
-    let note = bound_note(2, 2).expect("a report that hit its limit must say so");
+    let rows = [variance_row(4), variance_row(2)];
+    let note = bound_note(&rows, 2).expect("a report that hit its limit must say so");
     assert!(note.contains("ROW BOUND REACHED"), "{note}");
     assert!(note.contains("CAPPED"), "{note}");
     assert!(
@@ -290,9 +301,27 @@ fn the_row_bound_surfaces_when_the_report_is_capped() {
 
     // Below the limit: nothing to say.
     assert_eq!(
-        bound_note(2, 50),
+        bound_note(&rows, 50),
         None,
         "an uncapped report must not claim a bound it did not hit"
+    );
+
+    // CLI-STOCK-VARIANCE-BOUND-01: every returned row is consistent, so the
+    // only thing the cap can hide is more consistent rows — the note must not
+    // claim "further divergent pairs may exist".
+    let consistent = [variance_row(0), variance_row(0)];
+    let note = bound_note(&consistent, 2).expect("a capped consistent report must say so");
+    assert!(
+        note.contains("further consistent (item, location) pairs may exist"),
+        "the note must name consistent pairs: {note}"
+    );
+    assert!(
+        !note.contains("further divergent"),
+        "no divergent pair can be hidden behind all-zero rows: {note}"
+    );
+    assert!(
+        note.contains("no divergent pair is hidden"),
+        "the note must say the ordering guarantees it: {note}"
     );
 
     // End to end: 3 divergent pairs read with --limit 2 really are capped.
@@ -307,7 +336,7 @@ fn the_row_bound_surfaces_when_the_report_is_capped() {
     let rows = Store::new(&conn).stock_variance_report(1, 2).unwrap();
     assert_eq!(rows.len(), 2, "the limit bounds the read");
     assert!(
-        bound_note(rows.len(), 2).is_some(),
+        bound_note(&rows, 2).is_some(),
         "and the surface reports that the read was bounded"
     );
     run_stock_variance(&conn, &args(1, 2)).unwrap();

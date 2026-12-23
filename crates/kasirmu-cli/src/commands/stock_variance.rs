@@ -155,10 +155,25 @@ pub(crate) fn format_report_header(rows: &[StockVarianceRow], min_difference: i6
 /// which is the one failure mode a reconciliation report must not have. When the
 /// returned count reaches the requested `limit` the report MAY have more rows
 /// behind it, and this says so.
-pub(crate) fn bound_note(returned: usize, limit: i64) -> Option<String> {
+///
+/// CLI-STOCK-VARIANCE-BOUND-01: the note used to say "further DIVERGENT pairs
+/// may exist" unconditionally. At `--min-difference 0` a reconciling store
+/// returns only difference-0 rows, so `--limit 3` printed "0 divergent and 3
+/// consistent" in the header with "further divergent pairs may exist" right
+/// below it — and because rows are ordered by absolute difference descending,
+/// a returned set with no divergent row means no divergent row exists behind
+/// the cap at all. Name the kind the cap can actually hide.
+pub(crate) fn bound_note(rows: &[StockVarianceRow], limit: i64) -> Option<String> {
+    let returned = rows.len();
     if returned as i64 >= limit {
+        let any_divergent = rows.iter().any(|r| r.difference != 0);
+        let hidden = if any_divergent {
+            "so further divergent (item, location) pairs may exist"
+        } else {
+            "so further consistent (item, location) pairs may exist, and no divergent pair is hidden behind them (rows are ordered by absolute difference descending and every returned row is consistent)"
+        };
         Some(format!(
-            "ROW BOUND REACHED: {returned} row(s) returned, exactly the --limit of {limit}. This report is CAPPED, so further divergent (item, location) pairs may exist. Re-run with a higher --limit (the report's hard ceiling is {STOCK_VARIANCE_MAX_ROWS}) or narrow with a higher --min-difference."
+            "ROW BOUND REACHED: {returned} row(s) returned, exactly the --limit of {limit}. This report is CAPPED, {hidden}. Re-run with a higher --limit (the report's hard ceiling is {STOCK_VARIANCE_MAX_ROWS}) or narrow with a higher --min-difference."
         ))
     } else {
         None
@@ -195,7 +210,7 @@ pub(crate) fn run_stock_variance(conn: &Connection, args: &StockVarianceArgs) ->
     for line in format_variance_rows(&rows) {
         println!("{line}");
     }
-    if let Some(note) = bound_note(rows.len(), args.limit) {
+    if let Some(note) = bound_note(&rows, args.limit) {
         println!();
         println!("{note}");
     }

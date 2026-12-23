@@ -8233,3 +8233,11 @@ retry comment cited `:159`, the guard had moved to `:168`. Re-pointed, `23705903
 catalogue value, and BuyXGetY read `unit_price`. Override a reward line 1000 → 100 and the promotion
 discounted 1000 — swallowing the rest of the cart. Now priced from `line_total / qty`. Core 3888,
 `657c2994e`.
+
+## 2026-12-24 — round 32: the capped report named the wrong hidden rows
+
+`CLI-STOCK-VARIANCE-BOUND-01`. `stock-variance --min-difference 0 --limit 3` printed "0 divergent and 3 consistent"
+in the header and then "further divergent pairs may exist" below it; rows are ordered by absolute difference
+descending, so an all-consistent slice hides no divergent row. `bound_note` now takes the returned rows and names
+consistent pairs with the ordering rationale when every row is difference 0, keeping the divergent wording
+otherwise. Test extended; CLI lib 249; binary verified. Commit in round 32.
