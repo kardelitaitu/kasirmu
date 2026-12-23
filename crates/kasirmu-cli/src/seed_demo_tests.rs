@@ -651,3 +651,74 @@ fn seed_demo_records_customer_lifetime_spend_from_completed_sales() {
         "the one-day demo seed must attribute at least one completed sale to a customer"
     );
 }
+
+// ── CLI-SEED-DEMO-CURRENCY-DEFAULT-01: every demo row is written as IDR
+//    (products, customers, sales, sale_lines, payments), but the seeder wrote
+//    NO settings row, so `currency.default` stayed unset in a freshly migrated
+//    store. The CLI lanes that now honour the store default (product create,
+//    customer create) then fell back to USD inside a demo store, pricing new
+//    products 100x off against the IDR demo catalogue. The seeder must record
+//    the currency its data is actually in.
+
+#[test]
+fn seed_demo_records_the_idr_currency_its_data_is_written_in() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("demo-currency.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    assert_eq!(
+        kasirmu_core::Settings::get_default_currency(&conn).unwrap(),
+        None,
+        "precondition: a freshly migrated store has no currency.default"
+    );
+    run_seed_demo(&conn, &args).expect("the retail demo seeder must succeed");
+
+    assert_eq!(
+        kasirmu_core::Settings::get_default_currency(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("IDR"),
+        "seed-demo writes IDR rows, so the store default must be IDR — otherwise CLI \
+         product/customer create silently falls back to USD in the demo store"
+    );
+    // And the rows really are IDR.
+    let non_idr: i64 = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM products WHERE currency <> 'IDR') + \
+                    (SELECT COUNT(*) FROM customers WHERE currency <> 'IDR') + \
+                    (SELECT COUNT(*) FROM sales WHERE currency <> 'IDR')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(non_idr, 0, "every seeded money row must be IDR");
+}
+
+#[test]
+fn seed_demo_does_not_overwrite_a_currency_default_the_store_already_has() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("demo-currency-existing.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    kasirmu_core::Settings::set_default_currency(&conn, "SGD").unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    run_seed_demo(&conn, &args).expect("the retail demo seeder must succeed");
+    assert_eq!(
+        kasirmu_core::Settings::get_default_currency(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("SGD"),
+        "an operator's configured currency.default must not be clobbered by seed-demo"
+    );
+}

@@ -140,6 +140,19 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
         [],
     )?;
 
+    // CLI-SEED-DEMO-CURRENCY-DEFAULT-01: every demo row below is written as
+    // 'IDR' (products, customers, sales, sale_lines, payments — see the
+    // INSERTs), but the seeder wrote NO settings row, so `currency.default`
+    // stayed unset in a freshly migrated store. The CLI lanes that honour the
+    // store default (product create, customer create) then fell back to USD
+    // inside a demo store, pricing new products 100x off against the IDR demo
+    // catalogue. Record the currency the data is actually in, but never
+    // clobber an operator's configured default.
+    if kasirmu_core::Settings::get_default_currency(conn)?.is_none() {
+        kasirmu_core::Settings::set_default_currency(conn, "IDR")
+            .context("recording the demo store's currency default")?;
+    }
+
     let days = args.days;
 
     // ── Seed main database ──────────────────────────────────────

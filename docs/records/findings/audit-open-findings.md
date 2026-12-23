@@ -11233,3 +11233,22 @@ Paid for by `refactor(core): map a row currency through one helper` (`01780cb15`
 six-line parse-and-wrap appeared at twelve row mappers; seven were still hand-written and now call
 `db::row_currency`. db 29025 of 29035.
 
+
+## `CLI-SEED-DEMO-CURRENCY-DEFAULT-01` — `seed-demo` left `currency.default` unset in an IDR demo store (FIXED 2026-12-23)
+
+**Defect.** `seed-demo` writes every product, customer, sale, sale_line and payment with the literal `'IDR'`, but
+it wrote no settings row at all. In a freshly migrated store (settings table empty) `currency.default` therefore
+stayed unset, and the CLI lanes that now honour that setting — `product create` and `customer create`
+(CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01, CLI-CUSTOMER-CURRENCY-DEFAULT-01) — fell back to USD inside the demo
+store. Measured: a migrated store seeded with `--retail --days 2`, then `kasir product create NEWSKU "New Item"
+10000` stored `NEWSKU|10000|USD` alongside an IDR catalogue — a 100x wrong price (1000x for a KWD store).
+
+**Fix.** `run_seed_demo` now records `currency.default = IDR` when the store has no default configured (the
+currency its rows are actually written in), and never overwrites an operator's existing default — a store
+configured to SGD before seeding stays SGD. Runs before the slices, so a later refusal in the slice leaves the
+setting in place only for a run that got past validation (the no-slice/zero-days guards still return before this).
+
+**Proof.** `seed_demo_records_the_idr_currency_its_data_is_written_in` (RED: `None` vs `Some("IDR")`) and
+`seed_demo_does_not_overwrite_a_currency_default_the_store_already_has`. Binary: migrated + seeded store →
+`currency.default=IDR` → `product create NEWSKU … 10000` → `NEWSKU|10000|IDR`; store pre-set to SGD →
+still SGD after seed. `cargo test -p kasirmu-cli --lib` → 237 passed; clippy/rustfmt clean.

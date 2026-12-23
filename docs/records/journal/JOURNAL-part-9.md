@@ -7934,3 +7934,10 @@ expected cash negative, and the close persisted a phantom variance. Checked arit
 shift left open on refusal. Core 3871, `d5129272e`; the twelve hand-copied currency parses became
 one helper (`01780cb15`) — the ceiling keeps pricing guards in cleanups, which is at least honest
 bookkeeping.
+
+## 2026-12-23 — round 20: seed-demo records the IDR currency its rows are written in
+
+`CLI-SEED-DEMO-CURRENCY-DEFAULT-01`. The seeder writes every money row as IDR but wrote no settings, so after a
+fresh migrate `currency.default` was unset and the CLI's own product/customer create fell back to USD in the demo
+store (`NEWSKU|10000|USD`). Now sets IDR only when unset, leaving an operator's SGD/IDR choice untouched. Tests:
+RED→GREEN two new pins; CLI lib 237 passed; clone probe shows IDR.
