@@ -10029,3 +10029,9 @@ error match (after the FOREIGNKEY arm) that rolls the transaction back and retur
 `SqliteFailure(..., extended_code: 2067)`, GREEN after; the refused row keeps its old price and barcode. `cargo test
 -p kasirmu-core --lib products_crud` 7 passed; CLI lib 213 passed; clippy `-p kasirmu-core -p kasirmu-cli
 --all-targets -- -D warnings` clean. Binary probe: `Error: conflict: product already exists (sku or barcode)`.
+
+**Door-level pin (round 100).** The gate is also pinned where the shells actually call it:
+`a_foreign_tender_base_total_must_match_its_rate_at_the_bridge_door` (`crates/kasirmu-bridge/src/pos_tests.rs`,
+`cd570eaf2`) settles a 350-minor cart through `complete_sale_scoped` twice — `base_total = 1` at a 1:1
+rate is refused naming `base_total_minor`, `base_total = 350` settles. The bridge pos suite is
+`70 passed` after the gate, so no existing checkout flow relied on an inconsistent triple.
