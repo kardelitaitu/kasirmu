@@ -621,3 +621,26 @@ fn paying_a_kasbon_in_full_releases_the_sales_credit_consumption() {
         "a fully paid kasbon must release the sale's credit row"
     );
 }
+
+/// AR-AGING-ACCEPTS-A-NON-DATE-01: `as_of_date` arrives over IPC as a string, and
+/// `julianday('2026-13-45')` is NULL in SQLite — every bucket then summed to zero
+/// and the shop was shown "nothing overdue" instead of a refusal.
+#[test]
+fn aging_refuses_an_as_of_date_that_is_not_a_date() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    s.create_receivable(&nr("cust-1", 100_000, Some("2026-12-31")))
+        .unwrap();
+
+    let err = s
+        .get_ar_aging_report("default", Some("2026-13-45"))
+        .expect_err("a non-date must not silently report an empty book");
+    assert!(err.to_string().contains("as_of_date"), "got: {err}");
+
+    // A real date still works and sees the receivable.
+    let ok = s
+        .get_ar_aging_report("default", Some("2026-12-31"))
+        .unwrap();
+    assert_eq!(ok.customers.len(), 1);
+}

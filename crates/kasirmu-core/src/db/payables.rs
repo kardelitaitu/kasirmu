@@ -452,6 +452,15 @@ impl Store<'_> {
             Some(d) if !d.trim().is_empty() => d.trim().to_string(),
             _ => chrono::Utc::now().format("%Y-%m-%d").to_string(),
         };
+        // AP-AGING-ACCEPTS-A-NON-DATE-01: the receivable report's twin — a malformed
+        // date makes every `julianday()` NULL, so every bucket sums to zero while the
+        // total still names the balance. Refuse the input.
+        if chrono::NaiveDate::parse_from_str(&date_str, "%Y-%m-%d").is_err() {
+            return Err(CoreError::Validation {
+                field: "as_of_date",
+                message: format!("as_of_date must be YYYY-MM-DD, got {date_str:?}"),
+            });
+        }
 
         let mut stmt = self.conn.prepare(
             "SELECT

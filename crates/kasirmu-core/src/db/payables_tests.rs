@@ -519,3 +519,25 @@ fn ap_aging_keeps_currencies_apart() {
         "no bucket may add rupiah to dollars"
     );
 }
+
+/// AP-AGING-ACCEPTS-A-NON-DATE-01 (the receivable report's twin): `as_of_date` is an
+/// IPC string, and `julianday('2026-13-45')` is NULL — every bucket then summed to 0
+/// while the total still named the real debt.
+#[test]
+fn ap_aging_refuses_an_as_of_date_that_is_not_a_date() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_supplier(&conn, "sup-1");
+    s.create_payable(&np("sup-1", 100_000, Some("2026-12-31")))
+        .unwrap();
+
+    let err = s
+        .get_ap_aging_report("default", Some("2026-13-45"))
+        .expect_err("a non-date must not silently report an empty book");
+    assert!(err.to_string().contains("as_of_date"), "got: {err}");
+
+    let ok = s
+        .get_ap_aging_report("default", Some("2026-12-31"))
+        .unwrap();
+    assert_eq!(ok.vendors.len(), 1);
+}

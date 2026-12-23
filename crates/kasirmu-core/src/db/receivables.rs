@@ -512,6 +512,16 @@ impl Store<'_> {
             Some(d) if !d.trim().is_empty() => d.trim().to_string(),
             _ => chrono::Utc::now().format("%Y-%m-%d").to_string(),
         };
+        // AR-AGING-ACCEPTS-A-NON-DATE-01: `julianday('2026-13-45')` is NULL, and
+        // every CASE in the query then fell through to 0 — so a malformed as-of date
+        // reported a book with nothing in any bucket while `total_minor` still named
+        // the real balance. Refuse the input instead of publishing zeros.
+        if chrono::NaiveDate::parse_from_str(&date_str, "%Y-%m-%d").is_err() {
+            return Err(CoreError::Validation {
+                field: "as_of_date",
+                message: format!("as_of_date must be YYYY-MM-DD, got {date_str:?}"),
+            });
+        }
 
         let mut stmt = self.conn.prepare(
             "SELECT
