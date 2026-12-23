@@ -722,3 +722,62 @@ fn seed_demo_does_not_overwrite_a_currency_default_the_store_already_has() {
         "an operator's configured currency.default must not be clobbered by seed-demo"
     );
 }
+
+// ── CLI-SEED-STORE-NO-OPENING-LEDGER-01: seed-demo documented a per-store
+//    `stock-*.sqlite` copy, but the opening-stock baseline ran only on the
+//    main DB, so the copied per-store databases had `inventory` rows with
+//    no stock_summary and no stock_movements — a vacuous variance report
+//    and phantom variance after the first sale there.
+
+#[test]
+fn seeded_per_store_database_carries_the_opening_stock_ledger() {
+    let dir = kasirmu_test_support::tempdir();
+    let main_path = dir.path().join("main.db");
+    let mut conn = Connection::open(&main_path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+
+    // The app creates per-store databases lazily; one already exists beside
+    // the main DB before the demo seed runs (the documented seed-demo flow
+    // says: run again after opening a workspace to populate them).
+    let store_path = dir.path().join("store-demo.sqlite");
+    let mut store_conn = Connection::open(&store_path).unwrap();
+    kasirmu_core::migrations::run(&mut store_conn).unwrap();
+    drop(store_conn);
+
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    run_seed_demo(&conn, &args).expect("seed-demo must succeed");
+
+    let store = Connection::open(&store_path).unwrap();
+    let inventory: i64 = store
+        .query_row("SELECT COUNT(*) FROM inventory WHERE qty <> 0", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        inventory, 35,
+        "the reference copy carries 35 stocked products"
+    );
+    let summary: i64 = store
+        .query_row("SELECT COUNT(*) FROM stock_summary", [], |r| r.get(0))
+        .unwrap();
+    let movements: i64 = store
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        (summary, movements),
+        (35, 35),
+        "the per-store DB must carry the same opening-stock baseline as the main DB"
+    );
+    let variance = kasirmu_core::db::Store::new(&store)
+        .stock_variance_report(1, 100)
+        .unwrap();
+    assert!(
+        variance.is_empty(),
+        "the per-store variance report must be clean over real pairs: {variance:?}"
+    );
+}

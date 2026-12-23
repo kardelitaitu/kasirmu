@@ -311,6 +311,19 @@ fn seed_store_databases(
         // Copy reference data from main to store DB
         copy_reference_data(main_db_path, &store_conn)?;
 
+        // CLI-SEED-STORE-NO-OPENING-LEDGER-01: the main DB got its opening
+        // `stock_movements`/`stock_summary` baseline in `run_seed_demo`, but a
+        // per-store `store-*.sqlite` received only the reference copy — 35
+        // `inventory` rows and ZERO ledger/summary rows. The per-store
+        // `stock-variance` report was vacuous ("no movement history") and the
+        // first sale there built its summary from 0 on top of real stock.
+        // Run the same baseline over the copied per-store stock.
+        let baseline = seed_opening_stock_baseline(&store_conn)
+            .with_context(|| format!("seeding opening stock for store db {fname}"))?;
+        eprintln!(
+            "  opening stock baseline: {baseline} product(s) recorded in stock_movements/stock_summary"
+        );
+
         store_conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         eprintln!("  ✅ store DB seeded");
     }

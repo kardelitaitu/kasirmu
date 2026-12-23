@@ -7977,3 +7977,12 @@ service→retail created no authoritative zero-stock row. Now tracks vs untracke
 UPDATE's transaction: refuse while holding non-zero finished stock (stock_summary sum, inventory fallback), at zero
 archive + delete movements and drop rows; untracked→retail creates the zero-stock triple if no legacy row exists.
 Tests: 3 core pins RED→GREEN + 1 CLI pin; CLI lib 239 passed; binary probes clean.
+
+## 2026-12-23 — round 23: per-store demo databases get the opening stock baseline
+
+`CLI-SEED-STORE-NO-OPENING-LEDGER-01`. `seed_store_databases` copied reference tables into each
+`store-*.sqlite` but never ran `seed_opening_stock_baseline`, leaving per-store DBs with inventory
+rows and 0 summary/movements — vacuous variance report, first sale builds summary from 0. Now the
+baseline runs per store right after the copy (idempotent via the has-movements skip). RED→GREEN
+test `seeded_per_store_database_carries_the_opening_stock_ledger`; CLI lib 240 passed; binary
+probe per-store `inv 35 / ss 35 / mov 35`, variance clean, rerun baseline 0.

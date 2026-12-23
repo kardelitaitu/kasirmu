@@ -11441,3 +11441,13 @@ and `inventory adjust SW1 -4`, type stays retail / `Stock: 4`; drain then switch
 inventory)`; service → retail → `Stock: 0` with inv/ss 0 and a 0 initial-stock movement; `stock-variance` clean.
 
 **Commit:** `fix(core): reconcile stock rows when a product changes type`.
+
+## `CLI-SEED-STORE-NO-OPENING-LEDGER-01` — seed-demo grew a per-store DB with inventory rows but no stock ledger/summary (FIXED 2026-12-23)
+
+**Defect.** `run_seed_demo` wrote the opening-stock baseline (`stock_movements` + `stock_summary`, DEMO-SEED-NO-OPENING-LEDGER-01) into the MAIN database only. The per-store pass `seed_store_databases` copies reference tables (categories, products, inventory, customers, …) into each `store-*.sqlite` and never called the baseline, so a freshly seeded per-store DB had 35 `inventory` rows and **0 `stock_summary` / 0 `stock_movements`**. Measured on a migrated main DB with a `store-demo.sqlite` beside it: `kasir seed-demo --retail --days 1` → main `inv 35 / ss 35 / mov 35`, per-store `inv 35 / ss 0 / mov 0`; `stock-variance` on the per-store DB printed "No stock variance" because it only joins pairs WITH movement history (vacuous), while checkout read its stock through the legacy `inventory` fallback and the first sale there created summary rows from 0 on top of real stock.
+
+**Fix.** `seed_store_databases` now runs the existing `seed_opening_stock_baseline(&store_conn)` immediately after `copy_reference_data` and before the store connection closes, inside the same per-store pass; the helper already skips products that carry movement history, so a re-run never doubles the balance. Output names the per-store baseline count.
+
+**Proof.** Test `seeded_per_store_database_carries_the_opening_stock_ledger` (`crates/kasirmu-cli/src/seed_demo_tests.rs`): RED before the fix — `(0, 0)` vs `(35, 35)`; GREEN after, with `stock_variance_report(1, 100)` empty over real pairs. Binary probe: per-store DB after seed → `inv 35 / ss 35 / mov 35`, `stock-variance` clean; second seed-demo run prints `opening stock baseline: 0` and `movements` stays 35. `cargo test -p kasirmu-cli --lib` → **240 passed**; fmt + clippy `-D warnings` clean.
+
+**Commit:** `fix(cli): write the opening stock baseline into per-store demo databases`.
