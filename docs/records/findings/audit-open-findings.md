@@ -10433,7 +10433,7 @@ switches when present. `product get` prints a `Type:` line. README product row u
 clippy clean; binary probes store restaurant/service and refuse `bogus` with exit 1.
 
 
-## `NONPOSITIVE-QTY-PANICS-THE-DOOR-01` — a caller's `qty: 0` PANICKED the handler on four doors (FIXED 2026-12-23 `dc0b0d0b1`)
+## `NONPOSITIVE-QTY-PANICS-THE-DOOR-01` — a caller's `qty: 0` PANICKED the handler on four doors (FIXED 2026-12-23 `e7d8eaafa`)
 
 **Defect.** `CartLine::new` documents and enforces `qty > 0` with `assert!`, and four doors handed it
 the caller's integer unchecked: the cloud `POST /api/v1/sales` route
