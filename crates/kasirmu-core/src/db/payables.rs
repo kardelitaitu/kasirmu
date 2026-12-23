@@ -169,16 +169,35 @@ impl Store<'_> {
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     }
 
-    /// Total still-owed balance (sum of `amount - paid` over open/partial
-    /// payables) in minor units, for a tenant. Zero when nothing is owed.
-    pub fn outstanding_payable_total(&self, tenant_id: &str) -> Result<i64, CoreError> {
-        let total: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(amount_minor - paid_minor), 0)
-             FROM payables WHERE tenant_id = ?1 AND status IN ('open','partial')",
-            params![tenant_id],
-            |r| r.get(0),
+    /// Still-owed balance (sum of `amount - paid` over open/partial
+    /// payables), **grouped by currency**, for a tenant.
+    ///
+    /// REP-06: amounts in different currencies are never added together — a
+    /// tenant owing IDR 1,000 and USD 500 owes two balances, not 1,500 of
+    /// something. A caller that wants one figure must pick a currency; the
+    /// single-sum predecessor of this method (`outstanding_payable_total`)
+    /// did the addition unconditionally and had no production caller.
+    pub fn outstanding_payable_totals_by_currency(
+        &self,
+        tenant_id: &str,
+    ) -> Result<std::collections::HashMap<String, i64>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT currency, COALESCE(SUM(amount_minor - paid_minor), 0)
+             FROM payables
+             WHERE tenant_id = ?1 AND status IN ('open','partial')
+             GROUP BY currency",
         )?;
-        Ok(total)
+        let rows = stmt.query_map(params![tenant_id], |r| {
+            let currency: String = r.get(0)?;
+            let total: i64 = r.get(1)?;
+            Ok((currency, total))
+        })?;
+        let mut totals = std::collections::HashMap::new();
+        for row in rows {
+            let (currency, total) = row?;
+            totals.insert(currency, total);
+        }
+        Ok(totals)
     }
 
     /// Record a payment toward a payable, supporting partial settlement.

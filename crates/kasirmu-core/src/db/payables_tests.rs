@@ -242,12 +242,22 @@ fn overdue_and_outstanding_total() {
     let overdue = s.list_overdue_payables("default", "2026-06-01").unwrap();
     assert_eq!(overdue.len(), 1);
     assert_eq!(overdue[0].id, _od.id);
-    // Outstanding = 500 + 300 + 200 = 1000 (all still owed).
-    assert_eq!(s.outstanding_payable_total("default").unwrap(), 1000);
+    // Outstanding = 500 + 300 + 200 = 1000 (all still owed), per currency.
+    assert_eq!(
+        s.outstanding_payable_totals_by_currency("default")
+            .unwrap()
+            .get("IDR"),
+        Some(&1000)
+    );
     // Settling one reduces the total.
     s.record_payable_payment("default", &_od.id, money("IDR", 500), "cash", None, "")
         .unwrap();
-    assert_eq!(s.outstanding_payable_total("default").unwrap(), 500);
+    assert_eq!(
+        s.outstanding_payable_totals_by_currency("default")
+            .unwrap()
+            .get("IDR"),
+        Some(&500)
+    );
 }
 
 #[test]
@@ -258,7 +268,11 @@ fn reads_are_tenant_scoped() {
     let p = s.create_payable(&np("sup-1", 100, None)).unwrap();
     assert!(s.get_payable("other-tenant", &p.id).unwrap().is_none());
     assert!(s.list_payables("other-tenant", None).unwrap().is_empty());
-    assert_eq!(s.outstanding_payable_total("other-tenant").unwrap(), 0);
+    assert!(
+        s.outstanding_payable_totals_by_currency("other-tenant")
+            .unwrap()
+            .is_empty()
+    );
     // A payment against another tenant's payable is a NotFound.
     assert!(matches!(
         s.record_payable_payment("other-tenant", &p.id, money("IDR", 50), "cash", None, "")
@@ -294,7 +308,11 @@ fn create_is_refused_when_the_supplier_changed_before_the_write() {
     );
     // The failed create left nothing: no payable, no outstanding balance.
     assert!(s.list_payables("default", None).unwrap().is_empty());
-    assert_eq!(s.outstanding_payable_total("default").unwrap(), 0);
+    assert!(
+        s.outstanding_payable_totals_by_currency("default")
+            .unwrap()
+            .is_empty()
+    );
     let rows: i64 = conn
         .query_row("SELECT COUNT(*) FROM payables", [], |r| r.get(0))
         .unwrap();
@@ -540,4 +558,26 @@ fn ap_aging_refuses_an_as_of_date_that_is_not_a_date() {
         .get_ap_aging_report("default", Some("2026-12-31"))
         .unwrap();
     assert_eq!(ok.vendors.len(), 1);
+}
+
+/// REP-06: two payables owed in different currencies are two balances. The
+/// single-sum predecessor of `outstanding_payable_totals_by_currency` added
+/// `1000` IDR minor units to `500` USD minor units and reported `1500` of
+/// nothing.
+#[test]
+fn outstanding_totals_do_not_add_currencies() {
+    let conn = fresh();
+    seed_supplier(&conn, "sup-1");
+    let s = store(&conn);
+    s.create_payable(&np("sup-1", 1_000, None)).unwrap();
+    let mut usd = np("sup-1", 500, None);
+    usd.amount = money("USD", 500);
+    s.create_payable(&usd).unwrap();
+
+    let totals = s.outstanding_payable_totals_by_currency("default").unwrap();
+    assert_eq!(totals.get("IDR"), Some(&1_000));
+    assert_eq!(totals.get("USD"), Some(&500));
+    // The old reading would have been a single 1500.
+    assert_eq!(totals.values().sum::<i64>(), 1_000 + 500);
+    assert_eq!(totals.len(), 2, "two currencies are two balances");
 }
