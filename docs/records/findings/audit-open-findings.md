@@ -12571,3 +12571,23 @@ green after (1 call). `RefundModal.test.tsx` 24/24, lint + typecheck clean.
   latch below all three validations (still before the `await`), keeping the one-terminal
   double-submit guard. Pin: `EdcTerminalFormDoubleSubmit.test.tsx` 'still saves after a
   submit that failed validation'. Commit `b4afb2ca8` fix(ui).
+
+## `INVENTORY-REPORT-STALE-RESPONSE-01` — FIXED `6959c19df`
+
+`ui/src/features/reports/InventoryReportScreen.tsx` had no stale-response guard in its
+threshold-read effect: every keystroke in the threshold input fired `getLowStockAlerts`
+and each `.then(setItems)` ran whenever it settled, so a slow read for an EARLIER threshold
+could land after a newer one and repaint the table with rows the operator had already moved
+past (the effect's `.finally(() => setLoading(false))` had the same shape). The screen also
+returned the full-screen loading skeleton on every re-read (`if (loading)` with no first-load
+gate), which unmounted the threshold input mid-typing after the first keystroke — focus was
+lost and the `10` → `1` → `10` path was impossible.
+
+Fix: a `fetchGenerationRef` counter (same shape as `SalesReportScreen.tsx:143` REP-06) gates
+the `.then` / `.catch` / `.finally` of the effect, and a `hasLoaded` flag keeps the controls
+mounted once the first read has settled (skeleton only on first load).
+
+Pins: `ui/src/__tests__/InventoryReportScreen.test.tsx` "ignores a slow response for an
+earlier threshold after a newer one landed" and "keeps the threshold control mounted while a
+re-read is in flight" — both red before the fix, green after. 20/20 tests, lint + typecheck
+clean.

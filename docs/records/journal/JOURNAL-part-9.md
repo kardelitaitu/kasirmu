@@ -8781,3 +8781,20 @@ Lesson, and the second time this shape has appeared today: a rehearsal/test that
 derived count encodes a snapshot of other people's code, and any writer adding a row turns the
 pin red without a defect. Assert the relation the test exists for, and keep an absolute floor
 only where the floor is the intent.
+
+## 2026-12-24 — round 7: the inventory report's stale read and the skeleton that ate the input
+
+**Red:** two tests in `ui/src/__tests__/InventoryReportScreen.test.tsx` — (a) the threshold
+input unmounted while a re-read was in flight (`.inventory-report-loading-skeleton` replaced
+the whole screen, so `getByLabelText('Low stock threshold')` failed), and (b) a slow response
+for an earlier threshold landing after a newer one repainted the rows (`Old Five Row`
+visible after `Fresh Ten Row`). Both failed before the fix, for the right reason.
+**Green:** generation counter (`fetchGenerationRef`) in the effect — same shape as
+`SalesReportScreen.tsx:143` REP-06 — plus a `hasLoaded` flag so the full-screen skeleton is
+only for the first read. 20/20 tests, lint + typecheck clean.
+
+**Commits:** `6959c19df` fix(ui), `a6fbd198f` test(ui), `LEDGERCOMMIT` docs(ledgers).
+**Remaining risks / follow-ups:** the same effect family (23 no-lexical-guard effects in
+`ui/src`) still has unguarded candidates in `PaymentModal.tsx:570/732`,
+`PurchaseOrderForm.tsx:105` and `hooks/useDeviceIp.ts:46`; only the inventory report was
+proven this round.
