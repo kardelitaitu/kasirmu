@@ -1212,3 +1212,44 @@ fn negative_surcharges_cannot_reduce_the_amount_collected() {
     )
     .expect("a positive tip must keep settling");
 }
+
+/// A tender cannot be negative, and the legacy `create_sale` door has said so all
+/// along (`validate_sale_money`, `crates/kasirmu-core/src/db/sales_crud.rs:83-91`).
+/// The two SETTLEMENT doors deliberately do not call that function — their own
+/// comment says so — and they called only `validate_sale_charges`, which checks
+/// tip/service/percent but NOT the tender. `sales.tendered_minor` has no CHECK
+/// (`20260813_init.sql:609`), so the value was stored verbatim: the receipt and
+/// history read back a negative tender, and the repair report has no way to tell
+/// it from a real one.
+#[test]
+fn settlement_refuses_a_negative_tendered_amount() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "NEG-TENDER-SKU");
+    let mut sale = single_line_sale("NEG-TENDER-SKU", Some("cashier-1"));
+    sale.tendered_minor = Some(-500);
+
+    let err = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[],
+            &tender(1000),
+            "cashier-1",
+            None,
+            &[],
+            false,
+        )
+        .expect_err("a negative tender must be refused");
+
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "tendered_minor"),
+        other => panic!("expected Validation{{field: tendered_minor}}, got {other:?}"),
+    }
+
+    // Refused before any row: the sale never happened and the stock was not touched.
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sales, 0, "a refused settlement writes no sale row");
+}
