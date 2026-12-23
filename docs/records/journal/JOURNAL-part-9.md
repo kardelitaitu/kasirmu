@@ -7880,3 +7880,10 @@ SKU the payload named — so the ceiling bounded units of COFFEE while the stock
 arm now reads the recorded SKU alongside the qty and refuses disagreement, as the local door does.
 Platform-sync 523, clippy clean, `3f6475d7f`. The unverifiable-line question stays open: it is a
 policy decision, not a guard.
+
+## 2026-12-23 — round 110: the applier that trusted
+
+`SYNC-PULL-PRICE-UNVALIDATED-01`. Three other doors refuse a negative price; this one wrote it.
+Now it skips the row and warns, as its own tax-rate arm does. Core 3867, `0b706b49f` — and the size
+contract cost three `finalize()` calls and a derived count to keep a guard that is four lines long,
+which is the trade the ceiling forces and worth naming.

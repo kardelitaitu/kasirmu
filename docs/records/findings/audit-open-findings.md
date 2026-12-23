@@ -11050,3 +11050,25 @@ has NO local row is `continue`d past the quantity ceiling while its units are st
 verifiable here" from "invented". Bounding it needs a decision (reject the whole message, or credit
 nothing for unverifiable lines and let the money cap stand alone).
 
+## `SYNC-PULL-PRICE-UNVALIDATED-01` — a pulled snapshot wrote a negative shelf price (FIXED `0b706b49f`)
+
+`upsert_products` (`crates/kasirmu-core/src/sync_pull.rs:326-352`) took `price_minor` and `currency`
+straight from the snapshot. Every other door into that table refuses a negative price — the local
+product doors (`products_crud.rs:382-387`) and the sibling snapshot applier
+(`platform/sync/src/lib.rs:553-558`) both return a validation error — and `products.price_minor`
+carries no CHECK to catch what they miss.
+
+Fix: the pull now follows the convention the tax-rate arm in the same file already uses — skip the
+row, warn with the SKU and the value, and leave the local copy alone. A snapshot cannot rewrite a
+shelf price with a number no door would accept.
+
+Red: `upsert_products_skips_a_negative_price_and_keeps_the_local_copy` — a local PRICE-1 at 5000,
+a snapshot carrying `-5000` and a healthy PRICE-2; before the guard the local row became `-5000`.
+
+Verified: core lib **3867 passed**; the size contract still holds after adding the guard
+(non-db 13285 of 13286, reclaimed from three redundant `stmt.finalize()?` calls and a derived
+user count).
+
+Still open from the same audit: the snapshot reports no version, so nothing can tell a stale pull
+from a fresh one (`SYNC-PULL-STALE-CLOBBER-01`).
+
