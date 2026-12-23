@@ -213,7 +213,7 @@ pub async fn export_eod_report(state: State<'_, AppState>) -> Result<EodReport, 
 ///   the same sibling method (`…_paged`) rather than a param change.
 /// * The precedent to mirror already exists: `Store::list_sales_for_customer`
 ///   runs a real `ORDER BY created_at DESC LIMIT ?2 OFFSET ?3`
-///   (`crates/kasirmu-core/src/db/sales_crud.rs:578`).
+///   (`crates/kasirmu-core/src/db/sales_crud.rs:606`).
 ///
 /// What bounds the read TODAY is the tier's history window
 /// (`sales_history_days()`: Free 3 months, Plus 1 year, Pro 5 years), which
