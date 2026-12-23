@@ -7,6 +7,34 @@
 //! serde/debug conformance plus the static metadata mappings).
 
 use super::*;
+/// `set_feature` refuses a key the feature registry does not know, before it
+/// reaches any write. The tablet door inherits this refusal since its body
+/// moved here (2026-12-23), so this leg is the contract the delegation was
+/// accepted against — an unknown key must not read as "disabled".
+#[tokio::test]
+async fn set_feature_refuses_a_key_the_registry_does_not_know() {
+    let tb = crate::testing::TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = tb.ctx();
+
+    let err = set_feature(
+        &ctx,
+        &token,
+        SetFeatureArgs {
+            key: "not-a-real-feature".into(),
+            enabled: true,
+        },
+    )
+    .await
+    .expect_err("an unknown feature key must be refused");
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("unknown feature key"),
+        "the refusal must name the unknown key: got {message}"
+    );
+}
 
 // ── FeatureDto ───────────────────────────────────────────────
 
