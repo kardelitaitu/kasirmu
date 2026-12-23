@@ -3032,6 +3032,42 @@ fn complete_sale_deduction_rejects_negative_line_qty() {
     );
 }
 
+/// F09 (round 111): ZERO is not a quantity on the settlement door either.
+/// Before round 110 these loops tested `< 0`, so `qty: 0` reached the storage
+/// CHECK (`CHECK (qty > 0)`) and came back as a `ConstraintViolation` instead
+/// of the `Validation` the door documents. The sale must not complete and the
+/// stock must stay put.
+#[test]
+fn complete_sale_deduction_rejects_zero_line_qty() {
+    use crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product_with_stock(&conn, "COFFEE", 10);
+
+    let sale = make_single_line_sale("COFFEE", 0, 350);
+    match s.complete_sale_deduction(&sale, None, &tender(0), "cashier-1", None) {
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(field, "qty", "expected field 'qty', got '{field}'");
+            assert!(
+                message.contains("positive"),
+                "expected a positive-qty message, got: {message}"
+            );
+        }
+        other => panic!("zero qty must not complete the sale, got: {other:?}"),
+    }
+
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary \
+             WHERE item_id = (SELECT id FROM products WHERE sku = 'COFFEE') \
+             AND location_id = ?1",
+            rusqlite::params![CANONICAL_DEFAULT_LOCATION_UUID],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 10, "a zero qty must not move stock");
+}
+
 /// The resolved-shortfalls command shares the same ledger-write path.
 #[test]
 fn complete_sale_with_resolved_shortfalls_rejects_negative_line_qty() {
