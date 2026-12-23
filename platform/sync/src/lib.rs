@@ -596,9 +596,11 @@ pub(crate) fn import_snapshot(
             .prepare(
                 "INSERT INTO products (id, sku, name, price_minor, currency,
                                        category_id, barcode, created_at, updated_at,
-                                       price_updated_at, track_serial, store_id)
+                                       price_updated_at, track_serial, store_id,
+                                       brand, rack_location, notes, unit, is_active)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                         COALESCE(?8, ?11), COALESCE(?9, ?11), COALESCE(?10, ?11), ?12, ?13)
+                         COALESCE(?8, ?11), COALESCE(?9, ?11), COALESCE(?10, ?11), ?12, ?13,
+                         ?14, ?15, ?16, ?17, ?18)
                  ON CONFLICT (tenant_id, sku) DO UPDATE SET
                      name            = excluded.name,
                      price_minor     = excluded.price_minor,
@@ -608,7 +610,12 @@ pub(crate) fn import_snapshot(
                      updated_at      = COALESCE(excluded.updated_at, ?11),
                      price_updated_at = COALESCE(excluded.price_updated_at, ?11),
                      track_serial    = excluded.track_serial,
-                     store_id        = excluded.store_id",
+                     store_id        = excluded.store_id,
+                     brand           = excluded.brand,
+                     rack_location   = excluded.rack_location,
+                     notes           = excluded.notes,
+                     unit            = excluded.unit,
+                     is_active       = excluded.is_active",
             )
             .map_err(|e| SyncError::Replication(format!("prepare products: {e}")))?;
 
@@ -627,6 +634,11 @@ pub(crate) fn import_snapshot(
                 now,
                 p.track_serial as i64,
                 p.store_id.as_deref(),
+                p.brand.as_deref(),
+                p.rack_location.as_deref(),
+                p.notes.as_deref(),
+                p.unit.as_deref(),
+                p.is_active as i64,
             ])
             .map_err(|e| SyncError::Replication(format!("upsert product: {e}")))?;
             count += 1;
