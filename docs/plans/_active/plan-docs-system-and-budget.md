@@ -5,8 +5,8 @@
 
 **Status (2026-12-08):** written after owner ruling. **P0, P1, P2 and P4 are EXECUTED** (see the
 checked boxes and §8's log); P3 is scheduled by its cohort schedule (first batch 2026-12-28); P5's
-runnable chain passes end-to-end with two named host gaps. Oversized set: **14 → 2**, both blocked
-on measured grounds (machine-read citations / D2). Measurements re-derived 2026-12-08 against branch
+runnable chain passes end-to-end with two named host gaps. Oversized set: **14 → 6**, all allowlisted
+(re-measured 2026-12-23; deferrals remain subject to §6.1/D2). Measurements re-derived 2026-12-08 against branch
 `0.0.42`.
 
 | Owner decision (2026-12-07) | Ruling |
@@ -23,7 +23,7 @@ on measured grounds (machine-read citations / D2). Measurements re-derived 2026-
 |---|---|
 | **Goal** | Make "can I act on this?" answerable from the path — **and keep it answered**. The last plan (`docs/plans/_active/todo-docs-restructure.md`, done 2026-10-02) fixed the *layout*; this one fixes the *weight and the regrowth*. |
 | **Not the goal** | A prettier tree. Topic reorganisation was rejected there and stays rejected (§10 of that plan). |
-| **Measured now** | *(re-derived 2026-12-08; the round-1 baseline of 2026-12-07 was 799/164k · 110/51k · 35 md/34k with 27 token files · 10+ oversized, worst 12,920 — the root line is this campaign's work, the docs/ growth is the lanes' plus this campaign's split parts)* docs/ **852 files / 203.9k lines** · .agents/ **122 files / 50.6k lines** · root **9 md files / 4,775 lines, of which 1 token file** · **2 oversized files**, both blocked on measured grounds (**superseded 2026-12-10**: the raw find now sees 4, all allowlisted — see the 2026-12-10 entry in §8) |
+| **Measured now** | *(re-derived 2026-12-08; the round-1 baseline of 2026-12-07 was 799/164k · 110/51k · 35 md/34k with 27 token files · 10+ oversized, worst 12,920 — the root line is this campaign's work, the docs/ growth is the lanes' plus this campaign's split parts)* docs/ **852 files / 203.9k lines** · .agents/ **122 files / 50.6k lines** · root **9 md files / 4,775 lines, of which 1 token file** · **6 oversized files**, all allowlisted (re-measured 2026-12-23; derivation command in §1) |
 | **Batches** | 6 phases (P0–P5), each independently committable and revertible |
 | **Blast radius** | Enumerable below — every move is a 100% rename; no claim bytes change |
 
