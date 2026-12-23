@@ -343,10 +343,27 @@ impl Store<'_> {
             |row| row.get(0),
         )?;
 
-        let expected_cash = shift.opening_balance_minor + total_cash + receivable_cash
-            - cash_refunds
-            - total_payouts;
-        let cash_difference = closing_balance_minor - expected_cash;
+        // SHIFT-EXPECTED-CASH-OVERFLOW-01: bare operators here wrapped the expected
+        // cash NEGATIVE for a large opening float plus one cash sale (COR-29's ruling
+        // on this table family: no bare `+` on an unbounded IPC input), and the wrap
+        // surfaced as a phantom shortage rather than a refusal.
+        let overflow = || CoreError::Validation {
+            field: "expected_cash_minor",
+            message: "the shift's expected cash does not fit in i64".into(),
+        };
+        let expected_cash = shift
+            .opening_balance_minor
+            .checked_add(total_cash)
+            .and_then(|v| v.checked_add(receivable_cash))
+            .and_then(|v| v.checked_sub(cash_refunds))
+            .and_then(|v| v.checked_sub(total_payouts))
+            .ok_or_else(overflow)?;
+        let cash_difference = closing_balance_minor
+            .checked_sub(expected_cash)
+            .ok_or_else(|| CoreError::Validation {
+                field: "cash_difference_minor",
+                message: "the closing count minus the expected cash does not fit in i64".into(),
+            })?;
 
         tx.execute(
             "UPDATE shifts SET

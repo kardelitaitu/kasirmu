@@ -1174,3 +1174,44 @@ fn close_shift_refuses_a_negative_counted_balance() {
     assert!(!after.is_closed(), "the refused close left the shift open");
     assert_eq!(after.closing_balance_minor, None, "no balance was written");
 }
+
+/// SHIFT-EXPECTED-CASH-OVERFLOW-01: `close_shift` computed
+/// `opening + total_cash + receivable_cash - cash_refunds - total_payouts` with bare
+/// operators. `opening_balance_minor` is caller-supplied and only checked for
+/// non-negativity, so `i64::MAX` as the opening float plus a single cash sale
+/// wrapped the expected cash NEGATIVE — and the drawer then reported a phantom
+/// shortage/overage instead of refusing. COR-29 already ruled bare `+` on an
+/// unbounded IPC input a bug in this same table family.
+#[test]
+fn close_shift_refuses_an_expected_cash_that_would_overflow() {
+    let conn = fresh();
+    seed_user(&conn);
+    let s = store(&conn);
+
+    let shift = s.open_shift("user-1", None, i64::MAX).unwrap();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute_batch(&format!(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency, line_count, created_at, updated_at) VALUES
+         ('sale-overflow', 'user-1', 'completed', 1000, 'cash', 'USD', 1, '{now}', '{now}');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at) VALUES
+         ('pay-overflow', 'sale-overflow', 'cash', 1000, 'USD', '{now}');"
+    ))
+    .unwrap();
+
+    let err = s
+        .close_shift(&shift.id, 1000, None)
+        .expect_err("expected cash must not wrap; it must refuse");
+    assert!(
+        err.to_string().contains("expected cash"),
+        "the refusal must name the expected cash, got: {err}"
+    );
+    // And the shift must still be open, with nothing persisted.
+    let state: String = conn
+        .query_row(
+            "SELECT status FROM shifts WHERE id = ?1",
+            [&shift.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "open", "a refused close must not close the shift");
+}
