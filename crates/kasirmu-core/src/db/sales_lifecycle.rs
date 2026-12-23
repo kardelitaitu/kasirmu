@@ -151,6 +151,48 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
 }
 
 impl Store<'_> {
+    /// Log the `sale.completed` audit row for a pending→completed transition,
+    /// using the same action string, target and payload shape as the checkout
+    /// door (`sales_checkout.rs`: actor = the sale's user, `{sale_id,
+    /// total_minor, currency, line_count}`), plus a `path` marker naming which
+    /// door settled it.
+    ///
+    /// `finalize_sale` and `finalize_sale_in_tx` flip the status and award
+    /// loyalty but wrote no audit row, while the checkout door logs
+    /// `sale.completed` — so the same revenue event was audited on one path and
+    /// silent on the other, and the two paths are the only ones that can settle
+    /// a captured pending sale.
+    fn log_sale_completed_on_finalize(
+        tx: &rusqlite::Transaction<'_>,
+        sale_id: &str,
+        path: &str,
+    ) -> Result<(), CoreError> {
+        let (user_id, total_minor, currency, line_count): (Option<String>, i64, String, i64) = tx
+            .query_row(
+            "SELECT user_id, total_minor, currency, line_count FROM sales WHERE id = ?1",
+            rusqlite::params![sale_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let audit = crate::AuditEntry::new(
+            user_id.unwrap_or_default(),
+            "sale.completed",
+            Some("sale"),
+            Some(sale_id),
+            Some(
+                serde_json::json!({
+                    "sale_id": sale_id,
+                    "total_minor": total_minor,
+                    "currency": currency,
+                    "line_count": line_count,
+                    "path": path,
+                })
+                .to_string(),
+            ),
+            "success",
+        );
+        Self::log_audit_in_tx(tx, &audit)
+    }
+
     /// Transition a pending sale's status to `completed` after payment capture is successful.
     pub fn finalize_sale(&self, sale_id: &str) -> Result<(), CoreError> {
         let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
@@ -167,6 +209,7 @@ impl Store<'_> {
         // caller retries finalize.
         if changed == 1 {
             apply_customer_stats_on_completion(&tx, sale_id);
+            Self::log_sale_completed_on_finalize(&tx, sale_id, "finalize")?;
         }
         tx.commit()?;
         Ok(())
@@ -191,6 +234,7 @@ impl Store<'_> {
         // LOY-06: same atomic award inside the caller's transaction.
         if changed == 1 {
             apply_customer_stats_on_completion(tx, sale_id);
+            Self::log_sale_completed_on_finalize(tx, sale_id, "finalize_in_tx")?;
         }
         Ok(())
     }
