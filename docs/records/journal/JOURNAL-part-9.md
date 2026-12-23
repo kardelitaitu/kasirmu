@@ -8226,3 +8226,10 @@ same place checkout does), and the UI passes them through. Bridge 1662, `2afa017
 
 Same pass: an unrelated UI gate red (`featureCommentPaths`) traced to `5b1e9a826`'s KDS edit — the
 retry comment cited `:159`, the guard had moved to `:168`. Re-pointed, `237059030`.
+
+## 2026-12-24 — round 141: the free item priced at a price nobody paid
+
+`PROMO-BXGY-PRICES-AT-CATALOG-01`. A cashier's override lives in `line_total`; `unit_price` keeps the
+catalogue value, and BuyXGetY read `unit_price`. Override a reward line 1000 → 100 and the promotion
+discounted 1000 — swallowing the rest of the cart. Now priced from `line_total / qty`. Core 3888,
+`657c2994e`.

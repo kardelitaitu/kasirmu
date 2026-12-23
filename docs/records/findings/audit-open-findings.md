@@ -12044,10 +12044,12 @@ OPEN, same audit thread (`preview-differ`), not fixed:
   after; mutation reproduces 1000). Verified: bridge **1662**, UI sales **104**, full UI **13612**.
 - **PLUGIN-CART-DISCOUNT-CHECKOUT-ONLY-01** — `drain_pending_discounts` runs only at checkout
   (`pos/checkout.rs:750-845`), and it is destructive, so the preview can never observe it.
-- **OVERRIDE-PRICE-PREVIEW-BASE-01** — `Sale::from_cart` copies the ORIGINAL `unit_price` and only
-  `line_total` honours an override (`foundation/src/sales.rs:196-201`); BuyXGetY prices its reward
-  from `unit_price` (`promotion_engine.rs:198`), so an override line previews at one reward and
-  charges another.
+- **`PROMO-BXGY-PRICES-AT-CATALOG-01` — FIXED `657c2994e`.** `Sale::from_cart` copies the ORIGINAL
+  `unit_price` and only `line_total` honours an override (`foundation/src/sales.rs:196-201`); BuyXGetY
+  priced its reward from `unit_price` (`promotion_engine.rs:198`), so an overridden reward line was
+  discounted at a price the shop never charged — and a large enough gap swallowed the OTHER lines the
+  customer still owed. The reward now prices from `line_total / qty`. Red:
+  `bxgy_prices_the_reward_at_the_price_actually_charged` (1000 before, 100 after). Core **3888**.
 
 
 ## CLI-NEGATIVE-NUMERIC-ARG-01 — negative values for `--min-difference`, `--limit` and product `price` were rejected by clap as unknown flags (FIXED 2026-12-24)
