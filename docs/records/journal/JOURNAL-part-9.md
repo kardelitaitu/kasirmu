@@ -8276,3 +8276,11 @@ dish was still being cooked. Now compared against the goods value. Core 3890, `1
 the refund; the sync applier replayed every other refund effect but not that one, so the peer terminal
 went on charging the customer for returned goods. The applier now mirrors the reduction (and the
 credit-tender stamp when the debt closes). platform-sync 545, `6ddff20fa`.
+
+## 2026-12-24 — round 147: the branch that could not be reached
+
+`KDS-FULL-RETURN-UNREACHABLE-ON-DISCOUNT-01`. Round 145's fix compared refunds with the goods value,
+but the money cap admits only what the customer PAID — so on a discounted cart a complete return never
+reached it and the kitchen kept cooking food that had all come back. Full return is now a quantity
+question (every line's units refunded), with the money comparison kept only for line-less legacy sales.
+Both directions pinned. Core 3891, `8f110e9cd`.
