@@ -207,13 +207,13 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
                 "seed-demo needs a slice: pass --retail, --restaurant or --all (a bare seed-demo selected nothing, yet it still migrated the database and wrote the demo opening-stock ledger before reporting success). Nothing was created, migrated or written."
             );
         }
-        // CLI-SEED-DEMO-ZERO-DAYS-01: same pre-open guard for `--days 0` —
-        // the refusal in `run_seed_demo` is too late to stop `open_db` from
-        // creating a 4 KiB ghost store at the --db path.
-        Command::SeedDemo(args) if args.days == 0 => {
-            anyhow::bail!(
-                "seed-demo --days must be at least 1 (0 would seed products but no sales history). Nothing was created, migrated or written."
-            );
+        // CLI-SEED-DEMO-ZERO-DAYS-01 + CLI-SEED-DEMO-DAYS-OVERFLOW-01: validate
+        // the history window BEFORE opening so `--days 0` or a huge `--days`
+        // creates neither the database nor its WAL sidecars. `run_seed_demo`
+        // keeps the same check as a second line of defence for direct callers.
+        Command::SeedDemo(args) if crate::seed_demo::validate_seed_days(args.days).is_err() => {
+            crate::seed_demo::validate_seed_days(args.days)?;
+            unreachable!("guard matched an invalid day count")
         }
         // CLI-RESTORE-GHOST-DB-01: restore legitimately provisions the
         // destination database, but only for a VALID backup. `open_db` ran

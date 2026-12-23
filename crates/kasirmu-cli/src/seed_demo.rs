@@ -19,6 +19,17 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::cli::SeedDemoArgs;
 
+/// Largest history window `seed-demo` accepts, in days (ten years).
+///
+/// CLI-SEED-DEMO-DAYS-OVERFLOW-01: `--days` is a `u32` and the sales loop
+/// subtracts `day_offset` days from `Utc::now()` with chrono's panicking
+/// `Duration::days` (`DateTime - TimeDelta` overflowed for
+/// `--days 4000000000`), and even a value that does not overflow still asks
+/// the seeder to write up to ~85 sales PER DAY. Ten years is already far more
+/// history than any report demo needs; anything above it is a typo and is
+/// refused before the database is opened or written to.
+pub const SEED_DEMO_MAX_DAYS: u32 = 3650;
+
 /// Resolve the payment method for a retail sale from a 0..100 roll.
 ///
 /// Mirrors the distribution seeded by `seed_retail`: 45% cash, 30% QRIS,
@@ -73,6 +84,26 @@ fn demo_tender_rows(payment_method: &str, total_minor: i64) -> Vec<(&'static str
     }
 }
 
+/// Validate the `--days` history window before any database is opened.
+///
+/// The single source of truth for both guards — the pre-open guard in
+/// `commands::open_for_command` (so a refused run creates no file) and
+/// `run_seed_demo` (second line of defence for direct callers). Returns an
+/// error naming the bound and saying nothing was created.
+pub fn validate_seed_days(days: u32) -> Result<()> {
+    if days == 0 {
+        anyhow::bail!(
+            "seed-demo --days must be at least 1 (0 would seed products but no sales history). Nothing was created, migrated or written."
+        );
+    }
+    if days > SEED_DEMO_MAX_DAYS {
+        anyhow::bail!(
+            "seed-demo --days must be at most {SEED_DEMO_MAX_DAYS} (ten years); {days} would overflow the date arithmetic and write an unusable history. Nothing was created, migrated or written."
+        );
+    }
+    Ok(())
+}
+
 /// True when a directory entry is a per-store database file.
 ///
 /// Matches `store-*.sqlite` but excludes WAL/SHM/journal siblings that
@@ -103,17 +134,12 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
         );
     }
 
-    // CLI-SEED-DEMO-ZERO-DAYS-01: `--days 0` is accepted by clap (u32) and the
-    // sales loop `0..days` is empty, so the command seeded 35 products and 35
-    // inventory rows but zero sales, printed "0 sales over 0 days", and exited
-    // 0 — a "demo store" with nothing to demo. The history window is a
-    // required positive count, not optional; refuse before touching the
-    // database so the run leaves nothing behind.
-    if args.days == 0 {
-        anyhow::bail!(
-            "seed-demo --days must be at least 1 (0 would seed products but no sales history). Nothing was read, migrated or written."
-        );
-    }
+    // CLI-SEED-DEMO-ZERO-DAYS-01 + CLI-SEED-DEMO-DAYS-OVERFLOW-01: validate
+    // the history window before touching the database. `--days 0` seeds
+    // products with no sales; a huge `--days` panics inside chrono's
+    // `Duration` subtraction (or writes a multi-gigabyte history). Both are
+    // refused with nothing read, migrated or written.
+    validate_seed_days(args.days)?;
 
     // Disable FK checks during bulk seeding for performance and to avoid
     // ordering issues. Demo data is self-consistent; FKs will be checked

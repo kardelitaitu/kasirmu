@@ -8070,3 +8070,12 @@ Pinned the cost-snapshot promise with two tests (`editing_a_product_cost_does_no
 `deleting_a_product_does_not_erase_a_sold_lines_margin`) — both green, `8ac4def60`. Recorded the three
 remaining menu-engineering residuals (unknown cost reads as zero, one cross-currency median, refunds
 never netted) as OPEN display decisions rather than silently reshaping the screen.
+
+## 2026-12-23 — round 25: an unbounded --days panicked inside chrono
+
+`CLI-SEED-DEMO-DAYS-OVERFLOW-01`. `seed-demo --days 4000000000` was accepted by clap and died with
+`DateTime - TimeDelta` overflow after migrating the file (exit 101); `--days 3650` wrote 120,050
+sales into a 203 MB database with no bound. Added `SEED_DEMO_MAX_DAYS = 3650` and
+`validate_seed_days`, shared by the pre-open guard and `run_seed_demo`; clap help says `1..=3650`.
+RED→GREEN tests in `seed_demo_tests.rs` and `commands_tests.rs`; CLI lib 244 passed; fmt + clippy
+clean; binary probes clean.

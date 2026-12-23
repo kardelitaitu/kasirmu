@@ -1176,6 +1176,36 @@ fn seed_demo_with_zero_days_refuses_before_opening_a_database() {
     }
 }
 
+/// CLI-SEED-DEMO-DAYS-OVERFLOW-01: a `--days` above the cap is refused before
+/// the database is opened, so a mistyped --db creates no file and no sidecars
+/// (the old run migrated the file and then panicked in chrono).
+#[test]
+fn seed_demo_with_an_overflowing_days_window_refuses_before_opening_a_database() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-seed-hugedays");
+    let path = dir.path().join("ghost.db");
+    let command = Command::SeedDemo(SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 4_000_000_000,
+    });
+    let err = match super::open_for_command(&command, path.to_str().unwrap()) {
+        Ok(_) => panic!("seed-demo --days 4000000000 must refuse"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().contains("--days must be at most"),
+        "names the cap: {err}"
+    );
+    assert!(!path.exists(), "no database file may be created");
+    for sidecar in ["ghost.db-wal", "ghost.db-shm"] {
+        assert!(
+            !dir.path().join(sidecar).exists(),
+            "no {sidecar} may be created"
+        );
+    }
+}
+
 /// A read/inspection lane pointed at a path that does not exist must refuse
 /// BEFORE opening anything: `open_db` would create a ghost database (and its
 /// sidecars), and the very next statement would report "no such table" about

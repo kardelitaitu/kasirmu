@@ -781,3 +781,50 @@ fn seeded_per_store_database_carries_the_opening_stock_ledger() {
         "the per-store variance report must be clean over real pairs: {variance:?}"
     );
 }
+
+/* ── CLI-SEED-DEMO-DAYS-OVERFLOW-01: an unbounded --days panicked in chrono ── */
+
+/// `--days 4000000000` is accepted by clap (u32) and `seed_retail` computed
+/// `Utc::now() - Duration::days(day_offset)` with chrono's panicking
+/// subtraction: the process aborted with "`DateTime - TimeDelta` overflowed"
+/// AFTER migrating the database and writing the reference rows, leaving the
+/// store half-seeded and the command exiting 101. The window is now bounded
+/// before anything is touched.
+#[test]
+fn seed_demo_refuses_a_days_window_that_would_overflow_and_writes_nothing() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("huge-days.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 4_000_000_000,
+    };
+
+    let err = run_seed_demo(&conn, &args).expect_err("an overflowing --days must be refused");
+    assert!(
+        err.to_string().contains("--days must be at most"),
+        "unexpected message: {err}"
+    );
+
+    let products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(products, 0, "nothing may be seeded when days is refused");
+    assert_eq!(sales, 0);
+}
+
+#[test]
+fn seed_days_validation_bounds_the_window_at_both_ends() {
+    assert!(validate_seed_days(0).is_err());
+    assert!(validate_seed_days(1).is_ok());
+    assert!(validate_seed_days(SEED_DEMO_MAX_DAYS).is_ok());
+    assert!(validate_seed_days(SEED_DEMO_MAX_DAYS + 1).is_err());
+    let err = validate_seed_days(u32::MAX).expect_err("u32::MAX must be refused");
+    assert!(err.to_string().contains("3650"), "names the cap: {err}");
+}

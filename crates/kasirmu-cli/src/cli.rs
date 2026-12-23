@@ -128,7 +128,7 @@ pub struct SeedDemoArgs {
     /// Seed both retail and restaurant data.
     #[arg(long)]
     pub all: bool,
-    /// Number of days of history to generate (default: 90).
+    /// Number of days of history to generate (default: 90; 1..=3650).
     #[arg(long, default_value = "90")]
     pub days: u32,
 }

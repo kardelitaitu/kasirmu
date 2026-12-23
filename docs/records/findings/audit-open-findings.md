@@ -11732,3 +11732,34 @@ changes what the screen shows, so they are recorded rather than patched silently
    REP-04); menu engineering has no such column. Repair = either a refund column or netting, both
    struct + UI changes.
 
+
+## `CLI-SEED-DEMO-DAYS-OVERFLOW-01` — `seed-demo --days` had no upper bound and panicked inside chrono (FIXED 2026-12-23)
+
+**Defect.** `SeedDemoArgs.days` is a `u32` accepted by clap with no range, and both
+`seed_retail` (`crates/kasirmu-cli/src/seed_demo.rs:634`) and `seed_restaurant` (:870) computed
+`Utc::now() - chrono::Duration::days(day_offset as i64)` with chrono's panicking subtraction.
+
+**Reproduced.** `kasir --db /tmp/r25/p.db seed-demo --retail --days 4000000000` printed the slice
+progress, then panicked: ``thread 'main' panicked at crates/kasirmu-cli/src/seed_demo.rs:634:20:
+`DateTime - TimeDelta` overflowed`` (exit 101). Because the panic fires after `open_db` migrated the
+file, the run left a 2.1 MiB migrated database (plus `p.pre-migration.bak`) behind — the command is
+not atomic across the boundary, so the file existed even though nothing was seeded. A merely large
+window (`--days 100000`) does not overflow but writes tens of thousands of sales with no refusal:
+measured 120,050 sales and a 203,001,856-byte database for `--days 3650`, and the seeder has no
+upper bound at all.
+
+**Fix.** New `pub const SEED_DEMO_MAX_DAYS: u32 = 3650` (ten years) and
+`pub fn validate_seed_days(days: u32) -> Result<()>` in `crates/kasirmu-cli/src/seed_demo.rs`; the
+`run_seed_demo` guard calls it and `commands::open_for_command` uses the same function BEFORE
+`open_db`, exactly like the existing `--days 0` guard, so a refused `--days` creates no file and no
+sidecars. Message: `seed-demo --days must be at most 3650 (ten years); <n> would overflow the date
+arithmetic and write an unusable history. Nothing was created, migrated or written.` The clap help
+now reads `(default: 90; 1..=3650)`.
+
+**Proof.** Tests `seed_demo_refuses_a_days_window_that_would_overflow_and_writes_nothing` and
+`seed_days_validation_bounds_the_window_at_both_ends` (`crates/kasirmu-cli/src/seed_demo_tests.rs`),
+plus `seed_demo_with_an_overflowing_days_window_refuses_before_opening_a_database`
+(`crates/kasirmu-cli/src/commands_tests.rs`, asserts no `.db`/`-wal`/`-shm`). Binary:
+`--days 4000000000` → exit 1 with the message and an empty `/tmp/r25`; `--days 3650` completes with
+120,050 sales spanning 2016-12-26..2026-12-23; `--days 0` still refuses. `cargo test -p kasirmu-cli
+--lib` → **244 passed**; fmt + clippy `--all-targets -- -D warnings` clean.
