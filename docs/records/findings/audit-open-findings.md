@@ -12378,3 +12378,32 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   integration `category_breakdown_nets_refunded_units`, `inventory_trend_nets_refunded_units`;
   mutation — gross sums restored — reads 3,000/2,000 and 3/2. Integration reports 4 green.
 
+
+## 2026-12-24 — a staged gift card was redeemed against the next sale
+
+- **`GIFT-CARD-STALE-APPLIED-01`** — **closed**. `PaymentModal.tsx` stages a gift card with
+  `setGiftCardApplied({ cardNumber, amountMinor })` and the two post-commit redeem blocks (direct
+  `complete()` and the gateway path) key on `if (giftCardApplied)` alone — never on
+  `method === 'gift_card'`. Nothing cleared the staged card when the cashier switched tender, so
+  after an Apply on the Gift Card tab a switch to Cash left the card armed: the next cash sale's
+  post-commit block called `redeem_gift_card_scoped(sessionToken, cardNumber, amountMinor,
+  cartCurrency, saleResult.saleId)` against that unrelated sale, debiting the card for money the
+  customer did not pay on it. The applied amount was also written into `tendered` (the cash box),
+  so the switch carried it over as the cash tendered. Fix: an effect on `method` clears
+  `giftCardApplied` and `tendered` the moment the method leaves `gift_card`. Red
+  `does not redeem the card against a later cash sale after switching method` in
+  `ui/src/__tests__/PaymentModalSaleFlow.test.tsx` (failed with one `redeem_gift_card_scoped`
+  call before the fix); suite 76/76, eslint + tsc clean.
+
+## 2026-12-24 — the exported CSVs dropped the one column that made their figures readable
+
+- **`EXPORT-CSV-DROPS-CURRENCY-01`** — **closed** in `129a9cd0a`. The analytics bundle export writes
+  three files whose SQL groups by currency (REP-06: one row per category/heatmap cell/product AND
+  currency) — `top_products.csv`, `hourly_heatmap.csv`, `category_breakdown.csv` — and none wrote a
+  `currency` cell, while the three revenue CSVs written beside them did. Every exported row was
+  therefore an unlabelled minor-unit figure: a business trading in two currencies could not tell a
+  5,000 USD row from a 5,000 IDR row, and the percentage column of the category file normalizes
+  *within* a currency, so two "100%" rows read as one impossible total. `currency` is now the first
+  cell of each header and row. Pin `csv_export_top_products_lead_with_currency` (USD 5000 and IDR
+  5000 rows); export suite 162 green.
+

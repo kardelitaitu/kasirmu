@@ -8524,3 +8524,30 @@ Added test module wire-up to `sync_auth.rs` for proper test discovery.
 - `request_token`, `fetch_tenant_plan`, `register_terminal` have no unit tests (require mocking HTTP client)
 - Token refresh flow (`request_refresh_token` → `persist_refreshed_api_key`) needs end-to-end test
 - Admin key environment variable reading (`admin_key_from_env`) not tested (requires unsafe code)
+
+## 2026-12-24 — a staged gift card was redeemed against the next sale
+
+**Problem:** `PaymentModal.tsx` stages a gift card with `setGiftCardApplied` and both post-commit
+redeem blocks key on `if (giftCardApplied)` alone, not on `method === 'gift_card'`. Switching to
+cash after an Apply left the card armed, so the next cash sale redeemed the gift card against its
+own `saleId`; the applied amount also stayed in `tendered`, the cash box.
+
+**Solution:** an effect on `method` clears `giftCardApplied` and `tendered` the moment the method
+leaves `gift_card`. No change to the redeem blocks — a staged card can now exist only while the
+gift-card tender is selected.
+
+**Commits:** fix(ui) + test(ui) + docs(ledgers) for `GIFT-CARD-STALE-APPLIED-01`.
+
+**Test counts:** `PaymentModalSaleFlow.test.tsx` 76/76; eslint clean; tsc clean.
+
+**Remaining risks / follow-ups:** the redeem blocks still trust `giftCardApplied` without checking
+the method; if a future path can set a method directly on completion the guard should be repeated
+there. None found today.
+
+## 2026-12-24 — round 159: delegated, then verified
+
+`EXPORT-CSV-DROPS-CURRENCY-01` closed in `129a9cd0a`. I briefed a cheaper subagent with the exact
+three headers, the struct-field check and the verification commands, then reviewed its diff line by
+line and re-ran the export suite myself before committing — the delegation saved model cycles, not
+scrutiny. Its report was accurate (three headers, three row cells, one test), and it correctly
+refused to invent a `currency` field on a struct that lacked one.
