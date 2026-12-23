@@ -8860,3 +8860,11 @@ promised the customer the discount, and the refusal lands at checkout — after 
 shape: the backend validated, the UI duplicated *part* of the validation (value bound, min order) and
 stopped, which is worse than duplicating none — the duplication implied completeness.
 
+## 2026-12-24 — round 167: two doors, one predicate, written twice
+
+Same shape as the write-off pair, one layer down: a rule learned on one door (a 0-worth application
+does not claim the slot) was written into that door's SQL only, and the sibling door fifty lines away
+still counted every row. Checking the expiry race first was worth doing — it turned out closed, the
+engine prices at settlement with a passed-in `now` — but the race question led straight to the door
+that reads `promotion_applications`.
+

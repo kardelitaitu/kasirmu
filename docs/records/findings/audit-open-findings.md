@@ -12630,3 +12630,17 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — a zero-worth application refused the real discount at settlement
+
+- **`PROMO-ZERO-ROW-BLOCKS-CHECKOUT-01`** — **closed**. The apply door learned that a 0-worth
+  application is history, not a claim on the once-per-sale slot
+  (`PROMO-ZERO-APPLICATION-CONSUMES-SLOT-01`, `promotions.rs:346-357`, pinned by
+  `a_zero_application_does_not_block_a_later_valid_one`). The checkout door's duplicate probe
+  (`persist_checkout_applications`, `:554-559`) counted ANY row for the promotion — so a sale that had
+  once recorded a 0-worth application (cart below `min_qty`/`min_order_minor`) refused the genuine
+  discount at settlement with "promotion already applied to this sale". The customer paid full price
+  while the promotion list still showed it applied to the sale. Both doors now share the same
+  predicate (`AND discount_minor > 0`). Pins: `a_zero_row_does_not_block_the_checkout_door` (red:
+  Validation "promotion already applied"; green: 150 recorded) and `a_real_row_is_still_single_use_at_checkout`
+  (a second real application is still refused). Promotions suite 44 green.
+
