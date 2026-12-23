@@ -8269,3 +8269,10 @@ already paid), recomputes the status, and settles the credit tender when the deb
 `KDS-FULL-REFUND-USES-DISCOUNTED-TOTAL-01`. Full-refund detection compared refunds with the DISCOUNTED
 total, so on a 50%-off cart returning one line of two reached it and cancelled the ticket while the other
 dish was still being cooked. Now compared against the goods value. Core 3890, `1b08519e2`.
+
+## 2026-12-24 — round 146: the fix that stopped at the network boundary
+
+`REFUND-SYNC-OMITS-RECEIVABLE-REDUCTION-01`. Round 144 shrank the kasbon on the terminal that recorded
+the refund; the sync applier replayed every other refund effect but not that one, so the peer terminal
+went on charging the customer for returned goods. The applier now mirrors the reduction (and the
+credit-tender stamp when the debt closes). platform-sync 545, `6ddff20fa`.
