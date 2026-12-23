@@ -555,6 +555,18 @@ retryCurrencyLoad,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, total.currency, selectedCustomerProp]);
 
+  // A staged gift card belongs to the gift-card tender only. Both post-commit
+  // redeem blocks key on `giftCardApplied` alone, so switching to cash (or any
+  // other method) after an Apply used to leave the card armed and redeem it
+  // against the next sale. The applied amount also sat in `tendered` — the
+  // cash box — so clear both the moment the method leaves `gift_card`.
+  useEffect(() => {
+    if (method !== 'gift_card') {
+      setGiftCardApplied(null);
+      setTendered('');
+    }
+  }, [method]);
+
   useEffect(() => {
     if (!showCustomerSearch) return;
     if (!sessionToken) {
