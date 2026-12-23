@@ -46,6 +46,12 @@ fn normalise_barcode(barcode: Option<&str>) -> Option<String> {
 /// (`SQLITE_CONSTRAINT_FOREIGNKEY`). Spelled out rather than imported so the
 /// check reads the same in every crate that needs it (CATFK-01).
 const SQLITE_CONSTRAINT_FOREIGNKEY: i32 = 787;
+
+/// SQLite extended result code for a UNIQUE violation
+/// (`SQLITE_CONSTRAINT_UNIQUE`). The update path maps a duplicate barcode to
+/// the same `Conflict { entity: "product", field: "sku or barcode" }` the
+/// create path already returns (COR-UPDATE-BARCODE-CONFLICT-01).
+const SQLITE_CONSTRAINT_UNIQUE: i32 = 2067;
 impl Store<'_> {
     /// List all products, ordered by name, with category and stock.
     ///
@@ -788,6 +794,16 @@ impl Store<'_> {
                 return Err(CoreError::Validation {
                     field: "category_id",
                     message: "no category exists with that id".into(),
+                });
+            }
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::ConstraintViolation
+                    && e.extended_code == SQLITE_CONSTRAINT_UNIQUE =>
+            {
+                tx.rollback()?;
+                return Err(CoreError::Conflict {
+                    entity: "product",
+                    field: "sku or barcode",
                 });
             }
             Err(e) => return Err(e.into()),

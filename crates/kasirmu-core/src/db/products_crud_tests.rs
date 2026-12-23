@@ -322,3 +322,45 @@ fn attach_images_chunks_across_batch_size_without_overflow() {
     assert_eq!(p255.images.len(), 1);
     assert_eq!(p255.images[0].hash, "hash-val");
 }
+
+// ── COR-UPDATE-BARCODE-CONFLICT-01: `create_product` maps a duplicate
+//    barcode to `CoreError::Conflict { field: "sku or barcode" }`, but
+//    `update_product` let the SQLite UNIQUE violation escape as `CoreError::Db`
+//    ("database error: UNIQUE constraint failed: products.barcode") — the CLI
+//    printed the raw storage error instead of the product conflict.
+#[test]
+fn update_product_maps_a_duplicate_barcode_to_conflict() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, barcode, created_at, updated_at, price_updated_at) VALUES
+            ('p1', 'SKU-A', 'A', 100, 'USD', 'BAR-1', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p2', 'SKU-B', 'B', 100, 'USD', NULL, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    let err = store
+        .update_product("SKU-B", "B", price(200), None, Some("BAR-1"), None, None)
+        .expect_err("a duplicate barcode must be refused");
+    assert!(
+        matches!(
+            err,
+            CoreError::Conflict {
+                entity: "product",
+                field: "sku or barcode"
+            }
+        ),
+        "expected Conflict(product, sku or barcode), got: {err:?}"
+    );
+
+    // The refused row keeps its old price and barcode.
+    let (price_minor, barcode): (i64, Option<String>) = conn
+        .query_row(
+            "SELECT price_minor, barcode FROM products WHERE sku = 'SKU-B'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(price_minor, 100);
+    assert_eq!(barcode, None);
+}
