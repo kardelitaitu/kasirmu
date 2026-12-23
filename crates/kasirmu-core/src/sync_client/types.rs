@@ -151,16 +151,6 @@ fn classify_401(body: &str) -> SyncHttpError {
     }
 }
 
-/// Classify a non-2xx HTTP status into a typed [`SyncHttpError`]
-/// (ADR sync-auth-hardening P4 + ADR sync-plan-gating).
-///
-/// Used by both `send_items_to_server` and `fetch_snapshot_from_server` so
-/// the push and pull paths agree on 401/403 semantics:
-///
-/// - `401` → `AuthExpired` / `AuthInvalid` (refresh only on expiry).
-/// - `403` + `plan_required` → `PlanRequired` (terminal — no refresh,
-///   no retry, no quarantine).
-/// - anything else → `Server { status, body }`.
 /// Consume a non-2xx response into its classified transport error.
 ///
 /// Reads the body once (`text()` consumes the response) and delegates to
@@ -176,6 +166,16 @@ pub(crate) async fn ensure_http_success(
     Err(classify_http_status(status.as_u16(), &body))
 }
 
+/// Classify a non-2xx HTTP status into a typed [`SyncHttpError`]
+/// (ADR sync-auth-hardening P4 + ADR sync-plan-gating).
+///
+/// Used by both `send_items_to_server` and `fetch_snapshot_from_server` so
+/// the push and pull paths agree on 401/403 semantics:
+///
+/// - `401` → `AuthExpired` / `AuthInvalid` (refresh only on expiry).
+/// - `403` + `plan_required` → `PlanRequired` (terminal — no refresh,
+///   no retry, no quarantine).
+/// - anything else → `Server { status, body }`.
 pub(crate) fn classify_http_status(status: u16, body: &str) -> SyncHttpError {
     if status == reqwest::StatusCode::UNAUTHORIZED.as_u16() {
         classify_401(body)
