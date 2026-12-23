@@ -94,4 +94,49 @@ describe('EdcTerminalsCard — the add-terminal form', () => {
 
     release?.();
   });
+
+  it('still saves after a submit that failed validation', async () => {
+    // handleSubmit latched submittingRef BEFORE the empty-name / empty-address
+    // validation returns, so one rejected submit left the ref true forever and
+    // the button (and Enter) stayed dead for the rest of the mount.
+    mockList.mockResolvedValue([]);
+    mockCreate.mockResolvedValue({});
+
+    renderWithProviders(
+      <ToastProvider>
+        <EdcTerminalsCard />
+      </ToastProvider>,
+      settingsFtl,
+      sharedFtl,
+    );
+
+    await waitFor(() => expect(document.querySelector('.edc-terminals-card')).not.toBeNull());
+    const addBtn = await waitFor(() => {
+      const b = Array.from(document.querySelectorAll('button'))
+        .find((el) => /add|new terminal/i.test(el.textContent ?? ''));
+      expect(b, 'the add-terminal control was not found').toBeDefined();
+      return b as HTMLElement;
+    });
+    fireEvent.click(addBtn);
+
+    const form = (await waitFor(() => {
+      const f = document.querySelector('.edc-form');
+      expect(f, 'the add-terminal modal did not open').not.toBeNull();
+      return f as HTMLFormElement;
+    }));
+
+    // Submit with the name still empty -> validation error, no IPC.
+    fireEvent.submit(form);
+    await waitFor(() => expect(document.querySelector('.edc-form-error')?.textContent).toBeTruthy());
+    expect(mockCreate).not.toHaveBeenCalled();
+
+    // Fill the required fields and submit again — this must reach the API.
+    const nameInput = document.querySelector('#edc-name') as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: 'Terminal B' } });
+    const addrInput = document.querySelector('#edc-address') as HTMLInputElement;
+    fireEvent.change(addrInput, { target: { value: 'tcp://10.0.0.5:9100' } });
+    fireEvent.submit(form);
+
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+  });
 });
