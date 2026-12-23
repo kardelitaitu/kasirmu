@@ -12303,3 +12303,16 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
 ## 2026-12-24 — a failed table auto-create left the floor plan silently wrong
 
 - **`TABLE-AUTO-CREATE-SILENT-FAIL-01`** — **closed**. `PaymentModal.tsx` has two copies of the dine-in table-claim block (`settleGatewaySale` and `complete`). When the typed table number matched no existing table it tried `create_table_scoped`; a rejection was caught and only `console.warn`-ed, leaving `match` null so `assign_table_order_scoped` never ran and no toast was shown. Staff hold `tables:assign` but not `tables:create` (`rbac_presets.rs`), and `create_table_scoped` refuses with PermissionDenied (`crates/kasirmu-bridge/src/tables.rs:73`), so a Staff cashier typing an unregistered table number completed the sale with the floor plan still showing the table AVAILABLE and zero operator signal. The inner catch now rethrows into the outer catch, which toasts `payment-toast-table-assign-failed` (the existing "table was not marked occupied — re-assign it on the floor plan" warning). Reds `TELLS THE CASHIER when auto-creating the table fails on the cash path` and `... on the gateway settle path too` in `ui/src/__tests__/PaymentModalSaleFlow.test.tsx` (both failed with the alert area empty before the fix). PaymentModalSaleFlow 74/74; eslint + tsc clean on both files.
+
+## 2026-12-24 — the credit ceiling added a debt in another currency to the sale's own
+
+- **`CREDIT-CEILING-SUMS-CURRENCIES-01`** — **closed** in `2efdb4355`. `complete_sale`'s ceiling
+  check compared `credit_requested` (denominated in the SALE's currency) against
+  `SUM(payments.amount_minor)` with **no currency predicate**, so unsettled credit in any currency
+  consumed the ceiling. Measured: a 40,000 **IDR** debt blocked a 20,000 **USD** credit sale against a
+  50,000 ceiling — "outstanding balance 40000 + attempted credit 20000 exceeds ceiling 50000", minor
+  units of two currencies added together. The sum now filters `p.currency = <sale currency>`, so
+  like is compared with like; a foreign-currency debt stays visible to a foreign-currency sale and
+  invisible to this one, which is the honest single-denomination reading of a single-figure ceiling.
+  Red `the_credit_ceiling_does_not_add_a_debt_in_another_currency`; credit family 23 green.
+

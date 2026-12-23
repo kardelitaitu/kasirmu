@@ -8397,3 +8397,12 @@ cannot be reached is still a defect, but one that cannot be called is worth dele
 ## 2026-12-24 — round 156: a denied table auto-create was swallowed, floor plan stayed AVAILABLE
 
 `TABLE-AUTO-CREATE-SILENT-FAIL-01` closed. Both table-claim copies in `PaymentModal.tsx` (cash and gateway paths) caught a rejected `create_table_scoped` into a console.warn only; `match` stayed null, no assignment ran, no toast appeared. With the Staff preset (tables:assign without tables:create) and `tables.rs:73` enforcing TABLES_CREATE, a Staff cashier typing an unregistered table number completed the sale and left the floor plan claiming the table is free. The inner catch now rethrows into the outer catch, which shows `payment-toast-table-assign-failed`. Two new Red tests in `PaymentModalSaleFlow.test.tsx` (cash + gateway); suite 74/74, eslint/tsc clean.
+
+## 2026-12-24 — round 156: the ceiling could not add like with like
+
+`CREDIT-CEILING-SUMS-CURRENCIES-01` closed in `2efdb4355`. The ceiling query summed every unsettled
+credit payment regardless of currency and compared it with the requested amount in the sale's currency.
+Measured: 40,000 IDR blocked a 20,000 USD sale against a 50,000 ceiling. `credit_requested` was already
+per-currency; the sum was the half that was not. Two refutations before this one: `apply_payment`'s CAS
+carries a balance predicate, and `record_receivable_payment` already stamps the credit settlement —
+the two payment doors do agree.
