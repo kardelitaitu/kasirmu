@@ -7508,3 +7508,14 @@ Core 3842, bridge 1646. Commit `c429ec74b`.
 `credit.max_limit` as `0`, and `0` is what the checkout treats as "no limit" — a corrupt row
 removed the ceiling. Policy getters now refuse unreadable values (absent still means `0`).
 Core 3843, platform-core 4. Commit `84e0a8c79`.
+
+## 2026-12-23 — round 82: a 0-worth application blocked the real one
+
+`PROMO-ZERO-APPLICATION-CONSUMES-SLOT-01`. A cart that does not qualify yet still recorded an
+application (0 minor), and the duplicate guard counted it — so the later valid application was
+refused and the discount was lost. The guard now counts only rows that moved the total. Core
+3844. Commit `a90b96260`.
+
+Note for the tree: `.git/index.lock` was held for ~4 minutes by another session's commit
+(a 34-path docs commit running the pre-commit gates). Waited for it rather than removing it;
+the next commit then went through cleanly.

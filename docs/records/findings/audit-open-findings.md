@@ -9456,6 +9456,23 @@ role that grants `staff:read` + `staff:read_identity`, corrupts the stored blob,
 refusal AND that the user keeps the role they had (red before: the assignment succeeded). The
 sibling `assign_role_guarded_denies_incomplete_profile` still passes. Full core lib **3840 passed**.
 
+## `PROMO-ZERO-APPLICATION-CONSUMES-SLOT-01` — a promotion the cart did not qualify for blocked its own retry (FIXED `a90b96260`)
+
+`apply_promotion_to_sale` records a 0-worth application when the cart does not satisfy the
+promotion yet (below `min_qty`, below `min_order_minor`, wrong category) — deliberate, and
+pinned by `apply_zero_discount_records_row_without_changing_total`. The duplicate guard then
+counted that row, so the LATER, valid application failed with "promotion already applied to
+this sale" and the customer lost the discount for the life of the sale. A 0 row records that
+the promotion was evaluated; it must not claim the once-per-sale slot.
+
+Fix: the duplicate check counts `AND discount_minor > 0`. Zero rows stay on the sale as
+history; only a discount that moved the total blocks a second application.
+
+Evidence: `a_zero_application_does_not_block_a_later_valid_one` — first call records 0 and
+leaves the total at 1150, then the shop lowers `min_qty`, and the second call discounts
+(with the old guard it fails "already applied"). Mutation-checked by deleting the predicate.
+Promotions family 41 passed; core lib **3844 passed**.
+
 ## `CREDIT-LIMIT-UNREADABLE-MEANS-UNLIMITED-01` — a corrupt limit lifted the ceiling (FIXED `84e0a8c79`)
 
 `platform/core/src/settings/typed.rs::get_credit_max_limit` parsed the stored value with
