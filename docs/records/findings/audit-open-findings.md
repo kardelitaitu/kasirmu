@@ -12284,3 +12284,15 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   `finalize_accrues_only_what_the_customer_actually_paid` (1000 vs 600) and
   `finalize_scales_refunds_onto_the_base_currency_basis` (9,000). Finalize suite 11, loyalty 63.
 
+## 2026-12-24 — two latent cross-currency summers, removed rather than left as traps
+
+- **`RECEIVABLE-CROSS-CURRENCY-TOTAL-01`** — **closed** in `27fc648b1`. `outstanding_receivable_total`
+  and `customer_outstanding_total` each returned a single `i64` from
+  `SUM(amount_minor - paid_minor)` with no `GROUP BY currency`, so a tenant or customer holding a USD
+  and an IDR receivable was reported as one number — minor units of different currencies added
+  together. Neither had a production caller (only tests), and the bridge had already moved to
+  `customer_outstanding_totals_by_currency` after RECEIVABLES-SUMMARY-HARDCODES-IDR-01; the dead forms
+  were removed so the trap cannot be reintroduced by reaching for them, and their tests retargeted to
+  the map. New core pin `a_mixed_currency_customer_reads_as_separate_buckets` (100 USD + 100,000 IDR →
+  two buckets) — the consequence a single total cannot express. Core receivables 17, bridge 9.
+

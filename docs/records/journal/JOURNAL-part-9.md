@@ -8385,3 +8385,11 @@ pending sales around for an explicit finalize — and that finalize accrued the 
 refund against a pending sale has no earn row to reverse. Measured 1,000 accrued against 600 real
 revenue. Accrual now nets refunds, with a proportional base-currency map pinned by a second test
 (10,000 USD basis / 165,000 IDR refund of 1,650,000 → 9,000).
+
+## 2026-12-24 — round 155: deleting the summer instead of guarding it again
+
+`RECEIVABLE-CROSS-CURRENCY-TOTAL-01` closed in `27fc648b1`. This file already records two rounds spent
+fixing cross-currency totals; both remaining offenders had zero production callers and existed only to
+be reached for. Removed, with the per-currency map tests retargeted and a new core pin asserting a
+mixed-currency customer reads as two buckets. The lesson is the one from the ledger rule: a defect that
+cannot be reached is still a defect, but one that cannot be called is worth deleting.
