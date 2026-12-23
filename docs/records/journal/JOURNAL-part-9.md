@@ -8597,3 +8597,47 @@ Opened as a refutation round — the currency-mismatch guard on `record_payable_
 be implemented *and* tested (`nonpositive_and_currency_mismatch_payments_rejected`), and the AP ageing
 report already keeps currencies apart. The finding came from the doc comment instead:
 "money-destruction action, terminal and audited" was three-quarters true.
+
+---
+
+## 2026-12-24 — TDD round: kds_lines.rs line-item management
+
+**Problem:** The `kds_lines.rs` module (477 lines) had limited test coverage for its line-item management functions. While the parent `kds_tests.rs` has 108 tests covering KDS order lifecycle, only 3 tests covered line-item status transitions. The following functions had no direct test coverage:
+- `create_kds_line_items` (creation with field validation)
+- `get_kds_order_lines` (retrieval with course ordering)
+- `get_kds_order_lines_for_instance` (instance-scoped access)
+- `update_kds_line_item_status_for_instance` (instance-scoped status update)
+- `derive_kds_summary` (summary/count derivation)
+- `product_kitchen_zone_by_sku` (zone lookup)
+
+**Solution:** Created focused test suite in `kds_lines_tests.rs` (17 tests) covering:
+- Line item creation: empty items, field correctness, line position assignment
+- Line item retrieval: empty orders, course-based ordering (appetizer→main→side→dessert→beverage)
+- Instance-scoped access: visible orders allowed, targeted-to-other-instance rejected
+- Instance-scoped status updates: allowed for visible, rejected for invisible, not-found handling
+- Summary derivation: single item, multiple items with quantities, empty items, all qty>1
+- Kitchen zone lookup: existing SKU, unknown SKU, NULL zone
+
+Added test module wire-up to `kds_lines.rs` for proper test discovery.
+
+**Commits:**
+- New file: `crates/kasirmu-core/src/db/kds_lines_tests.rs` (17 tests, ~400 lines)
+- Modified: `crates/kasirmu-core/src/db/kds_lines.rs` (+4 lines: test module wire-up)
+- Modified: `docs/records/journal/JOURNAL-part-9.md` (+journal entry)
+
+**Test counts:**
+- New tests: 17 (all in `db::kds::kds_lines::tests`)
+- `cargo test -p kasirmu-core --lib db::kds::kds_lines::tests` → 17 passed, 0 failed, 0 ignored
+- All tests use in-memory SQLite with `migrations::fresh_db()` + `seed_provisioned_baseline()`
+- Sales created via `Store::create_sale` with proper Cart/Sale construction
+
+**Remaining risks / follow-ups:**
+- The `complete_sale_to_kds_fanout` function is complex (zone grouping, idempotency, modifier parsing) and relies on integration tests in `kds_tests.rs`
+- `product_type_by_sku` and `product_name_by_sku` are private helpers tested only indirectly
+
+## 2026-12-24 — round 162: the sweep-the-other-side lesson, immediately
+
+Round 161 found the payable write-off unaudited; one round later the receivable write-off had the
+identical hole under the identical comment wording. Two ledger twins written from one template, one
+doc phrase, zero tests on either. The fix is the same shape, which is the point of sweeping pairs at
+once instead of trusting that a defect found on one side implies the other is clean.

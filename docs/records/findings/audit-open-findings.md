@@ -12434,3 +12434,15 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   `write_off_records_the_forgiveness_in_the_audit_chain` (1,000 payable, 400 paid, 600 forgiven,
   actor `user-7`); core payables 20, bridge payables 11.
 
+## 2026-12-24 — the receivable write-off carried the payables promise too
+
+- **`RECEIVABLE-WRITEOFF-UNAUDITED-01`** — **closed**. The mirror image of
+  `PAYABLE-WRITEOFF-UNAUDITED-01`: `write_off_receivable_scoped`'s doc comment says "terminal and
+  audited", no `audit_log` row was written by core or bridge, and the four existing tests only
+  asserted the status flip. Fixed with `write_off_receivable_audited(actor, reason)` logging
+  `action='receivable.write_off'` (forgiven_minor / amount / paid / currency / customer_id /
+  sale_id / reason) in the write-off transaction; `write_off_receivable` delegates with actor
+  `system`; the bridge passes the session user. Pin
+  `write_off_records_the_forgiveness_in_the_audit_chain` (900 receivable, 300 paid, 600 forgiven,
+  chained `hash`). Core receivables 19, bridge receivables 9.
+
