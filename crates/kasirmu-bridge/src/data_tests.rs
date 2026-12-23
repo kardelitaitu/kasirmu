@@ -3126,3 +3126,70 @@ async fn import_data_names_the_missing_role_when_no_fallback_is_seeded() {
         .expect("count users");
     assert_eq!(count, 0, "the refused import must roll back completely");
 }
+
+/// BRIDGE-EXPORT-SALES-LINES-01 (round 115): the desktop export must carry the
+/// sale LINES, not only its header. `Store::list_sales` returns headers whose
+/// `lines` is empty by design (its row mapper leaves the children out), and this
+/// lane serialised that list straight into the package — so a desktop-built
+/// `.kasirpkg` shipped every sale with `lines: []` while `line_count` still
+/// claimed N. The CLI lane fixed the same shape in CLI-EXPORT-SALES-LINES-01;
+/// this is the bridge half. The assertion is on the DECRYPTED PACKAGE, i.e. what
+/// a restore actually receives, not on an intermediate list.
+#[tokio::test]
+async fn export_carries_each_sales_lines_not_only_its_header() {
+    use crate::testing::TestBridge;
+    use kasirmu_core::{Cart, CartLine, Money, Sale, Sku};
+
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.lock_global().await;
+        let store = Store::new(&conn);
+        let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+        let mut cart = Cart::new(usd);
+        cart.add_line(CartLine::new(
+            Sku::new("COFFEE"),
+            2,
+            Money {
+                minor_units: 150,
+                currency: usd,
+            },
+        ))
+        .unwrap();
+        let sale = Sale::from_cart(&cart).unwrap();
+        store.create_sale(&sale).unwrap();
+    }
+
+    let out = std::env::temp_dir().join(format!(
+        "bridge-export-sales-lines-{}.kasirpkg",
+        uuid::Uuid::now_v7()
+    ));
+    let args = ExportDataArgs {
+        types: vec!["sales".to_owned()],
+        password: "pw".to_owned(),
+        output_path: out.to_string_lossy().into_owned(),
+        date_from: None,
+        date_to: None,
+    };
+    export_data_direct(&ctx, args)
+        .await
+        .expect("the export must succeed");
+
+    let bytes = std::fs::read(&out).expect("the package is written");
+    let (_header, payload) =
+        kasirmu_core::kasirpkg::import_kasirpkg(&bytes, "pw").expect("the package decrypts");
+    let _ = std::fs::remove_file(&out);
+
+    let sales = payload.sales.expect("the sales arm is present");
+    assert_eq!(sales.len(), 1, "one sale exported");
+    let lines = sales[0]["lines"]
+        .as_array()
+        .expect("the exported sale must carry a lines array");
+    assert_eq!(
+        lines.len(),
+        1,
+        "the sale's line detail must travel with the header, got {} line(s) for a 1-line sale",
+        lines.len()
+    );
+    assert_eq!(lines[0]["qty"], 2, "the line keeps its quantity");
+}

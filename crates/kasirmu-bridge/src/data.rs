@@ -384,8 +384,23 @@ async fn export_data_direct(
         if let Some(window) = window.as_ref() {
             sales_list.retain(|sale| created_at_in_window(&sale.created_at, window));
         }
+        // BRIDGE-EXPORT-SALES-LINES-01 (round 115): the CLI lane fixed exactly
+        // this shape in CLI-EXPORT-SALES-LINES-01 and the desktop lane kept it.
+        // `list_sales` returns headers whose `lines` is EMPTY (its row mapper
+        // deliberately leaves the child rows out), so serialising the list
+        // exported every sale with `lines: []` while `line_count` still claimed
+        // N -- a desktop package lost the whole line detail, and a restore wrote
+        // header totals with no rows behind them. Load each sale through
+        // `get_sale`, which appends the ordered lines; a row that disappears
+        // between the two reads is skipped rather than exported empty again.
+        let mut full = Vec::with_capacity(sales_list.len());
+        for header in &sales_list {
+            if let Some(sale) = store.get_sale(&header.id)? {
+                full.push(sale);
+            }
+        }
         Some(
-            serde_json::to_value(&sales_list)
+            serde_json::to_value(&full)
                 .ok()
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default(),
