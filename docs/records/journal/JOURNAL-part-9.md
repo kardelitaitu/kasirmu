@@ -8096,3 +8096,10 @@ private temporary/in-memory database; `--db '' migrate` printed "migrations up t
 behind, and `--db :memory: seed-demo` died on `no such table: inventory`. `open_db` now refuses
 empty / `:memory:` / `file::memory:` / bare `file:` before any lane runs. RED→GREEN tests in
 `commands_tests.rs`; CLI lib 246 passed; fmt + clippy clean; binary probes exit 1 and create no file.
+
+## 2026-12-23 — round 129: the units the shop took back
+
+`MENU-ENGINEERING-REFUNDS-NOT-NETTED-01`. The matrix never read the refund ledger, so refunded units
+counted as sold with full margin. Refunds in the window now net volume, revenue and margin — cost
+reversed at the sale-line snapshot, attributed to the refund's own instant (REP-04). Volume 2→1 in the
+red. reporting 78, `eee16cee9`.

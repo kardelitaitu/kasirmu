@@ -11821,3 +11821,21 @@ in `crates/kasirmu-cli/src/commands_tests.rs`; RED before the fix (`open_db("") 
 Binary after the fix: `--db '' migrate`, `--db '' init-db`, `--db :memory: seed-demo`, `--db
 file::memory: migrate` all exit 1 with the refusal and create no file. `cargo test -p kasirmu-cli
 --lib` → **246 passed**; fmt + clippy `--all-targets -- -D warnings` clean.
+
+## `MENU-ENGINEERING-REFUNDS-NOT-NETTED-01` — refunded units counted as sold (FIXED `eee16cee9`)
+
+A refund never transitions its sale (`crates/kasirmu-core/src/db/refunds.rs:75-76` keeps it
+`completed`), and the menu matrix read only `sales`/`sale_lines`, so refunded units and revenue still
+counted as sold with full margin — a product could keep a `Star` ranking on units the shop refunded.
+
+Fix: `REFUNDED_SQL` aggregates refund lines by product and currency over the same half-open window,
+attributed to the REFUND's own instant (the REP-04 convention the revenue reports use), reversing cost
+at the SALE LINE's snapshot (`sl.cost_minor`), and `subtract_refunds` nets volume, revenue and margin
+before the medians are taken — so a refund cannot lift a product into a higher quadrant either.
+
+Red: `menu_engineering_nets_units_refunded_in_the_window` — 2 sold, 1 refunded → volume **2** before,
+1 after; revenue 1000; margin 700.
+
+Documented limit: a refund whose product did not SELL in this window has no row to belong to, and the
+report does not invent a negative one (that would put a never-sold product into the matrix).
+
