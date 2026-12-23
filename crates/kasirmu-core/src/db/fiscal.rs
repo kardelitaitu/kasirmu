@@ -428,6 +428,32 @@ impl crate::db::Store<'_> {
             return Ok(None);
         };
 
+        // FISCAL-CLAIM-BURNS-NUMBER-ON-MISSING-SALE-01 / FISCAL-CLAIM-OVERWRITES-
+        // STATUTORY-NUMBER-01: the sale is consulted BEFORE the counter is touched.
+        // The counter used to be incremented first and the sale stamped afterwards with
+        // an unchecked UPDATE, which minted:
+        //  - an ordinal for a sale row that does not exist (a gap nothing can fill), and
+        //  - a SECOND, different number for an already-numbered sale, replacing the one
+        //    printed on the paper copy and burning the ordinal in between.
+        // A statutory number is issued once and is immutable, so an existing number is
+        // returned as-is and the counter is left alone.
+        let existing: Option<Option<String>> = tx
+            .query_row(
+                "SELECT statutory_number FROM sales WHERE id = ?1",
+                params![sale_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(existing) = existing else {
+            return Err(CoreError::NotFound {
+                entity: "sale",
+                id: sale_id.to_owned(),
+            });
+        };
+        if let Some(number) = existing.filter(|n| !n.trim().is_empty()) {
+            return Ok(Some(number));
+        }
+
         let reset = ResetPeriod::parse(&series.reset_period)?;
         let bucket = reset.period_key_for(now);
 
@@ -477,10 +503,21 @@ impl crate::db::Store<'_> {
             format!("{prefix}{bucket}/{value:0>width$}")
         };
 
-        tx.execute(
-            "UPDATE sales SET statutory_number = ?1 WHERE id = ?2",
+        // `IS NULL` as well as the id: the read above saw no number, and a concurrent
+        // claim inside the same transaction window must not have stamped one since.
+        let changed = tx.execute(
+            "UPDATE sales SET statutory_number = ?1 WHERE id = ?2 AND statutory_number IS NULL",
             params![number, sale_id],
         )?;
+        if changed != 1 {
+            return Err(CoreError::Validation {
+                field: "statutory_number",
+                message: format!(
+                    "sale '{sale_id}' was numbered concurrently; the issued ordinal {number} \
+                     was released unused"
+                ),
+            });
+        }
 
         Ok(Some(number))
     }
