@@ -11623,3 +11623,24 @@ threshold with a real divergence → `1 divergent`; default threshold clean → 
 variance" line. `cargo test -p kasirmu-cli --lib` → **241 passed**; fmt + clippy `-D warnings` clean.
 
 **Commit:** `fix(cli): stop calling consistent stock pairs divergent in the variance header`.
+
+## `MENU-ENGINEERING-UNIT-COST-UNGROUPED-01` — OPEN (found round 123, not patched by choice)
+
+`MENU_ENGINEERING_SQL` (`crates/kasirmu-reporting/src/menu_engineering.rs:209-225`) groups by
+`…, sl.unit_minor, …` but SELECTs `COALESCE(sl.cost_minor, p.cost_minor, 0)` — a column that is NOT in
+the GROUP BY. When one product sold twice at the same price with DIFFERENT sale-time costs (a cost
+update between the sales; migration 135 snapshots `cost_minor` per line at checkout), SQLite picks an
+arbitrary row's cost for `unit_cost_minor`/`margin_per_unit` while `total_margin_minor` sums
+`(unit - cost) * qty` over BOTH costs. The row is then internally contradictory: a 2-unit row can
+show "margin/unit 700, total margin 800". The cost ratio the screen prints
+(`MenuEngineeringScreen.tsx:268`: `unit_cost_minor / unit_price_minor`) inherits the arbitrary cost.
+
+Why not patched this round: the repair is a REP-B policy choice, not a local fix. Adding the cost
+expression to GROUP BY makes each SQL row consistent but `merge_same_product_rows` then keeps the
+first-seen cost again (`:380-390`), so the merged row stays approximate. Deriving a volume-weighted
+cost instead would change REP-B's documented "the highest-revenue price point represents the row"
+stance and needs an owner decision. Everything else in the crate opened clean this round: `margin.rs`
+snapshot/COALESCE (135), the `margin_percent` zero guard, the half-open store-zone day bounds
+(`store_day_bounds`, REP-03), the integer interval medians (`MarginMedian`, no overflow, no float),
+`classify_quadrant`'s at-or-above boundary, and `products.sku UNIQUE` ruling out join duplication.
+

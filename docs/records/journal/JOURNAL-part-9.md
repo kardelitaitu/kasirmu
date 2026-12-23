@@ -8030,3 +8030,12 @@ history and the header called all of them "divergent", so a fully reconciling st
 divergent" with every DIFF column at 0. The header now counts divergent and consistent pairs
 separately through `format_report_header` and names the threshold when consistent rows are present.
 RED→GREEN test in `stock_variance_tests.rs`; CLI lib 241 passed; binary probes clean.
+
+## 2026-12-23 — round 123: the reporting crate, audited end to end
+
+`crates/kasirmu-reporting` (margin.rs 127 lines, menu_engineering.rs 631) read in full. One OPEN
+finding: `MENU-ENGINEERING-UNIT-COST-UNGROUPED-01` — the SQL selects a sale-time cost it does not
+group by, so a price point with two costs yields a self-contradictory row. Left OPEN because the
+repair is a REP-B policy decision. The rest cleared: snapshot COALESCE chain, zero-guarded margin
+percent, half-open store-zone day bounds, exact integer-interval medians, at-or-above quadrant
+boundary, and `products.sku UNIQUE` (no join fan-out).
