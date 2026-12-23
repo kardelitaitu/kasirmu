@@ -1,14 +1,14 @@
 //! Sale-to-KDS fanout and line-item transitions.
 //!
-//! Key functions: complete_sale_to_kds (+routed/+fanout) building one
+//! Key functions: `complete_sale_to_kds` (+routed/+fanout) building one
 //! ticket per kitchen zone from a completed sale, the SKU product-type /
-//! name / kitchen-zone lookups, create_kds_line_items,
-//! get_kds_order_lines (+_for_instance), update_kds_line_item_status
-//! (+_for_instance), and derive_kds_summary.
+//! name / kitchen-zone lookups, `create_kds_line_items`,
+//! `get_kds_order_lines` (+_`for_instance`), `update_kds_line_item_status`
+//! (+_`for_instance`), and `derive_kds_summary`.
 //!
 //! Invariants: line-item status transitions are enforced by the
-//! allowed() state machine; product type filters decide ticket
-//! eligibility (restaurant/both only); prep_time is clamped >= 0.
+//! `allowed()` state machine; product type filters decide ticket
+//! eligibility (restaurant/both only); `prep_time` is clamped >= 0.
 
 use crate::db::Store;
 use crate::error::CoreError;
@@ -318,7 +318,7 @@ impl Store<'_> {
     }
 
     /// Update the status of a single KDS line item. Automatically sets
-    /// the corresponding timestamp (started_at, ready_at, served_at)
+    /// the corresponding timestamp (`started_at`, `ready_at`, `served_at`)
     /// based on the new status.
     /// Update a line item only when its parent order belongs to the current
     /// KDS instance.
@@ -458,7 +458,7 @@ impl Store<'_> {
         }
     }
 
-    /// Derive the flat items_summary and item_count from structured line items.
+    /// Derive the flat `items_summary` and `item_count` from structured line items.
     pub fn derive_kds_summary(items: &[CreateKdsLineItemInput]) -> (String, i64) {
         let summary = items
             .iter()

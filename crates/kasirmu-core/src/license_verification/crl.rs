@@ -148,15 +148,15 @@ pub struct CrlPayload {
 /// Response returned by GET /api/v1/license/crl.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CrlResponse {
-    /// Canonical JSON string of CrlPayload.
+    /// Canonical JSON string of `CrlPayload`.
     pub payload: String,
-    /// Base64 RSA-2048 PKCS1v15 SHA-256 signature over payload.
+    /// Base64 RSA-2048 `PKCS1v15` SHA-256 signature over payload.
     pub signature: String,
 }
 
 // ── Signature Verification ──────────────────────────────────────────
 
-/// Verify an RSA-2048 PKCS1v15 SHA-256 signature over a payload.
+/// Verify an RSA-2048 `PKCS1v15` SHA-256 signature over a payload.
 ///
 /// This is the core verification function used by the POS to validate
 /// signed subscriptions from the license server.
@@ -214,7 +214,7 @@ pub fn verify_license_signature(payload: &str, signature_base64: &str) -> Result
 
 /// Return the cached RSA-2048 verifying key for the embedded public key PEM.
 ///
-/// Parsing the PEM and constructing the VerifyingKey involves ASN.1 DER decoding
+/// Parsing the PEM and constructing the `VerifyingKey` involves ASN.1 DER decoding
 /// and big-integer modulus/exponent parsing. Caching it in a `OnceLock` eliminates
 /// constant re-parsing on every subscription check and CRL validation (O-M09).
 fn get_embedded_verifying_key() -> Result<&'static VerifyingKey<Sha256>, CoreError> {
@@ -232,7 +232,7 @@ fn get_embedded_verifying_key() -> Result<&'static VerifyingKey<Sha256>, CoreErr
     }
 }
 
-/// Load the RSA-2048 public key from the embedded PEM, cached via OnceLock (O-M09).
+/// Load the RSA-2048 public key from the embedded PEM, cached via `OnceLock` (O-M09).
 #[allow(dead_code)]
 pub fn load_public_key() -> Result<RsaPublicKey, CoreError> {
     static KEY: std::sync::OnceLock<Result<RsaPublicKey, String>> = std::sync::OnceLock::new();
@@ -247,7 +247,7 @@ pub fn load_public_key() -> Result<RsaPublicKey, CoreError> {
     }
 }
 
-/// Verify an RSA-2048 PKCS1v15 SHA-256 signature over a CRL payload using the embedded public key.
+/// Verify an RSA-2048 `PKCS1v15` SHA-256 signature over a CRL payload using the embedded public key.
 ///
 /// Returns the verified and deserialized [`CrlPayload`].
 pub fn verify_crl_signature(
@@ -257,7 +257,7 @@ pub fn verify_crl_signature(
     verify_crl_signature_with_pem(payload_json, signature_base64, LICENSE_PUBLIC_KEY_PEM)
 }
 
-/// Verify an RSA-2048 PKCS1v15 SHA-256 signature over a CRL payload using an explicit public key PEM.
+/// Verify an RSA-2048 `PKCS1v15` SHA-256 signature over a CRL payload using an explicit public key PEM.
 pub fn verify_crl_signature_with_pem(
     payload_json: &str,
     signature_base64: &str,

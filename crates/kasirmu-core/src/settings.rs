@@ -42,26 +42,51 @@ pub struct Settings;
 
 impl Settings {
     /// Read a single setting by key. Returns `None` if the key doesn't exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get(conn: &Connection, key: &str) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get(conn, key)?)
     }
 
     /// Insert or update a setting.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set(conn: &Connection, key: &str, value: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set(conn, key, value)?)
     }
 
     /// Delete a setting. Returns `true` if the key existed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn remove(conn: &Connection, key: &str) -> Result<bool, CoreError> {
         Ok(platform_core::settings::Settings::remove(conn, key)?)
     }
 
     /// Load every row from the `settings` table as `(key, value)` pairs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn load_all(conn: &Connection) -> Result<Vec<(String, String)>, CoreError> {
         Ok(platform_core::settings::Settings::load_all(conn)?)
     }
 
     /// Write multiple settings inside a single transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_batch(conn: &Connection, rows: &[(String, String)]) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_batch(conn, rows)?)
     }
@@ -72,6 +97,11 @@ impl Settings {
     /// purpose — it is also the internal accessor behind `load_features` and
     /// `prune_stale_features` in this module — so portable egress is expressed
     /// by THIS method, never by narrowing `load_all`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn load_exportable(conn: &Connection) -> Result<Vec<(String, String)>, CoreError> {
         Ok(platform_core::settings::Settings::load_exportable(conn)?)
     }
@@ -82,6 +112,11 @@ impl Settings {
     /// deny list. Returns `true` when the row was written and `false` when the
     /// policy refused it (warned, nothing written, batch continues); an `Err`
     /// is a SQL failure, never a refusal. Callers must not collapse the two.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table write
+    /// fails. A policy refusal returns `Ok(false)`, never an error.
     pub fn set_with_policy(
         conn: &Connection,
         key: &str,
@@ -100,6 +135,11 @@ impl Settings {
     /// that already owns one (the sync dispatcher, a `.kasirpkg` import) does not
     /// open a nested transaction. Refused rows are warned about and skipped and
     /// the call still returns `Ok(())` — there is no counter by design.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table write
+    /// fails. Refused rows are skipped, never errors.
     pub fn set_batch_with_policy(
         tx: &rusqlite::Transaction<'_>,
         rows: &[(String, String)],
@@ -111,11 +151,21 @@ impl Settings {
     }
 
     /// Get the store display name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_store_name(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_store_name(conn)?)
     }
 
     /// Set the store display name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_store_name(conn: &Connection, name: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_store_name(
             conn, name,
@@ -123,11 +173,21 @@ impl Settings {
     }
 
     /// Get the store address (printed on receipts).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_store_address(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_store_address(conn)?)
     }
 
     /// Set the store address.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_store_address(conn: &Connection, addr: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_store_address(
             conn, addr,
@@ -135,11 +195,21 @@ impl Settings {
     }
 
     /// Get the store tax / VAT registration number.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_store_tax_id(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_store_tax_id(conn)?)
     }
 
     /// Set the store tax / VAT registration number.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_store_tax_id(conn: &Connection, id: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_store_tax_id(
             conn, id,
@@ -147,6 +217,11 @@ impl Settings {
     }
 
     /// Get the default currency code (ISO-4217).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_default_currency(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_default_currency(
             conn,
@@ -154,6 +229,11 @@ impl Settings {
     }
 
     /// Set the default currency code.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_default_currency(conn: &Connection, code: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_default_currency(
             conn, code,
@@ -161,11 +241,21 @@ impl Settings {
     }
 
     /// Get the store branch name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_store_branch(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_store_branch(conn)?)
     }
 
     /// Set the store branch name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_store_branch(conn: &Connection, branch: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_store_branch(
             conn, branch,
@@ -173,11 +263,21 @@ impl Settings {
     }
 
     /// Get the store logo (base64-encoded PNG).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_store_logo(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_store_logo(conn)?)
     }
 
     /// Set the store logo (base64-encoded PNG).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_store_logo(conn: &Connection, logo: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_store_logo(
             conn, logo,
@@ -185,26 +285,51 @@ impl Settings {
     }
 
     /// Whether to show the currency symbol prefix on receipt amounts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_receipt_show_currency(conn: &Connection) -> Result<bool, CoreError> {
         Ok(platform_core::settings::Settings::get_receipt_show_currency(conn)?)
     }
 
     /// Set whether to show the currency symbol prefix.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_receipt_show_currency(conn: &Connection, on: bool) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_receipt_show_currency(conn, on)?)
     }
 
     /// Decimal separator style: `"dot"`, `"comma"`, or `"none"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_receipt_decimal_separator(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_receipt_decimal_separator(conn)?)
     }
 
     /// Set the decimal separator style.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_receipt_decimal_separator(conn: &Connection, val: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_receipt_decimal_separator(conn, val)?)
     }
 
     /// Whether to show the tax line on receipts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_receipt_show_tax(conn: &Connection) -> Result<bool, CoreError> {
         Ok(platform_core::settings::Settings::get_receipt_show_tax(
             conn,
@@ -212,6 +337,11 @@ impl Settings {
     }
 
     /// Set whether to show the tax line.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_receipt_show_tax(conn: &Connection, on: bool) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_receipt_show_tax(
             conn, on,
@@ -219,11 +349,21 @@ impl Settings {
     }
 
     /// Get the receipt footer text (empty = no footer).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_receipt_footer(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_receipt_footer(conn)?)
     }
 
     /// Set the receipt footer text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_receipt_footer(conn: &Connection, text: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_receipt_footer(
             conn, text,
@@ -231,6 +371,11 @@ impl Settings {
     }
 
     /// Paper width: `"standard"` (80 mm) or `"narrow"` (58 mm).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_receipt_paper_width(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_receipt_paper_width(
             conn,
@@ -238,6 +383,11 @@ impl Settings {
     }
 
     /// Set the paper width.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_receipt_paper_width(conn: &Connection, val: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_receipt_paper_width(
             conn, val,
@@ -245,16 +395,31 @@ impl Settings {
     }
 
     /// Whether to show the table number on cart and receipts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_receipt_show_table_number(conn: &Connection) -> Result<bool, CoreError> {
         Ok(platform_core::settings::Settings::get_receipt_show_table_number(conn)?)
     }
 
     /// Set whether to show the table number.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_receipt_show_table_number(conn: &Connection, on: bool) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_receipt_show_table_number(conn, on)?)
     }
 
     /// Top margin in mm.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_receipt_margin_top(conn: &Connection) -> Result<i64, CoreError> {
         Ok(platform_core::settings::Settings::get_receipt_margin_top(
             conn,
@@ -262,6 +427,11 @@ impl Settings {
     }
 
     /// Set the top margin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_receipt_margin_top(conn: &Connection, mm: i64) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_receipt_margin_top(
             conn, mm,
@@ -269,16 +439,31 @@ impl Settings {
     }
 
     /// Bottom margin in mm.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_receipt_margin_bottom(conn: &Connection) -> Result<i64, CoreError> {
         Ok(platform_core::settings::Settings::get_receipt_margin_bottom(conn)?)
     }
 
     /// Set the bottom margin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_receipt_margin_bottom(conn: &Connection, mm: i64) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_receipt_margin_bottom(conn, mm)?)
     }
 
     /// Left margin in mm.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_receipt_margin_left(conn: &Connection) -> Result<i64, CoreError> {
         Ok(platform_core::settings::Settings::get_receipt_margin_left(
             conn,
@@ -286,6 +471,11 @@ impl Settings {
     }
 
     /// Set the left margin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_receipt_margin_left(conn: &Connection, mm: i64) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_receipt_margin_left(
             conn, mm,
@@ -293,6 +483,11 @@ impl Settings {
     }
 
     /// Right margin in mm.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_receipt_margin_right(conn: &Connection) -> Result<i64, CoreError> {
         Ok(platform_core::settings::Settings::get_receipt_margin_right(
             conn,
@@ -300,6 +495,11 @@ impl Settings {
     }
 
     /// Set the right margin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_receipt_margin_right(conn: &Connection, mm: i64) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_receipt_margin_right(
             conn, mm,
@@ -310,6 +510,11 @@ impl Settings {
     ///
     /// Unknown/legacy values fall back to [`RoundingMode::HalfUp`] (the
     /// TAX-05 default). Persisted wire values are `"half_up"` / `"truncate"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_tax_rounding_mode(conn: &Connection) -> Result<RoundingMode, CoreError> {
         let val = platform_core::settings::Settings::get_tax_rounding_mode(conn)?;
         Ok(match val.as_str() {
@@ -319,6 +524,11 @@ impl Settings {
     }
 
     /// Set the tax rounding mode for the store.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_tax_rounding_mode(conn: &Connection, mode: RoundingMode) -> Result<(), CoreError> {
         let val = match mode {
             RoundingMode::Truncate => "truncate",
@@ -333,6 +543,12 @@ impl Settings {
     ///
     /// Rejects unknown values with a structured error so callers (e.g. the
     /// settings DTO) cannot persist garbage.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if `val` is not `"half_up"` or
+    /// `"truncate"`. Returns [`CoreError::Platform`] if the underlying
+    /// settings-table write fails.
     pub fn set_tax_rounding_mode_str(conn: &Connection, val: &str) -> Result<(), CoreError> {
         let mode = match val {
             "half_up" => RoundingMode::HalfUp,
@@ -350,6 +566,11 @@ impl Settings {
     // ── Printer settings ─────────────────────────────────────────────
 
     /// Printer connection type.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_printer_connection(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_printer_connection(
             conn,
@@ -357,6 +578,11 @@ impl Settings {
     }
 
     /// Set printer connection type.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_printer_connection(conn: &Connection, val: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_printer_connection(
             conn, val,
@@ -364,6 +590,11 @@ impl Settings {
     }
 
     /// Printer device path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_printer_device_path(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_printer_device_path(
             conn,
@@ -371,6 +602,11 @@ impl Settings {
     }
 
     /// Set printer device path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_printer_device_path(conn: &Connection, val: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_printer_device_path(
             conn, val,
@@ -378,6 +614,11 @@ impl Settings {
     }
 
     /// Printer paper size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_printer_paper_size(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_printer_paper_size(
             conn,
@@ -385,6 +626,11 @@ impl Settings {
     }
 
     /// Set printer paper size.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_printer_paper_size(conn: &Connection, val: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_printer_paper_size(
             conn, val,
@@ -394,6 +640,11 @@ impl Settings {
     // ── Scanner settings ─────────────────────────────────────────────
 
     /// Selected scanner device ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_scanner_device_id(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_scanner_device_id(
             conn,
@@ -401,6 +652,11 @@ impl Settings {
     }
 
     /// Set scanner device ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_scanner_device_id(conn: &Connection, val: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_scanner_device_id(
             conn, val,
@@ -408,6 +664,11 @@ impl Settings {
     }
 
     /// Scanner input mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_scanner_input_mode(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_scanner_input_mode(
             conn,
@@ -415,6 +676,11 @@ impl Settings {
     }
 
     /// Set scanner input mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_scanner_input_mode(conn: &Connection, val: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_scanner_input_mode(
             conn, val,
@@ -424,11 +690,21 @@ impl Settings {
     // ── Credit settings ──────────────────────────────────────────────
 
     /// Check if credit payment is enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn is_credit_enabled(conn: &Connection) -> Result<bool, CoreError> {
         Ok(platform_core::settings::Settings::is_credit_enabled(conn)?)
     }
 
     /// Enable or disable credit payment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_credit_enabled(conn: &Connection, enabled: bool) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_credit_enabled(
             conn, enabled,
@@ -436,16 +712,31 @@ impl Settings {
     }
 
     /// Get credit reminder interval in hours.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_credit_reminder_interval(conn: &Connection) -> Result<i64, CoreError> {
         Ok(platform_core::settings::Settings::get_credit_reminder_interval(conn)?)
     }
 
     /// Set credit reminder interval in hours.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_credit_reminder_interval(conn: &Connection, hours: i64) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_credit_reminder_interval(conn, hours)?)
     }
 
     /// Get maximum credit limit in minor units (0 = no limit).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_credit_max_limit(conn: &Connection) -> Result<i64, CoreError> {
         Ok(platform_core::settings::Settings::get_credit_max_limit(
             conn,
@@ -453,6 +744,11 @@ impl Settings {
     }
 
     /// Set maximum credit limit in minor units.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_credit_max_limit(conn: &Connection, limit: i64) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_credit_max_limit(
             conn, limit,
@@ -462,16 +758,31 @@ impl Settings {
     // ── Redis Cache ─────────────────────────────────────────────────
 
     /// Get the Redis server URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_redis_url(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_redis_url(conn)?)
     }
 
     /// Set the Redis server URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_redis_url(conn: &Connection, url: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_redis_url(conn, url)?)
     }
 
     /// Get the Redis cache TTL in seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_redis_cache_ttl(conn: &Connection) -> Result<u64, CoreError> {
         Ok(platform_core::settings::Settings::get_redis_cache_ttl(
             conn,
@@ -479,6 +790,11 @@ impl Settings {
     }
 
     /// Set the Redis cache TTL in seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_redis_cache_ttl(conn: &Connection, ttl: u64) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_redis_cache_ttl(
             conn, ttl,
@@ -486,6 +802,11 @@ impl Settings {
     }
 
     /// Get the configured sync server URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_sync_server_url(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_sync_server_url(
             conn,
@@ -493,6 +814,11 @@ impl Settings {
     }
 
     /// Set the sync server URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_sync_server_url(conn: &Connection, url: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_sync_server_url(
             conn, url,
@@ -500,11 +826,21 @@ impl Settings {
     }
 
     /// Get the sync API key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_sync_api_key(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_sync_api_key(conn)?)
     }
 
     /// Set the sync API key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_sync_api_key(conn: &Connection, key: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_sync_api_key(
             conn, key,
@@ -516,6 +852,11 @@ impl Settings {
     /// Multi-terminal: each terminal has its own sync terminal ID for
     /// identifying which terminal wrote a given sync delta. Settings are
     /// store-scoped and shared across all terminals in the same store.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_sync_terminal_id(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_sync_terminal_id(
             conn,
@@ -523,6 +864,11 @@ impl Settings {
     }
 
     /// Set the registered sync terminal identifier (ADR sync-auth-hardening P3).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_sync_terminal_id(conn: &Connection, id: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_sync_terminal_id(
             conn, id,
@@ -530,6 +876,11 @@ impl Settings {
     }
 
     /// Get the registered sync terminal device secret (ADR sync-auth-hardening P3).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_sync_terminal_secret(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_sync_terminal_secret(
             conn,
@@ -537,6 +888,11 @@ impl Settings {
     }
 
     /// Set the registered sync terminal device secret (ADR sync-auth-hardening P3).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_sync_terminal_secret(conn: &Connection, secret: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_sync_terminal_secret(
             conn, secret,
@@ -546,6 +902,11 @@ impl Settings {
     // ── Exchange Rate Auto-Sync ─────────────────────────────────
 
     /// Check if exchange rate auto-sync is enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn is_rate_sync_enabled(conn: &Connection) -> Result<bool, CoreError> {
         Ok(platform_core::settings::Settings::is_rate_sync_enabled(
             conn,
@@ -553,6 +914,11 @@ impl Settings {
     }
 
     /// Enable or disable exchange rate auto-sync.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_rate_sync_enabled(conn: &Connection, enabled: bool) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_rate_sync_enabled(
             conn, enabled,
@@ -560,6 +926,11 @@ impl Settings {
     }
 
     /// Get the exchange rate API key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_rate_sync_api_key(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_rate_sync_api_key(
             conn,
@@ -567,6 +938,11 @@ impl Settings {
     }
 
     /// Set the exchange rate API key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_rate_sync_api_key(conn: &Connection, key: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_rate_sync_api_key(
             conn, key,
@@ -581,6 +957,11 @@ impl Settings {
     /// plaintext shape* (64 lowercase hex chars) through — see
     /// [`platform_core::settings::Settings::get_local_api_secret`] for why this
     /// family needs its own fallback rather than the shared fail-closed one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_local_api_secret(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_local_api_secret(
             conn,
@@ -589,6 +970,11 @@ impl Settings {
 
     /// Set the local REST API's per-install signing secret (transparently
     /// encrypted at rest).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_local_api_secret(conn: &Connection, secret: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_local_api_secret(
             conn, secret,
@@ -596,6 +982,11 @@ impl Settings {
     }
 
     /// Get the exchange rate sync interval in minutes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_rate_sync_interval(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_rate_sync_interval(
             conn,
@@ -603,6 +994,11 @@ impl Settings {
     }
 
     /// Set the exchange rate sync interval in minutes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_rate_sync_interval(conn: &Connection, val: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_rate_sync_interval(
             conn, val,
@@ -610,11 +1006,21 @@ impl Settings {
     }
 
     /// Get the base currency for exchange rate sync.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_rate_sync_base_currency(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_rate_sync_base_currency(conn)?)
     }
 
     /// Set the base currency for exchange rate sync.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_rate_sync_base_currency(conn: &Connection, currency: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_rate_sync_base_currency(conn, currency)?)
     }
@@ -622,6 +1028,11 @@ impl Settings {
     // ── Global Currency display settings ────────────────────────
 
     /// Get the currency display format: `"symbol"` or `"code"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_currency_format(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_currency_format(
             conn,
@@ -629,6 +1040,11 @@ impl Settings {
     }
 
     /// Set the currency display format.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_currency_format(conn: &Connection, fmt: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_currency_format(
             conn, fmt,
@@ -636,41 +1052,81 @@ impl Settings {
     }
 
     /// Get the currency symbol position: `"prefix"` or `"suffix"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_currency_symbol_position(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_currency_symbol_position(conn)?)
     }
 
     /// Set the currency symbol position.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_currency_symbol_position(conn: &Connection, pos: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_currency_symbol_position(conn, pos)?)
     }
 
     /// Get the decimal separator: `"dot"` or `"comma"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_currency_decimal_separator(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_currency_decimal_separator(conn)?)
     }
 
     /// Set the decimal separator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_currency_decimal_separator(conn: &Connection, sep: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_currency_decimal_separator(conn, sep)?)
     }
 
     /// Get the thousands separator: `"comma"`, `"dot"`, `"space"`, or `"none"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_currency_thousands_separator(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_currency_thousands_separator(conn)?)
     }
 
     /// Set the thousands separator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_currency_thousands_separator(conn: &Connection, sep: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_currency_thousands_separator(conn, sep)?)
     }
 
     /// Check if sync is enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn is_sync_enabled(conn: &Connection) -> Result<bool, CoreError> {
         Ok(platform_core::settings::Settings::is_sync_enabled(conn)?)
     }
 
     /// Enable or disable sync.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_sync_enabled(conn: &Connection, enabled: bool) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_sync_enabled(
             conn, enabled,
@@ -678,11 +1134,21 @@ impl Settings {
     }
 
     /// Check if PostgreSQL sync is enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn is_pg_sync_enabled(conn: &Connection) -> Result<bool, CoreError> {
         Ok(platform_core::settings::Settings::is_pg_sync_enabled(conn)?)
     }
 
     /// Enable or disable PostgreSQL sync.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_pg_sync_enabled(conn: &Connection, enabled: bool) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_pg_sync_enabled(
             conn, enabled,
@@ -690,11 +1156,21 @@ impl Settings {
     }
 
     /// Get the PostgreSQL host.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_pg_sync_host(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_pg_sync_host(conn)?)
     }
 
     /// Set the PostgreSQL host.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_pg_sync_host(conn: &Connection, host: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_pg_sync_host(
             conn, host,
@@ -702,11 +1178,21 @@ impl Settings {
     }
 
     /// Get the PostgreSQL port.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_pg_sync_port(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_pg_sync_port(conn)?)
     }
 
     /// Set the PostgreSQL port.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_pg_sync_port(conn: &Connection, port: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_pg_sync_port(
             conn, port,
@@ -714,11 +1200,21 @@ impl Settings {
     }
 
     /// Get the PostgreSQL database name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_pg_sync_dbname(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_pg_sync_dbname(conn)?)
     }
 
     /// Set the PostgreSQL database name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_pg_sync_dbname(conn: &Connection, dbname: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_pg_sync_dbname(
             conn, dbname,
@@ -726,11 +1222,21 @@ impl Settings {
     }
 
     /// Get the PostgreSQL user.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_pg_sync_user(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_pg_sync_user(conn)?)
     }
 
     /// Set the PostgreSQL user.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_pg_sync_user(conn: &Connection, user: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_pg_sync_user(
             conn, user,
@@ -738,6 +1244,11 @@ impl Settings {
     }
 
     /// Get the PostgreSQL password.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_pg_sync_password(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_pg_sync_password(
             conn,
@@ -745,6 +1256,11 @@ impl Settings {
     }
 
     /// Set the PostgreSQL password.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_pg_sync_password(conn: &Connection, password: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_pg_sync_password(
             conn, password,
@@ -752,6 +1268,11 @@ impl Settings {
     }
 
     /// Get whether PG sync must connect over TLS.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_pg_sync_require_tls(conn: &Connection) -> Result<bool, CoreError> {
         Ok(platform_core::settings::Settings::get_pg_sync_require_tls(
             conn,
@@ -759,6 +1280,11 @@ impl Settings {
     }
 
     /// Set whether PG sync must connect over TLS.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_pg_sync_require_tls(conn: &Connection, require_tls: bool) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_pg_sync_require_tls(
             conn,
@@ -769,6 +1295,11 @@ impl Settings {
     // ── Brand / White-label ─────────────────────────────────────
 
     /// Get the primary brand colour (hex).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_brand_primary_colour(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_brand_primary_colour(
             conn,
@@ -776,6 +1307,11 @@ impl Settings {
     }
 
     /// Set the primary brand colour.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_brand_primary_colour(conn: &Connection, colour: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_brand_primary_colour(
             conn, colour,
@@ -783,6 +1319,11 @@ impl Settings {
     }
 
     /// Get the filesystem path to the store logo.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_brand_logo_path(conn: &Connection) -> Result<Option<String>, CoreError> {
         Ok(platform_core::settings::Settings::get_brand_logo_path(
             conn,
@@ -790,6 +1331,11 @@ impl Settings {
     }
 
     /// Set the filesystem path to the store logo.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_brand_logo_path(conn: &Connection, path: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_brand_logo_path(
             conn, path,
@@ -797,6 +1343,11 @@ impl Settings {
     }
 
     /// Get the brand store display name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_brand_store_name(conn: &Connection) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::get_brand_store_name(
             conn,
@@ -804,6 +1355,11 @@ impl Settings {
     }
 
     /// Set the brand store display name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_brand_store_name(conn: &Connection, name: &str) -> Result<(), CoreError> {
         Ok(platform_core::settings::Settings::set_brand_store_name(
             conn, name,
@@ -815,6 +1371,10 @@ impl Settings {
 
 impl Settings {
     /// Load the feature flag registry from the `settings` table.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if reading the `settings` table fails.
     pub fn load_features(conn: &Connection) -> Result<FeatureRegistry, CoreError> {
         let rows = Self::load_all(conn)?;
         Ok(FeatureRegistry::from_settings_rows(&rows))
@@ -825,6 +1385,10 @@ impl Settings {
     /// Writes all feature rows in a single transaction. Old feature rows
     /// that are no longer enabled are **not** pruned — call
     /// [`Settings::prune_stale_features`] to clean them up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if writing the `settings` table fails.
     pub fn save_features(conn: &Connection, reg: &FeatureRegistry) -> Result<(), CoreError> {
         let rows = reg.to_settings_rows();
         Self::set_batch(conn, &rows)
@@ -833,6 +1397,11 @@ impl Settings {
     /// Remove stale feature rows (keys starting with `"feature."` whose
     /// value is `"1"`) that are not present in `reg`. Returns the number
     /// of pruned rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if reading or removing rows from the
+    /// `settings` table fails.
     pub fn prune_stale_features(
         conn: &Connection,
         reg: &FeatureRegistry,
@@ -858,6 +1427,11 @@ impl Settings {
     // manages the `setting_updated` table for versioned change tracking.
 
     /// Write a setting value AND a delta record atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_tracked(
         conn: &Connection,
         key: &str,
@@ -873,6 +1447,11 @@ impl Settings {
     }
 
     /// Get the latest delta version for a (key, terminal_id) pair.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn get_version(
         conn: &Connection,
         key: &str,
@@ -886,6 +1465,11 @@ impl Settings {
     }
 
     /// Write a delta record without updating the settings table.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn write_delta(
         conn: &Connection,
         key: &str,
@@ -901,6 +1485,11 @@ impl Settings {
     }
 
     /// Batch write settings AND delta records for every row.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// operation fails (a database or platform-internal error).
     pub fn set_batch_tracked(
         conn: &Connection,
         rows: &[(String, String)],

@@ -25,8 +25,8 @@ impl Store<'_> {
     /// the caller is responsible for `BEGIN IMMEDIATE` atomicity per ADR-19 §5.2):
     ///
     /// 1. One **immutable delta row** in `stock_movements` (CRDT ledger — ADR #6 +
-    ///    ADR-19 §3.2 audit trail: item_id, location_id, delta, reason,
-    ///    inventory_transaction_id?, source_terminal_id?, source_user_id?, created_at).
+    ///    ADR-19 §3.2 audit trail: `item_id`, `location_id`, delta, reason,
+    ///    `inventory_transaction_id`?, `source_terminal_id`?, `source_user_id`?, `created_at`).
     /// 2. **Upsert** `stock_summary` at the composite PRIMARY KEY
     ///    `(item_id, location_id)` introduced by migration 089. Layer 2 lives
     ///    in the schema as the CONDITIONAL trigger pair
@@ -152,8 +152,8 @@ impl Store<'_> {
     /// the caller is responsible for `BEGIN IMMEDIATE` atomicity per ADR-19 §5.2):
     ///
     /// 1. One **immutable delta row** in `stock_movements` (CRDT ledger — ADR #6 +
-    ///    ADR-19 §3.2 audit trail: item_id, location_id, delta, reason,
-    ///    inventory_transaction_id?, source_terminal_id?, source_user_id?, created_at).
+    ///    ADR-19 §3.2 audit trail: `item_id`, `location_id`, delta, reason,
+    ///    `inventory_transaction_id`?, `source_terminal_id`?, `source_user_id`?, `created_at`).
     /// 2. **Upsert** `stock_summary` at the composite PRIMARY KEY
     ///    `(item_id, location_id)` introduced by migration 089. Layer 2 lives
     ///    in the schema as the CONDITIONAL trigger pair
@@ -470,11 +470,11 @@ impl Store<'_> {
     ///
     /// Lookup order (ADR-18 §9e-i):
     /// 1. Product+location specific threshold
-    /// 2. Product+global threshold (location_id IS NULL)
+    /// 2. Product+global threshold (`location_id` IS NULL)
     /// 3. No threshold configured → skip (no alert)
     ///
     /// If stock is below threshold: INSERT alert with `status = 'active'`
-    /// (deduped — no duplicate active alerts per threshold_id).
+    /// (deduped — no duplicate active alerts per `threshold_id`).
     /// If stock recovers above threshold: UPDATE any active/acknowledged
     /// alerts to `status = 'resolved'` (auto-resolve).
     pub(crate) fn check_stock_threshold_and_alert_in_tx(

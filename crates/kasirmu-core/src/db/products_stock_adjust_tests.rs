@@ -53,7 +53,7 @@ fn seed_legacy_inventory(conn: &Connection, product_id: &str, qty: i64) {
     .unwrap();
 }
 
-/// (qty, location_id) of the legacy single-PK inventory row.
+/// (qty, `location_id`) of the legacy single-PK inventory row.
 fn inventory_qty(conn: &Connection, product_id: &str) -> (i64, String) {
     conn.query_row(
         "SELECT qty, location_id FROM inventory WHERE product_id = ?1",
@@ -63,7 +63,7 @@ fn inventory_qty(conn: &Connection, product_id: &str) -> (i64, String) {
     .unwrap()
 }
 
-/// Per-location stock_summary rows, ordered by location.
+/// Per-location `stock_summary` rows, ordered by location.
 fn summary_rows(conn: &Connection, product_id: &str) -> Vec<(String, i64)> {
     let mut stmt = conn
         .prepare(
@@ -78,7 +78,7 @@ fn summary_rows(conn: &Connection, product_id: &str) -> Vec<(String, i64)> {
 }
 
 /// The exact stock expression the product-grid reader uses
-/// (products_crud list_products): SUM over stock_summary, fallback inventory.
+/// (`products_crud` `list_products`): SUM over `stock_summary`, fallback inventory.
 fn reader_stock_qty(conn: &Connection, product_id: &str) -> i64 {
     conn.query_row(
         "SELECT COALESCE((SELECT SUM(ss.qty) FROM stock_summary ss
@@ -111,7 +111,7 @@ fn adjust_at(store: &Store<'_>, sku: &str, delta: i64, location: &str) {
 }
 
 /// REPAIR (a)+(c): after adjusting ONE of two locations, the legacy aggregate
-/// must equal the sum of BOTH per-location rows, and location_id must not be
+/// must equal the sum of BOTH per-location rows, and `location_id` must not be
 /// flipped to whichever location wrote last.
 #[test]
 fn inventory_aggregate_recomputes_from_per_location_rows() {
@@ -278,7 +278,7 @@ fn transfer_precheck_matches_per_location_reader() {
 
 /// The count path computes its delta against the reader value and lands the
 /// correction through the canonical writer, so afterwards inventory.qty ==
-/// SUM(stock_summary) == the counted total.
+/// `SUM(stock_summary)` == the counted total.
 #[test]
 fn count_path_agrees_with_reader() {
     let conn = fresh();
@@ -358,7 +358,7 @@ fn location_scoped_deltas_keep_named_rows_and_aggregate() {
 }
 
 /// A count against legacy inventory-only seed data bridges the aggregate into
-/// stock_summary at the canonical default location and stays reader-consistent.
+/// `stock_summary` at the canonical default location and stays reader-consistent.
 #[test]
 fn count_path_bridges_legacy_inventory_seed() {
     let conn = fresh();
@@ -402,7 +402,7 @@ fn count_path_bridges_legacy_inventory_seed() {
 // ── LEGACY-AWARE READ: the two stock reads that disagreed with every other read ──
 
 /// A positive delta at a NAMED location on a legacy install (inventory rows,
-/// zero stock_summary rows) must ADD to the legacy aggregate, not replace it.
+/// zero `stock_summary` rows) must ADD to the legacy aggregate, not replace it.
 /// Before the guard the Layer-1 read returned 0, the write created one row of
 /// 3, and the aggregate recompute at the inventory upsert made inventory.qty
 /// BECOME 3 — 87 units gone, no error. Fails against HEAD.
@@ -444,7 +444,7 @@ fn legacy_negative_delta_at_named_location_succeeds_against_the_aggregate() {
 
 /// The batch path has its OWN pre-read (Phase 1), which can regress
 /// independently of the canonical single-write read. Same legacy shape,
-/// deducted through adjust_stock_batch: HEAD's Phase-1 read sees 0 and rejects.
+/// deducted through `adjust_stock_batch`: HEAD's Phase-1 read sees 0 and rejects.
 #[test]
 fn legacy_batch_pre_read_is_legacy_aware_too() {
     let conn = fresh();
@@ -474,7 +474,7 @@ fn legacy_batch_pre_read_is_legacy_aware_too() {
 }
 
 /// END-TO-END reachability for the family that destroys stock silently from a
-/// UI button: receive_purchase_order (db/purchase_orders.rs) is local,
+/// UI button: `receive_purchase_order` (`db/purchase_orders.rs`) is local,
 /// positive-delta and routes through the canonical adjust at the default
 /// location, so on a legacy install receiving 5 units of a product holding 70
 /// rewrote the aggregate to 5. Fails against HEAD.
@@ -519,7 +519,7 @@ fn receive_po_on_legacy_inventory_keeps_the_aggregate() {
 /// THE POINT OF THE CHANGE, asserted in the direction that matters.
 ///
 /// This test was `#[ignore]`d as a CHARACTERISATION of the loss: rebuild
-/// DELETEd every row of `stock_summary` with no WHERE and re-derived from
+/// `DELETE`d every row of `stock_summary` with no WHERE and re-derived from
 /// `stock_movements`, so the 20 units of pre-ADR-6 opening stock that had no
 /// movement behind them were destroyed — and the legacy-aware fallback could
 /// not save them, because it fires only while a product has NO summary rows,
@@ -528,7 +528,7 @@ fn receive_po_on_legacy_inventory_keeps_the_aggregate() {
 /// Un-ignored and INVERTED by Option E: the scoped rebuild closes the ledger
 /// shortfall with ONE compensating movement first, so the re-derive lands on
 /// 60 and the following +5 write lands on 65. The exposure was the UPGRADE and
-/// EVAL path (stock predating ADR #6, or the demo seed at seed_demo.rs), not
+/// EVAL path (stock predating ADR #6, or the demo seed at `seed_demo.rs`), not
 /// the default one — for any product created through the app the ledger SUM
 /// A movement the ledger accepts can still sum NEGATIVE — a replicated
 /// `stock.movement` the wire forged, an out-of-order merge, or a genuine
@@ -635,7 +635,7 @@ fn rebuild_after_ledger_short_opening_stock_keeps_the_unbacked_units() {
     assert_eq!(healed, 1, "exactly one compensating movement");
 }
 
-/// Snapshot of a product's summary rows INCLUDING updated_at, so "untouched"
+/// Snapshot of a product's summary rows INCLUDING `updated_at`, so "untouched"
 /// means byte-identical rather than same-qty.
 fn summary_snapshot(conn: &Connection, product_id: &str) -> Vec<(String, i64, String)> {
     let mut stmt = conn
@@ -730,7 +730,7 @@ fn compensating_movement_is_idempotent_on_rerun() {
     );
 }
 
-/// The trap in the predicate: a STALE inventory aggregate (the allow_negative
+/// The trap in the predicate: a STALE inventory aggregate (the `allow_negative`
 /// path skips the inventory write, so inventory is ahead of both the ledger
 /// and the summary) looks like a shortfall and is NOT one. Backfilling here
 /// would invent units that never existed.

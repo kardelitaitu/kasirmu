@@ -191,11 +191,11 @@ fn sanitize_details(details: &str) -> String {
 /// inherit a fourth copy.
 ///
 /// Clause order (and therefore parameter order): outcome, query, actions,
-/// actor, created_after, created_before, keyset cursor. `actions` keeps
+/// actor, `created_after`, `created_before`, keyset cursor. `actions` keeps
 /// the page builder's fail-closed rule: an EMPTY allow-list matches
 /// nothing — a caller that forgets to populate it must not be rewarded
-/// with every audit row. `actor_user_id` is an EXACT audit_log.user_id
-/// match (journal D84 ruling 2): 'system' resolves the SYSTEM_ACTOR rows
+/// with every audit row. `actor_user_id` is an EXACT `audit_log.user_id`
+/// match (journal D84 ruling 2): 'system' resolves the `SYSTEM_ACTOR` rows
 /// naturally because that is the literal column value, and no LIKE
 /// fuzzing is added — username-in-details guessing would be dishonest
 /// precision. `created_after`/`created_before` arrive already normalized
@@ -587,12 +587,12 @@ impl Store<'_> {
     /// retention sweep has deleted: the chain's re-anchor point.
     ///
     /// A sweep deletes a PREFIX of the hash chain by design, so after one the
-    /// oldest surviving row's previous_hash names a row that no longer
+    /// oldest surviving row's `previous_hash` names a row that no longer
     /// exists. The sweep records that row's hash here inside the same
     /// transaction, and [`Self::verify_audit_chain`] starts its walk from
     /// this value instead of `None`. Without it every swept tenant reads as
     /// tampered (AUDIT-01). A whole-log purge clears the key: the first entry
-    /// written afterwards has a NULL previous_hash because the table was
+    /// written afterwards has a NULL `previous_hash` because the table was
     /// empty, so a stale anchor would fail continuity forever.
     pub const CHAIN_ANCHOR_KEY: &'static str = "audit.chain.anchor";
 
@@ -790,7 +790,7 @@ impl Store<'_> {
 
     /// Insert a new audit log entry inside a CALLER-OWNED transaction.
     ///
-    /// The in-transaction twin of log_audit: a settlement door (or the
+    /// The in-transaction twin of `log_audit`: a settlement door (or the
     /// event handler that follows it) writes the audit row in the SAME
     /// transaction as the rows it describes, so the entry commits or dies
     /// with them — closing the commit-then-publish window where the
@@ -800,13 +800,13 @@ impl Store<'_> {
     /// transaction"); this is the shared primitive that convention
     /// implies, not a new pattern.
     ///
-    /// The audit_log immutability triggers do not interfere: they are
+    /// The `audit_log` immutability triggers do not interfere: they are
     /// DELETE- and UPDATE-scoped only (20260813_init.sql:1046-1058, as
     /// replaced for the retention carve-out by 20260920) and no INSERT
     /// trigger exists on the table, so an in-transaction INSERT passes.
     ///
     /// AUD-06 holds for this second writer too: details runs through
-    /// sanitize_details before persistence. A writer that skipped the
+    /// `sanitize_details` before persistence. A writer that skipped the
     /// redaction would leak secret keys the standalone writer would have
     /// caught — a non-redacting second writer is worse than none.
     ///
@@ -814,7 +814,7 @@ impl Store<'_> {
     /// transaction may live on a different connection than any Store
     /// handle in scope (handler connection vs settlement connection), so
     /// touching self.conn here would be a lie. Same shape as
-    /// enqueue_offline_in_tx.
+    /// `enqueue_offline_in_tx`.
     pub fn log_audit_in_tx(
         tx: &rusqlite::Transaction<'_>,
         entry: &AuditEntry,
@@ -822,23 +822,23 @@ impl Store<'_> {
         insert_audit(tx, entry)
     }
 
-    /// True when an audit_log row already exists for action + target_id,
+    /// True when an `audit_log` row already exists for action + `target_id`,
     /// regardless of outcome — status is deliberately irrelevant: to a
     /// "has this sale's audit row been written?" guard, a failure-outcome
     /// row and a success one are the same fact.
     ///
     /// The existence probe behind the settlement doors' idempotent audit
     /// write: probe INSIDE the caller's transaction, then call
-    /// log_audit_in_tx when it answers false, so the check and the insert
+    /// `log_audit_in_tx` when it answers false, so the check and the insert
     /// see the same snapshot and two writers racing one sale cannot both
     /// pass (SQLite serialises write transactions).
     ///
     /// Takes a Connection reference so both states are reachable with one
-    /// function: rusqlite::Transaction derefs to Connection, so handing
+    /// function: `rusqlite::Transaction` derefs to Connection, so handing
     /// it a tx reads the uncommitted transaction state (the guard's use)
     /// and handing it a bare connection reads committed state. Plain
-    /// equality on real columns — action carries idx_audit_log_action and
-    /// target_id sits on idx_audit_log_target — no LIKE fuzzing, no
+    /// equality on real columns — action carries `idx_audit_log_action` and
+    /// `target_id` sits on `idx_audit_log_target` — no LIKE fuzzing, no
     /// substring scan.
     pub fn has_audit_row_for(
         conn: &rusqlite::Connection,
@@ -1004,8 +1004,8 @@ impl Store<'_> {
     /// Return EVERY audit entry matching the security-event export filters
     /// (owner ruling D61-7, journal D84): an actions allow-list, an exact
     /// actor, and fixed-width ISO date bounds — for the security-event CSV
-    /// export. The SECURITY_ACTIONS allowlist itself stays in
-    /// audit_security.rs; this reader takes the already-restricted list and
+    /// export. The `SECURITY_ACTIONS` allowlist itself stays in
+    /// `audit_security.rs`; this reader takes the already-restricted list and
     /// fails closed on an empty one (the shared WHERE builder's rule).
     ///
     /// Reuses the paged listing's WHERE construction via

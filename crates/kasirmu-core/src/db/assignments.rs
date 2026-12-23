@@ -96,6 +96,12 @@ impl AssignmentSpec {
     /// before the SQL pair triggers abort the statement: the id is
     /// required for `legal_entity` / `location` and forbidden for
     /// `organization`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the (`scope_type`, `scope_id`)
+    /// pair is invalid: `organization` carrying a `scope_id`, or a narrower
+    /// scope type with a missing or empty `scope_id`.
     pub fn validate_resource_pair(&self) -> Result<(), CoreError> {
         match (self.scope_type, self.scope_id.as_deref()) {
             (ScopeType::Organization, None) => Ok(()),
@@ -267,6 +273,10 @@ impl Store<'_> {
     /// Load a user's single effective assignment, or `None` when the user has
     /// none — legacy rows created before 0048, or a corrupt `scope_mode`
     /// (fail closed: no assignment means no grant).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn assignment_for_user(&self, user_id: &str) -> Result<Option<Assignment>, CoreError> {
         Ok(match self.assignment_state_for_user(user_id)? {
             AssignmentState::Loaded(a) => Some(a),
@@ -386,6 +396,10 @@ impl Store<'_> {
     /// [`Self::list_assignments_map_with_corrupt`] for the variant that also reports them,
     /// which is what a caller must use if it would otherwise render a missing entry as the
     /// widest possible scope.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_assignments_map(
         &self,
     ) -> Result<std::collections::HashMap<String, Assignment>, CoreError> {
@@ -398,6 +412,10 @@ impl Store<'_> {
     /// legacy user, the second is a row the gates will DENY. A display surface that
     /// collapses both to "no assignment" shows a corrupt row as global all/all, which is
     /// the widest scope there is (`ASSIGNMENT-CORRUPT-RENDERS-AS-GLOBAL-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_assignments_map_with_corrupt(
         &self,
     ) -> Result<(std::collections::HashMap<String, Assignment>, Vec<String>), CoreError> {
@@ -572,6 +590,10 @@ impl Store<'_> {
     /// registry. Enforcement stays in
     /// [`Store::require_permission_for_resource`], which layers
     /// `authorize_with` on top of the same coverage decision.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn assignment_covers_resource(
         &self,
         user_id: &str,
@@ -604,6 +626,10 @@ impl Store<'_> {
     ///
     /// `None` is not a denial — ruling 5 leaves a row-less legacy user outside
     /// the scope contest entirely.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn assignment_covers_session(
         &self,
         user_id: &str,
@@ -627,6 +653,12 @@ impl Store<'_> {
     /// dimension rows. Safe to call inside an existing transaction — the
     /// statements join it (no nested BEGIN). Standalone callers should use
     /// [`Store::set_assignment`], which wraps this in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the spec's (`scope_type`,
+    /// `scope_id`) pair is invalid, and [`CoreError::Db`] if a database
+    /// statement or the transaction fails.
     pub fn write_assignment_scope(
         &self,
         user_id: &str,
@@ -662,6 +694,12 @@ impl Store<'_> {
     /// empty list is a deny, never an implicit "all"). The `role_id` is kept
     /// in sync with `users.role_id` by `update_user` / `create_user`; this
     /// write preserves it and only replaces the scope.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the spec's (`scope_type`,
+    /// `scope_id`) pair is invalid, and [`CoreError::Db`] if a database
+    /// statement or the transaction fails.
     pub fn set_assignment(
         &self,
         user_id: &str,

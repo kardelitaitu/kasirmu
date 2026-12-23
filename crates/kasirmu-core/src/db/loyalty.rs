@@ -28,25 +28,25 @@ const POINTS_TO_MINOR_RATIO: i64 = 1;
 /// multiplier_millionths / (100 × 1_000_000))` in i128 — no floats
 /// anywhere. The old `(base as f64)/100.0 × multiplier` mis-rounded every
 /// product landing on an exact .5 boundary (a $22.50 sale at
-/// points_per_unit=1 with a 1.4× tier earned 31 where decimal gives 32).
+/// `points_per_unit=1` with a 1.4× tier earned 31 where decimal gives 32).
 /// Half-up is defined toward +∞, the house convention shared with
 /// `refunds.rs` (CRM-06). Inputs are non-negative in practice (sale
-/// totals × positive points_per_unit); the floor-division normalization
+/// totals × positive `points_per_unit`); the floor-division normalization
 /// keeps the rule uniform for any sign.
 ///
 /// SATURATION is deliberate, and `compute_points_extremes_do_not_overflow`
-/// (loyalty_tests.rs) pins it: an out-of-range result becomes the largest
+/// (`loyalty_tests.rs`) pins it: an out-of-range result becomes the largest
 /// possible award rather than wrapping. Saturating is the right choice for a
 /// LADDER -- wrapping would hand a customer a top tier after an enormous
 /// purchase, which is the same wrong answer by a different route.
 ///
 /// What the saturation inherits, though, is the trustworthiness of `base`.
 /// That is not always a server-computed total: it arrives as
-/// `total_minor.saturating_mul(points_per_unit)` at earn_points_with_conn
+/// `total_minor.saturating_mul(points_per_unit)` at `earn_points_with_conn`
 /// (:677), and that `total_minor` is the earn basis chosen at
-/// sales_lifecycle.rs:58 as `base_total_minor.unwrap_or(total)` -- where
+/// `sales_lifecycle.rs:58` as `base_total_minor.unwrap_or(total)` -- where
 /// `base_total_minor` is CLIENT-SUPPLIED (pos/checkout.rs:427) and re-derived
-/// by no server read. A client claiming a `base_total_minor` near i64::MAX
+/// by no server read. A client claiming a `base_total_minor` near `i64::MAX`
 /// therefore saturates at the multiplication AND at the narrowing.
 ///
 /// So the saturation is correct and the INPUT is the open question, and
@@ -55,7 +55,7 @@ const POINTS_TO_MINOR_RATIO: i64 = 1;
 /// differently by design rather than by weakness:
 /// `accrue_lifetime_spend_in_tx` (customers.rs) is a plain SQL
 /// `total_spent_minor + ?1`, so SQLite RAISES on overflow and
-/// sales_lifecycle.rs logs it non-fatally. Points saturate, spend refuses.
+/// `sales_lifecycle.rs` logs it non-fatally. Points saturate, spend refuses.
 pub(crate) fn compute_points(base: i64, multiplier_millionths: i64) -> i64 {
     const DEN: i128 = 100 * 1_000_000;
     let num = i128::from(base) * i128::from(multiplier_millionths);
@@ -346,9 +346,9 @@ impl Store<'_> {
     }
 
     /// Earn points for a purchase.
-    /// points_earned = round_half_up(total_minor * tier.points_per_unit
-    ///                               × tier.earn_multiplier_millionths
-    ///                               / (100 × 1_000_000))   — exact i128
+    /// `points_earned` = `round_half_up(total_minor` * `tier.points_per_unit`
+    ///                               × `tier.earn_multiplier_millionths`
+    ///                               / (100 × `1_000_000`))   — exact i128
     ///
     /// Thin transactional wrapper over `earn_points_with_conn`; kept for
     /// the standalone IPC path. `Ok(None)` (total too small) maps to the

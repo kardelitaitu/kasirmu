@@ -272,16 +272,16 @@ impl Store<'_> {
     /// flattened away here.
     ///
     /// SYNC OUTBOX - lane one, deliberately unwired. Three doors produce a
-    /// `SaleCompleted`; two of them (sales_checkout.rs:813,
-    /// sales_lifecycle.rs:524) now write the `complete_sale` outbox row inside
+    /// `SaleCompleted`; two of them (`sales_checkout.rs:813`,
+    /// `sales_lifecycle.rs:524`) now write the `complete_sale` outbox row inside
     /// the settlement transaction. This one cannot: the legacy `complete_sale`
-    /// command completes a sale across THREE separate transactions - create_sale
+    /// command completes a sale across THREE separate transactions - `create_sale`
     /// here, then `update_sale_status(Active)`, then
     /// `update_sale_status(Completed)` (apps/mobile-tauri/src/commands/pos.rs
     /// :978-982) - so no transaction spans completion and there is no commit
     /// point to hang the row on. Restructuring it is a different change with a
     /// different risk, on the deprecated path. It keeps relying on
-    /// SaleSyncEnqueuer, which still enqueues whenever no pending row exists for
+    /// `SaleSyncEnqueuer`, which still enqueues whenever no pending row exists for
     /// the sale id - the two mechanisms are per-lane, not one stale and one
     /// live. What this lane keeps is exactly the window the wired lanes closed:
     /// a crash, or a handler error the bus swallows (event_bus.rs:259-281),
@@ -300,9 +300,9 @@ impl Store<'_> {
     /// matching read-and-transition doors.
     ///
     /// MONEY-07: this legacy global-db door deserializes a Sale straight from
-    /// import/CLI JSON (kasirmu-cli) — CartLine::new's qty > 0 assert never runs.
+    /// import/CLI JSON (kasirmu-cli) — `CartLine::new`'s qty > 0 assert never runs.
     /// Reject the same negative money/qty class MONEY-06 guards on the
-    /// complete_sale* entry points, or a hostile import writes negative
+    /// `complete_sale`* entry points, or a hostile import writes negative
     /// ledger rows. Zero-total (free) sales with empty lines stay legal.
     pub fn create_sale_for_tenant(&self, sale: &Sale, tenant_id: &str) -> Result<(), CoreError> {
         validate_sale_money(sale)?;
@@ -440,13 +440,13 @@ impl Store<'_> {
         rows.map(|r| Ok(r?)).collect()
     }
 
-    /// List sales filtered by user_id (most recent first).
+    /// List sales filtered by `user_id` (most recent first).
     ///
     /// Multi-terminal: when combined with the shifts table (which maps
-    /// user_id + terminal_id), this enables terminal-grouped reporting.
-    /// Example: SELECT terminal_id, SUM(total_minor) FROM sales JOIN shifts
-    /// ON sales.user_id = shifts.user_id WHERE shifts.status = 'closed'
-    /// GROUP BY terminal_id;
+    /// `user_id` + `terminal_id`), this enables terminal-grouped reporting.
+    /// Example: SELECT `terminal_id`, `SUM(total_minor)` FROM sales JOIN shifts
+    /// ON `sales.user_id` = `shifts.user_id` WHERE shifts.status = 'closed'
+    /// GROUP BY `terminal_id`;
     pub fn list_sales_by_user(&self, user_id: &str) -> Result<Vec<Sale>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, total_minor, currency, line_count, status,

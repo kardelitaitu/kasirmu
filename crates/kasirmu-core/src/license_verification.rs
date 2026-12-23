@@ -44,7 +44,7 @@ pub const LICENSE_SERVER_URL: &str = crate::server_origin::MAIN_SERVER_ORIGIN;
 
 /// The RSA-2048 public key in PEM format, embedded at build time.
 ///
-/// This key corresponds to the private key held by the PocketBase
+/// This key corresponds to the private key held by the `PocketBase`
 /// license server. It is generated once and embedded in every POS
 /// binary release.
 ///
@@ -196,7 +196,7 @@ pub struct ActivateLicenseRequest {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub trial_vertical: Option<String>,
     /// The vertical-bundle id (C3.2, subscription-tiers.md §3).
-    /// "restaurant_starter" unlocks the kds workspace type at the Plus
+    /// `restaurant_starter` unlocks the kds workspace type at the Plus
     /// tier. Mirrors `trial_vertical`'s trust boundary: the server only
     /// honors it for trial keys — a client-supplied bundle never widens a
     /// paid license. Omitted from the body when unset.
@@ -213,10 +213,10 @@ pub struct ActivateLicenseRequest {
     /// is always safe. Omitted from the body when unset.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub hardware_fingerprint: Option<String>,
-    /// The api_key of an existing tenant, required when re-activating
+    /// The `api_key` of an existing tenant, required when re-activating
     /// an installation whose tenant was previously activated (H1 audit
     /// fix). New tenants omit this on the first activation; the server
-    /// issues a new api_key in the response which must be persisted
+    /// issues a new `api_key` in the response which must be persisted
     /// locally and re-sent on every subsequent activation call.
     /// `None` for first activation; `Some(api_key)` for re-activation.
     ///
@@ -377,15 +377,15 @@ pub struct SignedSubscriptionPayload {
     #[serde(default)]
     pub allowed_types: Vec<String>,
     /// C4.3: Add-on identifiers purchased with this license.
-    /// Add-ons extend tier capabilities (e.g. "advanced_analytics",
-    /// "priority_support"). The list is additive to the base tier quotas.
+    /// Add-ons extend tier capabilities (e.g. `advanced_analytics`,
+    /// `priority_support`). The list is additive to the base tier quotas.
     #[serde(default)]
     pub addons: Vec<String>,
     /// When the subscription becomes active.
     pub starts_at: String,
     /// When the subscription expires.
     pub expires_at: String,
-    /// When the offline grace period ends (expires_at + 14 days).
+    /// When the offline grace period ends (`expires_at` + 14 days).
     pub grace_until: String,
     /// When this payload was issued.
     pub issued_at: String,
@@ -425,7 +425,7 @@ pub use crl::{
 
 // ── HTTP Client Functions ───────────────────────────────────────────
 
-/// Activate a license key with the PocketBase license server.
+/// Activate a license key with the `PocketBase` license server.
 ///
 /// POSTs to `/api/v1/license/activate` with the license key, tenant ID,
 /// and machine fingerprint. Returns the signed subscription and API key.
@@ -434,7 +434,7 @@ pub use crl::{
 /// * `req` - The activation request with license key and tenant info.
 ///
 /// # Returns
-/// The activation response containing signed_payload, signature, and api_key.
+/// The activation response containing `signed_payload`, signature, and `api_key`.
 pub async fn activate_license(
     req: &ActivateLicenseRequest,
 ) -> Result<ActivateLicenseResponse, CoreError> {
@@ -528,7 +528,7 @@ pub async fn renew_license(req: &RenewLicenseRequest) -> Result<RenewLicenseResp
 
 /// Check the current license status from the license server.
 ///
-/// POSTs to `/api/v1/license/status` with the api_key carried in an
+/// POSTs to `/api/v1/license/status` with the `api_key` carried in an
 /// `Authorization: Bearer <api_key>` header. The server authenticates the
 /// caller by this header alone (no `tenant_id` path parameter). Moving
 /// the credential out of the URL into a header prevents it from being

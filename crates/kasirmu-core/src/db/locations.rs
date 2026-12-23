@@ -20,6 +20,10 @@ use crate::{CoreError, LocationProfile};
 
 impl Store<'_> {
     /// List all location profiles ordered by `created_at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_locations(&self) -> Result<Vec<LocationProfile>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at
@@ -34,6 +38,10 @@ impl Store<'_> {
     }
 
     /// Get a single location profile by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_location_profile(&self, id: &str) -> Result<Option<LocationProfile>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at
@@ -54,6 +62,10 @@ impl Store<'_> {
     ///
     /// Returns `Ok(None)` when the location does not exist or carries no
     /// entity — callers treat both as deny (fail closed).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn location_legal_entity_id(&self, location_id: &str) -> Result<Option<String>, CoreError> {
         let mut stmt = self
             .conn
@@ -81,6 +93,10 @@ impl Store<'_> {
     /// There is deliberately NO fallback: an empty prefix is "no prefix",
     /// never a walk up to the legal entity's statutory fiscal prefix — a
     /// fiscal re-registration must not retitle kitchen tickets (D16).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn location_ticket_prefix(&self, location_id: &str) -> Result<Option<String>, CoreError> {
         let mut stmt = self
             .conn
@@ -104,6 +120,12 @@ impl Store<'_> {
     /// Returns `NotFound` when the id does not exist; a duplicate
     /// normalized prefix within the same tenant surfaces the index's
     /// unique violation as an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no location has `location_id`,
+    /// and [`CoreError::Db`] on database failure (including a duplicate
+    /// normalized prefix violating the unique index).
     pub fn set_location_ticket_prefix(
         &self,
         location_id: &str,
@@ -126,6 +148,10 @@ impl Store<'_> {
     }
 
     /// Get the primary location profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_primary_location(&self) -> Result<Option<LocationProfile>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at
@@ -140,6 +166,10 @@ impl Store<'_> {
     }
 
     /// Count active (non-deleted) location profiles.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn count_locations(&self) -> Result<i64, CoreError> {
         let count: i64 = self
             .conn
@@ -153,6 +183,12 @@ impl Store<'_> {
     ///
     /// When the tier's `max_locations()` cap is reached, returns
     /// [`QuotaError::StoreLimit`](crate::subscription::QuotaError::StoreLimit). Unlimited tiers (`None`) pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::SubscriptionLimitExceeded`] when the tier's
+    /// location cap would be exceeded, and [`CoreError::Db`] if a database
+    /// query fails.
     pub fn enforce_location_quota(&self, tier: &SubscriptionTier) -> Result<(), CoreError> {
         // W4-S1: decision centralized in `quota_gate`; same limit source
         // (`max_locations`), same org-wide count, same `StoreLimit` error.
@@ -176,6 +212,12 @@ impl Store<'_> {
     /// the PRE-insert count, mirroring the gate's contract). Un-armed callers
     /// — programmatic seeds, imports, tests — keep the exact legacy un-gated
     /// behavior; quota policy stays at the gate layer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::SubscriptionLimitExceeded`] if an armed
+    /// location quota cap is exceeded, and [`CoreError::Db`] on database
+    /// failure.
     pub fn create_location_profile(
         &self,
         profile: &LocationProfile,
@@ -224,6 +266,10 @@ impl Store<'_> {
     }
 
     /// Read a location's index id (1..=14,776,335).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_location_index_id(&self, location_id: &str) -> Result<Option<i64>, CoreError> {
         let mut stmt = self
             .conn
@@ -237,6 +283,10 @@ impl Store<'_> {
     }
 
     /// Read a location's Base62 code (e.g. "01", "02", "100").
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_location_code(&self, location_id: &str) -> Result<Option<String>, CoreError> {
         let idx = self.get_location_index_id(location_id)?;
         Ok(idx.map(format_base62_index))
@@ -245,6 +295,13 @@ impl Store<'_> {
     /// Update a store profile's mutable fields (name, address, tax_id, currency, timezone).
     ///
     /// Returns `NotFound` if the id does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if `currency` is not a 3-letter
+    /// ISO-4217 code or a cashier shift is still open at the location;
+    /// [`CoreError::NotFound`] if no location has `id`; and
+    /// [`CoreError::Db`] on database failure.
     pub fn update_location_profile(
         &self,
         id: &str,
@@ -328,6 +385,11 @@ impl Store<'_> {
     ///
     /// Uses an explicit transaction so the `is_primary` invariant
     /// (exactly one row with `is_primary = 1`) is never violated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no location has `id`, and
+    /// [`CoreError::Db`] on database failure.
     pub fn set_primary_location(&self, id: &str) -> Result<LocationProfile, CoreError> {
         let tx = self.conn.unchecked_transaction()?;
         // Demote the current primary.
@@ -357,6 +419,12 @@ impl Store<'_> {
     }
 
     /// Delete a location profile. The primary location cannot be deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the location is the primary
+    /// one, [`CoreError::NotFound`] if no location has `id`, and
+    /// [`CoreError::Db`] on database failure.
     pub fn delete_location_profile(&self, id: &str) -> Result<(), CoreError> {
         // Prevent deleting the primary location.
         if let Some(profile) = self.get_location_profile(id)? {
@@ -379,36 +447,64 @@ impl Store<'_> {
     }
 
     /// Deprecated compatibility alias for list_locations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     #[deprecated(note = "use list_locations")]
     pub fn list_store_profiles(&self) -> Result<Vec<LocationProfile>, CoreError> {
         self.list_locations()
     }
 
     /// Deprecated compatibility alias for get_location_profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     #[deprecated(note = "use get_location_profile")]
     pub fn get_store_profile(&self, id: &str) -> Result<Option<LocationProfile>, CoreError> {
         self.get_location_profile(id)
     }
 
     /// Deprecated compatibility alias for get_primary_location.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     #[deprecated(note = "use get_primary_location")]
     pub fn get_primary_store(&self) -> Result<Option<LocationProfile>, CoreError> {
         self.get_primary_location()
     }
 
     /// Deprecated compatibility alias for count_locations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     #[deprecated(note = "use count_locations")]
     pub fn count_store_profiles(&self) -> Result<i64, CoreError> {
         self.count_locations()
     }
 
     /// Deprecated compatibility alias for enforce_location_quota.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::SubscriptionLimitExceeded`] when the tier's
+    /// location cap would be exceeded, and [`CoreError::Db`] if a database
+    /// query fails.
     #[deprecated(note = "use enforce_location_quota")]
     pub fn enforce_store_quota(&self, tier: &SubscriptionTier) -> Result<(), CoreError> {
         self.enforce_location_quota(tier)
     }
 
     /// Deprecated compatibility alias for create_location_profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::SubscriptionLimitExceeded`] if an armed
+    /// location quota cap is exceeded, and [`CoreError::Db`] on database
+    /// failure.
     #[deprecated(note = "use create_location_profile")]
     pub fn create_store_profile(
         &self,
@@ -418,6 +514,13 @@ impl Store<'_> {
     }
 
     /// Deprecated compatibility alias for update_location_profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if `currency` is not a 3-letter
+    /// ISO-4217 code or a cashier shift is still open at the location;
+    /// [`CoreError::NotFound`] if no location has `id`; and
+    /// [`CoreError::Db`] on database failure.
     #[deprecated(note = "use update_location_profile")]
     pub fn update_store_profile(
         &self,
@@ -432,12 +535,23 @@ impl Store<'_> {
     }
 
     /// Deprecated compatibility alias for set_primary_location.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no location has `id`, and
+    /// [`CoreError::Db`] on database failure.
     #[deprecated(note = "use set_primary_location")]
     pub fn set_primary_store(&self, id: &str) -> Result<LocationProfile, CoreError> {
         self.set_primary_location(id)
     }
 
     /// Deprecated compatibility alias for delete_location_profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the location is the primary
+    /// one, [`CoreError::NotFound`] if no location has `id`, and
+    /// [`CoreError::Db`] on database failure.
     #[deprecated(note = "use delete_location_profile")]
     pub fn delete_store_profile(&self, id: &str) -> Result<(), CoreError> {
         self.delete_location_profile(id)

@@ -189,6 +189,10 @@ pub use enqueue::{
 
 impl Store<'_> {
     /// List all pending (unsynced) offline queue items, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_pending_offline(&self) -> Result<Vec<OfflineQueueItem>, CoreError> {
         let mut stmt = self.conn.prepare(LIST_PENDING_OFFLINE_SQL)?;
         let rows = stmt.query_map([], Self::row_to_offline_queue_item)?;
@@ -196,6 +200,10 @@ impl Store<'_> {
     }
 
     /// List pending (unsynced) offline queue items with a bounded limit, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_pending_offline_bounded(
         &self,
         limit: usize,
@@ -210,6 +218,10 @@ impl Store<'_> {
 
     /// List pending (unsynced) offline queue items bounded for sync push,
     /// ordered by priority ASC, created_at ASC, and id ASC (ADR #59 / O-M03).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_pending_offline_for_push_bounded(
         &self,
         limit: usize,
@@ -227,6 +239,10 @@ impl Store<'_> {
     }
 
     /// List all offline queue items.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_all_offline(&self) -> Result<Vec<OfflineQueueItem>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
@@ -239,6 +255,10 @@ impl Store<'_> {
     /// Get the timestamp of the most recently synced item directly via SQL MAX (O-M36).
     ///
     /// Avoids loading the entire historical offline queue into memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_last_synced_at(&self) -> Result<Option<String>, CoreError> {
         let mut stmt = self.conn.prepare(OFFLINE_LAST_SYNCED_AT_SQL)?;
         let res: Option<String> = stmt.query_row([], |row| row.get(0))?;
@@ -246,6 +266,10 @@ impl Store<'_> {
     }
 
     /// List pending offline items scoped to a tenant.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_pending_offline_for_tenant(
         &self,
         tenant_id: &str,
@@ -256,6 +280,10 @@ impl Store<'_> {
     }
 
     /// List pending offline items scoped to a tenant with a bounded limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_pending_offline_for_tenant_bounded(
         &self,
         tenant_id: &str,
@@ -274,6 +302,10 @@ impl Store<'_> {
 
     /// List pending offline items scoped to a tenant bounded for sync push,
     /// ordered by priority ASC, created_at ASC, and id ASC (ADR #59 / O-M03).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_pending_offline_for_tenant_for_push_bounded(
         &self,
         tenant_id: &str,
@@ -332,6 +364,12 @@ impl Store<'_> {
     ///
     /// Draining large offline backlogs via single-item transactions causes high disk fsync overhead.
     /// This method applies all updates within a single transaction (O-H03).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if any id does not exist, and
+    /// [`CoreError::Db`] on database failure. An id that exists in a
+    /// non-pending state is an idempotent no-op.
     pub fn mark_offline_synced_batch(&self, ids: &[String]) -> Result<(), CoreError> {
         if ids.is_empty() {
             return Ok(());
@@ -404,6 +442,12 @@ impl Store<'_> {
     /// matching [`Self::mark_offline_synced`]: the write and the existence probe
     /// below must be atomic, or a concurrent delete landing between them makes
     /// the probe answer with a state the write never saw.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if the id does not exist or belongs
+    /// to a different tenant, and [`CoreError::Db`] on database failure. A
+    /// row that exists but is not `pending` is an idempotent no-op.
     pub fn mark_offline_synced_for_tenant(
         &self,
         id: &str,
@@ -482,6 +526,12 @@ impl Store<'_> {
     /// `BEGIN`, and the existence probe must be atomic with the write it
     /// decides on, or a concurrent delete between them answers with a state
     /// that never existed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if the id does not exist, and
+    /// [`CoreError::Db`] on database failure. A row that exists but is not
+    /// `pending` is an idempotent no-op.
     pub fn mark_offline_resolved(&self, id: &str, resolution: &str) -> Result<(), CoreError> {
         if self.conn.is_autocommit() {
             let tx = self.conn.unchecked_transaction()?;
@@ -530,6 +580,10 @@ impl Store<'_> {
     }
 
     /// Mark an offline queue item as failed with an error message.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn mark_offline_failed(&self, id: &str, error: &str) -> Result<(), CoreError> {
         self.conn.execute(
             "UPDATE offline_queue SET status = 'failed', last_error = ?1, retry_count = retry_count + 1 WHERE id = ?2",
@@ -542,6 +596,10 @@ impl Store<'_> {
     ///
     /// A cross-tenant id is a no-op (`Ok(())`), matching the unscoped
     /// variant's lenient semantics but never mutating another tenant's row.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn mark_offline_failed_for_tenant(
         &self,
         id: &str,
@@ -557,6 +615,10 @@ impl Store<'_> {
     }
 
     /// Get the count of pending offline items.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn pending_offline_count(&self) -> Result<i64, CoreError> {
         self.conn
             .query_row(
@@ -568,6 +630,10 @@ impl Store<'_> {
     }
 
     /// Get the count of pending offline items scoped to a tenant (SYNC-07).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn pending_offline_count_for_tenant(&self, tenant_id: &str) -> Result<i64, CoreError> {
         self.conn
             .query_row(
@@ -579,6 +645,10 @@ impl Store<'_> {
     }
 
     /// Delete a processed offline queue item.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn delete_offline_item(&self, id: &str) -> Result<(), CoreError> {
         self.conn
             .execute("DELETE FROM offline_queue WHERE id = ?1", params![id])?;
@@ -588,6 +658,10 @@ impl Store<'_> {
     /// Delete an offline queue item, scoped to a tenant (SYNC-07).
     ///
     /// A cross-tenant id is a no-op — the row (if any) is left untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn delete_offline_item_for_tenant(
         &self,
         id: &str,
@@ -604,6 +678,12 @@ impl Store<'_> {
     ///
     /// Returns counts by status, total retry count, last sync timestamp,
     /// and oldest pending timestamp — all in a single query.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] only if the initial status-count query
+    /// cannot be prepared. Row-level and per-query failures degrade to
+    /// benign defaults and are logged (COR-20), not returned.
     pub fn offline_queue_status_summary(&self) -> Result<SyncStatusSummary, CoreError> {
         // Status counts
         let counts: Vec<(String, i64)> = self
@@ -697,6 +777,10 @@ impl Store<'_> {
     /// Returns the `since` timestamp and `cursor` from the last
     /// successfully-applied page. Both are `None` on first sync (pull
     /// everything). A missing row (pre-114 database) defaults to `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_sync_pull_state(&self) -> Result<SyncPullState, CoreError> {
         use rusqlite::OptionalExtension;
         self.conn
@@ -720,6 +804,10 @@ impl Store<'_> {
     /// Called only AFTER a page of remote items was applied successfully,
     /// so a crash mid-pull replays safely — the idempotency ledger then
     /// skips any already-applied items.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn set_sync_pull_state(
         &self,
         since: Option<&str>,

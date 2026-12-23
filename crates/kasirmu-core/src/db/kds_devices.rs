@@ -1,12 +1,12 @@
 //! KDS device management - registration and status.
 //!
-//! Key functions: register_kds_device, get_kds_device,
-//! list_kds_devices_for_restaurant, update_kds_device_status,
-//! deactivate_kds_device, plus the KdsDeviceRow query_map row type
+//! Key functions: `register_kds_device`, `get_kds_device`,
+//! `list_kds_devices_for_restaurant`, `update_kds_device_status`,
+//! `deactivate_kds_device`, plus the `KdsDeviceRow` `query_map` row type
 //! and its mappers.
 //!
 //! Invariants: a device is registered by the POS that owns it (no
-//! self-service enrollment); deactivation is soft (is_active flag) and
+//! self-service enrollment); deactivation is soft (`is_active` flag) and
 //! logged.
 //!
 //! **Why there is no pairing token here.** This table used to carry
@@ -218,7 +218,7 @@ impl Store<'_> {
     }
 }
 
-/// Intermediate row type for query_map closures.
+/// Intermediate row type for `query_map` closures.
 struct KdsDeviceRow {
     id: String,
     name: String,

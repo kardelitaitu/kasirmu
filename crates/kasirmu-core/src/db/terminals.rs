@@ -18,6 +18,10 @@ use super::Store;
 
 impl Store<'_> {
     /// List all registered terminals.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_terminals(&self) -> Result<Vec<Terminal>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, device_id, terminal_secret, is_active,
@@ -29,6 +33,10 @@ impl Store<'_> {
     }
 
     /// Get a terminal by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, device_id, terminal_secret, is_active,
@@ -44,6 +52,10 @@ impl Store<'_> {
     }
 
     /// Get a terminal by device_id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_terminal_by_device_id(
         &self,
         device_id: &str,
@@ -83,6 +95,10 @@ impl Store<'_> {
     /// Tenant-scoped to agree with the writers that fan out against this table:
     /// resolving a terminal another tenant owns would hand the caller an id
     /// whose dependent rows cannot exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn resolve_terminal_row_id(
         &self,
         tenant_id: &str,
@@ -110,6 +126,10 @@ impl Store<'_> {
     /// `list_terminals`/`get_terminal` deliberately project the terminal's
     /// display fields only, so the binding has to be read by name when a caller
     /// needs it (the memo fan-out targets Location Memos through it).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_terminal_bound_location(&self, id: &str) -> Result<Option<String>, CoreError> {
         let found: Option<Option<String>> = self
             .conn
@@ -154,6 +174,10 @@ impl Store<'_> {
     /// one could never be bound later and every publish to it refused with no
     /// recipients. `COALESCE` keeps a caller that does not know a location yet
     /// (passing `None`) from wiping a binding that is already there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn ensure_terminal_addressable(
         &self,
         source: &Terminal,
@@ -205,6 +229,12 @@ impl Store<'_> {
     ///
     /// When the tier's `max_pos_instances()` cap is reached, returns
     /// [`QuotaError::RegisterLimit`](crate::subscription::QuotaError::RegisterLimit). Unlimited tiers (`None`) pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::SubscriptionLimitExceeded`] when the tier's
+    /// register cap would be exceeded, and [`CoreError::Db`] if a database
+    /// query fails.
     pub fn enforce_terminal_quota(&self, tier: &SubscriptionTier) -> Result<(), CoreError> {
         // W4-S1: decision centralized in `quota_gate`; same limit source
         // (`max_pos_instances`), same count, same `RegisterLimit` error.
@@ -212,6 +242,10 @@ impl Store<'_> {
     }
 
     /// Count all registered terminals in the store.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn count_terminals(&self) -> Result<i64, CoreError> {
         let count: i64 = self
             .conn
@@ -220,6 +254,12 @@ impl Store<'_> {
     }
 
     /// Register a new terminal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the name or `device_id` is
+    /// empty; [`CoreError::SubscriptionLimitExceeded`] if an armed register
+    /// quota cap is exceeded; and [`CoreError::Db`] on database failure.
     pub fn create_terminal(&self, terminal: &Terminal) -> Result<(), CoreError> {
         if terminal.name.trim().is_empty() {
             return Err(CoreError::Validation {
@@ -285,6 +325,10 @@ impl Store<'_> {
     }
 
     /// Read a terminal's index id (1..=14,776,335).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_terminal_index_id(&self, terminal_id: &str) -> Result<Option<i64>, CoreError> {
         let mut stmt = self
             .conn
@@ -298,12 +342,22 @@ impl Store<'_> {
     }
 
     /// Read a terminal's Base62 code (e.g. "01", "02", "100").
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_terminal_code(&self, terminal_id: &str) -> Result<Option<String>, CoreError> {
         let idx = self.get_terminal_index_id(terminal_id)?;
         Ok(idx.map(format_base62_index))
     }
 
     /// Update an existing terminal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the name is empty,
+    /// [`CoreError::NotFound`] if no terminal has `terminal.id`, and
+    /// [`CoreError::Db`] on database failure.
     pub fn update_terminal(&self, terminal: &Terminal) -> Result<(), CoreError> {
         if terminal.name.trim().is_empty() {
             return Err(CoreError::Validation {
@@ -336,6 +390,11 @@ impl Store<'_> {
     }
 
     /// Update a terminal's last_seen_at timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no terminal has `id`, and
+    /// [`CoreError::Db`] on database failure.
     pub fn ping_terminal(&self, id: &str) -> Result<(), CoreError> {
         let affected = self.conn.execute(
             "UPDATE terminals SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
@@ -353,6 +412,11 @@ impl Store<'_> {
     }
 
     /// Delete a terminal by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no terminal has `id`, and
+    /// [`CoreError::Db`] on database failure.
     pub fn delete_terminal(&self, id: &str) -> Result<(), CoreError> {
         let affected = self
             .conn
@@ -371,6 +435,12 @@ impl Store<'_> {
     /// Also stores the HMAC signature for tamper detection.
     /// `store_id` must exist in `locations` (enforced by FK).
     /// `instance_id` is a logical reference validated at boot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no terminal has `terminal_id`,
+    /// and [`CoreError::Db`] on database failure (including a foreign-key
+    /// violation when `bound_store_id` names no location).
     pub fn update_terminal_binding(
         &self,
         terminal_id: &str,
@@ -405,6 +475,11 @@ impl Store<'_> {
     ///
     /// Returns `(bound_store_id, bound_instance_id, binding_signature)`
     /// or `None` if the terminal has no binding.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no terminal has `terminal_id`,
+    /// and [`CoreError::Db`] on database failure.
     pub fn get_terminal_binding(
         &self,
         terminal_id: &str,
@@ -433,6 +508,11 @@ impl Store<'_> {
     }
 
     /// Clear a terminal's device binding (remove store+instance binding).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no terminal has `terminal_id`,
+    /// and [`CoreError::Db`] on database failure.
     pub fn clear_terminal_binding(&self, terminal_id: &str) -> Result<(), CoreError> {
         let affected = self.conn.execute(
             "UPDATE terminals SET

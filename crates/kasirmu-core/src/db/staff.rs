@@ -69,6 +69,10 @@ impl Store<'_> {
     /// keeping stale grants.
     ///
     /// Returns the number of roles that were created or re-synced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn seed_default_roles(&self) -> Result<usize, CoreError> {
         let mut count = 0usize;
         for preset in ROLE_PRESETS {
@@ -99,6 +103,10 @@ impl Store<'_> {
     /// A trashed role is excluded here, which is what takes it out of every
     /// picker, the drawer's taxonomy and the roster's badge lookup at once. The
     /// trash has its own read, `list_trashed_roles`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_roles(&self) -> Result<Vec<Role>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, description, permissions, created_at, updated_at FROM roles\n             WHERE deleted_at IS NULL ORDER BY name",
@@ -153,6 +161,10 @@ impl Store<'_> {
     }
 
     /// Look up a single role by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_role(&self, id: &str) -> Result<Option<Role>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, description, permissions, created_at, updated_at FROM roles WHERE id = ?1",
@@ -217,6 +229,10 @@ impl Store<'_> {
     /// read is the roster, the staff picker and the assignment editor's source,
     /// so a soft-deleted member leaves all of them at once. The trash has its
     /// own read, `list_trashed_users`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_users(&self) -> Result<Vec<User>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at
@@ -241,6 +257,10 @@ impl Store<'_> {
     ///
     /// The owner license-holder is not "staff" — the limit applies to team
     /// members (subscription-tiers.md §3). Inactive users don't consume quota.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn count_staff_users(&self) -> Result<i64, CoreError> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM users WHERE is_active = 1 AND role_id != ?1",
@@ -251,6 +271,10 @@ impl Store<'_> {
     }
 
     /// Count active owner users for last-owner protection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn count_active_owners(&self) -> Result<i64, CoreError> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM users WHERE is_active = 1 AND role_id = ?1",
@@ -267,6 +291,12 @@ impl Store<'_> {
     /// When the tier's `max_staff_users()` cap is reached, returns
     /// [`QuotaError::StaffLimit`](crate::subscription::QuotaError::StaffLimit) (surfaced as `SubscriptionLimitExceeded`,
     /// which the UI maps to an upgrade CTA). Unlimited tiers (`None`) pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::SubscriptionLimitExceeded`] when the tier's
+    /// staff-user cap would be exceeded, and [`CoreError::Db`] if a database
+    /// query fails.
     pub fn enforce_staff_quota(&self, tier: &SubscriptionTier) -> Result<(), CoreError> {
         // W4-S1: decision centralized in `quota_gate`; same limit source
         // (`max_staff_users`), same is_active/owner-excluded count, same
@@ -275,6 +305,10 @@ impl Store<'_> {
     }
 
     /// Look up a single user by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_user(&self, id: &str) -> Result<Option<User>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at
@@ -302,6 +336,10 @@ impl Store<'_> {
     /// Look up display names for a batch of user IDs in the global database (O-M19).
     ///
     /// Avoids loading the full user table and decrypting/deserializing unrelated columns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_user_display_names_batch(
         &self,
         user_ids: &[&str],
@@ -331,6 +369,10 @@ impl Store<'_> {
     }
 
     /// Read a user's index id (1..=14,776,335).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_user_index_id(&self, user_id: &str) -> Result<Option<i64>, CoreError> {
         let mut stmt = self
             .conn
@@ -344,12 +386,20 @@ impl Store<'_> {
     }
 
     /// Read a staff member's Base62 badge code (e.g. "01", "02", "100").
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_staff_code(&self, user_id: &str) -> Result<Option<String>, CoreError> {
         let idx = self.get_user_index_id(user_id)?;
         Ok(idx.map(format_base62_index))
     }
 
     /// Read all staff codes indexed by user_id in a single query.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_staff_codes_map(
         &self,
     ) -> Result<std::collections::HashMap<String, String>, CoreError> {
@@ -378,6 +428,13 @@ impl Store<'_> {
     /// rather than erroring internally. The role resolves through the
     /// user's assignment when one exists (0048); legacy users without an
     /// assignment fall back to `users.role_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::PermissionDenied`] when the permission is not
+    /// granted (unknown permission key, unknown or inactive user,
+    /// unresolvable role, or an unreadable assignment row), and
+    /// [`CoreError::Db`] if a database query fails.
     pub fn require_permission(&self, user_id: &str, required: &str) -> Result<(), CoreError> {
         let assignment = self.assignment_for_authorization(user_id)?;
         self.authorize_with(user_id, required, assignment.as_ref())
@@ -387,6 +444,14 @@ impl Store<'_> {
     /// [`Self::require_permission`], plus the assignment's branch/workspace scope
     /// is evaluated for scoped assignments. Global assignments and legacy
     /// users without an assignment are not scope-restricted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::PermissionDenied`] when the permission is not
+    /// granted or the requested branch/workspace is out of the assignment's
+    /// scope (also for an unknown permission key, unknown or inactive user,
+    /// unresolvable role, or an unreadable assignment row), and
+    /// [`CoreError::Db`] if a database query fails.
     pub fn require_permission_scoped(
         &self,
         user_id: &str,
@@ -432,6 +497,14 @@ impl Store<'_> {
     /// design). The entity→location walk reads the same connection's
     /// `locations` table — on the desktop that is the global DB's copy,
     /// which is what boot resolution and the local API already consult.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::PermissionDenied`] when the permission is not
+    /// granted or the assignment does not cover the named resource (also
+    /// for an unknown permission key, unknown or inactive user,
+    /// unresolvable role, or an unreadable assignment row), and
+    /// [`CoreError::Db`] if a database query fails.
     pub fn require_permission_for_resource(
         &self,
         user_id: &str,
@@ -498,6 +571,10 @@ impl Store<'_> {
     /// login path, and a deleted account must not authenticate. The deleted_at
     /// filter is the load-bearing half — the row SURVIVES the trash (that is
     /// the design), so nothing else here would stop it resolving.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_user_by_username(&self, username: &str) -> Result<Option<User>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at
@@ -525,6 +602,14 @@ impl Store<'_> {
     /// Insert a new user.
     ///
     /// Username is normalized to lowercase trimmed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the username or display name is
+    /// empty or overlong, or `role_id` names a missing or trashed role;
+    /// [`CoreError::Conflict`] if the username is already taken;
+    /// [`CoreError::SubscriptionLimitExceeded`] if an armed staff quota
+    /// cap is exceeded; and [`CoreError::Db`] on database failure.
     pub fn create_user(
         &self,
         username: &str,
@@ -666,6 +751,15 @@ impl Store<'_> {
     /// Update an existing user.
     ///
     /// Username is normalized to lowercase trimmed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the display name is empty or
+    /// overlong, or `role_id` names a missing or trashed role;
+    /// [`CoreError::NotFound`] if no live user has `id`;
+    /// [`CoreError::SubscriptionLimitExceeded`] if an armed staff quota
+    /// cap is exceeded by a reactivation; and [`CoreError::Db`] on
+    /// database failure.
     pub fn update_user(
         &self,
         id: &str,
@@ -691,6 +785,15 @@ impl Store<'_> {
     /// because it wraps the whole profile+PIN+assignment update in one
     /// outer transaction (same shape as the `create_user_in_tx` precedent
     /// from `3cb756db`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the display name is empty or
+    /// overlong, or `role_id` names a missing or trashed role;
+    /// [`CoreError::NotFound`] if no live user has `id`;
+    /// [`CoreError::SubscriptionLimitExceeded`] if an armed staff quota
+    /// cap is exceeded by a reactivation; and [`CoreError::Db`] on
+    /// database failure.
     pub fn update_user_in_tx(
         &self,
         id: &str,
@@ -778,6 +881,11 @@ impl Store<'_> {
     /// Used by the staff-management PIN-reset path. The caller must already
     /// have validated and hashed the new PIN; this method never accepts a
     /// plaintext PIN.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no user has `id`, and
+    /// [`CoreError::Db`] on database failure.
     pub fn update_user_pin(&self, id: &str, pin_hash: &str) -> Result<User, CoreError> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let rows = self.conn.execute(
@@ -802,6 +910,12 @@ impl Store<'_> {
     /// first is the policy, and the command layer is not the only caller. A
     /// second delete on the same member is refused too, so a double-click
     /// cannot silently restart the retention clock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no user has `id`;
+    /// [`CoreError::Validation`] if the user is still active or is already
+    /// in the trash; and [`CoreError::Db`] on database failure.
     pub fn soft_delete_user(&self, id: &str) -> Result<User, CoreError> {
         let user = self.get_user(id)?.ok_or_else(|| CoreError::NotFound {
             entity: "user",
@@ -873,6 +987,12 @@ impl Store<'_> {
     ///
     /// The refusal is `NotFound`, the answer an absent or purged row already
     /// gets: the trash is not a way to prove a row exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if the user is absent, already
+    /// purged, or past its trash-retention window, and [`CoreError::Db`]
+    /// on database failure.
     pub fn restore_user(&self, id: &str) -> Result<User, CoreError> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let cutoff = (chrono::Utc::now() - chrono::Duration::days(TRASH_RETENTION_DAYS))
@@ -921,6 +1041,10 @@ impl Store<'_> {
 
     /// Everything in the trash, newest first. Purged tombstones are not listed:
     /// there is nothing left to read back or restore.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_trashed_users(&self) -> Result<Vec<TrashedUser>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at, deleted_at \
@@ -960,6 +1084,10 @@ impl Store<'_> {
     /// `pin_hash` is blanked as well, so the account could not authenticate
     /// even without the `deleted_at` filter on the login lookup — verify_pin
     /// fails closed on a malformed hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
     pub fn purge_expired_users(&self) -> Result<usize, CoreError> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         // Timestamps are fixed-width RFC 3339 millis, so comparing the strings
