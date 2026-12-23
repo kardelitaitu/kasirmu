@@ -12042,7 +12042,7 @@ Test `run_sale_status_display_is_canonical_and_parsing_accepts_any_case`. Verifi
 clippy clean; binary probe `sale list` shows `completed`, `sale get` shows `Status: completed`, and
 `sale update-status <id> Completed` parses (refused only by the terminal-state transition rule).
 
-#### The price-override fix (round 136)
+### The price-override fix (round 136)
 
 `add_line_scoped` now resolves the SKU's catalog price (variant price first, then the
 product's) and requires `SALES_OVERRIDE_PRICE` when the requested unit price differs in amount
@@ -12057,7 +12057,7 @@ with the guard short-circuited the same call returned
 audit predicted. Verified: bridge **1660** (no existing add-line test regressed; they price at
 catalog or hold the override role).
 
-#### The receivables-summary fix (round 137)
+### The receivables-summary fix (round 137)
 
 Core gained `customer_outstanding_totals_by_currency` (`db/receivables.rs:248-274`), a
 `GROUP BY currency` over the same open/partial rows. The bridge summary no longer hardcodes
@@ -12070,7 +12070,7 @@ Proof: `customer_summary_reports_one_currency_not_a_mixed_sum` (IDR 1000 + USD 5
 IDR 1000, `open_count` 2). Mutation check restored the old arithmetic and the assertion read
 `left: 1500, right: 1000`. Verified: bridge **1661**, core receivables **17**.
 
-#### `CURRENCY-DOORS-WITHOUT-A-SESSION-01` — REFUTED IN PART (round 137)
+### `CURRENCY-DOORS-WITHOUT-A-SESSION-01` — REFUTED IN PART (round 137)
 
 The audit claimed three unprotected global doors. Reading the registrations refutes two: only
 `set_default_currency` is registered globally (`apps/desktop-tauri/src/app_builder.rs:132`,
@@ -12082,7 +12082,7 @@ calls exactly that command (`ui/src/contexts/CurrencyContext.tsx:63`). Changing 
 provider-ordering decision, not a missing guard. Left OPEN for the owner, downgraded to
 informational.
 
-#### Addendum 2026-12-24 (round 129): the last live write is retired
+### Addendum 2026-12-24 (round 129): the last live write is retired
 
 `6ec8b8d38` removes `set_default_currency` from BOTH shells (command body, registration and
 module doc) and deletes the `setDefaultCurrency` wrapper; `CurrencyContext.setCurrency(code,
