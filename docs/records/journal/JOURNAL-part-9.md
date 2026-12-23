@@ -8189,3 +8189,22 @@ side (`voiding_a_completed_sale_is_refused_so_its_loyalty_award_stays`) because 
 stock duplication only, and the loyalty grant is the other reason relaxing it is unsafe. Core 3886.
 
 Lesson repeated from round 111: read the door's predicate before assuming the state exists.
+
+## 2026-12-24 — round 30: the wildcard called itself unknown
+
+`CLI-EXPORT-ALL-MIXED-01`. `kasir export --types all,products` refused with "unknown --types value(s): all;
+accepted types: all, …" — the refusal named accepted `all` as unknown. The CLI now refuses `all` beside a named arm
+with "`--types all` must be used on its own", matching the bridge resolver's rule that a wildcard mixed with a
+narrowing request is not an honest request. Test extended for three spellings; CLI lib 248; binary verified; `all`
+alone still exports. Commit in round 30.
+
+## 2026-12-24 — round 139: the tip that a promotion shrank
+
+`PROMO-DISCOUNTS-TIP-AND-SERVICE-01`. Charges enter `sale.total` inside the tax step and promotions
+run after it on that total, so a percentage promotion discounted the tip and the service charge.
+Measured: 150 where 100 belonged. The stacking loop now prices a goods-only subtotal. Core 3887,
+`42cfdcafd`.
+
+The preview/checkout differ subagent returned six more divergences; three recorded OPEN — preview
+carries no tip at all (and the UI drops it from Total Due), plugin cart discounts are checkout-only,
+and an overridden line previews BuyXGetY against the original price.

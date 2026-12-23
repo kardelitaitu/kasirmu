@@ -12009,3 +12009,40 @@ calls exactly that command (`ui/src/contexts/CurrencyContext.tsx:63`). Changing 
 provider-ordering decision, not a missing guard. Left OPEN for the owner, downgraded to
 informational.
 
+
+## CLI-EXPORT-ALL-MIXED-01 — `--types all,products` called the accepted `all` token "unknown" (FIXED 2026-12-24)
+
+**Defect.** `kasir export --types all,products` failed with `unknown --types value(s): all; accepted types: all, products, categories, sales, customers, users, settings` — the refusal named `all` as unknown while the same line listed `all` as accepted, so a caller could not tell whether to drop `all` or keep it. The bridge's resolver already refused `all` beside a named arm for the same reason (a wildcard mixed with a narrowing request is not an honest request), but the CLI reported it through the unknown-token arm.
+
+**Fix.** In `run_export_kasirpkg` (`crates/kasirmu-cli/src/commands/kasirpkg.rs`), before the unknown-token check, a `requested` list containing `all` beside anything else is refused with `--types all must be used on its own; remove it to select named types (got: …)`. `all` alone still selects everything; unknown tokens and duplicates keep their existing messages.
+
+**Proof.** Extended `kasirpkg_export_refuses_unknown_types_instead_of_writing_an_empty_package` (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`) for `all,products`, `products,all`, `ALL,categories`: each refuses, the message says `on its own`, never says `unknown --types`, and leaves no package file. `cargo test -p kasirmu-cli --lib` → **248 passed**; binary probe: `--types all,products` → `Error: --types all must be used on its own; remove it to select named types (got: all, products)` exit 1; `--types all` still exports; `bogus` and `products,products` unchanged.
+
+## `PROMO-DISCOUNTS-TIP-AND-SERVICE-01` — promotions were discounting the tip (FIXED `42cfdcafd`)
+
+`compute_sale_tax_for_location` adds tip + service to `sale.total`
+(`crates/kasirmu-core/src/db/sales_tax.rs:377-386`) BEFORE `compute_checkout_promotions` runs,
+and the engine reads `sale.total` as its base (`promotion_engine.rs:87,140,234`). So on a
+1000 goods / 500 tip cart, "10% off" took **150** — a tenth of the tip the customer chose — and the
+staff were shorted by the same percentage; `min_order_minor` could also be met by a total inflated
+by tips. The preview door has no tip fields at all (`pos/preview.rs:27-32`), so the operator was
+shown a discount on goods only while the sale applied one on goods+tip.
+
+Fix: the stacking loop keeps a running `goods_total` (`total - tip - service`, saturating) and hands
+the engine a sale whose `total` is that subtotal; each discount reduces `goods_total` for the next
+promotion, and the charges are never touched. Red:
+`promotions_do_not_discount_the_tip_or_the_service_charge` (measured 150 before, 100 after; payable
+1400). Verified: core lib **3887**.
+
+OPEN, same audit thread (`preview-differ`), not fixed:
+- **PREVIEW-OMITS-TIP-AND-SERVICE-01** — `preview_promoted_total*` carries no charge fields, so the
+  previewed payable excludes them while checkout charges them; `ui/src/features/sales/useTenderMath.ts:114,150`
+  then REPLACES the payable (which included the charges) with `promoPreview.totalMinor`, dropping the
+  tip from "Total Due" and breaking split coverage (`db/sales.rs:365`).
+- **PLUGIN-CART-DISCOUNT-CHECKOUT-ONLY-01** — `drain_pending_discounts` runs only at checkout
+  (`pos/checkout.rs:750-845`), and it is destructive, so the preview can never observe it.
+- **OVERRIDE-PRICE-PREVIEW-BASE-01** — `Sale::from_cart` copies the ORIGINAL `unit_price` and only
+  `line_total` honours an override (`foundation/src/sales.rs:196-201`); BuyXGetY prices its reward
+  from `unit_price` (`promotion_engine.rs:198`), so an override line previews at one reward and
+  charges another.
+
