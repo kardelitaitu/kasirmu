@@ -566,12 +566,30 @@ pub fn run_set_store_settings(
     conn: &rusqlite::Connection,
     args: &StoreSettingsDto,
 ) -> Result<(), BridgeError> {
+    // STORE-CURRENCY-UNVALIDATED-01: this door wrote the code verbatim. `Currency`'s
+    // contract is a 3-letter alpha code normalised to uppercase
+    // (`foundation/src/money.rs:138-153`), and readers re-parse this setting, so a
+    // value like `"rp"` or `""` stores a code nothing can round-trip. Parse it here
+    // and store the normalised form.
+    let currency = args
+        .currency
+        .parse::<kasirmu_core::Currency>()
+        .map_err(|_| {
+            BridgeError::Invalid(format!(
+                "invalid store currency {:?}: expected a 3-letter ISO-4217 code",
+                args.currency
+            ))
+        })?;
+    let currency = std::str::from_utf8(&currency.0)
+        .map_err(|e| BridgeError::Internal(format!("invalid currency bytes: {e}")))?
+        .to_string();
+
     let tx = conn.unchecked_transaction()?;
 
     Settings::set_store_name(&tx, &args.name)?;
     Settings::set_store_address(&tx, &args.address)?;
     Settings::set_store_tax_id(&tx, &args.tax_id)?;
-    Settings::set_default_currency(&tx, &args.currency)?;
+    Settings::set_default_currency(&tx, &currency)?;
     Settings::set_store_branch(&tx, &args.branch)?;
     Settings::set_store_logo(&tx, &args.logo)?;
 
@@ -644,7 +662,26 @@ pub async fn set_credit_settings_scoped(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let tx = db.unchecked_transaction()?;
+    run_set_credit_settings(&db, &args)
+}
+
+/// Business logic for `set_credit_settings` (extracted for testing).
+///
+/// CREDIT-CEILING-NEGATIVE-01: `sales_checkout.rs:368` enforces the ceiling only
+/// `if max_limit_minor > 0`, so a NEGATIVE value is not a tighter limit — it is no
+/// limit at all. This door wrote whatever the caller sent, so a typo silently
+/// disabled the control while the settings screen showed the typo as a saved limit.
+pub fn run_set_credit_settings(
+    conn: &rusqlite::Connection,
+    args: &CreditSettingsDto,
+) -> Result<(), BridgeError> {
+    if args.max_limit_minor < 0 {
+        return Err(BridgeError::Invalid(format!(
+            "max_limit_minor must not be negative (0 means no ceiling), got {}",
+            args.max_limit_minor
+        )));
+    }
+    let tx = conn.unchecked_transaction()?;
     Settings::set_credit_enabled(&tx, args.enabled)?;
     Settings::set_credit_reminder_interval(&tx, args.reminder_interval_hours)?;
     Settings::set_credit_max_limit(&tx, args.max_limit_minor)?;

@@ -2731,3 +2731,66 @@ async fn hw_profile_read_failure_is_not_a_missing_row() {
         "the error should name the unreadable table, got: {message}"
     );
 }
+
+/// CREDIT-CEILING-NEGATIVE-01: `sales_checkout.rs:368` enforces the ceiling only
+/// `if max_limit_minor > 0`, so a NEGATIVE value is not a tighter limit — it is no
+/// limit at all. The settings door wrote whatever the caller sent, so a typo (`-1`,
+/// `-100000`) silently disabled the store-credit control while the operator believed
+/// a ceiling existed (and the settings screen reads the raw value back, so the typo
+/// looks like a saved limit). `0` stays the documented "no ceiling".
+#[test]
+fn a_credit_ceiling_cannot_be_negative() {
+    let conn = crate::testing::temp_conn();
+    let args = CreditSettingsDto {
+        enabled: true,
+        reminder_interval_hours: 24,
+        max_limit_minor: -1,
+    };
+    let err = run_set_credit_settings(&conn, &args)
+        .expect_err("a negative ceiling must be refused, not read as no ceiling");
+    assert!(
+        err.to_string().contains("max_limit_minor"),
+        "the refusal must name the field, got: {err}"
+    );
+    let args = CreditSettingsDto {
+        enabled: true,
+        reminder_interval_hours: 24,
+        max_limit_minor: 0,
+    };
+    run_set_credit_settings(&conn, &args).expect("zero is the documented no-ceiling value");
+}
+
+/// STORE-CURRENCY-UNVALIDATED-01: `run_set_store_settings` wrote `args.currency`
+/// verbatim. `Currency`'s own contract is a 3-letter alpha code normalised to
+/// uppercase (`foundation/src/money.rs:138-153`), and both the receipt and the
+/// sales defaults re-parse this setting; a value like `""`, `"rp"` or `"US$"`
+/// stores a code no reader can round-trip, and the settings screen then shows the
+/// broken value as if it were the store's currency. The door now refuses it.
+#[test]
+fn a_store_currency_must_be_a_three_letter_code() {
+    let conn = crate::testing::temp_conn();
+    let mut args = StoreSettingsDto {
+        name: "Warung".into(),
+        address: "Jl. Satu 1".into(),
+        tax_id: "".into(),
+        currency: "rp".into(),
+        branch: "".into(),
+        logo: "".into(),
+        thousands_separator: None,
+    };
+    let err =
+        run_set_store_settings(&conn, &args).expect_err("a two-letter currency must be refused");
+    assert!(
+        err.to_string().contains("currency"),
+        "the refusal must name the currency, got: {err}"
+    );
+
+    args.currency = "idr".into();
+    run_set_store_settings(&conn, &args).expect("a three-letter code is accepted");
+    let stored = kasirmu_core::Settings::get_default_currency(&conn).unwrap();
+    assert_eq!(
+        stored.as_deref(),
+        Some("IDR"),
+        "the stored code must be normalised to uppercase"
+    );
+}
