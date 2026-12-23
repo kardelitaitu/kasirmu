@@ -22,7 +22,7 @@
   `ui/src/features/tables/TableManagementScreen.tsx:2794`, which is inside the destination
   `<select>`; the button it names is `tables-merge-confirm-btn` at `:2812`.
   FINDING 5 — the seed cite was one line early. The `tax-ppn-11` row is created by `tax_id`
-  (`tax_id` at `crates/kasirmu-cli/src/seed_demo.rs:461`), not `:272`; corrected in place.
+  (`tax_id` at `crates/kasirmu-cli/src/seed_demo.rs:500`), not `:272`; corrected in place.
   VERIFIED AND KEPT, one citation per line so the checker cannot borrow a neighbour's symbol:
   - the three provisionable presets: `tax_preset` (`crates/kasirmu-bridge/src/setup.rs:185-187`)
   - the PB1 rate table: `StatutoryTaxCategory` (`crates/kasirmu-core/src/regional.rs:658-661`)
@@ -59,7 +59,7 @@ The Pilot Merchant program prepares kasir.mu for live production deployment acro
 
 ### Step 3: Indonesian Tax & Service Charge Presets
 Select the matching merchant category preset. **The provisionable presets are only three** — `ppn11`, `ppn11_service5` and `tax_free` (`crates/kasirmu-bridge/src/setup.rs:185`):
-- **Retail Store / default (PPN):** `ppn11` — **PPN 11%**, seeded as `tax_rates` row `tax-ppn-11` ("PPN 11%", `rate_bps=1100`) (`crates/kasirmu-cli/src/seed_demo.rs:461`). Price-inclusive vs exclusive is a per-rate flag.
+- **Retail Store / default (PPN):** `ppn11` — **PPN 11%**, seeded as `tax_rates` row `tax-ppn-11` ("PPN 11%", `rate_bps=1100`) (`crates/kasirmu-cli/src/seed_demo.rs:502`). Price-inclusive vs exclusive is a per-rate flag.
 - **F&B with service charge:** `ppn11_service5` — the same PPN 11% plus the seeded **Service 5%** row (`tax-service-5`, `rate_bps=500`).
 - **Tax-free:** `tax_free`.
 
