@@ -3604,3 +3604,40 @@ fn apply_remote_atomic_payment_refuses_a_negative_amount_or_an_unparseable_curre
         "a refused tender writes no payments row"
     );
 }
+
+/// SYNC-REFUND-SKU-MISMATCH-01: a replicated refund credits stock for the SKU the
+/// PAYLOAD names, not the SKU the sale line actually sold. The local door compares
+/// the two and refuses the mismatch (`crates/kasirmu-core/src/db/refunds.rs:230-248`:
+/// "refund TEA's line claiming GOLD and the quantity ceiling becomes units of any
+/// product"), and the quantity ceiling in this arm keys on `sale_line_id` only, so a
+/// payload can refund COFFEE's line while crediting GOLD.
+#[test]
+fn apply_remote_atomic_refund_refuses_a_sku_that_disagrees_with_the_sale_line() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-sku-1", 1);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    // Same sale line id and qty as the seeded line, but claims another product.
+    let payload = r#"{"id":"refund-sku-1","sale_id":"sale-sku-1","total_minor":350,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"2026-01-02T00:00:00.000Z","lines":[{"id":"rl-sku-1","sale_line_id":"sl-1","sku":"GOLD","qty":1,"unit_minor":350,"line_minor":350,"currency":"USD","created_at":"2026-01-02T00:00:00.000Z"}]}"#;
+    let remote = OfflineQueueItem::new("refund_sale", payload);
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("a refund line claiming a different SKU must be refused");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "refund_line.sku"),
+        "expected Validation on refund_line.sku, got {err:?}"
+    );
+    assert_eq!(
+        refunds_row_count(&store, "refund-sku-1"),
+        0,
+        "nothing written"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund credits no stock"
+    );
+}

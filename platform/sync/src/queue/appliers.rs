@@ -695,20 +695,40 @@ pub(super) fn apply_refund_with_sale_in_tx(
         }
         *requested_qty.entry(line.sale_line_id.as_str()).or_insert(0) += line.qty;
     }
+    // SYNC-REFUND-SKU-MISMATCH-01: the sale line's SKU is the recorded one. The
+    // credit below used to move whatever SKU the PAYLOAD named, so a message could
+    // refund COFFEE's line while crediting GOLD — the local door refuses exactly
+    // this (`crates/kasirmu-core/src/db/refunds.rs:230-248`, "refund TEA's line
+    // claiming GOLD and the quantity ceiling becomes units of any product").
     for (sale_line_id, requested) in &requested_qty {
-        let sold_qty: Option<i64> = tx
+        let sold: Option<(i64, String)> = tx
             .query_row(
-                "SELECT qty FROM sale_lines WHERE id = ?1 AND sale_id = ?2",
+                "SELECT qty, sku FROM sale_lines WHERE id = ?1 AND sale_id = ?2",
                 rusqlite::params![sale_line_id, payload.sale_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
         // Sale lines never travel through sync: a peer's sale arrives as a row
         // only, so an absent line means "not verifiable here", not "invalid".
         // The money cap above still bounds every unverifiable refund.
-        let Some(sold_qty) = sold_qty else {
+        let Some((sold_qty, recorded_sku)) = sold else {
             continue;
         };
+        for line in payload
+            .lines
+            .iter()
+            .filter(|l| l.sale_line_id == *sale_line_id)
+        {
+            if line.sku.trim() != recorded_sku.trim() {
+                return Err(CoreError::Validation {
+                    field: "refund_line.sku",
+                    message: format!(
+                        "refund line {} claims SKU {:?}, but sale line {sale_line_id} sold {:?}",
+                        line.id, line.sku, recorded_sku
+                    ),
+                });
+            }
+        }
         let already: i64 = tx.query_row(
             "SELECT COALESCE(SUM(rl.qty), 0) FROM refund_lines rl
              JOIN refunds r ON r.id = rl.refund_id
