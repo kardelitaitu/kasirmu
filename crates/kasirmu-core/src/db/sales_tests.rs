@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::tax::MAX_TAX_RATE_BPS;
 use crate::migrations;
-use crate::{Cart, CartLine, Refund, SaleStatus, Sku};
+use crate::{Cart, CartLine, Refund, RefundLine, SaleStatus, Sku};
 use rusqlite::Connection;
 use std::collections::HashSet;
 
@@ -6397,5 +6397,95 @@ fn promotions_do_not_discount_the_tip_or_the_service_charge() {
     assert_eq!(
         sale.total.minor_units, 1400,
         "the customer pays 1000 - 100 + the 500 tip"
+    );
+}
+
+/// REAP-CREDITS-A-REFUNDED-PENDING-SALE-01: a pending sale is refundable (it
+/// reached checkout, stock left the shelf) and stays 'pending' until
+/// `finalize_sale`. The 30-minute stale reaper then voids it and credits back
+/// the FULL `deduction_locations` — including the units the refund already
+/// credited — so the shelf ends up with units that never existed.
+#[test]
+fn the_reaper_does_not_credit_a_pending_sale_that_was_refunded() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    conn.execute(
+        "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES ('prod-refund-reap', 'RR-1', 'Refund Reap', 1000, 'IDR', 'retail')",
+        [],
+    )
+    .unwrap();
+    let default_loc = crate::location_resolver::get_default_location_id();
+    conn.execute(
+        "INSERT OR IGNORE INTO stock_summary (item_id, location_id, qty) \
+         VALUES ('prod-refund-reap', ?1, 10)",
+        rusqlite::params![default_loc.as_str()],
+    )
+    .unwrap();
+
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("RR-1"), 2, price(1000)))
+        .unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    s.complete_sale_deduction(&sale, None, &tender(2000), "staff-1", None)
+        .unwrap();
+
+    // Refund one of the two units: stock goes 10 -> 8 (sale) -> 9 (refund).
+    let line_id: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1 LIMIT 1",
+            rusqlite::params![sale.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let refund = Refund::new(
+        &sale.id,
+        price(1000),
+        "one unit back",
+        "",
+        "staff-1",
+        vec![RefundLine::new(
+            &line_id,
+            "RR-1",
+            1,
+            price(1000),
+            price(1000),
+        )],
+    );
+    s.create_refund(&refund).unwrap();
+    let after_refund: i64 = conn
+        .query_row(
+            "SELECT COALESCE(qty, 0) FROM stock_summary \
+             WHERE item_id = 'prod-refund-reap' AND location_id = ?1",
+            rusqlite::params![default_loc.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    // Age the sale past its expiry, then reap.
+    let past = chrono::Utc::now()
+        .checked_sub_signed(chrono::Duration::hours(1))
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap();
+    conn.execute(
+        "UPDATE sales SET pending_expires_at = ?1 WHERE id = ?2",
+        rusqlite::params![past, sale.id],
+    )
+    .unwrap();
+    let _ = s.reap_stale_pending_sales();
+
+    let after_reap: i64 = conn
+        .query_row(
+            "SELECT COALESCE(qty, 0) FROM stock_summary \
+             WHERE item_id = 'prod-refund-reap' AND location_id = ?1",
+            rusqlite::params![default_loc.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        after_reap, after_refund,
+        "reaping a sale that was already partly refunded must not credit the refunded units a second time \
+         (after refund {after_refund}, after reap {after_reap})"
     );
 }

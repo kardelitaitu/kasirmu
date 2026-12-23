@@ -801,6 +801,28 @@ impl Store<'_> {
     pub fn void_pending_sale(&self, sale_id: &str) -> Result<(), CoreError> {
         let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
 
+        // REAP-CREDITS-A-REFUNDED-PENDING-SALE-01: this credits back the FULL
+        // `deduction_locations`, so reaping a sale that was already partly refunded
+        // credits the refunded units a second time (measured: 2-unit sale refunded 1
+        // → shelf 9, then reap → 11). A refunded pending sale is a sale that was
+        // PAID for and partly returned; it must be finalized (or voided explicitly),
+        // never silently expired. Refusing here leaves the stock exactly as the
+        // refund left it and the reaper logs the skip.
+        let refunds: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM refunds WHERE sale_id = ?1",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )?;
+        if refunds > 0 {
+            tx.rollback()?;
+            return Err(CoreError::Validation {
+                field: "status",
+                message: format!(
+                    "sale {sale_id} has {refunds} refund(s); a refunded sale cannot be expired as stale — finalize or void it explicitly"
+                ),
+            });
+        }
+
         // NULL deduction_locations is a legal state: the import/CLI door
         // (create_sale, MONEY-07) never writes the column, so imported
         // pending sales have nothing deducted through the location system.
