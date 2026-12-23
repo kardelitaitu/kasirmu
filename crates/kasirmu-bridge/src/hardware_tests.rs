@@ -692,3 +692,26 @@ fn print_sales_receipt_args_carry_an_outstanding_balance_due() {
     let args: PrintSalesReceiptArgs = serde_json::from_str(plain).unwrap();
     assert!(args.balance_due.is_none());
 }
+
+/// EDC-SETTLEMENT-CURRENCY-01: the settlement slip formatted its total with the
+/// CALLER's currency, falling back to a hardcoded `IDR` when it was absent. The
+/// minor-unit exponent is what the printed number depends on: a USD settlement of
+/// 12345 minor units prints "12345" under IDR's exponent 0 and "123.45" under
+/// USD's exponent 2 — so a slip printed on a USD store with no currency named
+/// understated/overstated the batch by 100×. The store's own default is the
+/// authority, and a malformed code is a refusal, not a silent IDR.
+#[test]
+fn an_edc_settlement_slip_uses_the_store_currency() {
+    let idr = settlement_currency(None, "IDR").unwrap();
+    assert_eq!(&idr.0, b"IDR");
+    let usd = settlement_currency(None, "USD").unwrap();
+    assert_eq!(
+        &usd.0, b"USD",
+        "an absent currency must follow the store, never a hardcoded IDR"
+    );
+    let explicit = settlement_currency(Some("usd"), "IDR").unwrap();
+    assert_eq!(&explicit.0, b"USD", "an explicit code is normalised");
+    let bad = settlement_currency(Some("US$"), "IDR")
+        .expect_err("a malformed code must be refused, not replaced with IDR");
+    assert!(bad.to_string().contains("currency"), "{bad}");
+}
