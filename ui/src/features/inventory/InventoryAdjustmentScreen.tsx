@@ -144,8 +144,6 @@ export default function InventoryAdjustmentScreen() {
   const submitPendingRef = useRef(false);
   const handleSubmit = useCallback(async () => {
     if (!selectedProduct) return;
-    if (submitPendingRef.current) return;
-    submitPendingRef.current = true;
 
     const qty = Number(quantity);
     if (!Number.isInteger(qty) || qty <= 0) {
@@ -166,6 +164,12 @@ export default function InventoryAdjustmentScreen() {
       setError(l10n.getString('inv-error-stock-insufficient', { qty, stock: selectedProduct.stock_qty }));
       return;
     }
+
+    // Latch only after every validation has passed: the ref is released in the
+    // `finally` of the real write, so an early return taken while it was already
+    // true stuck it permanently and made every later Apply a silent no-op.
+    if (submitPendingRef.current) return;
+    submitPendingRef.current = true;
 
     setSaving(true);
     setError(null);

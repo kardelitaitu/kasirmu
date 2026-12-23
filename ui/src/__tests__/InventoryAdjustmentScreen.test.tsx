@@ -226,6 +226,49 @@ describe('InventoryAdjustmentScreen', () => {
     expect(invokeMock).not.toHaveBeenCalledWith('adjust_stock');
   });
 
+  // A rejected removal must not wedge Apply for the rest of the mount.
+  //
+  // `handleSubmit` latches `submitPendingRef` before its validation block, and
+  // releases it only in the `finally` of the real write. The insufficient-stock
+  // check returns between the two, so after ONE "not enough stock" refusal every
+  // later Apply click silently returns at the latch — the cashier fixes the
+  // quantity and the button stays dead.
+  it('still applies a valid removal after an insufficient-stock refusal', async () => {
+    const user = userEvent.setup();
+    renderWithFluentSync(<ToastProvider><InventoryAdjustmentScreen /></ToastProvider>, inventoryFtl);
+    await waitFor(() => {
+      expect(screen.getByRole('searchbox')).toBeInTheDocument();
+    });
+
+    await user.type(screen.getByRole('searchbox'), 'latte');
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /caffè latte/i })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('option', { name: /caffè latte/i }));
+    await waitFor(() => {
+      expect(screen.getByLabelText(/reason/i)).toBeInTheDocument();
+    });
+
+    // Remove more than LATTE holds (20) -> refused, with an error on screen.
+    await user.click(screen.getByRole('radio', { name: /stock out/i }));
+    const qtyInput = document.getElementById('inv-field-qty') as HTMLInputElement;
+    await user.clear(qtyInput);
+    await user.type(qtyInput, '25');
+    await user.selectOptions(screen.getByLabelText(/reason/i), 'damaged');
+    await user.click(screen.getByRole('button', { name: /apply removal/i }));
+    expect(invokeMock.mock.calls.filter((c: unknown[]) => c[0] === 'adjust_stock_scoped')).toHaveLength(0);
+    expect(screen.getByRole('alert').textContent).toMatch(/only 20 in stock/i);
+
+    // Correct the quantity to a valid removal and Apply again.
+    await user.clear(qtyInput);
+    await user.type(qtyInput, '5');
+    await user.click(screen.getByRole('button', { name: /apply removal/i }));
+
+    await waitFor(() => {
+      expect(invokeMock.mock.calls.filter((c: unknown[]) => c[0] === 'adjust_stock_scoped')).toHaveLength(1);
+    });
+  });
+
   // ── Durable product-load error (INV-08) ────────────────────────
 
   it('shows a persistent error with retry when products fail to load', async () => {
