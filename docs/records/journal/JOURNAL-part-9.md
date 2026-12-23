@@ -8248,3 +8248,10 @@ otherwise. Test extended; CLI lib 249; binary verified. Commit in round 32.
 took `unit_price` (catalogue) while the total carried the cashier's override, so an overridden line read
 "1 x 1.000" next to a 100 total. `receiptUnitPriceMinor` derives `total / qty` only when they disagree.
 UI 50 receipt tests, typecheck clean, `f1389c173`.
+
+## 2026-12-24 — round 143: forgiving a debt was restoring the credit limit
+
+`AR-SETTLE-AFTER-WRITEOFF-01`. The settle door refuses a sale with an OPEN receivable, but a written-off
+one is invisible to that guard (it left the AR ageing) — so writing off and then settling freed the
+ceiling the uncollected credit sale had consumed. Now refused, naming the receivable. Bridge 1663,
+`5a484f01c`.
