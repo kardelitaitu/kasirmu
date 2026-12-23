@@ -2943,3 +2943,42 @@ fn partial_refund_of_a_recipe_sale_credits_only_the_refunded_units() {
         "the dish tracks no stock of its own, so a refund must not mint a row for it"
     );
 }
+
+/// REFUND-DOES-NOT-REDUCE-KASBON-01: refunding goods bought on credit shrank the
+/// sale but left the receivable at its original amount, so the customer kept owing
+/// for goods they had returned. The refund transaction is the only place that knows
+/// both figures, so it must carry the reduction.
+#[test]
+fn refunding_a_credit_sale_reduces_the_kasbon_it_was_bought_on() {
+    let conn = fresh();
+    seed_quantity_sale(&conn);
+    let s = store(&conn);
+    conn.execute_batch(
+        "INSERT INTO customers (id, name, created_at, updated_at)
+           VALUES ('cust-k', 'Kasbon Customer', '2025-01-01', '2025-01-01');
+         INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                  amount_minor, paid_minor, currency, status)
+           VALUES ('recv-k', 'default', 'cust-k', 'qty-sale-1', 'pos', 'KASBON-1',
+                   1500, 0, 'USD', 'open');",
+    )
+    .unwrap();
+
+    s.create_refund(&tea_refund(6, 600)).unwrap();
+
+    let (amount, paid, status): (i64, i64, String) = conn
+        .query_row(
+            "SELECT amount_minor, paid_minor, status FROM receivables WHERE id = 'recv-k'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        amount, 900,
+        "returning 600 of goods must shrink the debt to 900, not leave it at 1500"
+    );
+    assert_eq!(paid, 0, "the reduction is not a payment");
+    assert_eq!(
+        status, "open",
+        "nothing has been paid, so the debt is still open"
+    );
+}

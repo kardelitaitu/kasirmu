@@ -506,6 +506,48 @@ impl Store<'_> {
             ),
         )?;
 
+        // ── 3b. Shrink the kasbon the sale was bought on ────────────
+        // REFUND-DOES-NOT-REDUCE-KASBON-01: a credit sale's debt lives in
+        // `receivables`, and nothing on this path touched it — so returning goods
+        // shrank the sale while the customer kept owing for them. This is the only
+        // place that knows both figures inside one transaction, so the reduction
+        // rides along: the debt falls by the refunded total, never below what was
+        // already paid.
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let adjusted = tx.execute(
+            "UPDATE receivables
+                SET amount_minor = MAX(paid_minor, amount_minor - ?2),
+                    status = CASE
+                               WHEN MAX(paid_minor, amount_minor - ?2) <= paid_minor THEN 'paid'
+                               WHEN paid_minor > 0 THEN 'partial'
+                               ELSE 'open'
+                             END,
+                    updated_at = ?3
+              WHERE sale_id = ?1
+                AND currency = ?4
+                AND status IN ('open','partial')",
+            params![refund.sale_id, refund.total.minor_units, &now, cur_str,],
+        )?;
+        // When the reduction closed the debt, the credit tender is settled too —
+        // otherwise the checkout ceiling keeps counting a receivable that no longer
+        // exists (the shape RECEIVABLE-PAID-BUT-CREDIT-STILL-CONSUMED-01 fixed for
+        // the payment door).
+        if adjusted > 0 {
+            let still_open: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM receivables
+                  WHERE sale_id = ?1 AND status IN ('open','partial')",
+                params![refund.sale_id],
+                |row| row.get(0),
+            )?;
+            if still_open == 0 {
+                tx.execute(
+                    "UPDATE payments SET settled_at = ?1, settled_by = ?2
+                      WHERE sale_id = ?3 AND method = 'credit' AND settled_at IS NULL",
+                    params![&now, refund.processed_by, refund.sale_id],
+                )?;
+            }
+        }
+
         // ── 4. S3: cancel KDS tickets on full refund ────────────────
         // Only a FULL refund pulls the kitchen's tickets — the food is
         // coming back entirely. Partial refunds keep the board as-is (the
