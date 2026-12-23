@@ -8005,6 +8005,15 @@ day's `total_minor` differs by the whole sale.
 viewer's) is an owner decision: the local behaviour is the store's day, the cloud's is the server's. Recorded
 with the concrete pair rather than guessed at.
 
+**Now PINNED and reproducible (round 122, 2026-12-23).** The divergence is no longer prose:
+`apps/cloud-server/src/email_pg_tests.rs::pg_email_report_files_a_late_night_sale_on_the_utc_day_while_the_store_is_on_the_next_day`
+seeds a tenant whose primary location is `Asia/Jakarta`, a sale at `2026-12-01T18:30:00Z`, and calls the real
+`daily_revenue_pg`. Measured on the dev Postgres (`OZ_TEST_PG_URL` → localhost:15432): the cloud report returns
+**`2026-12-01`** while the store day is **`2026-12-02`**; the test asserts both facts (`eq` on the UTC date,
+`ne` against the store day) so it reddens if EITHER engine moves. It carries `INVERT, DO NOT DELETE` — once the
+owner rules store-local, flip the `eq` to the store day and rename it. Local half already pinned by
+`daily_revenue_buckets_by_store_timezone` (`crates/kasirmu-core/src/db/reports_tests.rs`).
+
 ---
 
 ## SALE-COST-LOOKUP-IGNORES-TENANT-01 — a multi-tenant file froze the wrong tenant's cost (FIXED `00b26623f`)
