@@ -7670,3 +7670,13 @@ who got burned. Worth saying plainly rather than presenting it as a live outage.
 Also refuted this round, recorded so it is not re-hunted: KDS station routing cannot lose a line
 (unclaimed station ⇒ phase 3 broadcasts to every active device), and `void_sale` only accepts
 `active` sales (a completed, refundable sale cannot be voided into limbo).
+
+## 2026-12-23 — round 92: the size gate caught what review walked past
+
+`CORE-SIZE-CEILING-BREACH-01`. `verify-core-size.py` went red at +7 db lines after this
+session's fixes. The sanctioned fix is extraction, not a ceiling edit — and the extraction found
+four copies of the same customer row mapper and column list behind four read doors. One const,
+one mapper, −45 lines, headroom back to 38. Pinned by a four-door agreement test.
+Commit `0c48f5465`; customers 34, core 3856.
+
+Lesson: a size ceiling is a duplication detector that does not need to understand the code.

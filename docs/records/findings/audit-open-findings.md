@@ -10256,3 +10256,24 @@ No live caller was affected: `crates/kasirmu-bridge/src/edc.rs::update_edc_termi
 always passes `Some(args.is_active)` and the DTO's field is non-optional. The guard closes a
 library-level door that the only production caller happens never to open.
 
+## `CORE-SIZE-CEILING-BREACH-01` — forty rounds of db growth tripped the size gate (FIXED `0c48f5465`)
+
+`scripts/verify/verify-core-size.py` went red: `kasirmu-core` db measured **29042** against a
+29035 ceiling (+7), the accumulated cost of this session's fixes (faktur restamp, pengganti
+status, statutory claim, tcp address, reactivation guard). The gate's contract offers two ways
+out — extract, or lower a ceiling deliberately; growth is not one of them.
+
+Rather than shave a comment, the fix removed real duplication: `list_customers`,
+`list_customers_for_store`, `search_customers` and `get_customer` each carried their own
+fifteen-line mapping closure AND their own copy of the same ten-column SELECT list — four places
+to forget a column, the same shape as the duplicated assignment INSERT the earlier census found.
+One `CUSTOMER_COLUMNS` const and one `row_to_customer` now serve all four.
+
+Measured after: db **28997** (−45, headroom 38), non-db unchanged at ceiling, longest file 864.
+Pinned by `every_customer_read_door_projects_the_same_fields`, which reads one row through all
+four doors and compares every projected field — a column dropped from the shared mapper, or added
+to only one door, fails there. customers family **34 passed**, core **3856 passed**.
+
+Worth recording as a process lesson: the size ceiling is what surfaced four copies of a mapper
+that forty review rounds had walked past.
+
