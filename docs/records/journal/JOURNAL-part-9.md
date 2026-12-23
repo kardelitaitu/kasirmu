@@ -8647,3 +8647,25 @@ once instead of trusting that a defect found on one side implies the other is cl
 Swept the destructive-money surface for audit coverage. Voids and refunds log; the two write-offs now
 log (rounds 161–162); the shift close did not — and the table has no `closed_by`, so the question
 "who counted this drawer?" had no answer anywhere in the database.
+
+## 2026-12-24 — round 4: the refund submit went silent
+
+Hunted the refund path in `ui/src/features/sales/RefundModal.tsx` (434 lines, mounted from
+`SalesHistoryScreen.tsx:1597`). The submit button is enabled whenever lines are picked and a
+reason is typed; `handleRefund` validates session/sessionToken/selection/reason itself.
+The shared double-submit latch `refundPendingRef` was set BEFORE that validation and cleared
+only in the `finally` of the `processRefundScoped` call. So a first click taken while the
+session was not ready returned early and left the latch `true` forever: every subsequent valid
+click hit `if (refundPendingRef.current) return;` and nothing happened — no request, no error,
+no toast. The button looked live and was dead for the life of the mount.
+
+**Red:** `keeps the submit path live after a click that arrived before the session was ready`
+in `ui/src/__tests__/RefundModal.test.tsx` — 0 calls after a valid second click.
+**Green:** moved validation ahead of the latch (6-line change). `RefundModal.test.tsx` 24/24,
+`npm run lint` + `npm run typecheck` clean.
+
+**Commits:** `72e53699b` fix(ui), `fc94acdc8` test(ui), `59ddf944f` docs(ledgers).
+**Remaining risks / follow-ups:** sibling latches in other modals that latch before an early
+return should be swept the same way (`check-reentry-guards.py` finds only state-based ones);
+the modal's `result`/selection state still is not reset on `sale` change while mounted, not
+reachable today because the parent keys on `refundSaleId === detail.id`.
