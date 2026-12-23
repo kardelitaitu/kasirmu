@@ -8255,3 +8255,11 @@ UI 50 receipt tests, typecheck clean, `f1389c173`.
 one is invisible to that guard (it left the AR ageing) — so writing off and then settling freed the
 ceiling the uncollected credit sale had consumed. Now refused, naming the receivable. Bridge 1663,
 `5a484f01c`.
+
+## 2026-12-24 — round 144: returning the goods did not return the debt
+
+`REFUND-DOES-NOT-REDUCE-KASBON-01`. A credit sale's debt lives in `receivables`; `refund_sale` restored
+stock and shrank the sale but left the receivable at its original amount. The customer returned the
+goods and still owed every rupiah. The refund transaction now carries the reduction (floored at what was
+already paid), recomputes the status, and settles the credit tender when the debt closes. Core 3889,
+`f6b8bc80c`.
