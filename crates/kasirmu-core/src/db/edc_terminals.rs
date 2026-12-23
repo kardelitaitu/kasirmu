@@ -294,7 +294,25 @@ impl Store<'_> {
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .map(str::to_owned);
-        let is_active = input.is_active.unwrap_or(true);
+
+        // EDC-UPDATE-SILENTLY-REACTIVATES-01. This is the FULL-replacement door (the doc
+        // above says so), so both "absent" cases are caller errors, not defaults:
+        // `is_active: None` used to mean `unwrap_or(true)`, which switched a terminal the
+        // operator had turned OFF back ON — the row would have read "inactive" a moment
+        // before a registry driver appeared for it.
+        //
+        // The existence probe runs FIRST so a missing id still reports `NotFound` (the
+        // contract `update_of_a_missing_terminal_errors_and_creates_nothing` pins) instead
+        // of turning into a validation complaint about a row that does not exist.
+        if read_terminal(self.conn, id)?.is_none() {
+            return Err(not_found(id));
+        }
+        let is_active = input.is_active.ok_or_else(|| CoreError::Validation {
+            field: "is_active",
+            message: "must be given explicitly on a full replacement — an update must not \
+                      reactivate a terminal by omission"
+                .into(),
+        })?;
 
         let tx = self.conn.unchecked_transaction()?;
         let changed = tx.execute(
