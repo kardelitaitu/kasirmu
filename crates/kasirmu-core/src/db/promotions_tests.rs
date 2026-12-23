@@ -583,6 +583,46 @@ fn apply_reduces_sale_total_and_records_application() {
     assert_eq!(apps[0].promotion_id, "ap-1");
 }
 
+/// PROMO-ZERO-APPLICATION-CONSUMES-SLOT-01. A cart that does not satisfy the promotion yet
+/// records a 0-worth application (deliberate: the sale carries the history). Counting that
+/// row as "already applied" made the LATER, valid application impossible — the customer lost
+/// the discount for the life of the sale.
+#[test]
+fn a_zero_application_does_not_block_a_later_valid_one() {
+    let store_db = migrations::fresh_db();
+    let store = setup(&store_db);
+    let sale = cart_sale(&store); // 2x COFFEE, 1x BAGEL
+    let mut p = test_promo("ap-zero");
+    p.promo_type = "buy_x_get_y".into();
+    p.value_minor = 100;
+    p.min_qty = Some(5); // the cart holds 2 — nothing to discount yet
+    p.trigger_sku = Some("COFFEE".into());
+    p.reward_sku = Some("BAGEL".into());
+    p.reward_qty = Some(1);
+    store.create_promotion(&p).unwrap();
+
+    let first = store
+        .apply_promotion_to_sale(&sale.id, "ap-zero", chrono::Utc::now())
+        .unwrap();
+    assert_eq!(first.discount_minor, 0, "the cart does not qualify yet");
+    let unchanged = store.get_sale(&sale.id).unwrap().unwrap();
+    assert_eq!(unchanged.total.minor_units, 1150);
+
+    // The cart now qualifies (the shop lowered the threshold); the retry must work.
+    p.min_qty = Some(2);
+    store.update_promotion(&p).unwrap();
+    let second = store
+        .apply_promotion_to_sale(&sale.id, "ap-zero", chrono::Utc::now())
+        .unwrap();
+    assert!(
+        second.discount_minor > 0,
+        "the zero row must not claim the once-per-sale slot: got {}",
+        second.discount_minor
+    );
+    let discounted = store.get_sale(&sale.id).unwrap().unwrap();
+    assert_eq!(discounted.total.minor_units, 1150 - second.discount_minor);
+}
+
 #[test]
 fn apply_rejects_second_application_of_same_promotion() {
     let store_db = migrations::fresh_db();

@@ -309,9 +309,15 @@ impl Store<'_> {
         };
 
         let tx = self.conn.unchecked_transaction()?;
+        // PROMO-ZERO-APPLICATION-CONSUMES-SLOT-01. A cart that does not satisfy the promotion
+        // yet (below `min_qty`, below `min_order_minor`, wrong category) records a 0-worth
+        // application, and counting it marks the promotion applied — the retry that WOULD have
+        // applied is then refused as a duplicate, so the discount is lost for the life of the
+        // sale. Only a discount that moved the total claims the once-per-sale slot; the 0 row
+        // stays on the sale as history.
         let dup: i64 = tx.query_row(
             "SELECT COUNT(*) FROM promotion_applications
-             WHERE sale_id = ?1 AND promotion_id = ?2",
+             WHERE sale_id = ?1 AND promotion_id = ?2 AND discount_minor > 0",
             params![app.sale_id, app.promotion_id],
             |r| r.get(0),
         )?;
