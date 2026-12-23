@@ -371,3 +371,7 @@ pub async fn release_period_pg(pool: &Pool, tenant: &str, period: &str) -> Resul
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "queue_worker_tests.rs"]
+mod tests;

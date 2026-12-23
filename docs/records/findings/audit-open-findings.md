@@ -8014,6 +8014,32 @@ seeds a tenant whose primary location is `Asia/Jakarta`, a sale at `2026-12-01T1
 owner rules store-local, flip the `eq` to the store day and rename it. Local half already pinned by
 `daily_revenue_buckets_by_store_timezone` (`crates/kasirmu-core/src/db/reports_tests.rs`).
 
+## REPORT-SCHEDULE-ZONE-FALLBACK-01 — the scheduler and the report parser disagree about what a timezone string means (OPEN, recorded 2026-12-23 round 123)
+
+**Evidence.** The email scheduler resolves `ReportScheduleConfig.timezone` through its own hard-coded table
+(`crates/kasirmu-core/src/export/email_sender.rs:376-465` `resolve_time_in_timezone`): `utc`/`gmt`, `utc±N`/`gmt±N`,
+and ~25 named zones — everything else logs `Unrecognised timezone … falling back to UTC` and resolves to `+00:00`.
+The settings field is free text (`ui/src/features/settings/EmailReportSettings.tsx:670`), so any other IANA name
+(`Asia/Bangkok`, `Asia/Kolkata`, `Pacific/Auckland`) is reachable. Measured with the new pins
+(`apps/cloud-server/src/email_pg/queue_worker_tests.rs`):
+- `resolve_now_in_timezone("Asia/Bangkok")` → offset **0**, while `Asia/Jakarta` → **+25200 s**;
+- a `+07` merchant ticking at their own midnight (2026-01-01T00:00+07 = 2025-12-31T17:00Z) gets the monthly
+  claim slot **`2025-12`**, i.e. the previous month — the December delivery has already claimed that slot, so the
+  January report is skipped rather than merely late;
+- `+07:00` (the ISO spelling `crates/kasirmu-core/src/db/reports/datetime.rs::parse_utc_offset` ACCEPTS for report
+  queries) resolves to **0** here — the same saved string means +7 for bucketing and 0 for scheduling. Only
+  `UTC+7`/`GMT-3` work.
+Both `period_for_schedule` and the zone resolver were previously untested; the four pins above now cover the
+month/week keys and both fallback spellings.
+
+**Why it is not fixed here.** Three candidate fixes need different owners: (a) widen `KNOWN_ZONES`
+(`crates/kasirmu-core/src/timezone.rs`) and route the scheduler through it — a resolution-table extension;
+(b) refuse an unresolvable `timezone` at the settings/API door instead of warning — a contract tightening that
+makes existing saved values fail loudly; (c) adopt `chrono-tz` for DST-correct resolution — a dependency decision
+(the current table silently ignores BST/EDT/AEDT). The pins carry `INVERT`-style comments: widening the table or
+making the door refuse turns `an_unlisted_iana_zone_resolves_as_utc_while_the_store_is_ahead_of_it` red by design.
+
+
 ---
 
 ## SALE-COST-LOOKUP-IGNORES-TENANT-01 — a multi-tenant file froze the wrong tenant's cost (FIXED `00b26623f`)
