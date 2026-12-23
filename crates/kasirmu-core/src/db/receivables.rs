@@ -356,6 +356,19 @@ impl Store<'_> {
                 note,
             ],
         )?;
+        // RECEIVABLE-PAID-BUT-CREDIT-STILL-CONSUMED-01: checkout's credit-limit
+        // check reads `payments.settled_at` (sales_checkout.rs:395-408) and nothing
+        // here stamped it, so a customer who settled a kasbon in full stayed at
+        // their ceiling forever. Settle the sale's credit rows in this transaction.
+        if new_paid == receivable.amount.minor_units
+            && let Some(sale_id) = receivable.sale_id.as_deref()
+        {
+            tx.execute(
+                "UPDATE payments SET settled_at = ?1, settled_by = ?2
+                 WHERE sale_id = ?3 AND method = 'credit' AND settled_at IS NULL",
+                params![&paid_at, recorded_by, sale_id],
+            )?;
+        }
         tx.commit()?;
 
         let updated = self

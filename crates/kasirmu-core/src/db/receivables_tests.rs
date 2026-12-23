@@ -569,3 +569,55 @@ fn concurrent_payments_never_over_collect() {
         assert_eq!(i64::from(successes), rows, "a recorded payment per success");
     }
 }
+
+/// RECEIVABLE-PAID-BUT-CREDIT-STILL-CONSUMED-01: collecting the last rupiah of a
+/// kasbon marks the RECEIVABLE `paid`, but the credit-limit check at checkout reads
+/// `payments.settled_at` (`sales_checkout.rs:395-408`). Nothing settled that row, so
+/// a customer who paid in full stayed at their ceiling forever.
+#[test]
+fn paying_a_kasbon_in_full_releases_the_sales_credit_consumption() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-k");
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, customer_id,
+                            created_at, updated_at, subtotal_minor, tax_total_minor)
+         VALUES ('sale-k', 50000, 'IDR', 1, 'completed', 'cust-k',
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 50000, 0)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-k', 'sale-k', 'credit', 50000, 'IDR', '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let mut new = nr("cust-k", 50_000, None);
+    new.sale_id = Some("sale-k".into());
+    let s = store(&conn);
+    let receivable = s.create_receivable(&new).unwrap();
+
+    let (updated, _payment) = s
+        .record_receivable_payment(
+            "default",
+            &receivable.id,
+            money("IDR", 50_000),
+            "cash",
+            Some("u1"),
+            "",
+        )
+        .unwrap();
+    assert_eq!(updated.status, ReceivableStatus::Paid);
+
+    let settled: Option<String> = conn
+        .query_row(
+            "SELECT settled_at FROM payments WHERE id = 'pay-k'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        settled.is_some(),
+        "a fully paid kasbon must release the sale's credit row"
+    );
+}
