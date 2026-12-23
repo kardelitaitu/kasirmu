@@ -781,6 +781,42 @@ pub(super) fn apply_refund_with_sale_in_tx(
         }
     }
 
+    // REFUND-DOES-NOT-REDUCE-KASBON-01, sync half: the originator shrinks the
+    // receivable a credit sale was bought on. Every other originator effect on
+    // this path has a parity arm here (currency, money cap, quantity cap,
+    // loyalty, customer spend) — without this one, the terminal that received
+    // the refund kept charging the customer for goods that had come back.
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let adjusted = tx.execute(
+        "UPDATE receivables
+            SET amount_minor = MAX(paid_minor, amount_minor - ?2),
+                status = CASE
+                           WHEN MAX(paid_minor, amount_minor - ?2) <= paid_minor THEN 'paid'
+                           WHEN paid_minor > 0 THEN 'partial'
+                           ELSE 'open'
+                         END,
+                updated_at = ?3
+          WHERE sale_id = ?1
+            AND currency = ?4
+            AND status IN ('open','partial')",
+        rusqlite::params![payload.sale_id, payload.total_minor, &now, payload.currency],
+    )?;
+    if adjusted > 0 {
+        let still_open: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM receivables
+              WHERE sale_id = ?1 AND status IN ('open','partial')",
+            rusqlite::params![payload.sale_id],
+            |row| row.get(0),
+        )?;
+        if still_open == 0 {
+            tx.execute(
+                "UPDATE payments SET settled_at = ?1, settled_by = ?2
+                  WHERE sale_id = ?3 AND method = 'credit' AND settled_at IS NULL",
+                rusqlite::params![&now, payload.processed_by, payload.sale_id],
+            )?;
+        }
+    }
+
     credit_refund_effect_without_sale(tx, payload)?;
     if let Err(e) = reverse_loyalty_for_refund_in_tx(tx, payload) {
         // Non-fatal, matching create_refund: a loyalty failure must not roll

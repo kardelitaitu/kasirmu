@@ -155,3 +155,36 @@ fn a_refund_beyond_the_sale_total_cannot_drive_the_counters_negative() {
     );
     assert_eq!(effects(&conn), before, "a refused refund moves no counter");
 }
+
+/// REFUND-DOES-NOT-REDUCE-KASBON-01, sync half: the originator now shrinks the
+/// receivable a credit sale was bought on, but the applier carried every other
+/// originator guard and not this effect — so the terminal that received the
+/// refund kept charging the customer for goods that had come back.
+#[test]
+fn applying_a_refund_shrinks_the_receivable_the_sale_was_bought_on() {
+    let conn = setup();
+    conn.execute_batch(
+        "INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                  amount_minor, paid_minor, currency, status)
+           VALUES ('recv-sync', 'default', 'C1', 'sale-1', 'pos', 'KASBON-1',
+                   1000, 0, 'IDR', 'open');",
+    )
+    .unwrap();
+
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    apply(&store, &queue, &payload("ref-sync", 400, 1));
+
+    let (amount, status): (i64, String) = conn
+        .query_row(
+            "SELECT amount_minor, status FROM receivables WHERE id = 'recv-sync'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        amount, 600,
+        "the refunded 400 must come off the debt on this terminal too"
+    );
+    assert_eq!(status, "open");
+}
