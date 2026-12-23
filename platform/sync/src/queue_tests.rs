@@ -3641,3 +3641,53 @@ fn apply_remote_atomic_refund_refuses_a_sku_that_disagrees_with_the_sale_line() 
         "a refused refund credits no stock"
     );
 }
+
+/// SYNC-SNAPSHOT-SERDE-DEFAULTS-01 (refutation pin): `RefundLinePayload.qty`
+/// carries `#[serde(default)]`, the exact "a key omitted becomes zero" shape the
+/// sale-line fix removed (`SaleLinePayload.qty` is now required — see
+/// `a_complete_sale_line_that_omits_qty_is_refused`). For a REFUND line the
+/// default is caught downstream instead: the arm refuses any line whose qty is
+/// not positive before it writes either the refund or the stock credit. This pin
+/// makes that dependency explicit, so removing the `qty` guard cannot silently
+/// turn an omitted key into a zero-unit refund.
+#[test]
+fn a_refund_line_that_omits_qty_is_refused_not_applied_as_zero_units() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-noqty-1", 1);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    // Same payload as `refund_payload`, minus the line's `qty` key.
+    let payload = format!(concat!(
+        "{{\"id\":\"refund-noqty-1\",\"sale_id\":\"sale-noqty-1\",\"total_minor\":1000,",
+        "\"currency\":\"USD\",\"reason\":\"damaged\",\"note\":\"\",\"processed_by\":\"user-1\",",
+        "\"created_at\":\"2026-01-02T00:00:00.000Z\",\"lines\":[{{\"id\":\"rl-noqty-1\",",
+        "\"sale_line_id\":\"sl-1\",\"sku\":\"COFFEE\",\"unit_minor\":350,",
+        "\"line_minor\":350,\"currency\":\"USD\",",
+        "\"created_at\":\"2026-01-02T00:00:00.000Z\"}}]}}"
+    ),);
+    let remote = OfflineQueueItem::new("refund_sale", payload);
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("a refund line without qty must be refused");
+    assert!(
+        err.to_string().contains("non-positive qty"),
+        "the refusal must name the zero qty, got: {err}"
+    );
+    assert_eq!(
+        refunds_row_count(&store, "refund-noqty-1"),
+        0,
+        "no refund row may be written for a refused payload"
+    );
+    let lines: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM refund_lines WHERE refund_id = 'refund-noqty-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(lines, 0, "and no refund line may be written");
+}
