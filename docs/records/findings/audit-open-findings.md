@@ -12540,3 +12540,34 @@ green after (1 call). `RefundModal.test.tsx` 24/24, lint + typecheck clean.
   'still applies a valid removal after an insufficient-stock refusal' (0 → 1 IPC call) and
   `StockTransfersScreen.test.tsx` 'still confirms a valid receipt after a fractional quantity
   is rejected' (0 → 1 IPC call). Commits: `35aa53532` fix(ui), `cd599c260` fix(ui).
+
+## 2026-12-24 — piping a listing into head killed the CLI
+
+- **`CLI-BROKEN-PIPE-PANIC-01` — FIXED (round 36).** `println!`/`print!` panic when
+  the stdout write fails, so `kasir --db store.db sale list | head -1` ended with
+  exit 101 and `thread 'main' panicked ... failed printing to stdout: Broken pipe
+  (os error 32)` instead of a clean exit; measured on a `seed-demo --retail --days 5`
+  store (`sale list | true` => 101) and on a 1967-row store. Every `println!`,
+  `print!` and `eprintln!` in `kasirmu-cli` now resolves to the crate's own macros
+  in `crates/kasirmu-cli/src/output.rs` (`#[macro_use] mod output;` first in
+  `lib.rs`, so textual scope reaches every module including `commands/` and
+  `seed_demo`). They write through a locked handle and drop a failed write, so a
+  consumer that closes the pipe early is a normal end to the listing. Tests in
+  `crates/kasirmu-cli/src/output_tests.rs` pin a `BrokenPipe` sink returning
+  normally, the exact bytes/newline written, and the partial output before the
+  reader closed. Binary re-probe: `sale list | true`, `product list | true`,
+  `stock-variance | true`, `credential-deltas | true` and `sale list | head -1` all
+  exit 0; `sale list | wc -l` still prints all 182 rows.
+
+## 2026-12-24 — the EDC terminal form wedged its own Save on a validation return
+
+- **`EDC-TERMINAL-LATCH-BEFORE-EARLY-RETURN-01`** — **closed** (UI/Tauri area; third instance of
+  `REENTRY-LATCH-BEFORE-EARLY-RETURN-01`). `EdcTerminalsCard.handleSubmit`
+  (`ui/src/features/settings/components/EdcTerminalsCard.tsx`) set `submittingRef.current = true`
+  before the `!sessionToken` / empty-name / empty-address validations, each of which returns
+  early without reaching the `finally` that clears the ref. One refused submit (empty name,
+  empty address) therefore left the ref true for the rest of the mount and made the Save
+  button and Enter dead — no error toast on the next submit, nothing saved. Fix moves the
+  latch below all three validations (still before the `await`), keeping the one-terminal
+  double-submit guard. Pin: `EdcTerminalFormDoubleSubmit.test.tsx` 'still saves after a
+  submit that failed validation'. Commit `b4afb2ca8` fix(ui).

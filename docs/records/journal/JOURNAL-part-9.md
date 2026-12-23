@@ -8729,3 +8729,40 @@ String, `sales_tax_tests.rs` `Currency` clones, `workspaces_lifecycle_tests.rs` 
 args). The files have been quiet for 9+ minutes while the errors persist, which is why the full
 local matrix cannot go green — step 11 stops before anything else runs. Left untouched on purpose:
 they are another lane's untracked work, and a repair here would collide with their next save.
+
+## 2026-12-24 — round 36: the listing that killed the terminal pipeline
+
+`CLI-BROKEN-PIPE-PANIC-01`. `println!` panics when stdout is closed early, so
+`kasir --db store.db sale list | head -1` died with exit 101 and Rust's
+`failed printing to stdout: Broken pipe` panic instead of finishing quietly — the
+normal behaviour of a listing piped into `head`, `less` or `grep`. A new module
+`crates/kasirmu-cli/src/output.rs`, declared first in `lib.rs` with `#[macro_use]`,
+shadows `println!`/`print!`/`eprintln!` crate-wide; the macros write through a locked
+handle and drop a failed write. New tests in `output_tests.rs` pin a `BrokenPipe`
+sink returning normally, exact output bytes and the partial write before the pipe
+closed. Binary probe after the fix: `sale list | true`, `product list | true`,
+`stock-variance | true`, `credential-deltas | true` and `sale list | head -1` all
+exit 0; `sale list | wc -l` still emits all 182 rows. CLI lib 256 passed; clippy
+clean on `kasirmu-cli`.
+
+## 2026-12-24 — round 6: the latch sweep, one more screen and the release-path census
+
+**Red:** `still saves after a submit that failed validation` in
+`ui/src/__tests__/EdcTerminalFormDoubleSubmit.test.tsx` — empty name submitted, error shown,
+name filled, second submit made 0 `createEdcTerminalScoped` calls.
+**Green:** moved `submittingRef` latch below the session/name/address validations in
+`ui/src/features/settings/components/EdcTerminalsCard.tsx`. 2/2 tests, lint + typecheck clean.
+
+The release path of every other `*Ref.current = true` hit from the scripted scan was read and
+acquitted: `ReceivePoModal` (on-account zero-total clears the ref manually), `useTerminalHardware.save`,
+`EmailReportSettings.saveSchedule`/`handleSendTest`, `UpdateSettingsCard.executeInstall` (all
+clear their refs in explicit early-return branches), and the `mountedRef` hits
+(`SettingsContext:618`, `useAnalyticsQuery.ts:94`, `useDeviceIp.ts:47`,
+`useDevicesConnection.ts:73`) which are mount-lifecycle flags, not write latches.
+`nodeTopologyEditorApplyPanel.confirmApply` releases via `failApply()`/`finishApply()` on every
+exit path. So the wedge class is now drained: only latches whose early return has NO manual
+reset are defects.
+
+**Commits:** `b4afb2ca8` fix(ui) EDC terminal latch.
+**Remaining risks / follow-ups:** a static checker for "ref latch set before an early return
+whose ref is otherwise only cleared in a later finally" would catch this class at PR time.
