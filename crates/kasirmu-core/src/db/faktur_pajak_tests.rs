@@ -181,7 +181,7 @@ fn stamp_faktur_pajak_refuses_a_sale_that_never_settled() {
 
         match err {
             CoreError::Validation { field, message } => {
-                assert_eq!(&field[..], "faktur_pajak");
+                assert_eq!(field, "faktur_pajak");
                 assert!(
                     message.contains(status),
                     "the refusal should name the status it refused: {message}"
@@ -230,7 +230,7 @@ fn create_faktur_pengganti_fails_for_unstamped_sale() {
     let err = store.create_faktur_pengganti("sale-3").unwrap_err();
     match err {
         CoreError::Validation { field, message } => {
-            assert_eq!(&field[..], "faktur_pajak");
+            assert_eq!(field, "faktur_pajak");
             assert!(message.contains("has no approved NSFP"));
         }
         other => panic!("expected Validation, got {other:?}"),
@@ -301,7 +301,7 @@ fn a_stamped_sale_cannot_be_restamped_and_lose_its_pengganti_chain() {
         .unwrap_err();
     match &refused {
         CoreError::Validation { field, message } => {
-            assert_eq!(&field[..], "faktur_pajak");
+            assert_eq!(*field, "faktur_pajak");
             assert!(
                 message.contains("pengganti"),
                 "the refusal must point at the sanctioned remedy, got: {message}"
@@ -347,7 +347,7 @@ fn a_voided_sale_cannot_receive_a_faktur_pengganti() {
     let refused = store.create_faktur_pengganti("sale-void").unwrap_err();
     match &refused {
         CoreError::Validation { field, message } => {
-            assert_eq!(&field[..], "faktur_pajak");
+            assert_eq!(*field, "faktur_pajak");
             assert!(
                 message.contains("voided"),
                 "the refusal must name the sale status, got: {message}"
