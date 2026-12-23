@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import AdminLockedFeature from '@/components/AdminLockedFeature';
 import { useAdminGate } from '@/contexts/SubscriptionContext';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -37,15 +37,27 @@ const { sessionToken: rawToken } = useWorkspace();
   const [error, setError] = useState<string | null>(null);
   const [items, setItems] = useState<LowStockAlert[]>([]);
   const [threshold, setThreshold] = useState(10);
+  // Stale-response guard: a slow read for an earlier threshold must not paint
+  // rows the operator already moved past. Same generation-counter shape as
+  // SalesReportScreen (REP-06).
+  const fetchGenerationRef = useRef(0);
+  // The first read owns the full-screen skeleton; later reads keep the controls
+  // mounted so the threshold input does not unmount (and lose focus) mid-typing.
+  const [hasLoaded, setHasLoaded] = useState(false);
 
   useEffect(() => {
+    const currentGeneration = ++fetchGenerationRef.current;
     setLoading(true);
     // The error was never cleared, so ONE failed read stuck a red banner on the
     // report for the rest of the session -- even after a later read succeeded.
     setError(null);
     getLowStockAlerts(threshold, sessionToken)
-      .then(setItems)
+      .then((rows) => {
+        if (currentGeneration !== fetchGenerationRef.current) return;
+        setItems(rows);
+      })
       .catch((e) => {
+        if (currentGeneration !== fetchGenerationRef.current) return;
         // Was `e.message ?? String(e)`: a raw IPC rejection was rendered inside
         // the banner, which app-error.ts forbids outright -- typed AppErrors map to
         // the shared app-error-* copy and anything untyped falls back to this
@@ -55,7 +67,11 @@ const { sessionToken: rawToken } = useWorkspace();
         // them beside an error attributes old numbers to the new filter.
         setItems([]);
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (currentGeneration !== fetchGenerationRef.current) return;
+        setLoading(false);
+        setHasLoaded(true);
+      });
     // `l10n` is a real dependency: the catch resolves the message through it.
   }, [threshold, sessionToken, l10n]);
 
@@ -119,7 +135,7 @@ const { sessionToken: rawToken } = useWorkspace();
     });
   };
 
-  if (loading) {
+  if (loading && !hasLoaded) {
     return (
       <div className="inventory-report-loading-skeleton" aria-hidden="true">
         {/* Header: title + controls */}
