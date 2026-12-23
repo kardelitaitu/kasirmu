@@ -109,3 +109,20 @@ describe('bucket assignment end-to-end', () => {
     expect(assignBucket(dayOffset('2026-08-26T10:00:00Z'))).toBe('older');
   });
 });
+
+describe('store-day anchoring on an ADR #48 preset (PRESET-OFFSET-UNRESOLVED-01)', () => {
+  it('files a late-night completion under the store day, not the UTC day', () => {
+    // The clock is pinned at 2026-09-05T14:00Z: a Jakarta store is on the 5th
+    // (21:00 local). An order completed at 19:00Z on the 4th is 02:00 on the 5th
+    // in Jakarta -- today to the kitchen -- while UTC still calls it yesterday.
+    // Before the preset resolution this board used the UTC day for every store
+    // the regional card can actually write.
+    expect(dayOffset('2026-09-04T19:00:00Z', 'Asia/Jakarta')).toBe(0);
+    expect(dayOffset('2026-09-04T19:00:00Z', 'UTC')).toBe(1);
+    expect(assignBucket(dayOffset('2026-09-04T19:00:00Z', 'Asia/Jakarta'))).toBe('today');
+    // The preset and its fixed-offset spelling are one rule, not two.
+    expect(dayOffset('2026-09-04T19:00:00Z', 'Asia/Jayapura')).toBe(0);
+    // A name outside the presets keeps the documented UTC floor.
+    expect(dayOffset('2026-09-04T19:00:00Z', 'Europe/Amsterdam')).toBe(1);
+  });
+});
