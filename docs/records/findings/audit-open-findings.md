@@ -11839,3 +11839,23 @@ Red: `menu_engineering_nets_units_refunded_in_the_window` — 2 sold, 1 refunded
 Documented limit: a refund whose product did not SELL in this window has no row to belong to, and the
 report does not invent a negative one (that would put a never-sold product into the matrix).
 
+## `RECEIVABLE-PAID-BUT-CREDIT-STILL-CONSUMED-01` — paying the kasbon never released the ceiling (FIXED `deace52ce`)
+
+`record_receivable_payment` (`crates/kasirmu-core/src/db/receivables.rs:274`) marks the receivable
+`paid` when the last rupiah is collected, but it never touched the SALE's credit row. Checkout's
+credit-limit check reads exactly that column —
+`SELECT COALESCE(SUM(p.amount_minor), 0) FROM payments p … WHERE p.method = 'credit' AND
+p.settled_at IS NULL` (`sales_checkout.rs:395-408`) — and only the separate manual
+`settle_credit_in_tx` (`crates/kasirmu-bridge/src/settings.rs:728`) ever stamped it. So a customer who
+collected their whole kasbon through the receivables screen kept their full credit consumed and was
+refused at the ceiling; the two repayment paths disagreed.
+
+Fix: when the payment settles the receivable in full, the same transaction stamps
+`payments.settled_at`/`settled_by` for that receivable's `sale_id` — mirroring the manual action, with
+the `settled_at IS NULL` guard so a re-settlement cannot move the timestamp.
+
+Red: `paying_a_kasbon_in_full_releases_the_sales_credit_consumption` (settled_at NULL before).
+Verified: core lib **3878**. Size: the `db` sheet moved 29125 → 29133 (this fix is +8); the gate's
+overrun is dominated by concurrent sessions' commits, measured before this change at +90 with my own
+join repairs contributing zero lines.
+

@@ -8103,3 +8103,10 @@ empty / `:memory:` / `file::memory:` / bare `file:` before any lane runs. RED→
 counted as sold with full margin. Refunds in the window now net volume, revenue and margin — cost
 reversed at the sale-line snapshot, attributed to the refund's own instant (REP-04). Volume 2→1 in the
 red. reporting 78, `eee16cee9`.
+
+## 2026-12-23 — round 131: paying the debt did not release the ceiling
+
+`RECEIVABLE-PAID-BUT-CREDIT-STILL-CONSUMED-01`. Collecting a kasbon in full marked the receivable paid
+but left `payments.settled_at` NULL, and that is the column checkout's credit ceiling reads — so the
+customer stayed blocked. The settlement now stamps the sale's credit rows in the same transaction.
+Core 3878, `deace52ce`.
