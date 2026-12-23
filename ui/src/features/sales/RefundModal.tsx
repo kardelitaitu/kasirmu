@@ -164,9 +164,14 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
   // reason every sibling guard records.
   const refundPendingRef = useRef(false);
   const handleRefund = useCallback(async () => {
+    // Validate BEFORE latching, never after: the latch is released only in the
+    // `finally` of the real write. An early return taken while it is already true
+    // (a click that beat the session token, or lost the selection) skipped that
+    // `finally` and left the ref stuck, turning every later valid click into a
+    // silent no-op for the life of the mount.
+    if (!session || !sessionToken || !hasSelection || !reason.trim()) return;
     if (refundPendingRef.current) return;
     refundPendingRef.current = true;
-    if (!session || !sessionToken || !hasSelection || !reason.trim()) return;
     setProcessing(true);
     setError(null);
     try {
