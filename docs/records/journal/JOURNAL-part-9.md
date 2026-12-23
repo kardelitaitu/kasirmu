@@ -8299,3 +8299,14 @@ core's hard ceiling — told the operator to "Re-run with a higher --limit (the 
 1000)", a command core rejects (`limit must be in 1..=1000`). `bound_note` now knows the ceiling: at it,
 the note says no higher limit is accepted and points at `--min-difference`; below it, the existing advice
 stands. New test for both sides; CLI lib 250 passed. Commit in round 33.
+
+## 2026-12-24 — round 149: the dialog that offered a refund the server would refuse
+
+`REFUND-MODAL-NO-CUMULATIVE-CAP-01`. The modal capped each line at the quantity SOLD and never looked at
+prior refunds, so a half-refunded line still offered both units and the operator learned the real limit
+from a red refusal. The detail door now carries the refunded units per line and the modal caps at
+`sold − refunded`, disabling the row at zero. UI 23, bridge history 25, core refunds 90, `0ef00d460`.
+
+Same round, a pre-existing break: `npm run typecheck` was red at HEAD (`setCtxCurrency` widened to take a
+session token; the settings save hook and two tests still called it with one argument, and a test
+imported a removed export). Repaired separately, `22e34c4a1`.
