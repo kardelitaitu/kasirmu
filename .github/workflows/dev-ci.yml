@@ -2079,6 +2079,17 @@ jobs:
       - name: Write transactions self-test
         run: python3 scripts/db/check-write-transactions.py --self-test
 
+      # Gate: scripts/gates.json -> "money-exponent-parity". WHY IT CAN RUN HERE
+      # even though its three copies live in Rust, the bridge and the UI: the
+      # checker READS the sources (foundation/src/money.rs, ui/src/types/domain.ts,
+      # the SQL seeds, the CLI seed) and builds none of them, so the "no single CI
+      # job builds all three" reason that kept it check.sh-only was a cost
+      # assumption, not a build requirement. ~0s, same class as the steps above.
+      - name: Money exponent parity
+        run: python3 scripts/verify/verify-money-exponent-parity.py
+      - name: Money exponent parity self-test
+        run: python3 scripts/verify/verify-money-exponent-parity.py --self-test
+
       # ORDERING RULE FOR THIS JOB, and the reason these two sit last rather than
       # where they used to. Every step above measured 0-2s; these two are whole-
       # repo scans at 10s and 11s, so they are the most expensive thing left here

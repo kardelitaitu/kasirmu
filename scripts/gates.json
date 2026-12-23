@@ -2578,7 +2578,12 @@
           "money exponent parity self-test"
         ]
       },
-      "_note": "Added 2026-12-22. foundation::money::Currency::minor_unit_exponent documents that ui/src/types/domain.ts and the SQL seeds must stay in sync; verify-no-hardcoded-money-format.py polices formatting call sites, not the exponent value, so nothing graded the copies against each other until this gate. No ci block: it runs in scripts/check.sh only, and claiming a workflow step it does not have would be the false-coverage shape verify-gate-completeness.py exists to catch.",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": ["Money exponent parity", "Money exponent parity self-test"]
+      },
+      "_note": "Added 2026-12-22. foundation::money::Currency::minor_unit_exponent documents that ui/src/types/domain.ts and the SQL seeds must stay in sync; verify-no-hardcoded-money-format.py polices formatting call sites, not the exponent value, so nothing graded the copies against each other until this gate. ci block added 2026-12-23 (development-goal round 106): the row had been check.sh-only on the reasoning that its three copies span Rust, the bridge and the UI and no single job builds all three -- but the checker READS those sources and builds none of them, so dev-ci.yml#static-gates grades it in ~0s beside the other static scans. That is the difference between cannot-run-there and nobody-measured-the-cost.",
       "self_test": "python3 scripts/verify/verify-money-exponent-parity.py --self-test"
     }
   ],
