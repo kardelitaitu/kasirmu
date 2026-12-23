@@ -1393,3 +1393,54 @@ fn second_redemption_of_a_different_amount_on_the_same_sale_is_refused() {
     assert_eq!(replay.transaction.id, first.transaction.id);
     assert_eq!(replay.card.current_balance_minor, 800);
 }
+
+/// `gift_card_transactions` has no actor column, so a burned balance had no
+/// attribution anywhere. The redemption is the fraud-sensitive event, and the
+/// actor now lands in `audit_log` inside the same transaction as the deduction.
+#[test]
+fn redeem_records_the_actor_in_the_audit_chain() {
+    let conn = fresh();
+    seed_user(&conn, "staff-1");
+    store(&conn)
+        .issue_gift_card(IssueGiftCardInput {
+            card_number: "GC-4002".into(),
+            initial_amount_minor: 50_000,
+            currency: "IDR".into(),
+            issued_to: None,
+            created_by: "staff-1".into(),
+            expiry_date: None,
+        })
+        .unwrap();
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
+         VALUES ('sale-2', 25000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 25000, 0)",
+        [],
+    ).unwrap();
+
+    store(&conn)
+        .redeem_gift_card_with_actor("GC-4002", 25_000, "sale-2", None, "staff-9")
+        .unwrap();
+
+    let card_id: String = conn
+        .query_row(
+            "SELECT id FROM gift_cards WHERE card_number = 'GC-4002'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let (details, hash, actor): (String, String, String) = conn
+        .query_row(
+            "SELECT details, hash, user_id FROM audit_log
+             WHERE action = 'gift_card.redeem' AND target_id = ?1",
+            params![card_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("a redemption must leave an audit row naming who spent the value");
+    assert_eq!(actor, "staff-9");
+    assert!(!hash.is_empty(), "the row must be chained");
+    assert!(
+        details.contains("\"balance_after_minor\":25000"),
+        "got {details}"
+    );
+    assert!(details.contains("\"sale_id\":\"sale-2\""), "got {details}");
+}

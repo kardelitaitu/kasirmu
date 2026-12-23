@@ -391,6 +391,32 @@ impl Store<'_> {
         sale_id: &str,
         currency: Option<&str>,
     ) -> Result<RedeemGiftCardResult, CoreError> {
+        self.redeem_gift_card_with_actor(
+            card_number_or_id,
+            amount_minor,
+            sale_id,
+            currency,
+            "system",
+        )
+    }
+
+    /// Redeem a gift card and record who spent the stored value, in the same
+    /// transaction as the deduction.
+    ///
+    /// `gift_card_transactions` has no actor column — it records the card, the
+    /// sale, the amount and the balance after, but not the person — so a
+    /// balance burned here had no attribution anywhere, while the shift close
+    /// and both write-offs gained theirs through `audit_log`. Stored value is
+    /// fraud-sensitive: the redemption is the event an investigation starts
+    /// from.
+    pub fn redeem_gift_card_with_actor(
+        &self,
+        card_number_or_id: &str,
+        amount_minor: i64,
+        sale_id: &str,
+        currency: Option<&str>,
+        actor: &str,
+    ) -> Result<RedeemGiftCardResult, CoreError> {
         if amount_minor <= 0 {
             return Err(CoreError::Validation {
                 field: "amount_minor",
@@ -551,6 +577,26 @@ impl Store<'_> {
                 params![card.id],
             )?;
         }
+
+        let audit = crate::AuditEntry::new(
+            actor,
+            "gift_card.redeem",
+            Some("gift_card"),
+            Some(card.id.clone()),
+            Some(
+                serde_json::json!({
+                    "gift_card_id": card.id,
+                    "card_number": card.card_number,
+                    "sale_id": sale_id,
+                    "amount_minor": amount_minor,
+                    "balance_after_minor": balance_after,
+                    "currency": card.currency,
+                })
+                .to_string(),
+            ),
+            "success",
+        );
+        Self::log_audit_in_tx(&tx, &audit)?;
 
         tx.commit()?;
 
