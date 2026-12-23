@@ -11547,6 +11547,9 @@ selling ANY bundle. Options, in the decision queue (#11):
 - **A (recommended for the freeze window):** grant `SALES_OVERRIDE_PRICE` to the cashier role by default
   until the bundle command exists. One role-permission row, reversible, and it restores the bypass the
   entry below already documents — a known, accepted risk rather than a checkout that refuses work.
+  Cost measured: the Staff preset is DELIBERATELY denied this right and a test pins the denial
+  (`platform/core/src/rbac_preset_tests.rs:123-133`, "no management surfaces: ... price overrides"),
+  so A also rewrites that expectation — which is exactly why it is the owner's call, not a lane's.
 - **B (the clean repair, post-freeze):** a server-side bundle command that prices the bundle from
   `product_bundles.bundle_price_minor` and expands in the bridge, after which `add_line_scoped` can
   demand the catalog price with no exception.
