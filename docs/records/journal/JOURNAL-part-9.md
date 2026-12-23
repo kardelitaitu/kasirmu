@@ -8013,3 +8013,12 @@ design decision (route through `complete_sale_deduction`, or refuse completion w
 so a `read_preset` token could POST a sale and PATCH it to `completed`. Writes are now refused for
 scoped tokens except the terminal memo channel; legacy tokens keep their reach. api 404,
 `b1c6ace1d`.
+
+## 2026-12-23 — round 122: the audit row that could not name its sale
+
+`AUDIT-CREATED-TARGET-01`. The local-API audit sink read its target from the path, so a CREATED sale
+recorded no id. The write event now carries the id recovered from the creation's response body, and
+the sink prefers it. api 405, local-api 29, `100d7408b`.
+
+`LOCAL-API-UNAUDITED-START-01` recorded as a documented limit: the bare `start` entry point installs no
+sink (it has no store id to attribute a row to), and the module doc no longer claims otherwise.

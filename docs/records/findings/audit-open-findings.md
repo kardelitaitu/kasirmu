@@ -11568,3 +11568,31 @@ no catalog lookup (`:90`, `:322`); and `Idempotency-Key` is optional and body-bl
 `:354-356`). Those are the "second sale door" problem recorded next to
 `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01`.
 
+## `AUDIT-CREATED-TARGET-01` — a created sale was untraceable in the audit log (FIXED `100d7408b`)
+
+`StoreAuditSink::record` (`crates/kasirmu-local-api/src/audit.rs:337-340`) derived
+`target_type`/`target_id` from the request PATH segments. A creation names its row in the RESPONSE,
+not the path, so `POST /api/v1/sales` recorded `target_type: "sales", target_id: None` — a fabricated
+sale could not be traced to the sale it created, and the only identifying detail was the path.
+
+Fix: `ApiWriteEvent` gains `resource_id`; `audit_middleware`
+(`crates/kasirmu-api/src/api_audit.rs`) reads it from a 2xx `POST`'s JSON body (only when the
+response is JSON and ≤64 KiB, so a large or binary body is never dropped by a failed `to_bytes`), and
+the sink prefers it over the path segment.
+
+Reds: `a_creation_records_the_id_it_created` (middleware: `None`) and
+`a_creation_audits_the_row_it_created` (sink: `target_id: None`). Verified: kasirmu-api **405**,
+kasirmu-local-api **29**. Commit `100d7408b` (5 files, +131/−1).
+
+## `LOCAL-API-UNAUDITED-START-01` — documented, not patched (`c5f325067`)
+
+`kasirmu_local_api::start` (`lib.rs:441`) forwards to `start_with_audit(.., None)`, so a headless
+deployment driven by the module doc's own entry point serves writes with NO audit trail, while the doc
+claimed "mutating requests are audited into that store's `audit_log`". The claim was corrected and the
+limit documented at `start` itself.
+
+Why not wired: `start` receives the STORE connection but not the store ID a `StoreAuditSink` row must
+carry (store IDs live on the GLOBAL db, `primary_store_id`/`resolve_store_id`), so it cannot construct
+the sink without a signature change that would break every embedder. The audited form is
+`start_with_audit`, which the desktop app already uses.
+
