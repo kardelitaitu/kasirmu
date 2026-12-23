@@ -8766,3 +8766,18 @@ reset are defects.
 **Commits:** `b4afb2ca8` fix(ui) EDC terminal latch.
 **Remaining risks / follow-ups:** a static checker for "ref latch set before an early return
 whose ref is otherwise only cleared in a later finally" would catch this class at PR time.
+
+### 2026-12-24 — the rehearsal pinned a count that a writer had moved
+
+`recovery_midshift_backup_restore_rehearsal_asserts_ledger_equality` was the one nextest red in
+the step-12→246 sweep (`cargo test` alone: `assertion left == right failed, left: 5, right: 4`).
+The pinned `4` described how many audit rows the seeding block happened to produce before the
+sale-gift-card flows grew their own audit writes; it did not describe the rehearsal, which is
+about the RESTORED chain matching the LIVE one. Fixed by capturing the live count and comparing
+the restored side to it, with the "at least the two explicit rows" floor kept as its own
+assertion. This is test hardening, not a behaviour change: nothing in `Store` moved.
+
+Lesson, and the second time this shape has appeared today: a rehearsal/test that hardcodes a
+derived count encodes a snapshot of other people's code, and any writer adding a row turns the
+pin red without a defect. Assert the relation the test exists for, and keep an absolute floor
+only where the floor is the intent.

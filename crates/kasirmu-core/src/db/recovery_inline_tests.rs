@@ -360,6 +360,9 @@ fn recovery_midshift_backup_restore_rehearsal_asserts_ledger_equality() {
     let restored = scratch.join("restored.db");
 
     let usd: Currency = "USD".parse().unwrap();
+    // The audit rows written by the flows are not fixed, so the rehearsal
+    // compares the restored chain against whatever the live one held.
+    let mut live_checked: u64 = 0;
 
     // 1. Setup live database, migrations, and seed initial records.
     {
@@ -515,7 +518,18 @@ fn recovery_midshift_backup_restore_rehearsal_asserts_ledger_equality() {
         // Verify audit chain on live before backup
         let live_audit = s.verify_audit_chain().unwrap();
         assert!(live_audit.is_valid);
-        assert_eq!(live_audit.total_checked, 4);
+        // The rehearsal's subject is EQUALITY across the restore, not a fixed
+        // count: the flows above log audit rows of their own (a completed sale
+        // and a gift-card issue both do), so the absolute number moved from 4
+        // to 5 when those writers gained their rows. Pin that our two explicit
+        // entries are in there and carry the live count forward to compare the
+        // restored side against it.
+        assert!(
+            live_audit.total_checked >= 4,
+            "the two explicit audit rows plus the flows' own rows must be present, got {}",
+            live_audit.total_checked
+        );
+        live_checked = live_audit.total_checked;
 
         // Perform mid-shift online backup
         s.backup(&backup.to_string_lossy()).unwrap();
@@ -597,7 +611,10 @@ fn recovery_midshift_backup_restore_rehearsal_asserts_ledger_equality() {
             restored_audit.is_valid,
             "audit hash chain must remain valid after restore"
         );
-        assert_eq!(restored_audit.total_checked, 4);
+        assert_eq!(
+            restored_audit.total_checked, live_checked,
+            "the restored chain must hold exactly the rows the live one held"
+        );
         assert_eq!(restored_audit.broken_at_id, None);
     }
 }
