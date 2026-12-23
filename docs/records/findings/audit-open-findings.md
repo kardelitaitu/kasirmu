@@ -12333,3 +12333,14 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   `ui/src/__tests__/PaymentModalSaleFlow.test.tsx` (failed with `void_pending_sale` called once
   before the fix); suite 75/75, eslint + tsc clean.
 
+
+## 2026-12-24 — list rows printed money without its currency code
+
+- **`CLI-LIST-CURRENCY-CODE-01` — FIXED (round 35).** `product list` printed `format_minor(...)`
+  alone — `1200` for an IDR product and `12.00` for a USD one — and `sale list` printed its Total
+  the same way, while `product get` / `sale get` print the code (`12.00 USD`, `1200 IDR`) and the
+  CLI accepts mixed-currency stores (`product create --currency`). Two rows with the same printed
+  number could be 100× apart and the list did not say which unit it was. `format_money_with_code`
+  in `crates/kasirmu-cli/src/commands/mod.rs` appends the code on every list row; the price/total
+  columns widened from 10 to 14 to fit it. Test `list_rows_format_money_with_its_currency_code`
+  pins USD/IDR/KWD and a negative sub-major amount; CLI lib 252 passed.

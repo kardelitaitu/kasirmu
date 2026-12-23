@@ -8420,3 +8420,11 @@ intact for the finalize-repair path and surfaces the original error. New Red
 `leaves the pending sale intact and shows the finalize error instead of voiding it (Card)` in
 `ui/src/__tests__/PaymentModalSaleFlow.test.tsx` (failed with `void_pending_sale` called once);
 suite 75/75, eslint + tsc clean.
+
+## 2026-12-24 — round 35: the list that did not say which currency
+
+`CLI-LIST-CURRENCY-CODE-01`. `product list` and `sale list` printed the formatted amount without
+its currency code — `1200` could be IDR 1200 or USD 1200.00 in the same mixed-currency store —
+while `product get` / `sale get` already print it. A shared `format_money_with_code` now appends
+the code on both lists and the money columns widened from 10 to 14. New test
+`list_rows_format_money_with_its_currency_code`; CLI lib 252 passed.

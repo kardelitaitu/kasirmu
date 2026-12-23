@@ -56,13 +56,32 @@ pub(crate) use stock_variance::*;
 pub(crate) use user::*;
 
 // Re-exported in turn by the `use super::*` in `commands_tests.rs`.
+use kasirmu_core::Currency;
 #[cfg(test)]
 use kasirmu_core::db::Store;
 #[cfg(test)]
-use kasirmu_core::{CoreError, Currency, Money, SaleStatus};
+use kasirmu_core::{CoreError, Money, SaleStatus};
 use rusqlite::Connection;
 #[cfg(test)]
 use std::str::FromStr;
+
+/// Render a minor-unit amount together with its currency code for the list
+/// views (`product list` Price, `sale list` Total).
+///
+/// CLI-LIST-CURRENCY-CODE-01: both lists printed `format_minor(...)` alone —
+/// `12.00` for a USD product and `1200` for an IDR one — while `product get`
+/// and `sale get` print the code (`12.00 USD`, `1200 IDR`) and the CLI accepts
+/// mixed-currency stores (`product create --currency`). Two rows with the same
+/// printed number could be 100× apart and nothing on the list said which unit
+/// it was. Append the code on every row, matching `customer get`'s
+/// `format_customer_spent` shape.
+pub(crate) fn format_money_with_code(minor_units: i64, currency: Currency) -> String {
+    format!(
+        "{} {}",
+        kasirmu_core::format_minor(minor_units, currency),
+        currency
+    )
+}
 
 /// Open the store database with the CLI's standard pragmas.
 pub(crate) fn open_db(path: &str) -> Result<Connection> {

@@ -13,6 +13,7 @@ use kasirmu_core::db::Store;
 use kasirmu_core::{CoreError, Currency, Money, ProductType, format_minor};
 
 use crate::cli::{ProductAction, ProductArgs};
+use crate::commands::format_money_with_code;
 
 /// Parse a `--product-type` spelling into the shared [`ProductType`].
 ///
@@ -115,17 +116,18 @@ pub(crate) fn run_product_list(store: &Store<'_>) -> Result<()> {
         return Ok(());
     }
 
-    println!("{:<12} {:<24} {:>10}  Stock", "SKU", "Name", "Price");
-    println!("{:-<12} {:-<24} {:->10}  {:-}", "", "", "", "");
+    println!("{:<12} {:<24} {:>14}  Stock", "SKU", "Name", "Price");
+    println!("{:-<12} {:-<24} {:->14}  {:-}", "", "", "", "");
 
     for p in &products {
-        let price_str = format_minor(p.product.price.minor_units, p.product.price.currency);
+        let price_str =
+            format_money_with_code(p.product.price.minor_units, p.product.price.currency);
         let stock_str = match p.stock_qty {
             Some(q) => q.to_string(),
             None => "-".into(),
         };
         println!(
-            "{:<12} {:<24} {:>10}  {}",
+            "{:<12} {:<24} {:>14}  {}",
             p.product.sku.as_str(),
             p.product.name,
             price_str,

@@ -11,6 +11,7 @@ use kasirmu_core::db::Store;
 use kasirmu_core::{CoreError, SaleStatus, format_minor};
 
 use crate::cli::{SaleAction, SaleArgs};
+use crate::commands::format_money_with_code;
 
 /// Dispatch a sale subcommand.
 pub(crate) fn run_sale(conn: &Connection, args: SaleArgs) -> Result<()> {
@@ -33,20 +34,20 @@ pub(crate) fn run_sale_list(store: &Store<'_>) -> Result<()> {
     }
 
     println!(
-        "{:<40} {:>10} {:>6}  {:>10}  Date",
+        "{:<40} {:>14} {:>6}  {:>10}  Date",
         "ID", "Total", "Items", "Status"
     );
     println!(
-        "{:-<40} {:->10} {:->6}  {:->10}  {:-<4}",
+        "{:-<40} {:->14} {:->6}  {:->10}  {:-<4}",
         "", "", "", "", ""
     );
 
     for s in &sales {
-        let total_str = format_minor(s.total.minor_units, s.total.currency);
+        let total_str = format_money_with_code(s.total.minor_units, s.total.currency);
         let status_str = sale_status_word(s.status);
         let date_str = sale_date_prefix(s.created_at.as_str());
         println!(
-            "{:<40} {:>10} {:>6}  {:>10}  {}",
+            "{:<40} {:>14} {:>6}  {:>10}  {}",
             s.id, total_str, s.line_count, status_str, date_str
         );
     }

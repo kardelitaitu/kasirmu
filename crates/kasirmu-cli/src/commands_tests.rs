@@ -1576,6 +1576,32 @@ fn product_update_missing_sku_without_optional_flags_still_reports_not_found() {
     );
 }
 
+// ── CLI-LIST-CURRENCY-CODE-01: list rows must name their currency ────
+
+#[test]
+fn list_rows_format_money_with_its_currency_code() {
+    // The two lists used to print `format_minor(...)` alone, so 1200 USD and
+    // 1200 IDR both read as `1200`/`12.00` with nothing to tell them apart.
+    // `product get` / `sale get` already print the code; the list now matches.
+    assert_eq!(
+        format_money_with_code(1200, Currency::from_str("USD").unwrap()),
+        "12.00 USD"
+    );
+    assert_eq!(
+        format_money_with_code(1200, Currency::from_str("IDR").unwrap()),
+        "1200 IDR"
+    );
+    assert_eq!(
+        format_money_with_code(1200, Currency::from_str("KWD").unwrap()),
+        "1.200 KWD"
+    );
+    // Negative sub-major amounts keep their sign and code.
+    assert_eq!(
+        format_money_with_code(-12, Currency::from_str("USD").unwrap()),
+        "-0.12 USD"
+    );
+}
+
 // ── CLI-CUSTOMER-SPENT-MINOR-01: spent is minor units, not major ────
 
 #[test]
