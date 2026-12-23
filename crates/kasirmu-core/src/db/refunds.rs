@@ -29,6 +29,7 @@ use crate::money::Currency;
 use crate::{Money, Refund, RefundLine};
 
 use super::Store;
+use super::row_currency;
 
 impl Store<'_> {
     /// Process a refund — persist refund + lines inside a transaction
@@ -701,12 +702,7 @@ impl Store<'_> {
     }
 
     fn row_to_refund_line(row: &rusqlite::Row) -> rusqlite::Result<RefundLine> {
-        let cur_str: String = row.get("currency")?;
-        let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-            )
-        })?;
+        let currency = row_currency(row)?;
         Ok(RefundLine {
             id: row.get("id")?,
             refund_id: row.get("refund_id")?,

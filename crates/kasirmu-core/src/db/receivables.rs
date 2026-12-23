@@ -18,8 +18,8 @@
 
 use rusqlite::{OptionalExtension, params};
 
+use super::row_currency;
 use crate::error::CoreError;
-use crate::money::Currency;
 use crate::receivable::{
     CustomerAgingRow, NewReceivable, Receivable, ReceivableAgingBucket, ReceivableAgingReport,
     ReceivablePayment, ReceivableStatus,
@@ -441,12 +441,7 @@ impl Store<'_> {
 
     /// Map a `receivables` row.
     fn row_to_receivable(row: &rusqlite::Row<'_>) -> Result<Receivable, rusqlite::Error> {
-        let cur_str: String = row.get("currency")?;
-        let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-            )
-        })?;
+        let currency = row_currency(row)?;
         Ok(Receivable {
             id: row.get("id")?,
             tenant_id: row.get("tenant_id")?,
@@ -476,12 +471,7 @@ impl Store<'_> {
     fn row_to_receivable_payment(
         row: &rusqlite::Row<'_>,
     ) -> Result<ReceivablePayment, rusqlite::Error> {
-        let cur_str: String = row.get("currency")?;
-        let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-            )
-        })?;
+        let currency = row_currency(row)?;
         Ok(ReceivablePayment {
             id: row.get("id")?,
             tenant_id: row.get("tenant_id")?,

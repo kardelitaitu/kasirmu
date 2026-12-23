@@ -21,6 +21,7 @@
 
 use super::*;
 use crate::SaleStatus;
+use crate::db::row_currency;
 use rusqlite::OptionalExtension;
 
 /// Validate the non-negative money/qty class guarded by MONEY-06/MONEY-07
@@ -252,12 +253,7 @@ fn insert_sale_with_lines(
 
 impl Store<'_> {
     fn row_to_sale_line(row: &rusqlite::Row) -> rusqlite::Result<SaleLine> {
-        let unit_cur_str: String = row.get("currency")?;
-        let currency: Currency = unit_cur_str.parse::<Currency>().map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-            )
-        })?;
+        let currency = row_currency(row)?;
         Ok(SaleLine {
             id: row.get("id")?,
             sale_id: row.get("sale_id")?,
