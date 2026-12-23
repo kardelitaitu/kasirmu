@@ -7629,3 +7629,16 @@ Commit `dc22fd81a`; core 3853.
 Lesson worth keeping: an immutability fix is only safe once the identity of the thing being
 protected is defined. "Same row" was not the same as "same kind", and the column could not tell
 them apart until the prefix did.
+
+## 2026-12-23 — round 90: a port-less address that the module's own contract forbade
+
+`EDC-TCP-ADDRESS-WITHOUT-PORT-01`. The module says a stored row must be one the HAL can build a
+driver for; the empty-address guard exists for that reason. `host` without `:port` slipped
+between them. Now refused at write time (last-colon split, so MACs and IPv6 survive). The HAL
+wireless driver is still a PLANNED stub, so the failure was future-dated — recorded as such
+rather than dressed up as a live outage. Commit `5543acccf`; edc_terminals 27, core 3854.
+
+Also checked and refuted this round: KDS station routing does NOT silently drop a line whose
+rule names a station no device claims — `resolve_targets_by_station` phase 3 broadcasts to every
+active device when any station is unclaimed (fail-loud, not fail-lost). Pinned by the existing
+suite, so no change.

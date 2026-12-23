@@ -10180,3 +10180,24 @@ Evidence: `a_claim_for_a_second_document_kind_does_not_return_the_first_kind_num
 `INV/2026-09/0001`, then `invoice`; red before (`Ok(Some("INV/2026-09/0001"))`), refuses after.
 fiscal family **26 passed**, core **3853 passed**.
 
+## `EDC-TCP-ADDRESS-WITHOUT-PORT-01` — a port-less tcp terminal saved as valid (FIXED `5543acccf`)
+
+`edc_terminals.rs` documents `address` as `host:port` for the `tcp` transport, and its
+empty-address guard already refuses "a transport with nothing to bind". `192.168.1.50` with no
+port was still accepted, so an operator's settings screen said "saved" for an address nothing
+can connect to. The module's own stated cross-field purpose — "pairing them here is what makes a
+stored row registrable" — is exactly what a port-less tcp row breaks.
+
+The HAL driver is currently a PLANNED stub (`crates/kasirmu-hal/src/drivers/edc/wireless.rs`,
+`WirelessTarget::Network`, all ops `HalError::Unsupported`), so the harm is future-dated: once it
+is implemented, the first card payment is where this would fail. The guard is in the write path
+so it cannot be stored in the meantime.
+
+Fix: `normalize` requires `tcp` addresses to end in `:port` (last-colon split, so IPv6 literals
+are not mistaken; port must parse to a non-zero `u16`). Bluetooth MACs are untouched — a
+`bluetooth` row never reaches the branch, pinned in the same test.
+
+Evidence: `a_tcp_address_without_a_port_is_refused` (port-less refused naming the port,
+`host:port` accepted, `AA:BB:CC:DD:EE:FF` still accepted); the pair-acceptance fixture gained a
+tcp-specific address. edc_terminals family **27 passed**, core **3854 passed**.
+
