@@ -581,3 +581,51 @@ fn outstanding_totals_do_not_add_currencies() {
     assert_eq!(totals.values().sum::<i64>(), 1_000 + 500);
     assert_eq!(totals.len(), 2, "two currencies are two balances");
 }
+
+/// A write-off destroys money (it forgives a balance), and the promise in the
+/// command layer's doc comment was "terminal and audited" — while nothing wrote
+/// an audit row, unlike the refund and stock write-off paths. The row is now
+/// written in the same transaction as the status change, and it carries the
+/// forgiven amount because the payable row never stores it.
+#[test]
+fn write_off_records_the_forgiveness_in_the_audit_chain() {
+    let conn = fresh();
+    seed_supplier(&conn, "sup-1");
+    let s = store(&conn);
+    let p = s.create_payable(&np("sup-1", 1_000, None)).unwrap();
+    s.record_payable_payment("default", &p.id, money("IDR", 400), "cash", None, "")
+        .unwrap();
+    let off = s
+        .write_off_payable_audited("default", &p.id, "user-7", "supplier insolvent")
+        .unwrap();
+    assert_eq!(off.status, PayableStatus::WrittenOff);
+
+    let details: String = conn
+        .query_row(
+            "SELECT details FROM audit_log
+             WHERE action = 'payable.write_off' AND target_id = ?1",
+            params![p.id],
+            |r| r.get(0),
+        )
+        .expect("a write-off must leave an audit row");
+    assert!(details.contains("\"forgiven_minor\":600"), "got {details}");
+    assert!(details.contains("supplier insolvent"), "got {details}");
+    let actor: String = conn
+        .query_row(
+            "SELECT user_id FROM audit_log WHERE action = 'payable.write_off' AND target_id = ?1",
+            params![p.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(actor, "user-7");
+    // The row participates in the hash chain: an empty `hash` would be skipped
+    // by `VERIFY_AUDIT_CHAIN_SQL` and read as "no row" to the walk.
+    let hash: String = conn
+        .query_row(
+            "SELECT hash FROM audit_log WHERE action = 'payable.write_off' AND target_id = ?1",
+            params![p.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!hash.is_empty(), "the audit row must be chained");
+}

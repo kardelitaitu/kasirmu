@@ -361,6 +361,27 @@ impl Store<'_> {
         tenant_id: &str,
         payable_id: &str,
     ) -> Result<Payable, CoreError> {
+        self.write_off_payable_audited(tenant_id, payable_id, "system", "")
+    }
+
+    /// Write off a payable and record the money-destruction in `audit_log`,
+    /// **in the same transaction** as the status change.
+    ///
+    /// The refund and stock write-off paths already log their destruction; this
+    /// one did not, while its own doc comment promised an audited action and
+    /// the bridge wrapper's comment still says "terminal and audited". A
+    /// forgiven balance changes profit, and without a row nobody can answer
+    /// who forgave it, when, or how much — while the *payments* on the same
+    /// payable were always recorded in `payable_payments`. The forgiveness
+    /// amount is captured at write time (`balance_minor()` of the pre-write
+    /// row) because the row it describes never stores it.
+    pub fn write_off_payable_audited(
+        &self,
+        tenant_id: &str,
+        payable_id: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<Payable, CoreError> {
         let payable =
             self.get_payable(tenant_id, payable_id)?
                 .ok_or_else(|| CoreError::NotFound {
@@ -391,6 +412,25 @@ impl Store<'_> {
                     .into(),
             });
         }
+        let audit = crate::AuditEntry::new(
+            actor,
+            "payable.write_off",
+            Some("payable"),
+            Some(payable_id),
+            Some(
+                serde_json::json!({
+                    "forgiven_minor": payable.balance_minor(),
+                    "amount_minor": payable.amount.minor_units,
+                    "paid_minor": payable.paid.minor_units,
+                    "currency": payable.amount.currency.to_string(),
+                    "supplier_id": payable.supplier_id,
+                    "reason": reason,
+                })
+                .to_string(),
+            ),
+            "success",
+        );
+        Self::log_audit_in_tx(&tx, &audit)?;
         tx.commit()?;
         self.get_payable(tenant_id, payable_id)?
             .ok_or_else(|| CoreError::Internal("payable vanished after write-off".into()))

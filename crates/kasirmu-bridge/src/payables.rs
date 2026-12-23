@@ -270,9 +270,12 @@ pub async fn write_off_payable_scoped(
         .await?;
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
-    Ok(PayableDto::from_payable(
-        store.write_off_payable(DEFAULT_TENANT_ID, payable_id)?,
-    ))
+    Ok(PayableDto::from_payable(store.write_off_payable_audited(
+        DEFAULT_TENANT_ID,
+        payable_id,
+        &session.user_id,
+        "",
+    )?))
 }
 
 /// Generate the accounts payable aging report. Requires `payables:view`.
