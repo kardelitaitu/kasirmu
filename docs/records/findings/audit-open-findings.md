@@ -10104,3 +10104,19 @@ Evidence: `a_stamped_sale_cannot_be_restamped_and_lose_its_pengganti_chain` — 
 pengganti (`02`), then a second stamp; red before the fix (`Ok`), refuses after, and the NSFP +
 status survive. faktur_pajak family 14 passed, core **3849 passed**, bridge history 25 passed.
 
+## `EFAKTUR-PENGGANTI-IGNORES-SALE-STATUS-01` — a voided sale could still receive a replacement invoice (FIXED `9cd134118`)
+
+`stamp_faktur_pajak` refuses a sale that is not `completed` (an e-Faktur describes a sale that
+happened). `create_faktur_pengganti` had no such guard: void the sale after stamping, and the
+replacement path still issued a revision and advanced `faktur_pajak_status` — a DJP-visible
+replacement invoice for a sale the shop had voided. Its UPDATE also carried no status predicate,
+so the same read-then-write window the stamp closes was open here.
+
+Fix: the SELECT now also reads `status`, a non-`completed` sale refuses with
+`Validation { field: "faktur_pajak" }` naming the status, and the UPDATE carries
+`AND status = 'completed'` with `changed != 1` reported as "no longer completed".
+
+Evidence: `a_voided_sale_cannot_receive_a_faktur_pengganti` (stamp while completed, void, then
+pengganti) — red before the fix (`Ok`), refuses after, status stays `00`. faktur_pajak family
+**15 passed**, core **3850 passed**.
+

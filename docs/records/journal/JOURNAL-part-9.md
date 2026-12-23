@@ -7589,3 +7589,11 @@ Commit `8490c0c5f`; core 3849.
 Lesson: a column that is both a state and a counter cannot be written by the state-setting
 path without the counter's guard. The stamp treated `00` as "fresh", but `00` also means
 "no replacements yet" — the same value carried two meanings and one writer honoured only one.
+
+## 2026-12-23 — round 87: the stamp had the guard, the revision path did not
+
+`EFAKTUR-PENGGANTI-IGNORES-SALE-STATUS-01`. Round 86 fixed the stamp's restamp guard; this round
+found its sibling: `create_faktur_pengganti` never looked at the sale's status, so a voided sale
+could be handed a replacement DJP invoice and the counter advanced. Same class as
+`SETTLE-CREDIT-MOBILE-FORK-01` one layer up — a guard added to one writer and not to the other
+writer of the same column. Commit `9cd134118`; core 3850.
