@@ -8711,3 +8711,21 @@ error, corrected to 5, Confirm Receipt did nothing (0 IPC calls).
 `*Ref.current = true` guard should assign after its validation block. The scan pattern
 (`wordRef.current = true` followed by a bare `return` within the next lines, with a
 `wordRef.current = false` reset elsewhere in the function) is worth a static checker.
+
+## 2026-12-24 — the round that watched a refactor and fixed what it could
+
+`NATIVE-TITLE-REFUND-ROW-01`, plus a status note on the in-flight refactor. The UI unit suite
+(13633 tests) carried exactly two reds: `nativeTooltipCompliance` (a `title` attribute had been
+added to the disabled checkbox in `RefundModal.tsx`, taking the native-tooltip count 70 -> 71) and a
+`RefundModal.test.tsx` case that references an undefined `mockUseAuth` inside an unrelated lane's
+uncommitted edit. The title is fixed this round: the row is disabled and the explanation moved into
+its `aria-label` (`Refund <sku> (already fully refunded)`), which the modal's tests and the tooltip
+guard both accept — suite back to 9/9 on that file. The broken uncommitted test is that lane's to
+finish; it is not in this commit.
+
+Separately, `cargo clippy -p kasirmu-core --all-targets -- -D warnings` is RED on HEAD at 21 errors,
+all in three UNTRACKED test files the refactor lane is landing (`kds_lines_tests.rs` manual empty
+String, `sales_tax_tests.rs` `Currency` clones, `workspaces_lifecycle_tests.rs` uninlined format
+args). The files have been quiet for 9+ minutes while the errors persist, which is why the full
+local matrix cannot go green — step 11 stops before anything else runs. Left untouched on purpose:
+they are another lane's untracked work, and a repair here would collide with their next save.
