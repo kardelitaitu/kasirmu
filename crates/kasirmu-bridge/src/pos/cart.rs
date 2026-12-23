@@ -275,16 +275,52 @@ pub async fn add_line_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_PROCESS)
         .await?;
-    // F08 (round 109): `CartLine::new` asserts `qty > 0` and PANICS, and this
-    // door handed it whatever the IPC caller sent. An invalid qty is a refusal,
-    // not a crash: answered here, after the permission check (so an unauthorised
-    // caller learns nothing about the field) and before any database work.
-    if args.qty <= 0 {
-        return Err(BridgeError::Invalid(format!(
-            "qty must be positive, got {}",
-            args.qty
-        )));
+    // POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01: this door took the client's price
+    // under `SALES_PROCESS` alone while the dedicated edit path demands
+    // `SALES_OVERRIDE_PRICE` (`override_line_price_scoped`). Nothing downstream
+    // re-checks the catalog — the cart compares currency, checkout selects no price
+    // column and core refuses only a negative total — so a cashier could sell any
+    // item for one minor unit. A price that differs from the catalog needs the same
+    // privilege the edit path asks for; a line at the catalog price is unchanged.
+    //
+    // The privilege is DECIDED in a short first pass and checked with the store DB
+    // lock released. The check reads the GLOBAL database, so awaiting it while the
+    // store guard was held made this future non-Send and the desktop command
+    // wrapper failed to compile (`cargo check -p kasirmu-app`; the bridge's own
+    // tests never build that crate).
+    let (unit_price, needs_override) = {
+        let conn = ctx
+            .db_manager
+            .open_store(&session.store_id)
+            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+        let db = conn
+            .lock()
+            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let store = Store::new(&db);
+        let cart = store
+            .load_active_cart(&args.cart_id)?
+            .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?;
+        let unit_price = line_unit_price(&args, cart.currency())?;
+        if unit_price.minor_units < 0 {
+            return Err(BridgeError::Invalid(format!(
+                "unit price must be >= 0, got {}",
+                unit_price.minor_units
+            )));
+        }
+        let needs_override = match catalog_unit_price(&store, args.sku.as_str())? {
+            Some(catalog) => {
+                catalog.currency != unit_price.currency
+                    || catalog.minor_units != unit_price.minor_units
+            }
+            None => false,
+        };
+        (unit_price, needs_override)
+    };
+    if needs_override {
+        ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_OVERRIDE_PRICE)
+            .await?;
     }
+
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -308,27 +344,6 @@ pub async fn add_line_scoped(
         .load_active_cart(&args.cart_id)?
         .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?;
 
-    let unit_price = line_unit_price(&args, cart.currency())?;
-    // POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01: this door took the client's price
-    // under `SALES_PROCESS` alone while the dedicated edit path demands
-    // `SALES_OVERRIDE_PRICE` (`override_line_price_scoped`). Nothing downstream
-    // re-checks the catalog — the cart compares currency, checkout selects no price
-    // column and core refuses only a negative total — so a cashier could sell any
-    // item for one minor unit. A price that differs from the catalog needs the same
-    // privilege the edit path asks for; a line at the catalog price is unchanged.
-    if unit_price.minor_units < 0 {
-        return Err(BridgeError::Invalid(format!(
-            "unit price must be >= 0, got {}",
-            unit_price.minor_units
-        )));
-    }
-    if let Some(catalog) = catalog_unit_price(&store, args.sku.as_str())?
-        && (catalog.currency != unit_price.currency
-            || catalog.minor_units != unit_price.minor_units)
-    {
-        ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_OVERRIDE_PRICE)
-            .await?;
-    }
     let mut line = CartLine::new(args.sku.clone(), args.qty, unit_price);
     line.set_course(args.course.as_deref());
     line.set_modifiers(args.modifiers_json);
