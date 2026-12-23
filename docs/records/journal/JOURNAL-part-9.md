@@ -7655,3 +7655,18 @@ promised; a product had to be created bare and edited in a second command. The C
 `CLI-EXPORT-CSV-TIME-WINDOW-CLAIM-01`. The command has no `--from`/`--to` and the core query is fixed to the
 current store-local day, yet the clap doc and README promised "a time window". Both corrected; test
 `export_csv_help_does_not_promise_a_time_window`; CLI lib 218. Commit `c6a116ecf`.
+
+## 2026-12-23 — round 91: a full-replacement door with an absent-means-true field
+
+`EDC-UPDATE-SILENTLY-REACTIVATES-01`. The doc said "pass the complete desired row"; the type
+said `Option<bool>` and the write said `unwrap_or(true)`. A sparse caller therefore re-enabled a
+card terminal it never named. Fixed by demanding the flag on update, after an existence probe so
+`NotFound` keeps its place. Commit `5d361a61f`; edc_terminals 28, core 3855.
+
+Honest note on scope: no production caller opens that door today (the bridge always sends the
+flag, and its DTO field is non-optional), so this is hardening of a library contract, not a user
+who got burned. Worth saying plainly rather than presenting it as a live outage.
+
+Also refuted this round, recorded so it is not re-hunted: KDS station routing cannot lose a line
+(unclaimed station ⇒ phase 3 broadcasts to every active device), and `void_sale` only accepts
+`active` sales (a completed, refundable sale cannot be voided into limbo).

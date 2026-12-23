@@ -10233,3 +10233,26 @@ window flags)" and the README row says the same and notes there are no `--from`/
 **Proof.** `export_csv_help_does_not_promise_a_time_window` (`cli_tests.rs`) renders the long help and asserts it
 names the current store-local day and no longer says "for the given time window". CLI lib 218 passed; clippy clean;
 binary `kasir export-csv --help` prints the new line.
+
+## `EDC-UPDATE-SILENTLY-REACTIVATES-01` — a sparse update switched a disabled card terminal back on (FIXED `5d361a61f`)
+
+`update_edc_terminal` is documented as a FULL replacement ("pass the complete desired row
+rather than a sparse patch"), but `NewEdcTerminal::is_active` is `Option<bool>` and the update
+path did `unwrap_or(true)`. A caller that left the flag out therefore switched a terminal the
+operator had deliberately turned OFF back ON: the settings row said "inactive" a moment before a
+registry driver appeared for it, and the next card tender went to hardware nobody had enabled.
+`create` keeps the default — a new row has no prior state to preserve.
+
+Fix: on update, `is_active: None` is `Validation { field: "is_active" }` ("must be given
+explicitly on a full replacement"). The existence probe runs FIRST, so a missing id still
+reports `NotFound` — the ordering the existing pin requires — rather than a validation
+complaint about a row that does not exist.
+
+Evidence: `a_sparse_update_cannot_reactivate_a_disabled_terminal` (create inactive, sparse
+rename refused, row still inactive and unrenamed). The replacement fixture now states the flag.
+edc_terminals family **28 passed**, core **3855 passed**, bridge edc **6 passed**.
+
+No live caller was affected: `crates/kasirmu-bridge/src/edc.rs::update_edc_terminal_scoped`
+always passes `Some(args.is_active)` and the DTO's field is non-optional. The guard closes a
+library-level door that the only production caller happens never to open.
+
