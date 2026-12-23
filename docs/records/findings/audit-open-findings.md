@@ -12461,3 +12461,22 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   Pin `close_shift_records_count_and_variance_in_the_audit_chain` (open 100, close 150 → variance 50,
   actor `user-3`, chained hash). Core shifts 51, bridge shifts 15.
 
+
+## `REFUND-MODAL-LATCHED-ON-EARLY-RETURN-01` — FIXED `72e53699b`
+
+`ui/src/features/sales/RefundModal.tsx` set its double-submit latch (`refundPendingRef`) BEFORE
+the guard `if (!session || !sessionToken || !hasSelection || !reason.trim()) return;`. That
+guard returns without entering the `try/finally` that clears the latch, so one click that
+arrived while the session was not ready — the submit button is NOT gated on session state,
+`disabled={!hasSelection || !reason.trim()}` — left the ref `true` for the rest of the mount.
+Every later valid click then hit `if (refundPendingRef.current) return;` and silently no-op'd:
+the cashier pressed Process Refund on a fully filled form and nothing happened, with no error
+and no request sent.
+
+Fix: validate before latching, so an early return cannot strand the latch (`if (!session || …) return;`
+ahead of `if (refundPendingRef.current) return; refundPendingRef.current = true;`). The
+in-flight double-click guard is unchanged — the latch still spans the `await`.
+
+Pin: `ui/src/__tests__/RefundModal.test.tsx` "keeps the submit path live after a click that
+arrived before the session was ready" — red before the fix (0 calls after the second click),
+green after (1 call). `RefundModal.test.tsx` 24/24, lint + typecheck clean.
