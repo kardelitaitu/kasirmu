@@ -617,11 +617,15 @@ fn settle_shortfall_resolved(
     let mut cart = kasirmu_core::Cart::new(currency);
     for line_data in &args.lines {
         let unit_price = shortfall_line_unit_price(line_data, cart.currency())?;
-        let mut line = kasirmu_core::CartLine::new(
+        // IPC-QTY-ASSERT-01: `CartLine::new` ASSERTS on a non-positive quantity, so the
+        // tablet panicked the command task where the desktop bridge returns
+        // `BridgeError::Invalid` for the same payload. `try_new` turns it into an error.
+        let mut line = kasirmu_core::CartLine::try_new(
             kasirmu_core::Sku::new(&line_data.sku),
             line_data.qty,
             unit_price,
-        );
+        )
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
         line.set_course(line_data.course.as_deref());
         line.set_modifiers(line_data.modifiers_json.clone());
         line.set_note(line_data.note.clone());

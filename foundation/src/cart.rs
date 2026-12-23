@@ -87,13 +87,39 @@ pub struct CartLine {
     pub note: Option<String>,
 }
 
+/// Refusals from the fallible [`CartLine`] constructors.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CartLineError {
+    /// A cart line's quantity must be a positive integer.
+    #[error("cart line quantity must be positive, got {0}")]
+    NonPositiveQty(i64),
+}
+
 impl CartLine {
     /// Construct a new line. `qty` is asserted > 0.
     ///
     /// # Panics
-    /// Panics if `qty <= 0`.
+    /// Panics if `qty <= 0`. Use [`CartLine::try_new`] for quantities that arrive
+    /// from outside the process (IPC payloads, sync apply), where a bad value must
+    /// become an error rather than a panic.
     pub fn new(sku: Sku, qty: i64, unit_price: Money) -> Self {
         assert!(qty > 0, "qty must be > 0, got {qty}");
+        Self::build(sku, qty, unit_price)
+    }
+
+    /// Fallible constructor: refuses `qty <= 0` instead of asserting.
+    ///
+    /// # Errors
+    /// Returns [`CartLineError::NonPositiveQty`] when `qty <= 0`.
+    pub fn try_new(sku: Sku, qty: i64, unit_price: Money) -> Result<Self, CartLineError> {
+        if qty <= 0 {
+            return Err(CartLineError::NonPositiveQty(qty));
+        }
+        Ok(Self::build(sku, qty, unit_price))
+    }
+
+    /// Shared body of both constructors; each enforces its own quantity contract.
+    fn build(sku: Sku, qty: i64, unit_price: Money) -> Self {
         Self {
             id: LineId::new(),
             sku,

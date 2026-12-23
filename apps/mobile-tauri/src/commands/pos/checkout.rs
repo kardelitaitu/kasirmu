@@ -347,14 +347,20 @@ pub(super) fn build_preview_cart(
     };
     let mut cart = kasirmu_core::Cart::new(parse_currency(&first.unit_price_currency)?);
     for l in lines {
-        cart.add_line(kasirmu_core::CartLine::new(
-            kasirmu_core::Sku::new(l.sku.clone()),
-            l.qty,
-            kasirmu_core::Money {
-                minor_units: l.unit_price_minor,
-                currency: parse_currency(&l.unit_price_currency)?,
-            },
-        ))
+        // IPC-QTY-ASSERT-01: `try_new`, because a non-positive `qty` arrives from the
+        // renderer and `CartLine::new` asserts — a panic here killed the preview call
+        // instead of returning the validation the desktop bridge produces.
+        cart.add_line(
+            kasirmu_core::CartLine::try_new(
+                kasirmu_core::Sku::new(l.sku.clone()),
+                l.qty,
+                kasirmu_core::Money {
+                    minor_units: l.unit_price_minor,
+                    currency: parse_currency(&l.unit_price_currency)?,
+                },
+            )
+            .map_err(|e| AppError::Invalid(e.to_string()))?,
+        )
         .map_err(|e| AppError::Invalid(format!("cart line rejected: {e}")))?;
     }
     // Routes through the bridge's ONE narrowing helper rather than repeating the
