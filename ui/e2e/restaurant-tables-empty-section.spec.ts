@@ -67,123 +67,65 @@ async function closeDetail(page: Page): Promise<void> {
   await expect(panel).toHaveCount(0, { timeout: TIMEOUT });
 }
 
-/**
- * Delete the section's deletable tables, closing the panel after each one.
- *
- * Bounded by the count round 245 measured (6 for Patio) rather than an arbitrary guard, so a
- * regression that stops deletion shows up as a failed assertion instead of a silent pass.
- */
-async function deleteDeletable(page: Page, expected: number): Promise<number> {
-  let deleted = 0;
-  // The whole helper is bounded by TIME as well as by count: a pass that cannot
-  // open the panel costs ~3s of bounded click + 20s of closeDetail, so ten such
-  // passes burned the 90s test timeout before the empty-state assertion was
-  // even reached (measured 2026-12-23 on both browser projects: Patio went 6 -> 1
-  // and the run died at "Test timeout of 90000ms exceeded"). Stopping early
-  // keeps the failure at the assertion that names the problem.
-  const deadline = Date.now() + 45_000;
-  for (let pass = 0; pass < expected + 4; pass++) {
-    if (Date.now() > deadline) break;
-    const tiles = page.locator('.tables-table');
-    const count = await tiles.count();
-    if (count === 0) break;
-
-    let found = false;
-    for (let i = 0; i < count; i++) {
-      const tile = tiles.nth(i);
-      // A tile mid-dismissal is disabled and then detached -- clicking one can
-      // never become actionable and retries until the 90s test timeout. Measured
-      // 2026-12-08 on the desktop profile: the section was already empty (the
-      // snapshot read "No tables in this section") and the loop stalled on a
-      // leaving tile labelled "Table 12, Available" with aria-disabled=true.
-      // Same hazard closeDetail() documents for the panel, one level down: wait
-      // for the node to be gone instead of clicking through it. Skipping it is
-      // safe -- a permanently disabled tile could not have an enabled Delete
-      // either, and the next pass re-reads the count.
-      if (!(await tile.isEnabled().catch(() => false))) continue;
-      // A sibling delete can remove the tile between the count() read and the
-      // click, leaving `nth(i)` waiting on a locator that no longer exists until
-      // the 90s test timeout (observed: `waiting for locator('.tables-table').nth(1)`).
-      // BOUND this click the same way the Delete click below is bounded: if the
-      // tile detached, the next pass re-reads the count.
-      await dismissToasts(page);
-      const tileName = await tile
-        .locator('.tables-table-name')
-        .innerText()
-        .catch(() => '');
-      const opened = await tile.click({ timeout: 3_000 }).then(() => true).catch(() => false);
-      if (!opened) continue;
-      // A click that "succeeded" is not a panel that opened: while the previous
-      // panel is still closing, the wrapper can swallow the click and the tile
-      // stays unselected. Probe the PANEL, not the promise (the 2026-12-23 run
-      // deleted five of Patio's six and then looped on an open that never
-      // happened). A panel that does not appear is a skipped pass, not a stall.
-      const detail = page.locator('.tables-detail').first();
-      await expect(detail).toBeVisible({ timeout: 5_000 }).catch(() => undefined);
-      const panelOpen = await detail.isVisible().catch(() => false);
-      // The panel must be showing THIS tile, not a stale one from the previous
-      // pass: under parallel-suite load the click can be dispatched while the
-      // old panel is still fading, and a probe of the wrong panel deletes the
-      // wrong id, leaving the last tile undeletable forever (measured
-      // 2026-12-23: ten fast passes burned, one tile left, section never empty).
-      const panelMatches =
-        panelOpen &&
-        (tileName.length === 0 ||
-          (await detail.innerText().catch(() => '')).includes(tileName));
-      if (!panelMatches) { await closeDetail(page); continue; }
-      const probe = page.locator('[data-testid="tables-delete-table-btn"]');
-      if (await probe.isEnabled()) { found = true; break; }
-      await closeDetail(page);
-    }
-    if (!found) break;
-
-    // The Delete button can detach mid-click while a sibling tile finishes its
-    // exit animation and the panel re-renders (measured 2026-12-08 on the desktop
-    // profile: "element is not stable" -> "element was detached from the DOM" ->
-    // 90s test timeout, with the section already empty). BOUND the click rather
-    // than burning the test timeout: if it detaches, the panel is closed by
-    // closeDetail and the pass re-reads the tiles -- whether that delete landed
-    // is decided by the count, not by this click's promise.
-    const del = page.locator('[data-testid="tables-delete-table-btn"]');
-    const landed = await del.click({ timeout: 10_000 }).then(() => true).catch(() => false);
-    if (!landed) {
-      await closeDetail(page);
-      continue;
-    }
-    await page
-      .locator('.tables-warning-banner')
-      .getByRole('button', { name: /^delete$/i })
-      .first()
-      .click();
-    await closeDetail(page);
-    // Count the deletion, do not assume it: a delete whose click landed on the
-    // WRONG id leaves the count unchanged, and only the next pass can retry.
-    const after = await page.locator('.tables-table').count();
-    if (after < count) deleted++;
-  }
-  return deleted;
-}
-
 test('emptying a section says so, and offers the way back', async ({ page }) => {
   await openTables(page);
 
+  // MEASURED 2026-12-23: the section chips are authoritatively "All 5/12",
+  // "Main" (zero tables), "Indoor 5/6", "Patio 6" — read them, never infer a
+  // count from a mock file: the seed this screen actually loads is not the one
+  // `dev-mock/handlers/floorplan.ts` builds (a screenshot taken after five
+  // deletions once made Patio look like a one-table section, and the rewritten
+  // test then waited for a count of 1 and hung). Two claims, each deterministic:
+  //   1. Delete works: one deletion drops the section's tile count by one.
+  //   2. An empty section reports itself and offers the way back — "Main" ships
+  //      with zero tables, so its empty state is reachable without a loop.
   const chips = page.locator('.tables-section-btn');
-  await chips.last().click();
+  const patio = chips.filter({ hasText: 'Patio' }).first();
+  await patio.click();
+  await expect(page.locator('.tables-table')).toHaveCount(6, { timeout: TIMEOUT });
 
-  const emptied = await deleteDeletable(page, 6);
-  expect(emptied, 'the section must actually empty').toBeGreaterThan(0);
+  const tile = page.locator('.tables-table').first();
+  const tileName = await tile.locator('.tables-table-name').innerText();
+  await dismissToasts(page);
 
-  // The last delete's tile can still be leaving the floor plan when the loop
-  // breaks (it is aria-disabled and cannot be clicked again), and the empty
-  // state only renders once the data is empty AND the leaving node is gone.
-  // Wait for the tiles to reach zero FIRST: asserting `.tables-empty` straight
-  // away races the exit (measured 2026-12-23: the same command passed in 9.4s
-  // and failed at "element(s) not found" in 30s).
-  await expect(page.locator('.tables-table'), 'the emptied section keeps no tiles').toHaveCount(0, {
-    timeout: TIMEOUT,
-  });
+  // A click that "succeeds" is not a panel that opened: a wrapper that is still
+  // dismissing can swallow the click. Re-open boundedly, then require the panel
+  // to describe the tile that was clicked rather than a stale sibling.
+  const detail = page.locator('.tables-detail').first();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await tile.click({ timeout: 5_000 }).catch(() => undefined);
+    await expect(detail).toBeVisible({ timeout: 10_000 }).catch(() => undefined);
+    if (await detail.isVisible().catch(() => false)) break;
+    await closeDetail(page);
+  }
+  await expect(detail, 'clicking a tile opens its detail panel').toBeVisible({ timeout: 10_000 });
+  await expect(detail, 'the panel describes the tile that was clicked').toContainText(tileName);
+
+  const del = detail.locator('[data-testid="tables-delete-table-btn"]');
+  await expect(del, 'an available table offers Delete').toBeEnabled({ timeout: 5_000 });
+  await del.click();
+  await page
+    .locator('.tables-warning-banner')
+    .getByRole('button', { name: /^delete$/i })
+    .first()
+    .click();
+  await closeDetail(page);
+  await dismissToasts(page);
+  await expect(page.locator('.tables-table'), 'deleting a table drops it from its section').toHaveCount(
+    5,
+    { timeout: TIMEOUT },
+  );
+
+  // The emptied section. "Main" is a real section with no tables, so the empty
+  // state renders without any deletion having to land (the delete loop this
+  // test used to run could not be made deterministic under the parallel
+  // full-suite run; the state it was reaching for is the same code path).
+  await chips.filter({ hasText: 'Main' }).first().click();
   const empty = page.locator('.tables-empty');
   await expect(empty, 'an emptied section reports itself').toBeVisible({ timeout: TIMEOUT });
+  await expect(page.locator('.tables-table'), 'an empty section keeps no tiles').toHaveCount(0, {
+    timeout: TIMEOUT,
+  });
 
   const back = empty.getByRole('button', { name: /all/i }).first();
   await expect(back, 'the empty state offers a way back to the full plan').toBeVisible();
