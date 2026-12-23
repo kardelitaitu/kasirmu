@@ -474,3 +474,43 @@ fn cli_parse_product_create_and_update_accept_product_type() {
         _ => panic!("expected Product::Update"),
     }
 }
+
+/// CLI-NEGATIVE-NUMERIC-ARG-01: a negative numeric value must reach field
+/// validation, not be rejected by clap as an unknown flag (exit 2). The
+/// `--min-difference -1` form echoed "unexpected argument '-1' found" while
+/// `--min-difference=-1` reached the field-named refusal; the two forms must
+/// agree, and the same holds for `--limit` and the product `price` positionals.
+#[test]
+fn cli_negative_numeric_flags_parse_to_signed_values() {
+    let cli = Cli::try_parse_from(["oz", "stock-variance", "--min-difference", "-1"])
+        .expect("a negative --min-difference must parse, not read as an unknown flag");
+    match cli.command {
+        Some(Command::StockVariance(args)) => assert_eq!(args.min_difference, -1),
+        _ => panic!("expected StockVariance"),
+    }
+
+    let cli = Cli::try_parse_from(["oz", "stock-variance", "--limit", "-1"])
+        .expect("a negative --limit must parse, not read as an unknown flag");
+    match cli.command {
+        Some(Command::StockVariance(args)) => assert_eq!(args.limit, -1),
+        _ => panic!("expected StockVariance"),
+    }
+
+    let cli = Cli::try_parse_from(["oz", "product", "create", "NEG-1", "Neg", "-5"])
+        .expect("a negative price must parse so the field validation can refuse it");
+    match cli.command {
+        Some(Command::Product(ProductArgs {
+            action: ProductAction::Create { price, .. },
+        })) => assert_eq!(price, -5),
+        _ => panic!("expected Product::Create"),
+    }
+
+    let cli = Cli::try_parse_from(["oz", "product", "update", "NEG-1", "Neg", "-5"])
+        .expect("a negative update price must parse so the field validation can refuse it");
+    match cli.command {
+        Some(Command::Product(ProductArgs {
+            action: ProductAction::Update { price, .. },
+        })) => assert_eq!(price, -5),
+        _ => panic!("expected Product::Update"),
+    }
+}

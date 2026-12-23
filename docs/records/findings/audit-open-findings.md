@@ -12046,3 +12046,11 @@ OPEN, same audit thread (`preview-differ`), not fixed:
   from `unit_price` (`promotion_engine.rs:198`), so an override line previews at one reward and
   charges another.
 
+
+## CLI-NEGATIVE-NUMERIC-ARG-01 — negative values for `--min-difference`, `--limit` and product `price` were rejected by clap as unknown flags (FIXED 2026-12-24)
+
+**Defect.** `kasir stock-variance --min-difference -1` and `--limit -1` exited 2 with `error: unexpected argument '-1' found`, while the equals form `--min-difference=-1` reached the field-named validation refusal (`min_abs_difference must be >= 0, got -1`). The same split hit `kasir product create … -5` / `product update … -5` (exit 2, tip "to pass '-5' as a value, use '-- -5'") although a negative price is a documented field validation (`Validation error: price must be ≥ 0`). `inventory adjust` had already been fixed for its documented `-3` form (CLI-INVENTORY-ADJUST-NEGATIVE-FLAG-01), but the other numeric arguments were left with the flag-vs-value ambiguity.
+
+**Fix.** `StockVarianceArgs::{min_difference, limit}` and `ProductAction::{Create, Update}::price` carry `#[arg(allow_negative_numbers = true)]` in `crates/kasirmu-cli/src/cli.rs`; the negative value now reaches the same validation/refusal path in both spellings.
+
+**Proof.** `cli_negative_numeric_flags_parse_to_signed_values` (`crates/kasirmu-cli/src/cli_tests.rs`) — four parse cases to signed `-1`/`-5`. `cargo test -p kasirmu-cli --lib` → **249 passed**; rustfmt/clippy clean on the crate. Binary probe: `stock-variance --min-difference -1` → `validation error on min_abs_difference: must be >= 0, got -1` exit 1; `--limit -1` → `validation error on limit: must be in 1..=1000, got -1` exit 1; `product create … -5` and `product update … -5` → `Validation error: price must be ≥ 0` exit 1; `inventory adjust … -3` unchanged.

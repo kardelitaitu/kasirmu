@@ -8208,3 +8208,11 @@ Measured: 150 where 100 belonged. The stacking loop now prices a goods-only subt
 The preview/checkout differ subagent returned six more divergences; three recorded OPEN — preview
 carries no tip at all (and the UI drops it from Total Due), plugin cart discounts are checkout-only,
 and an overridden line previews BuyXGetY against the original price.
+
+## 2026-12-24 — round 31: negative numbers are values, not flags
+
+`CLI-NEGATIVE-NUMERIC-ARG-01`. `stock-variance --min-difference -1` and `--limit -1` hit clap's "unexpected
+argument '-1'" (exit 2), while the `=` form reached the field-named validation error; `product create/update … -5`
+had the same split although the refusal is `price must be ≥ 0`. Added `allow_negative_numbers = true` to the
+two stock-variance args and both product price positionals, matching the earlier `inventory adjust` fix. New
+parse test for all four; CLI lib 249; binary now reaches validation in both spellings. Commit in round 31.
