@@ -248,6 +248,18 @@ pub fn line_unit_price(args: &AddLineArgs, cart_currency: Currency) -> Result<Mo
     })
 }
 
+/// The catalog price a SKU is supposed to be sold at: its variant price when the SKU
+/// is a variant, otherwise the product price. `None` when the catalog does not know
+/// the SKU (free-text/service lines), which keeps the legacy behaviour for those.
+fn catalog_unit_price(store: &Store<'_>, sku: &str) -> Result<Option<Money>, BridgeError> {
+    if let Some(variant) = store.get_product_variant(sku)?
+        && let Some(price) = variant.price
+    {
+        return Ok(Some(price));
+    }
+    Ok(store.get_product(sku)?.map(|product| product.product.price))
+}
+
 /// Add a line to an active cart in the store resolved from a session token. ADR #7.
 ///
 /// ADR-19 §5.1: rejects the command when the cart has no `deduction_location_id`
@@ -297,6 +309,26 @@ pub async fn add_line_scoped(
         .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?;
 
     let unit_price = line_unit_price(&args, cart.currency())?;
+    // POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01: this door took the client's price
+    // under `SALES_PROCESS` alone while the dedicated edit path demands
+    // `SALES_OVERRIDE_PRICE` (`override_line_price_scoped`). Nothing downstream
+    // re-checks the catalog — the cart compares currency, checkout selects no price
+    // column and core refuses only a negative total — so a cashier could sell any
+    // item for one minor unit. A price that differs from the catalog needs the same
+    // privilege the edit path asks for; a line at the catalog price is unchanged.
+    if unit_price.minor_units < 0 {
+        return Err(BridgeError::Invalid(format!(
+            "unit price must be >= 0, got {}",
+            unit_price.minor_units
+        )));
+    }
+    if let Some(catalog) = catalog_unit_price(&store, args.sku.as_str())?
+        && (catalog.currency != unit_price.currency
+            || catalog.minor_units != unit_price.minor_units)
+    {
+        ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_OVERRIDE_PRICE)
+            .await?;
+    }
     let mut line = CartLine::new(args.sku.clone(), args.qty, unit_price);
     line.set_course(args.course.as_deref());
     line.set_modifiers(args.modifiers_json);

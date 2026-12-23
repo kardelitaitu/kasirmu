@@ -3422,3 +3422,86 @@ fn build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking() {
         }
     }
 }
+
+/// POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01: `add_line` took the client's price under
+/// `SALES_PROCESS` alone while `override_line_price` demands `SALES_OVERRIDE_PRICE`.
+/// Nothing downstream re-checks the catalog, so a cashier could sell any item for one
+/// minor unit. A line at the catalog price stays untouched; a line below it needs the
+/// same privilege the edit path asks for.
+#[tokio::test]
+async fn staff_cannot_add_a_line_below_the_catalog_price() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-staff-belt', 'staff', 'hash', 'Staff', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let bridge = scoped_bridge(conn, "tok-belt", "user-staff-belt", "role-staff", "s-belt");
+    {
+        let store_conn = bridge.db_manager().open_store("s-belt").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT OR IGNORE INTO locations (id, name, is_primary) VALUES ('loc-belt', 'Belt', 1);
+             INSERT INTO inventory_locations (id, name, type) VALUES ('inv-belt', 'Belt', 'store');
+             INSERT OR IGNORE INTO workspace_instances (id, type_key, location_id, name, bound_location_id)
+                VALUES ('inst-belt', 'retail-pos', 'loc-belt', 'Belt POS', 'inv-belt');
+             INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+                VALUES ('p-belt', 'BELT-1', 'Belt', 1000, 'USD', 'retail');
+             INSERT INTO stock_summary (item_id, location_id, qty)
+                VALUES ('p-belt', 'inv-belt', 10);",
+        )
+        .unwrap();
+    }
+
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok-belt",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // At the catalog price the add is ordinary work for a cashier.
+    add_line_scoped(
+        &bridge.ctx(),
+        "tok-belt",
+        AddLineArgs {
+            cart_id: started.cart_id.clone(),
+            sku: Sku::new("BELT-1"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .expect("a catalog-price add needs no override privilege");
+
+    // One minor unit is a price override in disguise.
+    let err = add_line_scoped(
+        &bridge.ctx(),
+        "tok-belt",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("BELT-1"),
+            qty: 1,
+            unit_price_minor: 1,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .expect_err("a below-catalog add must need SALES_OVERRIDE_PRICE");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "the refusal must be a permission error, got {err:?}"
+    );
+}
