@@ -11310,6 +11310,13 @@ three suites' cases; restoring it returns the three suites to **131 passed**. Fu
 rewritten to a NON-preset IANA name (`Europe/Amsterdam`) so the DST-refusal policy stays pinned
 instead of disappearing with the bug.
 
+**Round 121 addendum.** The third consumer of the same helper is pinned too:
+`KdsCompletedViewBucketing.test.ts` → `files a late-night completion under the store day, not the
+UTC day` (clock `2026-09-05T14:00Z`; an order completed `19:00Z` on the 4th is 02:00 on the 5th in
+Jakarta, so `dayOffset(..., 'Asia/Jakarta')` is 0 and `'UTC'` is 1; `Asia/Jayapura` agrees and
+`Europe/Amsterdam` keeps the UTC floor). Sabotage: removing the preset branch reddens it with
+`expected 1 to be +0`. Commit `fdd99abae`.
+
 ## `TENDER-CONVERSION-PARTIAL-01` — a base total without its proof minted points (FIXED `36bc51e35`)
 
 `validate_tender_currency_metadata` (`crates/kasirmu-core/src/db/sales_crud.rs:166`) destructured
