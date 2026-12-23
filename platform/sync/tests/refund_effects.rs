@@ -188,3 +188,36 @@ fn applying_a_refund_shrinks_the_receivable_the_sale_was_bought_on() {
     );
     assert_eq!(status, "open");
 }
+
+/// KDS-SYNC-NEVER-CANCELLED-01: the originator cancels the kitchen's tickets when
+/// every line has come back, but the applier replayed no such effect and its comment
+/// claimed the daemon's KDS path did it — `rg kds platform/sync/src` found nothing.
+/// A peer terminal therefore kept cooking a fully returned order.
+#[test]
+fn applying_a_complete_refund_cancels_the_peer_terminals_kds_ticket() {
+    let conn = setup();
+    conn.execute_batch(
+        "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+           VALUES ('sl-1', 'sale-1', 'P1', 2, 500, 1000, 'IDR', 1);
+         INSERT INTO kds_orders (id, sale_id, status, items_summary, item_count)
+           VALUES ('kds-1', 'sale-1', 'preparing', '2 x P1', 2);",
+    )
+    .unwrap();
+
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    // Refund both sold units: a COMPLETE return by quantity.
+    apply(&store, &queue, &payload("ref-kds", 400, 2));
+
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM kds_orders WHERE id = 'kds-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "cancelled",
+        "the received terminal must stop cooking a fully returned order"
+    );
+}

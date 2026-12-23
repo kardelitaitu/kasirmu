@@ -817,6 +817,29 @@ pub(super) fn apply_refund_with_sale_in_tx(
         }
     }
 
+    // KDS-SYNC-NEVER-CANCELLED-01: the originator cancels the kitchen's tickets
+    // when EVERY line has come back (a quantity test, not a money one — the money
+    // cap admits only what the customer paid). This arm replayed no such effect,
+    // so a peer kept cooking a fully returned order. Same predicate, same rule.
+    let lines_still_out: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM sale_lines sl
+          WHERE sl.sale_id = ?1
+            AND sl.qty > (SELECT COALESCE(SUM(rl.qty), 0)
+                            FROM refund_lines rl
+                            JOIN refunds r ON r.id = rl.refund_id
+                           WHERE rl.sale_line_id = sl.id AND r.sale_id = ?1)",
+        rusqlite::params![payload.sale_id],
+        |row| row.get(0),
+    )?;
+    let sale_has_lines: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM sale_lines WHERE sale_id = ?1",
+        rusqlite::params![payload.sale_id],
+        |row| row.get(0),
+    )?;
+    if sale_has_lines > 0 && lines_still_out == 0 {
+        kasirmu_core::db::kds::kds_orders::cancel_kds_orders_for_sale_tx(tx, &payload.sale_id)?;
+    }
+
     credit_refund_effect_without_sale(tx, payload)?;
     if let Err(e) = reverse_loyalty_for_refund_in_tx(tx, payload) {
         // Non-fatal, matching create_refund: a loyalty failure must not roll
