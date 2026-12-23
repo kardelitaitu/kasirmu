@@ -14,6 +14,18 @@ import { escapeCsvField, buildCsv, downloadCsv } from '@/features/reports/csv';
 /* ── escapeCsvField ──────────────────────────────────────────────── */
 
 describe('escapeCsvField (RFC 4180)', () => {
+  it.each([
+    // Quoted per RFC 4180 because the payload contains commas and quotes.
+    ['=HYPERLINK("http://evil.example","click")', `"'=HYPERLINK(""http://evil.example"",""click"")"`],
+    ['=1+1', "'=1+1"],
+    ['+SUM(A1:A9)', "'+SUM(A1:A9)"],
+    ['-2+3', "'-2+3"],
+    ['@SUM(A1:A9)', "'@SUM(A1:A9)"],
+    ['\t=cmd', "'\t=cmd"],
+  ])('neutralises a leading formula character: %j', (input, expected) => {
+    expect(escapeCsvField(input)).toBe(expected);
+  });
+
   it('passes through plain text unchanged', () => {
     expect(escapeCsvField('hello')).toBe('hello');
     expect(escapeCsvField('simple text')).toBe('simple text');

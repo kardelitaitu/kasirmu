@@ -14,6 +14,18 @@ import { downloadCsv, escapeCsv, type CsvColumn } from '@/utils/export-csv';
 /* ── escapeCsv (RFC 4180 parity with features/reports/csv.ts) ────── */
 
 describe('escapeCsv', () => {
+  it.each([
+    // Quoted per RFC 4180 because the payload contains commas and quotes.
+    ['=HYPERLINK("http://evil.example","click")', `"'=HYPERLINK(""http://evil.example"",""click"")"`],
+    ['=1+1', "'=1+1"],
+    ['+SUM(A1:A9)', "'+SUM(A1:A9)"],
+    ['-2+3', "'-2+3"],
+    ['@SUM(A1:A9)', "'@SUM(A1:A9)"],
+    ['\t=cmd', "'\t=cmd"],
+  ])('neutralises a leading formula character: %j', (input, expected) => {
+    expect(escapeCsv(input)).toBe(expected);
+  });
+
   it('passes through plain text unchanged', () => {
     expect(escapeCsv('hello')).toBe('hello');
     expect(escapeCsv('simple text')).toBe('simple text');
