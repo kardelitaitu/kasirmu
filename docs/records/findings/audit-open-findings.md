@@ -10376,3 +10376,40 @@ Persistence note POSF-2: a refused line writes nothing. Transfer family **47 pas
 Scope: the data was always safe (the CHECK is real and was proven by the Red run); what was wrong
 was error classification at one door of a pair. Recorded, not inflated.
 
+## `STOCK-THRESHOLD-DB-ERROR-INSTEAD-OF-FIELD-ERROR-01` — a slipped digit read as corruption (FIXED `068fbbfde`)
+
+`Store::set_stock_threshold` (`crates/kasirmu-core/src/db/inventory.rs:795`) wrote `threshold`
+verbatim. The schema holds the line (`CHECK (threshold >= 0)`, `20260813_init.sql:752`), so the row
+was safe, but the error the caller received was the constraint:
+`Db(SqliteFailure { ConstraintViolation, 275, "CHECK constraint failed: threshold >= 0" })`.
+
+Same class as `TRANSFER-LINE-DB-ERROR-INSTEAD-OF-FIELD-ERROR-01`, and this one sits on a
+sensitive field: `stock_thresholds` is what `low_stock_alerts_at_location`
+(`crates/kasirmu-core/src/db/reports/product_sales.rs:322`) reads to decide when a shop reorders,
+so the value comes straight off a numeric field an operator types.
+
+Red: thresholds `−1` and `−25` each produced the `Db(SqliteFailure …)` variant (measured, see the
+test output). Fix: refuse `threshold < 0` at entry with `Validation { field: "threshold" }`,
+before the transaction opens.
+
+Green: `set_stock_threshold_refuses_a_negative_threshold`
+(`crates/kasirmu-core/src/db/inventory_tests.rs`) — both values refused with the field named, and
+`get_stock_thresholds` returns EMPTY afterwards (nothing written, global or per-location).
+Core **3859 passed**; size gate db 29015 (ceiling 29035).
+
+## `LOW-STOCK-ALERTS-LEGACY-BLIND` — SUSPECT, deliberately NOT patched
+
+`low_stock_alerts_at_location` reads only `stock_summary` (`COALESCE(ss.qty, 0)`), and no
+migration backfills `stock_summary` from the legacy `inventory` table — `grep -rn "FROM inventory"
+crates/kasirmu-core/migrations/*.sql` is empty. On an upgraded install, a product whose stock still
+lives only in `inventory` therefore reads 0 here and is reported as low (and, being `<=` the
+threshold, reported for EVERY location when the report is run per location).
+
+Not patched on purpose: the only legacy-aware read in the crate, `legacy_aware_location_qty`
+(`crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:102`), resolves the ambiguity by
+attributing the global aggregate to whichever location writes first and logs it as a GUESS. Copying
+that guess into a per-location alert report would attribute the same stock to every location at
+once. The shape of the right fix (fallback for the global report only, or a backfill migration) is
+an owner decision, and the report is read-only — no money or stock is wrong. Recorded so the next
+hunter starts from the measurement instead of repeating it.
+

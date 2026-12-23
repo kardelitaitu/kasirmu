@@ -7721,3 +7721,15 @@ with `Validation { field: "qty" }`. Entry-point validation is the crate's house 
 
 Lesson: when a hypothesis dies in the Red, read what the Red actually printed — the defect is
 often one layer over from where it was predicted.
+
+## 2026-12-23 — round 96: the same mislabelling, on a field that drives reordering
+
+`STOCK-THRESHOLD-DB-ERROR-INSTEAD-OF-FIELD-ERROR-01`. Yesterday's transfer-line finding had a
+twin one module over: `set_stock_threshold` let the schema's `CHECK (threshold >= 0)` be the only
+guard, so a slipped digit arrived as `Db(SqliteFailure … ConstraintViolation, 275 …)` rather than
+`Validation { field: "threshold" }`. Field error at entry, test pins that nothing is written,
+core 3859, commit `068fbbfde`.
+
+Also recorded, unpatched and deliberately: `LOW-STOCK-ALERTS-LEGACY-BLIND` — the report reads only
+`stock_summary`, nothing backfills it from legacy `inventory`, and the only legacy-aware read in
+the crate calls its own attribution a guess. That is an owner call, not mine to make silently.
