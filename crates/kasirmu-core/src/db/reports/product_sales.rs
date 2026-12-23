@@ -55,6 +55,12 @@ use super::check_date_bound;
 /// Base of `Store::top_products`: the REP-05 identity-resolved product
 /// ranking, before the `{order_clause}` ranking and the `sl.sku` tiebreak.
 ///
+/// TOP-PRODUCTS-IGNORES-REFUNDS-01: the figures are NET of refunds. The ranking used
+/// to sum sale lines as sold while the shift report and menu engineering subtracted
+/// returned units, so "best seller" disagreed with the money one screen over. Each
+/// sale line is joined to its refunded quantity and goods value (`refund_lines` keyed
+/// by `sale_line_id`) and the difference is what the report counts.
+///
 /// `#[rustfmt::skip]` is load-bearing: rustfmt would re-indent the literal's
 /// continuation lines and change the text the product prepares.
 #[rustfmt::skip]
@@ -62,13 +68,21 @@ pub const TOP_PRODUCTS_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
                     sl.sku AS sku,
                     COALESCE(sl.product_name, p.name, sl.sku) AS name,
                     sl.currency AS currency,
-                    SUM(sl.qty) AS total_qty,
-                    SUM(sl.line_minor) AS total_minor,
-                    SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty) AS cogs_minor,
-                    (SUM(sl.line_minor) - SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty)) AS gross_profit_minor
+                    SUM(sl.qty - COALESCE(rq.q, 0)) AS total_qty,
+                    SUM(sl.line_minor - COALESCE(rq.m, 0)) AS total_minor,
+                    SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * (sl.qty - COALESCE(rq.q, 0))) AS cogs_minor,
+                    (SUM(sl.line_minor - COALESCE(rq.m, 0))
+                     - SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * (sl.qty - COALESCE(rq.q, 0)))) AS gross_profit_minor
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
              LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
+             LEFT JOIN (
+                 SELECT rl.sale_line_id AS sl_id,
+                        SUM(rl.qty) AS q,
+                        SUM(rl.line_minor) AS m
+                   FROM refund_lines rl
+                  GROUP BY rl.sale_line_id
+             ) rq ON rq.sl_id = sl.id
              WHERE s.status = 'completed' AND DATE(s.created_at, ?4) BETWEEN ?1 AND ?2
              GROUP BY sl.sku, sl.currency,
                       COALESCE(sl.product_id, p.id, sl.sku),

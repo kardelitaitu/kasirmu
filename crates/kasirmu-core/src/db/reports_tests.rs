@@ -2962,3 +2962,24 @@ fn top_products_does_not_multiply_a_line_whose_sku_exists_in_two_tenants() {
     );
     assert_eq!(rows[0].total_minor, 700);
 }
+
+/// TOP-PRODUCTS-IGNORES-REFUNDS-01: `top_products` sums sale lines as sold, with no
+/// refund netting — the shift report (REP-08) and menu engineering both subtract
+/// returned units, so the "best seller" ranking disagreed with the money shown one
+/// screen over. A refunded unit is not a unit sold, and its goods value is not revenue.
+#[test]
+fn top_products_nets_refunded_units() {
+    let conn = fresh();
+    let sale_id = seed_completed_sale(&conn, "NAT", 3, 1000);
+    refund_units(&conn, &sale_id, "NAT", 1, 1000);
+
+    let rows = store(&conn)
+        .top_products("2000-01-01", "2099-12-31", 10, "revenue")
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].total_qty, 2, "one of the three units was returned");
+    assert_eq!(
+        rows[0].total_minor, 2000,
+        "the returned unit's 1000 is not revenue"
+    );
+}

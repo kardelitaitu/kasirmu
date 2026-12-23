@@ -20,6 +20,7 @@ mod pilot_merchant_stress;
 mod purchase_order;
 mod query_plan_probe;
 mod refund_tax;
+mod reports;
 mod settings;
 mod shift;
 mod staff;
