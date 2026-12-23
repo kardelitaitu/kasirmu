@@ -10076,3 +10076,11 @@ pinned; they cannot both be the read order. Two candidate rulings:
 Neither is chosen here: it changes what a trading shop's hardware does on a corrupt row, which
 is an owner decision, in the same class as `TOP-PIN-01`.
 
+**Standing the gate takes on imports (round 101, `fa5c284a4`).** `.kasirpkg` import goes through
+`Store::create_sale_in_tx`, which runs the same validators, so a package carrying an incoherent
+tender triple is now REFUSED — fail closed on money, deliberately: the alternative is importing a
+wrong base amount into month-end sums. The refusal names the sale (`importing sale {id}: …`), not
+only `base_total_minor`, because that is the row the operator has to repair.
+`kasirpkg_import_refuses_a_sale_with_an_incoherent_tender_triple` pins both the message and that
+nothing is half-written (the import transaction rolls the sale back; `sales` stays empty). The
+whole CLI suite (`215 passed`) had no fixture relying on the old tolerance.
