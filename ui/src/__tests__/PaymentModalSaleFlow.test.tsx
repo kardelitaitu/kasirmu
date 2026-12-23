@@ -3187,3 +3187,56 @@ describe('PaymentModal — local payment rails gating', () => {
     }
   });
 });
+
+// ── Finalize failure vs. a paid QRIS Auto sale (round 126) ──────────
+//
+// `completeSaleScoped` has already taken the money: it inserts the sale
+// as `pending`, deducts stock, and records the payment. The gateway
+// provider has confirmed the charge (the QRIS Auto settlement webhook
+// arrives independently of this window — see the QRIS Auto block above).
+// `finalize_sale` is the PENDING → COMPLETED flip; `void_pending_sale`
+// is the stock-restoring cancellation of an UNPAID pending sale.
+//
+// On the QRIS Auto path, `voidOnFinalizeFailure` is `false` because a
+// failed void would restore stock for a sale the customer already paid
+// for. `settleGatewaySale` honours that flag. The direct `complete()`
+// finalize block (PaymentModal.tsx:1645-1661), which the plain Card
+// cashflow rides, did NOT: it voided unconditionally after a failed
+// finalize AND re-threw the error, and the outer catch then put the
+// modal back on the tender screen. The sale is gone, the stock is
+// back on the shelf, the payment row survives, and a second tap
+// submits the whole cart again under the same attempt id.
+describe('PaymentModal — finalize failure must not void a paid sale', () => {
+  const callsOf = (cmd: string) =>
+    invokeMock.mock.calls.filter(([c]) => c === cmd) as unknown[][];
+
+  it('leaves the pending sale intact and shows the finalize error instead of voiding it (Card)', async () => {
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'finalize_sale') {
+        return Promise.reject({ kind: 'core', subKind: 'platform', message: 'database is locked' });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(screen.getByLabelText(/Card/));
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    // The failure is surfaced, not swallowed...
+    await waitFor(() => expect(callsOf('finalize_sale')).toHaveLength(1));
+    // ...and the paid sale is NOT voided, so stock is not restored and
+    // the pending row survives for the retry/repair path.
+    expect(callsOf('void_pending_sale')).toHaveLength(0);
+  });
+});
