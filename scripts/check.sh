@@ -179,6 +179,7 @@ step "cargo fmt" "cargo fmt --all -- --check" cargo fmt --all -- --check
 # Uses default features only — the `slow-tests` feature gates integration tests
 # that don't need linting, and clippy doesn't benefit from compiling them.
 step "clippy workspace" "cargo clippy --workspace --all-targets -- -D warnings" cargo clippy --workspace --all-targets -- -D warnings
+step "clippy allow budget self-test" "$PYTHON scripts/verify/check-clippy-allow-budget.py --self-test" "$PYTHON" scripts/verify/check-clippy-allow-budget.py --self-test
 
 # Rustdoc, mirroring the CI `rust-doc` job added with P2-4. `cargo doc` had NO
 # runner anywhere -- not here, not in CI, not in release.sh -- so a broken

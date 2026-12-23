@@ -1444,6 +1444,31 @@
       }
     },
     {
+      "id": "clippy-allow-budget",
+      "label": "clippy allow budget",
+      "status": "required",
+      "_note": "Added 2026-12-23. kasirmu-core enables clippy::pedantic, and a normal cached cargo run can hide a suppressed lint behind freshness, so this checker forces a fresh pedantic pass and ratchets the per-lint counts in scripts/verify/clippy-allow-budget-baseline.json. Only its --self-test is wired here: the measuring run needs a full clippy compile and belongs to the pre-push clippy lane, not to a 35-second static-gates job.",
+      "runners": {
+        "check.sh": ["clippy allow budget self-test"]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": ["Clippy allow budget self-test"]
+      }
+    },
+    {
+      "id": "rls-cutover-acceptance",
+      "label": "RLS cutover acceptance",
+      "status": "required",
+      "_note": "Added 2026-12-23 with the RLS cutover itself. The cutover scripts are destructive one-shot DDL, so their only real test used to be a manual dry run plus an opt-in live test that skips without an operator database. This gate runs scripts/db/rls-cutover-acceptance.sh on a throwaway postgres:17-alpine service: it builds the cluster from PG_INIT, runs both scripts, logs in as oz_app and requires the `enforced` verdict with every grant in place. CI-only (no check.sh runner) because it needs a Postgres service and a --features pg-tests build; the job installs libudev-dev for kasirmu-hal's serialport dependency.",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "rls-cutover-acceptance",
+        "steps": ["Run the cutover acceptance harness"]
+      }
+    },
+    {
       "id": "migration-column-types",
       "label": "Migration column types",
       "status": "required",
