@@ -1,4 +1,4 @@
-# Open-findings decision queue — 10 rulings
+# Open-findings decision queue — 11 rulings
 
 Written 2026-12-22 (round 60) from the OPEN census of
 `docs/records/findings/audit-open-findings.md` (10 headings; `REPORT-MIXED-CURRENCY-SUMS-01`
