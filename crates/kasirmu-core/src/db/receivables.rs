@@ -397,6 +397,24 @@ impl Store<'_> {
         tenant_id: &str,
         receivable_id: &str,
     ) -> Result<Receivable, CoreError> {
+        self.write_off_receivable_audited(tenant_id, receivable_id, "system", "")
+    }
+
+    /// Write off a receivable and record the money-destruction in `audit_log`,
+    /// **in the same transaction** as the status change.
+    ///
+    /// The exact twin of `Store::write_off_payable_audited`: the bridge wrapper
+    /// documents this as "terminal and audited", the core method wrote no audit
+    /// row, and the payments against the same receivable were always recorded.
+    /// The forgiven amount is captured at write time because the row never
+    /// stores it.
+    pub fn write_off_receivable_audited(
+        &self,
+        tenant_id: &str,
+        receivable_id: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<Receivable, CoreError> {
         let receivable = self
             .get_receivable(tenant_id, receivable_id)?
             .ok_or_else(|| CoreError::NotFound {
@@ -428,6 +446,26 @@ impl Store<'_> {
                         .into(),
             });
         }
+        let audit = crate::AuditEntry::new(
+            actor,
+            "receivable.write_off",
+            Some("receivable"),
+            Some(receivable_id),
+            Some(
+                serde_json::json!({
+                    "forgiven_minor": receivable.balance_minor(),
+                    "amount_minor": receivable.amount.minor_units,
+                    "paid_minor": receivable.paid.minor_units,
+                    "currency": receivable.amount.currency.to_string(),
+                    "customer_id": receivable.customer_id,
+                    "sale_id": receivable.sale_id,
+                    "reason": reason,
+                })
+                .to_string(),
+            ),
+            "success",
+        );
+        Self::log_audit_in_tx(&tx, &audit)?;
         tx.commit()?;
         self.get_receivable(tenant_id, receivable_id)?
             .ok_or_else(|| CoreError::Internal("receivable vanished after write-off".into()))

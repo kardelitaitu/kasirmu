@@ -360,7 +360,12 @@ pub async fn write_off_receivable_scoped(
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
     Ok(ReceivableDto::from_receivable(
-        store.write_off_receivable(DEFAULT_TENANT_ID, receivable_id)?,
+        store.write_off_receivable_audited(
+            DEFAULT_TENANT_ID,
+            receivable_id,
+            &session.user_id,
+            "",
+        )?,
     ))
 }
 

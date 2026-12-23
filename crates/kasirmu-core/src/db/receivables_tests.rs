@@ -680,3 +680,40 @@ fn a_mixed_currency_customer_reads_as_separate_buckets() {
     assert_eq!(totals.get("USD"), Some(&100));
     assert_eq!(totals.get("IDR"), Some(&100_000));
 }
+
+/// `write_off_receivable_scoped`'s doc comment promises "terminal and
+/// audited"; before this pin nothing wrote an `audit_log` row (the payables
+/// twin had the same hole, `PAYABLE-WRITEOFF-UNAUDITED-01`). The row is written
+/// inside the write-off transaction and carries the forgiven amount.
+#[test]
+fn write_off_records_the_forgiveness_in_the_audit_chain() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    let r = s.create_receivable(&nr("cust-1", 900, None)).unwrap();
+    s.record_receivable_payment("default", &r.id, money("IDR", 300), "cash", None, "")
+        .unwrap();
+    let off = s
+        .write_off_receivable_audited("default", &r.id, "user-9", "uncollectable")
+        .unwrap();
+    assert_eq!(off.status, ReceivableStatus::WrittenOff);
+
+    let details: String = conn
+        .query_row(
+            "SELECT details FROM audit_log
+             WHERE action = 'receivable.write_off' AND target_id = ?1",
+            params![r.id],
+            |row| row.get(0),
+        )
+        .expect("a write-off must leave an audit row");
+    assert!(details.contains("\"forgiven_minor\":600"), "got {details}");
+    assert!(details.contains("uncollectable"), "got {details}");
+    let hash: String = conn
+        .query_row(
+            "SELECT hash FROM audit_log WHERE action = 'receivable.write_off' AND target_id = ?1",
+            params![r.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!hash.is_empty(), "the audit row must be chained");
+}
