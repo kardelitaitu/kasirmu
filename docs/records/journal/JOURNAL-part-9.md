@@ -8178,3 +8178,14 @@ book. Bridge 1661, `027e76abf`.
 Also re-read the auditor's fourth finding: only `set_default_currency` is registered unscoped, and that
 is the documented pre-session bootstrap the currency provider depends on — the exchange-rate globals are
 not registered at all. Partially refuted, recorded.
+
+## 2026-12-24 — round 138: the leak that was not there
+
+Chased a suspected loyalty leak — a voided completed sale keeping the points and lifetime spend that
+`apply_customer_stats_on_completion` granted. The premise is false: `void_sale` refuses anything but
+ACTIVE (`only active sales can be voided (current: Completed)`), and nothing in production writes
+`active`, so the completed state is unreachable from that door. Pinned the boundary from the loyalty
+side (`voiding_a_completed_sale_is_refused_so_its_loyalty_award_stays`) because the existing pin covers
+stock duplication only, and the loyalty grant is the other reason relaxing it is unsafe. Core 3886.
+
+Lesson repeated from round 111: read the door's predicate before assuming the state exists.
