@@ -273,3 +273,38 @@ async fn manager_can_create_and_writeoff() {
         .unwrap();
     assert_eq!(written_off.status, "written_off");
 }
+
+/// RECEIVABLES-SUMMARY-HARDCODES-IDR-01: the summary summed `amount - paid` with no
+/// currency predicate and stamped "IDR" on the result. Money is not summable across
+/// currencies, so the USD row's minor units were added to the rupiah balance and the
+/// total was labelled with the wrong currency.
+#[tokio::test]
+async fn customer_summary_reports_one_currency_not_a_mixed_sum() {
+    let conn = temp_conn();
+    seed_user(&conn, "user-owner", "role-owner");
+    seed_customer(&conn, "cust-mix");
+    let bridge = TestBridge::new().with_conn(conn);
+    insert_session(&bridge, "user-owner", "role-owner");
+
+    create_receivable_scoped(&bridge.ctx(), create_args("cust-mix", 1000), "tok")
+        .await
+        .unwrap();
+    let mut usd_args = create_args("cust-mix", 500);
+    usd_args.amount.currency = "USD".into();
+    create_receivable_scoped(&bridge.ctx(), usd_args, "tok")
+        .await
+        .unwrap();
+
+    let summary = get_customer_receivables_summary_scoped(&bridge.ctx(), "cust-mix", "tok")
+        .await
+        .unwrap();
+    assert_eq!(
+        summary.outstanding_total.currency, "IDR",
+        "the store's currency bucket is what the ceiling is defined in"
+    );
+    assert_eq!(
+        summary.outstanding_total.minor_units, 1000,
+        "the USD 500 must not be added to the rupiah balance"
+    );
+    assert_eq!(summary.open_count, 2, "both debts still count as open");
+}

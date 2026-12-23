@@ -245,6 +245,35 @@ impl Store<'_> {
 
     /// Total still-owed balance for a single customer (sum of `amount - paid`
     /// over open/partial receivables) in minor units. Zero when nothing is owed.
+    /// One balance per currency, keyed by the currency code.
+    ///
+    /// RECEIVABLES-SUMMARY-HARDCODES-IDR-01: `customer_outstanding_total` returns a
+    /// single `i64` over a SUM with no currency predicate, so a customer holding a
+    /// USD receivable and an IDR one was reported as one number "in IDR" — minor
+    /// units of different currencies added together. Money is never summable across
+    /// currencies; callers pick the bucket they can label honestly.
+    pub fn customer_outstanding_totals_by_currency(
+        &self,
+        tenant_id: &str,
+        customer_id: &str,
+    ) -> Result<std::collections::BTreeMap<String, i64>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT currency, COALESCE(SUM(amount_minor - paid_minor), 0)
+             FROM receivables
+             WHERE tenant_id = ?1 AND customer_id = ?2 AND status IN ('open','partial')
+             GROUP BY currency",
+        )?;
+        let rows = stmt.query_map(params![tenant_id, customer_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        let mut totals = std::collections::BTreeMap::new();
+        for row in rows {
+            let (currency, total) = row?;
+            totals.insert(currency, total);
+        }
+        Ok(totals)
+    }
+
     pub fn customer_outstanding_total(
         &self,
         tenant_id: &str,
