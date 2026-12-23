@@ -11364,3 +11364,21 @@ negative cost; now both are `BridgeError::Invalid` naming the SKU and the amount
 
 Verified: bridge **1654**. Commit `48ca2eca5`.
 
+## `BUNDLE-CURRENCY-DEFAULT-01` — every non-USD store's bundles were stamped USD (FIXED `6ff20845b`)
+
+`create_bundle_scoped` (`crates/kasirmu-bridge/src/bundles.rs:138`) wrote
+`args.currency.unwrap_or_else(|| "USD".into())`, and the GUI never sends a currency (`CreateBundleArgs`
+has `currency: Option<String>` and no caller sets it). So every bundle an IDR store created was
+priced in a currency its catalog does not use — a bundle whose price cannot agree with the cart it
+is sold into.
+
+Fix: `resolve_bundle_currency(provided, item_currencies)` takes the currency from the bundle's own
+ITEM products, refuses a mixed-currency bundle (two currencies cannot carry one price), refuses a
+caller that names a different currency than its items, and refuses an item-less bundle by name
+instead of defaulting. The door reads each item's product and passes its currency in.
+
+Red: `a_bundle_takes_its_currency_from_its_items` — omitted currency resolved to `"USD"`; now `IDR`,
+with the mismatch/mixed/empty cases refused.
+
+Verified: bridge **1655**. Commit `6ff20845b`.
+

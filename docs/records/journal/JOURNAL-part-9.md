@@ -7962,3 +7962,9 @@ the stronger contract. Core 3872, bridge 1653, `36bc51e35`.
 `IMPORT-MONEY-SIGN-01`. The import arm wrote price and cost raw, so a package could import
 negative margins; every other product door refuses the sign. The row is now refused by name.
 Bridge 1654, `48ca2eca5`.
+
+## 2026-12-23 — round 118: the currency no store chose
+
+`BUNDLE-CURRENCY-DEFAULT-01`. The bundle door invented USD whenever the GUI omitted a currency, so
+an IDR store's bundles were unsellable. The currency now follows the items, and a mixed-currency or
+mismatched bundle is refused by name. Bridge 1655, `6ff20845b`.
