@@ -26,24 +26,31 @@ pub(crate) fn run_backup(conn: &Connection, output: &str) -> Result<()> {
 
 /// Write a CSV report to stdout for the given kind.
 pub(crate) fn run_export(conn: &Connection, kind: &str) -> Result<()> {
+    let csv = render_export_csv(conn, kind)?;
+    print!("{csv}");
+    Ok(())
+}
+
+/// Render a CSV report to a string for the given kind.
+///
+/// CLI-EXPORT-CSV-EMPTY-HEADER-01: an empty report used to write ZERO bytes
+/// to stdout — `csv::Writer::serialize` only emits the header when it sees
+/// its first record, and a store with no completed sales today has none. A
+/// consumer parsing the output therefore could not tell an empty-but-valid
+/// report from a failed or truncated export: both look like an empty stream.
+/// Every report now carries its header line, including when it has no rows.
+pub(crate) fn render_export_csv(conn: &Connection, kind: &str) -> Result<String> {
     let store = Store::new(conn);
 
+    let mut wtr = csv::Writer::from_writer(Vec::new());
     match kind {
         "daily-summary" => {
             let rows = store.export_daily_summary()?;
-            let mut wtr = csv::Writer::from_writer(std::io::stdout());
-            for r in &rows {
-                wtr.serialize(r)?;
-            }
-            wtr.flush()?;
+            write_report_rows(&mut wtr, &rows, DAILY_SUMMARY_HEADER)?;
         }
         "sales-by-hour" => {
             let rows = store.export_sales_by_hour()?;
-            let mut wtr = csv::Writer::from_writer(std::io::stdout());
-            for r in &rows {
-                wtr.serialize(r)?;
-            }
-            wtr.flush()?;
+            write_report_rows(&mut wtr, &rows, SALES_BY_HOUR_HEADER)?;
         }
         other => {
             // CLI-EXPORT-CSV-UNKNOWN-KIND-01: the handler printed the
@@ -57,6 +64,41 @@ pub(crate) fn run_export(conn: &Connection, kind: &str) -> Result<()> {
         }
     }
 
+    let bytes = wtr.into_inner().context("reading rendered CSV report")?;
+    String::from_utf8(bytes).context("rendered CSV report is not valid UTF-8")
+}
+
+/// The header `daily-summary` emits, matching `DailySummaryRow`'s serialized
+/// field names. Kept in one place so the empty-report path and the csv crate's
+/// own header cannot disagree.
+pub(crate) const DAILY_SUMMARY_HEADER: &[&str] = &[
+    "sale_id",
+    "total_minor",
+    "currency",
+    "line_count",
+    "status",
+    "created_at",
+];
+
+/// The header `sales-by-hour` emits, matching `SalesByHourRow`'s serialized
+/// field names, for the same reason as [`DAILY_SUMMARY_HEADER`].
+pub(crate) const SALES_BY_HOUR_HEADER: &[&str] = &["hour", "currency", "total_minor", "sale_count"];
+
+/// Write one report's rows, or just its header when there are none.
+fn write_report_rows<T: serde::Serialize>(
+    wtr: &mut csv::Writer<Vec<u8>>,
+    rows: &[T],
+    header: &[&str],
+) -> Result<()> {
+    if rows.is_empty() {
+        wtr.write_record(header)
+            .context("writing the CSV report header")?;
+    } else {
+        for r in rows {
+            wtr.serialize(r).context("serializing a CSV report row")?;
+        }
+    }
+    wtr.flush().context("flushing the CSV report")?;
     Ok(())
 }
 

@@ -1703,6 +1703,39 @@ fn run_export_csv_unknown_kind_names_the_valid_kinds_once() {
     );
 }
 
+// ── CLI-EXPORT-CSV-EMPTY-HEADER-01: an empty report wrote ZERO bytes to
+//    stdout because csv::Writer only emits its header on the first record.
+//    A consumer could not tell "no completed sales today" from a failed export.
+#[test]
+fn run_export_csv_emits_the_header_even_with_no_rows() {
+    let conn = setup_in_memory_db();
+
+    let daily = super::render_export_csv(&conn, "daily-summary").unwrap();
+    assert_eq!(
+        daily,
+        "sale_id,total_minor,currency,line_count,status,created_at\n"
+    );
+
+    let hourly = super::render_export_csv(&conn, "sales-by-hour").unwrap();
+    assert_eq!(hourly, "hour,currency,total_minor,sale_count\n");
+
+    // The row-bearing report still carries exactly one header, not two.
+    let sale_id = "sale-today";
+    conn.execute_batch(&format!(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+         VALUES ('{sale_id}', 'u1', 'completed', 1150, 'cash', 'USD', 1, 1150, 0,
+                 strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'));"
+    ))
+    .unwrap();
+    let with_row = super::render_export_csv(&conn, "daily-summary").unwrap();
+    assert_eq!(
+        with_row.lines().next().unwrap(),
+        "sale_id,total_minor,currency,line_count,status,created_at"
+    );
+    assert!(with_row.contains(sale_id), "the row is present: {with_row}");
+}
+
 // ── CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01
 #[test]
 fn run_product_create_stores_the_given_category_and_barcode() {
