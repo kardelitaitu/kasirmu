@@ -7903,3 +7903,11 @@ USD. The store default is `currency.default`; `create_customer` now resolves it 
 stores and returns it. Core 35 customer tests, CLI 232, bridge 51, clippy clean; binary probe IDR store
 gives `Spent: 0 IDR`. Noted: seed-demo writes IDR rows without `currency.default`, and the bridge's
 package import still hardcodes the old values.
+
+## 2026-12-23 — round 113: the retirement that never arrived
+
+`SNAPSHOT-IMPORT-DROPS-PRODUCT-COLUMNS-01`. The platform applier wrote nine of seventeen product
+columns, so `is_active: false` in a snapshot left the branch selling a retired SKU. Both ends now
+carry the same five. Platform-sync 525, `87c997e1c`. The failed first draft (COALESCE on the wrong
+params) failed sixteen tests immediately — the mirror's literal column order is what makes that kind
+of slip loud.

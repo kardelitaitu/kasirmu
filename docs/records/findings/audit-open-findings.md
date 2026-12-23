@@ -11144,3 +11144,25 @@ Not refuted, recorded as a policy question instead: a payload may carry `total_m
 non-empty `lines`, and a zero-money refund still credits units. That is legitimate for a free item,
 so it is not a guard — bounding it needs a ruling on whether a stock-only refund is allowed.
 
+## `SNAPSHOT-IMPORT-DROPS-PRODUCT-COLUMNS-01` — a retirement never reached the branch (FIXED `87c997e1c`)
+
+`import_snapshot` (`platform/sync/src/lib.rs`) upserted products with nine columns while the wire
+DTO carries seventeen (`platform/sync/src/transport.rs:100-131`): `brand`, `rack_location`, `notes`,
+`unit` and `is_active` were deserialized and then dropped. The core mirror
+(`crates/kasirmu-core/src/sync_pull.rs::upsert_products`) writes all five, so the two ends of the
+same contract disagreed — and the missing one that matters is `is_active`: a snapshot that RETIRED a
+product left the branch row active, so a discontinued SKU stayed sellable at the till after a pull.
+
+Fix: the INSERT and the ON CONFLICT SET now carry all five columns, column-for-column with the core
+mirror.
+
+Red: `import_snapshot_carries_the_retirement_and_catalog_columns` — imported a product with
+`is_active: false` and all four catalog values; the row came back `brand = ""` and `is_active = 1`.
+Green: every column travels, `is_active = 0`.
+
+Verified: platform-sync **525 passed**, including the sixteen pre-existing import tests.
+
+Note on the same statement: the first attempt mapped `COALESCE` onto `category_id`/`barcode` too
+(`COALESCE(?6, ?11)`), which made a NULL category a timestamp and failed the FK; the pre-existing
+tests caught it in the same run — the reason the mirror's column order is worth keeping literal.
+
