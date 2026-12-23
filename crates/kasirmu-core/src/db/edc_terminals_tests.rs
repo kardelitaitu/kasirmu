@@ -202,6 +202,11 @@ fn every_valid_connection_transport_pair_is_accepted() {
         let mut row = input();
         row.connection_type = ctype.into();
         row.transport = transport.into();
+        // A tcp terminal is addressed as host:port (EDC-TCP-ADDRESS-WITHOUT-PORT-01),
+        // and the fixture's `COM3` is a serial path; every other transport keeps it.
+        if transport == "tcp" {
+            row.address = "192.168.1.50:9500".into();
+        }
         assert!(
             store.create_edc_terminal(&row).is_ok(),
             "{ctype}+{transport} must be registrable"
@@ -486,4 +491,52 @@ fn the_pairing_rule_is_the_only_thing_stopping_an_unregistrable_row() {
     assert!(!transport_is_valid("wireless", "serial"));
     assert!(!transport_is_valid("wireless", "usb"));
     assert!(!transport_is_valid("carrier-pigeon", "serial"));
+}
+
+/// `EDC-TCP-ADDRESS-WITHOUT-PORT-01`. The module's whole cross-field contract exists so
+/// a stored row is one the HAL can build a driver for ("pairing them here is what makes a
+/// stored row registrable"). `address` is documented as `host:port` for `tcp`, and the
+/// empty-address guard already refuses "a transport with nothing to bind" — but
+/// `192.168.1.50` with no port was accepted, so the operator's settings screen said
+/// "saved" for an address nothing can connect to, and the failure would only surface at
+/// the first card payment.
+#[test]
+fn a_tcp_address_without_a_port_is_refused() {
+    let db = crate::migrations::fresh_db();
+    let store = crate::db::Store::new(&db);
+
+    let input = super::NewEdcTerminal {
+        name: "Front counter EDC".into(),
+        connection_type: "wireless".into(),
+        transport: "tcp".into(),
+        address: "192.168.1.50".into(),
+        vendor: None,
+        model: None,
+        is_active: None,
+    };
+    let refused = store.create_edc_terminal(&input).unwrap_err();
+    match &refused {
+        crate::error::CoreError::Validation { field, message } => {
+            assert_eq!(&field[..], "address");
+            assert!(
+                message.contains("port"),
+                "the refusal must say a port is what is missing, got: {message}"
+            );
+        }
+        other => panic!("expected a Validation refusal, got {other:?}"),
+    }
+
+    // host:port is accepted, and a Bluetooth MAC is not mistaken for a missing port.
+    let ok = super::NewEdcTerminal {
+        address: "192.168.1.50:9500".into(),
+        ..input
+    };
+    assert!(store.create_edc_terminal(&ok).is_ok());
+
+    let bt = super::NewEdcTerminal {
+        transport: "bluetooth".into(),
+        address: "AA:BB:CC:DD:EE:FF".into(),
+        ..ok
+    };
+    assert!(store.create_edc_terminal(&bt).is_ok());
 }

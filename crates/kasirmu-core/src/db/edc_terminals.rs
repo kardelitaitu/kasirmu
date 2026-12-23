@@ -83,6 +83,17 @@ fn transport_is_valid(connection_type: &str, transport: &str) -> bool {
     }
 }
 
+/// `true` when `address` ends in `:port` with a usable port number.
+///
+/// Split on the LAST colon so an IPv6 literal's own colons are not mistaken for the
+/// port separator; the port must parse and be non-zero.
+fn tcp_address_has_port(address: &str) -> bool {
+    let Some((host, port)) = address.rsplit_once(':') else {
+        return false;
+    };
+    !host.trim().is_empty() && port.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
 impl NewEdcTerminal {
     /// Validate the row and normalise the free-text fields.
     ///
@@ -136,6 +147,25 @@ impl NewEdcTerminal {
             return Err(CoreError::Validation {
                 field: "address",
                 message: "must be 255 characters or fewer".into(),
+            });
+        }
+
+        // EDC-TCP-ADDRESS-WITHOUT-PORT-01: `address` is documented as `host:port` for the
+        // `tcp` transport, and the empty-address guard above already refuses "a transport
+        // with nothing to bind". Without this, `192.168.1.50` was stored as a valid
+        // wireless terminal although nothing can connect to it — the cross-field rule in
+        // this module exists precisely so a stored row is one the HAL can build a driver
+        // for, and a port-less address is not.
+        //
+        // Bluetooth MACs never reach this branch (they are `bluetooth`, not `tcp`), so a
+        // colon-heavy identifier is not mistaken for a missing port.
+        if transport == "tcp" && !tcp_address_has_port(address) {
+            return Err(CoreError::Validation {
+                field: "address",
+                message: format!(
+                    "'{address}' has no port; a tcp terminal is addressed as host:port \
+                     (e.g. 192.168.1.50:9500)"
+                ),
             });
         }
 
