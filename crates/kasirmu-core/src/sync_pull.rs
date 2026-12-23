@@ -333,6 +333,14 @@ fn upsert_products(
              is_active       = excluded.is_active",
     )?;
     for p in rows {
+        // SYNC-PULL-PRICE-UNVALIDATED-01: the sibling snapshot applier refuses a
+        // negative price (`platform/sync/src/lib.rs:553-558`) and the local doors do
+        // too (`products_crud.rs:382-387`); this one wrote it. Skip the row and keep
+        // the local copy, the convention the tax-rate arm below already uses.
+        if p.price_minor < 0 {
+            tracing::warn!(sku = %p.sku, price_minor = p.price_minor, "snapshot product skipped: negative price");
+            continue;
+        }
         let id =
             p.id.clone()
                 .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
@@ -358,7 +366,6 @@ fn upsert_products(
         ])?;
         count += 1;
     }
-    stmt.finalize()?;
     Ok(count)
 }
 
@@ -471,7 +478,6 @@ fn upsert_tax_rates(
         ])?;
         count += 1;
     }
-    stmt.finalize()?;
     if !skipped.is_empty() {
         tracing::warn!(
             tax_rate_ids = ?skipped,
@@ -503,7 +509,6 @@ mod tests;
 
 fn upsert_users(tx: &rusqlite::Transaction<'_>, rows: &[SnapshotUser]) -> Result<usize, CoreError> {
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let mut count = 0usize;
     // SYNC-06: `pin_hash` is never taken from the snapshot. New rows get a
     // non-verifiable placeholder, and on conflict the EXISTING local hash
     // is preserved (the UPDATE clause deliberately omits `pin_hash`) — a
@@ -535,8 +540,6 @@ fn upsert_users(tx: &rusqlite::Transaction<'_>, rows: &[SnapshotUser]) -> Result
             u.updated_at,                  // ?8
             now,                           // ?9 — default for created_at / updated_at
         ])?;
-        count += 1;
     }
-    stmt.finalize()?;
-    Ok(count)
+    Ok(rows.len())
 }

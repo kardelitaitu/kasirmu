@@ -177,3 +177,57 @@ fn upsert_tax_rates_refuses_a_rate_above_the_authoring_ceiling() {
         .unwrap();
     assert_eq!(ok, 1);
 }
+
+/// SYNC-PULL-PRICE-UNVALIDATED-01: "Pull from server" is user-facing
+/// (`crates/kasirmu-bridge/src/sync.rs:966`, `apps/mobile-tauri/src/commands/sync.rs:449`)
+/// and this applier wrote `price_minor` and `currency` straight from the payload. The
+/// sibling applier refuses a negative price (`platform/sync/src/lib.rs:553-558`) and so
+/// do both local product doors (`products_crud.rs:382-387`); this one did not, so a
+/// negative price from the server landed in the local catalog and only failed later, at
+/// the till, as a refused sale line.
+#[test]
+fn upsert_products_skips_a_negative_price_and_keeps_the_local_copy() {
+    let mut conn = crate::migrations::fresh_db();
+
+    // A healthy local copy first, then a snapshot that would poison it.
+    let good: Vec<SnapshotProduct> = serde_json::from_str(
+        r#"[{"sku":"PRICE-1","name":"Coffee","price_minor":5000,"currency":"USD"}]"#,
+    )
+    .unwrap();
+    let tx = conn.transaction().unwrap();
+    assert_eq!(upsert_products(&tx, &good).unwrap(), 1);
+    tx.commit().unwrap();
+
+    let poisoned: Vec<SnapshotProduct> = serde_json::from_str(
+        r#"[{"sku":"PRICE-1","name":"Coffee","price_minor":-100,"currency":"USD"},
+            {"sku":"PRICE-2","name":"Tea","price_minor":2500,"currency":"USD"}]"#,
+    )
+    .unwrap();
+    let tx = conn.transaction().unwrap();
+    assert_eq!(
+        upsert_products(&tx, &poisoned).unwrap(),
+        1,
+        "only the healthy row is applied"
+    );
+    tx.commit().unwrap();
+
+    let kept: i64 = conn
+        .query_row(
+            "SELECT price_minor FROM products WHERE sku = 'PRICE-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        kept, 5000,
+        "the negative snapshot price did not overwrite 5000"
+    );
+    let landed: i64 = conn
+        .query_row(
+            "SELECT price_minor FROM products WHERE sku = 'PRICE-2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(landed, 2500, "the rest of the snapshot still imports");
+}
