@@ -1286,3 +1286,43 @@ fn menu_engineering_nets_units_refunded_in_the_window() {
         "margin is (2000 - 1 x 300 cost) minus the refunded (1000 - 300)"
     );
 }
+
+/// Netting introduced a new case: a product sold and then FULLY refunded inside the
+/// window has nothing net sold. Leaving the zero row in would put a product with no
+/// sales into the quadrant matrix (and, at a zero median, into `Star`).
+#[test]
+fn menu_engineering_drops_a_product_fully_refunded_in_the_window() {
+    let conn = fresh();
+    seed_product(&conn, "FULL-REF", 1000, 300);
+    let sale_id = complete_sale(&conn, "FULL-REF", 2, 1000);
+    let line_id: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1",
+            rusqlite::params![sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by)
+         VALUES ('rf-all', ?1, 2000, 'USD', 'returned', 'u1')",
+        rusqlite::params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency)
+         VALUES ('rfl-all', 'rf-all', ?1, 'FULL-REF', 2, 1000, 2000, 'USD')",
+        rusqlite::params![line_id],
+    )
+    .unwrap();
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert!(
+        result.rows.is_empty(),
+        "nothing net sold means no row in the matrix, got {:?}",
+        result
+            .rows
+            .iter()
+            .map(|r| (&r.sku, r.total_volume))
+            .collect::<Vec<_>>()
+    );
+}

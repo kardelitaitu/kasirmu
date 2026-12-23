@@ -377,6 +377,10 @@ pub fn query_menu_engineering(
     // same window before the medians are taken, so a refunded unit cannot lift a
     // product into a higher quadrant.
     subtract_refunds(conn, &mut rows, &start_instant, &end_instant)?;
+    // A product that was sold and then FULLY refunded in the window has nothing
+    // net sold. Leaving the zero row in would put a product with no sales into the
+    // matrix — and, when every row nets to zero, into `Star` at a zero median.
+    rows.retain(|row| row.total_volume > 0 || row.total_revenue_minor > 0);
 
     let median_volume = volume_median_of(&rows);
     let margin_median = margin_median_of(&rows);
