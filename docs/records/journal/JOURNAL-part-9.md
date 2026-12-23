@@ -7847,3 +7847,10 @@ column straight out, and the column has no CHECK. The cost is a catalog defect t
 the till, as an error about the sale. One helper now owns the rule for both doors, and it replaced a
 verbatim duplicate, so the size gate came out ahead. Core 3866, db 29028, clippy clean,
 `37de21d79`.
+
+## 2026-12-23 — round 106: the container refused the content
+
+`KASBON-AMOUNT-GROUPING-01` second half. The parser had learned to read `3.000.000`; the field was
+`type=number`, which cannot hold it — so the fix was unreachable from the UI it was written for.
+Now `type=text` + `inputMode=decimal`, with parsing still solely `parseMoneyInput`. 7 settlement
+tests, 333 screen-extraction, lint and typecheck clean, `7975f15c5`.

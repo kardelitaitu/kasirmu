@@ -10943,3 +10943,23 @@ the stored 500 untouched.
 
 Verified: core **3866 passed**, clippy `-D warnings` exit 0 under the 1.98.1 pin.
 
+## `KASBON-AMOUNT-GROUPING-01` (input half) — the field refused the form the parser was fixed to read (FIXED `7975f15c5`)
+
+The parser fix (`a30b72bf4`) made `parseMoneyInput` read `3.000.000`, but the field itself was
+`<input type="number">` (`KasbonSettlementModal.tsx:395`), and a number input REFUSES a multi-dot
+value outright: the model is empty, the submit is a silent no-op, and the operator is left pressing
+Confirm Payment on a form that will never send. Measured in the test run — with the old input type,
+`3.000.000` recorded zero calls to `recordReceivablePaymentScoped`.
+
+Fix: `type="text"` with `inputMode="decimal"` (numeric keypad on tablets), `autoComplete="off"`;
+validation stays entirely in `parseMoneyInput`, which refuses over-precision and non-numeric input
+and returns null rather than guessing.
+
+Red: `accepts a multi-dot grouped amount, which a number input cannot hold` — `input.type` was
+`number` and the value came back blank. Green: the field holds `3.000.000` and the full 3_000_000
+minor units are recorded; the other six settlement tests (single-dot grouping, double-click guard,
+write-off, slip print) all still pass.
+
+Verified: `npx vitest run src/__tests__/KasbonSettlementModal.test.tsx` 7 passed, plus
+`screenExtraction` 333 passed, `npm run lint` 0 errors, `npm run typecheck` clean.
+
