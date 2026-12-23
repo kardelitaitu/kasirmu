@@ -461,15 +461,7 @@ impl Store<'_> {
             Err(rusqlite::Error::QueryReturnedNoRows) => 0,
             Err(error) => return Err(CoreError::Db(error)),
         };
-        let new_qty = previous_qty
-            .checked_add(delta)
-            .filter(|&v| v >= 0)
-            .ok_or_else(|| CoreError::Validation {
-                field: "delta",
-                message: format!(
-                    "adjustment would cause negative stock (previous: {previous_qty}, delta: {delta})"
-                ),
-            })?;
+        let new_qty = super::checked_stock_qty(previous_qty, delta)?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         tx.execute(
             "INSERT INTO stock_movements (id, item_id, delta, reason, created_at)

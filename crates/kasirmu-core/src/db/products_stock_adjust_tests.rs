@@ -998,3 +998,96 @@ fn adjust_stock_writes_audit_log_entry() {
     assert_eq!(entries[0].outcome, "success");
     assert!(entries[0].details.contains("\"delta\":25"));
 }
+
+/// CLI-INVENTORY-OVERFLOW-MESSAGE-01: an overflowing delta is a range refusal,
+/// not a shortfall. `previous + delta` exceeding i64::MAX left qty >= 0, so the
+/// old message "would cause negative stock" named the wrong failure.
+#[test]
+#[allow(deprecated)]
+fn adjust_overflow_is_reported_as_overflow_not_negative_stock() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product(&conn, "SKU-OVF-1");
+    seed_legacy_inventory(&conn, &seed_product_id(&conn, "SKU-OVF-1"), i64::MAX);
+
+    let err = s
+        .adjust_stock_with_reason("SKU-OVF-1", i64::MAX, Some("test"), None, None)
+        .expect_err("an overflowing adjustment must be refused");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("overflow"),
+        "overflow must be named as overflow, got: {msg}"
+    );
+    assert!(
+        !msg.contains("negative stock"),
+        "overflow is not a negative-stock shortfall, got: {msg}"
+    );
+}
+
+#[test]
+fn canonical_adjust_overflow_is_reported_as_overflow_not_shortfall() {
+    let conn = fresh();
+    let s = store(&conn);
+    let product_id = seed_product(&conn, "SKU-OVF-2");
+    seed_location(&conn, "loc-ovf", "Store");
+    seed_legacy_inventory(&conn, &product_id, i64::MAX);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let loc = crate::inventory::LocationId::from("loc-ovf");
+    let err = s
+        .adjust_stock_at_location_with_reason(
+            &tx,
+            "SKU-OVF-2",
+            i64::MAX,
+            &loc,
+            Some("test"),
+            None,
+            None,
+            None,
+        )
+        .expect_err("an overflowing canonical adjustment must be refused");
+    tx.rollback().unwrap();
+    assert!(
+        matches!(&err, CoreError::Validation { message, .. } if message.contains("overflow")),
+        "expected an overflow Validation error, got: {err:?}"
+    );
+}
+
+/// The real shortfall keeps its typed error and message.
+#[test]
+fn canonical_adjust_still_reports_a_genuine_shortfall_as_insufficient_stock() {
+    let conn = fresh();
+    let s = store(&conn);
+    let product_id = seed_product(&conn, "SKU-SHORT-1");
+    seed_location(&conn, "loc-short", "Store");
+    seed_legacy_inventory(&conn, &product_id, 5);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let loc = crate::inventory::LocationId::from("loc-short");
+    let err = s
+        .adjust_stock_at_location_with_reason(
+            &tx,
+            "SKU-SHORT-1",
+            -10,
+            &loc,
+            Some("test"),
+            None,
+            None,
+            None,
+        )
+        .expect_err("an over-deduction must be refused");
+    tx.rollback().unwrap();
+    assert!(
+        matches!(err, CoreError::InsufficientStockAtLocation { .. }),
+        "a genuine shortfall must stay InsufficientStockAtLocation, got: {err:?}"
+    );
+}
+
+fn seed_product_id(conn: &Connection, sku: &str) -> String {
+    conn.query_row(
+        "SELECT id FROM products WHERE sku = ?1",
+        params![sku],
+        |r| r.get(0),
+    )
+    .unwrap()
+}

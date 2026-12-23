@@ -254,15 +254,27 @@ impl Store<'_> {
                     message: "overflow".into(),
                 })?
         } else {
-            current_qty
+            // Overflow and a negative result are different refusals: an
+            // overflowing positive delta leaves the qty >= 0, so calling it
+            // insufficient stock was wrong. Report overflow as a validation
+            // error and keep the typed shortfall only for a real shortfall.
+            let sum = current_qty
                 .checked_add(delta)
-                .filter(|&v| v >= 0)
-                .ok_or_else(|| CoreError::InsufficientStockAtLocation {
+                .ok_or_else(|| CoreError::Validation {
+                    field: "qty",
+                    message: format!(
+                        "adjustment would overflow the 64-bit stock quantity (previous: {current_qty}, delta: {delta})"
+                    ),
+                })?;
+            if sum < 0 {
+                return Err(CoreError::InsufficientStockAtLocation {
                     sku: sku.to_owned(),
                     location_id: location_id.clone(),
                     requested_delta: delta,
                     available_qty: current_qty,
-                })?
+                });
+            }
+            sum
         };
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);

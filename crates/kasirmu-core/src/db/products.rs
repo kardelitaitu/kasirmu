@@ -162,6 +162,36 @@ pub struct StockMovement {
 /// Accepts `&rusqlite::Connection` (NOT `&mut self`) so it works transparently
 /// inside `unchecked_transaction()` blocks via `Transaction`'s `Deref<Target = Connection>`
 /// behaviour — callers pass `&tx`.
+/// Compute the post-adjustment quantity, separating the two failure modes.
+///
+/// CLI-INVENTORY-OVERFLOW-MESSAGE-01: the legacy writers collapsed
+/// `checked_add(delta)` overflow into the same error text as a genuine
+/// shortfall ("adjustment would cause negative stock (previous: …, delta: …)"),
+/// so `inventory adjust SKU 9223372036854775807` after stock was already at
+/// `i64::MAX` was refused with a message claiming the stock would go negative
+/// — the opposite of what happened. Overflow is a range refusal, not a stock
+/// shortfall; report it as one, and keep the shortfall message for the case
+/// that really is one (including everything `qty=50, delta=-100` still hits).
+pub(crate) fn checked_stock_qty(previous: i64, delta: i64) -> Result<i64, CoreError> {
+    let Some(new_qty) = previous.checked_add(delta) else {
+        return Err(CoreError::Validation {
+            field: "delta",
+            message: format!(
+                "adjustment would overflow the 64-bit stock quantity (previous: {previous}, delta: {delta})"
+            ),
+        });
+    };
+    if new_qty < 0 {
+        return Err(CoreError::Validation {
+            field: "delta",
+            message: format!(
+                "adjustment would cause negative stock (previous: {previous}, delta: {delta})"
+            ),
+        });
+    }
+    Ok(new_qty)
+}
+
 fn upsert_stock_summary_in_tx(
     conn: &rusqlite::Connection,
     item_id: &str,

@@ -1991,3 +1991,39 @@ fn provisioning_lanes_refuse_an_empty_or_in_memory_db_path() {
         }
     }
 }
+
+/// CLI-INVENTORY-OVERFLOW-MESSAGE-01: an overflowing adjustment used to be
+/// reported as "adjustment would cause negative stock (previous: …, delta: …)"
+/// — the opposite of what an overflowing positive delta does.
+#[test]
+fn run_inventory_adjust_reports_overflow_not_negative_stock() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let currency = Currency::from_str("USD").unwrap();
+    let money = Money {
+        minor_units: 500,
+        currency,
+    };
+    store
+        .create_product("ADJ-OVF", "Adjustable", money, None, None, 10, None)
+        .unwrap();
+    // Push the legacy aggregate to i64::MAX directly so the next positive
+    // delta overflows checked_add.
+    conn.execute(
+        "UPDATE inventory SET qty = ?1 WHERE product_id = (SELECT id FROM products WHERE sku = 'ADJ-OVF')",
+        rusqlite::params![i64::MAX],
+    )
+    .unwrap();
+
+    let err = run_inventory_adjust(&store, "ADJ-OVF", i64::MAX)
+        .expect_err("an overflowing adjustment must be refused");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("overflow"),
+        "the refusal must name overflow, got: {msg}"
+    );
+    assert!(
+        !msg.contains("negative stock"),
+        "overflow must not be reported as negative stock, got: {msg}"
+    );
+}

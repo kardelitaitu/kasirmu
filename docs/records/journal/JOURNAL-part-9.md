@@ -8128,3 +8128,7 @@ attaches to, and a test that filters `status = 'completed'` finds nothing.
 AR/AP aging accepted any string as `as_of_date`; `julianday` returned NULL and all four buckets summed
 to zero while the total still named the debt — buckets that do not add up to their own total. Both now
 refuse a non-date by name. Core 3881, `d90ed75bc`.
+
+## 2026-12-23 — round 27: overflow reported as negative stock
+
+`inventory adjust` (and the two legacy/deprecated stock writers) collapsed `checked_add(delta)` overflow into the same "adjustment would cause negative stock" message as a genuine shortfall — a positive delta that overflows leaves qty >= 0, so the message named the wrong failure (measured: stock at i64::MAX, `inventory adjust SKU-OVF 9223372036854775807` → "would cause negative stock (previous: 9223372036854775807, delta: …)"). Added `checked_stock_qty` in `crates/kasirmu-core/src/db/products.rs` (Validation "would overflow the 64-bit stock quantity" vs negative-stock message); the canonical and batch prechecks now separate overflow (Validation) from a typed `InsufficientStockAtLocation`. CLI 247 passed, core stock tests 24 passed; `CLI-INVENTORY-OVERFLOW-MESSAGE-01`.

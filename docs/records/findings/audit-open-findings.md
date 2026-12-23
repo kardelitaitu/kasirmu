@@ -11876,3 +11876,11 @@ OPEN, not touched: both reports bucket by `created_at` rather than `due_date`, s
 due date still sits in "current" (≤30 days). Changing that redefines every published ageing number, so
 it is a product decision.
 
+
+## `CLI-INVENTORY-OVERFLOW-MESSAGE-01` — an overflowing stock adjustment was reported as "negative stock" (FIXED)
+
+`inventory adjust <sku> <delta>` (CLI → deprecated `adjust_stock_with_reason`, `crates/kasirmu-core/src/db/products_stock_adjust/batch.rs:156`) and the sync/canonical writers (`products_stock_query.rs:470`, `products_stock_adjust/adjust.rs:258`) all folded `checked_add(delta)` overflow into the same error text as a genuine shortfall: `adjustment would cause negative stock (previous: 9223372036854775807, delta: 9223372036854775807)`. An overflowing POSITIVE delta leaves qty >= 0 — the message named the opposite failure, and the `routes/products.rs` 422 body repeated it. Reproduced end-to-end: stock at `i64::MAX`, `inventory adjust SKU-OVF 9223372036854775807` → the "negative stock" message.
+
+Fix: new `checked_stock_qty` helper in `crates/kasirmu-core/src/db/products.rs` returns a `Validation` error whose message says `adjustment would overflow the 64-bit stock quantity (previous: …, delta: …)` on overflow and keeps `adjustment would cause negative stock …` for a real negative result. The two deprecated wrappers call it; the canonical `adjust_stock_at_location_with_reason` and the batch precheck distinguish overflow (Validation) from a shortfall (typed `InsufficientStockAtLocation`). Out of scope: the Postgres `adjust_stock` path (`crates/kasirmu-api/src/pg/products.rs:865`) still collapses overflow into the negative-stock message.
+
+Tests: `adjust_overflow_is_reported_as_overflow_not_negative_stock`, `canonical_adjust_overflow_is_reported_as_overflow_not_shortfall`, `canonical_adjust_still_reports_a_genuine_shortfall_as_insufficient_stock` (core), `run_inventory_adjust_reports_overflow_not_negative_stock` (CLI). Verified: CLI lib 247 passed; core stock-adjust suite 24 passed; fmt + clippy clean; binary: overflow now exits 1 with the overflow message.
