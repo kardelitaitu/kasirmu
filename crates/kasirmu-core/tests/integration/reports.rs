@@ -82,3 +82,87 @@ fn top_products_nets_refunded_units() {
         "the returned unit's 1000 is not revenue"
     );
 }
+
+/// CATEGORY-BREAKDOWN-IGNORES-REFUNDS-01: the category donut and the emailed category
+/// report summed sale lines as revenue with no refund netting, while the revenue report
+/// subtracts refunds — the same sale produced two different revenue figures on one
+/// dashboard. A returned unit's goods value is not revenue for its category either.
+#[test]
+fn category_breakdown_nets_refunded_units() {
+    let conn = setup();
+    let sale_id = seed_completed_sale(&conn, "NAT", 3, 1000);
+
+    let line_id: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1 LIMIT 1",
+            rusqlite::params![sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let store = kasirmu_core::Store::new(&conn);
+    let refund = Refund::new(
+        &sale_id,
+        price(1000),
+        "one unit back",
+        "",
+        "staff-1",
+        vec![RefundLine::new(
+            &line_id,
+            "NAT",
+            1,
+            price(1000),
+            price(1000),
+        )],
+    );
+    store.create_refund(&refund).unwrap();
+
+    let rows = store
+        .category_breakdown("2000-01-01", "2099-12-31")
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].total_minor, 2000,
+        "the returned unit's 1000 must leave the category's revenue"
+    );
+    assert_eq!(rows[0].sale_count, 1, "a refunded sale is still a sale");
+}
+
+/// INVENTORY-TREND-IGNORES-REFUNDS-01: the per-day "units sold" trend summed sale
+/// lines gross, so returned units still counted as consumed — the stock planner reads
+/// this line to decide what to buy. A returned unit is back on the shelf.
+#[test]
+fn inventory_trend_nets_refunded_units() {
+    let conn = setup();
+    let sale_id = seed_completed_sale(&conn, "NAT", 3, 1000);
+
+    let line_id: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1 LIMIT 1",
+            rusqlite::params![sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let store = kasirmu_core::Store::new(&conn);
+    let refund = Refund::new(
+        &sale_id,
+        price(1000),
+        "one unit back",
+        "",
+        "staff-1",
+        vec![RefundLine::new(
+            &line_id,
+            "NAT",
+            1,
+            price(1000),
+            price(1000),
+        )],
+    );
+    store.create_refund(&refund).unwrap();
+
+    let rows = store.inventory_trend("2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].units_sold, 2,
+        "the returned unit is back on the shelf, not consumed"
+    );
+}
