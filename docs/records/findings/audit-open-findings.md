@@ -11540,3 +11540,31 @@ transactions — `edc_terminals` (`20260824_media_edc.sql`) holds device config 
 has no local record and no bound to the bill it settles. Closing it needs a migration (owner-gated)
 plus a ruling on whether the sale id or a terminal-side reconciliation key is the binding.
 
+## `API-WRITE-READ-TIER-01` — a read-only token could create and complete a sale (FIXED `b1c6ace1d`)
+
+Found by the local-API audit (`local-api-auditor`): `crates/kasirmu-local-api` is a thin forwarder over
+`kasirmu_api::router_with_openapi` (`lib.rs:504-508`), so the money surface is the SHARED router.
+
+`read_gate_middleware` (`crates/kasirmu-api/src/read_tiers.rs:241`) checked a token's `permissions`
+claim against `READ_KEY_MAP` — and every entry in that map is a `GET`. Any request that did not match
+an entry passed straight through, so a token minted with `read_preset: "terminal" | "dashboard" |
+"audit"` could `POST /api/v1/sales` and `PATCH /api/v1/sales/{id}/status`. The read tiers are sold as
+least privilege; that token could create the strongest write in the system.
+
+Fix: for a permission-carrying token, a non-GET request is now `403 insufficient_scope` unless it is
+the terminal memo channel (`/api/v1/memos/sync`, `/api/v1/memos/{id}/ack`) — terminals carry the
+`terminal` preset and those two writes are how operator messages reach a tablet. A legacy token with
+no `permissions` claim is unchanged (grandfathered), and the master-data routes already demand the
+operator admin key through `require_admin_write`.
+
+Reds (all four arms): `a_read_tier_token_cannot_post_a_sale`, `a_read_tier_token_cannot_write_master_data`
+(both `200` before the arm), `a_terminal_token_can_still_ack_its_memos`, `a_legacy_token_can_still_write`.
+Verified: kasirmu-api **404**. Commit `b1c6ace1d`.
+
+Still OPEN from the same audit (product decisions, not guards): the `POST /api/v1/sales` route writes
+header+lines and `PATCH .../status` marks a sale `completed` with no tax computation, no `payments` row
+and no stock deduction (`routes/sales.rs:332-341`, `:376-381`); the caller's `unit_price` is written with
+no catalog lookup (`:90`, `:322`); and `Idempotency-Key` is optional and body-blind (`:274`,
+`:354-356`). Those are the "second sale door" problem recorded next to
+`ADD-LINE-PRICE-BYPASSES-OVERRIDE-01`.
+

@@ -8006,3 +8006,10 @@ now follows the store default and refuses a malformed code. Bridge 1658, `857922
 The local-API audit (`local-api-auditor`) also returned: the HTTP sale route in `kasirmu-api` marks a
 sale paid with no tender, no tax and no stock, and a read-only token can reach it. Recorded OPEN as a
 design decision (route through `complete_sale_deduction`, or refuse completion without tenders).
+
+## 2026-12-23 — round 121: the read-only token that could sell
+
+`API-WRITE-READ-TIER-01`. The read-tier gate mapped GETs only and passed every other request through,
+so a `read_preset` token could POST a sale and PATCH it to `completed`. Writes are now refused for
+scoped tokens except the terminal memo channel; legacy tokens keep their reach. api 404,
+`b1c6ace1d`.
