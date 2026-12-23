@@ -10618,7 +10618,7 @@ device incapable of charging a figure the sale does not state.
 
 
 
-## `BRIDGE-EXPORT-SALES-LINES-01` — the desktop export shipped sale headers with no lines (FIXED 2026-12-23 `PENDING`)
+## `BRIDGE-EXPORT-SALES-LINES-01` — the desktop export shipped sale headers with no lines (FIXED 2026-12-23 `16509942a`)
 
 **Defect.** The bridge's data export (`crates/kasirmu-bridge/src/data.rs`, `export_data_direct`)
 serialised `Store::list_sales()` straight into the package. That query returns headers whose
@@ -10636,7 +10636,7 @@ again — the same shape the CLI lane uses.
 **Proof.** `export_carries_each_sales_lines_not_only_its_header` asserts on the DECRYPTED package
 (what a restore receives): with the old serialisation it reports `got 0 line(s) for a 1-line sale`;
 with the fix it passes and the line keeps its quantity. `cargo test -p kasirmu-bridge --lib` →
-1652 passed.
+1651 passed, 1 ignored.
 
 **Follow-up recorded, not fixed here:** the bridge IMPORT arm (`data.rs`, sales loop) still lacks
 the CLI lane's two FK reconciliations — a sale line naming a `tax_rate_id` the target store does not
