@@ -18,6 +18,7 @@ money-path ruling are parked for the owner, not guessed.
 | 7 | `SETTINGS-CONCURRENT-WRITE-DIVERGES-01` | two tills offline | both keep a different value; newer edit never wins | ordering rule | ingest guard (envelope `created_at` is already on the wire) |
 | 8 | `WIDGET-IDR-INTL-LABEL-01` | every widget user | wrong-looking money label, correct amount | **done round 61** (`ca8309879`) | — |
 | 9 | `CLI-CATEGORY-EMPTY-ID-01` | CLI | unreferenceable row | — | **in flight** in another lane's working tree |
+| 11 | `BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01` | every cashier scanning a bundle since `0630cd906` | **high** — checkout refuses ordinary work; bundle adds priced proportionally are below catalog by construction | role-policy call (A) vs bundle command (B) | A: one role-grant row; B: command + UI switch |
 | 10 | `REPRINT-FABRICATES-TENDER-01` | anyone who reprints a split/credit sale | paper states a tender the customer never made | expose recorded tenders (feature, post-freeze) | bridge read path + reprint rebuild + tests |
 
 ## Recommended defaults

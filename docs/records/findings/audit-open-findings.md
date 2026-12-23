@@ -11525,6 +11525,32 @@ Reds: `a_credit_ceiling_cannot_be_negative` and `a_store_currency_must_be_a_thre
 (`crates/kasirmu-core/src/db/product_bundles.rs:106`) refuses `qty <= 0` and a negative override
 (MSL-51), so the audited "raw write" hypothesis does not hold. No change made.
 
+## `BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01` — a cashier cannot sell a bundle (found 2026-12-24, measured; design pending)
+
+`0630cd906` made `add_line_scoped` demand `SALES_OVERRIDE_PRICE` whenever the caller's price differs
+from the catalog. The warning in `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01` below was right, and this is
+the cost: the UI expands a scanned bundle into component lines priced proportionally to
+`bundle_price_minor` (`ui/src/features/sales/bundleExpansion.ts` -> `distributeBundlePrice`), which is
+by construction **below** each component's catalog price, so every bundle add now needs a privilege
+ordinary cashiers do not hold.
+
+Measured with a probe against a Staff-role session (temporary test, not committed): a 5000 catalog
+component priced at 4000 for an 8000 bundle answers
+`Err(PermissionDenied("permission denied: 'sales:override_price' — role 'Staff' lacks this permission"))`.
+The control add at 5000 succeeds, and `staff_cannot_add_a_line_below_the_catalog_price` pins the
+intended half.
+
+Neither side of the trade-off is obviously right for the freeze window: the guard stops a deliberate
+cashier from selling a 1000-cent item for one minor unit, while the same guard stops every cashier from
+selling ANY bundle. Options, in the decision queue (#11):
+
+- **A (recommended for the freeze window):** grant `SALES_OVERRIDE_PRICE` to the cashier role by default
+  until the bundle command exists. One role-permission row, reversible, and it restores the bypass the
+  entry below already documents — a known, accepted risk rather than a checkout that refuses work.
+- **B (the clean repair, post-freeze):** a server-side bundle command that prices the bundle from
+  `product_bundles.bundle_price_minor` and expands in the bridge, after which `add_line_scoped` can
+  demand the catalog price with no exception.
+
 ## `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01` — OPEN, needs an owner decision (design-level)
 
 `add_line_scoped` (`crates/kasirmu-bridge/src/pos/cart.rs:265`) takes `unit_price_minor` from the

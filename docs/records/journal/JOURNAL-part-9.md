@@ -8334,3 +8334,22 @@ end, never replace blind; and after committing, `grep -c "<FINDING-ID>" <registe
 header is never re-checked against its lines; the equality guard I wrote was killed by
 `refund_full_amount_after_half_up_tax`, which refunds 770 against a 700 line because tax rides the header.
 Line figures are goods value; the header is what the customer receives. Reverted, refund suite 91.
+
+## 2026-12-24 — the guard that vetoed the bundle
+
+`BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01`. `0630cd906` closed the price bypass by demanding
+`SALES_OVERRIDE_PRICE` for any add priced off catalog. The open entry for that bypass had warned
+the fix was not one line, and this round measured why: the UI expands a scanned bundle into
+component lines priced proportionally to the bundle price, which is below each component's
+catalog price by construction. A probe (temporary test, not committed) with a Staff session and a
+5000-cent component priced 4000 for an 8000 bundle answers
+`Err(PermissionDenied("permission denied: 'sales:override_price' — role 'Staff' lacks this permission"))`;
+the 5000 control add succeeds. So every cashier lost bundle checkout two hours after the guard
+landed, and no test saw it because the bundle flow lives in the UI (`bundleExpansion.ts`) and the
+bridge tests only assert the intended denial.
+
+Recorded as a new register entry and decision-queue row #11 with two options: grant
+`SALES_OVERRIDE_PRICE` to the cashier role until a server-side bundle command exists (recommended
+for the freeze window; one row, reversible, re-accepts the known bypass), or build the bundle
+command (the clean repair, post-freeze). No code changed: choosing between "bypass" and "checkout
+refuses work" is an owner call, not a lane's.
