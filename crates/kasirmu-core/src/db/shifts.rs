@@ -165,6 +165,26 @@ impl Store<'_> {
         closing_balance_minor: i64,
         notes: Option<&str>,
     ) -> Result<Shift, CoreError> {
+        self.close_shift_with_actor(id, closing_balance_minor, notes, "system")
+    }
+
+    /// Close a shift and record the drawer count in `audit_log`, in the same
+    /// transaction as the close.
+    ///
+    /// The close is the money event a theft investigation reads first — counted
+    /// cash, expected cash and the variance between them — and it wrote no
+    /// audit row, while `void_sale`, every refund and (since
+    /// `PAYABLE-WRITEOFF-UNAUDITED-01`) both write-offs do. The shift row keeps
+    /// the numbers but has no `closed_by` column, so without this row nothing
+    /// records *who* closed the drawer: the actor is captured here because the
+    /// only attribution the table carries is the opener.
+    pub fn close_shift_with_actor(
+        &self,
+        id: &str,
+        closing_balance_minor: i64,
+        notes: Option<&str>,
+        actor: &str,
+    ) -> Result<Shift, CoreError> {
         // A counted drawer cannot hold less than nothing, and `open_shift` has
         // refused a negative opening since it was written. This door took any
         // i64, so a keypad slip persisted `closing_balance_minor = -100` AND a
@@ -391,6 +411,27 @@ impl Store<'_> {
             ],
         )?;
 
+        let audit = crate::AuditEntry::new(
+            actor,
+            "shift.close",
+            Some("shift"),
+            Some(id),
+            Some(
+                serde_json::json!({
+                    "opening_balance_minor": shift.opening_balance_minor,
+                    "expected_cash_minor": expected_cash,
+                    "closing_balance_minor": closing_balance_minor,
+                    "cash_difference_minor": cash_difference,
+                    "total_sales_minor": total_sales,
+                    "cash_refunds_minor": cash_refunds,
+                    "total_payouts_minor": total_payouts,
+                    "notes": notes.unwrap_or(""),
+                })
+                .to_string(),
+            ),
+            "success",
+        );
+        Self::log_audit_in_tx(&tx, &audit)?;
         tx.commit()?;
 
         self.get_shift(id)?.ok_or_else(|| CoreError::NotFound {

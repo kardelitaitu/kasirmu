@@ -1215,3 +1215,36 @@ fn close_shift_refuses_an_expected_cash_that_would_overflow() {
         .unwrap();
     assert_eq!(state, "open", "a refused close must not close the shift");
 }
+
+/// Closing a drawer is the first event a cash investigation reads, and the
+/// `shifts` table carries no `closed_by` column — so without an audit row
+/// nothing records who closed it, while voids, refunds and write-offs all log.
+#[test]
+fn close_shift_records_count_and_variance_in_the_audit_chain() {
+    let conn = fresh();
+    seed_user(&conn);
+    let s = store(&conn);
+    let shift = s.open_shift("user-1", None, 100).unwrap();
+    s.close_shift_with_actor(&shift.id, 150, Some("till 2"), "user-3")
+        .unwrap();
+
+    let (details, hash, actor): (String, String, String) = conn
+        .query_row(
+            "SELECT details, hash, user_id FROM audit_log
+             WHERE action = 'shift.close' AND target_id = ?1",
+            params![shift.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("a close must leave an audit row");
+    assert_eq!(actor, "user-3");
+    assert!(!hash.is_empty(), "the row must be chained");
+    assert!(
+        details.contains("\"cash_difference_minor\":50"),
+        "got {details}"
+    );
+    assert!(
+        details.contains("\"expected_cash_minor\":100"),
+        "got {details}"
+    );
+    assert!(details.contains("till 2"), "got {details}");
+}
