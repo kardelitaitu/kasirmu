@@ -10859,3 +10859,36 @@ written; GREEN after for both `service` and `restaurant`, no movement rows) and
 passed; clippy/rustfmt clean. Binary probe: both non-retail adjust calls exit 1 with the message, `inventory get`
 prints the untracked line, a retail `product create` + `inventory adjust RET1 4` still works and `inventory get`
 shows 4, and `inventory adjust NOPE 1` still reports `Product not found: NOPE`.
+
+## `IPC-QTY-ASSERT-01` — a tablet IPC payload could panic the checkout task (FIXED `6aa782baf`)
+
+`CartLine::new` (`foundation/src/cart.rs:95`) is `assert!(qty > 0)` — a panic in every profile,
+with no `panic = "abort"` in the release profile, so the command task dies and the invoke never
+returns. The DESKTOP bridge guards the quantity before calling it
+(`crates/kasirmu-bridge/src/pos/checkout.rs:427-432` → `BridgeError::Invalid`), and core has the same
+rule as a test for the shortfall door (`crates/kasirmu-core/src/db/sales_tests.rs:3073-3093`,
+`Validation { field: "qty" }`). The two MOBILE doors did not:
+
+- `apps/mobile-tauri/src/commands/pos.rs:620` (`settle_shortfall_resolved`, reached from
+  `complete_sale_with_resolved_shortfalls_scoped`) — reached by the stock-shortfall dialog
+  (`ui/src/features/sales/StockShortfallDialog.tsx:390`).
+- `apps/mobile-tauri/src/commands/pos/checkout.rs:350-359` (`build_preview_cart`, reached from
+  `preview_promoted_total_from_lines_scoped`) — reached by `PaymentModal`'s promotion preview.
+
+Both took `qty` straight off the serde payload (`CartLineData.qty: i64`). A zero or negative quantity
+on the tablet therefore panicked where the desktop showed a validation message — twin drift, not a
+missing convention (the same file guards its sibling door at `pos.rs:269-276`).
+
+Fix: `CartLine::try_new` returns `CartLineError::NonPositiveQty` instead of asserting; `new`
+delegates to the same `build` body and keeps its documented panic so in-process callers are
+unchanged. Both mobile doors now call `try_new` and map to `AppError::Invalid`, matching the
+desktop's error shape.
+
+Red: the preview door panicked on `qty = 0` (the test could not even observe a value). Green:
+`build_preview_cart_returns_an_error_for_a_non_positive_qty` — `0`, `-1`, `-250` each answer
+`invalid request: cart line quantity must be positive, got N`, and `qty = 2` still builds.
+Foundation `try_new_refuses_a_non_positive_qty_without_panicking` pins the constructor itself.
+
+Verified: foundation **611 passed**, tablet **816 passed**, `cargo clippy -p foundation -p
+kasirmu-mobile --all-targets -- -D warnings` exit 0 under the 1.98.1 pin.
+

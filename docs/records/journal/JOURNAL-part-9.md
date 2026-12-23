@@ -7823,3 +7823,12 @@ limitation is recorded, not papered over.
 ## 2026-12-23 — round 17: inventory adjust refuses non-retail products
 
 `CLI-INVENTORY-ADJUST-NON-RETAIL-01` + `CLI-INVENTORY-GET-NON-RETAIL-01`. `inventory adjust` on a `service`/`restaurant` product wrote inventory/stock_summary/stock_movements rows even though those types track no finished-goods stock, and that row flipped `is_in_stock()` from its default-orderable branch. Now refused before any write with a message naming the type and where restaurant stock lives; `inventory get` reports the untracked type instead of `Stock: 0`. Tests RED->GREEN, CLI lib 231 passed; binary probe confirmed. Commit this round.
+
+## 2026-12-23 — round 103: the assert that only the tablet could reach
+
+`IPC-QTY-ASSERT-01`. The IPC audit's top finding: `CartLine::new` asserts on a non-positive
+quantity, the desktop bridge guards before calling it, core pins the same rule as a test — and the
+two mobile doors passed the payload through. On a tablet that is not a validation failure but a
+dead command task. `try_new` now exists (`new` keeps its panic for in-process callers), both mobile
+doors use it, and the tablet's own test file pins the error shape. Foundation 611, tablet 816,
+clippy clean, `6aa782baf`.
