@@ -1169,12 +1169,15 @@ fn create_refund_spend_reversal_floors_at_zero() {
 //      only — its own doc comment says loyalty and customer spend "have nothing
 //      to attach to, and this arm never fabricates a sale row".
 //
-// So the only way to reach the clamp is to bypass the guard by hand, which is
-// what the case below does. It is kept as the RECORD of why the floor is safe
-// here, not as an endorsement of the ordering: it proves the arithmetic is
-// guarded by callers rather than by the value's own definition.
+// The ordering is now SAFE BY NETTING rather than by unreachability:
+// `apply_customer_stats_on_completion` subtracts the sale's refunds from the
+// earn basis (FINALIZE-ACCRUES-THE-REFUNDED-AMOUNT-01), so even with the guard
+// bypassed by hand the customer reads 350 — what they actually paid — instead of
+// the 700 this case used to record. Kept because it proves the floor is still
+// load-bearing for the reversal, and that the accrual no longer depends on the
+// caller keeping refunds away from an uncompleted sale.
 #[test]
-fn the_refund_before_accrual_ordering_is_unreachable_and_the_floor_is_why_it_is_safe() {
+fn a_refund_before_accrual_nets_out_even_with_the_ordering_bypassed() {
     let conn = fresh();
     seed_completed_sale(&conn);
 
@@ -1228,14 +1231,14 @@ fn the_refund_before_accrual_ordering_is_unreachable_and_the_floor_is_why_it_is_
         "the clamp swallows a reversal with nothing to reverse"
     );
 
-    // And the later accrual then adds the full sale on top of that zeroed
-    // base — the double-count C64 predicted, shown here so the consequence of
-    // losing either guard is on the record.
+    // The clamp swallowed the reversal (0, not −350), so the accrual cannot lean on
+    // it. What keeps the customer honest here is the netting inside the accrual:
+    // 700 gross − 350 refunded = 350.
     s.finalize_sale("ref-sale-1").unwrap();
     assert_eq!(
         spent(&conn),
-        700,
-        "with the guard bypassed, the customer reads the full sale having had 350 refunded"
+        350,
+        "the accrual nets the refund, so a bypassed ordering no longer double-counts"
     );
 }
 
