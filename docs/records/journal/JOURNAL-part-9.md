@@ -8406,3 +8406,17 @@ Measured: 40,000 IDR blocked a 20,000 USD sale against a 50,000 ceiling. `credit
 per-currency; the sum was the half that was not. Two refutations before this one: `apply_payment`'s CAS
 carries a balance predicate, and `record_receivable_payment` already stamps the credit settlement —
 the two payment doors do agree.
+
+## 2026-12-24 — round 126: the void that took the money's receipt
+
+`FINALIZE-VOID-PAID-SALE-01` closed. `PaymentModal.tsx` carries two copies of the
+post-`completeSaleScoped` finalize block; the gateway/QRIS path already refused to void a pending
+sale after a failed finalize (`voidOnFinalizeFailure: false`, `useAutoQr.ts`), because the provider
+has already captured the charge and a void would restore stock for a paid sale. The direct
+`complete()` path had no such guard: a rejected `finalizeSale` unconditionally called
+`voidPendingSale` and re-threw, returning the cashier to the tender screen with the payment, stock
+and pending row undone in the ledger while the money was taken. It now leaves the pending sale
+intact for the finalize-repair path and surfaces the original error. New Red
+`leaves the pending sale intact and shows the finalize error instead of voiding it (Card)` in
+`ui/src/__tests__/PaymentModalSaleFlow.test.tsx` (failed with `void_pending_sale` called once);
+suite 75/75, eslint + tsc clean.

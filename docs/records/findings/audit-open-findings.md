@@ -12316,3 +12316,20 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   invisible to this one, which is the honest single-denomination reading of a single-figure ceiling.
   Red `the_credit_ceiling_does_not_add_a_debt_in_another_currency`; credit family 23 green.
 
+## 2026-12-24 — a failed finalize voided a sale the customer had already paid for
+
+- **`FINALIZE-VOID-PAID-SALE-01`** — **closed**. `PaymentModal.tsx` has two copies of the
+  post-`completeSaleScoped` finalize block. The gateway/QRIS path (`settleGatewaySale`, QRIS Auto
+  `voidOnFinalizeFailure: false` in `ui/src/features/sales/payment/useAutoQr.ts`) skips the void on
+  purpose: the charge already settled at the provider, so a failed `void_pending_sale` would restore
+  stock for a paid sale. The direct `complete()` path did the opposite — a rejected `finalizeSale`
+  called `voidPendingSale` unconditionally ("Attempt to void the pending sale to restore stock") and
+  then re-threw, so the outer catch returned the modal to the tender screen with payment, stock,
+  and the pending sale row already undone in the ledger while the money had been taken. A second tap
+  re-submits the whole cart under the same attempt id. Fix: mirror the QRIS Auto ruling — keep the
+  PENDING sale intact for the finalize-repair path, surface the original error (toast
+  `payment-toast-finalize-failed`, then the outer catch), never void. Red
+  `leaves the pending sale intact and shows the finalize error instead of voiding it (Card)` in
+  `ui/src/__tests__/PaymentModalSaleFlow.test.tsx` (failed with `void_pending_sale` called once
+  before the fix); suite 75/75, eslint + tsc clean.
+
