@@ -317,3 +317,45 @@ fn a_stamped_sale_cannot_be_restamped_and_lose_its_pengganti_chain() {
     );
     assert_eq!(current.status, "02", "the pengganti chain must survive");
 }
+
+/// `EFAKTUR-PENGGANTI-IGNORES-SALE-STATUS-01`. The stamp refuses a sale that is not
+/// `completed`, because an e-Faktur describes a sale that happened. The replacement
+/// path had no such guard: void the sale, and `create_faktur_pengganti` still issued
+/// a revision — a DJP-visible replacement invoice for a sale the shop has voided, with
+/// the counter advancing. The UPDATE also carried no status predicate, so a sale
+/// voided between the read and the write kept the same window the stamp closes.
+#[test]
+fn a_voided_sale_cannot_receive_a_faktur_pengganti() {
+    let conn = in_memory_db_with_schema();
+    let store = Store::new(&conn);
+
+    conn.execute(
+        "INSERT INTO sales (id, store_id) VALUES ('sale-void', 'loc-1')",
+        [],
+    )
+    .unwrap();
+    store
+        .stamp_faktur_pajak("sale-void", "2600000000456", Some("01"))
+        .unwrap();
+
+    conn.execute(
+        "UPDATE sales SET status = 'voided' WHERE id = 'sale-void'",
+        [],
+    )
+    .unwrap();
+
+    let refused = store.create_faktur_pengganti("sale-void").unwrap_err();
+    match &refused {
+        CoreError::Validation { field, message } => {
+            assert_eq!(&field[..], "faktur_pajak");
+            assert!(
+                message.contains("voided"),
+                "the refusal must name the sale status, got: {message}"
+            );
+        }
+        other => panic!("expected a Validation refusal, got {other:?}"),
+    }
+
+    let current = store.get_faktur_pajak("sale-void").unwrap().unwrap();
+    assert_eq!(current.status, "00", "no replacement may have been issued");
+}

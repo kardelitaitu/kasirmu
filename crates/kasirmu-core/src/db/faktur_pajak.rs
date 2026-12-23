@@ -305,16 +305,21 @@ impl crate::db::Store<'_> {
     pub fn create_faktur_pengganti(&self, sale_id: &str) -> Result<FakturPajakInfo, CoreError> {
         let tx = self.conn.unchecked_transaction()?;
 
-        let row: Option<(Option<String>, String, String)> = tx
+        // EFAKTUR-PENGGANTI-IGNORES-SALE-STATUS-01: the sale's own status is read too.
+        // A pengganti revises a DJP-visible invoice for a sale that happened, so it takes
+        // the same `completed` guard the stamp does — a voided sale must not produce a
+        // replacement invoice, nor advance the counter.
+        let row: Option<(Option<String>, String, String, String)> = tx
             .query_row(
-                "SELECT faktur_pajak_nsfp, faktur_pajak_kode_transaksi, faktur_pajak_status
+                "SELECT faktur_pajak_nsfp, faktur_pajak_kode_transaksi, faktur_pajak_status,
+                        status
                  FROM sales WHERE id = ?1",
                 params![sale_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
 
-        let Some((maybe_nsfp, kode_transaksi, status_str)) = row else {
+        let Some((maybe_nsfp, kode_transaksi, status_str, sale_status)) = row else {
             return Err(CoreError::NotFound {
                 entity: "sale",
                 id: sale_id.to_string(),
@@ -329,6 +334,16 @@ impl crate::db::Store<'_> {
                 ),
             });
         };
+
+        if sale_status != SaleStatus::Completed.as_stored_str() {
+            return Err(CoreError::Validation {
+                field: "faktur_pajak",
+                message: format!(
+                    "cannot create faktur pengganti for sale '{sale_id}': sale status is \
+                     '{sale_status}', not 'completed'"
+                ),
+            });
+        }
 
         if nsfp.trim().is_empty() {
             return Err(CoreError::Validation {
@@ -356,12 +371,26 @@ impl crate::db::Store<'_> {
         let new_status = current_status + 1;
         let new_status_str = format!("{new_status:02}");
 
-        tx.execute(
+        // The status predicate rides the write as well as the read: a sale voided
+        // between the SELECT and here must not receive the revision.
+        let changed = tx.execute(
             "UPDATE sales
              SET faktur_pajak_status = ?1
-             WHERE id = ?2",
-            params![new_status_str, sale_id],
+             WHERE id = ?2 AND status = ?3",
+            params![
+                new_status_str,
+                sale_id,
+                SaleStatus::Completed.as_stored_str()
+            ],
         )?;
+        if changed != 1 {
+            return Err(CoreError::Validation {
+                field: "faktur_pajak",
+                message: format!(
+                    "cannot create faktur pengganti for sale '{sale_id}': it is no longer completed"
+                ),
+            });
+        }
 
         tx.commit()?;
 
