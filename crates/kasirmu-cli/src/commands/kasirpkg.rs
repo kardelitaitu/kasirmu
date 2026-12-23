@@ -450,13 +450,39 @@ fn require_migrated_store(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Outcome counters of one import run.
+///
+/// `records_written` counts rows the transaction actually INSERTED or UPDATED;
+/// `sales_skipped` counts package sales that already existed in the target and
+/// were left untouched (the sales arm never updates an existing sale). A
+/// skipped sale used to be incremented into the written total too, so a
+/// re-import reported "62 records written" while writing zero rows
+/// (CLI-IMPORT-SKIPPED-SALES-COUNT-01).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ImportSummary {
+    /// Rows actually inserted or updated by this import.
+    pub(crate) records_written: i64,
+    /// Package sales skipped because the target already carried that id.
+    pub(crate) sales_skipped: i64,
+}
+
+impl ImportSummary {
+    /// The sentence printed after a committed import.
+    pub(crate) fn completion_line(&self) -> String {
+        format!(
+            "import complete — {} records written.",
+            self.records_written
+        )
+    }
+}
+
 /// Import data from an encrypted .kasirpkg file.
 pub(crate) fn run_import_kasirpkg(
     conn: &Connection,
     input: &str,
     password: &str,
     dry_run: bool,
-) -> Result<()> {
+) -> Result<ImportSummary> {
     use kasirmu_core::kasirpkg::import_kasirpkg;
 
     eprintln!("reading {input}...");
@@ -501,7 +527,7 @@ pub(crate) fn run_import_kasirpkg(
 
     if dry_run {
         println!("Dry-run mode — no data written.");
-        return Ok(());
+        return Ok(ImportSummary::default());
     }
 
     // Write data to the database inside a single transaction.
@@ -551,6 +577,9 @@ pub(crate) fn run_import_kasirpkg(
     // the built-in zero-grant `role-custom` preset. Reported after the commit,
     // like the uncategorised products above.
     let mut roles_substituted: Vec<(String, String)> = Vec::new();
+    // CLI-IMPORT-SKIPPED-SALES-COUNT-01: existing sales skipped by the probe,
+    // kept out of the written total and reported after the commit.
+    let mut sales_skipped_total = 0i64;
 
     // ══ O-M49: one prepared upsert per row, not probe-then-write ═══════
     //
@@ -768,6 +797,7 @@ pub(crate) fn run_import_kasirpkg(
         // DO UPDATE. Removing this probe is a change to `kasirmu-core`'s API,
         // not to this file.
         let mut exists = tx.prepare_cached("SELECT 1 FROM sales WHERE id = ?1")?;
+        let mut sales_skipped = 0i64;
         let existing_tax_rates: std::collections::HashSet<String> = {
             let mut stmt = tx.prepare_cached("SELECT id FROM tax_rates")?;
             let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
@@ -784,7 +814,14 @@ pub(crate) fn run_import_kasirpkg(
         };
         for (row, val) in sales.into_iter().enumerate() {
             let mut sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
-            if !exists.exists(rusqlite::params![sale.id])? {
+            if exists.exists(rusqlite::params![sale.id])? {
+                // The sales arm is probe-and-skip by design: an existing sale
+                // is never updated and no line is written. Count it as
+                // skipped, never as a written record.
+                sales_skipped += 1;
+                continue;
+            }
+            {
                 if sale
                     .customer_id
                     .as_ref()
@@ -818,6 +855,7 @@ pub(crate) fn run_import_kasirpkg(
             }
             total.set(total.get() + 1);
         }
+        sales_skipped_total = sales_skipped;
     }
 
     // ── Users ───────────────────────────────────────────────────
@@ -982,8 +1020,17 @@ pub(crate) fn run_import_kasirpkg(
             "  {settings_skipped} settings row(s) skipped: secrets, device-bound ids \n             (machine_id, sync_terminal_id, local_api.secret, license.*, \n             gateway keys) and lifecycle-manager keys (local_api.*, lan_server.*) \n             never travel in a portable package (MED-2 / ingest policy)."
         );
     }
-    eprintln!("import complete — {} records written.", total.get());
-    Ok(())
+    if sales_skipped_total > 0 {
+        eprintln!(
+            "  {sales_skipped_total} sale(s) already present in this store and left untouched (an existing sale is never updated by an import; it is not counted as written)."
+        );
+    }
+    let summary = ImportSummary {
+        records_written: total.get(),
+        sales_skipped: sales_skipped_total,
+    };
+    eprintln!("{}", summary.completion_line());
+    Ok(summary)
 }
 
 #[cfg(test)]

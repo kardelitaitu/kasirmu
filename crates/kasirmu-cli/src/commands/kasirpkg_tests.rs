@@ -2199,3 +2199,78 @@ fn kasirpkg_import_nulls_a_sale_customer_the_target_store_lacks() {
         "the dangling customer_id must be nulled, got {customer:?}"
     );
 }
+
+// ── CLI-IMPORT-SKIPPED-SALES-COUNT-01: a re-import of an existing sale is
+//    skipped by the `SELECT 1 FROM sales WHERE id = ?` probe (existing sales
+//    are never updated), yet the summary still incremented `total` for it, so
+//    importing an all-existing 62-sale package printed "62 records written"
+//    while writing zero rows. The completion counter must not claim a skip.
+#[test]
+fn kasirpkg_import_counts_a_skipped_existing_sale_as_skipped_not_written() {
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-reimport".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        line_count: 0,
+        currency: usd,
+        payment_method: None,
+        tendered_minor: None,
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: Vec::new(),
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+
+    let first = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("first import of a new sale must succeed");
+    assert_eq!(first.records_written, 1, "the first import writes the sale");
+    assert_eq!(
+        first.sales_skipped, 0,
+        "nothing is skipped on the first import"
+    );
+
+    let second = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("re-import of an existing sale must succeed");
+    assert_eq!(
+        second.records_written, 0,
+        "a skipped existing sale must not be counted as a written record"
+    );
+    assert_eq!(
+        second.sales_skipped, 1,
+        "the skipped existing sale must be reported as skipped"
+    );
+    let sales: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sales WHERE id = 'sale-reimport'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sales, 1, "a re-import must not duplicate the sale");
+}

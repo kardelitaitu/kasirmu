@@ -281,7 +281,7 @@ pub fn run() -> Result<()> {
             input,
             password,
             dry_run,
-        } => run_import_kasirpkg(&conn, &input, &password, dry_run),
+        } => run_import_kasirpkg(&conn, &input, &password, dry_run).map(|_| ()),
         Command::SeedDemo(args) => run_seed_demo(&conn, &args),
         Command::CredentialDeltas(args) => run_credential_deltas(&conn, &args),
         Command::StockVariance(args) => run_stock_variance(&conn, &args),
