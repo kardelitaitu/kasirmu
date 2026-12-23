@@ -7597,3 +7597,11 @@ found its sibling: `create_faktur_pengganti` never looked at the sale's status, 
 could be handed a replacement DJP invoice and the counter advanced. Same class as
 `SETTLE-CREDIT-MOBILE-FORK-01` one layer up — a guard added to one writer and not to the other
 writer of the same column. Commit `9cd134118`; core 3850.
+
+## 2026-12-23 — round 11: skipped existing sales counted as written
+
+`CLI-IMPORT-SKIPPED-SALES-COUNT-01`. An import skips sales whose id already exists, but still incremented the
+written total: re-importing 62 sales printed "62 records written" with zero rows written. `run_import_kasirpkg`
+now returns `ImportSummary { records_written, sales_skipped }`; the skip branch counts and continues, and the
+post-commit stderr names the skipped sales. Test `kasirpkg_import_counts_a_skipped_existing_sale_as_skipped_not_written`;
+CLI lib 215. Commit `f2bc4d924`.

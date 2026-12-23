@@ -10120,3 +10120,20 @@ Evidence: `a_voided_sale_cannot_receive_a_faktur_pengganti` (stamp while complet
 pengganti) — red before the fix (`Ok`), refuses after, status stays `00`. faktur_pajak family
 **15 passed**, core **3850 passed**.
 
+
+## `CLI-IMPORT-SKIPPED-SALES-COUNT-01` — a re-import reported skipped existing sales as "records written" (FIXED 2026-12-23 `f2bc4d924`)
+
+**Defect.** The sales import arm probes `SELECT 1 FROM sales WHERE id = ?1` and never updates an existing sale,
+yet it incremented the shared `total` counter for every package row, skipped or written. Re-importing a 62-sale
+package into a store that already had all 62 rows printed `import complete — 62 records written.` while writing
+zero rows.
+
+**Fix.** `run_import_kasirpkg` now returns a public-to-crate `ImportSummary { records_written, sales_skipped }`,
+the existing-sale shortcut `continue`s after incrementing `sales_skipped`, and the post-commit report prints
+`  N sale(s) already present in this store and left untouched (an existing sale is never updated by an import; it is not counted as written).`
+before the completion line. `commands::run` discards the summary with `.map(|_| ())`.
+
+**Proof.** `kasirpkg_import_counts_a_skipped_existing_sale_as_skipped_not_written` (`kasirpkg_tests.rs`): first
+import `records_written == 1, sales_skipped == 0`; second `records_written == 0, sales_skipped == 1`, still one
+sale row. CLI lib 215 passed; clippy `-D warnings` clean; binary probe: fresh target `62 records written`, second
+run `0 records written` plus the 62-sale skip note.
