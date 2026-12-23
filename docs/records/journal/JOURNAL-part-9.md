@@ -7539,3 +7539,17 @@ RESTRICT fired at all.
 ## 2026-12-23 — round 10 (cont.): sale customer_id FK on import
 
 `CLI-IMPORT-SALE-CUSTOMER-FK-01`. `sales.customer_id` references `customers(id)`; a `--types sales` package whose sale names a customer imported into a store without it died `FOREIGN KEY constraint failed`. The sales arm now nulls a customer_id the target lacks and reports the count after commit. Initially `sale.customer_id.take()` nulled the FK even when the customer existed — caught by the existing customers-before-sales test; the fix checks membership before clearing. Test `kasirpkg_import_nulls_a_sale_customer_the_target_store_lacks` (RED before, GREEN after); CLI lib 213 passed. Commit `6c2081959`.
+
+## 2026-12-23 — round 84: the tablet never got the settlement fix
+
+`SETTLE-CREDIT-MOBILE-FORK-01`. The bridge fixed the credit settlement (refuse unknown sale,
+refuse a cash sale, keep the first timestamp on replay). The mobile shell kept its own copy of
+the OLD statement, so the tablet answered "settled" to all three and rewrote the settlement time
+on every replay — in `+00:00` nanosecond format while the rest of the schema uses `Z`/millis.
+The command now calls the shared function. Three reds through the command, mutation-checked on
+the replay case. Mobile 815, bridge 1647. Commits `ff2320f4c` (fix) and `59d36908c` (the tests,
+swept by another session's pathspec commit).
+
+Lesson, the same one as round 84's cousins: a duplicated money rule is a defect waiting for a
+fix that lands in one twin only. The survey that finds these is `grep -rn "UPDATE payments"`
+across shells — two hits, one statement, was the whole find.
