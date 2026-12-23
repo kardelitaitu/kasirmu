@@ -602,3 +602,52 @@ fn seed_restaurant_marks_its_menu_items_as_restaurant_products() {
         "the retail slice must stay retail"
     );
 }
+
+// ── CLI-SEED-CUSTOMER-SPEND-01: `seed_retail` links 40% of its sales to a
+//    demo customer (and always to a completed or pending status), but never
+//    accrued the completed sale totals into `customers.total_spent_minor`.
+//    `kasir customer get` then printed `Spent: 0 IDR` for a customer who had
+//    attributed completed sales — the column the CRM/loyalty lanes read.
+
+#[test]
+fn seed_demo_records_customer_lifetime_spend_from_completed_sales() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("customer-spend.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    run_seed_demo(&conn, &args).expect("the retail demo seeder must succeed");
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.id,
+                    COALESCE((SELECT SUM(s.total_minor) FROM sales s
+                              WHERE s.customer_id = c.id AND s.status = 'completed'), 0),
+                    c.total_spent_minor
+             FROM customers c",
+        )
+        .unwrap();
+    let rows: Vec<(String, i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert!(!rows.is_empty(), "the seeder must create demo customers");
+    let mut attributed = 0i64;
+    for (id, expected, stored) in &rows {
+        attributed += expected;
+        assert_eq!(
+            stored, expected,
+            "customer {id} total_spent_minor must equal the completed sales attributed to it"
+        );
+    }
+    assert!(
+        attributed > 0,
+        "the one-day demo seed must attribute at least one completed sale to a customer"
+    );
+}

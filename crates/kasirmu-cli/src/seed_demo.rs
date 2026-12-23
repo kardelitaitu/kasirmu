@@ -696,6 +696,22 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
     }
     eprintln!("  ✅ {total_sales} sales over {days} days");
 
+    // CLI-SEED-CUSTOMER-SPEND-01: the seeded sales carry `customer_id` on
+    // ~40% of rows, but nothing ever accrued a completed sale into the
+    // customer's `total_spent_minor` (the sale lifecycle does that through
+    // `Store::accrue_lifetime_spend_in_tx`, which the bulk INSERT loop
+    // bypasses). `kasir customer get` then printed `Spent: 0 IDR` for a demo
+    // customer with attributed completed sales. Derive the column from the
+    // rows this seeder just wrote: it is the whole demo store's completed
+    // attribution, so a re-run recomputes the same total instead of doubling.
+    tx.execute(
+        "UPDATE customers
+         SET total_spent_minor = COALESCE(
+             (SELECT SUM(s.total_minor) FROM sales s
+              WHERE s.customer_id = customers.id AND s.status = 'completed'), 0)",
+        [],
+    )?;
+
     tx.commit()?;
     Ok(())
 }
