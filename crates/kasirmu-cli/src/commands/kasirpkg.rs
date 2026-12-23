@@ -806,7 +806,15 @@ pub(crate) fn run_import_kasirpkg(
                 // `store.create_sale` opened a nested transaction on the
                 // same connection ("cannot start a transaction within a
                 // transaction") and rolled the whole import back.
-                store.create_sale_in_tx(&tx, &sale)?;
+                // The row goes through the same money validators every settlement
+                // door uses, so a package whose sale carries an incoherent
+                // tender-currency triple is refused here rather than poisoning this
+                // store's base-currency reports. Name the sale: a bare field name
+                // would not tell the operator which row of a multi-thousand-sale
+                // package to repair.
+                store
+                    .create_sale_in_tx(&tx, &sale)
+                    .map_err(|e| anyhow::anyhow!("importing sale {}: {e}", sale.id))?;
             }
             total.set(total.get() + 1);
         }

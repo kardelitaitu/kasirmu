@@ -192,6 +192,68 @@ fn kasirpkg_export_still_carries_ordinary_settings() {
 
 // ── ingress: `kasir import` ────────────────────────────────────────
 
+/// The package import runs the settlement validators, so a sale whose
+/// tender-currency triple is incoherent is refused — and the refusal names the
+/// SALE, not only the field, because that is the row an operator has to repair.
+///
+/// Standing: fail closed on money. A pre-2026-12-23 package (or another tool's
+/// export) that carries such a triple will not import until it is fixed; that is
+/// the intended trade against importing a wrong base amount into month-end sums.
+#[test]
+fn kasirpkg_import_refuses_a_sale_with_an_incoherent_tender_triple() {
+    let conn = import_target_db();
+    let usd: kasirmu_core::Currency = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-incoherent".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        line_count: 0,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(100),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: Vec::new(),
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: Some("EUR".into()),
+        base_total_minor: Some(1),
+        tender_rate_millionths: Some(1_000_000),
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("an incoherent tender triple must refuse the import");
+    let message = format!("{err:#}");
+    assert!(
+        message.contains("sale-incoherent") && message.contains("base_total_minor"),
+        "the refusal must name the sale and the field: got {message}"
+    );
+    let imported: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(imported, 0, "the refused sale must not be half-written");
+}
+
 #[test]
 fn kasirpkg_import_leaves_install_secrets_byte_identical() {
     // The half people forget. An older package still carries the source
