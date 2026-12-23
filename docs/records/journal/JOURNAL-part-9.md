@@ -8557,3 +8557,36 @@ refused to invent a `currency` field on a struct that lacked one.
 `PAYABLE-CROSS-CURRENCY-TOTAL-01` closed. Same shape as `RECEIVABLE-CROSS-CURRENCY-TOTAL-01`: one
 `i64`, no currency grouping, tests only. Worth noting the pattern for the register — a defect family
 should be swept on BOTH sides of the ledger at once, because the pairs are written from one template.
+
+---
+
+## 2026-12-24 — TDD round: workspaces_lifecycle.rs quota enforcement
+
+**Problem:** The `workspaces_lifecycle.rs` module (473 lines) had **zero test coverage** for its workspace instance lifecycle operations. This module contains critical subscription-quota enforcement (`enforce_instance_quota`), instance creation with validation (`create_workspace_instance_with_purpose`), access tracking (`touch_instance_access`), and quota-driven auto-suspend/restore helpers (`auto_recover_instances`, `suspend_surplus_instances`). None of these were tested.
+
+**Solution:** Created comprehensive test suite in `workspaces_lifecycle_tests.rs` (29 tests) covering:
+- Quota enforcement: type allowlist checks, POS register limits, KDS screen limits
+- Instance creation: all validation paths (empty id, type_key, store_id, name, purpose_key), FK constraint handling, duplicate detection, success path
+- Access tracking: `touch_instance_access` timestamp updates
+- Auto-recovery: restores suspended instances on tier upgrade (unlimited tier, limit-bounded, at-limit no-op)
+- Auto-suspend: suspends surplus instances on downgrade (excess count, least-recently-used ordering, at-limit no-op, unlimited no-op)
+- Archive: status transition and not-found handling
+- Update: partial updates (name only, description+colour, COALESCE semantics)
+
+Added test module wire-up to `workspaces_lifecycle.rs` for proper test discovery.
+
+**Commits:**
+- New file: `crates/kasirmu-core/src/db/workspaces_lifecycle_tests.rs` (29 tests, ~700 lines)
+- Modified: `crates/kasirmu-core/src/db/workspaces_lifecycle.rs` (+4 lines: test module wire-up)
+- Modified: `docs/records/journal/JOURNAL-part-9.md` (+journal entry)
+
+**Test counts:**
+- New tests: 29 (all in `db::workspaces::workspaces_lifecycle::tests`)
+- `cargo test -p kasirmu-core --lib db::workspaces::workspaces_lifecycle::tests` → 29 passed, 0 failed, 0 ignored
+- All tests use in-memory SQLite with migrations run
+- Each test seeds its own location to satisfy FK constraints
+
+**Remaining risks / follow-ups:**
+- Quota enforcement depends on `count_active_pos_instances`, `count_active_warehouse_instances`, `count_active_kds_instances` — these counting functions are not directly tested here (they're in separate modules)
+- The payload-widened KDS limit logic (C3.2 bundle case) is complex and could use dedicated tests
+- `persist_over_quota_markers` is called by archive/suspend but not tested in isolation
