@@ -3863,7 +3863,7 @@ impl Store {
         # A PRAGMA is not a data write, and `truncate` is that pragma's mode
         # argument rather than the DDL keyword WRITE_WORDS matches. Graded as a
         # write it produced one of the 25 doors the rest widening surfaced -
-        # crates/kasirmu-cli/src/commands/backup.rs:82 fn run_restore - and an
+        # crates/kasirmu-cli/src/commands/backup.rs:125 fn run_restore - and an
         # atomicity gap where rusqlite runs the statement on the connection, so
         # no transaction the caller could hold open changes what it does.
         want(
