@@ -11123,3 +11123,24 @@ customer `Dewi` USD; after setting `currency.default=IDR` -> `Budi|IDR` and `cus
 customers) as IDR but never writes `currency.default`; on such a store a CLI-created customer still falls
 back to USD (bridge settings UI shows IDR via its own fallback). `crates/kasirmu-bridge/src/data.rs:901`
 customers import arm still hardcodes `0, 0, 'USD'` (Crm twin; the CLI twin was fixed in `30208ee67`).
+
+## `SYNC-ENVELOPE-DEFAULTS-01` — REFUTED (pinned `185655fd7`)
+
+The audit named "`#[serde(default)]` on the envelope's money/identity fields" as the remaining
+serialization gap. Measured against the code, three defences already cover it, and each is now
+stated:
+
+- `RefundLinePayload.qty` defaults to 0, but the refund arm refuses any line whose qty is not
+  positive BEFORE writing the refund or the stock credit
+  (`platform/sync/src/queue/appliers.rs:687-693`). Pinned by
+  `a_refund_line_that_omits_qty_is_refused_not_applied_as_zero_units`, and the pin is real: with
+  the guard disabled the payload applies, which is what the test catches.
+- `RefundPayload.currency` defaults to `""`, and the arm requires it to EQUAL the sale's currency
+  (`appliers.rs:646-651`) — an empty string can never match.
+- The sale-line `qty` default that started this thread is already gone: `SaleLinePayload.qty` is
+  required by design, with its own named test.
+
+Not refuted, recorded as a policy question instead: a payload may carry `total_minor: 0` with
+non-empty `lines`, and a zero-money refund still credits units. That is legitimate for a free item,
+so it is not a guard — bounding it needs a ruling on whether a stock-only refund is allowed.
+
