@@ -33,7 +33,7 @@ WHAT IT GRADES, AND WHAT IT REFUSES TO GUESS
     evidence, and borrowing a neighbour then recovers the WRONG symbol. That
     exact failure was measured twice before the gate existed:
     `main.rs:630` ("the field is `db`") picked up `db_kind` from the next line,
-    and `mobile/lib.rs:1331` picked up a fiscal command from the line below;
+    and `apps/mobile-tauri/src/lib.rs` picked up a fiscal command from the line below;
     both citations were correct.
 
     A citation that is deliberately wrong — a "Repaired:" note quoting what a
@@ -326,7 +326,7 @@ def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
             # backticked token at all. Without this gate the neighbour recovers
             # the WRONG symbol: `apps/cloud-server/src/main.rs:630` ("the field
             # is `db`") picked up `db_kind` from the next line and was reported
-            # SYMBOL-GONE, and `mobile/lib.rs:1331` picked up a fiscal command
+            # SYMBOL-GONE, and `apps/mobile-tauri/src/lib.rs` picked up a fiscal command
             # from the line below. Both citations were exactly right. A line that
             # already names something is its own evidence; only a line that names
             # nothing may borrow from a neighbour.
@@ -343,8 +343,8 @@ def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
             verdict, hit = _grade_anchors(tlines, search, n)
             if verdict == "DRIFTED" and len(CITE.findall(line)) > 1:
                 # The near hit came from a name this same rule REMOVED, i.e. a
-                # fragment of another coordinate on the line: `state.rs:279`
-                # contributed "state" to a citation of kasirmu-api lib.rs:302-393.
+                # fragment of another coordinate on the line: `apps/desktop-tauri/src/state.rs`
+                # contributed "state" to a citation of the kasirmu-api crate's own lib.rs.
                 # An accusation built on a fragment the line does not really offer
                 # is not evidence. Grade the citation as unanchored instead.
                 lax = anchors_on(line, full, strip_other=False)
