@@ -10035,3 +10035,44 @@ error match (after the FOREIGNKEY arm) that rolls the transaction back and retur
 `cd570eaf2`) settles a 350-minor cart through `complete_sale_scoped` twice — `base_total = 1` at a 1:1
 rate is refused naming `base_total_minor`, `base_total = 350` settles. The bridge pos suite is
 `70 passed` after the gate, so no existing checkout flow relied on an inconsistent triple.
+
+## `HARDWARE-READ-FAILOPEN-01` — a failed profile read seeded boot from the superseded file (FIXED `e5723fb64`)
+
+`platform/startup/src/hardware.rs::load_profile` read `hardware_profiles.profile_json` with
+`.ok()`, collapsing a FAILED query (missing table, schema mismatch, locked or corrupt DB) into
+the ABSENT case. The absent case is a first run and legitimately falls through to
+`terminal_profiles/<id>.json`; a failed read is not, so one broken query had boot register the
+file's devices — a profile the row exists to supersede. The bridge's twin was already fixed for
+exactly this shape (`SETTINGS-HW-PROFILE-READ-FAILOPEN-01`), which is what makes the two halves
+disagree: the screen propagates the failure, boot silently rescued it from the file.
+
+Fix: `.optional()` distinguishes no-row from read-error; a read failure logs `error!` and
+registers nothing. The unparsable-row behaviour is unchanged and still pinned by
+`an_unparsable_database_row_falls_back_instead_of_failing_startup`.
+
+Evidence: `a_failed_row_read_does_not_resurrect_the_profile_file` (no `hardware_profiles`
+table + a valid file) — mutation-checked, fails on the old `.ok()` shape. platform-startup
+**105 + 7 + 1 passed**.
+
+## `HARDWARE-CORRUPT-ROW-DIVERGES-FROM-SCREEN-01` — OPEN (needs a product ruling, no fix attempted)
+
+Still inconsistent after the fix above, deliberately: with a row that EXISTS but does not
+parse, boot reads the JSON file (`platform/startup/src/hardware.rs::load_profile`, pinned by
+`an_unparsable_database_row_falls_back_instead_of_failing_startup`), while the settings screen
+returns DEFAULTS and never consults the file (`crates/kasirmu-bridge/src/settings.rs`, pinned
+by `hw_db_row_wins_over_json_file` and the TODO-4e box-1 rule "once a row exists, the JSON file
+is never consulted").
+
+So a corrupt row means the operator sees defaults (no printer configured) while the terminal
+prints through the file's stale configuration. Both behaviours are individually reasoned and
+pinned; they cannot both be the read order. Two candidate rulings:
+
+1. **Salvage** — the screen also falls back to the file (shop keeps printing, UI becomes
+   truthful). Costs: the screen shows a configuration the row does not hold, and the
+   "row is authoritative" rule is retired.
+2. **Defaults** — boot stops reading the file for a present-but-corrupt row (UI and boot agree
+   on defaults). Costs: a shop with a corrupt row stops printing until someone re-saves.
+
+Neither is chosen here: it changes what a trading shop's hardware does on a corrupt row, which
+is an owner decision, in the same class as `TOP-PIN-01`.
+

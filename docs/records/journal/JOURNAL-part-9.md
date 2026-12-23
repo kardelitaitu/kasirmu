@@ -7560,3 +7560,20 @@ across shells — two hits, one statement, was the whole find.
 `CoreError::Db`; the CLI printed the raw storage error. `update_product` now maps `SQLITE_CONSTRAINT_UNIQUE` (2067)
 to `Conflict { entity: "product", field: "sku or barcode" }`, matching the create path, rollback first. Test
 `update_product_maps_a_duplicate_barcode_to_conflict` RED→GREEN; core products_crud 7, CLI lib 213. Commit `98433b64d`.
+
+## 2026-12-23 — round 85: `.ok()` is not "no row"
+
+`HARDWARE-READ-FAILOPEN-01`. Startup read the hardware profile with `.ok()`, so a failed query
+looked like a first run and boot re-seeded from the JSON file the row supersedes — the same
+fail-open the bridge had already fixed for the settings screen. `.optional()` now separates the
+two, and a failed read registers nothing. Mutation-checked; platform-startup 105/7/1 green.
+Commit `e5723fb64`.
+
+Filed open, deliberately: `HARDWARE-CORRUPT-ROW-DIVERGES-FROM-SCREEN-01` — with a present but
+unparsable row, boot uses the file and the screen shows defaults. Two pinned, reasoned
+behaviours; only one can be the read order. That is an owner ruling, not mine to pick.
+
+Also refuted this round, worth recording: I diffed the four copies of the
+"ensure a global assignment exists" INSERT (`bridge/data.rs`, `cli/kasirpkg.rs`,
+`core/db/profile/user.rs`) expecting a forked ON CONFLICT clause — all three are byte-identical
+today. The duplication is a maintenance risk, not a live defect.
