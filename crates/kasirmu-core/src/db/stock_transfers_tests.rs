@@ -56,6 +56,44 @@ fn seed_inventory(conn: &Connection, sku: &str, qty: i64) {
     .unwrap();
 }
 
+/// The two doors to one quantity disagree on WHERE the sign is refused.
+/// `send_transfer` validates `qty > 0` in Rust and answers
+/// `Validation { field: "qty" }`; `add_transfer_line` validates nothing and the
+/// schema's `CHECK (qty > 0)` is what stops it, so the caller receives
+/// `Db(SqliteFailure { ConstraintViolation, 275, "CHECK constraint failed: qty > 0" })`.
+/// The row is safe — the schema did its job — but a keypad slip reaches the operator
+/// as an internal database error instead of a field error, and the message names the
+/// SQL constraint rather than the quantity. Measured before the fix: qty 0 and −3 both
+/// produced that Db error. Validation at entry is the house rule
+/// (`sales_checkout.rs`: "sale line quantity must be positive",
+/// `product_bundles.rs`: "bundle item quantity must be positive").
+#[test]
+fn add_transfer_line_refuses_a_non_positive_quantity() {
+    let conn = fresh();
+    seed_user(&conn, "user-1");
+    seed_product(&conn, "SKU-001", "Widget");
+    seed_inventory(&conn, "SKU-001", 100);
+    let lines = vec![make_line("SKU-001", "Widget", 10)];
+    let t = store(&conn)
+        .create_transfer(None, None, None, None, "", "user-1", &lines)
+        .unwrap();
+
+    for bad in [0, -3] {
+        let err = store(&conn)
+            .add_transfer_line(&t.id, "SKU-001", "Widget", bad)
+            .unwrap_err();
+        match err {
+            CoreError::Validation { field, .. } => assert_eq!(field, "qty", "qty {bad}"),
+            other => panic!("qty {bad}: expected Validation{{field: qty}}, got {other:?}"),
+        }
+    }
+
+    // Nothing was stored: the draft still holds exactly the line it was created with.
+    let stored = store(&conn).get_transfer_lines(&t.id).unwrap();
+    assert_eq!(stored.len(), 1, "a refused line must not be persisted");
+    assert_eq!(stored[0].qty, 10);
+}
+
 fn make_line(sku: &str, product_name: &str, qty: i64) -> StockTransferLine {
     StockTransferLine {
         id: String::new(),
