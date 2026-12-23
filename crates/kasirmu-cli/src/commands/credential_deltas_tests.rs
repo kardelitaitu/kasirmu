@@ -1096,3 +1096,17 @@ fn a_near_name_is_reported_bucketed_and_never_deleted_while_its_exact_twin_is() 
         "the near-name SURVIVES the purge: reports wide, deletes narrow"
     );
 }
+
+// ── CLI-HELP-LEGACY-OZ-NAME-01: the operator-facing help still named the
+//    retired `oz` binary for `credential-deltas` and `rekey`.
+#[test]
+fn operator_help_names_the_kasir_binary_not_oz() {
+    assert!(
+        HELP_BYTES_NOT_CONTENT.contains("kasir credential-deltas --db <copy.db>"),
+        "the credential-deltas help must name the shipped `kasir` binary"
+    );
+    assert!(
+        !HELP_BYTES_NOT_CONTENT.contains("oz credential-deltas"),
+        "the help must not point at a binary that is not built"
+    );
+}

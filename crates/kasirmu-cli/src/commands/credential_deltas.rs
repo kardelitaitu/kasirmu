@@ -129,7 +129,7 @@ pub(crate) const HELP_BYTES_NOT_CONTENT: &str = concat!(
     "report. A clean close checkpoints the sidecars away, so their absence afterwards is NOT\n",
     "evidence the file was untouched. And --db defaults to var/kasir.db relative to the working directory,\n",
     "where opening a MISSING path creates one. Take a copy first and run the census on the copy:\n",
-    "kasir backup --output <copy.db>, then oz credential-deltas --db <copy.db>. Do not do this to a\n",
+    "kasir backup --output <copy.db>, then kasir credential-deltas --db <copy.db>. Do not do this to a\n",
     "live store."
 );
 

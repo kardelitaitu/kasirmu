@@ -144,7 +144,7 @@ pub(crate) const BYTES_NOT_CONTENT: &str = concat!(
     "--db defaults to var/kasir.db relative to the working directory, where opening a MISSING path\n",
     "creates\n",
     "one — which is why this command refuses a path it would have to create. Take a copy first:\n",
-    "kasir backup --output <copy.db>, then oz rekey --db <copy.db>."
+    "kasir backup --output <copy.db>, then kasir rekey --db <copy.db>."
 );
 
 /// Why a rotation is refused on a non-durable keychain, stated before it is.
@@ -844,7 +844,7 @@ pub(crate) fn run_rekey(conn: &Connection, args: &RekeyArgs) -> Result<()> {
             "an install key was already installed in this process before the rotation began, so \
              a sweep would re-encrypt under the wrong key. This is a programming error, not a \
              store problem. Nothing was swept; both keys are in the keychain and every row still \
-             reads. Run `oz rekey --confirm` as its own command."
+             reads. Run `kasir rekey --confirm` as its own command."
         );
     }
     if let Some(outgoing) = rotation.outgoing
@@ -877,7 +877,7 @@ pub(crate) fn run_rekey(conn: &Connection, args: &RekeyArgs) -> Result<()> {
         println!(
             "  {} row(s) were already unreadable under EVERY candidate key before this ran and \
              were left byte-identical. Retiring the outgoing key does not make them worse — they \
-             were already unopenable — but they are still unopenable now. Use `oz \
+             were already unopenable — but they are still unopenable now. Use `kasir \
              credential-deltas` to see them by key name.",
             outcome.swept.unreadable
         );
