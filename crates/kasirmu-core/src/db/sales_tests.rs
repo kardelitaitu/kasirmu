@@ -6361,3 +6361,41 @@ fn hold_cart_refuses_a_negative_header_or_a_bad_currency() {
         .expect("a well-formed hold is accepted");
     assert_eq!(s.list_held_carts().unwrap().len(), 1);
 }
+
+/// PROMO-DISCOUNTS-TIP-AND-SERVICE-01: `compute_sale_tax_for_location` adds tip and
+/// service to `sale.total` BEFORE `compute_checkout_promotions` runs, and the engine
+/// reads `sale.total` as its base (`promotion_engine.rs:87,140,234`). So a "10% off"
+/// promotion discounted the tip the customer chose — the staff were shorted by the
+/// same percentage — and `min_order_minor` could be met by a total inflated by tip.
+/// A tip is not merchandise: promotions must price the goods only.
+#[test]
+fn promotions_do_not_discount_the_tip_or_the_service_charge() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product_with_stock(&conn, "TIP-SKU", 10);
+
+    let mut sale = make_single_line_sale("TIP-SKU", 1, 1000);
+    // The checkout order: `compute_sale_tax_for_location` has already added the tip
+    // to `sale.total` by the time promotions run.
+    sale.tip_minor = 500;
+    sale.total = crate::foundation::Money {
+        minor_units: 1500,
+        currency: sale.total.currency,
+    };
+    let promos = vec![checkout_promo("cp-tip", "percentage", 10)];
+    for p in &promos {
+        s.create_promotion(p).unwrap();
+    }
+    let apps = s
+        .compute_checkout_promotions(&mut sale, &["cp-tip".into()], chrono::Utc::now())
+        .unwrap();
+
+    assert_eq!(
+        apps[0].discount_minor, 100,
+        "10% of the 1000 goods total, not of the 1500 including the tip"
+    );
+    assert_eq!(
+        sale.total.minor_units, 1400,
+        "the customer pays 1000 - 100 + the 500 tip"
+    );
+}

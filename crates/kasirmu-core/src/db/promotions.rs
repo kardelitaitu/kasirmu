@@ -476,8 +476,23 @@ impl Store<'_> {
         };
         let category_of = |sku: &str| categories.get(sku).cloned().flatten();
 
+        // PROMO-DISCOUNTS-TIP-AND-SERVICE-01: the settlement order computes tax (and
+        // adds tip + service to `sale.total`) BEFORE this runs, while the engine reads
+        // `sale.total` as its base — so a "10% off" discounted the tip the customer
+        // chose and `min_order_minor` was met by a total inflated by it. Price the
+        // goods only: keep a running goods total, and leave the charges untouched.
+        let mut goods_total = sale
+            .total
+            .minor_units
+            .saturating_sub(sale.tip_minor.max(0))
+            .saturating_sub(sale.service_charge_minor.max(0));
+
         for promo in promos {
-            let discount_minor = crate::compute_discount(&promo, sale, now, category_of)?;
+            // The engine sees a sale whose total is the goods subtotal, never the
+            // collectible total that already carries the charges.
+            let mut goods_sale = sale.clone();
+            goods_sale.total.minor_units = goods_total;
+            let discount_minor = crate::compute_discount(&promo, &goods_sale, now, category_of)?;
 
             let remaining = sale
                 .total
@@ -491,6 +506,7 @@ impl Store<'_> {
                 minor_units: remaining,
                 currency: sale.total.currency,
             };
+            goods_total = goods_total.saturating_sub(discount_minor);
 
             applications.push(PromotionApplication {
                 id: uuid::Uuid::now_v7().to_string(),
