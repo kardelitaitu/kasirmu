@@ -11166,3 +11166,24 @@ Note on the same statement: the first attempt mapped `COALESCE` onto `category_i
 (`COALESCE(?6, ?11)`), which made a NULL category a timestamp and failed the FK; the pre-existing
 tests caught it in the same run — the reason the mirror's column order is worth keeping literal.
 
+## `SNAPSHOT-IMPORT-ROUNDING-MODE-POISONS-PULL-01` — one bad directive rolled back the whole pull (FIXED `a790ddf0a`)
+
+`tax_rates.rounding_mode` is constrained by
+`CHECK (rounding_mode IN ('', 'half_up', 'truncate'))` (`20260929_tax_rate_rounding_mode.sql:29`).
+The core mirror already skips a row outside that alphabet so the rest of the snapshot imports
+(`crates/kasirmu-core/src/sync_pull.rs::upsert_tax_rates`, "E1: a directive outside the statutory
+alphabet would fail the schema CHECK mid-pull"), but `platform/sync/src/lib.rs` wrote the value
+straight through. One such row — the shape a NEWER server shipping an extra rounding mode would
+produce — aborted the entire import transaction, leaving the branch with a stale catalog and the
+daemon retrying the same poison forever.
+
+Fix: the platform applier now skips out-of-alphabet rows, records them, and warns with the same
+reasoning the core mirror states; flattening to `''` is still refused, because that would round a
+statutory rate with the store preference.
+
+Red: `import_snapshot_skips_a_tax_rate_outside_the_rounding_alphabet` failed with
+`CHECK constraint failed: rounding_mode IN ('', 'half_up', 'truncate')` and imported 0 rows. Green:
+the usable rate lands, the unknown one is skipped, `imported == 1`.
+
+Verified: platform-sync **526 passed**.
+

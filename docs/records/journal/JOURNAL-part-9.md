@@ -7911,3 +7911,10 @@ columns, so `is_active: false` in a snapshot left the branch selling a retired S
 carry the same five. Platform-sync 525, `87c997e1c`. The failed first draft (COALESCE on the wrong
 params) failed sixteen tests immediately — the mirror's literal column order is what makes that kind
 of slip loud.
+
+## 2026-12-23 — round 114: one row that poisoned the pull
+
+`SNAPSHOT-IMPORT-ROUNDING-MODE-POISONS-PULL-01`. The core mirror skips an out-of-alphabet
+`rounding_mode`; the platform applier wrote it and let the schema CHECK abort the whole import. A
+newer server's extra rounding mode would freeze every branch's catalog behind an endlessly retried
+poison. Platform-sync 526, `a790ddf0a`.
