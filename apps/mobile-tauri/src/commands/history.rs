@@ -113,6 +113,13 @@ pub async fn get_sale(
         Some(s) => store.sale_statutory_number(&s.id)?,
         None => None,
     };
+    // REFUND-MODAL-NO-CUMULATIVE-CAP-01: the refund dialog needs the units already
+    // refunded per line; the bridge detail door carries them (history.rs), and this
+    // shell built its own detail by hand, so the field has to be read here too.
+    let refunded_qty_by_line = match &sale {
+        Some(s) => store.refunded_qty_by_sale_line(&s.id)?,
+        None => std::collections::BTreeMap::new(),
+    };
     drop(db);
     Ok(sale.map(|s| SaleDetail {
         id: s.id,
@@ -134,6 +141,7 @@ pub async fn get_sale(
         discount_label: s.discount_label,
         tip_minor: s.tip_minor,
         service_charge_minor: s.service_charge_minor,
+        refunded_qty_by_line,
     }))
 }
 
