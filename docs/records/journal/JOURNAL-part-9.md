@@ -7758,3 +7758,18 @@ Core 3862, clippy clean under 1.98.1, db 29027/29035.
 ## 2026-12-23 — round 14: demo customers accrue lifetime spend
 
 `CLI-SEED-CUSTOMER-SPEND-01`. `seed_retail` linked 40% of its sales to demo customers but never wrote `total_spent_minor`, so `customer get` printed `Spent: 0 IDR`. The slice now derives the column from the completed sales it just inserted. Test `seed_demo_records_customer_lifetime_spend_from_completed_sales` RED 0 vs 163000 -> GREEN; CLI lib 224 passed; binary probe `Spent: 41000 IDR`. Commit `a5b7c1bce`.
+
+## 2026-12-23 — round 98: money that left the shop with no local check on the figure
+
+`QRIS-CHARGE-AMOUNT-NEVER-COMPARED-TO-SALE-01`. The subagent's ranked list put this last (it is
+not a persisted ledger row) but reading it made it first: the UI sends a computed total, the door
+forwards it, and the cloud handler checks only `> 0` before passing it to Midtrans — I grepped the
+handler for `total_minor` and there is no sale figure in it at all. A dynamic QR for the wrong
+amount is money the customer actually pays.
+
+Fix: bind the charge to `sale.total_minor` and to IDR at the bridge door, before the network call;
+unit test covers exact, over, under, zero, negative and unknown-sale cases. Bridge 1650 passed,
+clippy clean, commit `cec4f4e53`.
+
+Deliberately not done: teaching the cloud endpoint to re-derive from its own sale row. That is a
+payment-surface contract change; the device-side guard already makes the wrong figure unreachable.

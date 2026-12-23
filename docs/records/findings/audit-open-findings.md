@@ -10582,3 +10582,37 @@ unrestorable backup.
 **Proof.** `kasirpkg_import_reconciles_a_line_count_that_disagrees_with_its_rows`: with the
 reconciliation disabled the assertion reads `left: 5, right: 1`; enabled it passes and the stored
 count equals the row count. `cargo test -p kasirmu-cli --lib kasirpkg` → 39 passed.
+
+## `QRIS-CHARGE-AMOUNT-NEVER-COMPARED-TO-SALE-01` — a dynamic QR for money nobody re-derived (FIXED `cec4f4e53`)
+
+The charge path carried an amount from the UI to the acquirer with nothing on either side of the
+wire comparing it to the sale it names:
+
+- The UI sends `effectiveTotalInCartCurrency` (`ui/src/features/sales/payment/useAutoQr.ts:132-137`)
+  — a figure the front-end computes, not one read back from the sale row.
+- `qris_auto_charge_scoped` forwarded it unchanged to `sync_client::qris_charge_on_server`
+  (`crates/kasirmu-bridge/src/qris_auto.rs`).
+- The cloud validates only positivity — `if amount_minor <= 0 { 400 }`
+  (`apps/cloud-server/src/payment_api.rs:224-228`) — and then hands it to Midtrans as the charge
+  amount (`:296`). Nothing compares it to any stored total.
+
+Measured scope: `grep -rn "total_minor" apps/cloud-server/src/payment_api.rs` returns NOTHING, so
+the server has no sale figure in this handler at all. A stale or recomputed UI total therefore
+raises a REAL dynamic QR for the wrong money, and the customer pays it — the only defect in this
+session's list where value leaves the shop without a local ledger entry that disagrees.
+
+Fix: `assert_charge_matches_the_sale` (`qris_auto.rs`) reads the sale through the store and refuses
+unless the requested amount equals `sale.total.minor_units` AND the sale is denominated in IDR;
+the door calls it before `qris_charge_on_server`, so a mismatch never reaches the network. The sale
+row exists before this call by construction — the UI charges with `saleResult.saleId`, i.e. after
+the local sale was created.
+
+Green: `a_charge_must_equal_the_sale_total` (`qris_auto_tests.rs`) — the sale's own total (25000)
+accepted; `20000`, `30000`, `0` and `-25000` each refused as a mismatch; an unknown sale refused as
+not found. (The 0/negative cases ALSO get a local refusal now, where before they relied on the
+cloud's 400.) Bridge **1650 passed**, clippy clean under the pin.
+
+Not patched, deliberately: the cloud endpoint could re-derive the amount from its own synced sale
+row. That is a server-contract change on a payment surface, and the local guard already makes the
+device incapable of charging a figure the sale does not state.
+
