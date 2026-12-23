@@ -4249,3 +4249,52 @@ fn a_partial_refund_on_a_discounted_cart_does_not_cancel_kds_tickets() {
         "FRIES is still being cooked, so the ticket must stay on the board"
     );
 }
+
+/// KDS-FULL-REFUND-USES-DISCOUNTED-TOTAL-01, the other side: the goods-based
+/// comparison made a FULL return of a discounted cart unreachable, because the
+/// money cap admits only what the customer paid (500) while the branch wanted the
+/// goods value (1000). Returning every line then never cancelled the tickets.
+/// "Everything came back" is a QUANTITY question: every sale line's units are
+/// refunded.
+#[test]
+fn returning_every_line_of_a_discounted_cart_cancels_kds_tickets() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product(&conn, "BURGER", "Burger");
+    seed_product(&conn, "FRIES", "Fries");
+
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("BURGER"), 1, price(500)))
+        .unwrap();
+    cart.add_line(CartLine::new(Sku::new("FRIES"), 1, price(500)))
+        .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    sale.total = price(500); // 50% discount, goods worth 1000
+    s.create_sale(&sale).unwrap();
+
+    let ticket = s
+        .complete_sale_to_kds_fanout(&sale.id, None, &[])
+        .unwrap()
+        .remove(0);
+    s.update_kds_status(&ticket.id, "preparing").unwrap();
+
+    // Both lines back; the header carries what was paid (500), inside the cap.
+    let refund = crate::Refund::new(
+        &sale.id,
+        price(500),
+        "everything back",
+        "",
+        "user-1",
+        vec![
+            crate::RefundLine::new(&sale.lines[0].id, "BURGER", 1, price(250), price(250)),
+            crate::RefundLine::new(&sale.lines[1].id, "FRIES", 1, price(250), price(250)),
+        ],
+    );
+    s.create_refund(&refund).unwrap();
+
+    assert_eq!(
+        s.get_kds_order(&ticket.id).unwrap().unwrap().status,
+        "cancelled",
+        "every line came back, so the kitchen must stop cooking it"
+    );
+}

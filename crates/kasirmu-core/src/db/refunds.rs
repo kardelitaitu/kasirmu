@@ -563,12 +563,28 @@ impl Store<'_> {
             params![refund.sale_id],
             |row| row.get(0),
         )?;
-        let refund_scope = if goods_total > 0 {
-            goods_total
+        // "Everything came back" is a QUANTITY question. Comparing money cannot
+        // answer it: the cap above admits only what the customer PAID, so on a
+        // discounted cart the goods value is unreachable and a complete return
+        // never fired; comparing against the paid total instead fired while other
+        // lines were still cooking. Every sale line whose refunded units have
+        // reached its sold units is the honest test. A line-less legacy sale has
+        // no units to count, so it keeps the money comparison.
+        let lines_still_out: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM sale_lines sl
+              WHERE sl.sale_id = ?1
+                AND sl.qty > (SELECT COALESCE(SUM(rl.qty), 0)
+                                FROM refund_lines rl
+                                JOIN refunds r ON r.id = rl.refund_id
+                               WHERE rl.sale_line_id = sl.id AND r.sale_id = ?1)",
+            params![refund.sale_id],
+            |row| row.get(0),
+        )?;
+        let is_full_refund = if goods_total > 0 {
+            lines_still_out == 0
         } else {
-            sale_total
+            already_refunded + refund.total.minor_units >= sale_total
         };
-        let is_full_refund = already_refunded + refund.total.minor_units >= refund_scope;
         if is_full_refund {
             self.cancel_kds_orders_for_sale_in_tx(&tx, &refund.sale_id)?;
         }
