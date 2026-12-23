@@ -18,7 +18,7 @@
 // that no longer exists.
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { loginAs, selectWorkspace, WORKSPACES, navigateTo } from './helpers';
+import { dismissToasts, loginAs, selectWorkspace, WORKSPACES, navigateTo } from './helpers';
 
 // ── F10 modal → Admin Settings shortcut (Priority §9 gate) ────
 
@@ -167,10 +167,14 @@ test.describe('ADR #22 — Topology surface (Locations dashboard)', () => {
 
     const detailsBtn = named.getByRole('button', { name: /details/i });
     await expect(detailsBtn).toBeVisible({ timeout: 5_000 });
+    // The toast container is fixed to the bottom-right and can sit over the
+    // card's footer button; a click it swallows leaves no modal behind
+    // (measured 2026-12-23: tablet only, in the parallel full-suite run).
+    await dismissToasts(page);
     await detailsBtn.click();
 
     const modal = page.locator('[role="dialog"][aria-modal="true"]');
-    await expect(modal).toBeVisible({ timeout: 5_000 });
+    await expect(modal).toBeVisible({ timeout: 10_000 });
     await expect(modal.getByRole('button', { name: /configure topology/i })).toBeVisible();
     // The footer's "Close" action (there is also a header close icon).
     await expect(modal.getByRole('button', { name: 'Close location details' })).toBeVisible();
