@@ -1,5 +1,11 @@
 use super::*;
+use kasirmu_core::db::Store;
 use kasirmu_core::features::feature_key;
+use kasirmu_core::migrations::{ALL, fresh_db};
+use kasirmu_core::session::SessionContext;
+use platform_core::StoreDatabaseManager;
+use tauri::Manager as _;
+use tempfile::tempdir;
 
 #[test]
 fn feature_dto_debug_output() {
@@ -125,4 +131,68 @@ fn all_feature_metadata_no_duplicate_keys() {
     let len_before = keys.len();
     keys.dedup();
     assert_eq!(keys.len(), len_before, "duplicate feature keys found");
+}
+
+// ── the delegated door keeps its refusals (2026-12-23) ────────────────
+
+fn seed_identity(conn: &rusqlite::Connection) {
+    Store::new(conn).seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active,
+                            created_at, updated_at)
+         VALUES ('user-owner', 'user-owner', 'hash', 'user-owner', 'role-owner', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+}
+
+fn owner_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+    let conn = fresh_db();
+    seed_identity(&conn);
+    let temp = tempdir().unwrap();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager = StoreDatabaseManager::new(temp.path().to_path_buf(), ALL);
+    state.session_store.write().unwrap().insert(
+        "owner-token".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-features".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    (app, temp)
+}
+
+/// The command body moved into `kasirmu_bridge::features` on 2026-12-23; this
+/// leg pins that the door still REFUSES a key the registry does not know rather
+/// than reading it as a flag that can be switched off. An unknown key that
+/// succeeds would be a silent no-op the UI could show as "saved".
+#[tokio::test]
+async fn set_feature_refuses_a_key_the_registry_does_not_know() {
+    let (app, _temp) = owner_app();
+    let err = set_feature(
+        "owner-token".into(),
+        SetFeatureArgs {
+            key: "not-a-real-feature".into(),
+            enabled: true,
+        },
+        app.state(),
+    )
+    .await
+    .expect_err("an unknown feature key must be refused through the tablet door");
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("unknown feature key"),
+        "the refusal must name the unknown key: got {message}"
+    );
 }
