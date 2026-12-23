@@ -147,6 +147,26 @@ fn create_args(name: &str) -> CreatePromotionArgs {
 /// All four scoped promotion writes refuse a Staff session, which holds no
 /// `promotions:*` grant. The update case is driven with a Promotion the owner
 /// really created, so the refusal is the gate and not a shape problem.
+/// A promo_type the domain does not know is refused by the command door, not
+/// stored as a zero-value rule. The validation lives in `kasirmu_bridge`, which
+/// this module delegates to since 2026-12-23 — this leg proves the delegation
+/// kept the refusal rather than only the happy path.
+#[tokio::test]
+async fn create_with_an_unknown_promo_type_is_refused_through_the_command_door() {
+    let (app, _temp) = promotions_app(&[("owner-token", "user-owner")]);
+    let mut args = create_args("Unknown Type");
+    args.promo_type = "teleportation".into();
+
+    let err = create_promotion_scoped("owner-token".into(), args, app.state())
+        .await
+        .expect_err("an unknown promo_type must not become a promotion row");
+    let message = format!("{err:?}");
+    assert!(
+        message.to_lowercase().contains("promo"),
+        "the refusal must name the promo_type field: got {message}"
+    );
+}
+
 #[tokio::test]
 async fn scoped_promotion_writes_deny_a_session_without_promotions_grants() {
     let (app, _temp) = promotions_app(&[
