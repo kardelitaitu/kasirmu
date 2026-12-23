@@ -1636,11 +1636,11 @@ fn brand_primary_colour_roundtrip_and_clear() {
 // Five typed getters in `typed.rs` read a secret as
 // `decrypt(value).unwrap_or(value)`:
 //
-//   typed.rs:399  get_sync_api_key          -> decrypt_sync_api_key
-//   typed.rs:430  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
-//   typed.rs:517  get_pg_sync_password      -> decrypt_pg_sync_password
-//   typed.rs:643  get_rate_sync_api_key     -> decrypt_rate_api_key
-//   typed.rs:739  get_lan_server_psk        -> decrypt_lan_psk
+//   typed.rs:414  get_sync_api_key          -> decrypt_sync_api_key
+//   typed.rs:445  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
+//   typed.rs:532  get_pg_sync_password      -> decrypt_pg_sync_password
+//   typed.rs:658  get_rate_sync_api_key     -> decrypt_rate_api_key
+//   typed.rs:754  get_lan_server_psk        -> decrypt_lan_psk
 //
 // (All five moved when `LanPskState` and `Settings::lan_psk_state` landed at
 // typed.rs:381 and :757; the map is by function name so a reader can re-derive

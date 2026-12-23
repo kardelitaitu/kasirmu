@@ -1961,6 +1961,112 @@ async fn set_settings_scoped_denies_a_session_without_settings_edit() {
     );
 }
 
+/// SETTLE-CREDIT-MOBILE-FORK-01: the bridge's `settle_credit_in_tx` distinguishes three
+/// cases (unknown sale / no credit tender / replay) and refuses to move an existing
+/// `settled_at`. This shell's `settle_credit_scoped` kept the pre-fix statement — no sale
+/// check, a bare UPDATE, no `settled_at IS NULL` — so on the tablet every one of those
+/// answered "settled", and a replay rewrote the time the credit was actually cleared.
+fn settle_editor_app() -> tauri::App<tauri::test::MockRuntime> {
+    let conn = migrations::fresh_db();
+    Store::new(&conn).seed_default_roles().unwrap();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let state = store_state(conn);
+    state.session_store.write().unwrap().insert(
+        "owner-token".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "restaurant-pos".into(),
+            None,
+            0,
+        ),
+    );
+    tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap()
+}
+
+/// Seed a completed credit sale whose tender row is already settled long ago.
+fn seed_settled_credit_sale(app: &tauri::App<tauri::test::MockRuntime>) {
+    let conn = app
+        .state::<AppState>()
+        .db_manager
+        .open_store("store-a")
+        .unwrap();
+    let db = conn.lock().unwrap();
+    db.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method)
+         VALUES ('sale-credit', 5000, 'IDR', 1, 'completed', 'credit');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at, settled_at)
+         VALUES ('pay-credit', 'sale-credit', 'credit', 5000, 'IDR',
+                 '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method)
+         VALUES ('sale-cash', 5000, 'IDR', 1, 'completed', 'cash');",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn settle_credit_scoped_refuses_an_unknown_sale() {
+    let app = settle_editor_app();
+    let result =
+        settle_credit_scoped("owner-token".into(), "no-such-sale".into(), app.state()).await;
+    let message = format!("{result:?}");
+    assert!(
+        result.is_err(),
+        "settling a sale that does not exist must not report success: {message}"
+    );
+    assert!(message.contains("does not exist"), "got {message}");
+}
+
+#[tokio::test]
+async fn settle_credit_scoped_refuses_a_sale_without_a_credit_tender() {
+    let app = settle_editor_app();
+    seed_settled_credit_sale(&app);
+    let result = settle_credit_scoped("owner-token".into(), "sale-cash".into(), app.state()).await;
+    let message = format!("{result:?}");
+    assert!(
+        result.is_err() && message.contains("no credit tender"),
+        "settling a cash sale must record nothing: {message}"
+    );
+}
+
+#[tokio::test]
+async fn a_settlement_replay_keeps_the_first_settled_at() {
+    let app = settle_editor_app();
+    seed_settled_credit_sale(&app);
+    settle_credit_scoped("owner-token".into(), "sale-credit".into(), app.state())
+        .await
+        .unwrap();
+    let conn = app
+        .state::<AppState>()
+        .db_manager
+        .open_store("store-a")
+        .unwrap();
+    let db = conn.lock().unwrap();
+    let settled_at: String = db
+        .query_row(
+            "SELECT settled_at FROM payments WHERE id = 'pay-credit'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        settled_at, "2026-01-02T00:00:00.000Z",
+        "a replay must keep the time the credit was actually cleared"
+    );
+}
+
 // ── T10 · the six scoped reads that resolved a session and ignored it ─────
 //
 // `get_receipt_settings_scoped`, `get_store_settings_scoped`,
@@ -1969,7 +2075,7 @@ async fn set_settings_scoped_denies_a_session_without_settings_edit() {
 // `let (_session, …) = state.resolve_scope(&session_token)?` — the underscore is
 // the finding — and went to the database. Every one of their
 // `kasirmu_bridge::settings` twins gates: five on `settings:read`, and
-// `list_credit_sales_scoped` on `sales:view` (`crates/kasirmu-bridge/src/settings.rs:779`,
+// `list_credit_sales_scoped` on `sales:view` (`crates/kasirmu-bridge/src/settings.rs:267`,
 // under an "F-017" comment that even records the exception: "This one keeps
 // sales:view, not settings:read — verbatim from the shell"). All six were already
 // on this shell's debt ledger as `resolves_session_names_no_permission`, which is
@@ -2146,7 +2252,7 @@ async fn scoped_settings_reads_reach_their_bodies_for_an_owner() {
 // And the command is not decorative about its `user_id`.
 // `kasirmu_bridge::settings::set_setting` runs
 // `ctx.require_permission_for_user(&store, user_id, SETTINGS_EDIT)?` at
-// `crates/kasirmu-bridge/src/settings.rs:780`, which reaches
+// `crates/kasirmu-bridge/src/settings.rs:843`, which reaches
 // `Store::require_permission` → `assignment_for_user(user_id)?`
 // (`crates/kasirmu-core/src/db/staff.rs:220`) — so an id that resolves to no user is
 // an error before `run_set_setting` is ever called.
