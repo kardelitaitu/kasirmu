@@ -7807,3 +7807,11 @@ three times over. db 29029, core 3865, clippy clean, commit `1df5ca861`.
 `edc_sale` reached the terminal as a negative charge, which some card-present drivers execute as a
 REFUND. The repair is one predicate — amount must be positive — because the direction is already
 encoded by which function the caller called. Bridge 1652, clippy clean, `6240bde78`.
+
+## 2026-12-23 — round 102: a decimal point where the operator wrote a thousands separator
+
+`KASBON-AMOUNT-GROUPING-01`, found by following the subagents' pointers out of core into the UI:
+`parseFloat` on an IDR amount reads `30.000` as thirty. The repair is the helper this codebase
+already has (`parseMoneyInput`) — the retail screen adopted it, this modal had not. One test pins
+it; the mutation run showed `minor_units: 30` against the typed `30.000`. The `<input type=number>`
+limitation is recorded, not papered over.

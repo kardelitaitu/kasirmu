@@ -10779,3 +10779,25 @@ reaches the driver.
 Verified: bridge **1652 passed**, `cargo clippy -p kasirmu-bridge --all-targets -- -D warnings`
 exit 0 under the 1.98.1 pin.
 
+## `KASBON-AMOUNT-GROUPING-01` — `parseFloat` read the rupiah grouping dot as a decimal point (FIXED `a30b72bf4`)
+
+`ui/src/features/customers/KasbonSettlementModal.tsx:101-106` converted the operator's typed
+repayment with `parseFloat` + `Math.round(amountVal * Math.pow(10, exp))`. For IDR (exponent 0) the
+thousands separator is a dot, so `parseFloat('30.000')` is THIRTY: an operator repaying Rp 30.000
+of a Rp 3.000.000 kasbon recorded **Rp 30**, and the modal accepted it because 30 minor units is
+below the balance. The customer then reads as partly repaid when next to nothing was collected;
+the shortfall surfaces at close, against a debt row that says the customer paid.
+
+Fix: the amount goes through `parseMoneyInput` (`ui/src/types/domain.ts:448`), which degroupes
+`1.234.567`/`1,234.50`, refuses over-precision and non-numeric input, and returns integer minor
+units — the same helper the retail screen already uses for the same operator input.
+
+Red: `reads a grouped IDR amount as thousands, not as a decimal` — the recorded payment was
+`minor_units: 30` for the typed `30.000`. Green: `minor_units: 30_000`, and the seven other
+settlement tests (double-click guard, write-off, slip print) still pass.
+
+Related, NOT fixed and recorded here: the field is `<input type="number">`, which cannot hold a
+multi-dot grouped amount at all — typing `3.000.000` leaves the input empty (measured in the same
+test run: zero calls recorded because the value was rejected by the browser). The parser now
+handles grouping, but the input type still prevents the operator from typing it.
+
