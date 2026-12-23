@@ -2074,3 +2074,66 @@ fn kasirpkg_import_nulls_a_sale_line_tax_rate_the_target_store_lacks() {
         .unwrap();
     assert_eq!(tax, 10, "the recorded tax amount must survive");
 }
+
+// ── CLI-IMPORT-SALE-CUSTOMER-FK-01: `sales.customer_id` is a FK to
+//    `customers(id)`. A `--types sales`-only package whose sale names a
+//    customer (the customer arm not included) imported into a store without
+//    that customer died with `FOREIGN KEY constraint failed`.
+#[test]
+fn kasirpkg_import_nulls_a_sale_customer_the_target_store_lacks() {
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-cust".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        line_count: 0,
+        currency: usd,
+        payment_method: Some("cash".to_owned()),
+        tendered_minor: None,
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: Vec::new(),
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: Some("cust-missing".to_owned()),
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let conn = import_target_db();
+
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("a sale naming a missing customer must not abort the import");
+
+    let (sales, customer): (i64, Option<String>) = conn
+        .query_row(
+            "SELECT COUNT(*), MAX(customer_id) FROM sales WHERE id = 'sale-cust'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(sales, 1, "the sale must still be imported");
+    assert!(
+        customer.is_none(),
+        "the dangling customer_id must be nulled, got {customer:?}"
+    );
+}

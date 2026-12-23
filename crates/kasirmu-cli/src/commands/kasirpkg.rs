@@ -539,6 +539,14 @@ pub(crate) fn run_import_kasirpkg(
     // the dangling reference on the line and report the count after commit,
     // mirroring `products_without_category` above.
     let mut lines_without_tax_rate = 0usize;
+    // CLI-IMPORT-SALE-CUSTOMER-FK-01: `sales.customer_id` is a foreign key to
+    // `customers(id)`. A `--types sales`-only package (or any package whose
+    // customer arm does not carry the referenced customer) imported into a
+    // store without that customer died with `FOREIGN KEY constraint failed`
+    // and rolled back the whole import. Null the dangling link and report the
+    // count after commit, mirroring `products_without_category` and
+    // `lines_without_tax_rate`.
+    let mut sales_without_customer = 0usize;
     // IMPORT-05: package roles this install does not have, substituted with
     // the built-in zero-grant `role-custom` preset. Reported after the commit,
     // like the uncategorised products above.
@@ -767,9 +775,24 @@ pub(crate) fn run_import_kasirpkg(
                 rows.collect();
             collected?
         };
+        let existing_customers: std::collections::HashSet<String> = {
+            let mut stmt = tx.prepare_cached("SELECT id FROM customers")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let collected: std::result::Result<std::collections::HashSet<String>, _> =
+                rows.collect();
+            collected?
+        };
         for (row, val) in sales.into_iter().enumerate() {
             let mut sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
             if !exists.exists(rusqlite::params![sale.id])? {
+                if sale
+                    .customer_id
+                    .as_ref()
+                    .is_some_and(|id| !existing_customers.contains(id))
+                {
+                    sale.customer_id = None;
+                    sales_without_customer += 1;
+                }
                 for line in &mut sale.lines {
                     if let Some(rate_id) = line.tax_rate_id.take() {
                         if existing_tax_rates.contains(&rate_id) {
@@ -917,6 +940,11 @@ pub(crate) fn run_import_kasirpkg(
     if products_without_category > 0 {
         eprintln!(
             "  {products_without_category} product(s) imported WITHOUT a category: the package referenced a category row that neither the package nor this store carries. Assign them in the catalog after the import."
+        );
+    }
+    if sales_without_customer > 0 {
+        eprintln!(
+            "  {sales_without_customer} sale(s) imported WITHOUT a customer_id: the package referenced a customer row that neither the package nor this store carries. The sale's money is intact; relink the customer in the history view if it matters."
         );
     }
     if lines_without_tax_rate > 0 {
