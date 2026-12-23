@@ -27,7 +27,7 @@ on measured grounds (machine-read citations / D2). Measurements re-derived 2026-
 | **Batches** | 6 phases (P0–P5), each independently committable and revertible |
 | **Blast radius** | Enumerable below — every move is a 100% rename; no claim bytes change |
 
-Re-derive any figure with the commands in §1 (they are the same commands `scripts/check-docs-budget.py`
+Re-derive any figure with the commands in §1 (they are the same commands `scripts/checks/check-docs-budget.py`
 will run — see P0). **Do not restate counts by hand** in any doc this plan touches; replace them with
 derivation commands, per the repo's established pattern and `docs/README.md`'s §A5 correction.
 
@@ -149,7 +149,7 @@ this file** — the last reorg died of six homes for one concept.
 
 ### P0 — the budget checker (permanent artefact; run first)
 
-- [x] Write `scripts/check-docs-budget.py`: B1 (2,000-line cap + dated allowlist), B3 (records
+- [x] Write `scripts/checks/check-docs-budget.py`: B1 (2,000-line cap + dated allowlist), B3 (records
       retention scan: closed-stamped audits >90d not in `superseded/`), and a report mode that prints
       the §1.1 table on demand. *Earned (`b4cbee2d2`), plus two later patches.*
 - [x] Wire into `scripts/check.sh` and the CI static-gates job. *Earned 2026-12-08 (`docs-budget`):
@@ -265,7 +265,7 @@ seconds. If it joins `check.sh`, it must stay under ~5s or it belongs in CI alon
 `done-` is earned only when this runs AND passes, in full, on the final commit (AGENTS.md §7.4):
 
 ```bash
-python3 scripts/check-docs-budget.py --baseline P1   # B1/B3 green, or every red is a dated allowlist entry
+python3 scripts/checks/check-docs-budget.py   # B1/B3 green, or every red is a dated allowlist entry
 python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py --self-test && python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py
 python3 .agents/skills/docs-auditor/scripts/check-adr-status.py
 node scripts/generate-records-index.mjs --check
