@@ -2141,7 +2141,7 @@ fn remote_settings_update_applies_a_key_the_exclusion_list_misses() {
 /// author thought to name. Why each is worth a line despite that:
 ///
 /// * sync_server_url - the reader carries a bearer secret
-///   (crates/kasirmu-core/src/sync_auth.rs:72 sends Authorization: Bearer <sync api key>
+///   (crates/kasirmu-core/src/sync_auth.rs:76 sends Authorization: Bearer <sync api key>
 ///   to whatever this row says), so the plant exfiltrates a credential without
 ///   ever naming a credential key.
 /// * sync_enabled - switches the transport on or off tenant-wide. The one name in
