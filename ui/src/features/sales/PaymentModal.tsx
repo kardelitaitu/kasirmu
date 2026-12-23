@@ -34,6 +34,7 @@ import { useAutoQr } from './payment/useAutoQr';
 import { useGatewayQr } from './payment/useGatewayQr';
 import { useEdcTenderPhase } from './payment/useEdcTenderPhase';
 import { useMultiCurrency } from './payment/useMultiCurrency';
+import { receiptUnitPriceMinor } from './receiptLinePrice';
 import { useTenderMath } from './payment/useTenderMath';
 import { useSplitTenderState } from './payment/useSplitTenderState';
 import { bareTableNumber, heldCartLabel } from './utils/tableLabel';
@@ -2271,7 +2272,18 @@ retryCurrencyLoad,
                 items: (completedSale?.lines ?? []).map((line) => ({
                   name: line.name || line.sku,
                   quantity: line.qty,
-                  unitPrice: { minorUnits: line.unit_price.minor_units, currency: line.unit_price.currency },
+                  // RECEIPT-PRINTS-CATALOG-PRICE-01: print the price the customer
+                  // actually paid. An overridden line keeps its catalogue unit price
+                  // while its total carries the override, so the receipt printed
+                  // "1 x 1.000" beside a 100 total.
+                  unitPrice: {
+                    minorUnits: receiptUnitPriceMinor({
+                      qty: line.qty,
+                      unit_price_minor: line.unit_price.minor_units,
+                      total_minor: line.total_minor,
+                    }),
+                    currency: line.unit_price.currency,
+                  },
                   totalPrice: { minorUnits: line.total_minor, currency: line.unit_price.currency },
                   ...(line.tax_amount
                     ? { taxAmount: { minorUnits: line.tax_amount.minor_units, currency: line.tax_amount.currency } }
