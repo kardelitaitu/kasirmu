@@ -771,14 +771,18 @@ pub(crate) fn run_import_kasirpkg(
         // Conflict target: `customers.id` (TEXT PRIMARY KEY). The only unique
         // index on the table; email/phone/store are merely indexed.
         //
-        // The UPDATE arm writes name/email/phone/notes/updated_at and nothing
-        // else. `loyalty_points`, `total_spent_minor` and `currency` are
-        // written ONLY on the INSERT path (0, 0, 'USD') — a re-import must not
-        // zero a live customer's balance. They are therefore absent from the
-        // DO UPDATE list, exactly as they were absent from the old UPDATE.
+        // CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01: the INSERT path carries the
+        // package's balance (`loyalty_points`, `total_spent_minor`, `currency`)
+        // — a fresh restore must not wipe the customer's lifetime spend or
+        // points to the schema defaults ("loyalty_points=0, total_spent_minor=0,
+        // currency='USD'" is what the packaged Customer carries when it never
+        // had any, so the fixture values still round-trip). The UPDATE arm
+        // writes name/email/phone/notes/updated_at and nothing else: a
+        // re-import over a live customer must not overwrite a balance that
+        // moved on this install, exactly as before.
         let mut upsert = tx.prepare_cached(
             "INSERT INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 'USD', ?6, ?7)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                  name = excluded.name,
                  email = excluded.email,
@@ -790,8 +794,22 @@ pub(crate) fn run_import_kasirpkg(
             let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
             let email_str = cust.email.map(|e| e.to_string());
             let phone_str = cust.phone.map(|p| p.to_string());
+            let currency = if cust.currency.trim().is_empty() {
+                "USD".to_owned()
+            } else {
+                cust.currency
+            };
             upsert.execute(rusqlite::params![
-                cust.id, cust.name, email_str, phone_str, cust.notes, now, now,
+                cust.id,
+                cust.name,
+                email_str,
+                phone_str,
+                cust.notes,
+                cust.loyalty_points,
+                cust.total_spent_minor,
+                currency,
+                now,
+                now,
             ])?;
             total.set(total.get() + 1);
         }
