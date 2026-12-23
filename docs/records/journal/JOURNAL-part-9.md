@@ -7737,3 +7737,20 @@ the crate calls its own attribution a guess. That is an owner call, not mine to 
 ## 2026-12-23 — round 13: product type reachable from the CLI
 
 `CLI-PRODUCT-TYPE-01`. `product create`/`update` now take `--product-type retail|restaurant|service`; the value is validated through `ProductType::parse_str`, omitted update leaves the stored type alone, and `product get` prints `Type:`. Tests: parse, create stores restaurant/retail, create refuses bogus, update preserves/switches. CLI lib 223 passed; clippy clean. Commit `422517bb4`.
+
+## 2026-12-23 — round 97: the bridge audit paid, and the shared tree took a bite
+
+Two fixes from one read-only subagent sweep of the bridge/shell doors, both verified by hand
+before touching code:
+
+- `TENDER-NEGATIVE-01`: settlement doors called only `validate_sale_charges`, which never checked
+  `tendered_minor`; `validate_sale_money`'s check was unreachable from them. Red accepted −500 and
+  completed the sale. Rule moved into the shared validator, duplicate deleted. `1193c188a` (test).
+- `COST-SIGN-01`: no door validated `products.cost_minor`, and the value is frozen into
+  `sale_lines.cost_minor` at checkout — i.e. into COGS. Guards on create and update. `6412b5307`.
+
+Also this round: the `sales_crud.rs` half of the tender fix was swept into another session's
+commit (`bee6c21f7`) because that session's pathspec listed the file while my edit sat in the
+working tree. Code correct, history mislabelled; recorded in the finding rather than amended.
+
+Core 3862, clippy clean under 1.98.1, db 29027/29035.

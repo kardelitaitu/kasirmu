@@ -10489,3 +10489,50 @@ the path was dirty with content that was not mine and the pathspec commit record
 tree. Their change is intentional and the suite above ran green with it; it is not reverted, and
 the misattribution is recorded here rather than papered over with an amend (forbidden on this
 shared branch).
+
+## `TENDER-NEGATIVE-01` — the shared charge validator never checked the tender (FIXED, attribution note below)
+
+`validate_sale_money` (`crates/kasirmu-core/src/db/sales_crud.rs:28`) has refused a negative
+`tendered_minor` since it was written — but the two SETTLEMENT doors do not call it, deliberately:
+`complete_sale_deduction_core` (`sales_checkout.rs:323`) and the shortfall-resolution door
+(`sales_lifecycle.rs:246`) call only `validate_sale_charges`, which checks tip, service charge and
+the discount percent and NOTHING about the tender. `sales.tendered_minor` has no CHECK
+(`20260813_init.sql:609`). So the value was INSERTed verbatim.
+
+Red: `complete_sale_deduction_with_locations_and_estimate` with `tendered_minor = Some(-500)`
+returned `Ok(CompleteSaleResult { status: Pending, … })` — the sale completed and was stored with
+a negative tender, which the receipt and sale history then read back as though observed.
+
+Fix: the sign rule moved INTO `validate_sale_charges` (the function every settlement door passes
+through) and the now-duplicate copy in `validate_sale_money` was deleted — two copies of one rule
+is how these doors drifted from it in the first place. Green:
+`settlement_refuses_a_negative_tendered_amount` (`sales_checkout_tests.rs`) — field
+`tendered_minor`, and `SELECT COUNT(*) FROM sales` is 0 afterwards (a refused settlement writes
+no sale row and touches no stock).
+
+**ATTRIBUTION, recorded because the tree is shared:** the `sales_crud.rs` half of this fix was
+swept into another session's commit `bee6c21f7` ("fix(sales): refuse a zero-quantity line at every
+sale boundary"), which listed the file in its pathspec while my edit was in the working tree. The
+test half landed in `1193c188a`. Nothing was lost and the code is correct; the commit subject just
+does not name this rule. No amend, no revert — per §7.3 the recovery is to say so.
+
+## `COST-SIGN-01` — a negative cost was persisted and frozen into COGS (FIXED `6412b5307`)
+
+`products.cost_minor` has no CHECK (`20260813_init.sql:452`, rebuilt by
+`20261020_product_type_check.sql:42`) and neither product door validated it —
+`create_product_with_attributes` validates `price` and `initial_stock` a few lines above where the
+INSERT binds `attrs.cost_minor` (`products_crud.rs:381-400`, `:427`), and
+`update_product_attributes` pushed `Some(cost)` straight into the SET list (`:608`).
+
+Reachability is the IPC boundary, which this codebase treats as untrusted: the bridge forwards
+`CreateProductAttributes.cost_minor: i64` with `#[serde(default)]`
+(`crates/kasirmu-bridge/src/products.rs:404-406,570`; the mobile twin at
+`apps/mobile-tauri/src/commands/products.rs:527`). The persisted negative then does real damage
+downstream: checkout freezes the product cost into `sale_lines.cost_minor` ("product cost must be
+frozen into the line at checkout"), which is what COGS, margin and profit reports read.
+
+Fix: refuse `cost_minor < 0` on BOTH doors with `Validation { field: "cost_minor" }`. Green:
+`a_negative_product_cost_is_refused_on_both_doors` (`products_crud_tests.rs`) — create refuses and
+creates nothing; update refuses and leaves the stored cost at 500. Core **3862 passed**, clippy
+clean under the pin, size gate db 29027 (ceiling 29035).
+
