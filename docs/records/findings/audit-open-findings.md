@@ -12605,3 +12605,28 @@ RFC 4180 quoting in both escapers; the `SalesReportScreen` private copy deleted 
 imported `escapeCsvField` (it also missed CR). Pins: 6 cases per test file (`csv.test.ts`,
 `exportCsv.test.ts`) — escapeCsv/escapeCsvField over `=`, `+`, `-`, `@`, TAB and a HYPERLINK
 payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
+
+## 2026-12-24 — the promotions picker offered discounts the checkout then refused
+
+- **`PROMO-PICKER-OFFERS-DEAD-PROMOTIONS-01`** — **closed**. The POS picker filters the
+  *unfiltered* `list_promotions` result (`kasirmu-bridge/src/promotions.rs:77` calls
+  `store.list_promotions()`), and `evaluatePromotionEligibility`
+  (`ui/src/features/sales/promotionEligibility.ts`) checked only the value bound and the minimum
+  order. The engine (`promotion_engine.rs:55-85`) refuses an `active = false` promotion and one
+  outside `starts_at`/`ends_at` with a Validation error. So an inactive or expired promotion showed
+  as `eligible`, the cashier quoted the discount to the customer, and the checkout door refused it
+  mid-sale. The helper now returns `inactive` / `not-started` / `expired` (an unparseable timestamp
+  fails closed as `not-started`, matching the engine's refusal), and takes an injectable `nowMs`.
+  Pins: five new cases in `ui/src/__tests__/promotions-picker.test.ts` (inactive, future start, past
+  end, in-window, malformed start); red run was 4 failed / 7 passed, green 11/11. UI typecheck and
+  eslint clean.
+- **Registered OPEN, needs a product ruling:** `BXGY-MULTI-BUNDLE-01` — `promotion_engine.rs:217`
+  applies `reward_qty.min(reward_qty_in_cart)` once and never divides `trigger_qty` by `min_qty`, so
+  "buy 2 get 1 free" grants ONE free item on a 6-item cart rather than three. No existing test
+  distinguishes the readings, and the FTL strings state no semantics, so changing it would be
+  guessing at intent; the door is otherwise correct (caps, cheapest-line, catalogue-vs-override).
+- **Registered OPEN, needs a schema migration:** `PROMOTION-NO-CURRENCY-COLUMN-01` — `promotions` has
+  no currency column, so `value_minor` (a fixed discount) and `min_order_minor` are compared against
+  and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
+  IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
+

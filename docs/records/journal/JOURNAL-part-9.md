@@ -8851,3 +8851,12 @@ relation the test exists for.
    exact (50 sales) and floors the adjustment/audit total at its 50, then drains and asserts the
    queue empties and every item is accounted for (`84a40235d`). A total that other writers can grow
    is not a pin; a floor plus the exact figure the test owns is.
+
+## 2026-12-24 — round 166: the discount was quoted, then refused
+
+Hunted the promotion path after the audit sweep went quiet. The engine's refusals (inactive, expired)
+were correct; the picker simply never asked. A cashier reading an `eligible` row has effectively
+promised the customer the discount, and the refusal lands at checkout — after the promise. Note the
+shape: the backend validated, the UI duplicated *part* of the validation (value bound, min order) and
+stopped, which is worse than duplicating none — the duplication implied completeness.
+
