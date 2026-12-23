@@ -12271,3 +12271,16 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   mutation — guard removed — restores 11. Reaper 1, void-pending 8, integration `payment_failure` 14,
   core lib **3895** green.
 
+## 2026-12-24 — finalising a refunded sale credited the customer with money they got back
+
+- **`FINALIZE-ACCRUES-THE-REFUNDED-AMOUNT-01`** — **closed** in `7c7274f0f`. `finalize_sale`
+  accrues lifetime spend and loyalty points on the sale's stored total. A refund against a PENDING
+  sale rewrites neither that total nor any earn row — the reversal at refund time finds nothing to
+  reverse, because the sale had not accrued yet — so the later finalize accrued the GROSS. Measured:
+  1,000 charged, 400 refunded, customer is credited **1,000** instead of 600. The accrual now subtracts
+  refunds in the sale's own currency, scaled onto the base-currency basis with the same half-up
+  conversion the sale used when the two currencies differ (10,000 USD minor booked against 1,650,000
+  IDR, 165,000 IDR refunded → 9,000 accrued). Reds
+  `finalize_accrues_only_what_the_customer_actually_paid` (1000 vs 600) and
+  `finalize_scales_refunds_onto_the_base_currency_basis` (9,000). Finalize suite 11, loyalty 63.
+

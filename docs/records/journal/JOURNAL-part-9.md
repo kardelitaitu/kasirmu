@@ -8377,3 +8377,11 @@ one constant per report), leaving row-bearing output unchanged. New test
 allowing a refund of a `pending` sale made it possible for the reaper to void that same sale and credit
 the FULL deduction — the refunded units included. Measured 9 → 11 on a 2-unit sale in a dry run; the
 guard refuses refunded sales and leaves them for explicit finalization.
+
+## 2026-12-24 — round 154: finalize credited money the customer had been refunded
+
+`FINALIZE-ACCRUES-THE-REFUNDED-AMOUNT-01` closed in `7c7274f0f`. Round 153's fix kept refunded
+pending sales around for an explicit finalize — and that finalize accrued the gross total, because a
+refund against a pending sale has no earn row to reverse. Measured 1,000 accrued against 600 real
+revenue. Accrual now nets refunds, with a proportional base-currency map pinned by a second test
+(10,000 USD basis / 165,000 IDR refund of 1,650,000 → 9,000).
