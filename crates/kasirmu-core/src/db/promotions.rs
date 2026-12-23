@@ -196,10 +196,44 @@ impl Store<'_> {
     }
 
     /// Delete a promotion by id.
+    ///
+    /// An APPLIED promotion is refused as a validation: `promotion_applications`
+    /// carries `REFERENCES promotions(id)` with RESTRICT semantics, so the raw delete
+    /// surfaced as `database error: FOREIGN KEY constraint failed` — a driver string that
+    /// named neither the entity nor the way out. The check is a count, and the delete is
+    /// still guarded by the constraint for the race (an application inserted between the
+    /// two statements arrives as a constraint failure and is mapped to the same refusal).
     pub fn delete_promotion(&self, id: &str) -> Result<(), CoreError> {
+        let applications: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM promotion_applications WHERE promotion_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if applications > 0 {
+            return Err(CoreError::Validation {
+                field: "id",
+                message: format!(
+                    "promotion '{id}' is applied to {applications} sale(s); deactivate it \
+                     instead of deleting, so those sales keep their discount history"
+                ),
+            });
+        }
         let rows = self
             .conn
-            .execute("DELETE FROM promotions WHERE id = ?1", params![id])?;
+            .execute("DELETE FROM promotions WHERE id = ?1", params![id])
+            .map_err(|e| match e {
+                rusqlite::Error::SqliteFailure(err, _)
+                    if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    CoreError::Validation {
+                        field: "id",
+                        message: format!(
+                            "promotion '{id}' is applied to a sale; deactivate it instead of deleting"
+                        ),
+                    }
+                }
+                other => CoreError::from(other),
+            })?;
         if rows == 0 {
             return Err(CoreError::NotFound {
                 entity: "promotion",

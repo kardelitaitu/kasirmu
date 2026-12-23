@@ -587,6 +587,35 @@ fn apply_reduces_sale_total_and_records_application() {
 /// records a 0-worth application (deliberate: the sale carries the history). Counting that
 /// row as "already applied" made the LATER, valid application impossible — the customer lost
 /// the discount for the life of the sale.
+/// PROMO-DELETE-SURFACES-DRIVER-ERROR-01. `promotion_applications.promotion_id` is a
+/// RESTRICT foreign key, so deleting an applied promotion fails — correctly. What the
+/// caller saw was `database error: FOREIGN KEY constraint failed`, which names neither the
+/// entity nor the way out. The refusal has to read as a product rule.
+#[test]
+fn deleting_an_applied_promotion_is_a_validation_error_not_a_driver_error() {
+    let store_db = migrations::fresh_db();
+    let store = setup(&store_db);
+    store_db.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    let sale = cart_sale(&store);
+    store.create_promotion(&test_promo("ap-del")).unwrap();
+    store
+        .apply_promotion_to_sale(&sale.id, "ap-del", chrono::Utc::now())
+        .unwrap();
+
+    let err = store.delete_promotion("ap-del").unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { .. }),
+        "an applied promotion must be refused as a validation, got {err:?}"
+    );
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("applied") && message.contains("deactivate"),
+        "the refusal must say what to do instead: {message}"
+    );
+    // And it stayed: the row is untouched.
+    assert!(store.get_promotion("ap-del").unwrap().is_some());
+}
+
 #[test]
 fn a_zero_application_does_not_block_a_later_valid_one() {
     let store_db = migrations::fresh_db();
