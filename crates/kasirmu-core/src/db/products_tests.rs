@@ -575,6 +575,75 @@ fn delete_product_removes_row() {
 }
 
 #[test]
+fn delete_product_archives_its_stock_movements_and_leaves_no_orphan_ledger_rows() {
+    // CLI-PRODUCT-DELETE-ORPHAN-LEDGER-01: `stock_movements` is the one stock
+    // table whose item_id has NO foreign key to products (see the schema —
+    // stock_summary/inventory cascade, the ledger does not). Deleting a
+    // product therefore left its movement rows behind as orphans: the ledger
+    // still summed to 5 for an item that no longer exists, `stock-variance`
+    // reported the deleted product as a permanent divergent pair (stored 0 vs
+    // ledger 5), and `rebuild_stock_summary()` re-derives stock_summary for
+    // every DISTINCT item_id in the ledger — an INSERT that hits the
+    // stock_summary.item_id FK and fails, wedging the sync daemon's rebuild
+    // for every later pull. Delete must take the movements out of the live
+    // table in the same transaction, keeping the audit trail in the archive.
+    let conn = fresh();
+    let s = store(&conn);
+    let product = s
+        .create_product("ORPHAN-SKU", "Orphan", price(1000), None, None, 5, None)
+        .unwrap();
+    let movements_before: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id = ?1",
+            params![product.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        movements_before, 1,
+        "precondition: initial-stock movement exists"
+    );
+
+    s.delete_product("ORPHAN-SKU").unwrap();
+
+    let live: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id = ?1",
+            params![product.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live, 0, "no live stock_movements may outlive the product");
+    let archived: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements_archive WHERE item_id = ?1",
+            params![product.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        archived, 1,
+        "the deleted product's ledger rows belong in the archive"
+    );
+    let live_any: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id NOT IN (SELECT id FROM products)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live_any, 0, "no orphan movement row remains after delete");
+    assert!(
+        s.rebuild_stock_summary().is_ok(),
+        "rebuild_stock_summary must not wedge on the deleted product's ledger rows"
+    );
+    assert!(
+        s.stock_variance_report(1, 50).unwrap().is_empty(),
+        "stock-variance must not report a deleted product"
+    );
+}
+
+#[test]
 fn delete_product_not_found() {
     let conn = fresh();
     let err = store(&conn).delete_product("NOPE").unwrap_err();

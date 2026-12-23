@@ -7941,3 +7941,11 @@ bookkeeping.
 fresh migrate `currency.default` was unset and the CLI's own product/customer create fell back to USD in the demo
 store (`NEWSKU|10000|USD`). Now sets IDR only when unset, leaving an operator's SGD/IDR choice untouched. Tests:
 RED→GREEN two new pins; CLI lib 237 passed; clone probe shows IDR.
+
+## 2026-12-23 — round 21: product delete archives the stock ledger it orphans
+
+`CLI-PRODUCT-DELETE-ORPHAN-LEDGER-01`. `stock_movements` has no FK to products while inventory/stock_summary
+cascade; `delete_product` left the movements behind, so `stock-variance` reported the ghost forever and the sync
+daemon's whole-scope `rebuild_stock_summary` hit the FK and wedged its pull anchor. Delete now archives those rows
+(`INSERT OR IGNORE` into stock_movements_archive) and deletes them from the live table in the same transaction.
+Tests: RED→GREEN core pin + CLI pin; CLI lib 238 passed; probes clean.

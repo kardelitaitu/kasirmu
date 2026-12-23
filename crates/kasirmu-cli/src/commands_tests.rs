@@ -388,6 +388,48 @@ fn run_product_delete_removes() {
     assert!(prod.is_none());
 }
 
+#[test]
+fn run_product_delete_archives_the_stock_ledger_so_variance_reports_clean() {
+    // CLI-PRODUCT-DELETE-ORPHAN-LEDGER-01: the CLI delete goes straight
+    // through Store::delete_product; the orphan ledger rows it used to leave
+    // made `stock-variance` report the deleted product forever and wedged the
+    // sync daemon's rebuild. The command path must leave a clean report.
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let currency = Currency::from_str("USD").unwrap();
+    let money = Money {
+        minor_units: 1000,
+        currency,
+    };
+    store
+        .create_product("DEL-LEDGER", "Ledger", money, None, None, 5, None)
+        .unwrap();
+    run_inventory_adjust(&store, "DEL-LEDGER", 2).unwrap();
+
+    run_product_delete(&store, "DEL-LEDGER").unwrap();
+
+    let live: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        live, 0,
+        "the live ledger must not keep the deleted product's rows"
+    );
+    let archived: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements_archive", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(
+        archived >= 2,
+        "the movements belong in the archive, got {archived}"
+    );
+    assert!(
+        store.stock_variance_report(1, 50).unwrap().is_empty(),
+        "stock-variance must not report a deleted product"
+    );
+}
+
 // ── Inventory ─────────────────────────────────────────────────────
 
 #[test]

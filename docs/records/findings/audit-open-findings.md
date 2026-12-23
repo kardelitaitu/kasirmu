@@ -11252,3 +11252,28 @@ setting in place only for a run that got past validation (the no-slice/zero-days
 `seed_demo_does_not_overwrite_a_currency_default_the_store_already_has`. Binary: migrated + seeded store →
 `currency.default=IDR` → `product create NEWSKU … 10000` → `NEWSKU|10000|IDR`; store pre-set to SGD →
 still SGD after seed. `cargo test -p kasirmu-cli --lib` → 237 passed; clippy/rustfmt clean.
+
+## `CLI-PRODUCT-DELETE-ORPHAN-LEDGER-01` — `product delete` left orphan `stock_movements` rows, a permanent variance report and a wedged sync rebuild (FIXED 2026-12-23)
+
+**Defect.** `stock_movements` is the one stock table whose `item_id` has no foreign key to `products` (`inventory`
+and `stock_summary` both `ON DELETE CASCADE`; the append-only ledger does not), and `Store::delete_product`
+only deleted the product row. Measured: a product with 2 movements (initial-stock + one `inventory adjust`) was
+deleted → live `stock_movements` still held 2 rows carrying the deleted product's id; `stock-variance` then
+reported that ghost as a divergent pair forever (`STORED 0  LEDGER 5  DIFF -5`). Worse, the sync daemon's
+`rebuild_stock_summary()` scopes to every DISTINCT `item_id` in the ledger, so its re-derive `INSERT INTO
+stock_summary` for the ghost hit the `stock_summary.item_id` FK and failed (`FOREIGN KEY constraint failed`),
+leaving the pull anchor stuck on the same page for every later pull. Re-creating the SKU got a NEW id, so the old
+ghost ledger rows still summed against the new product's empty summary.
+
+**Fix.** `delete_product` now moves the product's movement rows into `stock_movements_archive`
+(`INSERT OR IGNORE … SELECT`) and deletes them from the live table in the same transaction as the product delete,
+keeping the audit trail (the ledger's stated purpose: immutable audit/sync) while guaranteeing no live movement
+outlives its product.
+
+**Proof.** `delete_product_archives_its_stock_movements_and_leaves_no_orphan_ledger_rows` (`crates/kasirmu-core/src/db/products_tests.rs`)
+— RED: `live stock_movements == 1`, GREEN: live 0 / archived 1 / rebuild clean / variance empty. CLI pin
+`run_product_delete_archives_the_stock_ledger_so_variance_reports_clean`. Binary: delete → `movements=0
+archive=2`, `stock-variance` prints "No stock variance at --min-difference 1". `cargo test -p kasirmu-cli --lib`
+→ 238 passed; core products 197 passed; integration inventory 33 passed; clippy/rustfmt clean.
+
+**Commit:** `fix(core): archive a deleted product's stock movements`.

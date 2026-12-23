@@ -1057,6 +1057,49 @@ impl Store<'_> {
     /// [`CoreError::Db`] on database failure.
     pub fn delete_product(&self, sku: &str) -> Result<(), CoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        // CLI-PRODUCT-DELETE-ORPHAN-LEDGER-01: `stock_movements` is the one
+        // stock table whose item_id carries NO foreign key to products
+        // (stock_summary/inventory both CASCADE, the append-only ledger does
+        // not). A DELETE of the product therefore left its movement rows
+        // behind as orphans: the ledger still summed to N for an item that no
+        // longer existed, `stock-variance` reported the deleted product as a
+        // permanent divergent (stored 0 vs ledger N) pair, and the sync
+        // daemon's `rebuild_stock_summary()` — whose scope is every DISTINCT
+        // item_id in the ledger — re-inserted stock_summary for the ghost and
+        // hit the stock_summary.item_id FK, leaving the pull anchor stuck on
+        // the same failing page for every later pull. Move the product's
+        // movement rows to the audit archive (their purpose: the immutable
+        // ledger for audit/sync) and delete them from the live table in the
+        // same transaction so the ledger never outlives its product.
+        let product_id: String = match tx.query_row(
+            "SELECT id FROM products WHERE sku = ?1",
+            params![sku],
+            |row| row.get(0),
+        ) {
+            Ok(id) => id,
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                tx.rollback()?;
+                return Err(CoreError::NotFound {
+                    entity: "product",
+                    id: sku.to_owned(),
+                });
+            }
+            Err(e) => return Err(e.into()),
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO stock_movements_archive
+                 (id, item_id, delta, reason, source_terminal_id, source_user_id,
+                  store_id, created_at, location_id, inventory_transaction_id)
+             SELECT id, item_id, delta, reason, source_terminal_id, source_user_id,
+                    store_id, created_at, location_id, inventory_transaction_id
+               FROM stock_movements
+              WHERE item_id = ?1",
+            params![product_id],
+        )?;
+        tx.execute(
+            "DELETE FROM stock_movements WHERE item_id = ?1",
+            params![product_id],
+        )?;
         let rows = tx.execute("DELETE FROM products WHERE sku = ?1", params![sku])?;
         if rows == 0 {
             tx.rollback()?;
