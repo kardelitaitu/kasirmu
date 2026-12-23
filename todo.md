@@ -36,11 +36,14 @@
 
 ### Day 3 - Audit-theater prune, part 1 - 2026-12-25
 
-- [ ] Remove file headers that claim a status with `date unknown`, starting with
-  `crates/kasirmu-core/src/lib.rs`.
-- [ ] File the O-M92 detector findings into `docs/plans/_active/plan-docs-system-and-budget.md`
-  rather than creating a parallel cleanup plan.
-- [ ] Re-run the relevant documentation and drift checks after editing.
+- [x] Removed unsupported date/status claims from 30 clean Rust files, preserving dated findings
+  and module documentation; committed as `6484be831` with the pre-commit Rust compile gates passing.
+- [x] Filed the O-M92 detector findings into `docs/plans/_active/plan-docs-system-and-budget.md`
+  as a dated append rather than creating a parallel cleanup plan.
+- [x] Ran `git diff --check` on the edited files and re-ran the root-policy check.
+- Exception: `apps/desktop-tauri/src/state.rs` still contains its pre-existing uncommitted header.
+  It was not edited because another session owns that work; acceptance criterion 3 remains open
+  until that session commits or clears the file.
 
 ### Day 4 - Mechanical lint reduction - 2026-12-28
 
