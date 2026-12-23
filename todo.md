@@ -30,9 +30,9 @@
   measurement method and per-lint counts.
 - [x] Make the checker exit nonzero when any measured count exceeds its baseline; prove it with a
   synthetic increase and a clean control.
-- Live Cargo verification currently fails by one `missing_errors_doc` finding after concurrent
-  commit `c429ec74b` changed `crates/kasirmu-core/src/db/assignments.rs`. The Day 1 ceiling is
-  intentionally unchanged; Day 4 must remove the increase rather than rebaseline it.
+- The live Cargo verification initially failed by one `missing_errors_doc` finding after concurrent
+  commit `c429ec74b` changed `crates/kasirmu-core/src/db/assignments.rs`. The Day 1 ceiling was
+  intentionally unchanged; Day 4 removed the increase rather than rebaselining it.
 
 ### Day 3 - Audit-theater prune, part 1 - 2026-12-25
 
@@ -47,20 +47,26 @@
 
 ### Day 4 - Mechanical lint reduction - 2026-12-28
 
-- [ ] Reduce `clippy::missing_errors_doc` from the Day 1 baseline of 850 by at least 25%.
-- [ ] Reduce `clippy::doc_markdown` from the Day 1 baseline of 539 by at least 25%.
-- [ ] Use scoped, reviewable edits; do not touch unrelated concurrent work.
-- [ ] Re-measure with the same isolated, deduplicated method and record actual counts.
+- [x] Reduced `clippy::missing_errors_doc` from 850 to 604: 246 fewer findings (28.9%).
+- [x] Reduced `clippy::doc_markdown` from 539 to 385: 154 fewer findings (28.6%).
+- [x] Used scoped, documentation-only edits across 20 files; no unrelated concurrent work was touched.
+- [x] Re-measured with the same isolated, deduplicated method: 1,504 diagnostics across 1,473
+  locations, and the ratchet passed. Committed as `04d8604b6`.
 
 ### Day 5 - Verify and close - 2026-12-29
 
-- [ ] Run the ratchet, the narrow Rust checks and the documentation checks affected by the edits.
-- [ ] Record actual versus target results in this file and the ledger.
-- [ ] Audit all four weekly acceptance criteria with command output or file evidence.
+- [x] Ran the ratchet (1,504 diagnostics across 1,473 locations, exit 0), `cargo check -p
+  kasirmu-core`, the debt-ledger checker, root policy, audit-format check, and core library tests
+  (3,845 passed, 0 failed, 1 ignored).
+- [x] Recorded actual versus target results in this file and the docs-plan spot-check appendix.
+- [x] Audited all four weekly acceptance criteria with command output or file evidence. Criteria
+  1, 2 and 4 pass; criterion 3 remains open only because another session's uncommitted
+  `apps/desktop-tauri/src/state.rs` still carries its header.
 
 ## Weekly acceptance criteria
 
-1. The ratchet script exists and passes.
-2. Measured allow counts are at or below the Day 1 baseline.
-3. No file header claims a status with `date unknown`.
-4. The five-entry debt-ledger spot-check result is recorded, including the O-M92 failure.
+1. [x] The ratchet script exists and passes.
+2. [x] Measured allow counts are at or below the Day 1 baseline.
+3. [ ] No file header claims a status with `date unknown` -- blocked by the other session's dirty
+   `apps/desktop-tauri/src/state.rs`; it was deliberately left untouched.
+4. [x] The five-entry debt-ledger spot-check result is recorded, including the O-M92 failure.
