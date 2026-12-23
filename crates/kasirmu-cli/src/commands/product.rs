@@ -44,16 +44,29 @@ pub(crate) fn run_product(conn: &Connection, args: ProductArgs) -> Result<()> {
             category_id,
             barcode,
             product_type,
-        } => run_product_create(
-            &store,
-            &sku,
-            &name,
-            price,
-            &currency,
-            category_id.as_deref(),
-            barcode.as_deref(),
-            product_type.as_deref(),
-        ),
+        } => {
+            // CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01: `--currency` used to
+            // carry a clap `default_value = "USD"`, so a product created in an
+            // IDR store was silently priced in USD at the same minor units —
+            // a 100x (or 1000x for KWD) wrong amount, and the same
+            // re-denomination the update lane refused. Omitted now resolves
+            // from the store's `currency.default`, falling back to USD when
+            // the setting is unset or unparseable.
+            let currency = match currency {
+                Some(code) => code,
+                None => resolve_default_currency(conn)?,
+            };
+            run_product_create(
+                &store,
+                &sku,
+                &name,
+                price,
+                &currency,
+                category_id.as_deref(),
+                barcode.as_deref(),
+                product_type.as_deref(),
+            )
+        }
         ProductAction::Update {
             sku,
             name,
@@ -73,6 +86,23 @@ pub(crate) fn run_product(conn: &Connection, args: ProductArgs) -> Result<()> {
             product_type.as_deref(),
         ),
         ProductAction::Delete { sku } => run_product_delete(&store, &sku),
+    }
+}
+
+/// Resolve the currency a new product should carry when `--currency` is omitted.
+///
+/// Reads the store's `currency.default` through the typed settings getter (so
+/// a legacy `store.default_currency` row still answers) and normalises it to
+/// the canonical uppercase code. An unset or unparseable value falls back to
+/// the historical `USD`, matching `Store::create_customer`.
+fn resolve_default_currency(conn: &Connection) -> Result<String> {
+    let configured = kasirmu_core::Settings::get_default_currency(conn)?;
+    match configured {
+        Some(code) => match code.trim().parse::<Currency>() {
+            Ok(parsed) => Ok(parsed.to_string()),
+            Err(_) => Ok("USD".to_owned()),
+        },
+        None => Ok("USD".to_owned()),
     }
 }
 

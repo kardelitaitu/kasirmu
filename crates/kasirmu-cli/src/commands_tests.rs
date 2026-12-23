@@ -1356,6 +1356,94 @@ fn product_update_without_currency_flag_keeps_the_products_currency() {
     );
 }
 
+/// CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01: `product create` without
+/// `--currency` used to pin the new product to USD via clap's
+/// `default_value = "USD"`, so in an IDR store `kasir product create SKU Name
+/// 15000` stored `15000 USD` (a 100x wrong amount, and 1000x in a KWD store).
+/// Omitted must resolve from the store's `currency.default`.
+#[test]
+fn product_create_without_currency_flag_uses_the_store_default_currency() {
+    use crate::cli::{Cli, Command};
+
+    let conn = setup_in_memory_db();
+    kasirmu_core::Settings::set_default_currency(&conn, "IDR").unwrap();
+    let store = make_store(&conn);
+
+    let cli = Cli::try_parse_from(["kasir", "product", "create", "SKU-NOCUR", "Kopi", "15000"])
+        .expect("product create parses without --currency");
+    let args = match cli.command {
+        Some(Command::Product(args)) => args,
+        other => panic!("expected product args, got {other:?}"),
+    };
+    run_product(&conn, args).unwrap();
+
+    let p = store.get_product("SKU-NOCUR").unwrap().unwrap();
+    assert_eq!(p.product.price.minor_units, 15000);
+    assert_eq!(
+        std::str::from_utf8(&p.product.price.currency.0).unwrap(),
+        "IDR",
+        "omitting --currency must use the store's default currency, not USD"
+    );
+}
+
+/// With no `currency.default` configured (a migrated-but-never-provisioned
+/// store), the historical USD fallback still applies so the command stays
+/// usable.
+#[test]
+fn product_create_without_currency_flag_falls_back_to_usd_when_default_is_unset() {
+    use crate::cli::{Cli, Command};
+
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    let cli = Cli::try_parse_from(["kasir", "product", "create", "SKU-NODEFAULT", "Teh", "8000"])
+        .expect("product create parses without --currency");
+    let args = match cli.command {
+        Some(Command::Product(args)) => args,
+        other => panic!("expected product args, got {other:?}"),
+    };
+    run_product(&conn, args).unwrap();
+
+    let p = store.get_product("SKU-NODEFAULT").unwrap().unwrap();
+    assert_eq!(
+        std::str::from_utf8(&p.product.price.currency.0).unwrap(),
+        "USD"
+    );
+}
+
+/// An explicit `--currency` still wins and overrides the store default.
+#[test]
+fn product_create_with_explicit_currency_overrides_the_store_default() {
+    use crate::cli::{Cli, Command};
+
+    let conn = setup_in_memory_db();
+    kasirmu_core::Settings::set_default_currency(&conn, "IDR").unwrap();
+    let store = make_store(&conn);
+
+    let cli = Cli::try_parse_from([
+        "kasir",
+        "product",
+        "create",
+        "SKU-EXPLICIT",
+        "Kopi",
+        "15000",
+        "--currency",
+        "SGD",
+    ])
+    .expect("product create parses with --currency");
+    let args = match cli.command {
+        Some(Command::Product(args)) => args,
+        other => panic!("expected product args, got {other:?}"),
+    };
+    run_product(&conn, args).unwrap();
+
+    let p = store.get_product("SKU-EXPLICIT").unwrap().unwrap();
+    assert_eq!(
+        std::str::from_utf8(&p.product.price.currency.0).unwrap(),
+        "SGD"
+    );
+}
+
 /// The explicit flag still wins, and an explicit empty is a parse error
 /// rather than a silent currency change.
 #[test]

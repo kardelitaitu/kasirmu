@@ -7918,3 +7918,11 @@ of slip loud.
 `rounding_mode`; the platform applier wrote it and let the schema CHECK abort the whole import. A
 newer server's extra rounding mode would freeze every branch's catalog behind an endlessly retried
 poison. Platform-sync 526, `a790ddf0a`.
+
+## 2026-12-23 — round 19: the product born in dollars
+
+`CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01`. `product create` had the same `default_value = "USD"` the
+update lane lost: in an IDR store it stored `10000 USD` at the same minor units. `--currency` is now
+optional and resolves the store's `currency.default` (USD fallback only when unset/unparseable). Three
+dispatcher tests, CLI lib 235 passed, clippy clean. Next: seed-demo writes IDR rows but no
+`currency.default`; a demo store still falls back to USD.

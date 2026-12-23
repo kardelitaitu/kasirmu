@@ -11187,3 +11187,28 @@ the usable rate lands, the unknown one is skipped, `imported == 1`.
 
 Verified: platform-sync **526 passed**.
 
+
+## `CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01` — `product create` pinned every new product to USD in an IDR store (FIXED 2026-12-23)
+
+**Defect.** `ProductAction::Create.currency` carried `#[arg(long, default_value = "USD")]`
+(`crates/kasirmu-cli/src/cli.rs`), so `kasir product create SKU Name 15000` in a store whose
+`currency.default` is `IDR` stored `15000 USD` — the same silent re-denomination the update lane was
+already fixed to avoid (`CLI-PRODUCT-UPDATE-CURRENCY-01`), and a 1000x amount error in a KWD store.
+Measured on the built binary: after `init-db` + `currency.default=IDR`, `kasir product create TESTSKU
+"Test Item" 10000` stored `TESTSKU|10000|USD`; on a `seed-demo` store the same command stored USD too.
+
+**Fix.** `currency` is now `Option<String>`; `run_product` resolves an omitted flag through
+`resolve_default_currency(conn)` (`crates/kasirmu-cli/src/commands/product.rs`), which reads
+`Settings::get_default_currency` (so a legacy `store.default_currency` still answers), normalises
+through `str::parse::<Currency>()`, and falls back to `USD` only when the setting is unset or
+unparseable. An explicit `--currency` still wins. Help text and the README row were updated.
+
+**Proof.** Three dispatcher tests in `crates/kasirmu-cli/src/commands_tests.rs`:
+`product_create_without_currency_flag_uses_the_store_default_currency` (IDR store -> IDR),
+`product_create_without_currency_flag_falls_back_to_usd_when_default_is_unset`, and
+`product_create_with_explicit_currency_overrides_the_store_default` (SGD). `cargo test -p kasirmu-cli
+--lib` -> 235 passed; clippy clean. The defect itself was measured on the pre-fix binary, above.
+
+**Follow-up (recorded, not fixed in this commit):** `kasir seed-demo` writes every demo row as IDR
+(products, sales, customers) but never writes `currency.default`, so a store seeded by it still has the
+USD fallback for CLI creates; the bridge settings card shows IDR by its own `unwrap_or_else` fallback.

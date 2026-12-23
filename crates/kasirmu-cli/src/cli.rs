@@ -197,9 +197,12 @@ pub enum ProductAction {
         name: String,
         /// Price in minor units (e.g. 350 for $3.50).
         price: i64,
-        /// ISO-4217 currency code (default: USD).
-        #[arg(long, default_value = "USD")]
-        currency: String,
+        /// ISO-4217 currency code (omitted: the store's currency.default,
+        /// falling back to USD when that setting is unset). An omitted flag
+        /// no longer pins every product to USD in an IDR/KWD store
+        /// (CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01).
+        #[arg(long)]
+        currency: Option<String>,
         /// Category id to assign (omitted: uncategorised).
         #[arg(long)]
         category_id: Option<String>,
