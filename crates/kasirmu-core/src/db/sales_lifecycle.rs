@@ -251,7 +251,7 @@ impl Store<'_> {
         // MONEY-03 follow-up: same negative-qty rejection as
         // complete_sale_deduction — a negative qty would credit stock.
         for line in &sale.lines {
-            if line.qty < 0 {
+            if line.qty <= 0 {
                 return Err(CoreError::Validation {
                     field: "qty",
                     message: format!("sale line quantity must be positive, got {}", line.qty),

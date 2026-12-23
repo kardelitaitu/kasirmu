@@ -432,7 +432,7 @@ impl Store<'_> {
             // and a negative "tax" preview (the front-end renders it raw). The
             // cart model never allows negative qty/price, so reject them with a
             // structured Validation error naming the offending field.
-            if line.qty < 0 {
+            if line.qty <= 0 {
                 return Err(CoreError::Validation {
                     field: "qty",
                     message: format!("qty must be positive, got {}", line.qty),

@@ -36,7 +36,7 @@ type FrozenProduct = (Option<i64>, Option<String>, Option<String>, Option<String
 /// per line (debt O-H11).
 pub async fn create_sale(pool: &Pool, tenant_id: &str, sale: &Sale) -> Result<(), PgError> {
     for line in &sale.lines {
-        if line.qty < 0 {
+        if line.qty <= 0 {
             return Err(PgError::Validation(format!(
                 "sale line quantity must be positive, got {}",
                 line.qty

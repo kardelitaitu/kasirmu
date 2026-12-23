@@ -317,6 +317,25 @@ fn create_sale_rejects_negative_line_qty() {
     assert!(store(&conn).get_sale(&sale.id).unwrap().is_none());
 }
 
+/// F09 (round 110): ZERO is not a quantity either. Every one of these
+/// boundaries tested `< 0` while its own message said "must be positive", so a
+/// line with `qty: 0` was accepted -- reachable through `create_sale`, the
+/// legacy import door the CLI and the sync drain deserialize into (no
+/// `CartLine` assert on that path), which books a zero-quantity sale line, a
+/// zero-value ledger row and a receipt line for nothing. Positive means `> 0`.
+#[test]
+fn create_sale_rejects_zero_line_qty() {
+    let conn = fresh();
+    let mut sale = Sale::from_cart(&make_cart()).unwrap();
+    sale.lines[0].qty = 0;
+
+    match store(&conn).create_sale(&sale) {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "qty"),
+        other => panic!("a zero-quantity line must be refused on qty, got {other:?}"),
+    }
+    assert!(store(&conn).get_sale(&sale.id).unwrap().is_none());
+}
+
 #[test]
 fn create_sale_rejects_negative_line_total() {
     let conn = fresh();

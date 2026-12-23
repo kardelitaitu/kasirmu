@@ -27,7 +27,7 @@ use rusqlite::OptionalExtension;
 /// (shared by `create_sale` and `create_sale_in_tx`).
 fn validate_sale_money(sale: &Sale) -> Result<(), CoreError> {
     for line in &sale.lines {
-        if line.qty < 0 {
+        if line.qty <= 0 {
             return Err(CoreError::Validation {
                 field: "qty",
                 message: format!("sale line quantity must be positive, got {}", line.qty),
@@ -79,14 +79,10 @@ fn validate_sale_money(sale: &Sale) -> Result<(), CoreError> {
             ),
         });
     }
-    if let Some(tendered) = sale.tendered_minor
-        && tendered < 0
-    {
-        return Err(CoreError::Validation {
-            field: "tendered_minor",
-            message: format!("tendered amount must be non-negative, got {tendered}"),
-        });
-    }
+    // TENDER-NEGATIVE-01: the tender sign is checked by `validate_sale_charges`
+    // below, which this function calls last and every settlement door calls
+    // directly. It used to be checked here as well; two copies of one rule is how
+    // the settlement doors drifted away from it in the first place.
     validate_sale_charges(sale)?;
     Ok(())
 }
@@ -126,6 +122,21 @@ pub fn validate_sale_charges(sale: &Sale) -> Result<(), CoreError> {
                 "discount percent must be between 0 and 100, got {}",
                 sale.discount_percent
             ),
+        });
+    }
+    // TENDER-NEGATIVE-01: `validate_sale_money` has refused a negative tender
+    // since it was written, but the two SETTLEMENT doors deliberately call only
+    // this function (their own comments say so), and `sales.tendered_minor` has
+    // no CHECK — so a negative tender was persisted verbatim and read back by the
+    // receipt and the sale history as if it were an observation. The tender is a
+    // charge-side quantity like tip and service, so its guard belongs here, where
+    // every settlement door passes.
+    if let Some(tendered) = sale.tendered_minor
+        && tendered < 0
+    {
+        return Err(CoreError::Validation {
+            field: "tendered_minor",
+            message: format!("tendered amount must be non-negative, got {tendered}"),
         });
     }
     validate_tender_currency_metadata(sale)?;
