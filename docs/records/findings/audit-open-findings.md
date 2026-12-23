@@ -10756,7 +10756,18 @@ money is untouched by either null; only the reference is dropped.
 sale names a customer and a tax rate the store does not carry, imports it, and reads back
 `customer_id IS NULL` and `tax_rate_id IS NULL` on the inserted row. With the reconciliation
 removed it fails on the `FOREIGN KEY constraint failed` message above; with it, the import
-succeeds. `cargo test -p kasirmu-bridge --lib` → 1652 passed, 1 ignored.
+succeeds. `cargo test -p kasirmu-bridge --lib` → 1653 passed, 1 ignored.
+
+**VERIFIED 2026-12-23 (round 117, operator-level round-trip).** The package fixes from rounds
+113-116 were exercised together through the built CLI on a demo store, not only in unit tests:
+`kasir --db a.db init-db && kasir --db a.db seed-demo --restaurant`, then
+`kasir --db a.db export --types sales --output p.kasirpkg --password …` and
+`kasir --db b.db init-db && kasir --db b.db import --input p.kasirpkg --password …`.
+Source: **3773 sales, line_count sum 15181, 15181 line rows**; target: **3773 / 15181 / 15181**;
+rows where `line_count <> actual lines` in the target: **0**. The import also printed the round-114
+scope NOTE (stock/purchases/shifts/refunds are not package types). So the export carries every
+line, the import reconciles any header/rows disagreement, and the operator is told what a package
+does not restore.
 
 ## `EDC-AMOUNT-SIGN-01` — the direction of a card transaction is the function, not the sign (FIXED `6240bde78`)
 
