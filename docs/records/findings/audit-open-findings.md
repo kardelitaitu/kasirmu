@@ -11707,3 +11707,28 @@ untouched by this repair; the gate's current `+90` overrun predates it and belon
 sessions' commits. Core lib **3877** passing, including the new
 `top_products_does_not_multiply_a_line_whose_sku_exists_in_two_tenants` (units **4** before, 2 after).
 
+## Menu-engineering residuals from the round-123 audit — three OPEN, each needing a display decision
+
+Found by subagent `reporting-auditor` and confirmed against source. None is a local math bug; each
+changes what the screen shows, so they are recorded rather than patched silently.
+
+1. **`MENU-ENGINEERING-NULL-COST-READS-ZERO-01`** — `menu_engineering.rs:214`, `margin.rs:95`:
+   `COALESCE(sl.cost_minor, p.cost_minor, 0)`. The writer deliberately stores NULL for "cost unset"
+   (`db/sales.rs:271-273`: `if c > 0 { Some(c) } else { None }`), so an unset cost reads as a real
+   zero: 100% margin and a `Star` ranking. The fallback IS documented (`margin.rs:29-32`), and the new
+   pins `editing_a_product_cost_does_not_restate_a_sold_line` /
+   `deleting_a_product_does_not_erase_a_sold_lines_margin` prove the snapshot protects every line that
+   HAS one (`8ac4def60`). The gap is only the genuinely-unknown case, which needs a "cost unknown"
+   marker in the row/UI rather than a different number.
+2. **`MENU-ENGINEERING-CROSS-CURRENCY-MEDIAN-01`** — `menu_engineering.rs:305-306` computes ONE
+   `median_margin` across rows whose currency differs (`:159-161`), and `classify_quadrant` (`:579`)
+   compares every row's margin against that single minor-unit threshold; the screen feeds the same
+   number to every row (`MenuEngineeringScreen.tsx:195-196`). A USD row is classified against an IDR
+   median. Repair = a per-currency median (struct + UI change).
+3. **`MENU-ENGINEERING-REFUNDS-NOT-NETTED-01`** — `menu_engineering.rs:221` filters
+   `s.status = 'completed'` only. Refunds never transition the sale (`db/refunds.rs:75-76`), and the
+   crate never reads `refunds`/`refund_lines`, so refunded units and revenue still count as sold with
+   full margin. The revenue reports surface refunds as their own column (`reports/revenue.rs:45-53`,
+   REP-04); menu engineering has no such column. Repair = either a refund column or netting, both
+   struct + UI changes.
+

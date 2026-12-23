@@ -8063,3 +8063,10 @@ products, category revenue, voided items and both popularity joins. `sale_lines`
 snapshotted `product_id`; `product_activity` keys on its own `tenant_id`. Every edit was written to keep
 its line count, so the repair is size-neutral (the gate's +90 overrun is other sessions' growth).
 Core 3877, `3cc66b48f`.
+
+## 2026-12-23 — round 127: what the snapshot protects, and three residuals
+
+Pinned the cost-snapshot promise with two tests (`editing_a_product_cost_does_not_restate_a_sold_line`,
+`deleting_a_product_does_not_erase_a_sold_lines_margin`) — both green, `8ac4def60`. Recorded the three
+remaining menu-engineering residuals (unknown cost reads as zero, one cross-currency median, refunds
+never netted) as OPEN display decisions rather than silently reshaping the screen.
