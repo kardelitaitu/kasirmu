@@ -6489,3 +6489,85 @@ fn the_reaper_does_not_credit_a_pending_sale_that_was_refunded() {
          (after refund {after_refund}, after reap {after_reap})"
     );
 }
+
+/// FINALIZE-ACCRUES-THE-REFUNDED-AMOUNT-01: `finalize_sale` accrues lifetime spend and
+/// loyalty on the sale's stored total. A refund against a PENDING sale (allowed — the
+/// sale reached checkout) rewrites neither that total nor any earn row: the reversal
+/// at refund time finds nothing to reverse, because the sale had not accrued yet. The
+/// finalize then accrues the gross, so the customer is credited with money they were
+/// refunded.
+#[test]
+fn finalize_accrues_only_what_the_customer_actually_paid() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_customer_for_spend(&conn, "cust-refund-spend");
+    conn.execute(
+        "INSERT INTO sales (id, customer_id, total_minor, currency, line_count, status, created_at, updated_at)
+         VALUES ('sp-refund', 'cust-refund-spend', 1000, 'USD', 1, 'pending', '2026-07-10T09:00:00Z', '2026-07-10T09:00:00Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('sp-refund-prod', 'TEA', 'Tea', 1000, 'USD', '2026-07-10T00:00:00Z', '2026-07-10T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+         VALUES ('sp-refund-l1', 'sp-refund', 'TEA', 1, 1000, 1000, 'USD', 1)",
+        [],
+    )
+    .unwrap();
+    let refund = Refund::new(
+        "sp-refund",
+        price(400),
+        "damaged",
+        "",
+        "staff-1",
+        vec![RefundLine::new(
+            "sp-refund-l1",
+            "TEA",
+            1,
+            price(1000),
+            price(400),
+        )],
+    );
+    s.create_refund(&refund).unwrap();
+
+    s.finalize_sale("sp-refund").unwrap();
+
+    assert_eq!(
+        spend_of(&conn, "cust-refund-spend"),
+        600,
+        "the customer paid 1000 and was refunded 400; lifetime spend must be 600"
+    );
+}
+
+#[test]
+fn finalize_scales_refunds_onto_the_base_currency_basis() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_customer_for_spend(&conn, "cust-refund-base");
+    // Charged 1,650,000 IDR, booked as 10,000 USD minor.
+    conn.execute(
+        "INSERT INTO sales (id, customer_id, total_minor, currency, base_total_minor, base_currency, line_count, status, created_at, updated_at)
+         VALUES ('sp-refund-base', 'cust-refund-base', 1650000, 'IDR', 10000, 'USD', 0, 'pending', '2026-07-10T09:00:00Z', '2026-07-10T09:00:00Z')",
+        [],
+    )
+    .unwrap();
+    // 165,000 IDR refunded = one tenth of the charge = 1,000 USD minor.
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at)
+         VALUES ('sp-refund-base-r', 'sp-refund-base', 165000, 'IDR', 'partial', '', 'staff-1', '2026-07-10T09:30:00Z')",
+        [],
+    )
+    .unwrap();
+
+    s.finalize_sale("sp-refund-base").unwrap();
+    assert_eq!(
+        spend_of(&conn, "cust-refund-base"),
+        9000,
+        "a tenth refunded in IDR must remove a tenth of the 10,000 USD-minor basis"
+    );
+}

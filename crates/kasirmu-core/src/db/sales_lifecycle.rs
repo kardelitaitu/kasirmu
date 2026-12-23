@@ -64,20 +64,21 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 /// delete that last one when the value is bounded.
 fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &str) {
     let sale_row = tx.query_row(
-        "SELECT customer_id, base_total_minor, total_minor FROM sales WHERE id = ?1",
+        "SELECT customer_id, base_total_minor, total_minor, currency FROM sales WHERE id = ?1",
         rusqlite::params![sale_id],
         |row| {
             Ok((
                 row.get::<_, Option<String>>(0)?,
                 row.get::<_, Option<i64>>(1)?,
                 row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
             ))
         },
     );
-    let (customer_id, base_total_minor, total_minor) = match sale_row {
-        Ok((Some(cid), base, total)) => (cid, base, total),
+    let (customer_id, base_total_minor, total_minor, sale_currency) = match sale_row {
+        Ok((Some(cid), base, total, currency)) => (cid, base, total, currency),
         // No customer attached (or row vanished): nothing to award.
-        Ok((None, _, _)) => return,
+        Ok((None, _, _, _)) => return,
         Err(e) => {
             tracing::warn!(error = %e, sale_id, "loyalty award: sale lookup failed (non-fatal)");
             return;
@@ -92,10 +93,35 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
     // such floor. A non-positive base is therefore not believed at all and the
     // server-re-derived sale total is used instead; `max(0)` keeps a corrupt total
     // from reaching the ledger as a debit.
-    let earn_total = match base_total_minor {
+    let gross_basis = match base_total_minor {
         Some(base) if base > 0 => base,
         _ => total_minor.max(0),
     };
+
+    // FINALIZE-ACCRUES-THE-REFUNDED-AMOUNT-01: a refund against a PENDING sale
+    // rewrites neither the sale's totals nor any earn row (its reversal finds
+    // nothing to reverse, because the sale had not accrued yet), so `finalize_sale`
+    // accrued the GROSS and credited the customer with money they were refunded.
+    // The refunds are counted here, in the sale's own currency, and mapped onto the
+    // earn basis (base currency) proportionally when the two differ — the same
+    // conversion the sale itself used. Half-up, floored at zero.
+    let refunded_charged: i64 = tx
+        .query_row(
+            "SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1 AND currency = ?2",
+            rusqlite::params![sale_id, sale_currency],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let refunded_basis: i64 = if refunded_charged <= 0 {
+        0
+    } else if refunded_charged >= total_minor || total_minor <= 0 {
+        gross_basis
+    } else {
+        let num = i128::from(refunded_charged) * i128::from(gross_basis);
+        let den = i128::from(total_minor);
+        i64::try_from((num * 2 + den) / (den * 2)).unwrap_or(gross_basis)
+    };
+    let earn_total = gross_basis.saturating_sub(refunded_basis).max(0);
     // CRM-06: accrue lifetime spend in the SAME base-currency amount the
     // award uses, through the core-owned crm surface (Phase 5 P5.3):
     // `Store::accrue_lifetime_spend_in_tx` in `db/customers.rs` is the single
