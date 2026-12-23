@@ -112,8 +112,12 @@ ARM_RE = re.compile(r'eprintln!\s*\(\s*"[^"]*skip', re.IGNORECASE)
 # census further above the floor, which is the direction this guard is meant to
 # tolerate, and re-raising the floor would erode the headroom that absorbs a
 # legitimate conversion.
+#
+# +5 measured 2026-12-23: the same 16 files grew (kasirmu-api/src/pg_tests.rs
+# 21 -> 23, plus single arms in the cloud-server and sync stores). Membership is
+# unchanged, so this is population size, not scope; the floor stays put.
 ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on drift
-ARM_BASELINE = 103  # measured 2026-12-22 -- see the census history above for the +6
+ARM_BASELINE = 108  # measured 2026-12-23 -- see the census history above for the +5
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
