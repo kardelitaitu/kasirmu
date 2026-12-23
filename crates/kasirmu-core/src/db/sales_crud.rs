@@ -128,6 +128,71 @@ pub fn validate_sale_charges(sale: &Sale) -> Result<(), CoreError> {
             ),
         });
     }
+    validate_tender_currency_metadata(sale)?;
+    Ok(())
+}
+
+/// CUR-02 consistency gate for the tender-currency metadata.
+///
+/// `base_currency`, `base_total_minor` and `tender_rate_millionths` are
+/// CALLER-SUPPLIED (the shells pass the UI's conversion result through), and
+/// until 2026-12-23 a COMPLETE triple was written verbatim: a sale could record
+/// a base total its own rate does not produce, and base-currency reporting reads
+/// that column — the stored base amount is what month-end sums, so such a row is
+/// a wrong number nobody can audit later.
+///
+/// Deliberately narrow, so it does not relitigate the documented stances next to
+/// it: an INCOMPLETE or negative triple keeps its existing accept-and-bound
+/// behaviour (see `a_negative_client_base_total_cannot_reduce_lifetime_spend`,
+/// where the spend fallback is the defence). Only a triple that claims to be a
+/// conversion must BE one, to within ONE base minor unit — the shells' last
+/// digit rounds differently and that is not a defect.
+///
+/// Exponents matter: minor units are per-currency, so a USD base (exp 2) and an
+/// IDR sale (exp 0) differ by 10^2. `rate` is millionths of sale units per base
+/// unit, so `base = sale * 10^(exp_base - exp_sale) * 1e6 / rate`.
+pub fn validate_tender_currency_metadata(sale: &Sale) -> Result<(), CoreError> {
+    let (Some(base_currency), Some(base_total), Some(rate)) = (
+        sale.base_currency.as_deref(),
+        sale.base_total_minor,
+        sale.tender_rate_millionths,
+    ) else {
+        return Ok(());
+    };
+
+    let base: crate::Currency = base_currency.parse().map_err(|e| CoreError::Validation {
+        field: "base_currency",
+        message: format!("not an ISO-4217 code: {e}"),
+    })?;
+    if rate <= 0 {
+        return Err(CoreError::Validation {
+            field: "tender_rate_millionths",
+            message: format!("rate must be strictly positive, got {rate}"),
+        });
+    }
+
+    // Scale by the exponent gap in i128: a 10^3 gap times a 1e6 rate times a
+    // large total would overflow i64 long before it overflowed i128.
+    let exponent_gap =
+        i64::from(base.minor_unit_exponent()) - i64::from(sale.currency.minor_unit_exponent());
+    let mut numerator = i128::from(sale.total.minor_units) * 1_000_000;
+    if exponent_gap >= 0 {
+        numerator *= 10_i128.pow(u32::try_from(exponent_gap).unwrap_or(0));
+    } else {
+        numerator /= 10_i128.pow(u32::try_from(-exponent_gap).unwrap_or(0));
+    }
+    let denominator = i128::from(rate);
+    let expected = (numerator + denominator / 2) / denominator;
+    let diff = (i128::from(base_total) - expected).abs();
+    if diff > 1 {
+        return Err(CoreError::Validation {
+            field: "base_total_minor",
+            message: format!(
+                "base total {base_total} does not match sale total {} minor in {} at rate {rate} (expected {expected})",
+                sale.total.minor_units, sale.currency
+            ),
+        });
+    }
     Ok(())
 }
 

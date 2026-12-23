@@ -108,17 +108,46 @@ fn create_sale_persists_tender_currency_metadata() {
     let conn = fresh();
     let store = store(&conn);
 
-    // Multi-currency: base USD 700 charged in IDR at rate 16_000 (millionths).
-    let mut sale = Sale::from_cart(&make_cart()).unwrap();
+    // Multi-currency: USD 11.50 of base money charged in IDR at 1 USD = 16 000 IDR
+    // (rate in millionths), i.e. IDR 184 000. The triple must be COHERENT since
+    // 2026-12-23 (`validate_tender_currency_metadata`), so the sale currency is
+    // the tender currency here, not the base one.
+    let idr: Currency = "IDR".parse().unwrap();
+    let mut idr_cart = Cart::new(idr);
+    idr_cart
+        .add_line(CartLine::new(
+            Sku::new("COFFEE"),
+            2,
+            Money {
+                minor_units: 80_000,
+                currency: idr,
+            },
+        ))
+        .unwrap();
+    idr_cart
+        .add_line(CartLine::new(
+            Sku::new("BAGEL"),
+            1,
+            Money {
+                minor_units: 24_000,
+                currency: idr,
+            },
+        ))
+        .unwrap();
+    let mut sale = Sale::from_cart(&idr_cart).unwrap();
     sale.base_currency = Some("USD".into());
-    sale.base_total_minor = Some(700);
+    sale.base_total_minor = Some(1_150);
     sale.tender_rate_millionths = Some(16_000_000_000);
     store.create_sale(&sale).unwrap();
 
     let loaded = store.get_sale(&sale.id).unwrap().unwrap();
     assert_eq!(loaded.base_currency.as_deref(), Some("USD"));
-    assert_eq!(loaded.base_total_minor, Some(700));
+    assert_eq!(loaded.base_total_minor, Some(1_150));
     assert_eq!(loaded.tender_rate_millionths, Some(16_000_000_000));
+    assert_eq!(
+        loaded.currency, idr,
+        "the row is written in its tender currency"
+    );
 
     // Single-currency (default): all three must be None.
     let plain = Sale::from_cart(&make_cart()).unwrap();

@@ -443,3 +443,56 @@ fn a_sale_created_for_a_tenant_stores_that_tenant_on_the_header_and_every_line()
         "every line row carries the sale's tenant, not the column default"
     );
 }
+
+/// CUR-02 trust boundary: the tender-currency triple (`base_currency`,
+/// `base_total_minor`, `tender_rate_millionths`) is caller-supplied, and before
+/// 2026-12-23 the door wrote it verbatim — a sale could record a base total
+/// that disagrees with its own rate, and base-currency reporting reads that
+/// column. The three fields are all-or-nothing and must agree.
+#[test]
+fn a_sale_cannot_record_a_base_total_its_own_rate_does_not_produce() {
+    let conn = migrations::fresh_db();
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("COFFEE"), 2, price(350)))
+        .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    sale.base_currency = Some("EUR".into());
+    sale.tender_rate_millionths = Some(1_000_000); // 1 EUR = 1 USD
+    sale.base_total_minor = Some(1); // 700 minor is what the rate produces
+
+    let err = store(&conn)
+        .create_sale(&sale)
+        .expect_err("an inconsistent base total must not reach the sales row");
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("base_total_minor") && message.contains("700"),
+        "the refusal must name the field and the expected amount: got {message}"
+    );
+}
+
+/// The other side of the gate: a COMPLETE triple whose currencies have
+/// different exponents is accepted when it is coherent. USD base (exp 2) against
+/// an IDR sale (exp 0) is a 10^2 gap — the check must apply it, or every real
+/// USD-base / IDR-sale row would be refused.
+#[test]
+fn a_cross_exponent_conversion_is_accepted_when_it_agrees_with_its_rate() {
+    let conn = migrations::fresh_db();
+    let idr: Currency = "IDR".parse().unwrap();
+    let mut cart = Cart::new(idr);
+    cart.add_line(CartLine::new(
+        Sku::new("COFFEE"),
+        1,
+        Money {
+            minor_units: 112_000,
+            currency: idr,
+        },
+    ))
+    .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    sale.base_currency = Some("USD".into());
+    sale.tender_rate_millionths = Some(16_000_000_000); // 1 USD = 16 000 IDR
+    sale.base_total_minor = Some(700); // USD 7.00 → IDR 112 000
+    store(&conn)
+        .create_sale(&sale)
+        .expect("a coherent cross-exponent conversion must be accepted");
+}
