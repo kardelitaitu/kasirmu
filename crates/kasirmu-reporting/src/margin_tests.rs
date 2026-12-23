@@ -259,3 +259,23 @@ fn margin_query_prices_an_overridden_line_at_what_was_charged() {
         rows[0].margin_percent
     );
 }
+
+/// `REPORT-PRODUCT-JOIN-CROSSES-TENANTS-01` (leadger arm): two tenants sharing a
+/// SKU made the sku-only join return one row per tenant, duplicating a single
+/// sale line.
+#[test]
+fn margin_query_does_not_duplicate_a_line_whose_sku_exists_in_two_tenants() {
+    let conn = fresh();
+    seed_product(&conn, "DUP-M", 1000, 300);
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, cost_minor) \
+         VALUES ('t2-dupm', 'DUP-M', 'other tenant', 1000, 'USD', 't2', 900)",
+        [],
+    )
+    .unwrap();
+    let sale_id = complete_sale(&conn, &[("DUP-M", 1, 1000)]);
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1, "one sale line, one row");
+    assert_eq!(rows[0].margin_minor, 700);
+}

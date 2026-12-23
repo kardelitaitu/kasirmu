@@ -1221,3 +1221,28 @@ fn menu_engineering_prices_an_overridden_line_at_what_was_charged() {
         "contribution margin is charged revenue (1600) minus cost (2 x 300)"
     );
 }
+
+/// `REPORT-PRODUCT-JOIN-CROSSES-TENANTS-01`: `products` is unique on
+/// `(tenant_id, sku)` (`20261020_product_type_check.sql:81`), so two tenants may
+/// hold the same SKU in one file. The report joined on the SKU alone, so every
+/// line whose SKU existed twice matched TWO product rows and the SUMs doubled.
+#[test]
+fn menu_engineering_does_not_multiply_a_line_whose_sku_exists_in_two_tenants() {
+    let conn = fresh();
+    seed_product(&conn, "DUP-E", 1000, 300);
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, cost_minor) \
+         VALUES ('t2-dup', 'DUP-E', 'DUP-E other tenant', 1000, 'USD', 't2', 900)",
+        [],
+    )
+    .unwrap();
+    complete_sale(&conn, "DUP-E", 1, 1000);
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1, "one product, one row");
+    assert_eq!(
+        result.rows[0].total_volume, 1,
+        "the line must not be counted once per tenant that shares its SKU"
+    );
+    assert_eq!(result.rows[0].total_revenue_minor, 1000);
+}

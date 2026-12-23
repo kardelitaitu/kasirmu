@@ -103,7 +103,9 @@ pub fn query_sale_lines_with_margin(
                 COALESCE(sl.cost_minor, p.cost_minor, 0) AS unit_cost_minor,
                 (sl.line_minor - COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty) AS margin_minor
          FROM sale_lines sl
-         LEFT JOIN products p ON sl.sku = p.sku
+         LEFT JOIN products p
+                ON p.id = COALESCE(sl.product_id,
+                                   (SELECT p2.id FROM products p2 WHERE p2.sku = sl.sku ORDER BY p2.id LIMIT 1))
          WHERE sl.sale_id = ?1
          ORDER BY sl.line_position",
     )?;
