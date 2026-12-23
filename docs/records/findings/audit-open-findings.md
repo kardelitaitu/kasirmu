@@ -10458,3 +10458,34 @@ restored → green); `build_preview_cart_refuses_a_non_positive_qty_instead_of_p
 door, pure helper). `cargo test -p kasirmu-api --lib` → 399 passed; `-p kasirmu-bridge --lib` → 1649
 passed; `cargo clippy -p kasirmu-api -p kasirmu-bridge -p kasirmu-mobile --all-targets -- -D warnings`
 → 0 errors; rustfmt (edition 2024) applied.
+
+
+## `SALE-LINE-ZERO-QTY-SURFACES-AS-CONSTRAINT-01` — five sale boundaries tested `< 0` while claiming "positive" (FIXED 2026-12-23 `bee6c21f7`)
+
+**Defect.** Every sale-line validator refused `qty < 0` with the message "quantity must be
+positive", so `qty == 0` passed the code and was stopped only by the storage CHECK
+(`CHECK (qty > 0)` in `crates/kasirmu-core/migrations/20260813_init.pg.sql`, and the SQLite
+schema's equivalent) — surfacing as `Err(Db(SqliteFailure(ConstraintViolation, "CHECK constraint
+failed: qty > 0")))` instead of the documented `Validation { field: "qty" }`. Five boundaries
+carried the off-by-one: `create_sale`/`create_sale_in_tx` (`crates/kasirmu-core/src/db/sales_crud.rs:30`),
+the two settlement paths (`sales_checkout.rs:330`, `sales_lifecycle.rs:254`), the tax preview loop
+(`sales_tax.rs:435`) and the PG drain write (`crates/kasirmu-api/src/pg/sales.rs:39`). The
+reachable path is the one the MONEY-07 comment names — `create_sale` is the import/deserialize
+door used by the CLI and the sync drain, bypassing `CartLine`'s assert — so a zero-quantity line
+failed with a storage error rather than the rule the code documents and the receipt path expects.
+
+**Fix.** `<= 0` at all five boundaries, so the Validation the message promises is what callers
+get, one layer before the constraint.
+
+**Proof.** New pin `create_sale_rejects_zero_line_qty` (`crates/kasirmu-core/src/db/sales_tests.rs`) —
+with the boundary reverted it reddens with the constraint error above; restored it passes. Its
+neighbour pin `a_negative_unit_price_is_refused_at_the_cloud_door` (`crates/kasirmu-api/src/routes/sales_tenant_tests.rs`)
+records the 400 "sale line total must be non-negative, got -100" the door already answers.
+`cargo test -p kasirmu-core --lib` → 3862 passed; `-p kasirmu-api --lib` → 400 passed.
+
+**Attribution note.** This commit also carries another lane's uncommitted `TENDER-NEGATIVE-01`
+move in `sales_crud.rs` (the tender-sign check relocated into `validate_sale_charges`, +20/−9):
+the path was dirty with content that was not mine and the pathspec commit recorded the working
+tree. Their change is intentional and the suite above ran green with it; it is not reverted, and
+the misattribution is recorded here rather than papered over with an amend (forbidden on this
+shared branch).
