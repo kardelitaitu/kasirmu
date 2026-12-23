@@ -3505,3 +3505,69 @@ async fn staff_cannot_add_a_line_below_the_catalog_price() {
         "the refusal must be a permission error, got {err:?}"
     );
 }
+
+/// PREVIEW-OMITS-TIP-AND-SERVICE-01: the previewed payable is what the operator
+/// reads out to the customer and what the splits are entered against, and it omitted
+/// the charges checkout adds — short by exactly the tip and the service.
+#[tokio::test]
+async fn preview_payable_includes_the_tip_and_the_service_charge() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-prev', 'prev', 'hash', 'Prev', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let bridge = scoped_bridge(conn, "tok-prev", "user-prev", "role-owner", "s-prev");
+    {
+        let store_conn = bridge.db_manager().open_store("s-prev").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT OR IGNORE INTO locations (id, name, is_primary) VALUES ('loc-prev', 'Prev', 1);
+             INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+                VALUES ('p-prev', 'PREV-1', 'Prev', 1000, 'USD', 'retail');",
+        )
+        .unwrap();
+    }
+
+    let line = || PreviewLineArgs {
+        sku: "PREV-1".into(),
+        qty: 1,
+        unit_price_minor: 1000,
+        unit_price_currency: "USD".into(),
+    };
+
+    let without = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok-prev",
+        PreviewPromotedTotalFromLinesArgs {
+            lines: vec![line()],
+            discount_percent: 0,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(without.total_minor, 1000, "goods only, no charges");
+
+    let with_charges = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok-prev",
+        PreviewPromotedTotalFromLinesArgs {
+            lines: vec![line()],
+            discount_percent: 0,
+            promotion_ids: vec![],
+            tip_minor: Some(500),
+            service_charge_minor: Some(50),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        with_charges.total_minor, 1550,
+        "the previewed payable must carry the tip and the service charge checkout charges"
+    );
+}

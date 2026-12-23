@@ -775,6 +775,10 @@ retryCurrencyLoad,
       })),
       discountPercent,
       promotionIds,
+      // The previewed payable must match what checkout will charge, and checkout
+      // includes the tip and the service charge.
+      tipMinor,
+      serviceChargeMinor,
     };
     if (args.lines.length === 0) {
       setPromoPreview(null);
@@ -793,7 +797,7 @@ retryCurrencyLoad,
     return () => {
       cancelled = true;
     };
-  }, [open, sessionToken, promotionIds, lineItemsInCartCurrency, discountPercent]);
+  }, [open, sessionToken, promotionIds, lineItemsInCartCurrency, discountPercent, tipMinor, serviceChargeMinor]);
 
   // CUR-02: snapshot of what the customer actually paid — tip/service are
   // always sent; base-currency fields appear only when the charge
