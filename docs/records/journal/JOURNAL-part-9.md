@@ -7788,3 +7788,15 @@ mutation-checked (removing it reproduces the Red), `None` still legal. `c190869e
 The size gate went +6 over on the guard, and the fix it forced was worth having: four duplicates
 in the same file (constraint mapping, return shape, column list, lookup body) became one each.
 db 29034/29035, core 3864, clippy clean.
+
+## 2026-12-23 — round 100: the promise, not the sale
+
+`HELD-CART-HEADER-01`. The bridge auditor's line was blunt — "hold_cart still trust caller money"
+is what this crate's own refunds comment says — and it was right: the parked-order header
+(`item_count`, `total_minor`, `currency`) went to the INSERT untouched, with no CHECK behind it.
+A held cart is a queue entry the shop reads a figure from, so a negative total is a wrong promise,
+not an inert row. Guards on all three; `bill_type` left free-form after measuring the callers
+(`hold`, `dine_in`, `takeaway` all in use).
+
+The size gate forced the interesting half: three listing doors had the same column list and mapper
+three times over. db 29029, core 3865, clippy clean, commit `1df5ca861`.

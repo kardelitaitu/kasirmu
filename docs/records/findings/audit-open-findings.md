@@ -10700,3 +10700,34 @@ became `bundle_with_items`, the three copies of the `product_bundles` column lis
 `BUNDLE_COLUMNS`, and the two by-id/by-SKU lookups became one `get_bundle_where`. Net db
 **29034** against a 29035 ceiling. Core **3864 passed**, clippy clean under the pin.
 
+## `HELD-CART-HEADER-01` — the parked-order header trusted the caller for all of it (FIXED `1df5ca861`)
+
+`Store::hold_cart` (`crates/kasirmu-core/src/db/sales.rs:584`) INSERTed `item_count`,
+`total_minor` and `currency` verbatim, and `held_carts` has NO CHECK on any of them
+(`20260813_init.sql:159-165`). Every value comes off the IPC payload — the bridge forwards
+`args.item_count`, `args.total_minor` and `&args.currency` unchanged
+(`crates/kasirmu-bridge/src/pos/hold_orders.rs:150-157`), which is exactly what the refunds
+comment in this crate calls out: "`hold_cart` … still trust caller money".
+
+Why it matters rather than "inert row": a held cart / open bill is a QUEUE ENTRY. The retail screen
+lists it with its total, the waiter quotes `total_minor`, and the till reads the same row when the
+bill is resumed. A negative total or a currency that names no ISO-4217 unit is a wrong promise the
+shop acts on — and nothing downstream re-derives it, because the sale has not happened yet.
+
+Fix: refuse `total_minor < 0`, `item_count < 0`, and a `currency` that does not parse as
+`Currency`. `bill_type` is deliberately NOT restricted: measured against the callers, the retail
+and restaurant screens park orders as `"hold"`, `"dine_in"` and `"takeaway"` today, and only
+`open_bill` carries special meaning in the listing doors (`multi_terminal_tests.rs:107,110` pins
+those free-form values).
+
+Red: `-500` returned `Ok("01a2a0e6-…")` — a held cart with a negative total and a row in the queue.
+Green: `hold_cart_refuses_a_negative_header_or_a_bad_currency` — each of the three refusals names
+its field, `list_held_carts()` is empty afterwards (a refused hold leaves nothing), and a
+`"dine_in"` hold still succeeds.
+
+Same commit, required by the size gate: the three held-cart listing doors
+(`list_held_carts`, `list_held_carts_excluding_open_bills`, `list_open_bills`) carried the same
+column list and the same eight-field mapper three times; they now share `HELD_CART_COLUMNS`,
+`row_to_held_cart` and one `list_held_carts_where` (−24 db lines before the guard). db **29029**
+against a 29035 ceiling, core **3865 passed**, clippy clean under the pin.
+
