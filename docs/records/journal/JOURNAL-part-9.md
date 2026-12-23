@@ -8241,3 +8241,10 @@ in the header and then "further divergent pairs may exist" below it; rows are or
 descending, so an all-consistent slice hides no divergent row. `bound_note` now takes the returned rows and names
 consistent pairs with the ordering rationale when every row is difference 0, keeping the divergent wording
 otherwise. Test extended; CLI lib 249; binary verified. Commit in round 32.
+
+## 2026-12-24 — round 142: the receipt that contradicted itself
+
+`RECEIPT-PRINTS-CATALOG-PRICE-01`. Same split as round 141, different consumer: the printed receipt
+took `unit_price` (catalogue) while the total carried the cashier's override, so an overridden line read
+"1 x 1.000" next to a 100 total. `receiptUnitPriceMinor` derives `total / qty` only when they disagree.
+UI 50 receipt tests, typecheck clean, `f1389c173`.
