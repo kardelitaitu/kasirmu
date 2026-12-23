@@ -529,7 +529,7 @@ fn base_total_minor_is_believed_without_re_derivation() {
 
 /// The lifetime-spend balance has TWO production writers in different
 /// transactions: accrue on completion and reverse on refund, the latter via
-/// `MAX(total_spent_minor - ?1, 0)` (`crates/kasirmu-core/src/db/customers.rs:400`). The floor is what makes
+/// `MAX(total_spent_minor - ?1, 0)` (`crates/kasirmu-core/src/db/customers.rs:365`). The floor is what makes
 /// that worth testing — a refund applied before its sale is counted clamps at
 /// zero and the under-count is swallowed, leaving a wrong number that later sales
 /// add on top of. Every existing customer_integration case writes the column

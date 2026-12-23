@@ -606,15 +606,20 @@ else
     echo -e "${YELLOW}⚠ cargo-llvm-cov or llvm-cov not installed — coverage floors NOT checked${NC}"
 fi
 
-# ── Migration (LOCAL ONLY — no CI job runs this) ──────────────────────────
-# This comment used to read "mirrors CI `migration` job". There is no such job:
-# dev-ci.yml's eighteen jobs are changes, website, rust-fmt, cargo-check, cargo-clippy, rust-doc, fuzz-typecheck,
-# coverage-floors, cargo-nextest, release-bridge-test (push-only), ui-test, i18n, ci-docs-drift, static-gates, go-gate,
-# ipc-parity, release-readiness, northflank-deploy. The
-# confusion is understandable because two neighbouring gates DO have CI backing since
-# 0.0.37 (pg-schema-drift and migration-column-types, both in static-gates), but this
-# one is the SQLite migrate-up path and nothing enforces it off a developer machine.
+# ── Migration (mirrors CI job `migration`, added 2026-12-23) ──────────────
+# This block used to warn that no CI job ran this path and to list dev-ci.yml's
+# job names; both are historical as of 2026-12-23 (development-goal round 107).
+# dev-ci.yml#migration now runs the migrate-up command against a scratch database
+# under $RUNNER_TEMP and asserts the second pass prints "migrations up to date", so
+# the SQLite migrate-up path is no longer enforced only on a developer machine.
+# The neighbouring schema gates (pg-schema-drift, migration-column-types) stay in
+# static-gates and grade SCHEMA shape, not the migrate-up path.
 # Recorded in scripts/gates.json -> "migration".
+# dev-ci.yml's twenty jobs are changes, website, rust-fmt, cargo-check, migration,
+# cargo-clippy, rust-doc, fuzz-typecheck, coverage-floors, cargo-nextest,
+# rls-cutover-acceptance, release-bridge-test (push-only), ui-test, i18n,
+# ci-docs-drift, static-gates, go-gate, ipc-parity, release-readiness,
+# northflank-deploy.
 step "migration smoke test" "cargo run -p kasirmu-cli -- migrate" cargo run -p kasirmu-cli -- migrate
 # Idempotency needs TWO runs and an assertion on the second. The command is the same one the
 # step above runs, so running it once more proves nothing on its own -- measured 2026-10-24:
