@@ -8676,3 +8676,11 @@ The coverage sweep (delegated to a cheaper model, then spot-verified) turned a o
 ranked map: voids/refunds/adjustments audited, four money movements silently unlogged, and the
 finalize path — the same event checkout logs — with no row at all. Two rounds of the same "one door
 logs, the other does not" shape means the register should carry it as a class, not four entries.
+
+## 2026-12-24 — round 164: verifying the sweep changed its verdict
+
+Of the five sweep-reported gaps, four turned out to carry their own attribution ledger
+(`receivable_payments.recorded_by`, `payable_payments.recorded_by`, `promotion_applications`, and a
+`stock_movements` row) — a defensible design, not a defect. Only the gift-card redemption had no
+actor **anywhere**: its ledger table has no such column. The lesson repeats round 163's: a subagent's
+`path:line` starts a verification, and the verification can acquit.

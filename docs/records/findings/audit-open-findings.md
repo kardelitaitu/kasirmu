@@ -12503,3 +12503,24 @@ green after (1 call). `RefundModal.test.tsx` 24/24, lint + typecheck clean.
   without the lead having read each body yet**, so they are queued for verification, not asserted as
   defects. `finalize_sale` was the one this round verified and fixed.
 
+## 2026-12-24 — stored value could be spent with nobody's name on it
+
+- **`GIFT-CARD-CONSUME-UNAUDITED-01`** — **closed**. Verified the sweep's claim by reading the body:
+  `redeem_gift_card` (`gift_cards.rs:387`) deducts stored value and writes a
+  `gift_card_transactions` row — but that table has NO actor column
+  (`20260813_init.sql:124-133`: card, sale, txn_type, amount, balance_after, notes, created_at), so
+  the redemption had no attribution anywhere, while the shift close and both write-offs gained theirs
+  through `audit_log`. Stored value is the fraud-sensitive surface: whoever burns the balance is the
+  first question. Fixed with `redeem_gift_card_with_actor` logging `action='gift_card.redeem'`
+  (card id, card number, sale id, amount, balance after, currency) in the same transaction as the
+  deduction; the bridge passes the session user, and the old signature delegates with `system`.
+  **Residual, owner-gated:** the missing actor column on `gift_card_transactions` itself.
+  Pin `redeem_records_the_actor_in_the_audit_chain` (actor `staff-9`, balance-after 25,000, chained
+  hash). Core gift cards 38, bridge 5.
+- **Re-verified from the same sweep and found LEDGERED (not audit_log, but attributed in their own
+  record):** `receivables.rs:274` (payer in `receivable_payments.recorded_by`), `payables.rs:214` (same
+  for `payable_payments`), `promotions.rs:304` (`promotion_applications` row carries the discount and
+  sale; the actor is the sale's cashier), `products_stock_query.rs:436` (`stock_movements` row, reason
+  `remote-sync`). These stay queued as **not defects** unless a future round shows a ledger row that
+  omits the actor in a way that matters — downgraded from "unaudited" to "ledgered".
+
