@@ -362,7 +362,7 @@ fn recovery_midshift_backup_restore_rehearsal_asserts_ledger_equality() {
     let usd: Currency = "USD".parse().unwrap();
     // The audit rows written by the flows are not fixed, so the rehearsal
     // compares the restored chain against whatever the live one held.
-    let mut live_checked: u64 = 0;
+    let live_checked: u64;
 
     // 1. Setup live database, migrations, and seed initial records.
     {
