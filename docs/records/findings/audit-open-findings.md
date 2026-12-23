@@ -9532,6 +9532,40 @@ Left open, deliberately: settling credit (`settled_at`) is the only thing that f
 anonymous credit never settled blocks the bucket forever — correct, if blunt, and the operator's
 remedy (settle the tab) already exists in the retail screen.
 
+## `SETTLE-CREDIT-MOBILE-FORK-01` — the tablet kept the pre-fix settlement (FIXED `ff2320f4c`)
+
+The bridge's `settle_credit_in_tx` was fixed for `SETTLE-CREDIT-SILENT-NOOP-01`: it checks the
+sale exists, requires a `credit` tender row, and only touches rows still unsettled, so a replay
+keeps the first timestamp. `apps/mobile-tauri/src/commands/settings.rs::settle_credit_scoped`
+still carried the ORIGINAL statement — a bare
+`UPDATE payments SET settled_at = ?1 WHERE sale_id = ?2 AND method = 'credit'` with no status
+predicate and a discarded row count. On the tablet, therefore:
+
+1. settling a sale that does not exist reported success (`Ok(())`);
+2. settling a cash sale recorded nothing but reported success;
+3. a replay MOVED `settled_at` forward, losing the time the credit was actually cleared;
+4. the timestamp was written with `chrono::Utc::now().to_rfc3339()` — `…+00:00` with nanosecond
+   precision — while every other timestamp in the schema is `…Z` with milliseconds. The mutation
+   run below shows the shape (`2026-12-23T00:17:55.611438+00:00`).
+
+Two implementations of one money rule, one of them fixed, is a fork: the desktop got the repair
+and the tablet did not.
+
+Fix: `settle_credit_in_tx` is now `pub`, and the mobile command delegates to it. One rule, one
+implementation.
+
+Evidence (all in `apps/mobile-tauri/src/commands/settings_tests.rs`, through the command and a
+mock `AppState`): `settle_credit_scoped_refuses_an_unknown_sale`,
+`settle_credit_scoped_refuses_a_sale_without_a_credit_tender`, and
+`a_settlement_replay_keeps_the_first_settled_at` — the last mutation-checked: with the old body
+restored it fails `left: "2026-12-23T00:17:55.611438+00:00"`, `right: "2026-01-02T00:00:00.000Z"`.
+Mobile lib **815 passed**; bridge lib **1647 passed**.
+
+Tree note: those tests landed in `59d36908c` — another session's 34-path `docs(citations)` sweep
+committed the test file from the shared working tree while this round was still running. The
+fix itself is `ff2320f4c`. Nothing was lost; the attribution is split, which is the shared-tree
+protocol working as designed (a pathspec commit records the working-tree copy).
+
 ## `SETTLE-CREDIT-SILENT-NOOP-01` — settling credit reported success for sales it never touched (FIXED `c9db9d249`)
 
 `settle_credit_scoped` ran `UPDATE payments SET settled_at = ?1 WHERE sale_id = ?2 AND method =
@@ -9951,3 +9985,32 @@ A customer the package itself carries is unaffected (customers arm now runs befo
 constraint failed), GREEN after (sale present, `customer_id` NULL). Binary probe: the sales-only package imports with
 `13 sale(s) imported WITHOUT a customer_id`; the customers-before-sales test still passes. `cargo test -p kasirmu-cli
 --lib` -> 213 passed; clippy clean.
+
+## CHECKOUT-BASE-TOTAL-UNVALIDATED-01 — FIXED (`d779e6f18`, found 2026-12-23 round 99)
+
+**What happened.** `base_currency`, `base_total_minor` and `tender_rate_millionths` are
+caller-supplied: the shells copy the UI's conversion result into the sale (`crates/kasirmu-bridge/src/pos/checkout.rs:463,851`),
+and every settlement door wrote the triple verbatim (`crates/kasirmu-core/src/db/sales_checkout.rs:816,828`,
+`crates/kasirmu-core/src/db/sales_lifecycle.rs:627,638`, `crates/kasirmu-core/src/db/sales_crud.rs` insert path).
+Nothing checked that the base total agreed with the rate it was recorded beside.
+
+**Measured before the fix.** A USD cart totalling 700 minor with `base_currency = "EUR"`,
+`tender_rate_millionths = 1_000_000` and `base_total_minor = 1` was ACCEPTED by `create_sale`;
+the row landed with a base amount 699 minor units away from what the rate produces. Base-currency
+reporting reads that column, so a buggy (or hand-edited) client could poison month-end sums with a
+row nobody can re-audit later.
+
+**The rule now** (`validate_tender_currency_metadata`, called from `validate_sale_charges` so all
+three doors inherit it): a COMPLETE triple must satisfy
+`base_total = sale_total × 10^(exp_base − exp_sale) × 10^6 ÷ rate`, rounded half-up, within one
+base minor unit (the shells' last-digit rounding is not a defect). The exponent gap matters —
+USD base (exp 2) against an IDR sale (exp 0) needs the 10^2 factor or every real conversion is
+refused. An INCOMPLETE or negative triple keeps its documented accept-and-bound behaviour, so the
+narrow fix does not relitigate `a_negative_client_base_total_cannot_reduce_lifetime_spend`.
+
+**Verified.** RED first: the door-level test returned `Ok` before the gate. After: 2 new gate tests
+(inconsistent refused, coherent cross-exponent accepted), the persistence fixture corrected to a
+coherent USD-base/IDR-sale triple (`1_150` base cents at 16 000 IDR/USD = 184 000 IDR), core lib
+`3847 passed` (the one failure, `update_product_maps_a_duplicate_barcode_to_conflict`, belongs to
+another lane's in-flight `products_crud.rs` edit and reproduces without this change), clippy
+`-D warnings` clean.
