@@ -16,6 +16,53 @@
 
 ---
 
+## E2E acceptance (freeze window, 2026-12-23 → 12-24)
+
+### `KDS-FETCH-RACE-01` — fixed 2026-12-23 (`5b1e9a826`)
+
+`ui/src/features/kds/KdsScreen.tsx` applied every `kds:orders-changed` refetch
+unconditionally, and `advanceStatus` relied on that push to repaint. A refetch
+that STARTED before a status write could resolve after it with the pre-write
+payload and put the card back at its old status; the board then waited for a
+push that never came. Measured through the tablet E2E project: the write
+succeeded (mock persisted `preparing`), the ticket stayed `status--pending` for
+the whole 15s poll, and the same spec passed alone. Fix: a fetch ticket
+(`fetchSeqRef`) taken when a request starts and bumped when a write lands, so a
+superseded response is discarded, plus a local `setOrders` patch on a
+successful advance so the board shows the advance without waiting for a push.
+KDS unit suites 875 passed (71 files) after the change.
+
+### E2E test races fixed in the same window
+
+- `05e746c07` — `ui/e2e/api.spec.ts` minted admin tokens without a `tenant_id`
+  (403 `tenant_claim_required` since the C34 guard); the tables-empty spec's
+  panel assertions now require the panel to describe the clicked tile.
+- `77a3907d1` — `ui/e2e/helpers.ts` gained `dismissToasts`; the toast container
+  is fixed bottom-right and can cover low tiles and KDS card footers.
+- `ef2b1d80d` — the tables-empty spec reaches the empty state through the
+  "Main" section (zero tables) instead of a six-deletion loop that could not be
+  made deterministic in the parallel run; one deletion still proves Delete.
+- `test(e2e): clear toasts before opening a store's details modal` — the ADR-22
+  topology modal test clicked a card footer the toast stack could cover.
+- `test(e2e): retry a workspace card the memo stack can cover, re-click a slow
+  KDS advance` — `selectWorkspace` retries once after acknowledging memos when
+  the picker is still up (measured: shift-reconciliation failed on tablet with
+  both memo banners showing over the card row), and the KDS advance poll
+  re-clicks after 2s if the card's cue has not moved (the card re-renders on a
+  1 Hz SLA timer). The first version of the retry made the workspace indicator
+  wait strict, which turned 32 tests red for stale markers (`.warehouse` never
+  renders) and was corrected to the tolerant wait the file had.
+
+### Acceptance
+
+`cd ui && npm run e2e -- --build` (run-e2e.mjs, `VITE_DEV_TOOLBAR=0`) →
+**612 passed, 0 failed, exit 0** on 2026-12-24. The 2-worker default remains
+load-sensitive on this host: earlier runs lost one or two tail tests at 1.2–2.2m
+each (`shift.spec.ts`, `tablet-viewport.spec.ts`), both green standalone in
+~11s. Manual `npx playwright test` against a hand-started `npx vite` is NOT a
+supported path: it leaves the dev toolbar on, whose fixed bottom-right overlay
+intercepts POS action buttons (12 click timeouts observed in a serial run).
+
 ## Loyalty (`02-loyalty-module.md` — AUDITED)
 
 **Status:** Loyalty cluster FULLY CLOSED 2026-08-31 — LOY-01 remediated; **LOY-06 CLOSED 2026-08-30** (earn now fires atomically at completion); SF-01 closed with it; **LOY-03 CLOSED 2026-08-31** (proportional refund reversal in-tx; void path proven unreachable + `void_sale` race fixed as CAS); LOY-04 verified fixed; LOY-05 verified fixed.
