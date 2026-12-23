@@ -8216,3 +8216,13 @@ argument '-1'" (exit 2), while the `=` form reached the field-named validation e
 had the same split although the refusal is `price must be ≥ 0`. Added `allow_negative_numbers = true` to the
 two stock-variance args and both product price positionals, matching the earlier `inventory adjust` fix. New
 parse test for all four; CLI lib 249; binary now reaches validation in both spellings. Commit in round 31.
+
+## 2026-12-24 — round 140: the tip the preview forgot
+
+`PREVIEW-OMITS-TIP-AND-SERVICE-01`. The preview payable excluded tip + service while checkout charged
+them, and the UI replaced the payable with the preview number, so "Total Due" dropped the tip the
+customer had just entered. Both preview doors now take the charges, set them before the tax step (the
+same place checkout does), and the UI passes them through. Bridge 1662, `2afa01766`.
+
+Same pass: an unrelated UI gate red (`featureCommentPaths`) traced to `5b1e9a826`'s KDS edit — the
+retry comment cited `:159`, the guard had moved to `:168`. Re-pointed, `237059030`.

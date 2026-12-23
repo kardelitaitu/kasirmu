@@ -12035,10 +12035,13 @@ promotion, and the charges are never touched. Red:
 1400). Verified: core lib **3887**.
 
 OPEN, same audit thread (`preview-differ`), not fixed:
-- **PREVIEW-OMITS-TIP-AND-SERVICE-01** — `preview_promoted_total*` carries no charge fields, so the
-  previewed payable excludes them while checkout charges them; `ui/src/features/sales/useTenderMath.ts:114,150`
-  then REPLACES the payable (which included the charges) with `promoPreview.totalMinor`, dropping the
-  tip from "Total Due" and breaking split coverage (`db/sales.rs:365`).
+- **`PREVIEW-OMITS-TIP-AND-SERVICE-01` — FIXED `2afa01766`.** `preview_promoted_total*` carried no charge
+  fields, so the previewed payable excluded them while checkout charged them; `useTenderMath.ts:114,150`
+  then REPLACED the payable (which included the charges) with `promoPreview.totalMinor`, dropping the
+  tip from "Total Due" and breaking split coverage (`db/sales.rs:365`). Both preview args now carry
+  `tipMinor`/`serviceChargeMinor`, both doors set them on the sale before the tax step, and the UI passes
+  the live values. Red: `preview_payable_includes_the_tip_and_the_service_charge` (1000 before, 1550
+  after; mutation reproduces 1000). Verified: bridge **1662**, UI sales **104**, full UI **13612**.
 - **PLUGIN-CART-DISCOUNT-CHECKOUT-ONLY-01** — `drain_pending_discounts` runs only at checkout
   (`pos/checkout.rs:750-845`), and it is destructive, so the preview can never observe it.
 - **OVERRIDE-PRICE-PREVIEW-BASE-01** — `Sale::from_cart` copies the ORIGINAL `unit_price` and only
