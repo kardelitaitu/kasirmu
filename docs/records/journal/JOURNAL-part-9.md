@@ -7553,3 +7553,10 @@ swept by another session's pathspec commit).
 Lesson, the same one as round 84's cousins: a duplicated money rule is a defect waiting for a
 fix that lands in one twin only. The survey that finds these is `grep -rn "UPDATE payments"`
 across shells — two hits, one statement, was the whole find.
+
+## 2026-12-23 — round 11: duplicate barcode on product update
+
+`COR-UPDATE-BARCODE-CONFLICT-01`. The update path let SQLite's UNIQUE violation for `uq_products_barcode` escape as
+`CoreError::Db`; the CLI printed the raw storage error. `update_product` now maps `SQLITE_CONSTRAINT_UNIQUE` (2067)
+to `Conflict { entity: "product", field: "sku or barcode" }`, matching the create path, rollback first. Test
+`update_product_maps_a_duplicate_barcode_to_conflict` RED→GREEN; core products_crud 7, CLI lib 213. Commit `98433b64d`.

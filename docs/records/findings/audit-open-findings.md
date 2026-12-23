@@ -10014,3 +10014,18 @@ coherent USD-base/IDR-sale triple (`1_150` base cents at 16 000 IDR/USD = 184 00
 `3847 passed` (the one failure, `update_product_maps_a_duplicate_barcode_to_conflict`, belongs to
 another lane's in-flight `products_crud.rs` edit and reproduces without this change), clippy
 `-D warnings` clean.
+
+## `COR-UPDATE-BARCODE-CONFLICT-01` — product update leaked the raw UNIQUE violation for a duplicate barcode (FIXED 2026-12-23 `98433b64d`)
+
+**Defect.** `Store::update_product` mapped a FOREIGNKEY violation to `Validation(category_id)` but let the
+`uq_products_barcode` UNIQUE violation through as `CoreError::Db`. `kasir product update SKU-B B 200 --barcode BAR-1`
+(where BAR-1 belongs to SKU-A) exited 1 with `Error: database error: UNIQUE constraint failed: products.barcode`,
+where the create path at `products_crud.rs:447-454` reports `CoreError::Conflict { entity: "product", field: "sku or barcode" }`.
+
+**Fix.** `products_crud.rs` gained `const SQLITE_CONSTRAINT_UNIQUE: i32 = 2067` and a matching arm in the UPDATE
+error match (after the FOREIGNKEY arm) that rolls the transaction back and returns the same `Conflict`.
+
+**Proof.** `update_product_maps_a_duplicate_barcode_to_conflict` (`products_crud_tests.rs`), RED with the raw
+`SqliteFailure(..., extended_code: 2067)`, GREEN after; the refused row keeps its old price and barcode. `cargo test
+-p kasirmu-core --lib products_crud` 7 passed; CLI lib 213 passed; clippy `-p kasirmu-core -p kasirmu-cli
+--all-targets -- -D warnings` clean. Binary probe: `Error: conflict: product already exists (sku or barcode)`.
