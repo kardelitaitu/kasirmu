@@ -334,6 +334,93 @@ fn kasirpkg_import_refuses_a_sale_with_a_zero_quantity_line() {
     assert_eq!(imported, 0, "the refused sale must not be half-written");
 }
 
+/// F10 (round 113): the package header's `line_count` is not authoritative --
+/// the rows are. Before this reconciliation a package whose header claimed 5
+/// lines while carrying 1 imported a sale whose history row said 5 and whose
+/// detail showed 1 (the export-side sibling is CLI-EXPORT-SALES-LINES-01). The
+/// import must still SUCCEED (older packages carry the drift), and the stored
+/// count must match the rows written.
+#[test]
+fn kasirpkg_import_reconciles_a_line_count_that_disagrees_with_its_rows() {
+    let conn = import_target_db();
+    let usd: kasirmu_core::Currency = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-count-drift".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        // The lie: the header claims five items.
+        line_count: 5,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(100),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![kasirmu_core::SaleLine {
+            id: "line-only".to_owned(),
+            sale_id: "sale-count-drift".to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 1,
+            unit_price: money(100),
+            line_total: money(100),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: None,
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("a line-count disagreement must not refuse the import");
+
+    let stored: i64 = conn
+        .query_row(
+            "SELECT line_count FROM sales WHERE id = 'sale-count-drift'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sale_lines WHERE sale_id = 'sale-count-drift'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "exactly the carried line is written");
+    assert_eq!(
+        stored, rows,
+        "the stored line_count must match the rows the package actually carried"
+    );
+}
+
 #[test]
 fn kasirpkg_import_leaves_install_secrets_byte_identical() {
     // The half people forget. An older package still carries the source

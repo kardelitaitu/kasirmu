@@ -573,6 +573,14 @@ pub(crate) fn run_import_kasirpkg(
     // count after commit, mirroring `products_without_category` and
     // `lines_without_tax_rate`.
     let mut sales_without_customer = 0usize;
+    // F10 (round 113): the header's `line_count` is package data too, and nothing
+    // compared it with the lines actually written. A package whose header claims
+    // 5 lines while carrying 2 (an older export, a hand-edited file) imported a
+    // sale whose history row says 5 and whose detail shows 2 -- the exact
+    // disagreement CLI-EXPORT-SALES-LINES-01 recorded on the export side. The
+    // rows written are the truth, so the count is reconciled to them here and
+    // the drift is reported rather than imported silently.
+    let mut sales_with_line_count_drift = 0usize;
     // IMPORT-05: package roles this install does not have, substituted with
     // the built-in zero-grant `role-custom` preset. Reported after the commit,
     // like the uncategorised products above.
@@ -849,6 +857,11 @@ pub(crate) fn run_import_kasirpkg(
                 // store's base-currency reports. Name the sale: a bare field name
                 // would not tell the operator which row of a multi-thousand-sale
                 // package to repair.
+                let carried_lines = sale.lines.len() as i64;
+                if sale.line_count != carried_lines {
+                    sales_with_line_count_drift += 1;
+                    sale.line_count = carried_lines;
+                }
                 store
                     .create_sale_in_tx(&tx, &sale)
                     .map_err(|e| anyhow::anyhow!("importing sale {}: {e}", sale.id))?;
@@ -991,6 +1004,11 @@ pub(crate) fn run_import_kasirpkg(
     if sales_without_customer > 0 {
         eprintln!(
             "  {sales_without_customer} sale(s) imported WITHOUT a customer_id: the package referenced a customer row that neither the package nor this store carries. The sale's money is intact; relink the customer in the history view if it matters."
+        );
+    }
+    if sales_with_line_count_drift > 0 {
+        eprintln!(
+            "  {sales_with_line_count_drift} sale(s) imported with a line count reconciled to the rows: the package header claimed a different number of lines than it carried. The detail rows are authoritative; the history count now matches them."
         );
     }
     if lines_without_tax_rate > 0 {
