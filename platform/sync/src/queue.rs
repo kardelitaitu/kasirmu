@@ -977,5 +977,9 @@ impl Default for SyncQueue {
 mod tests;
 
 #[cfg(test)]
+#[path = "queue_payload_tests.rs"]
+mod payload_tests;
+
+#[cfg(test)]
 #[path = "sync_client_divergence_tests.rs"]
 mod divergence_tests;
