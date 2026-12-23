@@ -404,12 +404,12 @@ pub fn write_analytics_bundle_csv(
     // Top products
     if !bundle.top_products.is_empty() {
         let (mut w, path_str) = create_writer("top_products.csv")?;
-        w.write_all(b"sku,name,total_qty,total_minor\n")
+        w.write_all(b"currency,sku,name,total_qty,total_minor\n")
             .map_err(|e| CoreError::Internal(e.to_string()))?;
         for r in &bundle.top_products {
             let qty_str = r.total_qty.to_string();
             let total_str = r.total_minor.to_string();
-            write_csv_row(&mut w, [&r.sku, &r.name, &qty_str, &total_str])
+            write_csv_row(&mut w, [&r.currency, &r.sku, &r.name, &qty_str, &total_str])
                 .map_err(|e| CoreError::Internal(e.to_string()))?;
         }
         w.flush().map_err(|e| CoreError::Internal(e.to_string()))?;
@@ -419,15 +419,18 @@ pub fn write_analytics_bundle_csv(
     // Hourly heatmap
     if !bundle.hourly_heatmap.is_empty() {
         let (mut w, path_str) = create_writer("hourly_heatmap.csv")?;
-        w.write_all(b"day_of_week,hour,total_minor,sale_count\n")
+        w.write_all(b"currency,day_of_week,hour,total_minor,sale_count\n")
             .map_err(|e| CoreError::Internal(e.to_string()))?;
         for r in &bundle.hourly_heatmap {
             let day_str = r.day_of_week.to_string();
             let hour_str = r.hour.to_string();
             let total_str = r.total_minor.to_string();
             let count_str = r.sale_count.to_string();
-            write_csv_row(&mut w, [&day_str, &hour_str, &total_str, &count_str])
-                .map_err(|e| CoreError::Internal(e.to_string()))?;
+            write_csv_row(
+                &mut w,
+                [&r.currency, &day_str, &hour_str, &total_str, &count_str],
+            )
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
         }
         w.flush().map_err(|e| CoreError::Internal(e.to_string()))?;
         files.push(path_str);
@@ -436,14 +439,23 @@ pub fn write_analytics_bundle_csv(
     // Category breakdown
     if !bundle.category_breakdown.is_empty() {
         let (mut w, path_str) = create_writer("category_breakdown.csv")?;
-        w.write_all(b"category_name,total_minor,sale_count,percentage\n")
+        w.write_all(b"currency,category_name,total_minor,sale_count,percentage\n")
             .map_err(|e| CoreError::Internal(e.to_string()))?;
         for r in &bundle.category_breakdown {
             let total_str = r.total_minor.to_string();
             let count_str = r.sale_count.to_string();
             let pct_str = format!("{:.1}", r.percentage);
-            write_csv_row(&mut w, [&r.category_name, &total_str, &count_str, &pct_str])
-                .map_err(|e| CoreError::Internal(e.to_string()))?;
+            write_csv_row(
+                &mut w,
+                [
+                    &r.currency,
+                    &r.category_name,
+                    &total_str,
+                    &count_str,
+                    &pct_str,
+                ],
+            )
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
         }
         w.flush().map_err(|e| CoreError::Internal(e.to_string()))?;
         files.push(path_str);
