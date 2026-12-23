@@ -2794,3 +2794,51 @@ fn a_store_currency_must_be_a_three_letter_code() {
         "the stored code must be normalised to uppercase"
     );
 }
+
+/// CREDIT-SETTLE-BYPASSES-RECEIVABLES-01: this door stamps the sale's credit tender,
+/// which is what the checkout ceiling reads (`sales_checkout.rs:395-408`) — but the
+/// customer's DEBT lives in `receivables`, and the AR ageing report keeps showing it.
+/// One click therefore freed the ceiling while the book still owed, letting the same
+/// limit be lent twice. A sale tracked by the receivables book must be collected there.
+#[tokio::test]
+async fn settle_credit_refuses_a_sale_tracked_by_an_open_receivable() {
+    let (bridge, sale_id) = credit_settlement_fixture("s-recv", "credit");
+    {
+        let conn = bridge.db_manager().open_store("default").unwrap();
+        let conn = conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO customers (id, name, created_at, updated_at)
+               VALUES ('cust-r', 'Kasbon Customer', '2026-01-01', '2026-01-01');
+             INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                      amount_minor, paid_minor, currency, status)
+               VALUES ('recv-1', 'default', 'cust-r', 's-recv', 'pos', 'KASBON-1',
+                       25000, 0, 'IDR', 'open');",
+        )
+        .expect("seeding the receivable");
+    }
+
+    let err = settle_credit_scoped(&bridge.ctx(), "tok", &sale_id)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("receivable"),
+        "the refusal must name the receivables book, got: {err}"
+    );
+
+    let settled: Option<String> = bridge
+        .db_manager()
+        .open_store("default")
+        .unwrap()
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE sale_id = ?1 AND method = 'credit'",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        settled.is_none(),
+        "a refused settlement must not have stamped the tender row"
+    );
+}

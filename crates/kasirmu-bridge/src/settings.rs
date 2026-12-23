@@ -751,6 +751,28 @@ pub fn settle_credit_in_tx(
         )));
     }
 
+    // CREDIT-SETTLE-BYPASSES-RECEIVABLES-01: this stamp is what the checkout
+    // ceiling reads (`sales_checkout.rs:395-408`), while the customer's DEBT lives in
+    // `receivables` and the AR ageing report (`db/receivables.rs:530`) counts only
+    // open/partial there. Settling here freed the ceiling but left the book owing, so
+    // the same limit could be lent twice. A sale the receivables book tracks must be
+    // collected through it — one debt, one settlement path.
+    let open_receivable: Option<String> = tx
+        .query_row(
+            "SELECT id FROM receivables
+              WHERE sale_id = ?1 AND status IN ('open','partial')
+              LIMIT 1",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(receivable_id) = open_receivable {
+        return Err(BridgeError::Invalid(format!(
+            "sale '{sale_id}' is tracked by receivable '{receivable_id}'; collect it through the \
+             receivables book so the ceiling and the AR ageing report agree"
+        )));
+    }
+
     let now = chrono::Utc::now().to_rfc3339();
     tx.execute(
         "UPDATE payments SET settled_at = ?1
