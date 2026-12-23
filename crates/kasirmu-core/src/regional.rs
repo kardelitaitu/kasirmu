@@ -346,11 +346,11 @@ pub struct RegionalConfig {
     /// Effective timezone with its provenance.
     ///
     /// The value is whatever the winning scope stored. The reporting contract
-    /// (db/reports.rs, REP-03) is a fixed UTC offset — +HH:MM / -HH:MM / UTC —
-    /// and IANA names fall back to UTC there, while
-    /// LocationProfile::timezone documents IANA names. The resolver reports the
-    /// stored string rather than picking a side; the design records the
-    /// contradiction as needing a ruling.
+    /// (db/reports.rs, REP-03) takes a fixed UTC offset — +HH:MM / -HH:MM / UTC —
+    /// and resolves an IANA name through `crate::timezone::offset_for_zone`
+    /// (C6, 23-09-26), which is the same mapping the tax path uses. The resolver
+    /// reports the stored string rather than normalising it, so a caller that
+    /// needs an offset resolves it with that same function.
     pub timezone: RegionalValue,
     /// Effective ISO-4217 currency code with its provenance.
     pub currency: RegionalValue,

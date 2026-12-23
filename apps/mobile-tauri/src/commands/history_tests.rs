@@ -729,8 +729,10 @@ async fn known_hazard_daily_totals_count_voided_sales_as_revenue() {
 /// structurally blind, in whichever door runs it. The second blindness is
 /// `tz_modifier` (crates/kasirmu-core/src/db/reports/datetime.rs:138 to :156), which
 /// reads the offset from the `locations` table of whichever database it is
-/// handed and falls back to `+00:00` for anything unparseable, IANA names
-/// included — so a misconfigured store makes the halves AGREE and turns this
+/// handed and falls back to `+00:00` for anything unparseable — a name neither
+/// an `±HH:MM` offset nor a zone `crate::timezone` knows, which excludes the
+/// three Indonesian launch zones — so a misconfigured store makes the halves
+/// AGREE and turns this
 /// pin green having measured nothing. The anti-vacuity block below is what
 /// stops that.
 #[tokio::test]

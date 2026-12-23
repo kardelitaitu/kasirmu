@@ -500,8 +500,10 @@ fn offset_seconds(tz: &str) -> Option<i64> {
 ///
 /// The conversion is done in Rust with `chrono` (a fixed offset, no tzdata),
 /// so it does not depend on SQLite's timezone-modifier quirks and is fully
-/// deterministic. A value core cannot interpret (an IANA name) falls back to
-/// UTC, matching the documented contract.
+/// deterministic. An IANA zone name resolves through `crate::timezone` (C6,
+/// 23-09-26) on the same path the report queries take, so the receipt's day and
+/// a report's day agree; a value that resolves to neither falls back to UTC,
+/// matching the documented contract.
 pub fn resolve_receipt_date(
     now_utc: &str,
     location_timezone: &str,
