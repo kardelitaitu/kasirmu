@@ -263,6 +263,16 @@ pub async fn add_line_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_PROCESS)
         .await?;
+    // F08 (round 109): `CartLine::new` asserts `qty > 0` and PANICS, and this
+    // door handed it whatever the IPC caller sent. An invalid qty is a refusal,
+    // not a crash: answered here, after the permission check (so an unauthorised
+    // caller learns nothing about the field) and before any database work.
+    if args.qty <= 0 {
+        return Err(BridgeError::Invalid(format!(
+            "qty must be positive, got {}",
+            args.qty
+        )));
+    }
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)

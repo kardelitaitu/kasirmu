@@ -422,6 +422,14 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
 
     let mut cart = kasirmu_core::Cart::new(currency);
     for line_data in &args.lines {
+        // F08 (round 109): the same panic-as-validation shape as add_line — a
+        // non-positive qty must be refused before `CartLine::new` asserts.
+        if line_data.qty <= 0 {
+            return Err(BridgeError::Invalid(format!(
+                "qty must be positive, got {}",
+                line_data.qty
+            )));
+        }
         let unit_price = shortfall_line_unit_price(line_data, cart.currency())?;
         let mut line = kasirmu_core::CartLine::new(
             kasirmu_core::Sku::new(&line_data.sku),

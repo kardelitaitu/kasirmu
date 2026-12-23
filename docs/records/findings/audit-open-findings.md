@@ -10431,3 +10431,30 @@ switches when present. `product get` prints a `Type:` line. README product row u
 `product_create_stores_the_requested_product_type`, `product_create_refuses_an_unknown_product_type`,
 `product_update_changes_and_preserves_the_product_type`; `cargo test -p kasirmu-cli --lib` -> 223 passed;
 clippy clean; binary probes store restaurant/service and refuse `bogus` with exit 1.
+
+
+## `NONPOSITIVE-QTY-PANICS-THE-DOOR-01` — a caller's `qty: 0` PANICKED the handler on four doors (FIXED 2026-12-23 `dc0b0d0b1`)
+
+**Defect.** `CartLine::new` documents and enforces `qty > 0` with `assert!`, and four doors handed it
+the caller's integer unchecked: the cloud `POST /api/v1/sales` route
+(`crates/kasirmu-api/src/routes/sales.rs:320`), the bridge's `add_line_scoped`
+(`crates/kasirmu-bridge/src/pos/cart.rs:290`), the bridge checkout reconstruction loop
+(`crates/kasirmu-bridge/src/pos/checkout.rs:426`) and the mobile IPC add-line command
+(`apps/mobile-tauri/src/commands/pos.rs:270`). Measured on the cloud door: a request with
+`{"qty": 0}` panicked at `foundation/src/cart.rs:96` — inside the handler, so a token-holding caller
+turned one field into a server-side panic and a dropped connection where the door already answered
+`422` for an empty basket and a mixed-currency basket. The IPC doors have the same shape: a malformed
+persisted cart or a stale caller crashes the command instead of returning an error.
+
+**Fix.** Each door refuses a non-positive quantity before constructing a line — the cloud route with
+the same `422` vocabulary as its neighbours (`sale line quantity must be positive, got N`, matching
+`pg::sales::create_sale`), the bridge and mobile doors with `BridgeError::Invalid` / `AppError::Invalid`
+(`qty must be positive, got N`). The bridge guard sits after the permission check, so an unauthorised
+caller learns nothing about the field, and before any database work.
+
+**Proof.** `a_non_positive_line_quantity_is_refused_at_the_cloud_door` (qty 0 and -3 → 422, no `id`,
+body names the rule; disabled the guard with `if false &&` → the test reddens with the original panic,
+restored → green); `build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking` (the preview
+door, pure helper). `cargo test -p kasirmu-api --lib` → 399 passed; `-p kasirmu-bridge --lib` → 1649
+passed; `cargo clippy -p kasirmu-api -p kasirmu-bridge -p kasirmu-mobile --all-targets -- -D warnings`
+→ 0 errors; rustfmt (edition 2024) applied.

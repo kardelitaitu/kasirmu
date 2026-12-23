@@ -368,3 +368,47 @@ async fn a_mixed_currency_basket_is_refused_at_the_cloud_door() {
         "the refusal must name the currency mismatch: got {json:?}"
     );
 }
+
+/// F08 (round 109): a non-positive qty is REFUSED at the door. Before this
+/// guard the value reached `CartLine::new`, whose `assert!(qty > 0)` panicked
+/// INSIDE the handler -- measured, qty 0 panicked at foundation/src/cart.rs:96,
+/// so a caller holding any valid token could turn one integer into a dropped
+/// connection and a server-side panic. Refusal is the same 422 the empty-basket
+/// and mixed-currency arms answer, and it must NOT create a sale.
+#[tokio::test]
+async fn a_non_positive_line_quantity_is_refused_at_the_cloud_door() {
+    let ctx = ctx();
+    for qty in [0_i64, -3] {
+        let body = serde_json::json!({
+            "lines": [ { "sku": "SKU-1", "qty": qty, "unit_price": { "minor_units": 100, "currency": "USD" } } ]
+        });
+        let res = ctx
+            .app
+            .clone()
+            .oneshot(post(
+                Some("org-a"),
+                Some("qty-key"),
+                &body,
+                "POST",
+                "/api/v1/sales",
+            ))
+            .await
+            .expect("the door must ANSWER a non-positive qty, not drop the connection");
+        assert_eq!(
+            res.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "qty {qty} must be refused with 422"
+        );
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        let text = serde_json::to_string(&json).unwrap_or_default();
+        assert!(
+            text.contains("quantity must be positive"),
+            "the refusal must name the rule, got {json:?}"
+        );
+        assert!(
+            json.get("id").is_none(),
+            "a refused sale must not return an id: got {json:?}"
+        );
+    }
+}

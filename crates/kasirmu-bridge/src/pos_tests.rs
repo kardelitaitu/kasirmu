@@ -3398,3 +3398,26 @@ async fn shortfall_door_applies_the_same_plugin_tax_overrides_as_the_main_door()
         "the override's provenance is a null rate id"
     );
 }
+
+/// F08 (round 109): the preview door is fed caller lines, so a non-positive qty
+/// must be REFUSED. Before this guard it reached `CartLine::new`, whose
+/// `assert!(qty > 0)` panicked inside the command — the same defect measured on
+/// the cloud door (`POST /api/v1/sales`, qty 0 → panic at foundation/src/cart.rs:96).
+#[test]
+fn build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking() {
+    for qty in [0_i64, -2] {
+        let line = PreviewLineArgs {
+            sku: "SKU-1".into(),
+            qty,
+            unit_price_minor: 10_000,
+            unit_price_currency: "USD".into(),
+        };
+        match build_preview_cart(std::slice::from_ref(&line), 0) {
+            Err(BridgeError::Invalid(message)) => assert!(
+                message.contains("qty must be positive"),
+                "the refusal must name the rule, got {message}"
+            ),
+            other => panic!("qty {qty} must be Invalid, got {other:?}"),
+        }
+    }
+}
