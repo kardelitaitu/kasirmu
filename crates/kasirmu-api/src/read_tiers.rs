@@ -223,6 +223,20 @@ fn insufficient_scope() -> Response {
         .into_response()
 }
 
+/// The one WRITE a read-tier token may still call: the terminal memo channel.
+///
+/// Terminals are minted with the `terminal` read preset and their memo sync/ack
+/// endpoints are writes by design (`memos.rs` requires the terminal credential for
+/// them). Denying those here would silently stop operator messages reaching
+/// tablets. Every other write needs an unscoped (legacy) token or the operator
+/// admin key — that is what `require_admin_write` already demands of master-data
+/// routes.
+fn terminal_write_allowed(method: &str, path: &str) -> bool {
+    method == "POST"
+        && (path == "/api/v1/memos/sync"
+            || (path.starts_with("/api/v1/memos/") && path.ends_with("/ack")))
+}
+
 /// Axum middleware that gates GET requests against the token's
 /// read-tier permissions.
 ///
@@ -233,10 +247,13 @@ fn insufficient_scope() -> Response {
 /// - Claims with `permissions: Some(list)` → check the current
 ///   (method, path) against [`READ_KEY_MAP`]; if found, assert
 ///   `has_permission(key)`; if denied → 403 `insufficient_scope`.
-/// - Routes not in the map (sync, public, write-only) → pass through. This arm is
-///   the one that fails open, so `read_tiers_tests::every_get_route_is_gated_or_
-///   explicitly_public` parses the router and fails when a GET is neither mapped nor
-///   on its reasoned public allowlist.
+/// - Routes not in the map and GET → pass through (the map carries every gated
+///   read; `read_tiers_tests::every_get_route_is_gated_or_explicitly_public`
+///   parses the router and fails when a GET is neither mapped nor on its reasoned
+///   public allowlist).
+/// - Routes not in the map and NOT GET → **403**, unless they are the terminal
+///   memo channel (`API-WRITE-READ-TIER-01`). A read-tier token is sold as least
+///   privilege; before this arm it could POST a sale and PATCH it to `completed`.
 #[allow(clippy::result_large_err)]
 pub async fn read_gate_middleware(req: Request, next: Next) -> Result<Response, Response> {
     // Claims inserted by auth_middleware — must be ordered after it.
@@ -265,7 +282,16 @@ pub async fn read_gate_middleware(req: Request, next: Next) -> Result<Response, 
         .iter()
         .find(|e| e.method == method && path_matches(e.path, path))
     else {
-        // Route not in the map — sync, public, or write — pass through.
+        // Route not in the map. A READ-TIER TOKEN must not write here:
+        // `API-WRITE-READ-TIER-01` — the map covered only GETs, so a token minted
+        // with `read_preset: "terminal" | "dashboard" | "audit"` reached
+        // `POST /api/v1/sales` and `PATCH /api/v1/sales/{id}/status`, the strongest
+        // write in the system, while the read tiers are sold as least privilege.
+        // The terminal memo channel is the one allowed exception (see
+        // `terminal_write_allowed`).
+        if method != "GET" && !terminal_write_allowed(method, path) {
+            return Err(insufficient_scope());
+        }
         return Ok(next.run(req).await);
     };
 
