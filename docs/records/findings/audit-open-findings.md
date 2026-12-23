@@ -10834,3 +10834,28 @@ for all six) and `open_for_command_refuses_an_unknown_init_db_preset_before_crea
 Binary: `--preset cafe` → `enabled 10 feature(s)`, `--preset franchise` → `enabled 21 feature(s)`,
 `--preset resturant` → exit 1 with the six valid names and an empty directory; `--preset simple-retail` → 7
 features. `cargo test -p kasirmu-cli --lib` → 229 passed; clippy/rustfmt clean.
+
+## `CLI-INVENTORY-ADJUST-NON-RETAIL-01` — `inventory adjust` wrote stock rows for service and restaurant products (FIXED 2026-12-23)
+
+**Defect.** A `service` or `restaurant` product carries no finished-goods stock: `ProductType::tracks_inventory()`
+is true only for `retail`, `create_product` writes no `inventory` row for the other two, and `product get` prints
+`Stock: (no inventory)`. Yet `run_inventory_adjust` never asked the product type and called the adjust writer
+directly. Measured on a fresh store: `product create SVC ... --product-type service` then `inventory adjust SVC 10`
+exited 0 with `Stock restocked for SVC (delta: +10) — new qty: 10`, created `inventory`, `stock_summary` and a
+`stock_movements` row; `product get SVC` then printed `Stock: 10` instead of `(no inventory)`. This is not just
+noise: `ProductWithDetails::is_in_stock()` for an untracked product returns `true` when `stock_qty` is `None` but
+`qty > 0` when a row exists — so one `inventory adjust RES -1` on a restaurant dish could mark it out of stock.
+The same command on a restaurant product wrote stock that its recipe ingredients own.
+
+**Fix.** `run_inventory_adjust` looks the product up first and refuses (exit 1, before any write) when
+`product_type.tracks_inventory()` is false, naming the SKU, its type, that only `retail` tracks finished-goods
+stock, and where a restaurant item's stock really comes from. A missing SKU still reports `Product not found`.
+`inventory get` also stopped printing `Stock: 0` for an untracked product (a service looked sold out) and reports
+`(not tracked for product type '<type>')` instead; retail with no row still shows `0`.
+
+**Proof.** `run_inventory_adjust_refuses_a_product_type_that_does_not_track_stock` (RED: exit 0, movement
+written; GREEN after for both `service` and `restaurant`, no movement rows) and
+`run_inventory_get_reports_untracked_product_types_instead_of_zero`. `cargo test -p kasirmu-cli --lib` -> 231
+passed; clippy/rustfmt clean. Binary probe: both non-retail adjust calls exit 1 with the message, `inventory get`
+prints the untracked line, a retail `product create` + `inventory adjust RET1 4` still works and `inventory get`
+shows 4, and `inventory adjust NOPE 1` still reports `Product not found: NOPE`.

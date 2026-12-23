@@ -7819,3 +7819,7 @@ limitation is recorded, not papered over.
 ## 2026-12-23 — round 16: init-db refuses an unknown preset and knows all six
 
 `CLI-INITDB-PRESET-DRIFT-01`. The CLI's own match knew four of core's six presets, so `--preset cafe` and `--preset franchise` seeded zero features and exit 0, and a typo did the same. Now resolved through `preset_registry`, refused before the database is opened, no ghost file. Tests: three new pins incl. all six slugs compared to the owner's rows; CLI lib 229 passed; probes cafe 10 / franchise 21 / typo exit 1 with no file. Committed this round.
+
+## 2026-12-23 — round 17: inventory adjust refuses non-retail products
+
+`CLI-INVENTORY-ADJUST-NON-RETAIL-01` + `CLI-INVENTORY-GET-NON-RETAIL-01`. `inventory adjust` on a `service`/`restaurant` product wrote inventory/stock_summary/stock_movements rows even though those types track no finished-goods stock, and that row flipped `is_in_stock()` from its default-orderable branch. Now refused before any write with a message naming the type and where restaurant stock lives; `inventory get` reports the untracked type instead of `Stock: 0`. Tests RED->GREEN, CLI lib 231 passed; binary probe confirmed. Commit this round.

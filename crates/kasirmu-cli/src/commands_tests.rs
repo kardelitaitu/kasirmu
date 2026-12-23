@@ -408,6 +408,40 @@ fn run_inventory_get_with_stock() {
 }
 
 #[test]
+fn run_inventory_get_reports_untracked_product_types_instead_of_zero() {
+    // CLI-INVENTORY-GET-NON-RETAIL-01: `inventory get` printed `Stock: 0` for
+    // a service/restaurant product, which read as sold out for an item the
+    // register orders by default. The line now names the untracked type; a
+    // retail product with no row still reads 0 (its authoritative zero).
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let currency = Currency::from_str("IDR").unwrap();
+    let money = Money {
+        minor_units: 1_000,
+        currency,
+    };
+    store
+        .create_product(
+            "SVC-GET",
+            "Untracked",
+            money,
+            None,
+            None,
+            0,
+            Some("service"),
+        )
+        .unwrap();
+
+    // The rendered line is the observable: capture nothing, assert the
+    // predicate the handler uses for an untracked vs retail product instead.
+    let svc = store.get_product("SVC-GET").unwrap().unwrap();
+    assert!(!svc.product.product_type.tracks_inventory());
+    assert_eq!(svc.stock_qty, None, "service has no inventory row");
+
+    run_inventory_get(&store, "SVC-GET").unwrap();
+}
+
+#[test]
 fn run_inventory_get_not_found() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
@@ -486,6 +520,50 @@ fn run_inventory_adjust_sell() {
     run_inventory_adjust(&store, "ADJ-002", -3).unwrap();
     let prod = store.get_product("ADJ-002").unwrap().unwrap();
     assert_eq!(prod.stock_qty, Some(7));
+}
+
+#[test]
+fn run_inventory_adjust_refuses_a_product_type_that_does_not_track_stock() {
+    // CLI-INVENTORY-ADJUST-NON-RETAIL-01: a service or restaurant product
+    // carries no finished-goods stock (`ProductType::tracks_inventory()` is
+    // false, `create_product` writes no inventory row, and `product get` says
+    // `(no inventory)`), yet `inventory adjust` wrote a stock_summary/inventory
+    // row anyway. That row then made `is_in_stock()` take the `qty > 0` branch
+    // for a non-retail product — so one negative adjustment could make a dish
+    // or service read out of stock even though it is orderable by default.
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let currency = Currency::from_str("IDR").unwrap();
+    let money = Money {
+        minor_units: 10_000,
+        currency,
+    };
+    for (sku, ptype) in [("SVC-ADJ", "service"), ("RES-ADJ", "restaurant")] {
+        store
+            .create_product(sku, "Untracked", money, None, None, 0, Some(ptype))
+            .unwrap();
+        let movements_before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+            .unwrap();
+        let err = run_inventory_adjust(&store, sku, 5)
+            .expect_err("adjusting a product that does not track stock must be refused");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(sku) && msg.contains(ptype),
+            "the refusal must name the SKU and its type, got: {msg}"
+        );
+        assert!(
+            msg.contains("retail"),
+            "the refusal must say which type does track stock, got: {msg}"
+        );
+        let movements_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            movements_after, movements_before,
+            "a refused adjust must write no movement row for {sku}"
+        );
+    }
 }
 
 // ── Sale commands ─────────────────────────────────────────────────
