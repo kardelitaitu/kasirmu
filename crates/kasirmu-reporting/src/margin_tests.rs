@@ -279,3 +279,39 @@ fn margin_query_does_not_duplicate_a_line_whose_sku_exists_in_two_tenants() {
     assert_eq!(rows.len(), 1, "one sale line, one row");
     assert_eq!(rows[0].margin_minor, 700);
 }
+
+/// MARGIN-HISTORY-PINNED: the module doc promises that editing a product's cost
+/// later never restates historical margins. The snapshot written at checkout
+/// (`db/sales.rs:263-272`) is what makes that true; this pins it so a future
+/// "simplify the COALESCE" edit cannot quietly re-price old sales.
+#[test]
+fn editing_a_product_cost_does_not_restate_a_sold_line() {
+    let conn = fresh();
+    seed_product(&conn, "PIN-M", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("PIN-M", 1, 1000)]);
+    conn.execute(
+        "UPDATE products SET cost_minor = 900 WHERE sku = 'PIN-M'",
+        [],
+    )
+    .unwrap();
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows[0].unit_cost_minor, 300, "the sale-time cost is kept");
+    assert_eq!(rows[0].margin_minor, 700);
+}
+
+/// The same promise for a DELETED product: the snapshot survives the row, so the
+/// left join finding nothing must not turn the margin into a 100% profit.
+#[test]
+fn deleting_a_product_does_not_erase_a_sold_lines_margin() {
+    let conn = fresh();
+    seed_product(&conn, "DEL-M", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("DEL-M", 1, 1000)]);
+    conn.execute("DELETE FROM products WHERE sku = 'DEL-M'", [])
+        .unwrap();
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].unit_cost_minor, 300);
+    assert_eq!(rows[0].margin_minor, 700);
+}
