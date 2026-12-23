@@ -12407,3 +12407,13 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   cell of each header and row. Pin `csv_export_top_products_lead_with_currency` (USD 5000 and IDR
   5000 rows); export suite 162 green.
 
+## 2026-12-24 — the payables side kept the same cross-currency sum the receivables side had removed
+
+- **`PAYABLE-CROSS-CURRENCY-TOTAL-01`** — **closed** in the same round family. `outstanding_payable_total`
+  summed `amount_minor - paid_minor` over open/partial payables with no `GROUP BY currency` and returned a
+  single `i64` — the identical trap removed from receivables in `27fc648b1`, and (like that one) with no
+  production caller: its only references were four test assertions, all single-currency, so no test could
+  ever have seen the addition. Replaced by `outstanding_payable_totals_by_currency`, returning
+  `HashMap<currency, minor>`. Tests retargeted, plus `outstanding_totals_do_not_add_currencies`
+  (IDR 1,000 + USD 500 → two buckets, the old reading would have been 1500). Payables family 19 green.
+

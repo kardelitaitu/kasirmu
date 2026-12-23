@@ -8551,3 +8551,9 @@ three headers, the struct-field check and the verification commands, then review
 line and re-ran the export suite myself before committing — the delegation saved model cycles, not
 scrutiny. Its report was accurate (three headers, three row cells, one test), and it correctly
 refused to invent a `currency` field on a struct that lacked one.
+
+## 2026-12-24 — round 160: the payables echo of an already-closed defect
+
+`PAYABLE-CROSS-CURRENCY-TOTAL-01` closed. Same shape as `RECEIVABLE-CROSS-CURRENCY-TOTAL-01`: one
+`i64`, no currency grouping, tests only. Worth noting the pattern for the register — a defect family
+should be swept on BOTH sides of the ledger at once, because the pairs are written from one template.
