@@ -12446,3 +12446,18 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   `write_off_records_the_forgiveness_in_the_audit_chain` (900 receivable, 300 paid, 600 forgiven,
   chained `hash`). Core receivables 19, bridge receivables 9.
 
+## 2026-12-24 — the drawer could be closed, and the count recorded, with nobody named
+
+- **`SHIFT-CLOSE-UNAUDITED-01`** — **closed**. `close_shift` records the counted cash, the expected
+  cash and the variance — the first three numbers a cash investigation reads — and wrote no
+  `audit_log` row, while `void_sale` (`sales_lifecycle.rs:1120-1147`), every refund, and both
+  write-offs do. Worse, the `shifts` table has NO `closed_by` column (`crates/kasirmu-core/migrations`
+  grep: absent), so the only attribution a closed drawer carried was `user_id` — the person who
+  *opened* it. Fixed by `close_shift_with_actor(actor)` logging `action='shift.close'` with
+  opening/expected/counted/variance + cash refunds + payouts + notes in the same transaction; the
+  old `close_shift` delegates with actor `system`, and `close_shift_scoped` passes the session user so
+  every real close names who closed it. **Residual, registered as OPEN below:** the missing
+  `closed_by` column is a schema change and stays owner-gated.
+  Pin `close_shift_records_count_and_variance_in_the_audit_chain` (open 100, close 150 → variance 50,
+  actor `user-3`, chained hash). Core shifts 51, bridge shifts 15.
+

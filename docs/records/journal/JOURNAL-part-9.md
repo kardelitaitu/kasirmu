@@ -8641,3 +8641,9 @@ Round 161 found the payable write-off unaudited; one round later the receivable 
 identical hole under the identical comment wording. Two ledger twins written from one template, one
 doc phrase, zero tests on either. The fix is the same shape, which is the point of sweeping pairs at
 once instead of trusting that a defect found on one side implies the other is clean.
+
+## 2026-12-24 — round 163: the drawer closed silently
+
+Swept the destructive-money surface for audit coverage. Voids and refunds log; the two write-offs now
+log (rounds 161–162); the shift close did not — and the table has no `closed_by`, so the question
+"who counted this drawer?" had no answer anywhere in the database.
