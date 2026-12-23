@@ -302,6 +302,45 @@ impl Store<'_> {
             .map(|modes| modes.get(rate_id).copied().flatten())
     }
 
+    /// Set the statutory rounding directive for a tax rate row (E1-2).
+    ///
+    /// The `rounding_mode` column accepts only `''` (empty), `'half_up'`, or
+    /// `'truncate'` per the schema CHECK constraint (20260929 migration).
+    /// This function serializes the `RoundingMode` enum to its wire name.
+    pub fn set_tax_rate_rounding_mode(
+        &self,
+        rate_id: &str,
+        mode: RoundingMode,
+    ) -> Result<(), CoreError> {
+        let wire_name = mode.wire_name();
+        let affected = self.conn.execute(
+            "UPDATE tax_rates SET rounding_mode = ?1 WHERE id = ?2 AND is_active = 1",
+            params![wire_name, rate_id],
+        )?;
+        if affected == 0 {
+            return Err(CoreError::NotFound {
+                entity: "tax_rate",
+                id: rate_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Clear the statutory rounding directive for a tax rate row.
+    pub fn clear_tax_rate_rounding_mode(&self, rate_id: &str) -> Result<(), CoreError> {
+        let affected = self.conn.execute(
+            "UPDATE tax_rates SET rounding_mode = '' WHERE id = ?1 AND is_active = 1",
+            params![rate_id],
+        )?;
+        if affected == 0 {
+            return Err(CoreError::NotFound {
+                entity: "tax_rate",
+                id: rate_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     /// Count every reference to a tax rate (TAX-03).
     ///
     /// Returns how many products, categories, and historical sale lines

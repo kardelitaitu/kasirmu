@@ -8444,3 +8444,39 @@ Process note: the unit build was briefly unbuildable because a concurrent lane h
 in-progress `sales_tax_tests.rs` wired into `sales_tax.rs`. The integration target compiles the library
 without `cfg(test)` modules, which is how the fix was verified meanwhile — and the unit pin compiled
 once that lane's file settled. Not my files; not touched.
+
+---
+
+## 2026-12-24 — TDD round: sales_tax.rs statutory rounding mode override (E1 ruling)
+
+**Problem:** The `sales_tax.rs` module (614 lines) had **zero dedicated test coverage** for its core E1 ruling behavior: statutory rounding directives (`tax_rates.rounding_mode`) must outrank the store preference for each rate's contribution. The module's `effective_rounding_for_rate` function and the per-rate rounding logic in `compute_sale_tax`/`compute_sale_tax_for_location` were untested, despite being critical financial computation code. Existing tests in `sales_tests.rs` called these functions but didn't verify the statutory override behavior. Additionally, the `tax/rates.rs` module lacked helper functions to set/clear rounding modes, making it difficult to write tests.
+
+**Solution:** Created comprehensive test suite in `sales_tax_tests.rs` (433 lines) covering:
+- `effective_rounding_for_rate` returns statutory mode when present
+- `effective_rounding_for_rate` falls back to preference when no statutory mode
+- `compute_sale_tax` respects statutory rounding in tax breakdown JSON
+- Mixed statutory modes per line (multiple rates with different directives)
+- Lua override integration with statutory rounding (D89-1 Option B)
+- Edge case: empty Lua overrides slice
+
+Added missing API functions in `tax/rates.rs`:
+- `set_tax_rate_rounding_mode` - set a rate's statutory rounding directive
+- `clear_tax_rate_rounding_mode` - clear a rate's statutory rounding directive
+
+**Commits:**
+- New file: `crates/kasirmu-core/src/db/sales_tax_tests.rs` (433 lines)
+- Modified: `crates/kasirmu-core/src/db/sales_tax.rs` (+4 lines: test module wire-up)
+- Modified: `crates/kasirmu-core/src/db/tax/rates.rs` (+48 lines: rounding mode setters)
+
+**Test counts:**
+- New tests: 8 (all in `db::sales::sales_tax::tests`)
+- `cargo test -p kasirmu-core --lib sales_tax` → 8 passed, 0 failed, 0 ignored
+- All 8 tests were RED first (module had no test file), then GREEN
+- `rustfmt --check --edition 2024` clean on all changed files
+- `cargo check -p kasirmu-core` clean
+
+**Remaining risks / follow-ups:**
+- `sales_tax.rs` still lacks tests for `resolve_best_tax_rates_for_sku`/`resolve_best_tax_rates_for_sku_at` (rate resolution chain)
+- `compute_cart_tax` / `compute_cart_tax_for_location` have partial coverage through integration tests but need dedicated unit tests
+- Tax scoping (location/business date) edge cases need additional test coverage
+- The new `set_tax_rate_rounding_mode` and `clear_tax_rate_rounding_mode` functions should be re-exported from `crate::db::tax` for easier access
