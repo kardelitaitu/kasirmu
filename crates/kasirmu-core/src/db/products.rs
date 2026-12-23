@@ -273,19 +273,37 @@ impl Store<'_> {
         }
     }
 
-    /// Create a new product variant.
-    pub fn create_product_variant(&self, variant: &ProductVariant) -> Result<(), CoreError> {
-        let (price_minor, currency_str) = match &variant.price {
-            Some(m) => (
+    /// The `(price_minor, currency)` columns for a variant, refusing a negative price.
+    ///
+    /// VARIANT-PRICE-SIGN-01: `product_variants.price_minor` has no CHECK, and the
+    /// two variant doors used to write the amount straight out — while the PRODUCT
+    /// door refuses a negative price ("price must be ≥ 0",
+    /// `products_crud.rs:382-386`). A negative variant price persisted into the
+    /// catalog and the till then refused every line of that variant at the
+    /// line-total stage (`sales_tax.rs:113-130`), far from the field that caused it.
+    fn variant_price_columns(
+        variant: &ProductVariant,
+    ) -> Result<(Option<i64>, Option<String>), CoreError> {
+        match &variant.price {
+            Some(m) if m.minor_units < 0 => Err(CoreError::Validation {
+                field: "price",
+                message: format!("variant price must be >= 0, got {}", m.minor_units),
+            }),
+            Some(m) => Ok((
                 Some(m.minor_units),
                 Some(
                     std::str::from_utf8(&m.currency.0)
                         .unwrap_or("USD")
                         .to_owned(),
                 ),
-            ),
-            None => (None, None),
-        };
+            )),
+            None => Ok((None, None)),
+        }
+    }
+
+    /// Create a new product variant.
+    pub fn create_product_variant(&self, variant: &ProductVariant) -> Result<(), CoreError> {
+        let (price_minor, currency_str) = Self::variant_price_columns(variant)?;
 
         // C18 P1.13: join-or-own (SQLite has no nested BEGIN), the `log_audit`
         // idiom. Transaction SHAPE only — no tenant is stamped here. Desktop is
@@ -382,17 +400,7 @@ impl Store<'_> {
 
     /// Update an existing product variant (matched by SKU).
     pub fn update_product_variant(&self, variant: &ProductVariant) -> Result<(), CoreError> {
-        let (price_minor, currency_str) = match &variant.price {
-            Some(m) => (
-                Some(m.minor_units),
-                Some(
-                    std::str::from_utf8(&m.currency.0)
-                        .unwrap_or("USD")
-                        .to_owned(),
-                ),
-            ),
-            None => (None, None),
-        };
+        let (price_minor, currency_str) = Self::variant_price_columns(variant)?;
 
         // C18 P1.13: join-or-own, same shape and same tenant caution as
         // `create_product_variant` above.

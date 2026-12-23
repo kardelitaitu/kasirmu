@@ -3479,3 +3479,59 @@ fn update_category_rejects_a_non_hex_colour_and_keeps_the_row() {
         "the refused update must not rewrite it"
     );
 }
+
+/// VARIANT-PRICE-SIGN-01: `product_variants.price_minor` has no CHECK, and the two
+/// variant doors wrote `variant.price.minor_units` straight out — while the PRODUCT
+/// door refuses a negative price (`products_crud.rs:382-386`, "price must be ≥ 0").
+/// A negative variant price therefore persisted into the catalog, and the till then
+/// refused every line of that variant at the line-total stage
+/// (`sales_tax.rs:113-130`), far from the field that caused it.
+#[test]
+fn create_product_variant_refuses_a_negative_price() {
+    let conn = fresh();
+    seed_product_variant_parent(&conn);
+    let s = store(&conn);
+
+    let mut v = ProductVariant {
+        id: uuid::Uuid::now_v7().to_string(),
+        parent_sku: "PARENT-001".into(),
+        name: "Negative".into(),
+        sku: "PARENT-001-NEG".into(),
+        price: Some(price(-1)),
+        barcode: None,
+        sort_order: 1,
+        is_active: true,
+        created_at: "2025-01-01T00:00:00.000Z".into(),
+        updated_at: "2025-01-01T00:00:00.000Z".into(),
+    };
+
+    let err = s
+        .create_product_variant(&v)
+        .expect_err("negative price refused");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "price"),
+        "a negative variant price must be a field-named Validation, got {err:?}"
+    );
+    assert!(
+        s.get_product_variant("PARENT-001-NEG").unwrap().is_none(),
+        "a refused create writes nothing"
+    );
+
+    // The update door applies the same rule and leaves the stored row untouched.
+    v.price = Some(price(500));
+    s.create_product_variant(&v).unwrap();
+    v.price = Some(price(-250));
+    let err = s
+        .update_product_variant(&v)
+        .expect_err("negative price refused");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "price"),
+        "the update door must refuse it too, got {err:?}"
+    );
+    let stored = s.get_product_variant("PARENT-001-NEG").unwrap().unwrap();
+    assert_eq!(
+        stored.price.unwrap().minor_units,
+        500,
+        "stored value unchanged"
+    );
+}
