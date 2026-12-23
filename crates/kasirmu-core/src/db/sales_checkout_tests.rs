@@ -1255,3 +1255,82 @@ fn settlement_refuses_a_negative_tendered_amount() {
         .unwrap();
     assert_eq!(sales, 0, "a refused settlement writes no sale row");
 }
+
+/// RECEIVABLE-PAID-BUT-CREDIT-STILL-CONSUMED-01 (sales-level pin): the ceiling must
+/// be released by the SAME act that collects the debt. Before the fix, paying the
+/// receivable left `payments.settled_at` NULL and the next credit sale was refused
+/// against an outstanding balance the customer had already cleared.
+#[test]
+fn credit_ceiling_reopens_once_the_receivable_is_paid_in_full() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "CREDIT-SKU-3");
+    crate::Settings::set_credit_enabled(&conn, true).unwrap();
+    crate::Settings::set_credit_max_limit(&conn, 5000).unwrap();
+    conn.execute(
+        "INSERT INTO customers (id, name, created_at, updated_at)
+         VALUES ('cust-c', 'Customer C', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    let mut sale_1 = single_line_sale("CREDIT-SKU-3", Some("cashier-1"));
+    sale_1.total = price(3000);
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale_1,
+        None,
+        &[],
+        &credit_tender(3000, Some("Customer C")),
+        "cashier-1",
+        None,
+        &[],
+        false,
+    )
+    .expect("first credit sale within the limit must succeed");
+
+    // The checkout door writes the sale `pending`; the lifecycle completes it. The
+    // credit-limit query counts every non-voided status, so pending is the right row
+    // to attach the kasbon to.
+    let sale_id: String = conn
+        .query_row(
+            "SELECT id FROM sales ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let receivable = s
+        .create_receivable(&crate::receivable::NewReceivable {
+            tenant_id: "default".into(),
+            customer_id: "cust-c".into(),
+            sale_id: Some(sale_id),
+            source: "pos".into(),
+            reference: "KASBON-1".into(),
+            amount: price(3000),
+            due_date: None,
+            note: String::new(),
+        })
+        .unwrap();
+    s.record_receivable_payment(
+        "default",
+        &receivable.id,
+        price(3000),
+        "cash",
+        Some("cashier-1"),
+        "",
+    )
+    .expect("collecting the kasbon must succeed");
+
+    let mut sale_2 = single_line_sale("CREDIT-SKU-3", Some("cashier-1"));
+    sale_2.total = price(3000);
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale_2,
+        None,
+        &[],
+        &credit_tender(3000, Some("Customer C")),
+        "cashier-1",
+        None,
+        &[],
+        false,
+    )
+    .expect("a cleared kasbon must free the ceiling for the next credit sale");
+}
