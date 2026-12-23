@@ -381,8 +381,9 @@ impl Store<'_> {
     /// differs from the CARD's own currency the redemption is REFUSED — `amount_minor`
     /// is a denomination, not a value, so 5000 on a KWD card is 5.000 KWD and 5000 on
     /// an IDR card is Rp 5.000. Pass `None` only from a caller that cannot know it
-    /// (tests); every money-writing sibling compares: `receivables.rs:263`,
-    /// `payables.rs:225`, `refunds.rs:111`.
+    /// (tests); every money-writing sibling compares in its own payment door:
+    /// `receivables.rs`, `payables.rs`, `refunds.rs` (named by file — the lines are
+    /// refactor-sensitive, and a stale number is worse than no number).
     pub fn redeem_gift_card(
         &self,
         card_number_or_id: &str,
