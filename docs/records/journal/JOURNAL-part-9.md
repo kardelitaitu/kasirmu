@@ -7733,3 +7733,7 @@ core 3859, commit `068fbbfde`.
 Also recorded, unpatched and deliberately: `LOW-STOCK-ALERTS-LEGACY-BLIND` — the report reads only
 `stock_summary`, nothing backfills it from legacy `inventory`, and the only legacy-aware read in
 the crate calls its own attribution a guess. That is an owner call, not mine to make silently.
+
+## 2026-12-23 — round 13: product type reachable from the CLI
+
+`CLI-PRODUCT-TYPE-01`. `product create`/`update` now take `--product-type retail|restaurant|service`; the value is validated through `ProductType::parse_str`, omitted update leaves the stored type alone, and `product get` prints `Type:`. Tests: parse, create stores restaurant/retail, create refuses bogus, update preserves/switches. CLI lib 223 passed; clippy clean. Commit `422517bb4`.

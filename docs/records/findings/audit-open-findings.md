@@ -10413,3 +10413,21 @@ once. The shape of the right fix (fallback for the global report only, or a back
 an owner decision, and the report is read-only — no money or stock is wrong. Recorded so the next
 hunter starts from the measurement instead of repeating it.
 
+
+## `CLI-PRODUCT-TYPE-01` — the CLI could not set `products.product_type` (FIXED 2026-12-23 `422517bb4`)
+
+**Defect.** `kasir product create` always passed `None` to `Store::create_product`, which defaults the
+column to `retail`, and `kasir product update` passed `None` to `Store::update_product` (COALESCE keeps the
+stored value). A restaurant menu item or service item therefore could not be created through the CLI, and
+`product get` did not print the type; the round-13 seed fix wrote `restaurant` for seeded menu items only.
+
+**Fix.** `ProductAction::{Create,Update}` take `--product-type retail|restaurant|service`; a shared
+`parse_product_type` validates through `ProductType::parse_str` and refuses anything else naming all three
+rather than storing a value that `parse_stored_or_default` would silently read back as `retail`. Create
+writes the validated type (omitted stays `retail`); update leaves it alone when omitted (COALESCE) and
+switches when present. `product get` prints a `Type:` line. README product row updated.
+
+**Proof.** `cli_parse_product_create_and_update_accept_product_type`,
+`product_create_stores_the_requested_product_type`, `product_create_refuses_an_unknown_product_type`,
+`product_update_changes_and_preserves_the_product_type`; `cargo test -p kasirmu-cli --lib` -> 223 passed;
+clippy clean; binary probes store restaurant/service and refuse `bogus` with exit 1.
