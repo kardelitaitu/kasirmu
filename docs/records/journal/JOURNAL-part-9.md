@@ -8793,7 +8793,7 @@ visible after `Fresh Ten Row`). Both failed before the fix, for the right reason
 `SalesReportScreen.tsx:143` REP-06 — plus a `hasLoaded` flag so the full-screen skeleton is
 only for the first read. 20/20 tests, lint + typecheck clean.
 
-**Commits:** `6959c19df` fix(ui), `a6fbd198f` test(ui), `LEDGERCOMMIT` docs(ledgers).
+**Commits:** `6959c19df` fix(ui), `a6fbd198f` test(ui), `85283e050` docs(ledgers).
 **Remaining risks / follow-ups:** the same effect family (23 no-lexical-guard effects in
 `ui/src`) still has unguarded candidates in `PaymentModal.tsx:570/732`,
 `PurchaseOrderForm.tsx:105` and `hooks/useDeviceIp.ts:46`; only the inventory report was
