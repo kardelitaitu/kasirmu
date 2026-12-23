@@ -339,6 +339,11 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # `.cargo/config.toml` sets rustc-wrapper = "sccache" for the whole
+      # workspace, so EVERY job that invokes cargo needs the wrapper on PATH;
+      # without it the first compile dies before the gate runs (measured on this
+      # job's first CI run: "could not execute process `sccache ...`").
+      - uses: mozilla/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Install dbus headers for the keychain dependency
         run: |
           sudo apt-get update
