@@ -2846,7 +2846,7 @@ async fn settle_credit_refuses_a_sale_tracked_by_an_open_receivable() {
 /// AR-SETTLE-AFTER-WRITEOFF-01: `settle_credit_in_tx` refuses a sale tracked by an
 /// OPEN receivable (CREDIT-SETTLE-BYPASSES-RECEIVABLES-01) but not one the book has
 /// already WRITTEN OFF. Forgiving the debt drops it from the AR ageing
-/// (`db/receivables.rs:530` counts open/partial only) while the credit tender is
+/// (`db/receivables.rs:569` counts open/partial only) while the credit tender is
 /// still unsettled — so settling it afterwards frees ceiling headroom that the
 /// uncollected credit sale legitimately consumed. A forgiven debt must not restore
 /// the limit.

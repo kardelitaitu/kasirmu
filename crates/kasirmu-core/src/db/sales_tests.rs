@@ -2683,7 +2683,7 @@ fn mixed_tender_may_exceed_the_bill_only_by_its_cash_leg() {
 }
 
 /// The tender method is normalised at the WRITE, not trusted from the caller:
-/// `sales_checkout.rs:899` lowercases before the INSERT, and the `payments.method`
+/// `sales_checkout.rs:908` lowercases before the INSERT, and the `payments.method`
 /// CHECK constraint only admits the lowercase enum. Two bridge arms build splits
 /// with different normalisation (one lowercases, the retry arm passes the string
 /// through), so this core guarantee is what keeps the second arm safe — pin it so
