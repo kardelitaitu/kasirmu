@@ -11493,3 +11493,50 @@ ordinary cashiers. The clean repair is a server-side bundle command (price the b
 `product_bundles.bundle_price_minor` and expand in the bridge), after which `add_line` can demand the
 catalog price. That is a design change (new command + UI switch), so it is queued for the owner.
 
+## `EDC-SETTLEMENT-CURRENCY-01` — the slip printed the batch 100× wrong (FIXED `857922da4`)
+
+`print_edc_settlement_slip_scoped` (`crates/kasirmu-bridge/src/hardware.rs:768`) built the slip's
+total `Money` from the CALLER's `settlement.currency`, falling back to a hardcoded `IDR` when it was
+absent — and the CLI/IPC caller (`ui/src/api/hardware.ts:118`, `currency?: string | null`) omits it.
+The printed number depends on the currency's minor-unit exponent: 12345 minor units print `12345`
+under IDR (exponent 0) and `123.45` under USD (exponent 2), so a USD store's settlement slip
+understated the batch by 100× on a document handed to an acquirer. A malformed code was also silently
+replaced by IDR.
+
+Fix: `settlement_currency(provided, store_default)` takes the STORE's default currency when the caller
+names none, normalises an explicit code, and refuses a malformed one instead of substituting IDR (a
+corrupt stored default still falls back so a shift can always be closed).
+
+Red: `an_edc_settlement_slip_uses_the_store_currency` — absent currency resolved to `IDR` on a USD
+store. Green: USD, with the malformed case refused. Verified: bridge **1658**. Commit `857922da4`.
+
+## Recorded OPEN (design-level, from the local-API audit `m08907`): the HTTP sale route bypasses checkout
+
+`crates/kasirmu-local-api` is a thin forwarder over `kasirmu_api::router_with_openapi`
+(`lib.rs:504-508`), so the money surface is the SHARED router. Ranked findings, each with a
+`path:line` in the audit record:
+
+1. `crates/kasirmu-api/src/read_tiers.rs:264-270` — the `permissions` claim gates GETs only; every
+   unmapped method/path falls through to `Ok(next.run(..))`, so a `read_preset` token can POST a sale.
+2. `crates/kasirmu-api/src/routes/sales.rs:332-341`, `:376-381` — `create_sale` writes header+lines
+   and `PATCH status` marks it `completed` with no tax computation, no `payments` row and no stock
+   deduction; EOD sums those rows as real takings.
+3. `:90`, `:322` — the caller's `unit_price` is written with no catalog lookup and no
+   `SALES_OVERRIDE_PRICE` equivalent.
+4. `:274`, `:354-356` — `Idempotency-Key` is optional and body-blind (a reused key with a different
+   basket answers 200 and drops the sale).
+
+Why OPEN rather than patched: (2) and (3) are the same class as `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01`
+— the HTTP route is a second sale door with its own invariants, and closing it means either routing
+API sales through `complete_sale_deduction` or refusing to complete a sale without tenders. That is a
+product decision (the route is documented in `spec/paths.rs:499` as "payment received"). (1) is a
+one-line fix (deny unmapped non-GET when the token carries only read permissions) and is queued first.
+
+## Recorded OPEN: EDC terminal charges are unbounded (needs a ledger + a ruling)
+
+`edc_sale` (`crates/kasirmu-bridge/src/edc.rs:373`) takes `amount_minor`/`currency` from the IPC
+caller with no sale id at all (`reference` is free text), and there is no local ledger table for card
+transactions — `edc_terminals` (`20260824_media_edc.sql`) holds device config only. So a card charge
+has no local record and no bound to the bill it settles. Closing it needs a migration (owner-gated)
+plus a ruling on whether the sale id or a terminal-side reconciliation key is the binding.
+

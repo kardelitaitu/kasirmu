@@ -7996,3 +7996,13 @@ normalisation keep their documented meanings. Bridge 1657, `fa9e36484`.
 
 Also this round: bundle item signs already guarded (refuted), and `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01`
 recorded OPEN as a design decision — a strict price check would break client-side bundle expansion.
+
+## 2026-12-23 — round 120: the slip that said 100× less
+
+`EDC-SETTLEMENT-CURRENCY-01`. The EDC settlement slip formatted its batch total with the caller's
+currency and fell back to a hardcoded IDR — so a USD store's slip printed the batch at 1/100th. It
+now follows the store default and refuses a malformed code. Bridge 1658, `857922da4`.
+
+The local-API audit (`local-api-auditor`) also returned: the HTTP sale route in `kasirmu-api` marks a
+sale paid with no tender, no tax and no stock, and a read-only token can reach it. Recorded OPEN as a
+design decision (route through `complete_sale_deduction`, or refuse completion without tenders).
