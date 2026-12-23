@@ -391,6 +391,18 @@ impl Store<'_> {
                 message: "initial_stock must be ≥ 0".into(),
             });
         }
+        // COST-SIGN-01: `cost_minor` had no guard on either door and the column has
+        // no CHECK (`20260813_init.sql:452`, rebuilt by `20261020_product_type_check.sql`),
+        // so a negative cost was persisted and then FROZEN into
+        // `sale_lines.cost_minor` at checkout — the value COGS and profit read.
+        // `price` and `initial_stock` are validated right here; cost is the same
+        // kind of money field and was the one that got missed.
+        if attrs.cost_minor < 0 {
+            return Err(CoreError::Validation {
+                field: "cost_minor",
+                message: format!("cost must be non-negative, got {}", attrs.cost_minor),
+            });
+        }
 
         let product_type = product_type.unwrap_or("retail");
         let id = uuid::Uuid::now_v7().to_string();
@@ -606,6 +618,14 @@ impl Store<'_> {
         }
 
         if let Some(cost) = attrs.cost_minor {
+            // COST-SIGN-01: the same rule as the create door. This is the door the
+            // product form saves through, so it is the one an operator edits.
+            if cost < 0 {
+                return Err(CoreError::Validation {
+                    field: "cost_minor",
+                    message: format!("cost must be non-negative, got {cost}"),
+                });
+            }
             sets.push("cost_minor = ?".into());
             values.push(Box::new(cost));
         }
