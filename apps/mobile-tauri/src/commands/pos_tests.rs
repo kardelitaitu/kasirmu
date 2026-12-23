@@ -1171,3 +1171,36 @@ fn an_attempt_id_containing_a_colon_is_refused() {
         Some(uuid)
     );
 }
+
+/// MOBILE-CART-CURRENCY-DEFAULT-01: an empty `currency` on `start_sale_scoped`
+/// means "the store's currency", not USD. The desktop bridge has read the store
+/// profile's default since M-6 (`crates/kasirmu-bridge/src/pos/cart.rs:139`); the
+/// tablet hardcoded `"USD"`, so a non-USD store that sent `""` got IDR-priced
+/// products recorded as USD on the tablet and IDR on the desktop — a 10^exp gap on
+/// every amount, not a rounding difference. Red: this returned USD.
+#[test]
+fn an_empty_requested_currency_uses_the_store_default() {
+    let conn = fresh_conn();
+    kasirmu_core::Settings::set_default_currency(&conn, "IDR").expect("store default");
+
+    let resolved = cart_currency(&conn, "").expect("store default resolves");
+    assert_eq!(
+        resolved.to_string(),
+        "IDR",
+        "the tablet must read the store's default currency, not hardcode USD"
+    );
+
+    // A requested code is authoritative.
+    assert_eq!(cart_currency(&conn, "USD").unwrap().to_string(), "USD");
+    assert_eq!(cart_currency(&conn, "EUR").unwrap().to_string(), "EUR");
+
+    // A code that names no currency is refused, not defaulted.
+    assert!(cart_currency(&conn, "NOT-A-CODE").is_err());
+}
+
+/// The same door with NO store default stored: the documented fall-through is USD.
+#[test]
+fn an_empty_requested_currency_falls_back_to_usd_without_a_store_default() {
+    let conn = fresh_conn();
+    assert_eq!(cart_currency(&conn, "").unwrap().to_string(), "USD");
+}
