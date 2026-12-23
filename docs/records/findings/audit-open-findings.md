@@ -12344,3 +12344,25 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   in `crates/kasirmu-cli/src/commands/mod.rs` appends the code on every list row; the price/total
   columns widened from 10 to 14 to fit it. Test `list_rows_format_money_with_its_currency_code`
   pins USD/IDR/KWD and a negative sub-major amount; CLI lib 252 passed.
+
+## 2026-12-24 — the best-seller ranking counted returned units as sold
+
+- **`TOP-PRODUCTS-IGNORES-REFUNDS-01`** — **closed** in `4f5d6824f`. `top_products` summed
+  `sale_lines` as sold with no refund netting, while the shift report (REP-08) nets refunded units and
+  menu engineering nets `refund_lines.line_minor` — so "best seller" ranked and displayed units the
+  customer had returned, and its `gross_profit_minor` kept the returned goods' cost. Each sale line is
+  now joined to its refunded quantity and goods value (`refund_lines` keyed by `sale_line_id`) and the
+  report counts the difference for qty, revenue and COGS. Pins: unit
+  `top_products_nets_refunded_units` and integration `top_products_nets_refunded_units`
+  (`tests/integration/reports.rs`); mutation — the gross sums restored — yields 3 units where 2 were
+  kept. Report suites 138 unit / 2 integration green.
+- **Currency-blind sweep (same round, cleared):** every remaining `SUM(...minor)` without a currency
+  predicate was checked for a live caller. Three are already registered OPEN and need structural
+  decisions, not a query tweak: `SHIFT-DRAWER-CURRENCY-MIX-01` (shifts have no currency column, so a
+  mixed-currency shift's drawer and report cannot be made honest without a migration) and
+  `ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01` (staff analytics DTO has no currency field). Cleared as
+  already per-currency: `db/reports/{sales_summary,product_sales,revenue}.rs`, `db/receivables.rs`,
+  `db/sales.rs` BOM sums, the refund appliers, and every cloud-server aggregate (each has `currency`
+  in its GROUP BY). `db/payables.rs:176` is the same dead cross-currency summer removed for receivables
+  in `27fc648b1` — still uncalled, left as a documented trap for the owner's cleanup.
+

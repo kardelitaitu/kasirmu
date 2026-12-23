@@ -8428,3 +8428,19 @@ its currency code — `1200` could be IDR 1200 or USD 1200.00 in the same mixed-
 while `product get` / `sale get` already print it. A shared `format_money_with_code` now appends
 the code on both lists and the money columns widened from 10 to 14. New test
 `list_rows_format_money_with_its_currency_code`; CLI lib 252 passed.
+
+## 2026-12-24 — round 157: the ranking and the till told different stories
+
+`TOP-PRODUCTS-IGNORES-REFUNDS-01` closed in `4f5d6824f`. Two reports already netted refunds; the
+best-seller ranking did not, so a returned unit stayed "sold" and its cost stayed in the profit figure.
+Fixed with a per-sale-line refund join; pins at unit and integration level, and a mutation (gross sums
+restored) reproduced 3 vs 2.
+
+The round's sweep also produced a cleared list rather than a bug: the only live currency-blind sums
+left are the two already-registered ones that need a schema decision (a shift has no currency), and
+`db/payables.rs:176`, which is dead like its receivables twin.
+
+Process note: the unit build was briefly unbuildable because a concurrent lane had an untracked,
+in-progress `sales_tax_tests.rs` wired into `sales_tax.rs`. The integration target compiles the library
+without `cfg(test)` modules, which is how the fix was verified meanwhile — and the unit pin compiled
+once that lane's file settled. Not my files; not touched.
