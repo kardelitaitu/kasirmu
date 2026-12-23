@@ -2371,3 +2371,77 @@ fn import_snapshot_carries_the_retirement_and_catalog_columns() {
     assert_eq!(row.3.as_deref(), Some("pcs"), "unit must travel");
     assert_eq!(row.4, 0, "the retirement must travel: is_active = false");
 }
+
+/// SNAPSHOT-IMPORT-ROUNDING-MODE-POISONS-PULL-01: `tax_rates.rounding_mode`
+/// carries `CHECK (rounding_mode IN ('', 'half_up', 'truncate'))`
+/// (20260929_tax_rate_rounding_mode.sql:29), and the core mirror skips a row
+/// outside that alphabet so the rest of the snapshot still imports
+/// (`kasirmu-core/src/sync_pull.rs::upsert_tax_rates`, "E1: a directive outside
+/// the statutory alphabet would fail the schema CHECK mid-pull"). This applier
+/// wrote the value straight through, so ONE such row rolled back the whole
+/// import: the branch kept a stale catalog and the daemon retried forever.
+#[test]
+fn import_snapshot_skips_a_tax_rate_outside_the_rounding_alphabet() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let snapshot = transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![],
+        tax_rates: vec![
+            transport::SnapshotTaxRate {
+                id: "t-future".into(),
+                name: "From A Newer Server".into(),
+                rate_bps: 1100,
+                is_default: false,
+                is_inclusive: false,
+                created_at: None,
+                updated_at: None,
+                legal_entity_id: None,
+                location_id: None,
+                effective_from: None,
+                effective_to: None,
+                rounding_mode: "half_even".into(),
+            },
+            transport::SnapshotTaxRate {
+                id: "t-ok".into(),
+                name: "VAT".into(),
+                rate_bps: 1100,
+                is_default: false,
+                is_inclusive: false,
+                created_at: None,
+                updated_at: None,
+                legal_entity_id: None,
+                location_id: None,
+                effective_from: None,
+                effective_to: None,
+                rounding_mode: "half_up".into(),
+            },
+        ],
+        users: vec![],
+    };
+    let imported = import_snapshot(&store, &snapshot)
+        .expect("one unusable directive must not poison the whole snapshot");
+    assert_eq!(imported, 1, "the usable rate lands, the other is skipped");
+
+    let landed: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM tax_rates WHERE id = 't-ok'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(landed, 1);
+    let refused: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM tax_rates WHERE id = 't-future'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        refused, 0,
+        "the unknown directive is refused, never flattened"
+    );
+}

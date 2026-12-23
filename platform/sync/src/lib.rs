@@ -678,6 +678,7 @@ pub(crate) fn import_snapshot(
 
         let mut skipped: Vec<String> = Vec::new();
         let mut skipped_rate: Vec<(String, i64)> = Vec::new();
+        let mut skipped_rounding: Vec<(String, String)> = Vec::new();
         for r in &snapshot.tax_rates {
             // A scope this database cannot honour is REFUSED, never flattened:
             // writing NULL would promote a single-location rate to the
@@ -694,6 +695,17 @@ pub(crate) fn import_snapshot(
             // clamped; the local copy, if any, keeps its value.
             if !(0..=kasirmu_core::db::tax::MAX_TAX_RATE_BPS).contains(&r.rate_bps) {
                 skipped_rate.push((r.id.clone(), r.rate_bps));
+                continue;
+            }
+            // SNAPSHOT-IMPORT-ROUNDING-MODE-POISONS-PULL-01: the same ruling the
+            // core mirror makes. `rounding_mode` has a schema CHECK
+            // (20260929_tax_rate_rounding_mode.sql:29), so a directive outside the
+            // alphabet would abort this whole transaction — the branch would keep a
+            // stale catalog and the daemon would retry forever. Skipping keeps the
+            // rest importing; flattening to '' is NOT an option, because that would
+            // round a statutory rate with the store preference.
+            if !matches!(r.rounding_mode.as_str(), "" | "half_up" | "truncate") {
+                skipped_rounding.push((r.id.clone(), r.rounding_mode.clone()));
                 continue;
             }
             stmt.execute(rusqlite::params![
@@ -720,6 +732,13 @@ pub(crate) fn import_snapshot(
                 count = skipped.len(),
                 "snapshot tax rates skipped: scope target absent locally, or the row is \
                  scoped to both an entity and a location"
+            );
+        }
+        if !skipped_rounding.is_empty() {
+            tracing::warn!(
+                skipped = ?skipped_rounding,
+                count = skipped_rounding.len(),
+                "snapshot tax rates skipped: rounding_mode outside the statutory                     alphabet ('', 'half_up', 'truncate'); the local copy, if any, keeps its value"
             );
         }
         if !skipped_rate.is_empty() {
