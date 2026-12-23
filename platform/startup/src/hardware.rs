@@ -26,6 +26,7 @@ use std::path::Path;
 
 use platform_core::terminal_profile::TerminalProfile;
 use rusqlite::Connection;
+use rusqlite::OptionalExtension;
 
 use kasirmu_hal::DriverRegistry;
 use kasirmu_hal::bootstrap::{
@@ -121,13 +122,34 @@ pub fn load_profile(
     terminal_id: &str,
     base_dir: &Path,
 ) -> Option<TerminalProfile> {
-    let stored: Option<String> = conn
+    // HARDWARE-READ-FAILOPEN-01: `.ok()` collapsed a FAILED read — a missing table,
+    // a schema mismatch, a locked or corrupt DB — into the ABSENT case, and the absent
+    // case falls through to the JSON file. One broken query therefore resurrected a
+    // profile the row was meant to supersede, and boot registered the file's devices
+    // while the settings screen (which propagates the same failure as
+    // `SETTINGS-HW-PROFILE-READ-FAILOPEN-01`) could show something else entirely.
+    //
+    // The two cases are now distinct: no row is a first run and may seed from the file;
+    // a read failure is not, and registers nothing.
+    let stored: Option<String> = match conn
         .query_row(
             "SELECT profile_json FROM hardware_profiles WHERE terminal_id = ?1",
             rusqlite::params![terminal_id],
             |row| row.get(0),
         )
-        .ok();
+        .optional()
+    {
+        Ok(row) => row,
+        Err(e) => {
+            tracing::error!(
+                terminal_id,
+                error = %e,
+                "reading hardware_profiles failed; registering no hardware rather than \
+                 re-seeding from the profile file the row supersedes"
+            );
+            return None;
+        }
+    };
 
     if let Some(json) = stored {
         match serde_json::from_str::<TerminalProfile>(&json) {
