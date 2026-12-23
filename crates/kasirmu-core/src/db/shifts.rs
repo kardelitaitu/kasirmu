@@ -165,6 +165,19 @@ impl Store<'_> {
         closing_balance_minor: i64,
         notes: Option<&str>,
     ) -> Result<Shift, CoreError> {
+        // A counted drawer cannot hold less than nothing, and `open_shift` has
+        // refused a negative opening since it was written. This door took any
+        // i64, so a keypad slip persisted `closing_balance_minor = -100` AND a
+        // `cash_difference_minor` that read as a real shortage by 501.00 — a
+        // number accounting would have to reconcile as fact. Refuse it here,
+        // before the transaction and before any aggregate runs.
+        if closing_balance_minor < 0 {
+            return Err(CoreError::Validation {
+                field: "closing_balance_minor",
+                message: "closing_balance_minor must be ≥ 0".into(),
+            });
+        }
+
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
         let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;

@@ -1146,3 +1146,31 @@ fn open_shift_race_cannot_create_a_second_open_shift() {
     drop(check);
     drop(conn_a);
 }
+
+/// A counted drawer cannot be negative, and `open_shift` has said so since it was
+/// written (`opening_balance_minor` ≥ 0). `close_shift` accepted any i64, so a
+/// negative count — a keypad slip, a corrupt payload — was persisted as the
+/// shift's `closing_balance_minor` AND produced a `cash_difference_minor` that
+/// accounting had no way to read as a mistake. The two doors take the same
+/// physical quantity and must agree on what is not a quantity.
+#[test]
+fn close_shift_refuses_a_negative_counted_balance() {
+    let conn = fresh();
+    seed_user(&conn);
+    let s = store(&conn);
+    let shift = s.open_shift("user-1", Some("term-1"), 50_000).unwrap();
+
+    let err = s
+        .close_shift(&shift.id, -100, None)
+        .expect_err("negative count refused");
+
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "closing_balance_minor"),
+        other => panic!("expected Validation{{field: closing_balance_minor}}, got {other:?}"),
+    }
+
+    // The shift must still be open: a refused close cannot half-apply.
+    let after = s.get_shift(&shift.id).unwrap().expect("shift row");
+    assert!(!after.is_closed(), "the refused close left the shift open");
+    assert_eq!(after.closing_balance_minor, None, "no balance was written");
+}
