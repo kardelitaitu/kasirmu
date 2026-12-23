@@ -264,9 +264,10 @@ pub async fn get_customer_receivables_summary_scoped(
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
 
-    // RECEIVABLES-SUMMARY-HARDCODES-IDR-01: `customer_outstanding_total` is a SUM
-    // with no currency predicate, and the DTO used to hardcode "IDR" over it — minor
-    // units of different currencies added together and mislabelled. Report the
+    // RECEIVABLES-SUMMARY-HARDCODES-IDR-01: the old single-total helper was a SUM
+    // with no currency predicate, and this DTO hardcoded "IDR" over it — minor units
+    // of different currencies added together and mislabelled. That helper has been
+    // removed from core; the only total left is this per-currency map. Report the
     // store's own currency bucket (the ceiling this summary feeds is defined in it),
     // falling back to the largest bucket so a single-foreign-currency customer is
     // still shown, labelled with the currency actually owed.

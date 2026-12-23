@@ -178,14 +178,17 @@ fn list_and_customer_outstanding() {
     let _r2 = s.create_receivable(&nr("cust-1", 50_000, None)).unwrap();
     let _r3 = s.create_receivable(&nr("cust-2", 70_000, None)).unwrap();
 
-    assert_eq!(s.outstanding_receivable_total("default").unwrap(), 220_000);
+    // The cross-currency summers are gone (RECEIVABLES-SUMMARY-HARDCODES-IDR-01);
+    // the only total is the per-currency map.
+    let cust1_totals = s
+        .customer_outstanding_totals_by_currency("default", "cust-1")
+        .unwrap();
+    assert_eq!(cust1_totals.get("IDR"), Some(&150_000));
     assert_eq!(
-        s.customer_outstanding_total("default", "cust-1").unwrap(),
-        150_000
-    );
-    assert_eq!(
-        s.customer_outstanding_total("default", "cust-2").unwrap(),
-        70_000
+        s.customer_outstanding_totals_by_currency("default", "cust-2")
+            .unwrap()
+            .get("IDR"),
+        Some(&70_000)
     );
 
     // Pay part of r1
@@ -193,10 +196,11 @@ fn list_and_customer_outstanding() {
         .record_receivable_payment("default", &r1.id, money("IDR", 40_000), "cash", None, "")
         .unwrap();
     assert_eq!(
-        s.customer_outstanding_total("default", "cust-1").unwrap(),
-        110_000
+        s.customer_outstanding_totals_by_currency("default", "cust-1")
+            .unwrap()
+            .get("IDR"),
+        Some(&110_000)
     );
-    assert_eq!(s.outstanding_receivable_total("default").unwrap(), 180_000);
 
     let cust1_list = s
         .list_receivables_by_customer("default", "cust-1", None)
@@ -643,4 +647,36 @@ fn aging_refuses_an_as_of_date_that_is_not_a_date() {
         .get_ar_aging_report("default", Some("2026-12-31"))
         .unwrap();
     assert_eq!(ok.customers.len(), 1);
+}
+
+/// The consequence the removed cross-currency summers made unrepresentable: a
+/// customer owing 100 USD and 100,000 IDR must read as TWO buckets. A single
+/// `i64` total cannot express it, which is why the only total left is the map.
+#[test]
+fn a_mixed_currency_customer_reads_as_separate_buckets() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-mixed");
+    let s = store(&conn);
+
+    conn.execute(
+        "INSERT INTO receivables (id, tenant_id, customer_id, source, reference, amount_minor,
+                                  paid_minor, currency, status, created_at, updated_at)
+         VALUES ('rec-usd', 'default', 'cust-mixed', 'pos', 'INV-U', 100, 0, 'USD', 'open',
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                ('rec-idr', 'default', 'cust-mixed', 'pos', 'INV-I', 100000, 0, 'IDR', 'open',
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    let totals = s
+        .customer_outstanding_totals_by_currency("default", "cust-mixed")
+        .unwrap();
+    assert_eq!(
+        totals.len(),
+        2,
+        "two currencies must never collapse into one bucket"
+    );
+    assert_eq!(totals.get("USD"), Some(&100));
+    assert_eq!(totals.get("IDR"), Some(&100_000));
 }

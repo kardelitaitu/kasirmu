@@ -231,27 +231,14 @@ impl Store<'_> {
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     }
 
-    /// Total still-owed balance (sum of `amount - paid` over open/partial
-    /// receivables) in minor units, for a tenant. Zero when nothing is owed.
-    pub fn outstanding_receivable_total(&self, tenant_id: &str) -> Result<i64, CoreError> {
-        let total: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(amount_minor - paid_minor), 0)
-             FROM receivables WHERE tenant_id = ?1 AND status IN ('open','partial')",
-            params![tenant_id],
-            |r| r.get(0),
-        )?;
-        Ok(total)
-    }
-
-    /// Total still-owed balance for a single customer (sum of `amount - paid`
-    /// over open/partial receivables) in minor units. Zero when nothing is owed.
     /// One balance per currency, keyed by the currency code.
     ///
-    /// RECEIVABLES-SUMMARY-HARDCODES-IDR-01: `customer_outstanding_total` returns a
-    /// single `i64` over a SUM with no currency predicate, so a customer holding a
-    /// USD receivable and an IDR one was reported as one number "in IDR" — minor
-    /// units of different currencies added together. Money is never summable across
-    /// currencies; callers pick the bucket they can label honestly.
+    /// RECEIVABLES-SUMMARY-HARDCODES-IDR-01: the single-total form this replaced was
+    /// a SUM with no currency predicate, so a customer holding a USD receivable and an
+    /// IDR one was reported as one number "in IDR" — minor units of different
+    /// currencies added together. It also had no production caller and was removed, so
+    /// the trap cannot be reintroduced by reaching for it. Money is never summable
+    /// across currencies; callers pick the bucket they can label honestly.
     pub fn customer_outstanding_totals_by_currency(
         &self,
         tenant_id: &str,
@@ -272,21 +259,6 @@ impl Store<'_> {
             totals.insert(currency, total);
         }
         Ok(totals)
-    }
-
-    pub fn customer_outstanding_total(
-        &self,
-        tenant_id: &str,
-        customer_id: &str,
-    ) -> Result<i64, CoreError> {
-        let total: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(amount_minor - paid_minor), 0)
-             FROM receivables
-             WHERE tenant_id = ?1 AND customer_id = ?2 AND status IN ('open','partial')",
-            params![tenant_id, customer_id],
-            |r| r.get(0),
-        )?;
-        Ok(total)
     }
 
     /// Record a payment collected toward a receivable, supporting partial settlement.
