@@ -11859,3 +11859,20 @@ Verified: core lib **3878**. Size: the `db` sheet moved 29125 → 29133 (this fi
 overrun is dominated by concurrent sessions' commits, measured before this change at +90 with my own
 join repairs contributing zero lines.
 
+## `AR-AGING-ACCEPTS-A-NON-DATE-01` / `AP-AGING-ACCEPTS-A-NON-DATE-01` — a typo'd date read as "nothing owed" (FIXED `d90ed75bc`)
+
+`as_of_date` arrives over IPC as a string and both aging reports fed it straight to `julianday(?2)`
+(`crates/kasirmu-core/src/db/receivables.rs:506-533`, `db/payables.rs:446-470`). SQLite answers NULL
+for `julianday('2026-13-45')`, so every bucket CASE fell through and summed to 0 — the report said the
+book was empty while `total_minor` (a plain SUM, no `julianday`) still named the real balance. Measured
+in the red: `summary: [IDR: current 0, 31-60 0, 61-90 0, over-90 0, total 100000]`, i.e. buckets that
+do not add up to the total.
+
+Fix: both reports parse the date (`chrono::NaiveDate`, `%Y-%m-%d`) and return a field-named
+`Validation` error instead of publishing zeros. Reds: `aging_refuses_an_as_of_date_that_is_not_a_date`,
+`ap_aging_refuses_an_as_of_date_that_is_not_a_date`. Verified: core lib **3881**.
+
+OPEN, not touched: both reports bucket by `created_at` rather than `due_date`, so an invoice PAST its
+due date still sits in "current" (≤30 days). Changing that redefines every published ageing number, so
+it is a product decision.
+

@@ -8122,3 +8122,9 @@ credit 3000 exceeds ceiling 5000" — the exact refusal a paid-up customer used 
 Learned on the way: the checkout door writes the sale `pending` (a lifecycle call completes it), and
 the credit-limit query counts every non-voided status — so a pending credit sale is what the kasbon
 attaches to, and a test that filters `status = 'completed'` finds nothing.
+
+## 2026-12-23 — round 133: the date the books could not parse
+
+AR/AP aging accepted any string as `as_of_date`; `julianday` returned NULL and all four buckets summed
+to zero while the total still named the debt — buckets that do not add up to their own total. Both now
+refuse a non-date by name. Core 3881, `d90ed75bc`.
