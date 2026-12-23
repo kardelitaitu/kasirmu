@@ -41,9 +41,9 @@
 - [x] Filed the O-M92 detector findings into `docs/plans/_active/plan-docs-system-and-budget.md`
   as a dated append rather than creating a parallel cleanup plan.
 - [x] Ran `git diff --check` on the edited files and re-ran the root-policy check.
-- Exception: `apps/desktop-tauri/src/state.rs` still contains its pre-existing uncommitted header.
-  It was not edited because another session owns that work; acceptance criterion 3 remains open
-  until that session commits or clears the file.
+- [x] Cleared the remaining `apps/desktop-tauri/src/state.rs` header in coordinated commit
+  `459d5c3b2`, preserving the other session's documentation edits. `cargo check -p kasirmu-app`
+  and the pre-commit compile gate passed; no tracked Rust file contains `date unknown` now.
 
 ### Day 4 - Mechanical lint reduction - 2026-12-28
 
@@ -59,14 +59,12 @@
   kasirmu-core`, the debt-ledger checker, root policy, audit-format check, and core library tests
   (3,845 passed, 0 failed, 1 ignored).
 - [x] Recorded actual versus target results in this file and the docs-plan spot-check appendix.
-- [x] Audited all four weekly acceptance criteria with command output or file evidence. Criteria
-  1, 2 and 4 pass; criterion 3 remains open only because another session's uncommitted
-  `apps/desktop-tauri/src/state.rs` still carries its header.
+- [x] Audited all four weekly acceptance criteria with command output or file evidence. All four
+  pass after the coordinated `state.rs` commit.
 
 ## Weekly acceptance criteria
 
 1. [x] The ratchet script exists and passes.
 2. [x] Measured allow counts are at or below the Day 1 baseline.
-3. [ ] No file header claims a status with `date unknown` -- blocked by the other session's dirty
-   `apps/desktop-tauri/src/state.rs`; it was deliberately left untouched.
+3. [x] No file header claims a status with `date unknown`.
 4. [x] The five-entry debt-ledger spot-check result is recorded, including the O-M92 failure.
