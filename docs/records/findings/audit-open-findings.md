@@ -11451,3 +11451,45 @@ inventory)`; service → retail → `Stock: 0` with inv/ss 0 and a 0 initial-sto
 **Proof.** Test `seeded_per_store_database_carries_the_opening_stock_ledger` (`crates/kasirmu-cli/src/seed_demo_tests.rs`): RED before the fix — `(0, 0)` vs `(35, 35)`; GREEN after, with `stock_variance_report(1, 100)` empty over real pairs. Binary probe: per-store DB after seed → `inv 35 / ss 35 / mov 35`, `stock-variance` clean; second seed-demo run prints `opening stock baseline: 0` and `movements` stays 35. `cargo test -p kasirmu-cli --lib` → **240 passed**; fmt + clippy `-D warnings` clean.
 
 **Commit:** `fix(cli): write the opening stock baseline into per-store demo databases`.
+
+## `CREDIT-CEILING-NEGATIVE-01` and `STORE-CURRENCY-UNVALIDATED-01` — the settings a store could store (FIXED `fa9e36484`)
+
+Both live on the same two doors and both were written verbatim from the IPC caller.
+
+**CREDIT-CEILING-NEGATIVE-01.** `set_credit_settings_scoped` (`crates/kasirmu-bridge/src/settings.rs:628`)
+wrote `max_limit_minor` unchecked, and the enforcement is `if max_limit_minor > 0`
+(`crates/kasirmu-core/src/db/sales_checkout.rs:368`) — so a NEGATIVE ceiling is not a tighter
+limit, it is NO limit. A typo (`-1`) silently disabled store-credit control while the settings
+screen read the typo back as a saved limit. `0` remains the documented no-ceiling. Fix:
+`run_set_credit_settings` refuses a negative value, naming the field.
+
+**STORE-CURRENCY-UNVALIDATED-01.** `run_set_store_settings` (`:566`) wrote `args.currency` verbatim.
+`Currency`'s contract is a 3-letter alpha code normalised to uppercase
+(`foundation/src/money.rs:138-153`), and readers re-parse the setting — `"rp"`, `""` or `"US$"` stores
+a code nothing can round-trip. Fix: parse at the door, refuse an invalid code, store the normalised
+uppercase form (`"idr"` → `"IDR"`).
+
+Reds: `a_credit_ceiling_cannot_be_negative` and `a_store_currency_must_be_a_three_letter_code`, both
+`Ok(())` before the guard. Verified: bridge **1657**. Commit `fa9e36484`.
+
+## Recorded not-a-bug: bundle item signs (REFUTED this round)
+
+`bundle_items.qty` and `unit_price_minor` are already guarded at the write path — `insert_bundle_item`
+(`crates/kasirmu-core/src/db/product_bundles.rs:106`) refuses `qty <= 0` and a negative override
+(MSL-51), so the audited "raw write" hypothesis does not hold. No change made.
+
+## `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01` — OPEN, needs an owner decision (design-level)
+
+`add_line_scoped` (`crates/kasirmu-bridge/src/pos/cart.rs:265`) takes `unit_price_minor` from the
+caller and gates on `SALES_PROCESS` only, while `override_line_price_scoped` (`:349`) requires
+`SALES_OVERRIDE_PRICE`. A cashier without the override right can therefore set any line price simply
+by adding the line at that price — the permission is defeated at a different door.
+
+Why it is not fixed as a one-line guard: the legitimate exception is BUNDLE EXPANSION. The UI expands
+a scanned bundle into component lines priced PROPORTIONALLY to the bundle price
+(`ui/src/features/sales/bundleExpansion.ts`, `distributeBundlePrice`), not at catalog prices, so a
+blanket "price must equal catalog price unless SALES_OVERRIDE_PRICE" breaks bundle checkout for
+ordinary cashiers. The clean repair is a server-side bundle command (price the bundle from
+`product_bundles.bundle_price_minor` and expand in the bridge), after which `add_line` can demand the
+catalog price. That is a design change (new command + UI switch), so it is queued for the owner.
+

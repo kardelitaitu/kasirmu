@@ -7986,3 +7986,13 @@ rows and 0 summary/movements — vacuous variance report, first sale builds summ
 baseline runs per store right after the copy (idempotent via the has-movements skip). RED→GREEN
 test `seeded_per_store_database_carries_the_opening_stock_ledger`; CLI lib 240 passed; binary
 probe per-store `inv 35 / ss 35 / mov 35`, variance clean, rerun baseline 0.
+
+## 2026-12-23 — round 119: the two values a settings screen could poison
+
+`CREDIT-CEILING-NEGATIVE-01` (a negative ceiling reads as NO ceiling, so a typo silently disables
+store credit) and `STORE-CURRENCY-UNVALIDATED-01` (the store currency was stored verbatim against
+`Currency`'s 3-letter contract). Both are now validated at the write door; `0` and uppercase
+normalisation keep their documented meanings. Bridge 1657, `fa9e36484`.
+
+Also this round: bundle item signs already guarded (refuted), and `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01`
+recorded OPEN as a design decision — a strict price check would break client-side bundle expansion.
