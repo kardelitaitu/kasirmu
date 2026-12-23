@@ -715,6 +715,12 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: mozilla/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      # kasirmu-hal -> serialport -> libudev-sys: the harness compiles and runs
+      # the pg-gated tests, so the header must exist even though the crate is headless.
+      - name: Install libudev for the hal build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libudev-dev pkg-config
       - name: Run the cutover acceptance harness
         run: bash scripts/db/rls-cutover-acceptance.sh
 

@@ -1137,7 +1137,7 @@ rate sync, LAN server), type the credential in again and save. The save goes
 through the typed setter, which encrypts on the way in, so this is a single-key
 targeted conversion with no migration, no batch mutation and no downtime. The five
 setters that do it are `set_sync_api_key`
-(`platform/core/src/settings/typed.rs:398`, the `decrypt_or_fail_closed` call, encrypting at `:391`),
+(`platform/core/src/settings/typed.rs:413`, the `decrypt_or_fail_closed` call, encrypting at `:391`),
 `set_sync_terminal_secret` (`:416`, `:428`), `set_pg_sync_password` (`:502`, `:513`),
 `set_rate_sync_api_key` (`:628`, `:639`) and `set_lan_server_psk` (`:724`, `:731`) —
 and they are the only production call sites of their `encrypt_*` functions, which is
@@ -1158,8 +1158,8 @@ the sync daemon (`platform/sync/src/daemon.rs:403`, the `unwrap_or(false)` fallb
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:377`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :377; the anchor word on that line belongs to the previous clause -->
 `crates/kasirmu-bridge/src/sync.rs:223`. Those three keys have a walkable ladder.
-`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:656`) and
-`set_lan_server_psk` (`platform/core/src/settings/typed.rs:766`) have **no production
+`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:671`) and
+`set_lan_server_psk` (`platform/core/src/settings/typed.rs:781`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
 `crates/kasirmu-core/src/settings.rs:570` facade wrapper, tests and comments, and <!-- dead-ref: ok: verified 2026-10-19; :570 IS the set_rate_sync_api_key facade wrapper the sentence calls never-invoked -->
 `crates/kasirmu-core/tests/integration/credential_storage_form.rs:258` already records one of them in <!-- dead-ref: ok: verified 2026-10-19; :258 is inside the test that records the claim; the literal `rate_sync.api_key` is at :270 -->

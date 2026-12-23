@@ -263,7 +263,7 @@ users with the owner excluded.
 
 \*\* Sales history cap — **enforced in BOTH clients**, and the mechanism is shared rather
 than duplicated per shell. `list_sales_scoped` in both shells
-(`list_sales_scoped` at `apps/desktop-tauri/src/commands/history.rs:36`, `apps/mobile-tauri/src/commands/history.rs:349`)
+(`list_sales_scoped` at `apps/desktop-tauri/src/commands/history.rs:36`, `apps/mobile-tauri/src/commands/history.rs:225`)
 applies it: the tier window is read from the
 tenant subscription **after signature verification** and applied by
 `list_sales_with_history_cap_bounded(days, limit, offset)`, which returns the rows plus a
@@ -272,7 +272,7 @@ The desktop shell delegates to `kasirmu_bridge::history::list_sales_scoped_bound
 (`crates/kasirmu-bridge/src/history.rs:77-104`), which loads the subscription, verifies the
 signature, resolves the tier **ledger-aware** (MSL-36: no clock-rollback path to the paid window)
 and calls the capped store method at `:104`; the tablet shell keeps its own body but calls the
-same `list_sales_with_history_cap_bounded` (`apps/mobile-tauri/src/commands/history.rs:380`).
+same `list_sales_with_history_cap_bounded` (`apps/mobile-tauri/src/commands/history.rs:256`).
 
 > **Corrected 2026-10-19, and the correction is the interesting part.** This note briefly said
 > the cap was "enforced in the TABLET client only" and that the desktop shell did not apply it.
