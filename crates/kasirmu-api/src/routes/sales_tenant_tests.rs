@@ -316,3 +316,55 @@ async fn a_sale_booked_by_one_tenant_cannot_be_transitioned_by_another() {
         "and still cannot, after A acted on it"
     );
 }
+
+/// The cloud door infers the sale currency from the FIRST line and relies on the
+/// cart to refuse a mixed basket. Nothing pinned that at the HTTP surface, so a
+/// future "infer once, trust the rest" edit could book a sale whose lines are in
+/// different currencies — the line totals would then be added as if they shared
+/// one unit. Refusal is `400 VALIDATION`, and no sale id is returned.
+#[tokio::test]
+async fn a_mixed_currency_basket_is_refused_at_the_cloud_door() {
+    let app_ctx = ctx();
+    let body = serde_json::json!({
+        "lines": [
+            { "sku": "SKU-USD", "qty": 1, "unit_price": { "minor_units": 100, "currency": "USD" } },
+            { "sku": "SKU-IDR", "qty": 1, "unit_price": { "minor_units": 200, "currency": "IDR" } }
+        ]
+    });
+
+    let res = app_ctx
+        .app
+        .clone()
+        .oneshot(post(
+            Some("tenant-a"),
+            Some("mixed-currency-key"),
+            &body,
+            "POST",
+            "/api/v1/sales",
+        ))
+        .await
+        .unwrap();
+    // 422, not 400: the cart reports `CurrencyMismatch`, and this surface maps
+    // that variant to UNPROCESSABLE_ENTITY (the 400 arm is `Validation`).
+    assert_eq!(
+        res.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a mixed-currency basket must be refused, not booked"
+    );
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    assert!(
+        json.get("id").is_none(),
+        "a refused sale must not return an id: got {json:?}"
+    );
+    // The refusal must be the CURRENCY rule, not a later product lookup: a
+    // same-currency basket with the same unknown SKUs is refused 404/422 for a
+    // different reason, so naming the unit is what makes this leg specific.
+    let text = serde_json::to_string(&json)
+        .unwrap_or_default()
+        .to_lowercase();
+    assert!(
+        text.contains("currency"),
+        "the refusal must name the currency mismatch: got {json:?}"
+    );
+}
