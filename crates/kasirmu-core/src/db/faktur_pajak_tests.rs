@@ -181,7 +181,7 @@ fn stamp_faktur_pajak_refuses_a_sale_that_never_settled() {
 
         match err {
             CoreError::Validation { field, message } => {
-                assert_eq!(field, "faktur_pajak");
+                assert_eq!(&field[..], "faktur_pajak");
                 assert!(
                     message.contains(status),
                     "the refusal should name the status it refused: {message}"
@@ -230,7 +230,7 @@ fn create_faktur_pengganti_fails_for_unstamped_sale() {
     let err = store.create_faktur_pengganti("sale-3").unwrap_err();
     match err {
         CoreError::Validation { field, message } => {
-            assert_eq!(field, "faktur_pajak");
+            assert_eq!(&field[..], "faktur_pajak");
             assert!(message.contains("has no approved NSFP"));
         }
         other => panic!("expected Validation, got {other:?}"),
@@ -270,4 +270,50 @@ fn create_faktur_pengganti_increments_status_and_preserves_nsfp() {
     // Check read-back
     let current = store.get_faktur_pajak("sale-4").unwrap().unwrap();
     assert_eq!(current, rev2);
+}
+
+/// `EFAKTUR-RESTAMP-RESETS-PENGGANTI-01`. The status code IS the replacement
+/// counter: a sale at `02` has had two faktur pengganti issued against it. Nothing
+/// stopped a second stamp, and the stamp sets `faktur_pajak_status = '00'` — so
+/// re-stamping a corrected invoice silently reset the revision chain to "no
+/// replacements yet" and overwrote the approved NSFP, which is the invoice's DJP
+/// identity. A mistyped NSFP has exactly one sanctioned remedy (a pengganti), so the
+/// stamp refuses a sale that already carries one.
+#[test]
+fn a_stamped_sale_cannot_be_restamped_and_lose_its_pengganti_chain() {
+    let conn = in_memory_db_with_schema();
+    let store = Store::new(&conn);
+
+    conn.execute(
+        "INSERT INTO sales (id, store_id) VALUES ('sale-restamp', 'loc-1')",
+        [],
+    )
+    .unwrap();
+
+    store
+        .stamp_faktur_pajak("sale-restamp", "2600000000123", Some("01"))
+        .unwrap();
+    store.create_faktur_pengganti("sale-restamp").unwrap();
+    store.create_faktur_pengganti("sale-restamp").unwrap();
+
+    let refused = store
+        .stamp_faktur_pajak("sale-restamp", "2600000000999", Some("01"))
+        .unwrap_err();
+    match &refused {
+        CoreError::Validation { field, message } => {
+            assert_eq!(&field[..], "faktur_pajak");
+            assert!(
+                message.contains("pengganti"),
+                "the refusal must point at the sanctioned remedy, got: {message}"
+            );
+        }
+        other => panic!("expected a Validation refusal, got {other:?}"),
+    }
+
+    let current = store.get_faktur_pajak("sale-restamp").unwrap().unwrap();
+    assert_eq!(
+        current.nsfp, "2600000000123",
+        "the approved NSFP must survive"
+    );
+    assert_eq!(current.status, "02", "the pengganti chain must survive");
 }

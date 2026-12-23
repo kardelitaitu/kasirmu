@@ -212,20 +212,37 @@ impl crate::db::Store<'_> {
 
         // Read the status itself instead of an EXISTS probe: the guard needs it, and
         // .optional() keeps "no such sale" distinct from "could not read the sale".
-        let status: Option<String> = tx
+        //
+        // EFAKTUR-RESTAMP-RESETS-PENGGANTI-01: the NSFP is read too. `faktur_pajak_status`
+        // is the replacement counter, and this statement writes `'00'` — so stamping an
+        // already-stamped sale reset a corrected invoice's pengganti chain and overwrote the
+        // approved NSFP, which is that invoice's DJP identity. A mistyped NSFP has one
+        // sanctioned remedy (a faktur pengganti), so the stamp now refuses instead.
+        let row: Option<(String, Option<String>)> = tx
             .query_row(
-                "SELECT status FROM sales WHERE id = ?1",
+                "SELECT status, faktur_pajak_nsfp FROM sales WHERE id = ?1",
                 params![sale_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
 
-        let Some(status) = status else {
+        let Some((status, stamped_nsfp)) = row else {
             return Err(CoreError::NotFound {
                 entity: "sale",
                 id: sale_id.to_string(),
             });
         };
+
+        if let Some(existing) = stamped_nsfp.filter(|n| !n.trim().is_empty()) {
+            return Err(CoreError::Validation {
+                field: "faktur_pajak",
+                message: format!(
+                    "sale '{sale_id}' already carries e-Faktur {existing}; re-stamping would \
+                     overwrite its NSFP and reset the pengganti counter — issue a faktur \
+                     pengganti instead"
+                ),
+            });
+        }
 
         if status != SaleStatus::Completed.as_stored_str() {
             return Err(CoreError::Validation {
@@ -245,7 +262,7 @@ impl crate::db::Store<'_> {
              SET faktur_pajak_nsfp = ?1,
                  faktur_pajak_kode_transaksi = ?2,
                  faktur_pajak_status = '00'
-             WHERE id = ?3 AND status = ?4",
+             WHERE id = ?3 AND status = ?4 AND faktur_pajak_nsfp IS NULL",
             params![
                 nsfp_trimmed,
                 kode,
@@ -255,10 +272,14 @@ impl crate::db::Store<'_> {
         )?;
 
         if changed != 1 {
+            // Zero rows under an `IS NULL` predicate means a concurrent writer either
+            // voided the sale or stamped it first; the message names both, because the
+            // caller cannot tell them apart from here.
             return Err(CoreError::Validation {
                 field: "faktur_pajak",
                 message: format!(
-                    "cannot stamp e-Faktur on sale '{sale_id}': the sale is no longer completed"
+                    "cannot stamp e-Faktur on sale '{sale_id}': it is no longer completed \
+                     or has been stamped concurrently"
                 ),
             });
         }
