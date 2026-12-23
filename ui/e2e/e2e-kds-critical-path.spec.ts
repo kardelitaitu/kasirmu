@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { loginAs, selectWorkspace, WORKSPACES } from './helpers';
+import { dismissToasts, loginAs, selectWorkspace, WORKSPACES } from './helpers';
 
 /**
  * E2E Critical Path: KDS Full Lifecycle
@@ -133,6 +133,11 @@ test.describe('Critical Path: KDS Full Lifecycle', () => {
     for (const expected of ['preparing', 'ready']) {
       const advance = card.locator('.kds-status-btn');
       await expect(advance).toBeVisible({ timeout: 5_000 });
+      // The footer sits where the toast container does; a `force` click that
+      // lands on a success toast never reaches handleAdvance, and the poll then
+      // reports a status that never moved. Clear the queue first (2026-12-23:
+      // this failed on the tablet project only in the parallel full-suite run).
+      await dismissToasts(page);
       await advance.click({ force: true });
       await expect
         .poll(() => cardStatus(), {

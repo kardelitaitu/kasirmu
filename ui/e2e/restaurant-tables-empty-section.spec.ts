@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { loginAs, selectWorkspace, WORKSPACES } from './helpers';
+import { dismissToasts, loginAs, selectWorkspace, WORKSPACES } from './helpers';
 
 // WHY THIS FILE EXISTS
 //
@@ -106,6 +106,7 @@ async function deleteDeletable(page: Page, expected: number): Promise<number> {
       // the 90s test timeout (observed: `waiting for locator('.tables-table').nth(1)`).
       // BOUND this click the same way the Delete click below is bounded: if the
       // tile detached, the next pass re-reads the count.
+      await dismissToasts(page);
       const tileName = await tile
         .locator('.tables-table-name')
         .innerText()

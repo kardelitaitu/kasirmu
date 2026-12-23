@@ -463,3 +463,29 @@ export async function seedCourseFiring(page: Page): Promise<void> {
     localStorage.setItem(key, JSON.stringify({ 'restaurant.course_firing': 'true' }));
   });
 }
+
+/**
+ * Dismiss the toast queue before a click that must not be intercepted.
+ *
+ * The container is fixed to the bottom-right (`ui/src/components/Toast.tsx:322`
+ * `.toast-container`), so a stack of success toasts sits exactly over the low
+ * tiles of a floor plan and the footer of a KDS card at the tablet viewport.
+ * A `force: true` click bypasses actionability and then lands on the toast
+ * instead of the button, which reads as "the mutation never happened" rather
+ * than a click that was covered (measured 2026-12-23: the tables-empty and
+ * KDS-lifecycle specs both stalled only in the parallel full-suite run and
+ * passed alone).
+ *
+ * Bounded on purpose: a toast that never dismisses is a UI finding, not
+ * something this helper should hide, so the wait after the clicks is capped
+ * and a leftover toast is left for the assertion that follows.
+ */
+export async function dismissToasts(page: Page): Promise<void> {
+  const dismiss = page.locator('.toast__dismiss');
+  for (let i = 0; i < 6 && (await dismiss.count().catch(() => 0)) > 0; i++) {
+    await dismiss.first().click({ timeout: 1_000 }).catch(() => undefined);
+  }
+  await expect(page.locator('.toast-container .toast'))
+    .toHaveCount(0, { timeout: 5_000 })
+    .catch(() => undefined);
+}
