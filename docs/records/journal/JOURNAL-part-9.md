@@ -8055,3 +8055,11 @@ joined on the SKU alone: a duplicated SKU doubled both revenue and volume. Both 
 key on the snapshotted `sl.product_id`, with one deterministic legacy row as the fallback. Volume 2→1,
 rows 2→1, both proven by restoring the old join. reporting 75, `7ba455379`. Seven core sites carry the
 same join; recorded OPEN because the `db` size gate has one line of headroom.
+
+## 2026-12-23 — round 126: the same join, seven more times
+
+Closed the core half of `REPORT-PRODUCT-JOIN-CROSSES-TENANTS-01`: shift COGS, refunded COGS, top
+products, category revenue, voided items and both popularity joins. `sale_lines` keys on the
+snapshotted `product_id`; `product_activity` keys on its own `tenant_id`. Every edit was written to keep
+its line count, so the repair is size-neutral (the gate's +90 overrun is other sessions' growth).
+Core 3877, `3cc66b48f`.

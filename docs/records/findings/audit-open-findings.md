@@ -11699,3 +11699,11 @@ STILL OPEN — the same sku-only join, in money queries:
 The core repair must first reclaim size headroom: the `db` ceiling is 29035 and HEAD sits at 29034
 (`scripts/verify/verify-core-size.py`), and the scoped join costs two lines per site.
 
+**Resolution 2026-12-23 (round 126, `3cc66b48f`):** all seven core sites now carry the same
+scoped join — `p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))`
+for `sale_lines`, and `p.sku = a.sku AND p.tenant_id = a.tenant_id` for `product_activity`
+(which has its own tenant column). Each replacement kept its line count, so the `db` size gate is
+untouched by this repair; the gate's current `+90` overrun predates it and belongs to concurrent
+sessions' commits. Core lib **3877** passing, including the new
+`top_products_does_not_multiply_a_line_whose_sku_exists_in_two_tenants` (units **4** before, 2 after).
+
