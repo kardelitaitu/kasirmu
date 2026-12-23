@@ -1545,7 +1545,7 @@ async fn bridge_cart_350(bridge: &crate::testing::TestBridge) -> CartId {
         &bridge.ctx(),
         "replay-tok",
         AddLineArgs {
-            cart_id: started.cart_id.clone(),
+            cart_id: started.cart_id,
             sku: Sku::new("REPLAY-COFFEE"),
             qty: 1,
             unit_price_minor: 350,
