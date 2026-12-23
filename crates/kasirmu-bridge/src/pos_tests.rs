@@ -1501,6 +1501,95 @@ async fn settle_replay_cart(
     .await
 }
 
+/// The tender-currency triple reaches `complete_sale_scoped` straight from the
+/// caller (the UI's conversion), and until `d779e6f18` the bridge door wrote it
+/// into the sale unchecked. This leg pins the gate at the DOOR the shells use,
+/// not only at `create_sale`: an inconsistent base total is refused, and a
+/// coherent one at a 1:1 rate — an EUR base of 3.50 against a USD 3.50 sale —
+/// still settles.
+#[tokio::test]
+async fn a_foreign_tender_base_total_must_match_its_rate_at_the_bridge_door() {
+    let bridge = replay_guard_bridge();
+    let cart_id = bridge_cart_350(&bridge).await;
+
+    let refused = bridge_settle_350(&bridge, cart_id, 1).await;
+    let message = format!(
+        "{}",
+        refused.expect_err("an inconsistent base total must be refused at the door")
+    );
+    assert!(
+        message.contains("base_total_minor"),
+        "the refusal must name the field: got {message}"
+    );
+
+    let cart_id = bridge_cart_350(&bridge).await;
+    let coherent = bridge_settle_350(&bridge, cart_id, 350).await;
+    assert!(
+        coherent.is_ok(),
+        "a coherent 1:1 conversion must still settle: got {coherent:?}"
+    );
+}
+
+/// One 3.50 item in a fresh cart, settled by [`bridge_settle_350`].
+async fn bridge_cart_350(bridge: &crate::testing::TestBridge) -> CartId {
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        AddLineArgs {
+            cart_id: started.cart_id.clone(),
+            sku: Sku::new("REPLAY-COFFEE"),
+            qty: 1,
+            unit_price_minor: 350,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    started.cart_id
+}
+
+async fn bridge_settle_350(
+    bridge: &crate::testing::TestBridge,
+    cart_id: CartId,
+    base_total: i64,
+) -> Result<CompleteSaleResult, BridgeError> {
+    complete_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        CompleteSaleScopedArgs {
+            cart_id,
+            payment_method: "cash".into(),
+            tendered_minor: Some(350),
+            customer_id: None,
+            payment_splits: None,
+            customer_name: None,
+            serial_numbers: None,
+            base_currency: Some("EUR".into()),
+            base_total_minor: Some(base_total),
+            tender_rate_millionths: Some(1_000_000),
+            tip_minor: None,
+            service_charge_minor: None,
+            promotion_ids: None,
+            attempt_id: None,
+            tax_estimated: None,
+            document_kind: None,
+        },
+    )
+    .await
+}
+
 /// The tender ledger, pinned: one payments row per tender, and the row carries
 /// the TRADE allocated to it — never the cash tendered. A 3.50 cash sale handed
 /// a 50.00 note must record 3.50, or the shift report (which sums
