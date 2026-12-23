@@ -2065,7 +2065,7 @@ fn legacy_apply_remote_leaves_a_refused_key_absent_from_the_database() {
 ///    a settings item (queue.rs:10-12), and the server stores a pushed payload opaquely
 ///    (apps/cloud-server/src/sync_store.rs:201), so any peer inside the tenant — or the
 ///    server operator — can name the key.
-/// 2. **The reader carries a bearer secret.** crates/kasirmu-core/src/sync_auth.rs:72 sends
+/// 2. **The reader carries a bearer secret.** crates/kasirmu-core/src/sync_auth.rs:76 sends
 ///    `Authorization: Bearer <sync api key>` to whatever sync_server_url currently holds,
 ///    so planting that one name exfiltrates a credential without ever naming a credential
 ///    key. sync_enabled, pg_sync.host, pg_sync.user, pg_sync.dbname and redis.cache_ttl
