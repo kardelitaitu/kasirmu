@@ -7577,3 +7577,15 @@ Also refuted this round, worth recording: I diffed the four copies of the
 "ensure a global assignment exists" INSERT (`bridge/data.rs`, `cli/kasirpkg.rs`,
 `core/db/profile/user.rs`) expecting a forked ON CONFLICT clause — all three are byte-identical
 today. The duplication is a maintenance risk, not a live defect.
+
+## 2026-12-23 — round 86: a status column that is also a counter
+
+`EFAKTUR-RESTAMP-RESETS-PENGGANTI-01`. `faktur_pajak_status` counts pengganti revisions, and
+`stamp_faktur_pajak` wrote `'00'` unconditionally — so re-stamping a corrected invoice overwrote
+its NSFP and erased the revision count. Refused now (read the NSFP, plus `IS NULL` on the
+UPDATE for the concurrent window). Red test proves the reset before, survival after.
+Commit `8490c0c5f`; core 3849.
+
+Lesson: a column that is both a state and a counter cannot be written by the state-setting
+path without the counter's guard. The stamp treated `00` as "fresh", but `00` also means
+"no replacements yet" — the same value carried two meanings and one writer honoured only one.

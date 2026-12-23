@@ -10084,3 +10084,23 @@ only `base_total_minor`, because that is the row the operator has to repair.
 `kasirpkg_import_refuses_a_sale_with_an_incoherent_tender_triple` pins both the message and that
 nothing is half-written (the import transaction rolls the sale back; `sales` stays empty). The
 whole CLI suite (`215 passed`) had no fixture relying on the old tolerance.
+
+## `EFAKTUR-RESTAMP-RESETS-PENGGANTI-01` — a second stamp reset the pengganti counter and replaced the NSFP (FIXED `8490c0c5f`)
+
+`faktur_pajak_status` IS the replacement counter: `00` normal, `01`..`99` for successive
+faktur pengganti, and `create_faktur_pengganti` derives the next number from it. `stamp_faktur_pajak`
+wrote `faktur_pajak_status = '00'` with no predicate on `faktur_pajak_nsfp`, so a sale that had
+already been corrected (say at `02`) could be stamped again: the approved NSFP was overwritten
+and the revision history collapsed back to "no replacements yet". The NSFP is the invoice's DJP
+identity, and a mistyped one has exactly one sanctioned remedy — a pengganti.
+
+Fix: the read now fetches `faktur_pajak_nsfp` too and a non-empty value refuses with a
+`Validation { field: "faktur_pajak" }` naming the existing NSFP and pointing at the pengganti;
+the UPDATE carries `AND faktur_pajak_nsfp IS NULL` as well, so the deferred-transaction window
+between read and write cannot sneak a second stamp through (zero rows is reported as completed-
+or-stamped-concurrently).
+
+Evidence: `a_stamped_sale_cannot_be_restamped_and_lose_its_pengganti_chain` — stamp, two
+pengganti (`02`), then a second stamp; red before the fix (`Ok`), refuses after, and the NSFP +
+status survive. faktur_pajak family 14 passed, core **3849 passed**, bridge history 25 passed.
+
