@@ -1196,3 +1196,28 @@ fn menu_engineering_handles_a_west_of_utc_store() {
         "2026-12-10 local starts at 2026-12-10T05:00Z, after the sale"
     );
 }
+
+/// `MARGIN-PRICED-AT-LIST-01` (menu arm): a price-overridden line stores the LIST
+/// price in `unit_minor` and the OVERRIDDEN total in `line_minor`, so summing
+/// `(unit − cost) × qty` credited the shop with profit it never made. The matrix's
+/// margin is revenue minus cost at the price actually charged.
+#[test]
+fn menu_engineering_prices_an_overridden_line_at_what_was_charged() {
+    let conn = fresh();
+    seed_product(&conn, "OVR-E", 1000, 300);
+    let sale_id = complete_sale(&conn, "OVR-E", 2, 1000);
+    conn.execute(
+        "UPDATE sale_lines SET line_minor = 1600 WHERE sale_id = ?1",
+        rusqlite::params![sale_id],
+    )
+    .unwrap();
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].total_volume, 2);
+    assert_eq!(result.rows[0].total_revenue_minor, 1600);
+    assert_eq!(
+        result.rows[0].total_margin_minor, 1000,
+        "contribution margin is charged revenue (1600) minus cost (2 x 300)"
+    );
+}
