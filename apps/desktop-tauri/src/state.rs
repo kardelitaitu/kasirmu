@@ -1,6 +1,4 @@
 /*
-last audited (date unknown) by DSH-Agent (consolidated from 25-07-26 + 12-07-27 stamps)
-crate: desktop-tauri | status: SAFE | lint: CLEAN
 findings: DB connection with foreign_keys ON + WAL (documented); kernel Drop with bounded lock-retry; test-only in-memory mock constructor. Prior findings preserved: unsafe env::set_var removed (C-2), terminal_id typed field, M-4 logging, M-5 plugin task handle. 0 production unwrap/expect (the in-memory Connection::open_in_memory().unwrap() at state.rs is test-constructor scope).
 next: none | perf: Arc-clones on checkout hot path (carried)
 SQLCipher: RETIRED 2026-10-04, not pending work. The plan is
@@ -763,13 +761,13 @@ impl AppState {
     /// Look up the store ID bound to a Restaurant POS terminal.
     ///
     /// Queries the global `terminals` table for the terminal's
-    /// `bound_store_id`. Used by [`resolve_scope`] when a session
+    /// `bound_store_id`. Used by [`Self::resolve_scope`] when a session
     /// carries a `restaurant_pos_id`.
     ///
     /// # Why this uses `try_lock`, not `blocking_lock`
     ///
     /// This is a sync `fn` reached from async command bodies via
-    /// [`resolve_scope`], so the calling thread is driving async tasks. In
+    /// [`Self::resolve_scope`], so the calling thread is driving async tasks. In
     /// tokio 1.49 `blocking_lock` is `future::block_on(self.lock())`, whose
     /// first act is `try_enter_blocking_region().expect(..)` — there is no
     /// uncontended fast path, so this was a guaranteed panic on first use,
@@ -777,7 +775,7 @@ impl AppState {
     /// the panic fires on entry.
     ///
     /// `try_lock` cannot panic. A busy global DB yields `AppError::Invalid`,
-    /// which [`resolve_scope`] already handles by logging and falling back
+    /// which [`Self::resolve_scope`] already handles by logging and falling back
     /// to `session.store_id`.
     ///
     /// Returns `AppError::Invalid` if the terminal is not found, has no
