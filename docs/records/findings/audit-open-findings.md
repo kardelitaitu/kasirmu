@@ -12257,3 +12257,17 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   writes the header line (`DAILY_SUMMARY_HEADER` / `SALES_BY_HOUR_HEADER`) when there are no rows;
   row-bearing reports are unchanged. Test `run_export_csv_emits_the_header_even_with_no_rows`; CLI lib
   251 passed.
+
+## 2026-12-24 — the stale reaper minted units for a sale that had already been refunded
+
+- **`REAP-CREDITS-A-REFUNDED-PENDING-SALE-01`** — **closed** in `1fdc1f618`. A pending sale
+  (checkout wrote it, stock already deducted, kitchen tickets raised) is refundable and stays
+  `pending` until `finalize_sale`. The 30-minute stale reaper then voided it and credited back the
+  FULL `deduction_locations` — including the units the refund had already credited. Measured:
+  2-unit sale, refund 1 → shelf **9**, reap → **11**. Two units never existed. `void_pending_sale`
+  now refuses when the sale carries refunds (`field: "status"`, "a refunded sale cannot be expired as
+  stale — finalize or void it explicitly"); the reaper logs the skip and leaves stock exactly as the
+  refund left it. Red `the_reaper_does_not_credit_a_pending_sale_that_was_refunded` (9 vs 11 before);
+  mutation — guard removed — restores 11. Reaper 1, void-pending 8, integration `payment_failure` 14,
+  core lib **3895** green.
+

@@ -8370,3 +8370,10 @@ was none. An empty-but-valid report was indistinguishable from a truncated or fa
 renderer now writes the header line itself when a report has no rows (naming the columns from
 one constant per report), leaving row-bearing output unchanged. New test
 `run_export_csv_emits_the_header_even_with_no_rows`; CLI lib 251 passed.
+
+## 2026-12-24 — round 153: the reaper and the refund each credited the same unit
+
+`REAP-CREDITS-A-REFUNDED-PENDING-SALE-01` closed in `1fdc1f618`. This was round 152's consequence:
+allowing a refund of a `pending` sale made it possible for the reaper to void that same sale and credit
+the FULL deduction — the refunded units included. Measured 9 → 11 on a 2-unit sale in a dry run; the
+guard refuses refunded sales and leaves them for explicit finalization.
