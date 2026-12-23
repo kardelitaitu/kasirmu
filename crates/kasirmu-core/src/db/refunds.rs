@@ -644,6 +644,35 @@ impl Store<'_> {
     /// bound read inside the credit path would otherwise count this refund's
     /// own units twice; passing the id keeps both reads meaning the same thing
     /// — units refunded by EARLIER refunds.
+    /// Units already refunded, per sale line, for one sale.
+    ///
+    /// REFUND-MODAL-NO-CUMULATIVE-CAP-01: the refund dialog keyed its per-line
+    /// ceiling on the SOLD quantity only, so a line already partly refunded could be
+    /// selected up to its full quantity again — the operator discovered the real
+    /// limit only when the server refused at submit. The detail door now carries the
+    /// same numbers the server's caps read.
+    pub fn refunded_qty_by_sale_line(
+        &self,
+        sale_id: &str,
+    ) -> Result<std::collections::BTreeMap<String, i64>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT rl.sale_line_id, COALESCE(SUM(rl.qty), 0)
+               FROM refund_lines rl
+               JOIN refunds r ON r.id = rl.refund_id
+              WHERE r.sale_id = ?1
+              GROUP BY rl.sale_line_id",
+        )?;
+        let rows = stmt.query_map(params![sale_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut out = std::collections::BTreeMap::new();
+        for row in rows {
+            let (line_id, qty) = row?;
+            out.insert(line_id, qty);
+        }
+        Ok(out)
+    }
+
     fn refunded_qty_for_sale_line_in_tx(
         tx: &rusqlite::Transaction<'_>,
         sale_id: &str,

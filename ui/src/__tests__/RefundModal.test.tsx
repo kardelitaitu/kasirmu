@@ -466,3 +466,39 @@ describe('RefundModal', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 });
+
+describe('refund modal — cumulative ceiling', () => {
+  it('disables a line whose units have all been refunded already', () => {
+    // REFUND-MODAL-NO-CUMULATIVE-CAP-01: the checkbox used to be capped at the
+    // SOLD quantity, so a partly refunded line still offered its full quantity.
+    renderWithFluentSync(
+      <RefundModal
+        {...defaultProps}
+        sale={{ ...mockSale, refundedQtyByLine: { 'line-1': 2 } }}
+      />,
+      salesFtl,
+      refundFtl,
+    );
+
+    const first = screen.getAllByRole('checkbox')[0] as HTMLInputElement;
+    expect(first.disabled).toBe(true);
+  });
+
+  it('caps the selection at what is still refundable', () => {
+    renderWithFluentSync(
+      <RefundModal
+        {...defaultProps}
+        sale={{ ...mockSale, refundedQtyByLine: { 'line-1': 1 } }}
+      />,
+      salesFtl,
+      refundFtl,
+    );
+
+    // line-1 sold 2, 1 already back → toggling selects 1 and `+` is at its cap.
+    clickCheckbox(0);
+    const increase = screen.getByRole('button', { name: /increase refund quantity/i });
+    expect((increase as HTMLButtonElement).disabled).toBe(true);
+    // The line's share of the refund follows the selectable quantity: half of 7000.
+    expect(screen.getAllByText(/3[.,]?500/).length).toBeGreaterThan(0);
+  });
+});

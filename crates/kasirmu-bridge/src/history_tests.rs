@@ -87,6 +87,7 @@ fn make_detail(note: Option<String>) -> SaleDetail {
         discount_label: None,
         tip_minor: 0,
         service_charge_minor: 0,
+        refunded_qty_by_line: Default::default(),
     }
 }
 
@@ -157,6 +158,7 @@ fn sale_detail_debug() {
         discount_label: None,
         tip_minor: 0,
         service_charge_minor: 0,
+        refunded_qty_by_line: Default::default(),
     };
     let d = format!("{detail:?}");
     assert!(d.contains("sd1"));
@@ -187,6 +189,7 @@ fn sale_detail_serialize() {
         discount_label: None,
         tip_minor: 0,
         service_charge_minor: 0,
+        refunded_qty_by_line: Default::default(),
     };
     let json = serde_json::to_value(&detail).unwrap();
     assert_eq!(json["id"], "sd2");

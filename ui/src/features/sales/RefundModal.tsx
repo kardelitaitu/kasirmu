@@ -125,6 +125,20 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
     return Math.round((totalMinor * selectedQty) / lineQty);
   };
 
+  /**
+   * Units of a line that can still come back: sold minus already refunded.
+   *
+   * REFUND-MODAL-NO-CUMULATIVE-CAP-01: the checkbox and the `+` stepper were
+   * capped at `line.qty`, the SOLD quantity, so a line already partly refunded
+   * looked fully refundable and the operator learned the real ceiling only from a
+   * server refusal at submit. The detail door now carries the refunded units.
+   */
+  const refundableQty = (line: { id: string; qty?: number | null }): number => {
+    const sold = line.qty ?? 1;
+    const returned = sale.refundedQtyByLine?.[line.id] ?? 0;
+    return Math.max(0, sold - returned);
+  };
+
   const totalRefund = sale.lines.reduce((sum, line) => {
     const qty = selectedLines[line.id] ?? 0;
     return sum + lineShare(line.total_minor ?? 0, line.qty ?? 1, qty);
@@ -294,6 +308,7 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
               </Localized>
               {sale.lines.map((line) => {
                 const selectedQty = selectedLines[line.id] ?? 0;
+                const refundable = refundableQty(line);
                 return (
                   <div key={line.id} className={`refund-line ${selectedQty > 0 ? 'refund-line-selected' : ''}`}>
                       <label className="refund-line-label">
@@ -301,7 +316,13 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
                           <input
                             type="checkbox"
                             checked={selectedQty > 0}
-                            onChange={() => toggleLine(line.id, line.qty ?? 1)}
+                            onChange={() => toggleLine(line.id, refundable)}
+                            disabled={refundable <= 0}
+                            title={
+                              refundable <= 0
+                                ? 'Every unit of this line has already been refunded'
+                                : undefined
+                            }
                             aria-label={`Refund ${line.sku}`}
                           />
                         </Localized>
@@ -325,7 +346,7 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
                             type="button"
                             className="refund-qty-btn"
                             onClick={() => changeQty(line.id, 1)}
-                            disabled={selectedQty >= (line.qty ?? 1)}
+                            disabled={selectedQty >= refundable}
                             aria-label={l10n.getString('increase-qty-aria')}
                           >+</button>
                         </Localized>

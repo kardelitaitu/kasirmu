@@ -2982,3 +2982,30 @@ fn refunding_a_credit_sale_reduces_the_kasbon_it_was_bought_on() {
         "nothing has been paid, so the debt is still open"
     );
 }
+
+/// REFUND-MODAL-NO-CUMULATIVE-CAP-01: the detail door needs the units already
+/// refunded per line, so the dialog can cap its selection at what is still
+/// refundable instead of the full sold quantity.
+#[test]
+fn refunded_qty_by_sale_line_reports_units_already_returned() {
+    let conn = fresh();
+    seed_quantity_sale(&conn);
+    let s = store(&conn);
+
+    assert!(
+        s.refunded_qty_by_sale_line("qty-sale-1")
+            .unwrap()
+            .is_empty(),
+        "a sale with no refunds reports no returned units"
+    );
+
+    s.create_refund(&tea_refund(6, 600)).unwrap();
+
+    let map = s.refunded_qty_by_sale_line("qty-sale-1").unwrap();
+    assert_eq!(
+        map.get("qty-sl-1"),
+        Some(&6),
+        "6 of the 10 TEA units are back"
+    );
+    assert_eq!(map.get("qty-sl-2"), None, "the JAM line was not refunded");
+}

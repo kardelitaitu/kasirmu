@@ -614,6 +614,10 @@ export interface SaleDetail {
   displayCode?: string | null;
   /** Phase 6: Indonesian e-Faktur Pajak compliance metadata (DJP Coretax PER-11/PJ/2025). */
   fakturPajak?: FakturPajakDto | null;
+  /** Units already refunded, keyed by sale-line id. The refund dialog caps each
+   *  line at its SOLD quantity minus this, so the operator sees the real limit
+   *  instead of meeting it as a server refusal (REFUND-MODAL-NO-CUMULATIVE-CAP-01). */
+  refundedQtyByLine?: Record<string, number>;
   /** CUR-02: original sale currency when multi-currency checkout was used. */
   baseCurrency?: string | null;
   /** CUR-02: original sale total in baseCurrency minor units. */
