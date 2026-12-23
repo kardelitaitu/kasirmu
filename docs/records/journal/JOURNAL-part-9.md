@@ -8492,3 +8492,35 @@ Process: two commits this round were blocked by the shared tree being unbuildabl
 untracked `sales_tax_tests.rs`, then its `sync_auth_tests.rs`, then a rename in `db/tax.rs`. I polled
 `cargo check -p kasirmu-core --all-targets` rather than bypassing the hook, and committed once it
 compiled. The hook is right to refuse; waiting cost minutes, not data.
+
+---
+
+## 2026-12-24 — TDD round: sync_auth.rs authentication surface
+
+**Problem:** The `sync_auth.rs` module (697 lines) had **zero test coverage** for its cloud sync authentication surface. The module contains critical functions for token management, tenant plan lookups, terminal registration, and sync health probes, but none of these were tested. The module exports async functions behind `#[cfg(feature = "sync-http")]` and synchronous helpers, but the synchronous parts (URL derivation, settings persistence, response type construction) were completely untested.
+
+**Solution:** Created comprehensive test suite in `sync_auth_tests.rs` (25 tests) covering:
+- URL derivation logic (`should_derive_sync_url`, `derive_sync_url_if_unset`)
+- Response type serialization (`TokenResult`, `TenantPlanResult`, `TerminalRegistrationResult`, `SyncAuthHealth`)
+- Settings persistence (`persist_refreshed_api_key`)
+- Probe classification (`probe_sync_auth`, `probe_sync_connection`)
+- Idempotency guarantees for `derive_sync_url_if_unset`
+
+Added test module wire-up to `sync_auth.rs` for proper test discovery.
+
+**Commits:**
+- New file: `crates/kasirmu-core/src/sync_auth_tests.rs` (25 tests, ~400 lines)
+- Modified: `crates/kasirmu-core/src/sync_auth.rs` (+4 lines: test module wire-up)
+- Modified: `docs/records/journal/JOURNAL-part-9.md` (+journal entry)
+
+**Test counts:**
+- New tests: 25 (all in `sync_client::sync_auth::tests`)
+- `cargo test -p kasirmu-core --lib sync_client::sync_auth::tests` → 25 passed, 0 failed, 0 ignored
+- All tests are synchronous and don't require network access or feature flags
+- `rustfmt --check --edition 2024` clean on all changed files
+
+**Remaining risks / follow-ups:**
+- Async functions behind `#[cfg(feature = "sync-http")]` still need integration tests with the feature flag enabled
+- `request_token`, `fetch_tenant_plan`, `register_terminal` have no unit tests (require mocking HTTP client)
+- Token refresh flow (`request_refresh_token` → `persist_refreshed_api_key`) needs end-to-end test
+- Admin key environment variable reading (`admin_key_from_env`) not tested (requires unsafe code)
