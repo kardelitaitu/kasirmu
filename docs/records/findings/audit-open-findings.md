@@ -10218,3 +10218,18 @@ takes both, treats an empty value as "leave unset" (the clear spelling `update` 
 fields) and `run_product_create_stores_the_given_category_and_barcode` (category and barcode round-trip through
 `get_product`; empty flags leave both unset). CLI lib 217 passed; clippy `-D warnings` clean; binary probe:
 `Created product: Coffee (SKU-1)` with `Category: Drinks`, `Barcode: BAR-1`.
+
+## `CLI-EXPORT-CSV-TIME-WINDOW-CLAIM-01` — export-csv help promised a time window the command does not take (FIXED 2026-12-23 `c6a116ecf`)
+
+**Defect.** The top-level command doc (`cli.rs`) said "Write a CSV report for the given time window (scaffold)" and
+the README row "CSV report for a time window, written to stdout", but `ExportCsv` only carries `kind`; there are no
+`--from`/`--to` flags, and both core queries (`export_daily_summary`, `export_sales_by_hour`) are fixed to the
+current store-local day. A user trying `kasir export-csv daily-summary --from 2026-01-01` got clap's "unexpected
+argument '--from'".
+
+**Fix.** Both strings now state the actual scope: "Write a CSV report for the current store-local day (scaffold; no
+window flags)" and the README row says the same and notes there are no `--from`/`--to` flags.
+
+**Proof.** `export_csv_help_does_not_promise_a_time_window` (`cli_tests.rs`) renders the long help and asserts it
+names the current store-local day and no longer says "for the given time window". CLI lib 218 passed; clippy clean;
+binary `kasir export-csv --help` prints the new line.

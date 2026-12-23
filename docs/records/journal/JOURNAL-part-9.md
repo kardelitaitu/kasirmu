@@ -7649,3 +7649,9 @@ suite, so no change.
 promised; a product had to be created bare and edited in a second command. The Create variant now carries both
 `Option<String>` flags; empty clears/leaves unset. Tests `cli_parse_product_create_accepts_category_and_barcode`,
 `run_product_create_stores_the_given_category_and_barcode`; CLI lib 217. Commit `ced5bd594`.
+
+## 2026-12-23 — round 12 (cont.): export-csv promised a time window
+
+`CLI-EXPORT-CSV-TIME-WINDOW-CLAIM-01`. The command has no `--from`/`--to` and the core query is fixed to the
+current store-local day, yet the clap doc and README promised "a time window". Both corrected; test
+`export_csv_help_does_not_promise_a_time_window`; CLI lib 218. Commit `c6a116ecf`.
