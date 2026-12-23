@@ -10616,3 +10616,58 @@ Not patched, deliberately: the cloud endpoint could re-derive the amount from it
 row. That is a server-contract change on a payment surface, and the local guard already makes the
 device incapable of charging a figure the sale does not state.
 
+
+
+## `BRIDGE-EXPORT-SALES-LINES-01` — the desktop export shipped sale headers with no lines (FIXED 2026-12-23 `PENDING`)
+
+**Defect.** The bridge's data export (`crates/kasirmu-bridge/src/data.rs`, `export_data_direct`)
+serialised `Store::list_sales()` straight into the package. That query returns headers whose
+`lines` is empty BY DESIGN (its row mapper leaves the child rows out), so every desktop-built
+`.kasirpkg` carried `lines: []` for each sale while `line_count` still claimed N — the line detail
+was lost and a restore wrote totals with no rows behind them. Measured on the decrypted package:
+1 line(s) in the store, **0** in the export. This is the bridge half of
+`CLI-EXPORT-SALES-LINES-01`, which closed the CLI lane on 2026-08-31 and recorded the other lane
+as a follow-up; the two lanes had disagreed since.
+
+**Fix.** Load each sale through `Store::get_sale` (which appends the ordered lines) after the
+window filter, skipping a row that disappears between the two reads rather than exporting it empty
+again — the same shape the CLI lane uses.
+
+**Proof.** `export_carries_each_sales_lines_not_only_its_header` asserts on the DECRYPTED package
+(what a restore receives): with the old serialisation it reports `got 0 line(s) for a 1-line sale`;
+with the fix it passes and the line keeps its quantity. `cargo test -p kasirmu-bridge --lib` →
+1652 passed.
+
+**Follow-up recorded, not fixed here:** the bridge IMPORT arm (`data.rs`, sales loop) still lacks
+the CLI lane's two FK reconciliations — a sale line naming a `tax_rate_id` the target store does not
+carry, or a `customer_id` it does not carry, aborts the whole desktop import on a foreign key. That
+is the same lane-divergence shape and should mirror `CLI-IMPORT-SALE-TAX-RATE-FK-01` /
+`CLI-IMPORT-SALE-CUSTOMER-FK-01`.
+
+## `CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01` — a fresh `.kasirpkg` import reset every customer's balance to 0/0/USD (FIXED 2026-12-23 `30208ee67`)
+
+**Defect.** `run_import_kasirpkg`'s customers arm inserted a new customer with
+`VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 'USD', ?6, ?7)`, discarding the package row's
+`loyalty_points`, `total_spent_minor` and `currency` even though the exported `Customer` carries them (the
+export arm serialises `Store::list_customers()`, which selects those columns). Measured on the built
+binary: `seed-demo --retail --days 2`, `export --types all`, `import` into a fresh migrated DB gave
+30 customers with `sum(total_spent_minor) = 0` against the source's 2,141,500 — a restore or replication
+onto a new install silently wiped every customer's lifetime spend, loyalty points and currency (an IDR
+store's customers became USD).
+
+**Fix.** The INSERT path now binds `cust.loyalty_points`, `cust.total_spent_minor` and
+`cust.currency` (empty currency falls back to `'USD'`). The ON CONFLICT UPDATE arm is unchanged: it
+writes name/email/phone/notes/updated_at and still never touches a live customer's balance, so the
+re-import preservation half stays as pinned by `kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched`.
+The customers fixture always carried 0/0/'USD' (`Customer::new`), which is why the old assertion was
+indistinguishable from a create-only default; its comment/message now say the columns round-trip.
+README import bullet states the fresh-restore vs re-import rule.
+
+**Proof.** `kasirpkg_fresh_import_restores_the_package_customer_balance` (`kasirpkg_tests.rs`), RED:
+`left: (0, 0, "USD")  right: (500, 12345, "IDR")`; GREEN after. `cargo test -p kasirmu-cli --lib` ->
+227 passed; clippy clean; binary probe source/destination both `(30, 2141500, 0)` and all 30 customers
+`IDR`. Re-import test still passes.
+
+**Follow-up.** The bridge twin `crates/kasirmu-bridge/src/data.rs` `import_data` customers arm still
+hardcodes `0i64, 0i64, "USD"` on its fresh INSERT (the findings line 2873 note said it matched the CLI
+twin's behaviour — that behaviour is now this fixed one; not filed, outside the CLI goal).

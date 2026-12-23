@@ -7773,3 +7773,7 @@ clippy clean, commit `cec4f4e53`.
 
 Deliberately not done: teaching the cloud endpoint to re-derive from its own sale row. That is a
 payment-surface contract change; the device-side guard already makes the wrong figure unreachable.
+
+## 2026-12-23 — round 15: fresh package import restores customer balances
+
+`CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01`. The customers INSERT path hardcoded `0, 0, 'USD'` while the package carried real `loyalty_points`/`total_spent_minor`/`currency`, so restoring a `.kasirpkg` into a new store wiped every balance (source sum 2,141,500 vs destination 0; IDR customers became USD). Now the INSERT binds the package values; the UPDATE arm still leaves a live customer's balance alone. Test `kasirpkg_fresh_import_restores_the_package_customer_balance` RED `(0, 0, "USD")` vs `(500, 12345, "IDR")` -> GREEN. CLI lib 227 passed; clippy clean; binary probe sums and currency match. Commit `30208ee67`. Bridge twin still hardcodes the defaults (follow-up, not filed).
