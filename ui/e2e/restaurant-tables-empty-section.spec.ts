@@ -75,7 +75,15 @@ async function closeDetail(page: Page): Promise<void> {
  */
 async function deleteDeletable(page: Page, expected: number): Promise<number> {
   let deleted = 0;
+  // The whole helper is bounded by TIME as well as by count: a pass that cannot
+  // open the panel costs ~3s of bounded click + 20s of closeDetail, so ten such
+  // passes burned the 90s test timeout before the empty-state assertion was
+  // even reached (measured 2026-12-23 on both browser projects: Patio went 6 -> 1
+  // and the run died at "Test timeout of 90000ms exceeded"). Stopping early
+  // keeps the failure at the assertion that names the problem.
+  const deadline = Date.now() + 45_000;
   for (let pass = 0; pass < expected + 4; pass++) {
+    if (Date.now() > deadline) break;
     const tiles = page.locator('.tables-table');
     const count = await tiles.count();
     if (count === 0) break;
@@ -98,8 +106,30 @@ async function deleteDeletable(page: Page, expected: number): Promise<number> {
       // the 90s test timeout (observed: `waiting for locator('.tables-table').nth(1)`).
       // BOUND this click the same way the Delete click below is bounded: if the
       // tile detached, the next pass re-reads the count.
+      const tileName = await tile
+        .locator('.tables-table-name')
+        .innerText()
+        .catch(() => '');
       const opened = await tile.click({ timeout: 3_000 }).then(() => true).catch(() => false);
       if (!opened) continue;
+      // A click that "succeeded" is not a panel that opened: while the previous
+      // panel is still closing, the wrapper can swallow the click and the tile
+      // stays unselected. Probe the PANEL, not the promise (the 2026-12-23 run
+      // deleted five of Patio's six and then looped on an open that never
+      // happened). A panel that does not appear is a skipped pass, not a stall.
+      const detail = page.locator('.tables-detail').first();
+      await expect(detail).toBeVisible({ timeout: 5_000 }).catch(() => undefined);
+      const panelOpen = await detail.isVisible().catch(() => false);
+      // The panel must be showing THIS tile, not a stale one from the previous
+      // pass: under parallel-suite load the click can be dispatched while the
+      // old panel is still fading, and a probe of the wrong panel deletes the
+      // wrong id, leaving the last tile undeletable forever (measured
+      // 2026-12-23: ten fast passes burned, one tile left, section never empty).
+      const panelMatches =
+        panelOpen &&
+        (tileName.length === 0 ||
+          (await detail.innerText().catch(() => '')).includes(tileName));
+      if (!panelMatches) { await closeDetail(page); continue; }
       const probe = page.locator('[data-testid="tables-delete-table-btn"]');
       if (await probe.isEnabled()) { found = true; break; }
       await closeDetail(page);
@@ -125,7 +155,10 @@ async function deleteDeletable(page: Page, expected: number): Promise<number> {
       .first()
       .click();
     await closeDetail(page);
-    deleted++;
+    // Count the deletion, do not assume it: a delete whose click landed on the
+    // WRONG id leaves the count unchanged, and only the next pass can retry.
+    const after = await page.locator('.tables-table').count();
+    if (after < count) deleted++;
   }
   return deleted;
 }
@@ -139,9 +172,17 @@ test('emptying a section says so, and offers the way back', async ({ page }) => 
   const emptied = await deleteDeletable(page, 6);
   expect(emptied, 'the section must actually empty').toBeGreaterThan(0);
 
+  // The last delete's tile can still be leaving the floor plan when the loop
+  // breaks (it is aria-disabled and cannot be clicked again), and the empty
+  // state only renders once the data is empty AND the leaving node is gone.
+  // Wait for the tiles to reach zero FIRST: asserting `.tables-empty` straight
+  // away races the exit (measured 2026-12-23: the same command passed in 9.4s
+  // and failed at "element(s) not found" in 30s).
+  await expect(page.locator('.tables-table'), 'the emptied section keeps no tiles').toHaveCount(0, {
+    timeout: TIMEOUT,
+  });
   const empty = page.locator('.tables-empty');
   await expect(empty, 'an emptied section reports itself').toBeVisible({ timeout: TIMEOUT });
-  await expect(page.locator('.tables-table'), 'and shows no tiles').toHaveCount(0);
 
   const back = empty.getByRole('button', { name: /all/i }).first();
   await expect(back, 'the empty state offers a way back to the full plan').toBeVisible();

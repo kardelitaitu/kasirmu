@@ -210,11 +210,20 @@ test.describe('Exchange Rates API', () => {
     serverUp = await isServerReachable(CLOUD_SERVER_URL);
     if (!serverUp) return;
     // e2e compose runs the cloud server without OZ_ADMIN_KEY (dev mode),
-    // so token minting is open.
+    // so token minting is open. The tenant claim is not optional for a
+    // master-data write: `create_rate` answers 403 `tenant_claim_required` for
+    // a tenantless token (the C34 boundary guard; measured 2026-12-23 — this
+    // suite minted `{label, expiry_hours}` and every create in this block
+    // failed 403 while the reads passed). `default` is the single tenant the
+    // e2e compose seeds.
     const resp = await fetch(`${CLOUD_SERVER_URL}/api/v1/tokens`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: 'e2e-rates', expiry_hours: 1 }),
+      body: JSON.stringify({
+        label: 'e2e-rates',
+        expiry_hours: 1,
+        tenant_id: 'default',
+      }),
     });
     if (resp.ok) {
       const body = await resp.json();
