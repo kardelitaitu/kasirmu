@@ -15,7 +15,7 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | `kasir inventory get\|adjust` | Stock query by SKU; signed-delta adjustment for retail products only — `adjust` refuses a `service` or `restaurant` product (CLI-INVENTORY-ADJUST-NON-RETAIL-01; a restaurant item's stock is its recipe ingredients), and `get` reports an untracked type instead of `0` (CLI-INVENTORY-GET-NON-RETAIL-01) |
 | `kasir sale list\|get [--format text\|json]\|update-status` | Sale listing, detail view, status transitions. `update-status … voided` routes through the lifecycle `void_sale` (audit row + KDS cancellation + sync outbox); the other transitions are a maintenance status flip with no lifecycle effects |
 | `kasir inventory adjust <sku> <delta>` | Records the delta ledger under the named reason `cli-inventory-adjust` and the actor `system` (CLI-INVENTORY-ADJUST-UNATTRIBUTED-01), so a hand adjustment is distinguishable from a register movement |
-| `kasir customer list\|get\|create` | Customer CRUD (name, email, phone, notes) |
+| `kasir customer list\|get\|create` | Customer CRUD (name, email, phone, notes); a new customer takes the store's `currency.default` as its currency, falling back to USD when unset (CLI-CUSTOMER-CURRENCY-DEFAULT-01) |
 | `kasir user list\|get\|create` | User CRUD (username, pin_hash, display_name, role_id) |
 | `kasir backup --output <path>` | Online SQLite backup to a file |
 | `kasir restore --input <path>` | Restore DB from a backup file (file copy) |

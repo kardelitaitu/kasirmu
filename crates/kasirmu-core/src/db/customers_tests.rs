@@ -657,3 +657,42 @@ fn every_customer_read_door_projects_the_same_fields() {
         assert_eq!(got.created_at, created.created_at, "{door}: created_at");
     }
 }
+
+// ── CLI-CUSTOMER-CURRENCY-DEFAULT-01 ──────────────────────────────
+
+/// A customer's `currency` labels `total_spent_minor`, and the store's
+/// base currency is `currency.default`. `create_customer` hardcoded `"USD"`
+/// in both the INSERT omission and the returned struct, so in an IDR store
+/// (or any store that changed its default) every new customer's lifetime
+/// spend was labelled USD: `customer get` printed `Spent: 12345 IDR`-style
+/// value as `USD`, and a KWD store showed a 1000x-wrong exponent.
+#[test]
+fn create_customer_uses_the_store_default_currency_not_a_hardcoded_usd() {
+    let conn = fresh();
+    crate::Settings::set_default_currency(&conn, "IDR").unwrap();
+    let s = store(&conn);
+    let c = s.create_customer("Dewi", None, None, None).unwrap();
+    assert_eq!(
+        c.currency, "IDR",
+        "the returned customer must carry the store's default currency"
+    );
+    let stored: String = conn
+        .query_row(
+            "SELECT currency FROM customers WHERE id = ?1",
+            [&c.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stored, "IDR",
+        "the stored column must agree with the returned struct"
+    );
+}
+
+#[test]
+fn create_customer_falls_back_to_usd_when_no_default_currency_is_configured() {
+    let conn = fresh();
+    let s = store(&conn);
+    let c = s.create_customer("Dewi", None, None, None).unwrap();
+    assert_eq!(c.currency, "USD");
+}

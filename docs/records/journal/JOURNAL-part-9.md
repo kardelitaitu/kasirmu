@@ -7894,3 +7894,12 @@ which is the trade the ceiling forces and worth naming.
 not deserialize the version at all. The guard cost ten lines against a full budget, so the five
 hand-copied status blocks became one helper — the ceiling keeps making cleanups the price of guards,
 which is worth naming again. Core 3870, `748a60238`.
+
+## 2026-12-23 — round 18: the customer born in dollars
+
+`CLI-CUSTOMER-CURRENCY-DEFAULT-01`. A new customer's `currency` was hardcoded USD in both the INSERT
+omission and the returned struct, so in an IDR store every new customer's lifetime spend was labelled
+USD. The store default is `currency.default`; `create_customer` now resolves it (normalised, USD fallback),
+stores and returns it. Core 35 customer tests, CLI 232, bridge 51, clippy clean; binary probe IDR store
+gives `Spent: 0 IDR`. Noted: seed-demo writes IDR rows without `currency.default`, and the bridge's
+package import still hardcodes the old values.

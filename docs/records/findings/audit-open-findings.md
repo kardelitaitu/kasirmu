@@ -11096,3 +11096,30 @@ with no version still applies. Verified: core lib **3870 passed**.
 Still open: rows carry no per-row version, so even a valid pull can overwrite a newer local row
 (`SYNC-PULL-STALE-CLOBBER-01` — the sibling platform applier has the same shape).
 
+
+## `CLI-CUSTOMER-CURRENCY-DEFAULT-01` — a new customer's currency was hardcoded USD, ignoring the store's default (FIXED 2026-12-23)
+
+**Defect.** `Store::create_customer` (`crates/kasirmu-core/src/db/customers.rs`) omitted the `currency`
+column from its INSERT (so the schema default `'USD'` won) and hardcoded `"USD"` in the returned struct.
+The store's base currency is `currency.default` (`Settings::get_default_currency`), which the Setup flow
+writes for every non-USD market. Measured: in a store whose `currency.default` is `IDR` (and whose sales
+are IDR), `kasir customer create "Budi"` stored `USD`, and `customer get` printed `Spent: 0 USD` — the
+currency labels `total_spent_minor`, so a KWD store (exponent 3) would have shown a 1000x-wrong exponent too.
+
+**Fix.** `create_customer` resolves the currency from `Settings::get_default_currency`, normalised through
+`foundation::Currency::parse` to the canonical uppercase code; an unset or unparseable setting falls back to
+`USD` (the historical value) rather than refusing the customer. The INSERT now binds the column and the
+returned struct carries the same value.
+
+**Proof.** `create_customer_uses_the_store_default_currency_not_a_hardcoded_usd` (new, core; RED `left: "USD" right: "IDR"` -> GREEN; also asserts the stored column agrees) and
+`create_customer_falls_back_to_usd_when_no_default_currency_is_configured`; CLI test
+`run_customer_create_uses_the_store_default_currency` (RED -> GREEN). `cargo test -p kasirmu-cli --lib` ->
+232 passed; `cargo test -p kasirmu-core --lib db::customers` -> 35 passed; `cargo test -p kasirmu-bridge --lib customers` -> 51 passed;
+clippy `-p kasirmu-core -p kasirmu-cli` clean (with the unrelated pre-existing `doc_lazy_continuation` in
+another session's uncommitted `sync_client/types.rs` allowed). Binary probe: `init-db` store default USD -> new
+customer `Dewi` USD; after setting `currency.default=IDR` -> `Budi|IDR` and `customer get` prints `Spent:   0 IDR`.
+
+**Follow-up (not changed, not CLI-owned):** `kasir seed-demo` writes all demo rows (products, sales,
+customers) as IDR but never writes `currency.default`; on such a store a CLI-created customer still falls
+back to USD (bridge settings UI shows IDR via its own fallback). `crates/kasirmu-bridge/src/data.rs:901`
+customers import arm still hardcodes `0, 0, 'USD'` (Crm twin; the CLI twin was fixed in `30208ee67`).

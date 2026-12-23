@@ -662,6 +662,24 @@ fn run_customer_create_rejects_empty_phone() {
 }
 
 #[test]
+fn run_customer_create_uses_the_store_default_currency() {
+    // CLI-CUSTOMER-CURRENCY-DEFAULT-01: the CLI created a customer in an IDR
+    // store, then `customer get` labelled its lifetime spend USD — core's
+    // create_customer hardcoded USD. The CLI now inherits `currency.default`.
+    let conn = setup_in_memory_db();
+    kasirmu_core::Settings::set_default_currency(&conn, "IDR").unwrap();
+    let store = make_store(&conn);
+    run_customer_create(&store, "Dewi", None, None, None).unwrap();
+    let c = store
+        .list_customers()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "Dewi")
+        .expect("customer");
+    assert_eq!(c.currency, "IDR");
+}
+
+#[test]
 fn run_customer_create_accepts_none_phone_and_email() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);

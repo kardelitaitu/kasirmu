@@ -193,15 +193,33 @@ impl Store<'_> {
         let id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
+        // CLI-CUSTOMER-CURRENCY-DEFAULT-01: `customers.currency` labels
+        // `total_spent_minor`, and the store's base currency is
+        // `currency.default`. This INSERT omitted the column (so the schema
+        // default 'USD' won) and the returned struct hardcoded "USD" as well,
+        // so a customer created in an IDR/KWD/EUR store carried the wrong
+        // currency and every spend readout used the wrong exponent. Resolve
+        // from the store default, normalising it to the canonical uppercase
+        // code; an unset or unparseable setting falls back to the historical
+        // 'USD' rather than refusing the customer.
+        let currency = match crate::Settings::get_default_currency(self.conn)? {
+            Some(code) => match code.trim().parse::<foundation::Currency>() {
+                Ok(parsed) => parsed.to_string(),
+                Err(_) => "USD".to_owned(),
+            },
+            None => "USD".to_owned(),
+        };
+
         self.conn.execute(
-            "INSERT INTO customers (id, name, email, phone, notes, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO customers (id, name, email, phone, notes, currency, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 id,
                 name.trim(),
                 email,
                 phone,
                 notes.unwrap_or_default(),
+                currency,
                 now,
                 now
             ],
@@ -214,7 +232,7 @@ impl Store<'_> {
             phone: phone.and_then(|s| Phone::new(s).ok()),
             loyalty_points: 0,
             total_spent_minor: 0,
-            currency: "USD".into(),
+            currency,
             notes: notes.unwrap_or_default().to_owned(),
             created_at: now.clone(),
             updated_at: now,
