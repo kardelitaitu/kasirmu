@@ -3193,3 +3193,131 @@ async fn export_carries_each_sales_lines_not_only_its_header() {
     );
     assert_eq!(lines[0]["qty"], 2, "the line keeps its quantity");
 }
+
+/// BRIDGE-IMPORT-SALE-FK-01 (round 116): a sale line's `tax_rate_id` and a
+/// sale's `customer_id` are real foreign keys, and neither row is a guaranteed
+/// arm of a package. Before this reconciliation the desktop import wrote them
+/// verbatim and died on `FOREIGN KEY constraint failed`, rolling back the whole
+/// package -- the CLI lane stopped the same failure in 2026-12-22 and recorded
+/// the desktop half as a follow-up. The import must SUCCEED, null the unknown
+/// references, and keep the sale's money.
+#[tokio::test]
+async fn import_nulls_a_sale_customer_and_line_tax_rate_the_store_lacks() {
+    use crate::testing::TestBridge;
+    use kasirmu_core::kasirpkg::{KasirpkgPayload, export_kasirpkg};
+    use kasirmu_core::{Currency, Money, Sale, SaleLine};
+
+    let usd: Currency = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = Sale {
+        id: "sale-dangling-fks".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        line_count: 1,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(100),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![SaleLine {
+            id: "line-fk".to_owned(),
+            sale_id: "sale-dangling-fks".to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 1,
+            unit_price: money(100),
+            line_total: money(100),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: Some("missing-tax-rate".to_owned()),
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: Some("missing-customer".to_owned()),
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bytes = export_kasirpkg(
+        "pw",
+        "Store",
+        "0.0.1",
+        vec!["sales".to_owned()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the package encrypts");
+    let path = std::env::temp_dir().join(format!(
+        "bridge-import-sale-fk-{}.kasirpkg",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::write(&path, &bytes).unwrap();
+
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+    let result = import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".to_owned(),
+        },
+    )
+    .await
+    .expect("an unknown sale FK must not abort the import");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(result.sales_imported, 1, "the sale itself still imports");
+
+    let conn = ctx.lock_global().await;
+    let customer: Option<String> = conn
+        .query_row(
+            "SELECT customer_id FROM sales WHERE id = 'sale-dangling-fks'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("the sale row survived");
+    assert_eq!(
+        customer, None,
+        "the unknown customer reference must be nulled, not imported"
+    );
+    let tax_rate: Option<String> = conn
+        .query_row(
+            "SELECT tax_rate_id FROM sale_lines WHERE id = 'line-fk'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("the line row survived");
+    assert_eq!(
+        tax_rate, None,
+        "the unknown tax_rate reference must be nulled, not imported"
+    );
+    let total: i64 = conn
+        .query_row(
+            "SELECT total_minor FROM sales WHERE id = 'sale-dangling-fks'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(total, 100, "the sale's money is untouched");
+}
