@@ -7872,3 +7872,11 @@ serde-defaulted. The shift close reads that column back, so a negative tender is
 quietly lowered. Two guards, three existing arms still green, `1c8ab9e7c`. The refund-arm gaps the
 same audit found are recorded, not patched — they need a malformed peer to reach, and the shape of
 the fix depends on whether the lane is allowed to reject a row at all.
+
+## 2026-12-23 — round 109: the claim, not the record
+
+`SYNC-REFUND-SKU-MISMATCH-01`. The refund arm checked quantity per sale line and then credited the
+SKU the payload named — so the ceiling bounded units of COFFEE while the stock moved on GOLD. The
+arm now reads the recorded SKU alongside the qty and refuses disagreement, as the local door does.
+Platform-sync 523, clippy clean, `3f6475d7f`. The unverifiable-line question stays open: it is a
+policy decision, not a guard.

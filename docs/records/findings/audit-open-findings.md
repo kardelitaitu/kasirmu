@@ -11025,3 +11025,28 @@ whose `sale_line_id` does not exist locally, with no quantity ceiling (`appliers
 two (`refunds.rs:230-248`). Both need a malformed/compromised peer to reach, which is why they are
 recorded rather than patched blind.
 
+## `SYNC-REFUND-SKU-MISMATCH-01` — a replicated refund credited whatever SKU the payload named (FIXED `3f6475d7f`)
+
+`apply_remote_in_tx`'s refund arm verified the QUANTITY ceiling per `sale_line_id` and then credited
+stock with `line.sku` — the payload's claim — in `credit_refund_effect_without_sale`
+(`platform/sync/src/queue/appliers.rs:1070-1073`). The local door compares claim against record and
+refuses the difference (`crates/kasirmu-core/src/db/refunds.rs:230-248`: "refund TEA's line claiming
+GOLD and the quantity ceiling becomes units of any product"). Because the ceiling keys on
+`sale_line_id`, a message could refund COFFEE's line and credit GOLD's stock.
+
+Fix: the verification loop now reads `(qty, sku)` from `sale_lines` and refuses a payload line whose
+`sku` (trimmed) disagrees with the recorded SKU — `Validation { field: "refund_line.sku" }`, before
+any refund row is written.
+
+Red: `apply_remote_atomic_refund_refuses_a_sku_that_disagrees_with_the_sale_line` — a refund of
+`sale_line_id: "sl-1"` (COFFEE) claiming `sku: "GOLD"` applied and credited GOLD. Green: refused,
+no `refunds` row, COFFEE still at 49, and the other twelve refund arms still pass.
+
+Verified: platform-sync **523 passed**, clippy `-D warnings` exit 0 under the 1.98.1 pin.
+
+Still open from the same audit, with the design question named: a payload line whose `sale_line_id`
+has NO local row is `continue`d past the quantity ceiling while its units are still credited
+(`appliers.rs:709`), because sale lines do not travel through sync — so the arm cannot tell "not
+verifiable here" from "invented". Bounding it needs a decision (reject the whole message, or credit
+nothing for unverifiable lines and let the money cap stand alone).
+
