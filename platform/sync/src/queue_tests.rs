@@ -3660,14 +3660,15 @@ fn a_refund_line_that_omits_qty_is_refused_not_applied_as_zero_units() {
     let queue = SyncQueue::new();
 
     // Same payload as `refund_payload`, minus the line's `qty` key.
-    let payload = format!(concat!(
-        "{{\"id\":\"refund-noqty-1\",\"sale_id\":\"sale-noqty-1\",\"total_minor\":1000,",
+    let payload = concat!(
+        "{\"id\":\"refund-noqty-1\",\"sale_id\":\"sale-noqty-1\",\"total_minor\":1000,",
         "\"currency\":\"USD\",\"reason\":\"damaged\",\"note\":\"\",\"processed_by\":\"user-1\",",
-        "\"created_at\":\"2026-01-02T00:00:00.000Z\",\"lines\":[{{\"id\":\"rl-noqty-1\",",
+        "\"created_at\":\"2026-01-02T00:00:00.000Z\",\"lines\":[{\"id\":\"rl-noqty-1\",",
         "\"sale_line_id\":\"sl-1\",\"sku\":\"COFFEE\",\"unit_minor\":350,",
         "\"line_minor\":350,\"currency\":\"USD\",",
-        "\"created_at\":\"2026-01-02T00:00:00.000Z\"}}]}}"
-    ),);
+        "\"created_at\":\"2026-01-02T00:00:00.000Z\"}]}"
+    )
+    .to_owned();
     let remote = OfflineQueueItem::new("refund_sale", payload);
     let err = queue
         .apply_remote_atomic_full(&store, &remote)
