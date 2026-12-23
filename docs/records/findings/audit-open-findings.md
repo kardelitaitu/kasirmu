@@ -10562,3 +10562,23 @@ GREEN after) compares every customer's stored `total_spent_minor` to the SUM of 
 asserts at least one sale is attributed. `cargo test -p kasirmu-cli --lib` -> 224 passed; clippy clean;
 binary probe `customer get` prints `Spent: 41000 IDR` for a customer with 41000 IDR of completed sales and
 10 of 30 demo customers now carry a non-zero spend.
+
+
+## `CLI-IMPORT-LINE-COUNT-DRIFT-01` — a package header could claim more lines than it carried (FIXED 2026-12-23 `5e11ff69b`)
+
+**Defect.** `kasirpkg` import deserializes the `sales` arm and inserts each sale with the header's
+`line_count` verbatim (`crates/kasirmu-cli/src/commands/kasirpkg.rs`, `create_sale_in_tx` write), and
+nothing compared it with `sale.lines.len()`. A package whose header claimed 5 while carrying 1
+imported a sale whose history row said 5 and whose detail showed 1 — the import side of the
+disagreement `CLI-EXPORT-SALES-LINES-01` recorded on the export side. Measured: stored
+`line_count = 5` with exactly 1 `sale_lines` row.
+
+**Fix.** Reconcile before the write: when the header disagrees with the carried rows, the count is
+set to the rows (they are the truth) and the import reports "N sale(s) imported with a line count
+reconciled to the rows". The import still SUCCEEDS on purpose — older packages exported by the
+pre-fix exporter carry exactly this drift, and refusing them would turn a lineage bug into an
+unrestorable backup.
+
+**Proof.** `kasirpkg_import_reconciles_a_line_count_that_disagrees_with_its_rows`: with the
+reconciliation disabled the assertion reads `left: 5, right: 1`; enabled it passes and the stored
+count equals the row count. `cargo test -p kasirmu-cli --lib kasirpkg` → 39 passed.
