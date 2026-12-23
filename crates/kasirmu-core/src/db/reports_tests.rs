@@ -2937,3 +2937,28 @@ fn no_store_profile_defaults_to_utc() {
     let rows = s.daily_revenue("2026-07-10", "2026-07-10").unwrap();
     assert_eq!(rows.len(), 1);
 }
+
+/// `REPORT-PRODUCT-JOIN-CROSSES-TENANTS-01` (core arm): `products` is unique on
+/// `(tenant_id, sku)`, so a SKU can exist twice in one file. The report joined on
+/// the SKU alone, matching both rows and multiplying every SUM.
+#[test]
+fn top_products_does_not_multiply_a_line_whose_sku_exists_in_two_tenants() {
+    let conn = fresh();
+    seed_completed_sale(&conn, "DUP-T", 2, 350);
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, cost_minor) \
+         VALUES ('t2-dupt', 'DUP-T', 'other tenant', 350, 'USD', 't2', 900)",
+        [],
+    )
+    .unwrap();
+
+    let rows = store(&conn)
+        .top_products("2000-01-01", "2099-12-31", 10, "revenue")
+        .unwrap();
+    assert_eq!(rows.len(), 1, "one product, one row");
+    assert_eq!(
+        rows[0].total_qty, 2,
+        "the sold units must not be counted once per tenant sharing the SKU"
+    );
+    assert_eq!(rows[0].total_minor, 700);
+}

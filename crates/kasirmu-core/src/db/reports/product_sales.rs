@@ -68,7 +68,7 @@ pub const TOP_PRODUCTS_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
                     (SUM(sl.line_minor) - SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty)) AS gross_profit_minor
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
-             LEFT JOIN products p ON sl.sku = p.sku
+             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
              WHERE s.status = 'completed' AND DATE(s.created_at, ?4) BETWEEN ?1 AND ?2
              GROUP BY sl.sku, sl.currency,
                       COALESCE(sl.product_id, p.id, sl.sku),
@@ -86,7 +86,7 @@ pub const CATEGORY_BREAKDOWN_SQL: &str = "SELECT COALESCE(sl.category_id, p.cate
                     COUNT(DISTINCT s.id) AS sale_count
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
-             LEFT JOIN products p ON sl.sku = p.sku
+             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
              LEFT JOIN categories c ON c.id = COALESCE(sl.category_id, p.category_id)
              WHERE s.status = 'completed' AND DATE(s.created_at, ?3) BETWEEN ?1 AND ?2
              GROUP BY COALESCE(sl.category_id, p.category_id), sl.currency

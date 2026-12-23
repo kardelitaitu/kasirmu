@@ -586,7 +586,7 @@ impl Store<'_> {
             "SELECT COALESCE(SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty), 0)
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
-             LEFT JOIN products p ON sl.sku = p.sku
+             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
              WHERE s.user_id = ?1 AND s.created_at >= ?2 AND s.created_at <= ?3
                AND s.status = 'completed'",
             params![user, start, end],
@@ -601,7 +601,7 @@ impl Store<'_> {
              FROM refund_lines rl
              JOIN refunds r ON r.id = rl.refund_id
              LEFT JOIN sale_lines sl ON sl.id = rl.sale_line_id
-             LEFT JOIN products p ON sl.sku = p.sku
+             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
              WHERE r.processed_by = ?1 AND r.created_at >= ?2 AND r.created_at <= ?3",
             params![user, start, end],
             |r| r.get(0),

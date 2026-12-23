@@ -365,7 +365,7 @@ impl Store<'_> {
                         SUM(sl.qty) AS units, COUNT(DISTINCT sl.sale_id) AS txns
                  FROM sale_lines sl
                  JOIN sales s ON sl.sale_id = s.id
-                 JOIN products p ON sl.sku = p.sku
+                 JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
                  WHERE s.status = 'completed' AND DATE(s.created_at, '{tz}') BETWEEN ?1 AND ?2
                  GROUP BY period_start, p.category_id"
             ))?;
@@ -389,7 +389,7 @@ impl Store<'_> {
             let mut stmt = self.conn.prepare(&format!(
                 "SELECT {a_period} AS period_start, p.category_id, a.event_type, COUNT(*) AS cnt
                  FROM product_activity a
-                 JOIN products p ON a.sku = p.sku
+                 JOIN products p ON p.sku = a.sku AND p.tenant_id = a.tenant_id
                  WHERE DATE(a.created_at, '{tz}') BETWEEN ?1 AND ?2
                  GROUP BY period_start, p.category_id, a.event_type"
             ))?;
