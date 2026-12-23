@@ -1929,3 +1929,65 @@ fn product_update_changes_and_preserves_the_product_type() {
     let p = store.get_product("RM-1").unwrap().unwrap();
     assert_eq!(p.product.product_type, ProductType::Service);
 }
+
+// ── CLI-DB-EMPTY-PATH-01: an empty or in-memory --db path made the
+//    provisioning lanes report success against a database that vanished ──
+
+/// `kasir --db '' migrate` and `kasir --db '' init-db` exit 0 with "migrations
+/// up to date" / "database initialised successfully" while creating NO file:
+/// SQLite treats an empty filename as a private temporary database, and
+/// `:memory:` is the same promise with a different spelling. The status line
+/// described a store the operator could never reopen. Both spellings are now
+/// refused by `open_db` before any lane runs, with the default path named.
+#[test]
+fn open_db_refuses_a_path_that_names_no_file() {
+    for (path, expected) in [
+        ("", "empty database path"),
+        (":memory:", ":memory:"),
+        ("file::memory:", "file::memory:"),
+        ("file:", "file:"),
+    ] {
+        let err = match open_db(path) {
+            Ok(_) => panic!("open_db({path:?}) must refuse a non-file path"),
+            Err(e) => e,
+        };
+        assert!(
+            err.to_string().contains(expected),
+            "message for {path:?} should explain the refusal: {err}"
+        );
+        assert!(
+            err.to_string().contains("var/kasir.db"),
+            "message for {path:?} should name a real default: {err}"
+        );
+    }
+}
+
+/// Every provisioning lane goes through `open_db`, so the same refusal reaches
+/// each of them before anything is migrated or seeded.
+#[test]
+fn provisioning_lanes_refuse_an_empty_or_in_memory_db_path() {
+    for path in ["", ":memory:"] {
+        for command in [
+            Command::Migrate,
+            Command::InitDb(InitDbArgs {
+                preset: "simple-retail".into(),
+            }),
+            Command::SeedDemo(SeedDemoArgs {
+                retail: true,
+                restaurant: false,
+                all: false,
+                days: 1,
+            }),
+        ] {
+            let err = match super::open_for_command(&command, path) {
+                Ok(_) => panic!("{command:?} with --db {path:?} must refuse"),
+                Err(e) => e,
+            };
+            assert!(
+                err.to_string().contains("empty database path")
+                    || err.to_string().contains(":memory:"),
+                "unexpected message for {path:?}: {err}"
+            );
+        }
+    }
+}

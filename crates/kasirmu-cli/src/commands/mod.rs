@@ -66,6 +66,24 @@ use std::str::FromStr;
 
 /// Open the store database with the CLI's standard pragmas.
 pub(crate) fn open_db(path: &str) -> Result<Connection> {
+    // CLI-DB-EMPTY-PATH-01: SQLite treats an empty filename as a private
+    // temporary database and `:memory:` as an in-memory one. Neither can be
+    // reopened, so `--db '' migrate` printed "migrations up to date" and
+    // `--db '' init-db` printed "database initialised successfully" while
+    // leaving NO file behind — success reported against a store that vanished
+    // when the process exited. Refuse both spellings (and the `file:` URI
+    // forms that name the same two databases) before any lane runs.
+    let is_transient = path.is_empty()
+        || path == ":memory:"
+        || path.eq_ignore_ascii_case("file::memory:")
+        || path
+            .strip_prefix("file:")
+            .is_some_and(|rest| rest.is_empty() || rest == ":memory:");
+    if is_transient {
+        anyhow::bail!(
+            "kasir cannot use {path:?} as --db: an empty database path, `:memory:` or a `file:` URI with no file all name a private temporary/in-memory SQLite database that vanishes when the process exits, so a provisioning lane would report success against a store no one can reopen. Nothing was created, migrated or written. Pass a real file path (the default is var/kasir.db), e.g. --db var/kasir.db."
+        );
+    }
     // The default --db path is var/kasir.db, and rusqlite will not create a
     // missing parent. Without this, a fresh clone fails the matrix's migration
     // step on the first run, which is the only place the default is opened.

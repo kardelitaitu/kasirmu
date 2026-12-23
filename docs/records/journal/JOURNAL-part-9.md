@@ -8087,3 +8087,12 @@ the redeeming sale, so IDR-earned points redeem as USD minor units. Wrote the re
 `redeem_points_note_uses_sale_currency_exponent` fail because it earns USD and redeems IDR ON PURPOSE,
 and reverted the guard: an existing pin says this path is intended, so it is the owner's call, not mine.
 Recorded with that test as the evidence. Also cleared the shell command layer of float money conversion.
+
+## 2026-12-23 — round 26: the database that vanished
+
+`CLI-DB-EMPTY-PATH-01`. `open_db` accepted `--db ''` and `--db :memory:`, which SQLite turns into a
+private temporary/in-memory database; `--db '' migrate` printed "migrations up to date" and
+`--db '' init-db` printed "database initialised successfully" while leaving an EMPTY directory
+behind, and `--db :memory: seed-demo` died on `no such table: inventory`. `open_db` now refuses
+empty / `:memory:` / `file::memory:` / bare `file:` before any lane runs. RED→GREEN tests in
+`commands_tests.rs`; CLI lib 246 passed; fmt + clippy clean; binary probes exit 1 and create no file.

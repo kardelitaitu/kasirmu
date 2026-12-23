@@ -11792,3 +11792,32 @@ No float money conversion exists in either shell's command layer: a search for `
 `apps/mobile-tauri/src/commands` returns only time/duration and progress-percentage arithmetic — every
 money figure crosses the IPC boundary as integer minor units.
 
+
+## `CLI-DB-EMPTY-PATH-01` — `--db ''` / `--db :memory:` reported success against a database that vanished (FIXED 2026-12-23)
+
+**Defect.** SQLite treats an empty filename as a private temporary database and `:memory:` as an
+in-memory one; neither can be reopened. `commands::open_db` passed the string straight to
+`Connection::open`, so the provisioning lanes succeeded against a store that no one could ever
+reopen.
+
+**Reproduced.** In an empty directory:
+- `kasir --db '' migrate` → `applying migrations...` / `migrations up to date`, exit 0, and the
+  directory stayed empty.
+- `kasir --db '' init-db` → seeded feature flags, currencies, roles and the admin user, printed
+  `database initialised successfully`, exit 0, and the directory stayed empty.
+- `kasir --db ':memory:' seed-demo --retail --days 1` died with `no such table: inventory` because
+  `run_seed_demo` re-opens the file from `conn.path()`, which does not exist for an in-memory
+  database — after the run had already printed slice progress.
+Every read lane refuses both spellings via `open_store_existing` ("no database exists at …"), but
+`migrate`/`init-db`/`seed-demo`/`restore` call `open_db` directly, so the refusal did not reach them.
+
+**Fix.** `commands::open_db` now refuses `""`, `":memory:"`, `"file::memory:"` and a bare `"file:"`
+before creating any parent directory or opening the connection, naming the mistake and pointing at
+`var/kasir.db`. The guard is at the single choke point every provisioning lane shares.
+
+**Proof.** Tests `open_db_refuses_a_path_that_names_no_file` (all four spellings, message names the
+default) and `provisioning_lanes_refuse_an_empty_or_in_memory_db_path` (Migrate, InitDb, SeedDemo)
+in `crates/kasirmu-cli/src/commands_tests.rs`; RED before the fix (`open_db("") must refuse`).
+Binary after the fix: `--db '' migrate`, `--db '' init-db`, `--db :memory: seed-demo`, `--db
+file::memory: migrate` all exit 1 with the refusal and create no file. `cargo test -p kasirmu-cli
+--lib` → **246 passed**; fmt + clippy `--all-targets -- -D warnings` clean.

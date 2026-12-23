@@ -33,6 +33,7 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 - DB path defaults to `var/kasir.db`; use `--db <path>` (global flag) to override. It used to
   default to `./kasir.db` — the local SQLite default moved under `var/` on 2026-10-01 (`0aba04b35`),
   and this line was stale until now.
+- `kasir --db` must name a real file: an empty path, `:memory:`, `file::memory:` or a bare `file:` URI all name a private temporary/in-memory SQLite database that vanishes when the process exits, so `open_db` refuses them before any lane runs (previously `--db '' migrate` printed "migrations up to date" and `--db '' init-db` printed "database initialised successfully" while creating no file).
 - `kasir seed-demo` requires a positive history window: `--days 0` is refused before the database is opened (it used to exit 0 with 35 products and zero sales), and a bare run without `--retail`/`--restaurant`/`--all` is refused before anything is created.
 - Only `migrate`, `init-db`, `restore` and `seed-demo` provision a database. Every other lane —
   including `backup` and the read-only reports — refuses a `--db` path that does not exist instead
