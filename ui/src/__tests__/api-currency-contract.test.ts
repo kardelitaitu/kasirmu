@@ -20,7 +20,6 @@ import {
   getCurrencyInfo,
   listCurrenciesScoped,
   getDefaultCurrency,
-  setDefaultCurrency,
   listExchangeRatesScoped,
   listLatestExchangeRatesScoped,
   createExchangeRateScoped,
@@ -49,21 +48,16 @@ describe('currency.ts API contract', () => {
     });
   });
 
-  // get_default_currency / set_default_currency are pre-session bootstrap
-  // commands (CurrencyProvider sits above AuthProvider/WorkspaceProvider and
-  // has no token); they stay non-scoped and are registered on the Rust side.
+  // get_default_currency is the pre-session bootstrap READ (CurrencyProvider
+  // sits above AuthProvider/WorkspaceProvider and has no token). The WRITE has
+  // no unscoped command: `set_default_currency` was retired on 2026-12-24
+  // (CURRENCY-DOORS-WITHOUT-A-SESSION-01) and writes go through the scoped
+  // variant, which requires SETTINGS_EDIT.
   it('getDefaultCurrency calls correct command (no args)', async () => {
     mockInvoke.mockResolvedValue('IDR');
     const result = await getDefaultCurrency();
     expect(mockInvoke).toHaveBeenCalledWith('get_default_currency');
     expect(result).toBe('IDR');
-  });
-
-  it('setDefaultCurrency calls correct command', async () => {
-    const args = { code: 'USD' };
-    mockInvoke.mockResolvedValue(undefined);
-    await setDefaultCurrency(args);
-    expect(mockInvoke).toHaveBeenCalledWith('set_default_currency', { args });
   });
 
   it('listExchangeRatesScoped calls correct command', async () => {

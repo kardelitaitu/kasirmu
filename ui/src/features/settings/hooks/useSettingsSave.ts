@@ -96,7 +96,10 @@ export interface UseSettingsSaveParams {
   setSync: Dispatch<SetStateAction<SyncSettingsDto>>;
   setSyncApiKey: Dispatch<SetStateAction<string>>;
   /** Currency context write - the same call the old third save task made. */
-  setCtxCurrency: (currency: string) => Promise<unknown>;
+  /** The currency provider persists through the backend, so the setter needs the
+   *  session token as well (it was widened to `(code, sessionToken)` and this
+   *  interface kept the old one-argument shape, breaking `npm run typecheck`). */
+  setCtxCurrency: (currency: string, sessionToken: string) => Promise<unknown>;
   /** The context-notify step. Its argument shape is what SettingsContext.test
    *  pins, so it passes through unchanged rather than being re-derived here. */
   markSettingsUpdated: (keys: string[]) => void;
@@ -221,7 +224,7 @@ export function useSettingsSave({
     const runners: Record<SaveTaskName, (payload: Flat) => Promise<unknown>> = {
       receipt: (p) => setReceiptSettingsScoped(token, p as unknown as ReceiptSettingsDto),
       store: (p) => setStoreSettingsScoped(token, p as unknown as StoreSettingsDto),
-      currency: () => setCtxCurrency(defaultCurrency),
+      currency: () => setCtxCurrency(defaultCurrency, token),
       prefs: (p) =>
         setUserPreferencesScoped(
           token,

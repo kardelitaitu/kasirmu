@@ -464,7 +464,7 @@ describe('useSettingsSave with genuine edits', () => {
   it('treats a currency-only change as a store change too', async () => {
     const s = setup({ draft: { defaultCurrency: 'EUR' } });
     await s.run();
-    expect(s.setCtxCurrency).toHaveBeenCalledWith('EUR');
+    expect(s.setCtxCurrency).toHaveBeenCalledWith('EUR', 'tok');
     expect(api.setStore).toHaveBeenCalledTimes(1);
     expect((api.setStore.mock.calls[0]![1] as StoreSettingsDto).currency).toBe('EUR');
   });
