@@ -535,6 +535,7 @@ fn apply_snapshot_writes_placeholder_pin_hash_for_new_users() {
         .unwrap();
 
     let snap = Snapshot {
+        version: 1,
         products: vec![],
         tax_rates: vec![],
         users: vec![SnapshotUser {
@@ -585,6 +586,7 @@ fn apply_snapshot_preserves_existing_local_pin_hash_on_conflict() {
 
     // Snapshot upserts the same username with a fresh remote id.
     let snap = Snapshot {
+        version: 1,
         products: vec![],
         tax_rates: vec![],
         users: vec![SnapshotUser {

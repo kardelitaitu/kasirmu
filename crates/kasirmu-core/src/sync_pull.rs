@@ -25,12 +25,24 @@ use crate::error::CoreError;
 // tab — they want the server to be the new source of truth, and the
 // local cache to match.
 
+/// Highest snapshot schema version this build understands.
+///
+/// Mirrors `platform_sync::transport::SNAPSHOT_SCHEMA_VERSION`; bump both together.
+pub(crate) const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
 /// Server snapshot envelope. The server is expected to return the
 /// flat column-shape for each row (matching the `products` / `tax_rates`
 /// / `users` tables in the migrations) so the client can upsert
 /// directly without remapping.
 #[derive(Debug, Default, Deserialize)]
 pub struct Snapshot {
+    /// Schema version the server built this snapshot with.
+    ///
+    /// Absent means a legacy server (v1), mirroring
+    /// `platform_sync::transport::SNAPSHOT_SCHEMA_VERSION`. A snapshot claiming a
+    /// newer version is refused rather than half-applied (RUST-04 fail-closed).
+    #[serde(default)]
+    pub(crate) version: u32,
     /// Products to upsert, keyed by `sku`.
     #[serde(default)]
     pub(crate) products: Vec<SnapshotProduct>,
@@ -238,11 +250,7 @@ pub async fn fetch_snapshot_from_server(config: &SyncConfig) -> Result<Snapshot,
         .await
         .map_err(|e| SyncHttpError::Network(e.to_string()))?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(classify_http_status(status.as_u16(), &body));
-    }
+    let resp = ensure_http_success(resp).await?;
 
     let snapshot: Snapshot = resp
         .json()
@@ -279,6 +287,15 @@ pub async fn fetch_snapshot_from_server(_config: &SyncConfig) -> Result<Snapshot
 /// transaction. This is the DB-only phase that runs after the async
 /// `fetch_snapshot_from_server` call completes.
 pub fn apply_snapshot(store: &Store, snapshot: &Snapshot) -> Result<PullResult, CoreError> {
+    // SYNC-PULL-SCHEMA-VERSION-01: the sibling applier refuses a snapshot built by
+    // a NEWER server (`platform/sync/src/lib.rs:539-543`); this one applied its rows
+    // into a schema that does not know their columns.
+    if snapshot.version > SNAPSHOT_SCHEMA_VERSION {
+        return Err(CoreError::Internal(format!(
+            "snapshot schema version {} is newer than this build supports ({SNAPSHOT_SCHEMA_VERSION})",
+            snapshot.version
+        )));
+    }
     let tx = store.conn.unchecked_transaction()?;
 
     let products_pulled = upsert_products(&tx, &snapshot.products)?;

@@ -231,3 +231,29 @@ fn upsert_products_skips_a_negative_price_and_keeps_the_local_copy() {
         .unwrap();
     assert_eq!(landed, 2500, "the rest of the snapshot still imports");
 }
+
+/// SYNC-PULL-SCHEMA-VERSION-01: the envelope has carried a `version` since
+/// RUST-04, and the sibling snapshot applier refuses a snapshot built by a
+/// newer server (`platform/sync/src/lib.rs:539-543`). This applier deserialized
+/// the envelope WITHOUT the field, so a newer server's snapshot applied row by
+/// row into a schema that does not know their columns. An absent field stays
+/// valid: legacy servers omit it and are treated as v1.
+#[test]
+fn apply_snapshot_refuses_a_snapshot_from_a_newer_schema() {
+    let conn = crate::migrations::fresh_db();
+    let store = Store::new(&conn);
+
+    let newer: Snapshot =
+        serde_json::from_str(r#"{"version":2,"products":[],"tax_rates":[],"users":[]}"#).unwrap();
+    let err = apply_snapshot(&store, &newer).unwrap_err();
+    assert!(
+        err.to_string().contains("newer than this build supports"),
+        "a v2 snapshot must be refused, got: {err}"
+    );
+
+    // A legacy envelope (no version field) is v1 and still applies.
+    let legacy: Snapshot =
+        serde_json::from_str(r#"{"products":[],"tax_rates":[],"users":[]}"#).unwrap();
+    assert_eq!(legacy.version, 0, "an absent version reads as the oldest");
+    apply_snapshot(&store, &legacy).unwrap();
+}
