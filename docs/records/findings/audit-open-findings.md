@@ -12496,9 +12496,10 @@ green after (1 call). `RefundModal.test.tsx` 24/24, lint + typecheck clean.
   Core loyalty 54, lifecycle 17, bridge inventory 40.
 - **Audit-coverage sweep (whole destructive surface, cheaper subagent, then verified by the lead):**
   audited — `sale.completed`, `sale.void`, `sale.refund`, `stock.adjust`, `payable.write_off`,
-  `receivable.write_off`, `shift.close`, `product.*`. Registered OPEN below: `RECEIVABLE-COLLECTION-
-  UNAUDITED-01`, `PAYABLE-PAYMENT-UNAUDITED-01`, `GIFT-CARD-CONSUME-UNAUDITED-01`,
-  `PROMOTION-REVALUE-UNAUDITED-01`, `LEGACY-STOCK-IN-TX-UNAUDITED-01` (all live callers, all money
-  movements, each needs the same audited-variant shape but is a larger change than one round each
-  warrants).
+  `receivable.write_off`, `shift.close`, `product.*`. Four more money movements were reported by the
+  sweep as unaudited with live callers — `RECEIVABLE-COLLECTION-UNAUDITED-01`,
+  `PAYABLE-PAYMENT-UNAUDITED-01`, `GIFT-CARD-CONSUME-UNAUDITED-01`, `PROMOTION-REVALUE-UNAUDITED-01`,
+  plus `LEGACY-STOCK-IN-TX-UNAUDITED-01` — **and only the first four carry the subagent's `path:line`
+  without the lead having read each body yet**, so they are queued for verification, not asserted as
+  defects. `finalize_sale` was the one this round verified and fixed.
 
