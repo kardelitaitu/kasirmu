@@ -91,7 +91,7 @@
       `go-gate` (gofmt, go vet, go test -short on license-server; path-gated on
       the new apps/license-server/ route), `ipc-parity` (the IPC parity checker
       and its self-test; path-gated on rust or ui),
-      `release-readiness` (updater signing chain), `northflank-deploy`.
+      `release-readiness` (updater signing chain), `northflank-deploy`, `migration` (SQLite migrate-up smoke + idempotency on a scratch database).
       `release.yml` is live again as of 0.0.36 (desktop-only): `release-validate`
       → `release-build` → `release-publish`. It runs on a `v*` tag, not on a PR,
       so nothing here proves it works — see its header comment for what is and is

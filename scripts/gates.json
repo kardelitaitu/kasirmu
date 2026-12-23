@@ -667,7 +667,12 @@
           "migration idempotency"
         ]
       },
-      "_note": "Local-only. check.sh:98-99 run `cargo run -p kasirmu-cli -- migrate` twice (smoke + idempotency). No CI job does. ⚠ The section comment at check.sh:97 says 'mirrors CI `migration` job' and that is FALSE -- dev-ci.yml's ten jobs are changes, website, cargo-check, cargo-nextest, ui-test, i18n, ci-docs-drift, static-gates, release-readiness, northflank-deploy; none is named `migration`. Distinct from pg-schema-drift and migration-column-types, which ARE CI-backed in static-gates since 0.0.37; this entry is the SQLite migrate-up path, which never is."
+            "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "migration",
+        "steps": ["Migration smoke test", "Migration idempotency"]
+      },
+"_note": "HISTORY (until 2026-12-23 local-only): check.sh:98-99 ran `cargo run -p kasirmu-cli -- migrate` twice (smoke + idempotency). UPDATE 2026-12-23 (development-goal round 107): the sentence that follows the next marker is no longer true -- dev-ci.yml#migration now runs check.sh:98-99's exact two exercises against a scratch database under $RUNNER_TEMP on every Rust-touching PR, and it carries the name check.sh:97's comment claims. The paragraph is kept as the history of the gap, not deleted. ORIGINAL: No CI job does. ⚠ The section comment at check.sh:97 says 'mirrors CI `migration` job' and that is FALSE -- dev-ci.yml's ten jobs are changes, website, cargo-check, cargo-nextest, ui-test, i18n, ci-docs-drift, static-gates, release-readiness, northflank-deploy; none is named `migration`. Distinct from pg-schema-drift and migration-column-types, which ARE CI-backed in static-gates since 0.0.37; this entry is the SQLite migrate-up path, which never is."
     },
     {
       "id": "script-tests",
