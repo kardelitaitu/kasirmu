@@ -553,7 +553,22 @@ impl Store<'_> {
         // coming back entirely. Partial refunds keep the board as-is (the
         // kitchen is still cooking the remainder). Inside the same
         // transaction as the refund rows.
-        let is_full_refund = already_refunded + refund.total.minor_units >= sale_total;
+        // KDS-FULL-REFUND-USES-DISCOUNTED-TOTAL-01: `sales.total_minor` is the
+        // DISCOUNTED total, so on a discounted cart a refund worth only part of the
+        // goods could reach it and pull the kitchen's tickets while the rest of the
+        // order was still being cooked. The question this branch asks is "is every
+        // line back?", which is the LINE value, not what was paid.
+        let goods_total: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(line_minor), 0) FROM sale_lines WHERE sale_id = ?1",
+            params![refund.sale_id],
+            |row| row.get(0),
+        )?;
+        let refund_scope = if goods_total > 0 {
+            goods_total
+        } else {
+            sale_total
+        };
+        let is_full_refund = already_refunded + refund.total.minor_units >= refund_scope;
         if is_full_refund {
             self.cancel_kds_orders_for_sale_in_tx(&tx, &refund.sale_id)?;
         }
