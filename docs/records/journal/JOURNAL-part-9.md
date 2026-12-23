@@ -8110,3 +8110,15 @@ red. reporting 78, `eee16cee9`.
 but left `payments.settled_at` NULL, and that is the column checkout's credit ceiling reads — so the
 customer stayed blocked. The settlement now stamps the sale's credit rows in the same transaction.
 Core 3878, `deace52ce`.
+
+## 2026-12-23 — round 132: the pin at the level the shop feels it
+
+The unit pin proved the stamp; this round added the sales-level one —
+`credit_ceiling_reopens_once_the_receivable_is_paid_in_full`: credit sale 3000 against a 5000 ceiling,
+collect the kasbon, then a SECOND 3000 credit sale must succeed. Disabling the settlement stamp makes it
+fail with the operator's own message: "credit limit exceeded: outstanding balance 3000 + attempted
+credit 3000 exceeds ceiling 5000" — the exact refusal a paid-up customer used to get. `0c3186b21`.
+
+Learned on the way: the checkout door writes the sale `pending` (a lifecycle call completes it), and
+the credit-limit query counts every non-voided status — so a pending credit sale is what the kasbon
+attaches to, and a test that filters `status = 'completed'` finds nothing.
