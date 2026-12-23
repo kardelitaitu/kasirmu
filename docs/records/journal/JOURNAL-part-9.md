@@ -8316,4 +8316,14 @@ imported a removed export). Repaired separately, `22e34c4a1`.
 `REFUND-ACTION-ALWAYS-OFFERED-01`. The history detail gated "Refund" on the refund read having
 answered, never on anything having come back — so a fully refunded sale still offered the action, and
 the click ended in a server refusal the UI had already made inevitable. `isFullyRefunded` counts units
-per line across all refund rows; the action hides when every unit is out. UI 64, `e2c0d8f26`.
+per line across all refund rows; the action hides when every unit is out. UI 64, `bddc5a385`.
+
+### Lesson — the ledger that silently stopped recording
+
+Seven consecutive `docs(ledgers)` commits in rounds 143–150 touched only `JOURNAL-part-9.md`: each one
+appended to the register with `str.replace(anchor, ...)` where the anchor was the PREVIOUS round's entry,
+and the first miss (an anchor formatted differently from the text) left every later replace a no-op. The
+journal was correct throughout, which is exactly why nothing looked wrong.
+
+Rule for next time: a ledger write must assert its anchor (`assert s.count(anchor) == 1`) or append to the
+end, never replace blind; and after committing, `grep -c "<FINDING-ID>" <register>` must return ≥ 1.

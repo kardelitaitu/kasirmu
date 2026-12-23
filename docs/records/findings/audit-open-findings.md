@@ -12056,6 +12056,34 @@ calls exactly that command (`ui/src/contexts/CurrencyContext.tsx:63`). Changing 
 provider-ordering decision, not a missing guard. Left OPEN for the owner, downgraded to
 informational.
 
+#### Addendum 2026-12-24 (round 129): the last live write is retired
+
+`6ec8b8d38` removes `set_default_currency` from BOTH shells (command body, registration and
+module doc) and deletes the `setDefaultCurrency` wrapper; `CurrencyContext.setCurrency(code,
+sessionToken)` now calls `setDefaultCurrencyScoped`, which requires `SETTINGS_EDIT` like its
+exchange-rate twin. `22e34c4a1` followed the new token argument through the settings screens.
+No production caller remained (the context's unscoped setter had none), and the registration
+gate ledgers were regenerated with it: desktop 509 registered / 69 debt rows (floor 510 -> 509,
+ceiling 78 -> 77), mobile 436 / 86 (floor 437 -> 436, ceiling 93 -> 92). The core service
+function remains for non-IPC callers; the `_scoped` pair is the only reachable write.
+
+Verifying the two shells exposed TWO HEAD build breaks, both invisible to `cargo test -p
+kasirmu-bridge` (which builds the bridge, not the shells):
+
+- `0630cd906` held the store `MutexGuard` across the new `SALES_OVERRIDE_PRICE` await, so
+  `add_line_scoped`'s future was non-Send and `apps/desktop-tauri`'s `#[tauri::command]`
+  wrapper failed to compile (`E0277`). `abe4026a8` decides the privilege in a short first pass,
+  releases the lock, awaits, then re-locks and reloads the cart.
+- `0ef00d460` added `SaleDetail.refunded_qty_by_line` without updating
+  `apps/mobile-tauri/src/commands/history.rs`, whose detail command builds the struct by hand
+  (`E0063` on `--all-targets`). `2d1a36c18` reads
+  `store.refunded_qty_by_sale_line(&s.id)?` before `drop(db)` and fills the four test literals.
+
+Lesson recorded for the next lane: `cargo test -p <crate>` proves the crate it names. A
+change to a type or a function shared with the shells needs `cargo check -p kasirmu-app
+--all-targets` and `cargo check -p kasirmu-mobile --all-targets`, the two lanes the §2 step-9
+gate's "affected crates" list under-reports when a commit stages only bridge files.
+
 
 ## CLI-EXPORT-ALL-MIXED-01 — `--types all,products` called the accepted `all` token "unknown" (FIXED 2026-12-24)
 
@@ -12122,3 +12150,45 @@ OPEN, same audit thread (`preview-differ`), not fixed:
 **Fix.** `bound_note(rows: &[StockVarianceRow], limit: i64) -> Option<String>` in `crates/kasirmu-cli/src/commands/stock_variance.rs` now branches on `limit >= STOCK_VARIANCE_MAX_ROWS`: at the ceiling it prints `The report is already at its hard ceiling of 1000 rows, so no higher --limit is accepted: narrow with a higher --min-difference to see the remaining pairs.`; below the ceiling the original `Re-run with a higher --limit` wording is unchanged.
 
 **Proof.** New `the_row_bound_note_does_not_advise_raising_a_limit_already_at_the_ceiling` (`crates/kasirmu-cli/src/commands/stock_variance_tests.rs`): ceiling-length capped slice must contain `already at its hard ceiling` and `--min-difference` and must not contain `Re-run with a higher --limit`; below-ceiling slice still contains that phrase. `cargo test -p kasirmu-cli --lib stock_variance` → 11 passed; `cargo test -p kasirmu-cli --lib` → 250 passed.
+
+## 2026-12-24 — refund, AR and KDS closure batch (rounds 140–150)
+
+Written as one batch because each round's ledger rename silently no-op'd against an anchor that a
+previous round had already failed to create — the journal recorded every fix while this register
+quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is a lie waiting to happen.
+
+- **`RECEIPT-PRINTS-CATALOG-PRICE-01` — FIXED `f1389c173`.** The printed receipt built `unitPrice` from
+  `sale_lines.unit_price` (catalogue) while the line total carried the cashier's override, so an
+  overridden line printed "1 × 1.000" beside a 100 total. `receiptUnitPriceMinor`
+  (`ui/src/features/sales/receiptLinePrice.ts`) prints `total / qty` only when the two disagree.
+- **`AR-SETTLE-AFTER-WRITEOFF-01` — FIXED `5a484f01c`.** `settle_credit_in_tx` refused a sale tracked by
+  an OPEN receivable but not one already written off — forgiving the debt dropped it from the AR ageing
+  while the credit tender stayed unsettled, so settling afterwards restored ceiling headroom the
+  uncollected credit sale had consumed. The door now refuses a `written_off` receivable too.
+- **`REFUND-DOES-NOT-REDUCE-KASBON-01` — FIXED `f6b8bc80c`.** `refund_sale` restored stock and shrank the
+  sale but never touched `receivables`: a customer who bought on kasbon and returned the goods kept owing
+  the full amount. The refund transaction now reduces `amount_minor` (floored at `paid_minor`), recomputes
+  the status, and settles the credit tender when the debt closes.
+- **`KDS-FULL-REFUND-USES-DISCOUNTED-TOTAL-01` — FIXED `1b08519e2`** (superseded by the next entry's
+  quantity test). Full-refund detection compared refunds with the DISCOUNTED total, so on a 50%-off cart
+  returning one of two lines cancelled the kitchen's ticket while the other dish was still cooking.
+- **`REFUND-SYNC-OMITS-RECEIVABLE-REDUCTION-01` — FIXED `6ddff20fa`.** The originator's new reduction had
+  no parity arm in `apply_refund_with_sale_in_tx`, so a peer kept charging for returned goods. The applier
+  mirrors the reduction and the credit-tender stamp.
+- **`KDS-FULL-RETURN-UNREACHABLE-ON-DISCOUNT-01` — FIXED `8f110e9cd`.** The goods-value comparison could
+  never fire on a discounted cart (the money cap admits only what was paid), so a COMPLETE return never
+  cancelled its tickets. "Everything came back" is now a quantity test: every sale line's refunded units
+  reached its sold units; line-less legacy sales keep the money comparison.
+- **`KDS-SYNC-NEVER-CANCELLED-01` — FIXED `da7a468bb`.** The sync arm replayed no KDS effect and its
+  comment claimed a daemon path that does not exist; a peer replaying a complete return kept cooking it.
+  `cancel_kds_orders_for_sale_tx` is now a free function both sides call.
+- **`REFUND-MODAL-NO-CUMULATIVE-CAP-01` — FIXED `0ef00d460`.** The refund dialog capped each line at the
+  SOLD quantity and never subtracted prior refunds. `SaleDetail.refundedQtyByLine` now rides the detail
+  door (`Store::refunded_qty_by_sale_line`) and the modal caps at `sold − refunded`.
+- **`TYPECHECK-CURRENCY-SETTER-ARITY-01` — FIXED `22e34c4a1`.** `npm run typecheck` was red at HEAD:
+  `useSettingsSave` typed `setCtxCurrency` as one-argument while `CurrencyContext` had widened it to
+  `(code, sessionToken)`; two call sites and a removed `setDefaultCurrency` import went with it.
+- **`REFUND-ACTION-ALWAYS-OFFERED-01` — FIXED `bddc5a385`.** The history detail offered "Refund" for any
+  completed sale whose refund list had answered, including one refunded in full — the click could only end
+  in a server refusal. `isFullyRefunded` counts refunded units per line across every refund row.
+
