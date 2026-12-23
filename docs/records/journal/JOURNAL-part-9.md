@@ -7956,3 +7956,9 @@ Tests: RED→GREEN core pin + CLI pin; CLI lib 238 passed; probes clean.
 like none, and the loyalty award reads the base total on its own — so an unproven base total minted
 redeemable points. Partial triples are now refused; the negative-base test was repointed to assert
 the stronger contract. Core 3872, bridge 1653, `36bc51e35`.
+
+## 2026-12-23 — round 117: the catalog the package could poison
+
+`IMPORT-MONEY-SIGN-01`. The import arm wrote price and cost raw, so a package could import
+negative margins; every other product door refuses the sign. The row is now refused by name.
+Bridge 1654, `48ca2eca5`.

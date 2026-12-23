@@ -11340,3 +11340,18 @@ statement of the same invariant.
 
 Verified: core lib **3872**, bridge **1653**. db 29034 of 29035.
 
+## `IMPORT-MONEY-SIGN-01` — a package could import a catalog with negative margins (FIXED `48ca2eca5`)
+
+`import_data` (`crates/kasirmu-bridge/src/data.rs:573`, the products arm at `:673`) writes
+`price_minor` and `cost_minor` straight from the package. Every other product door refuses a
+negative price (`products_crud.rs:382-387`) and a negative cost (`COST-SIGN-01`, `:400-405`). The
+cost is what margin reporting reads when a sale line carries no snapshot, so a hand-edited (or
+corrupt) package with `cost_minor: -100000` imports a catalog where every unit sold looks
+fantastically profitable, permanently.
+
+Fix: `check_imported_product_money(sku, price_minor, cost_minor)` refuses the row by name, called
+before the row's write. Red first: the placeholder returned `Ok(())` for both a negative price and a
+negative cost; now both are `BridgeError::Invalid` naming the SKU and the amount.
+
+Verified: bridge **1654**. Commit `48ca2eca5`.
+
