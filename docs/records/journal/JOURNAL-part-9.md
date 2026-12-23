@@ -7863,3 +7863,12 @@ tests, 333 screen-extraction, lint and typecheck clean, `7975f15c5`.
 split 32/21 between them. Tests cannot see it because they drive the `run_*` bodies on one
 connection. Recorded with the question that has to be answered before any repair: single-store device
 or store-per-file?
+
+## 2026-12-23 — round 108: the tender that arrived with its own arithmetic
+
+`SYNC-PAYMENT-UNVALIDATED-01`. Every local tender door validates amount and currency; the arm that
+replays a server's tender onto a terminal validated neither, and both columns are unchecked and
+serde-defaulted. The shift close reads that column back, so a negative tender is a day's takings
+quietly lowered. Two guards, three existing arms still green, `1c8ab9e7c`. The refund-arm gaps the
+same audit found are recorded, not patched — they need a malformed peer to reach, and the shape of
+the fix depends on whether the lane is allowed to reject a row at all.

@@ -10996,3 +10996,32 @@ single-store device (one `kasir.db`) or a multi-store one (a file per store)?**
 Two things worth checking first, in this order: (1) does a real device's app-data directory contain
 both `kasir.db` and `store-*.sqlite`; (2) which one holds the `sales` rows after a sale on device.
 
+## `SYNC-PAYMENT-UNVALIDATED-01` — a replicated tender carried its own amount and currency unchecked (FIXED `1c8ab9e7c`)
+
+`insert_payment_in_tx` (`platform/sync/src/queue/appliers.rs:1013`) bound `payload.amount_minor`
+and `payload.currency` straight into `payments`. Neither is validated: the columns have no CHECK
+(`20260813_init.sql:364-371`), and both payload fields are `#[serde(default)]`, so a message that
+omits them writes `0` and `''`.
+
+The local path validates both — `validate_payment_splits_cover_total`
+(`crates/kasirmu-core/src/db/sales.rs:329`) refuses a negative split, and `create_payments` takes a
+parsed `Currency`. So the sync lane was the one route onto a terminal's `payments` table that no door
+guarded, and the value is read back: the shift close sums `payments.amount_minor` by method
+(`shifts.rs:476`) and `list_payments_for_sale` fails wholesale on an unparseable currency.
+
+Fix: the arm refuses `amount_minor < 0` and a currency that is not ISO-4217, both as
+`CoreError::Validation` with the field named — the same shape the refund arm already used.
+
+Red: `apply_remote_atomic_payment_refuses_a_negative_amount_or_an_unparseable_currency` —
+`amount_minor: -1000` applied and inserted a row. Green: both are refused, no `payments` row is
+written, and the three existing payment arms (idempotency key, own-id probe, benign no-op) still pass.
+
+Verified: platform-sync **522 passed**, clippy `-D warnings` exit 0 under the 1.98.1 pin.
+
+Remaining from the same audit, recorded not fixed: the refund arm credits stock for a payload line
+whose `sale_line_id` does not exist locally, with no quantity ceiling (`appliers.rs:709` + `:764` →
+`credit_refund_effect_without_sale`), and `credit_refund_effect_without_sale` credits the payload's
+`sku` rather than the SKU the sale line sold (`appliers.rs:1070-1073`) — the local door compares the
+two (`refunds.rs:230-248`). Both need a malformed/compromised peer to reach, which is why they are
+recorded rather than patched blind.
+
