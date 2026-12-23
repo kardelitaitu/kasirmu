@@ -3559,3 +3559,48 @@ fn a_remote_refund_cannot_exceed_the_units_sold() {
         Err(CoreError::Validation { field, .. }) if field == "refund_line.qty"
     ));
 }
+
+/// SYNC-PAYMENT-UNVALIDATED-01: the `payment.recorded` arm wrote the payload's
+/// `amount_minor` and `currency` straight into `payments`, while every local
+/// tender door goes through `validate_payment_splits_cover_total`
+/// (`crates/kasirmu-core/src/db/sales.rs:329`, non-negative per split) and
+/// `create_payments` takes a parsed `Currency`. The schema has no CHECK on either
+/// column (`20260813_init.sql:364-371`), and the amount is READ BACK by the shift
+/// close (`shifts.rs:476`), so a negative tender silently lowers the day's takings.
+#[test]
+fn apply_remote_atomic_payment_refuses_a_negative_amount_or_an_unparseable_currency() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    seed_sale_row(&store, "sale-pay-bad", "completed");
+
+    let negative = OfflineQueueItem::new(
+        "payment.recorded",
+        r#"{"id":"pay-neg","sale_id":"sale-pay-bad","method":"CASH","amount_minor":-1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z"}"#,
+    );
+    let err = queue
+        .apply_remote_atomic(&store, &negative)
+        .expect_err("a negative tender must be refused");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "amount_minor"),
+        "expected Validation on amount_minor, got {err:?}"
+    );
+
+    let bad_currency = OfflineQueueItem::new(
+        "payment.recorded",
+        r#"{"id":"pay-cur","sale_id":"sale-pay-bad","method":"CASH","amount_minor":1000,"currency":"","created_at":"2026-01-01T00:00:00Z"}"#,
+    );
+    let err = queue
+        .apply_remote_atomic(&store, &bad_currency)
+        .expect_err("an empty tender currency must be refused");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "currency"),
+        "expected Validation on currency, got {err:?}"
+    );
+
+    assert_eq!(
+        payments_row_count(&store),
+        0,
+        "a refused tender writes no payments row"
+    );
+}

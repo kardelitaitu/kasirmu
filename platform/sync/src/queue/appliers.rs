@@ -40,7 +40,7 @@ use serde_json::Value;
 /// warns in one place (delegated to platform-core through the `kasirmu_core::Settings`
 /// facade, so this crate needs no `platform-core` dependency edge). This
 /// boundary remains for the one place that must ask the question WITHOUT
-/// writing: [`settings_change_of`], which must not report a refused key as a
+/// writing: [`crate::queue::settings_change_of`], which must not report a refused key as a
 /// change. It is the same predicate the accessor applies, so the two cannot
 /// disagree.
 ///
@@ -1010,6 +1010,32 @@ pub(super) fn insert_payment_in_tx(
     tx: &rusqlite::Transaction<'_>,
     payload: &PaymentPayload,
 ) -> Result<(), CoreError> {
+    // SYNC-PAYMENT-UNVALIDATED-01: mirror the local tender door. A `payments` row is
+    // money the shift close reads back (`shifts.rs:476`), the schema has no CHECK on
+    // `amount_minor` or `currency` (`20260813_init.sql:364-371`), and the local path
+    // validates both (`sales.rs:329` `validate_payment_splits_cover_total` refuses a
+    // negative split; `create_payments` takes a parsed `Currency`). Refuse here rather
+    // than replicating a negative tender or an unreadable currency onto the terminal.
+    if payload.amount_minor < 0 {
+        return Err(CoreError::Validation {
+            field: "amount_minor",
+            message: format!("payment amount must be >= 0, got {}", payload.amount_minor),
+        });
+    }
+    if payload
+        .currency
+        .trim()
+        .parse::<foundation::Currency>()
+        .is_err()
+    {
+        return Err(CoreError::Validation {
+            field: "currency",
+            message: format!(
+                "payment currency {:?} is not an ISO-4217 code",
+                payload.currency
+            ),
+        });
+    }
     let method = payload.method.to_ascii_lowercase();
     let gateway_status = payload
         .gateway_status
