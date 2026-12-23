@@ -1246,3 +1246,43 @@ fn menu_engineering_does_not_multiply_a_line_whose_sku_exists_in_two_tenants() {
     );
     assert_eq!(result.rows[0].total_revenue_minor, 1000);
 }
+
+/// `MENU-ENGINEERING-REFUNDS-NOT-NETTED-01`: a refund never transitions its sale
+/// (`db/refunds.rs:75-76` keeps it `completed`), and this report never read the
+/// refund ledger — so refunded units and revenue still counted as sold with full
+/// margin. The revenue reports surface refunds (REP-04); the product matrix must at
+/// least stop counting them as sales.
+#[test]
+fn menu_engineering_nets_units_refunded_in_the_window() {
+    let conn = fresh();
+    seed_product(&conn, "REF-E", 1000, 300);
+    let sale_id = complete_sale(&conn, "REF-E", 2, 1000);
+    let line_id: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1",
+            rusqlite::params![sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by)
+         VALUES ('rf-1', ?1, 1000, 'USD', 'damaged', 'u1')",
+        rusqlite::params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency)
+         VALUES ('rfl-1', 'rf-1', ?1, 'REF-E', 1, 1000, 1000, 'USD')",
+        rusqlite::params![line_id],
+    )
+    .unwrap();
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].total_volume, 1, "2 sold minus 1 refunded");
+    assert_eq!(result.rows[0].total_revenue_minor, 1000);
+    assert_eq!(
+        result.rows[0].total_margin_minor, 700,
+        "margin is (2000 - 1 x 300 cost) minus the refunded (1000 - 300)"
+    );
+}

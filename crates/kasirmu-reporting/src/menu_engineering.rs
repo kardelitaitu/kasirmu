@@ -226,6 +226,69 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
                   COALESCE(sl.product_name, p.name, sl.sku), sl.sku
          ORDER BY total_revenue_minor DESC";
 
+/// Refunded units and money per product, in the report window.
+///
+/// MENU-ENGINEERING-REFUNDS-NOT-NETTED-01: a refund never transitions its sale
+/// (`db/refunds.rs` keeps it `completed`), so the sales aggregate cannot see it and
+/// refunded units used to count as sold with full margin. Refunds are attributed to
+/// the REFUND's own instant, the same REP-04 convention the revenue reports use
+/// (`reports/revenue.rs`), and the cost reversed is the SALE LINE's snapshot
+/// (`sl.cost_minor`), never today's product cost.
+///
+/// The product join repeats the scoped rule the sales query uses: the sale line's
+/// snapshot when present, one deterministic legacy row otherwise.
+const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, rl.sku) AS product_id,
+                rl.sku AS sku,
+                rl.currency AS currency,
+                COALESCE(SUM(rl.qty), 0) AS refunded_volume,
+                COALESCE(SUM(rl.line_minor), 0) AS refunded_revenue_minor,
+                COALESCE(SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * rl.qty), 0) AS refunded_cost_minor
+         FROM refund_lines rl
+         JOIN refunds r ON r.id = rl.refund_id
+         LEFT JOIN sale_lines sl ON sl.id = rl.sale_line_id
+         LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = rl.sku))
+         WHERE r.created_at >= ?1 AND r.created_at < ?2
+         GROUP BY COALESCE(sl.product_id, p.id, rl.sku), rl.currency, rl.sku";
+
+/// Subtract the refunds processed in the window from the sold totals.
+///
+/// Only rows the sales aggregate already produced are adjusted: a refund whose
+/// product did not sell in this window has no row to belong to, and inventing a
+/// negative one would put a product into the matrix that was never sold here.
+/// That is the documented limit of netting by the REFUND's day.
+fn subtract_refunds(
+    conn: &rusqlite::Connection,
+    rows: &mut [MenuEngineeringRow],
+    start_instant: &str,
+    end_instant: &str,
+) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare(REFUNDED_SQL)?;
+    let refunds = stmt
+        .query_map(params![start_instant, end_instant], |row| {
+            Ok((
+                row.get::<_, String>("product_id")?,
+                row.get::<_, String>("sku")?,
+                row.get::<_, String>("currency")?,
+                row.get::<_, i64>("refunded_volume")?,
+                row.get::<_, i64>("refunded_revenue_minor")?,
+                row.get::<_, i64>("refunded_cost_minor")?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    for row in rows.iter_mut() {
+        for (product_id, sku, currency, volume, revenue, cost) in &refunds {
+            if *product_id == row.product_id && *sku == row.sku && *currency == row.currency {
+                row.total_volume -= volume;
+                row.total_revenue_minor -= revenue;
+                row.total_margin_minor -= revenue - cost;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Run the menu engineering aggregation query for a date range.
 ///
 /// Returns per-product totals for volume, revenue, and contribution margin,
@@ -310,6 +373,11 @@ pub fn query_menu_engineering(
     // exact interval, and the published scalar is its ceil — the threshold a
     // scalar reader must use so that IT and `classify_quadrant` agree on every
     // row (see `MenuEngineeringResult`).
+    // MENU-ENGINEERING-REFUNDS-NOT-NETTED-01: net the refunds processed in the
+    // same window before the medians are taken, so a refunded unit cannot lift a
+    // product into a higher quadrant.
+    subtract_refunds(conn, &mut rows, &start_instant, &end_instant)?;
+
     let median_volume = volume_median_of(&rows);
     let margin_median = margin_median_of(&rows);
 
