@@ -182,7 +182,12 @@ def check(root: Path) -> list[str]:
         findings.append(
             f"stray root file: {entry.name} - root holds only name-resolved "
             f"tool contracts and the owner's entry files (plan section 5); add "
-            f"it to ROOT_FILE_ALLOWLIST in scripts/verify/verify-root-policy.py if it belongs"
+            f"it to ROOT_FILE_ALLOWLIST in scripts/verify/verify-root-policy.py if it belongs. "
+            f"A locally redirected census output is the other case and does NOT belong: "
+            f"the CI runner gets its own workspace, so `verify-ci-docs-drift.py > drift.log` "
+            f"and an llvm-cov report are runner-only artifacts no commit adds - delete the "
+            f"stale file instead of allowlisting it (scripts/dev/probe-ci-locally.py:24 "
+            f"documents the same removal, best-effort only)"
         )
 
     for dirpath, dirnames, filenames in os.walk(root, topdown=True):
