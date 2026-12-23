@@ -11107,7 +11107,7 @@ are IDR), `kasir customer create "Budi"` stored `USD`, and `customer get` printe
 currency labels `total_spent_minor`, so a KWD store (exponent 3) would have shown a 1000x-wrong exponent too.
 
 **Fix.** `create_customer` resolves the currency from `Settings::get_default_currency`, normalised through
-`foundation::Currency::parse` to the canonical uppercase code; an unset or unparseable setting falls back to
+`str::parse::<foundation::Currency>()` to the canonical uppercase code; an unset or unparseable setting falls back to
 `USD` (the historical value) rather than refusing the customer. The INSERT now binds the column and the
 returned struct carries the same value.
 
