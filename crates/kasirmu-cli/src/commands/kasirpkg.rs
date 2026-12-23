@@ -179,6 +179,20 @@ pub(crate) fn run_export_kasirpkg(
             .collect()
     };
     if !all_types {
+        // CLI-EXPORT-ALL-MIXED-01: `--types all,products` was refused as
+        // "unknown --types value(s): all; accepted types: all, products, …" —
+        // the refusal named `all` as unknown while the very same line listed
+        // `all` as accepted, so a caller reading the error could not tell
+        // whether to drop `all` or keep it. `all` is the wildcard and is only
+        // meaningful on its own (the bridge resolver refuses it beside a
+        // named arm for the same reason); say that instead of calling it
+        // unknown.
+        if requested.iter().any(|name| name == "all") {
+            anyhow::bail!(
+                "--types all must be used on its own; remove it to select named types (got: {})",
+                requested.join(", ")
+            );
+        }
         let unknown: Vec<&str> = requested
             .iter()
             .filter(|name| !known_types.contains(&name.as_str()))

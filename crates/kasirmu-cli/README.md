@@ -20,7 +20,7 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | `kasir backup --output <path>` | Online SQLite backup to a file |
 | `kasir restore --input <path>` | Restore DB from a backup file (file copy) |
 | `kasir export-csv <kind>` | CSV report for the current store-local day, written to stdout (scaffold — `kind` e.g. `daily-summary`; there are no `--from`/`--to` window flags) |
-| `kasir export --output <path> --password <pw> [--types <kinds>]` | Encrypted `.kasirpkg` export (Argon2id + AES-256-GCM); `--types` selects data kinds (default `all`) |
+| `kasir export --output <path> --password <pw> [--types <kinds>]` | Encrypted `.kasirpkg` export (Argon2id + AES-256-GCM); `--types` selects data kinds (default `all`; `all` must stand alone — `all,products` is refused, CLI-EXPORT-ALL-MIXED-01) |
 | `kasir import --input <path> --password <pw> [--dry-run]` | Import a `.kasirpkg` file; `--dry-run` reads metadata without writing. Both `export` and `import` also accept the legacy `.ozpkg` extension |
 | `kasir seed-demo [--retail\|--restaurant\|--all] [--days <n>]` | Seed demo data for analytics and report development (default 90 days) |
 | `kasir credential-deltas [--confirm]` | Report deny-listed credential rows in the `setting_updated` ledger AND in the live `settings` table, form by form; `--confirm` deletes LEDGER rows only and never a settings row |

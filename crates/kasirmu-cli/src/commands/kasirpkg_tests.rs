@@ -1039,6 +1039,27 @@ fn kasirpkg_export_refuses_unknown_types_instead_of_writing_an_empty_package() {
         "a refused export must leave no package file behind"
     );
 
+    // CLI-EXPORT-ALL-MIXED-01: `all` beside a named arm used to be reported as
+    // "unknown --types value(s): all; accepted types: all, …" — the refusal
+    // called accepted `all` unknown. It must be refused for the real reason.
+    for mixed in ["all,products", "products,all", "ALL,categories"] {
+        let err = run_export_kasirpkg(&conn, path.to_str().unwrap(), mixed, PWD)
+            .expect_err("`all` beside a named arm must refuse the export");
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("on its own"),
+            "the refusal must explain that all must stand alone: {rendered}"
+        );
+        assert!(
+            !rendered.contains("unknown --types"),
+            "`all` is an accepted token and must not be called unknown: {rendered}"
+        );
+        assert!(
+            !path.exists(),
+            "a refused export must leave no package file behind"
+        );
+    }
+
     // An empty or whitespace-only list selects nothing, which is not a valid
     // export request either.
     for empty in ["", "  "] {
