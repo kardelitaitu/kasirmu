@@ -12591,3 +12591,17 @@ Pins: `ui/src/__tests__/InventoryReportScreen.test.tsx` "ignores a slow response
 earlier threshold after a newer one landed" and "keeps the threshold control mounted while a
 re-read is in flight" — both red before the fix, green after. 20/20 tests, lint + typecheck
 clean.
+
+## `CSV-FORMULA-INJECTION-01` — FIXED `d146e175a`
+
+Both CSV escapers (`ui/src/utils/export-csv.ts` and `ui/src/features/reports/csv.ts`) and a
+third private copy in `SalesReportScreen.exportCsv` only quoted cells containing `,`, `"`,
+LF/CR; a cell beginning with `=`, `+`, `-`, `@`, TAB or CR passed through untouched. Product
+and customer names are operator-entered, so a name like `=HYPERLINK("http://evil.example","click")`
+exported from analytics / low-stock / customer exports evaluates as a formula when the file is
+opened in Excel, LibreOffice or Google Sheets (owasp CSV injection). Fix: shared
+`neutralizeFormula(s)` prefixing `'` when the cell starts with `[=+\-@\t\r]`, applied before the
+RFC 4180 quoting in both escapers; the `SalesReportScreen` private copy deleted in favour of the
+imported `escapeCsvField` (it also missed CR). Pins: 6 cases per test file (`csv.test.ts`,
+`exportCsv.test.ts`) — escapeCsv/escapeCsvField over `=`, `+`, `-`, `@`, TAB and a HYPERLINK
+payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.

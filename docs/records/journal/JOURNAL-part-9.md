@@ -8817,3 +8817,18 @@ re-run passed 3985 with no failure. I could not capture the failing name (the lo
 the flake is unidentified — if it recurs, the first move is to capture `--nocapture` output rather
 than re-running until green.
 
+
+## 2026-12-24 — round 166: CSV formula injection on every export surface
+
+**Problem.** `ui/src/utils/export-csv.ts:31 escapeCsv` and `ui/src/features/reports/csv.ts:11
+escapeCsvField` (plus a private third copy inside `SalesReportScreen.exportCsv`) implemented
+RFC 4180 quoting only. A cell starting with `=`, `+`, `-`, `@`, TAB or CR — reachable through
+product names, SKUs and customer names the operator (or an imported catalogue) supplies — was
+written raw into the download and evaluated as a formula by Excel / LibreOffice / Google Sheets
+when opened (OWASP CSV injection, e.g. `=HYPERLINK("http://evil.example","click")`).
+**Solution.** One `neutralizeFormula(s)` (`/^[=+\-@\t\r]/` → prefix `'`) in each escaper,
+applied before the quoting pass so the RFC 4180 rule still holds for the neutralised text; the
+`SalesReportScreen` private copy deleted in favour of `import { escapeCsvField } from './csv'`.
+**Commits:** `d146e175a` fix(ui), `ada87c167` test(ui).
+**Test counts:** csv.test.ts 19 + exportCsv.test.ts 12 + exportCsv.test.tsx 15 = 50/50; SalesReportScreen 52/52 (+1 todo). Lint + typecheck clean. Red confirmed: 2 failures (HYPERLINK payload still unquoted/unnormalised) before the expectation was corrected to the RFC 4180 form; the formula prefix was verified by the 6-case `it.each` in each file.
+**Remaining risks / follow-ups:** the Rust CLI `render_export_csv` (`crates/kasirmu-cli/src/commands/backup.rs:42`) writes with `csv::Writer` and still does not neutralise formulas; the desktop export surfaces are fixed, cross-surface parity with the CLI is not. A cell that starts with a BOM or a space-then-`=` is not neutralised (OWASP lists those too) — left out to keep the rule minimal.
