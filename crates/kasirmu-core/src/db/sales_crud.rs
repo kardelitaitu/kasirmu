@@ -154,16 +154,34 @@ pub fn validate_sale_charges(sale: &Sale) -> Result<(), CoreError> {
 /// a wrong number nobody can audit later.
 ///
 /// Deliberately narrow, so it does not relitigate the documented stances next to
-/// it: an INCOMPLETE or negative triple keeps its existing accept-and-bound
-/// behaviour (see `a_negative_client_base_total_cannot_reduce_lifetime_spend`,
-/// where the spend fallback is the defence). Only a triple that claims to be a
-/// conversion must BE one, to within ONE base minor unit — the shells' last
-/// digit rounds differently and that is not a defect.
+/// it: a triple that claims to be a conversion must BE one, to within ONE base
+/// minor unit — the shells' last digit rounds differently and that is not a
+/// defect — and the loyalty spend fallback still bounds whatever value reaches
+/// it (`a_negative_client_base_total_cannot_reduce_lifetime_spend`).
+///
+/// TENDER-CONVERSION-PARTIAL-01: a PARTIAL triple is refused outright. It is not
+/// "no conversion"; it is a conversion claim whose proof is missing, and the
+/// loyalty award reads `base_total_minor` on its own
+/// (`sales_lifecycle.rs`: `earn_total = base_total_minor when > 0`), so an
+/// unproven base total mints redeemable points. The shipped UI always sends all
+/// three (`ui/src/features/sales/payment/PaymentModal.tsx`), and the sync
+/// appliers never replay these columns, so refusing changes no working path.
 ///
 /// Exponents matter: minor units are per-currency, so a USD base (exp 2) and an
 /// IDR sale (exp 0) differ by 10^2. `rate` is millionths of sale units per base
 /// unit, so `base = sale * 10^(exp_base - exp_sale) * 1e6 / rate`.
 pub fn validate_tender_currency_metadata(sale: &Sale) -> Result<(), CoreError> {
+    let present = u8::from(sale.base_currency.is_some())
+        + u8::from(sale.base_total_minor.is_some())
+        + u8::from(sale.tender_rate_millionths.is_some());
+    if present != 0 && present != 3 {
+        return Err(CoreError::Validation {
+            field: "tender_rate_millionths",
+            message: "a base-currency conversion must carry all three of base_currency, \
+                      base_total_minor and tender_rate_millionths"
+                .into(),
+        });
+    }
     let (Some(base_currency), Some(base_total), Some(rate)) = (
         sale.base_currency.as_deref(),
         sale.base_total_minor,

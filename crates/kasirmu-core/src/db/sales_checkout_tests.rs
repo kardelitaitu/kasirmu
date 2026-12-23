@@ -1025,7 +1025,13 @@ fn a_negative_client_base_total_cannot_reduce_lifetime_spend() {
     let mut sale = Sale::from_cart(&cart).unwrap();
     sale.customer_id = Some("nb-cust".into());
     sale.user_id = Some("u1".into());
+    // TENDER-CONVERSION-PARTIAL-01 made a partial triple a refusal, so this test
+    // now carries a COMPLETE one: a negative base total can no longer be accepted
+    // at all — the conversion gate refuses it, which is a strictly stronger
+    // defence than the spend fallback it used to rely on.
+    sale.base_currency = Some("USD".into());
     sale.base_total_minor = Some(-1000);
+    sale.tender_rate_millionths = Some(1_000_000);
 
     s.complete_sale_deduction_with_locations_and_estimate(
         &sale,
@@ -1044,8 +1050,7 @@ fn a_negative_client_base_total_cannot_reduce_lifetime_spend() {
         &[],
         false,
     )
-    .expect("the door accepts the row; the value is bounded where it is used");
-    s.finalize_sale(&sale.id).unwrap();
+    .expect_err("a negative base total must be refused by the conversion gate");
 
     let spent: i64 = conn
         .query_row(
@@ -1055,8 +1060,8 @@ fn a_negative_client_base_total_cannot_reduce_lifetime_spend() {
         )
         .unwrap();
     assert_eq!(
-        spent, 1000,
-        "a negative base_total must not reduce lifetime spend: the sale total is the basis"
+        spent, 0,
+        "a refused sale must not move lifetime spend at all"
     );
     let earns: i64 = conn
         .query_row(
@@ -1065,10 +1070,7 @@ fn a_negative_client_base_total_cannot_reduce_lifetime_spend() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(
-        earns, 1,
-        "once the basis falls back to the sale total, the award is a normal positive earn"
-    );
+    assert_eq!(earns, 0, "and it must mint no points");
 }
 
 // ── NEGATIVE-CHARGE-UNDERCHARGE-01. `tip_minor`/`service_charge_minor` are

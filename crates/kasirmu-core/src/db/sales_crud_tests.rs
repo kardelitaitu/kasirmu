@@ -496,3 +496,55 @@ fn a_cross_exponent_conversion_is_accepted_when_it_agrees_with_its_rate() {
         .create_sale(&sale)
         .expect("a coherent cross-exponent conversion must be accepted");
 }
+
+/// TENDER-CONVERSION-PARTIAL-01: `base_currency`, `base_total_minor` and
+/// `tender_rate_millionths` describe ONE conversion. The consistency gate used to
+/// treat an INCOMPLETE set as "no conversion" (`let (Some, Some, Some) = ... else
+/// return Ok(())`), so a caller could ship a base total without the rate that
+/// proves it. `sales_lifecycle.rs` awards loyalty points from
+/// `base_total_minor` when it is positive, so an unproven base total mints
+/// redeemable balance — repeated at 100% of each sale, that is a discount channel.
+#[test]
+fn a_partial_tender_conversion_triple_is_refused() {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let usd: crate::Currency = "USD".parse().unwrap();
+    let sale = crate::Sale {
+        id: "sale-partial".into(),
+        status: crate::SaleStatus::Pending,
+        total: crate::Money {
+            minor_units: 1000,
+            currency: usd,
+        },
+        currency: usd,
+        line_count: 1,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(1000),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: now.clone(),
+        updated_at: now,
+        subtotal: crate::Money {
+            minor_units: 1000,
+            currency: usd,
+        },
+        tax_total: crate::Money {
+            minor_units: 0,
+            currency: usd,
+        },
+        customer_id: None,
+        base_currency: Some("USD".into()),
+        base_total_minor: Some(i64::MAX - 1),
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+        lines: vec![],
+    };
+    let err = validate_tender_currency_metadata(&sale)
+        .expect_err("a base total without its rate must not be accepted");
+    assert!(
+        err.to_string().contains("all three"),
+        "the refusal must name the incomplete triple, got: {err}"
+    );
+}
