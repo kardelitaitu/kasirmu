@@ -7832,3 +7832,10 @@ two mobile doors passed the payload through. On a tablet that is not a validatio
 dead command task. `try_new` now exists (`new` keeps its panic for in-process callers), both mobile
 doors use it, and the tablet's own test file pins the error shape. Foundation 611, tablet 816,
 clippy clean, `6aa782baf`.
+
+## 2026-12-23 — round 104: the same field, two meanings
+
+`MOBILE-CART-CURRENCY-DEFAULT-01`. The tablet answered "USD" to an empty currency before it had the
+store handle to answer honestly; the desktop had read the store default since M-6. IDR is exponent 0
+and USD is 2, so the divergence is a 100x gap, not a rounding one. The currency now resolves after
+`resolve_store`, through one tested helper. Tablet 818, clippy clean, `df4fec53e`.

@@ -10892,3 +10892,29 @@ Foundation `try_new_refuses_a_non_positive_qty_without_panicking` pins the const
 Verified: foundation **611 passed**, tablet **816 passed**, `cargo clippy -p foundation -p
 kasirmu-mobile --all-targets -- -D warnings` exit 0 under the 1.98.1 pin.
 
+## `MOBILE-CART-CURRENCY-DEFAULT-01` — the tablet called an empty currency "USD" (FIXED `df4fec53e`)
+
+`start_sale_scoped` (`apps/mobile-tauri/src/commands/pos.rs:140-146`) resolved the cart currency
+BEFORE it had a store handle, so an empty `args.currency` became the literal `"USD"`. The desktop
+bridge resolves the same field from the store profile
+(`crates/kasirmu-bridge/src/pos/cart.rs:136-146`, M-6) and only falls back to USD when no default is
+stored.
+
+A cart's currency is not a label: `sale.currency` is what every `minor_units` in that sale is
+denominated in, and IDR has exponent 0 while USD has 2 — so the same payload describes a Rp 50.000
+cart on the desktop and a $500.00 cart on the tablet. Latent today (no shipped screen sends `""`;
+both callers pass a line's own currency), which is exactly why it would have survived to a field
+unit.
+
+Fix: the currency is resolved after `state.resolve_store(...)` and goes through one helper,
+`cart_currency(db, requested)` — a non-empty request is authoritative and is refused if it names no
+currency; an empty request reads `Settings::get_default_currency(db)` and falls through to USD only
+when the store has no default, matching the bridge.
+
+Red: `an_empty_requested_currency_uses_the_store_default` — `left: "USD", right: "IDR"` with the
+store default set to IDR. Green: IDR, `"USD"`/`"EUR"` still authoritative, an unparseable code still
+refused; `an_empty_requested_currency_falls_back_to_usd_without_a_store_default` pins the
+fall-through.
+
+Verified: tablet **818 passed**, clippy `-D warnings` exit 0 under the 1.98.1 pin.
+
