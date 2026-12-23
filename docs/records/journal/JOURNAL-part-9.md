@@ -7691,3 +7691,10 @@ proven rather than assumed, and the baseline was left alone.
 
 The same run did find two lints that WERE mine — redundant closures in the customer four-door test
 — fixed and committed (`640574c7e`).
+
+## 2026-12-23 — round 13: restaurant demo menu items seeded as retail
+
+`CLI-SEED-RESTAURANT-PRODUCT-TYPE-01`. `seed_restaurant` wrote `product_type='retail'` for every `RM-*` item; with
+no `inventory` rows the menu read as untracked-of-stock; `ProductType::tracks_inventory()` is true only for retail,
+so a demo restaurant product that is prepared to order looked stock-gated. Fixed to `'restaurant'` in the INSERT.
+Test `seed_restaurant_marks_its_menu_items_as_restaurant_products`; CLI lib 219. Commit `80072ce37`.

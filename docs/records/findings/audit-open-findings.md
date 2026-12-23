@@ -10302,3 +10302,19 @@ Found alongside it, and FIXED in code (`640574c7e`): two genuine
 Process note for anyone reading a red from this gate locally: pin first, then believe it. A
 newer `stable` will keep minting "new lint" failures against a baseline taken under the pin.
 
+
+## `CLI-SEED-RESTAURANT-PRODUCT-TYPE-01` — seed-demo labelled restaurant menu items as retail (FIXED 2026-12-23 `80072ce37`)
+
+**Defect.** `seed_restaurant` (`crates/kasirmu-cli/src/seed_demo.rs`) inserted all 30 `RM-*` menu items with
+`product_type = 'retail'`. `ProductType::tracks_inventory()` is true only for `Retail`
+(`foundation/src/inventory.rs`), and the seeder writes no `inventory` rows for the restaurant menu, so every demo menu
+item read `Stock: (no inventory)` and `is_in_stock()` required ledger stock a restaurant item is prepared to order
+without. A demo database seeded with `kasir seed-demo --restaurant`/`--all` had products grouped as `retail`, 30 rows
+in the probe.
+
+**Fix.** The restaurant menu INSERT now writes `'restaurant'`; the retail slice keeps `'retail'`.
+
+**Proof.** `seed_restaurant_marks_its_menu_items_as_restaurant_products` (`seed_demo_tests.rs`): RED with
+`RM-001 is a restaurant menu item and must carry product_type 'restaurant', not "retail"`, GREEN after; the retail
+slice still reports the single type `retail`. `cargo test -p kasirmu-cli --lib` -> 219 passed; clippy clean; binary
+probe: `seed-demo --restaurant --days 1` now groups 30 rows as `restaurant`.
