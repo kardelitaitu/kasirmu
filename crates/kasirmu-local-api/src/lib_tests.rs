@@ -668,6 +668,7 @@ fn audit_event(path: &str, status: u16) -> kasirmu_api::api_audit::ApiWriteEvent
         status,
         token_label: Some("concurrency-script".to_string()),
         terminal_id: None,
+        resource_id: None,
     }
 }
 

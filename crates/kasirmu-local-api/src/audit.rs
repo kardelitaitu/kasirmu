@@ -337,7 +337,13 @@ impl kasirmu_api::api_audit::AuditSink for StoreAuditSink {
         // /api/v1/<segment>/<rest…> → target_type + target_id.
         let mut segs = event.path.trim_start_matches("/api/v1/").split('/');
         let target_type = segs.next().filter(|s| !s.is_empty()).map(str::to_string);
-        let target_id = segs.next().filter(|s| !s.is_empty()).map(str::to_string);
+        // AUDIT-CREATED-TARGET-01: a CREATION names its row in the RESPONSE, so
+        // the path has no second segment to read — prefer the id the middleware
+        // recovered from the body, fall back to the path for PUT/PATCH/DELETE.
+        let target_id = event
+            .resource_id
+            .clone()
+            .or_else(|| segs.next().filter(|s| !s.is_empty()).map(str::to_string));
         let details = serde_json::json!({
             "method": event.method,
             "path": event.path,

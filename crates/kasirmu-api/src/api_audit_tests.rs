@@ -38,10 +38,14 @@ fn app(secret: &str, sink: Arc<Collector>) -> Router {
     async fn read() -> (StatusCode, &'static str) {
         (StatusCode::OK, "read")
     }
+    async fn create() -> axum::Json<serde_json::Value> {
+        axum::Json(serde_json::json!({"id": "sale-abc", "total_minor": 1234}))
+    }
     Router::new()
         .route("/api/v1/thing", put(ok))
         .route("/api/v1/bad", put(fail))
         .route("/api/v1/other", get(read))
+        .route("/api/v1/created", axum::routing::post(create))
         .route("/notapi", put(ok))
         .layer(middleware::from_fn_with_state(
             sink as Arc<dyn AuditSink>,
@@ -150,4 +154,37 @@ async fn reads_and_non_api_paths_are_silent() {
         assert_eq!(resp.status(), StatusCode::OK, "{method} {uri}");
     }
     assert!(sink.take().is_empty());
+}
+
+/// AUDIT-CREATED-TARGET-01: a CREATION carries its id in the RESPONSE, not the
+/// path. The sink derived `target_id` from the path segments
+/// (`crates/kasirmu-local-api/src/audit.rs:337-340`), so `POST /api/v1/sales`
+/// recorded `target_id: None` and a fabricated sale could not be traced back to
+/// the sale it created. The middleware now hands the created id to the sink.
+#[tokio::test]
+async fn a_creation_records_the_id_it_created() {
+    let sink = Arc::new(Collector::default());
+    let secret = "s3cret";
+    let resp = app(secret, sink.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/created")
+                .header(
+                    "authorization",
+                    format!("Bearer {}", bearer(secret, "script")),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let events = sink.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].resource_id.as_deref(),
+        Some("sale-abc"),
+        "a 2xx creation must record the id from its response body"
+    );
 }
