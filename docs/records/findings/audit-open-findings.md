@@ -9456,6 +9456,23 @@ role that grants `staff:read` + `staff:read_identity`, corrupts the stored blob,
 refusal AND that the user keeps the role they had (red before: the assignment succeeded). The
 sibling `assign_role_guarded_denies_incomplete_profile` still passes. Full core lib **3840 passed**.
 
+## `PROMO-DELETE-SURFACES-DRIVER-ERROR-01` — deleting an applied promotion showed a raw SQLite string (FIXED `bb7dec227`)
+
+`promotion_applications.promotion_id` is a RESTRICT foreign key, so deleting a promotion that
+has been applied to a sale fails — correctly, since the sales must keep their discount history.
+What reached the caller was `Db(SqliteFailure(ConstraintViolation, "FOREIGN KEY constraint
+failed"))`: a driver string naming neither the entity nor the way out.
+
+Fix: `delete_promotion` counts applications first and refuses with
+`Validation{field:"id"}` — "applied to N sale(s); deactivate it instead of deleting" — and the
+delete itself still maps a constraint failure to the same refusal, which covers an application
+inserted between the count and the write.
+
+Evidence: `deleting_an_applied_promotion_is_a_validation_error_not_a_driver_error`; the row is
+verified still present after the refusal. Mutation-checked: dropping both the count and the map
+reproduces the raw `Db(SqliteFailure…)` error. Promotions family **42 passed**; core lib
+**3845 passed**.
+
 ## `PROMO-ZERO-APPLICATION-CONSUMES-SLOT-01` — a promotion the cart did not qualify for blocked its own retry (FIXED `a90b96260`)
 
 `apply_promotion_to_sale` records a 0-worth application when the cart does not satisfy the

@@ -7523,3 +7523,15 @@ the next commit then went through cleanly.
 ## 2026-12-23 — round 10 (cont.): help named the retired oz binary
 
 `CLI-HELP-LEGACY-OZ-NAME-01`. `credential-deltas` and `rekey` help told operators to run `oz ...` while the binary is `kasir`; four strings now say `kasir`. Tests `operator_help_names_the_kasir_binary_not_oz`, `rekey_help_names_the_kasir_binary_not_oz`; CLI lib 212 passed. Commit `5d4d59b02`.
+
+## 2026-12-23 — round 83: the delete path spoke SQLite, not product
+
+`PROMO-DELETE-SURFACES-DRIVER-ERROR-01`. A RESTRICT foreign key is the right behaviour for an
+applied promotion, but the caller saw `FOREIGN KEY constraint failed`. The delete now counts
+applications and refuses with a `Validation` that names the alternative (deactivate), with the
+constraint mapped for the race. Core 3845. Commit `bb7dec227`.
+
+Also worth noting what this round REFUTED: I expected `PRAGMA foreign_keys` to be OFF in
+production, which would have made every declared FK decorative. It is not — `migrations::run`
+sets it on every connection (`crates/kasirmu-core/src/migrations.rs:594`), which is why the
+RESTRICT fired at all.
