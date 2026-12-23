@@ -789,7 +789,7 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
     let mut menu_ids: Vec<String> = Vec::new();
     for (sku, name, price, cat_id) in menu {
         tx.execute(
-            "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency, cost_minor, category_id, product_type, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',?5,?6,'retail',?7,?7)",
+            "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency, cost_minor, category_id, product_type, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',?5,?6,'restaurant',?7,?7)",
             params![
                 uuid::Uuid::now_v7().to_string(),
                 sku,

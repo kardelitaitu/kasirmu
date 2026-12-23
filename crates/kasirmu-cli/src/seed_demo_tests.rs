@@ -543,3 +543,62 @@ fn seed_demo_refuses_zero_days_and_writes_nothing() {
     );
     assert_eq!(sales, 0);
 }
+
+/* ── restaurant menu items carry the restaurant product type ────────── */
+
+/// `seed_restaurant` used to write `product_type = 'retail'` for every menu
+/// item. `ProductType::tracks_inventory()` is true only for Retail, so a
+/// restaurant menu item — which has no `inventory` row (the seeder writes
+/// none for the menu) — read as `Stock: (no inventory)` and `is_in_stock()`
+/// required ledger stock that a restaurant item is prepared to order without.
+/// A restaurant demo must label its menu items `restaurant`.
+#[test]
+fn seed_restaurant_marks_its_menu_items_as_restaurant_products() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("seed-restaurant-type.db");
+    let mut conn = Connection::open(&path).expect("open seeded db");
+    kasirmu_core::migrations::run(&mut conn).expect("migrate");
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .expect("relax fks during bulk seed");
+
+    seed_restaurant(&conn, 1).expect("the restaurant demo seeder must finish");
+
+    let mut stmt = conn
+        .prepare("SELECT sku, product_type FROM products ORDER BY sku")
+        .expect("read seeded menu types");
+    let rows: Vec<(String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("query seeded menu types")
+        .map(|r| r.expect("row"))
+        .collect();
+    assert!(
+        !rows.is_empty(),
+        "the restaurant seeder wrote no menu items"
+    );
+    for (sku, product_type) in &rows {
+        assert_eq!(
+            product_type, "restaurant",
+            "{sku} is a restaurant menu item and must carry product_type 'restaurant', not {product_type:?}"
+        );
+    }
+
+    // The retail slice keeps its own type — the two presets must not blur.
+    let path = dir.path().join("seed-retail-type.db");
+    let mut conn = Connection::open(&path).expect("open seeded db");
+    kasirmu_core::migrations::run(&mut conn).expect("migrate");
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .expect("relax fks during bulk seed");
+    seed_retail(&conn, 1).expect("the retail demo seeder must finish");
+    let retail_types: Vec<String> = conn
+        .prepare("SELECT DISTINCT product_type FROM products")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(
+        retail_types,
+        vec!["retail".to_owned()],
+        "the retail slice must stay retail"
+    );
+}
