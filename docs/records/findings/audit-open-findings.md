@@ -11644,3 +11644,30 @@ snapshot/COALESCE (135), the `margin_percent` zero guard, the half-open store-zo
 (`store_day_bounds`, REP-03), the integer interval medians (`MarginMedian`, no overflow, no float),
 `classify_quadrant`'s at-or-above boundary, and `products.sku UNIQUE` ruling out join duplication.
 
+## `MARGIN-PRICED-AT-LIST-01` — profit from a price the shop never charged (FIXED `70c808af1`)
+
+A manager-approved price override writes the LIST price into `sale_lines.unit_minor` and the
+OVERRIDDEN total into `sale_lines.line_minor` (`foundation/src/cart.rs:154-166`, persisted by
+`db/sales.rs:309-310`). Both report queries priced margin from `unit_minor`:
+
+- `crates/kasirmu-reporting/src/margin.rs:96` — `(unit − cost) × qty AS margin_minor`
+- `crates/kasirmu-reporting/src/menu_engineering.rs:216` — `SUM((unit − cost) × qty) AS total_margin_minor`
+
+So a 20% discount reported the profit of the undiscounted sale, and `margin_percent`
+divided that inflated margin by the REDUCED line total — a discounted line could read as a
+margin ABOVE 100% of its revenue. `db/reports/product_sales.rs:68` already had the correct
+form (`SUM(line_minor) − SUM(cost × qty)`); the reporting crate did not.
+
+Fix: both queries now price from `line_minor` (`line_minor − cost × qty`, and
+`SUM(line_minor) − SUM(cost × qty)`).
+
+Reds: `margin_query_prices_an_overridden_line_at_what_was_charged` (800 charged, 300 cost →
+**700** before, 500 after) and `menu_engineering_prices_an_overridden_line_at_what_was_charged`
+(1600 charged for 2, 300 cost → **1400** before, 1000 after — the 1400 was reproduced by restoring
+the old formula as a mutation check).
+
+Verified: kasirmu-reporting **73**. Kept OPEN nearby: the same two queries use
+`LEFT JOIN products p ON sl.sku = p.sku` with no tenant predicate while `products` is unique on
+`(tenant_id, sku)` (`20261020_product_type_check.sql:81`), so two tenants sharing a SKU fan the join
+out and multiply `SUM(qty)`/`SUM(line_minor)` — next round.
+

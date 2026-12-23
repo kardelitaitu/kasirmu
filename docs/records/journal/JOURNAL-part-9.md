@@ -8039,3 +8039,11 @@ group by, so a price point with two costs yields a self-contradictory row. Left 
 repair is a REP-B policy decision. The rest cleared: snapshot COALESCE chain, zero-guarded margin
 percent, half-open store-zone day bounds, exact integer-interval medians, at-or-above quadrant
 boundary, and `products.sku UNIQUE` (no join fan-out).
+
+## 2026-12-23 — round 124: the margin the shop never made
+
+`reporting-auditor`'s top finding, fixed. Both reporting queries priced margin from the LIST price in
+`unit_minor` while revenue came from the overridden `line_minor`, so a discount inflated profit and
+`margin_percent` could exceed 100%. Repriced from `line_minor`; 1400→1000 reproduced as a mutation on
+the old formula. reporting 73, `70c808af1`. Next: the un-tenant-scoped `products` join in the same two
+queries.
