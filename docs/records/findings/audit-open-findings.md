@@ -12524,3 +12524,19 @@ green after (1 call). `RefundModal.test.tsx` 24/24, lint + typecheck clean.
   `remote-sync`). These stay queued as **not defects** unless a future round shows a ledger row that
   omits the actor in a way that matters — downgraded from "unaudited" to "ledgered".
 
+## 2026-12-24 — two UI write latches wedged themselves on a validation early return
+
+- **`REENTRY-LATCH-BEFORE-EARLY-RETURN-01`** — **closed** (UI/Tauri area; sibling of
+  `REFUND-MODAL-LATCHED-ON-EARLY-RETURN-01`). Both `InventoryAdjustmentScreen.handleSubmit`
+  and `StockTransfersScreen.handleReceive` set their synchronous re-entry ref (`submitPendingRef`,
+  `receiveSavingRef`) to `true` BEFORE the validation block, and release it only in the
+  `finally` of the real write. The validation paths return without throwing — so the `finally`
+  never runs and the ref stays `true` for the rest of the mount. Result: after ONE refused
+  attempt (qty ≤ 0 / missing reason / insufficient stock in the adjustment screen; a
+  fractional receive quantity in the transfer receive modal) every later valid click returns
+  at `if (ref.current) return` with no error and no toast — a permanently dead Apply / Confirm
+  Receipt button. Both fixes move the latch below the validation (still before the `await`),
+  keeping the one-write guard intact. Pins: `InventoryAdjustmentScreen.test.tsx`
+  'still applies a valid removal after an insufficient-stock refusal' (0 → 1 IPC call) and
+  `StockTransfersScreen.test.tsx` 'still confirms a valid receipt after a fractional quantity
+  is rejected' (0 → 1 IPC call). Commits: `35aa53532` fix(ui), `cd599c260` fix(ui).

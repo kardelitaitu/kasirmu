@@ -8684,3 +8684,30 @@ Of the five sweep-reported gaps, four turned out to carry their own attribution 
 `stock_movements` row) — a defensible design, not a defect. Only the gift-card redemption had no
 actor **anywhere**: its ledger table has no such column. The lesson repeats round 163's: a subagent's
 `path:line` starts a verification, and the verification can acquit.
+
+## 2026-12-24 — round 5: the same latch, two more screens
+
+Follow-up from the refund round's hint: sweep the other `*Ref.current = true` sites for an
+early `return` before the `try/finally` that clears them. A scripted scan over `ui/src`
+found two more instances of exactly the shape recorded in
+`REFUND-MODAL-LATCHED-ON-EARLY-RETURN-01`:
+
+**Red (adjustment):** `still applies a valid removal after an insufficient-stock refusal` in
+`ui/src/__tests__/InventoryAdjustmentScreen.test.tsx` — refused 25 of 20, corrected to 5,
+Apply did nothing (0 IPC calls).
+**Green:** `submitPendingRef` latch moved below the qty/reason/stock checks in
+`ui/src/features/inventory/InventoryAdjustmentScreen.tsx`. 12/12 tests.
+
+**Red (transfer receipt):** `still confirms a valid receipt after a fractional quantity is
+rejected` in `ui/src/__tests__/StockTransfersScreen.test.tsx` — typed 4.5, got the integer
+error, corrected to 5, Confirm Receipt did nothing (0 IPC calls).
+**Green:** `receiveSavingRef` latch moved below the ST-03 whole-unit check in
+`ui/src/features/stock-transfers/StockTransfersScreen.tsx`. 29/29 tests.
+
+`npm run lint` and `npm run typecheck` clean for both.
+
+**Commits:** `35aa53532` fix(ui) inventory latch, `cd599c260` fix(ui) stock-transfer latch.
+**Remaining risks / follow-ups:** class is now proven three times in one day — every future
+`*Ref.current = true` guard should assign after its validation block. The scan pattern
+(`wordRef.current = true` followed by a bare `return` within the next lines, with a
+`wordRef.current = false` reset elsewhere in the function) is worth a static checker.
