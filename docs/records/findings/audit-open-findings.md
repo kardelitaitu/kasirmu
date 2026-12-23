@@ -11884,3 +11884,25 @@ it is a product decision.
 Fix: new `checked_stock_qty` helper in `crates/kasirmu-core/src/db/products.rs` returns a `Validation` error whose message says `adjustment would overflow the 64-bit stock quantity (previous: …, delta: …)` on overflow and keeps `adjustment would cause negative stock …` for a real negative result. The two deprecated wrappers call it; the canonical `adjust_stock_at_location_with_reason` and the batch precheck distinguish overflow (Validation) from a shortfall (typed `InsufficientStockAtLocation`). Out of scope: the Postgres `adjust_stock` path (`crates/kasirmu-api/src/pg/products.rs:865`) still collapses overflow into the negative-stock message.
 
 Tests: `adjust_overflow_is_reported_as_overflow_not_negative_stock`, `canonical_adjust_overflow_is_reported_as_overflow_not_shortfall`, `canonical_adjust_still_reports_a_genuine_shortfall_as_insufficient_stock` (core), `run_inventory_adjust_reports_overflow_not_negative_stock` (CLI). Verified: CLI lib 247 passed; core stock-adjust suite 24 passed; fmt + clippy clean; binary: overflow now exits 1 with the overflow message.
+
+## `CREDIT-WRITEOFF-STILL-CONSUMES-01` — the forgiven debt that kept the ceiling shut (FIXED `27a8f599a`)
+
+`write_off_receivable` (`crates/kasirmu-core/src/db/receivables.rs:381`) moves the receivable to
+`written_off`, and the AR ageing report selects only `open`/`partial`
+(`db/receivables.rs:530`) — so the debt leaves the book everyone looks at. The credit ceiling at
+checkout (`db/sales_checkout.rs:395-408`) reads `payments.settled_at` instead, and a write-off stamps
+nothing: the customer stayed blocked by a balance no screen showed and nobody could collect.
+
+Fix: the outstanding-credit query now excludes any sale whose receivable is `written_off`
+(`NOT EXISTS (SELECT 1 FROM receivables rr WHERE rr.sale_id = s.id AND rr.status = 'written_off')`).
+The write-off deliberately does NOT stamp `settled_at` — that column means "paid", and a forgiven debt
+is not a payment; only the ceiling's notion of "outstanding" changes.
+
+Red: `credit_ceiling_ignores_a_receivable_that_was_written_off` — refused with
+"credit limit exceeded: outstanding balance 3000 + attempted credit 3000 exceeds ceiling 5000";
+green after. Verified: core lib **3885**.
+
+NOT changed, and named here so nobody re-derives it: this releases the ceiling, it does not blacklist a
+defaulter. A shop that wants to refuse a customer after a write-off needs a customer-level credit flag,
+which this schema does not have.
+
