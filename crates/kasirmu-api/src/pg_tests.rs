@@ -509,8 +509,8 @@ async fn pg_integration_rest_roundtrip() {
     // CUR-02: a multi-currency tender sale — the metadata the desktop
     // PaymentModal snapshots must round-trip through the cloud.
     sale.base_currency = Some("IDR".into());
-    sale.base_total_minor = Some(11_000_000);
-    sale.tender_rate_millionths = Some(16_500_000);
+    sale.base_total_minor = Some(100_000);
+    sale.tender_rate_millionths = Some(70);
     sale.tip_minor = 150;
     sale.service_charge_minor = 70;
     create_sale(&pool, &tenant, &sale)
