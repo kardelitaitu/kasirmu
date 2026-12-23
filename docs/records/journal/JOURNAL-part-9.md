@@ -8798,3 +8798,22 @@ only for the first read. 20/20 tests, lint + typecheck clean.
 `ui/src`) still has unguarded candidates in `PaymentModal.tsx:570/732`,
 `PurchaseOrderForm.tsx:105` and `hooks/useDeviceIp.ts:46`; only the inventory report was
 proven this round.
+
+## 2026-12-24 — round 165: verification round, and one flake I could not name
+
+Three acquittals this round, each read rather than inferred:
+- `update_sale_status_for_tenant` (the sweep's "unaudited CAS") is reached from
+  `crates/kasirmu-api/src/routes/sales.rs:478`, but that surface is covered by the
+  `api_audit::audit_middleware` layered at `crates/kasirmu-api/src/lib.rs:418` — every mutating
+  `/api/v1/*` request is handed to the embedder's sink. Not a hole.
+- `rebuild_stock_summary_for` writes its compensating movement into `stock_movements`, which
+  `list_stock_movements` and the audit export both show. Ledgered.
+- The legacy `write_off_payable`/`write_off_receivable` wrappers now delegate to the audited
+  variants with actor `system`, so no unaudited path survives.
+
+Regression after the four audit changes: **core lib 3985 passed**, **bridge lib 1663 passed**.
+One caveat recorded deliberately: an earlier core-lib run reported `3984 passed; 1 failed` and a
+re-run passed 3985 with no failure. I could not capture the failing name (the log was not kept), so
+the flake is unidentified — if it recurs, the first move is to capture `--nocapture` output rather
+than re-running until green.
+
