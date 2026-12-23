@@ -581,6 +581,10 @@ pub(crate) fn run_import_kasirpkg(
     // rows written are the truth, so the count is reconciled to them here and
     // the drift is reported rather than imported silently.
     let mut sales_with_line_count_drift = 0usize;
+    // F11 (round 114): captured before the arms are consumed, so the post-commit
+    // notes can talk about what this package actually carried.
+    let payload_had_products = !payload.products.is_empty();
+    let payload_had_sales = payload.sales.is_some();
     // IMPORT-05: package roles this install does not have, substituted with
     // the built-in zero-grant `role-custom` preset. Reported after the commit,
     // like the uncategorised products above.
@@ -1009,6 +1013,18 @@ pub(crate) fn run_import_kasirpkg(
     if sales_with_line_count_drift > 0 {
         eprintln!(
             "  {sales_with_line_count_drift} sale(s) imported with a line count reconciled to the rows: the package header claimed a different number of lines than it carried. The detail rows are authoritative; the history count now matches them."
+        );
+    }
+    // F11 (round 114): the six arms are catalogue, sales, customers, staff and
+    // settings -- NOT stock. The README calls the package a "backup snapshot",
+    // and an operator restoring one is owed the truth before they trust an empty
+    // shelf count: stock levels, inventory movements, purchases/payables, shifts
+    // and refunds are not exported types, so a restore starts the inventory at
+    // zero. This note prints only when the package carried catalogue or sales,
+    // which are the arms that make an operator assume stock came with it.
+    if payload_had_products || payload_had_sales {
+        eprintln!(
+            "  NOTE: a .kasirpkg carries catalogue and history, NOT stock. Stock levels, inventory movements, purchases, shifts and refunds are not exported types, so this store starts its inventory at zero for the imported catalogue. Re-count or receive stock after the restore; for a full database snapshot use `kasir backup`."
         );
     }
     if lines_without_tax_rate > 0 {
