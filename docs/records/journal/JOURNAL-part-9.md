@@ -7754,3 +7754,7 @@ commit (`bee6c21f7`) because that session's pathspec listed the file while my ed
 working tree. Code correct, history mislabelled; recorded in the finding rather than amended.
 
 Core 3862, clippy clean under 1.98.1, db 29027/29035.
+
+## 2026-12-23 — round 14: demo customers accrue lifetime spend
+
+`CLI-SEED-CUSTOMER-SPEND-01`. `seed_retail` linked 40% of its sales to demo customers but never wrote `total_spent_minor`, so `customer get` printed `Spent: 0 IDR`. The slice now derives the column from the completed sales it just inserted. Test `seed_demo_records_customer_lifetime_spend_from_completed_sales` RED 0 vs 163000 -> GREEN; CLI lib 224 passed; binary probe `Spent: 41000 IDR`. Commit `a5b7c1bce`.

@@ -10536,3 +10536,23 @@ Fix: refuse `cost_minor < 0` on BOTH doors with `Validation { field: "cost_minor
 creates nothing; update refuses and leaves the stored cost at 500. Core **3862 passed**, clippy
 clean under the pin, size gate db 29027 (ceiling 29035).
 
+
+## `CLI-SEED-CUSTOMER-SPEND-01` — demo customers showed `Spent: 0` despite attributed completed sales (FIXED 2026-12-23 `a5b7c1bce`)
+
+**Defect.** `seed_retail` attaches a `customer_id` to ~40% of its demo sales and marks ~90% of them
+`completed`, but it wrote the sales directly and never accrued their totals into `customers.total_spent_minor`.
+The sale lifecycle does that through `Store::accrue_lifetime_spend_in_tx`, which the bulk INSERT bypasses.
+Measured: on a fresh `seed-demo --retail --days 2` store a customer with 570000 IDR of completed attributed
+sales printed `Spent: 0 IDR` from `kasir customer get`; every demo customer stayed at 0.
+
+**Fix.** At the end of `seed_retail`'s transaction the column is derived from the seeded rows:
+`UPDATE customers SET total_spent_minor = COALESCE((SELECT SUM(s.total_minor) FROM sales s WHERE s.customer_id = customers.id AND s.status = 'completed'), 0)`.
+It is the whole demo store's completed attribution, so a re-run recomputes the same total instead of
+doubling (the increment-style writers are the sale lifecycle, not this seeder). Pending and voided sales
+are not attributed, matching `apply_customer_stats_on_completion`.
+
+**Proof.** `seed_demo_records_customer_lifetime_spend_from_completed_sales` (RED: left 0, right 163000;
+GREEN after) compares every customer's stored `total_spent_minor` to the SUM of their completed sales and
+asserts at least one sale is attributed. `cargo test -p kasirmu-cli --lib` -> 224 passed; clippy clean;
+binary probe `customer get` prints `Spent: 41000 IDR` for a customer with 41000 IDR of completed sales and
+10 of 30 demo customers now carry a non-zero spend.
