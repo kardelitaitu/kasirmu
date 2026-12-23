@@ -58,7 +58,7 @@ pub enum Command {
         #[arg(short, long)]
         output: String,
     },
-    /// Write a CSV report for the given time window (scaffold).
+    /// Write a CSV report for the current store-local day (scaffold; no window flags).
     ExportCsv {
         /// Report kind (e.g. `daily-summary`, `sales-by-hour`).
         kind: String,

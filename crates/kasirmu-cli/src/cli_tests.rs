@@ -415,3 +415,22 @@ fn cli_parse_product_create_accepts_category_and_barcode() {
         _ => panic!("expected Product::Create"),
     }
 }
+
+// ── CLI-EXPORT-CSV-TIME-WINDOW-CLAIM-01: the top-level command doc promised
+//    "a CSV report for the given time window", but the command has no
+//    --from/--to window flags and the core query is fixed to the current
+//    store-local day — a promise about a parameter that does not exist.
+#[test]
+fn export_csv_help_does_not_promise_a_time_window() {
+    use clap::CommandFactory;
+    let mut cmd = Cli::command();
+    let help = cmd.render_long_help().to_string();
+    assert!(
+        help.contains("current store-local day"),
+        "the export-csv help must state the day scope it actually has: {help}"
+    );
+    assert!(
+        !help.contains("for the given time window"),
+        "the help must not promise a window the command cannot take: {help}"
+    );
+}
