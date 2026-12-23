@@ -179,6 +179,22 @@ export async function selectWorkspace(
     await card.click();
   }
 
+  // A click that lands is not a workspace that opened. The memo stack is fixed
+  // to the bottom of the picker and can cover the card row; under the parallel
+  // full-suite run that swallowed the click and left the spec on the picker,
+  // where it failed later on a locator that had nothing to do with the cause
+  // (measured 2026-12-24: the shift-reconciliation spec was still on
+  // "Workspaces" with both memo banners up when it expected the product grid).
+  // Retry once after clearing the obstruction, then wait WITHOUT swallowing the
+  // timeout so a genuinely unopened workspace names itself.
+  if (await workspaceHome.isVisible({ timeout: 1_000 }).catch(() => false)) {
+    const ack = page.getByRole('button', { name: /acknowledge this memo/i });
+    for (let i = 0; i < 5 && (await ack.count().catch(() => 0)) > 0; i++) {
+      await ack.first().click({ timeout: 2_000 }).catch(() => undefined);
+    }
+    await card.click({ timeout: 5_000 }).catch(() => undefined);
+  }
+
   // Wait for the workspace-specific content to appear instead of a hard sleep.
   const workspaceIndicators: Record<string, string> = {
     'store-pos': '.retail-product-btn',
@@ -188,7 +204,7 @@ export async function selectWorkspace(
   };
   const indicator = workspaceIndicators[typeKey];
   if (indicator) {
-    await page.waitForSelector(indicator, { timeout: 10_000 }).catch(() => {});
+    await page.waitForSelector(indicator, { timeout: 15_000 });
   } else {
     await page.waitForTimeout(1_000);
   }
