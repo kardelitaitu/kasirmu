@@ -223,6 +223,11 @@ if (!bundle.ran || bundle.status !== 0) {
     // "undefined commit(s)" -- right verdict, misleading sentence. Read both and say which.
     stale: /commits that could change these numbers since the build: (\d+)/.exec(b)?.[1],
     freshness: /verdict: (CURRENT|STALE|UNKNOWN)[:\s]?([^\n]*)/.exec(b)?.[1],
+    // The verdict's own reason. The bare word was the whole report: "verdict STALE;
+    // 0 commit(s)" reads as a contradiction (zero commits, not current?) when the
+    // cause was a stylesheet modified after the build -- the OTHER input to the
+    // verdict. Keep the reason so the row explains itself.
+    freshnessReason: /verdict: (?:CURRENT|STALE|UNKNOWN)[:\s]?([^\n]*)/.exec(b)?.[1],
   };
   const okBundle = m.blocks === '13' && m.refs?.[1] === '13' && m.refs?.[2] === '12' && m.refs?.[3] === '1'
     && m.swap?.[1] === '13' && m.swap?.[2] === '13' && m.absent === '0' && m.orphans === '0';
@@ -232,7 +237,7 @@ if (!bundle.ran || bundle.status !== 0) {
   check('the artifact is current with HEAD', m.stale === '0' && m.freshness === 'CURRENT',
     m.freshness === undefined
       ? 'the checker printed no verdict line, so freshness was never measured'
-      : `verdict ${m.freshness}; ${m.stale ?? 'an unaskable number of'} commit(s) on the font surface since the build`,
+      : `verdict ${m.freshness}; ${m.stale ?? 'an unaskable number of'} commit(s) on the font surface since the build${m.freshnessReason ? ` -- ${m.freshnessReason}` : ''}`,
     'verdict CURRENT with 0 commits -- rebuild (cd ui && npm run build) before trusting the figures above');
 }
 
