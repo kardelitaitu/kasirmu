@@ -764,3 +764,46 @@ fn a_second_claim_returns_the_number_already_issued() {
         "the counter must not advance twice"
     );
 }
+
+/// `FISCAL-CLAIM-CROSS-KIND-NUMBER-COLLISION-01`. `sales.statutory_number` holds ONE
+/// number, but the claim takes a `document_kind` — and the immutability fix (round 88)
+/// made an existing number win unconditionally. So a sale that had been issued a
+/// receipt number and was then asked for an INVOICE number received the receipt's
+/// number back: the caller believed the invoice was issued, the invoice series never
+/// advanced, and `statutory_number` still held the receipt's value. The number and the
+/// document it certifies would disagree on every print.
+#[test]
+fn a_claim_for_a_second_document_kind_does_not_return_the_first_kind_number() {
+    let store_db = migrations::fresh_db();
+    let store = store(&store_db);
+    seed_claim_fixture(&store, "ent-1", "loc-1", "sale-1");
+    // A second series for the same entity, with its own prefix.
+    store
+        .upsert_document_number_sequence("ent-1", "invoice", "FAK/", ResetPeriod::Monthly, 4, NOW)
+        .unwrap();
+
+    let tx = tx_of(&store);
+    let receipt = store
+        .claim_statutory_number_for_sale(&tx, "sale-1", "loc-1", "receipt", NOW)
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(receipt.as_deref(), Some("INV/2026-09/0001"));
+
+    let tx = tx_of(&store);
+    let as_invoice = store.claim_statutory_number_for_sale(&tx, "sale-1", "loc-1", "invoice", NOW);
+    tx.commit().unwrap();
+
+    match &as_invoice {
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(&field[..], "statutory_number");
+            assert!(
+                message.contains("INV/2026-09/0001"),
+                "the refusal must name the number already held, got: {message}"
+            );
+        }
+        other => panic!(
+            "a sale that already carries a receipt number must not be handed it back as \
+             an invoice number, got {other:?}"
+        ),
+    }
+}

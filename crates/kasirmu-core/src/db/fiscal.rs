@@ -451,6 +451,22 @@ impl crate::db::Store<'_> {
             });
         };
         if let Some(number) = existing.filter(|n| !n.trim().is_empty()) {
+            // FISCAL-CLAIM-CROSS-KIND-NUMBER-COLLISION-01: one column, N kinds. Returning
+            // the number unconditionally handed a sale's RECEIPT number back to a caller
+            // asking for an INVOICE number — the invoice series never advanced and the
+            // caller printed an invoice carrying the receipt's number. The series prefix
+            // is what identifies the kind (see `format` above), so a number from another
+            // series is a conflict, not an idempotent replay.
+            if !series.prefix.is_empty() && !number.starts_with(&series.prefix) {
+                return Err(CoreError::Validation {
+                    field: "statutory_number",
+                    message: format!(
+                        "sale '{sale_id}' already carries statutory number {number}, which \
+                         belongs to another document series; a sale holds one statutory \
+                         number, so the {document_kind} series cannot issue to it"
+                    ),
+                });
+            }
             return Ok(Some(number));
         }
 
