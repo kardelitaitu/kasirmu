@@ -7680,3 +7680,14 @@ one mapper, −45 lines, headroom back to 38. Pinned by a four-door agreement te
 Commit `0c48f5465`; customers 34, core 3856.
 
 Lesson: a size ceiling is a duplication detector that does not need to understand the code.
+
+## 2026-12-23 — round 93: a gate that fails because the compiler got smarter
+
+`CLIPPY-BUDGET-TOOLCHAIN-DRIFT-01`. The clippy allow-budget checker went red on
+`clippy::assert_is_empty: 223 > 0` — on code older than this session. The local stable is
+1.100.1; `rust-toolchain.toml` pins 1.98.1, and 1.100 added that lint to pedantic. Installed the
+pin and re-measured: 1504 diagnostics, OK against a 1904 baseline. So the red was the toolchain,
+proven rather than assumed, and the baseline was left alone.
+
+The same run did find two lints that WERE mine — redundant closures in the customer four-door test
+— fixed and committed (`640574c7e`).

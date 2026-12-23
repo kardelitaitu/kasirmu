@@ -10277,3 +10277,28 @@ to only one door, fails there. customers family **34 passed**, core **3856 passe
 Worth recording as a process lesson: the size ceiling is what surfaced four copies of a mapper
 that forty review rounds had walked past.
 
+## `CLIPPY-BUDGET-TOOLCHAIN-DRIFT-01` — the budget gate is only meaningful under the pin (ENVIRONMENT, no code fix)
+
+`scripts/verify/check-clippy-allow-budget.py` failed on this host with
+`clippy::assert_is_empty: 223 > 0 (+223)`, on test code that predates this session. The cause is
+the toolchain, not the tree: `rust-toolchain.toml` pins **1.98.1**, the local `stable` is
+**1.100.1** (clippy 0.1.100), and 1.100 added `assert_is_empty` to the pedantic group, so it fires
+on 223 pre-existing `assert!(!x.is_empty())` sites.
+
+Measured both ways, which is the evidence:
+
+- local 1.100.1 → `measured 1726 diagnostics`, FAIL on `assert_is_empty` (+223).
+- pinned 1.98.1 (`rustup toolchain install 1.98.1 --component clippy`; run the checker with
+  `~/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin` first on `PATH`) → `measured 1504
+  diagnostics`, **OK: no lint exceeds the baseline**.
+
+No baseline edit: the baseline is correct for CI, which uses the pin.
+
+Found alongside it, and FIXED in code (`640574c7e`): two genuine
+`clippy::redundant_closure_for_method_calls` that this session had introduced —
+`map(|e| e.as_str())` in the four-door customer test, now `map(Email::as_str)` /
+`map(Phone::as_str)`. That was the only lint on the increase that was actually ours.
+
+Process note for anyone reading a red from this gate locally: pin first, then believe it. A
+newer `stable` will keep minting "new lint" failures against a baseline taken under the pin.
+
