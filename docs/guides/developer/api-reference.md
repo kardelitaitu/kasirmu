@@ -261,14 +261,13 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 - **`list_categories_scoped`** [D+T] — Fetch all categories for the store resolved from a session token. ADR #7.
 - **`update_category_scoped`** [D+T] — Update a category in the store resolved from a session token (CAT-01).
 
-### `commands::currencies` (7)
+### `commands::currencies` (6)
 
 - **`currency_info`** [D+T] — Currency info.
 - **`currency_info_scoped`** [D] — Session-scoped variant of [`currency_info`].
 - **`get_default_currency`** [D+T] — Get default currency.
 - **`get_default_currency_scoped`** [D+T] — Get the default currency in the store resolved from a session token. ADR #7.
 - **`list_currencies_scoped`** [D+T] — List currencies resolved from a session token. ADR #7.
-- **`set_default_currency`** [D+T] — Set default currency.
 - **`set_default_currency_scoped`** [D+T] — Set the default currency in the store resolved from a session token. ADR #7.
 
 ### `commands::customers` (7)
