@@ -1806,3 +1806,39 @@ fn a_back_office_deduction_still_refuses_a_location_with_no_opt_in() {
         .unwrap();
     assert_eq!(sessions, 0, "the refused session rolls back its header");
 }
+
+/// The threshold door takes the quantity that decides when the shop reorders,
+/// and the schema already refuses a negative one (`CHECK (threshold >= 0)`,
+/// `20260813_init.sql:752`) — but it refuses it as
+/// `Db(SqliteFailure { ConstraintViolation, 275 })`, so a slipped digit in the
+/// threshold field reaches the operator as an internal database error naming a
+/// SQL constraint. The other quantity doors answer a bad value with a field-named
+/// `Validation` at entry (`stock_transfers.rs` `qty`, `sales_checkout.rs`
+/// line quantity); this one must too.
+#[test]
+fn set_stock_threshold_refuses_a_negative_threshold() {
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency) VALUES ('p-neg', 'SKU-N', 'Neg', 100, 'USD')",
+        [],
+    )
+    .unwrap();
+
+    for bad in [-1, -25] {
+        let err = s
+            .set_stock_threshold("p-neg", None, bad, true)
+            .expect_err("negative threshold refused");
+        match err {
+            CoreError::Validation { field, .. } => {
+                assert_eq!(field, "threshold", "threshold {bad}")
+            }
+            other => {
+                panic!("threshold {bad}: expected Validation{{field: threshold}}, got {other:?}")
+            }
+        }
+    }
+
+    // Nothing was written, global or per-location.
+    assert!(s.get_stock_thresholds(None).unwrap().is_empty());
+}

@@ -799,6 +799,17 @@ impl Store<'_> {
         threshold: i64,
         enabled: bool,
     ) -> Result<(), CoreError> {
+        // The schema refuses this (`CHECK (threshold >= 0)`, 20260813_init.sql:752),
+        // but only as `Db(SqliteFailure { ConstraintViolation, 275 })` — a slipped
+        // digit in the reorder threshold reached the operator as an internal
+        // database error naming a SQL constraint. Every other quantity door in this
+        // crate answers a bad value with a field-named Validation at entry.
+        if threshold < 0 {
+            return Err(CoreError::Validation {
+                field: "threshold",
+                message: format!("threshold must be non-negative, got {threshold}"),
+            });
+        }
         let tx = self.conn.unchecked_transaction()?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
