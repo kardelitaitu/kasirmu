@@ -371,7 +371,8 @@ async fn a_mixed_currency_basket_is_refused_at_the_cloud_door() {
 
 /// F08 (round 109): a non-positive qty is REFUSED at the door. Before this
 /// guard the value reached `CartLine::new`, whose `assert!(qty > 0)` panicked
-/// INSIDE the handler -- measured, qty 0 panicked at foundation/src/cart.rs:96,
+/// INSIDE the handler -- measured, qty 0 panicked at foundation/src/cart.rs:106
+/// (the same assertion, moved by an upstream guard after the measurement),
 /// so a caller holding any valid token could turn one integer into a dropped
 /// connection and a server-side panic. Refusal is the same 422 the empty-basket
 /// and mixed-currency arms answer, and it must NOT create a sale.

@@ -3402,7 +3402,8 @@ async fn shortfall_door_applies_the_same_plugin_tax_overrides_as_the_main_door()
 /// F08 (round 109): the preview door is fed caller lines, so a non-positive qty
 /// must be REFUSED. Before this guard it reached `CartLine::new`, whose
 /// `assert!(qty > 0)` panicked inside the command — the same defect measured on
-/// the cloud door (`POST /api/v1/sales`, qty 0 → panic at foundation/src/cart.rs:96).
+/// the cloud door (`POST /api/v1/sales`, qty 0 → panic at foundation/src/cart.rs:106,
+/// the same assertion moved by a later upstream guard).
 #[test]
 fn build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking() {
     for qty in [0_i64, -2] {
