@@ -7605,3 +7605,15 @@ written total: re-importing 62 sales printed "62 records written" with zero rows
 now returns `ImportSummary { records_written, sales_skipped }`; the skip branch counts and continues, and the
 post-commit stderr names the skipped sales. Test `kasirpkg_import_counts_a_skipped_existing_sale_as_skipped_not_written`;
 CLI lib 215. Commit `f2bc4d924`.
+
+## 2026-12-23 — round 88: the counter ran before anyone asked whether the document existed
+
+`FISCAL-CLAIM-BURNS-NUMBER-ON-MISSING-SALE-01` + `FISCAL-CLAIM-OVERWRITES-STATUTORY-NUMBER-01`.
+The sequence increment was the first write and the sale stamp the second, unchecked — so a
+missing sale burned an ordinal, and a second claim replaced a number already printed. The claim
+now reads the sale first: missing is `NotFound`, an existing number is returned unchanged, and
+the stamp is `IS NULL`-guarded. Red before: `Ok` and `0002`; green after: refused and `0001`.
+Commit `7494b6a4b`; core 3852, bridge 1648.
+
+Same shape as the last three rounds (faktur restamp, pengganti status): a sequence or counter
+mutated by a statement that never checked the invariant the number is supposed to certify.

@@ -10137,3 +10137,28 @@ before the completion line. `commands::run` discards the summary with `.map(|_| 
 import `records_written == 1, sales_skipped == 0`; second `records_written == 0, sales_skipped == 1`, still one
 sale row. CLI lib 215 passed; clippy `-D warnings` clean; binary probe: fresh target `62 records written`, second
 run `0 records written` plus the 62-sale skip note.
+
+## `FISCAL-CLAIM-BURNS-NUMBER-ON-MISSING-SALE-01` — a claim consumed an ordinal for a sale that did not exist (FIXED `7494b6a4b`)
+
+`claim_statutory_number_for_sale` incremented `document_number_sequences.current_value` FIRST and
+stamped `sales.statutory_number` afterwards with an unchecked `UPDATE ... WHERE id = ?2`. A claim
+for a missing sale row (stale id, rolled-back create, typo) therefore consumed a statutory
+ordinal and handed it back to a caller with no document to print it on — a permanent gap in a
+sequence whose purpose is to have none.
+
+## `FISCAL-CLAIM-OVERWRITES-STATUTORY-NUMBER-01` — a re-claim replaced a number already printed (FIXED `7494b6a4b`)
+
+The same statement had no guard on an existing number: claiming twice for one sale advanced the
+counter again and REPLACED the sale's statutory number, so the paper copy and the row disagreed
+and the ordinal in between was lost.
+
+Both fixed by consulting the sale before the counter: a missing row is `NotFound`, an existing
+non-empty `statutory_number` is returned as-is (issued once, immutable, counter untouched), and
+the stamp carries `AND statutory_number IS NULL` so a concurrent claim inside the same
+transaction window cannot overwrite it.
+
+Evidence: `a_claim_for_a_missing_sale_does_not_burn_a_number` (series stays at 0, next real
+claim gets `0001`) and `a_second_claim_returns_the_number_already_issued` (returns `0001`, counter
+stays 1) — both red before (`Ok` and `0002`). fiscal family **25 passed**, core **3852 passed**,
+bridge **1648 passed**.
+
