@@ -205,6 +205,10 @@ pub enum ProductAction {
         /// Barcode to assign (omitted: none).
         #[arg(long)]
         barcode: Option<String>,
+        /// Product type: retail (tracks stock), restaurant (menu item), or
+        /// service (no stock). Omitted: retail.
+        #[arg(long)]
+        product_type: Option<String>,
     },
     /// Update an existing product by SKU.
     Update {
@@ -225,6 +229,9 @@ pub enum ProductAction {
         /// New barcode (or empty to clear).
         #[arg(long)]
         barcode: Option<String>,
+        /// Product type: retail, restaurant, or service (omitted: leave alone).
+        #[arg(long)]
+        product_type: Option<String>,
     },
     /// Delete a product by SKU.
     Delete {

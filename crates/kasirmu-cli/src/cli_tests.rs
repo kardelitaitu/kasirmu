@@ -434,3 +434,43 @@ fn export_csv_help_does_not_promise_a_time_window() {
         "the help must not promise a window the command cannot take: {help}"
     );
 }
+
+// ── CLI-PRODUCT-TYPE-01: product create/update accept --product-type.
+#[test]
+fn cli_parse_product_create_and_update_accept_product_type() {
+    let cli = Cli::try_parse_from([
+        "kasir",
+        "product",
+        "create",
+        "RM-1",
+        "Nasi Goreng",
+        "25000",
+        "--product-type",
+        "restaurant",
+    ])
+    .expect("product create must accept --product-type");
+    match cli.command {
+        Some(Command::Product(ProductArgs {
+            action: ProductAction::Create { product_type, .. },
+        })) => assert_eq!(product_type.as_deref(), Some("restaurant")),
+        _ => panic!("expected Product::Create"),
+    }
+
+    let cli = Cli::try_parse_from([
+        "kasir",
+        "product",
+        "update",
+        "RM-1",
+        "Nasi Goreng",
+        "25000",
+        "--product-type",
+        "service",
+    ])
+    .expect("product update must accept --product-type");
+    match cli.command {
+        Some(Command::Product(ProductArgs {
+            action: ProductAction::Update { product_type, .. },
+        })) => assert_eq!(product_type.as_deref(), Some("service")),
+        _ => panic!("expected Product::Update"),
+    }
+}

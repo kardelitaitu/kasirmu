@@ -1,5 +1,6 @@
 use super::user::validate_phc_pin_hash;
 use super::*;
+use kasirmu_core::ProductType;
 use rusqlite::{Connection, params};
 
 fn setup_in_memory_db() -> Connection {
@@ -1084,7 +1085,17 @@ fn product_update_with_omitted_optional_flags_keeps_category_and_barcode() {
         .unwrap();
 
     // Plain edit: name and price only, no category/barcode flags.
-    run_product_update(&store, "SKU-1", "Widget v2", 600, Some("USD"), None, None).unwrap();
+    run_product_update(
+        &store,
+        "SKU-1",
+        "Widget v2",
+        600,
+        Some("USD"),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
 
     let p = store.get_product("SKU-1").unwrap().unwrap();
     assert_eq!(p.product.name, "Widget v2");
@@ -1109,6 +1120,7 @@ fn product_update_with_omitted_optional_flags_keeps_category_and_barcode() {
         Some("USD"),
         Some(""),
         Some(""),
+        None,
     )
     .unwrap();
     let p = store.get_product("SKU-1").unwrap().unwrap();
@@ -1225,7 +1237,7 @@ fn product_update_with_explicit_currency_switches_it() {
 fn product_update_missing_sku_without_optional_flags_still_reports_not_found() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
-    let err = run_product_update(&store, "NOPE", "X", 100, Some("USD"), None, None)
+    let err = run_product_update(&store, "NOPE", "X", 100, Some("USD"), None, None, None)
         .expect_err("an unknown SKU must fail");
     assert!(
         format!("{err:#}").contains("Product not found"),
@@ -1377,6 +1389,7 @@ fn run_product_create_stores_the_given_category_and_barcode() {
         "USD",
         Some("cat-1"),
         Some("BAR-CB"),
+        None,
     )
     .expect("product create with category and barcode must succeed");
 
@@ -1391,12 +1404,134 @@ fn run_product_create_stores_the_given_category_and_barcode() {
     );
 
     // An empty flag value means "leave unset", the same spelling update uses.
-    run_product_create(&store, "SKU-CE", "Tea", 500, "USD", Some(""), Some(""))
-        .expect("empty optional flags must not be rejected");
+    run_product_create(
+        &store,
+        "SKU-CE",
+        "Tea",
+        500,
+        "USD",
+        Some(""),
+        Some(""),
+        None,
+    )
+    .expect("empty optional flags must not be rejected");
     let p = store
         .get_product("SKU-CE")
         .unwrap()
         .expect("product exists");
     assert!(p.product.category_id.is_none());
     assert!(p.product.barcode.is_none());
+}
+
+// ── CLI-PRODUCT-TYPE-01: the CLI had no way to set products.product_type
+//    (`create` always wrote the core default `retail`, `update` passed
+//    `None`), so a restaurant menu item or service created through the CLI
+//    was always a stock-tracking retail product.
+
+#[test]
+fn product_create_stores_the_requested_product_type() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    run_product_create(
+        &store,
+        "RM-CLI",
+        "Nasi Goreng",
+        25000,
+        "IDR",
+        None,
+        None,
+        Some("restaurant"),
+    )
+    .expect("a restaurant product must be creatable");
+
+    let p = store.get_product("RM-CLI").unwrap().unwrap();
+    assert_eq!(
+        p.product.product_type,
+        ProductType::Restaurant,
+        "the requested product type must be stored, not the retail default"
+    );
+
+    // Omitted (or empty) keeps the core default, `retail`.
+    run_product_create(&store, "RT-CLI", "Widget", 1500, "USD", None, None, None).unwrap();
+    let p = store.get_product("RT-CLI").unwrap().unwrap();
+    assert_eq!(p.product.product_type, ProductType::Retail);
+}
+
+#[test]
+fn product_create_refuses_an_unknown_product_type() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    let err = run_product_create(
+        &store,
+        "BAD-TYPE",
+        "Thing",
+        100,
+        "USD",
+        None,
+        None,
+        Some("bogus"),
+    )
+    .expect_err("an unknown product type must be refused, not stored");
+    assert!(
+        format!("{err:#}").contains("retail, restaurant, service"),
+        "the refusal must name the accepted types: {err:#}"
+    );
+    assert!(
+        store.get_product("BAD-TYPE").unwrap().is_none(),
+        "a refused create must write no row"
+    );
+}
+
+#[test]
+fn product_update_changes_and_preserves_the_product_type() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    run_product_create(
+        &store,
+        "RM-1",
+        "Menu Item",
+        15000,
+        "IDR",
+        None,
+        None,
+        Some("restaurant"),
+    )
+    .unwrap();
+
+    // Omitted flag leaves the type alone, like category/barcode/currency.
+    run_product_update(
+        &store,
+        "RM-1",
+        "Menu Item v2",
+        16000,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let p = store.get_product("RM-1").unwrap().unwrap();
+    assert_eq!(
+        p.product.product_type,
+        ProductType::Restaurant,
+        "an omitted --product-type must not reset the type to retail"
+    );
+
+    // Explicit value switches it.
+    run_product_update(
+        &store,
+        "RM-1",
+        "Menu Item v2",
+        16000,
+        None,
+        None,
+        None,
+        Some("service"),
+    )
+    .unwrap();
+    let p = store.get_product("RM-1").unwrap().unwrap();
+    assert_eq!(p.product.product_type, ProductType::Service);
 }
