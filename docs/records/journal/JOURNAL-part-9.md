@@ -8480,3 +8480,15 @@ Added missing API functions in `tax/rates.rs`:
 - `compute_cart_tax` / `compute_cart_tax_for_location` have partial coverage through integration tests but need dedicated unit tests
 - Tax scoping (location/business date) edge cases need additional test coverage
 - The new `set_tax_rate_rounding_mode` and `clear_tax_rate_rounding_mode` functions should be re-exported from `crate::db::tax` for easier access
+
+## 2026-12-24 — round 158: the donut and the planner read gross figures
+
+`CATEGORY-BREAKDOWN-IGNORES-REFUNDS-01` and `INVENTORY-TREND-IGNORES-REFUNDS-01` closed in
+`d60255c46`, completing the refund-netting sweep of `db/reports/`: revenue, shift (REP-08), menu
+engineering, top products, category and inventory trend now all subtract returned units, while
+`sale_count` remains a count of sales.
+
+Process: two commits this round were blocked by the shared tree being unbuildable — a concurrent lane's
+untracked `sales_tax_tests.rs`, then its `sync_auth_tests.rs`, then a rename in `db/tax.rs`. I polled
+`cargo check -p kasirmu-core --all-targets` rather than bypassing the hook, and committed once it
+compiled. The hook is right to refuse; waiting cost minutes, not data.

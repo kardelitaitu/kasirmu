@@ -12366,3 +12366,15 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   in its GROUP BY). `db/payables.rs:176` is the same dead cross-currency summer removed for receivables
   in `27fc648b1` — still uncalled, left as a documented trap for the owner's cleanup.
 
+## 2026-12-24 — two more reports showed revenue the till had given back
+
+- **`CATEGORY-BREAKDOWN-IGNORES-REFUNDS-01`** and **`INVENTORY-TREND-IGNORES-REFUNDS-01`** —
+  **closed** in `d60255c46`. Both summed sale lines gross. The category donut and the emailed
+  category report therefore labelled a 3,000 sale as 3,000 while the revenue card beside it
+  labelled it 2,000 after one return; and the per-day units-sold trend counted returned units as
+  consumed, on the very line the stock planner reads. Both now join `refund_lines` by
+  `sale_line_id` and count the difference — goods value for the category, units for the trend.
+  `sale_count` deliberately stays a count of sales (a refunded sale is still a sale). Pins:
+  integration `category_breakdown_nets_refunded_units`, `inventory_trend_nets_refunded_units`;
+  mutation — gross sums restored — reads 3,000/2,000 and 3/2. Integration reports 4 green.
+
