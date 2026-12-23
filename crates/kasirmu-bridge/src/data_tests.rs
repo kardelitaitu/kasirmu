@@ -3321,3 +3321,26 @@ async fn import_nulls_a_sale_customer_and_line_tax_rate_the_store_lacks() {
         .unwrap();
     assert_eq!(total, 100, "the sale's money is untouched");
 }
+
+/// IMPORT-MONEY-SIGN-01: a package is a file a human can edit, and the products
+/// arm writes the price and the cost RAW. Every other product door refuses a
+/// negative price (`products_crud.rs:382-387`) and a negative cost (`COST-SIGN-01`,
+/// `:400-405`). The cost is what margin reporting reads when a sale line carries no
+/// snapshot, so a package carrying `cost_minor: -100000` makes every unit sold look
+/// fantastically profitable — permanently, because the row is imported.
+#[test]
+fn an_import_refuses_a_negative_price_or_cost() {
+    assert!(check_imported_product_money("SKU-OK", 100, 50).is_ok());
+    let price = check_imported_product_money("SKU-NEG-PRICE", -1, 50)
+        .expect_err("a negative price must be refused");
+    assert!(
+        price.to_string().contains("negative price"),
+        "the refusal must name the price, got: {price}"
+    );
+    let cost = check_imported_product_money("SKU-NEG-COST", 100, -1)
+        .expect_err("a negative cost must be refused");
+    assert!(
+        cost.to_string().contains("negative cost"),
+        "the refusal must name the cost, got: {cost}"
+    );
+}

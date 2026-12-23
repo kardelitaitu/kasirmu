@@ -569,6 +569,31 @@ fn decode_import_row<T: serde::de::DeserializeOwned>(
     })
 }
 
+/// IMPORT-MONEY-SIGN-01: a package is a file a human can edit, and the products
+/// arm writes `price_minor`/`cost_minor` straight from it. Every other product
+/// door refuses a negative price (`products_crud.rs:382-387`) and a negative cost
+/// (`COST-SIGN-01`, `:400-405`). The cost is what margin reporting reads when a
+/// sale line carries no snapshot, so a package with `cost_minor: -100000` makes
+/// every unit sold look fantastically profitable — permanently, because the row
+/// is imported. Refuse the row by name instead.
+fn check_imported_product_money(
+    sku: &str,
+    price_minor: i64,
+    cost_minor: i64,
+) -> Result<(), BridgeError> {
+    if price_minor < 0 {
+        return Err(BridgeError::Invalid(format!(
+            "package product {sku} carries a negative price ({price_minor}); the catalog refuses a negative price"
+        )));
+    }
+    if cost_minor < 0 {
+        return Err(BridgeError::Invalid(format!(
+            "package product {sku} carries a negative cost ({cost_minor}); the catalog refuses a negative cost"
+        )));
+    }
+    Ok(())
+}
+
 /// Import data.
 pub async fn import_data(
     ctx: &BridgeCtx<'_>,
@@ -712,6 +737,7 @@ pub async fn import_data(
             // An older package (or Product::new) carries an empty
             // price_updated_at; the row is being created now, so stamp it with
             // the import time instead of the empty sentinel.
+            check_imported_product_money(&sku_str, product.price.minor_units, product.cost_minor)?;
             let price_updated_at = if product.price_updated_at.is_empty() {
                 now.clone()
             } else {
