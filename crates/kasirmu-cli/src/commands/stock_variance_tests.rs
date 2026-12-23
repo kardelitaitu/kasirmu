@@ -345,3 +345,44 @@ fn validation_errors_surface_instead_of_being_swallowed() {
     // The boundary itself is accepted.
     assert!(run_stock_variance(&conn, &args(0, STOCK_VARIANCE_MAX_ROWS)).is_ok());
 }
+
+// ── (5) the header must not call a consistent pair "divergent" ──────
+
+/// `--min-difference 0` is documented to ALSO report consistent pairs
+/// (difference 0), but the header printed "N divergent (item, location)
+/// pair(s)" for whatever the query returned — so a fully reconciling store
+/// reported "35 divergent" with every DIFF column reading 0. The heading is
+/// the first thing an operator reads; it has to agree with the rows under it.
+#[test]
+fn report_header_counts_consistent_pairs_apart_from_divergent_ones() {
+    let conn = fresh_db();
+    let loc = "loc-main";
+    seed_location(&conn, loc);
+    let divergent = seed_product(&conn, "SV-DIV");
+    seed_movement(&conn, &divergent, loc, 3);
+    seed_summary(&conn, &divergent, loc, 7);
+    let consistent = seed_product(&conn, "SV-SAME");
+    seed_movement(&conn, &consistent, loc, 3);
+    seed_summary(&conn, &consistent, loc, 3);
+
+    let rows = Store::new(&conn).stock_variance_report(0, 50).unwrap();
+    assert_eq!(rows.len(), 2, "threshold 0 includes both pairs");
+
+    let header = format_report_header(&rows, 0);
+    assert!(
+        header.contains("1 divergent"),
+        "the header must count only the pair whose difference is non-zero: {header}"
+    );
+    assert!(
+        header.contains("1 consistent"),
+        "and name the consistent pair instead of calling it divergent: {header}"
+    );
+
+    // With the default threshold no consistent row is in the slice, so the
+    // header counts only what the query returned.
+    let rows = Store::new(&conn).stock_variance_report(1, 50).unwrap();
+    assert_eq!(rows.len(), 1);
+    let header = format_report_header(&rows, 1);
+    assert!(header.contains("1 divergent"), "{header}");
+    assert!(!header.contains("consistent"), "{header}");
+}

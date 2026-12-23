@@ -11596,3 +11596,30 @@ carry (store IDs live on the GLOBAL db, `primary_store_id`/`resolve_store_id`), 
 the sink without a signature change that would break every embedder. The audited form is
 `start_with_audit`, which the desktop app already uses.
 
+
+## `CLI-STOCK-VARIANCE-HEADER-01` — the variance header called consistent pairs "divergent" (FIXED 2026-12-23)
+
+**Defect.** `run_stock_variance` printed
+`Stock variance — stock_summary vs stock_movements, {rows.len()} divergent (item, location) pair(s)` for
+whatever the query returned. `--min-difference 0` is documented (clap help) to "also report consistent
+pairs (difference 0)", and the core report's filter is `>= threshold`, so at `0` the query returns every
+pair with movement history. Measured on a clean seed-demo store: `stock-variance --min-difference 0` →
+`35 divergent (item, location) pair(s)` while every `DIFF` column read `0`. The first line an operator
+reads said the store had 35 stock discrepancies when it had none.
+
+**Fix.** New pure `format_report_header(rows, min_difference)` in
+`crates/kasirmu-cli/src/commands/stock_variance.rs` counts divergent (non-zero difference) and
+consistent (zero difference) rows separately: with no consistent rows the wording is unchanged; when
+consistent rows are present it prints `N divergent and M consistent (item, location) pair(s) at
+--min-difference X, ordered by absolute difference`. The threshold is passed to the header so the line
+names the setting that admitted the consistent rows.
+
+**Proof.** Test `report_header_counts_consistent_pairs_apart_from_divergent_ones`
+(`crates/kasirmu-cli/src/commands/stock_variance_tests.rs`): one divergent pair (3 vs 7) and one
+consistent pair (3 vs 3); at threshold 0 the header must say `1 divergent` and `1 consistent`, at
+threshold 1 it says `1 divergent` and no `consistent`. Binary probes: clean store `--min-difference 0` →
+`0 divergent and 35 consistent`; one corrupted summary → `1 divergent and 34 consistent`; default
+threshold with a real divergence → `1 divergent`; default threshold clean → unchanged "No stock
+variance" line. `cargo test -p kasirmu-cli --lib` → **241 passed**; fmt + clippy `-D warnings` clean.
+
+**Commit:** `fix(cli): stop calling consistent stock pairs divergent in the variance header`.

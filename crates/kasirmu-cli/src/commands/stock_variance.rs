@@ -125,6 +125,30 @@ pub(crate) fn format_variance_rows(rows: &[StockVarianceRow]) -> Vec<String> {
     lines
 }
 
+/// The line printed above the report table.
+///
+/// CLI-STOCK-VARIANCE-HEADER-01: the header called EVERY returned row
+/// "divergent", but `--min-difference 0` is documented to also return
+/// consistent pairs (difference 0). A reconciling store therefore printed
+/// "35 divergent (item, location) pair(s)" with every DIFF column reading 0 —
+/// the first line an operator reads contradicted the table under it. Count
+/// divergent (non-zero difference) and consistent (zero difference) rows
+/// separately, and only add the consistent clause when such rows are present
+/// (at the default threshold 1 none are, so the wording is unchanged there).
+pub(crate) fn format_report_header(rows: &[StockVarianceRow], min_difference: i64) -> String {
+    let divergent = rows.iter().filter(|r| r.difference != 0).count();
+    let consistent = rows.len() - divergent;
+    if consistent == 0 {
+        format!(
+            "Stock variance — stock_summary vs stock_movements, {divergent} divergent (item, location) pair(s), ordered by absolute difference:"
+        )
+    } else {
+        format!(
+            "Stock variance — stock_summary vs stock_movements, {divergent} divergent and {consistent} consistent (item, location) pair(s) at --min-difference {min_difference}, ordered by absolute difference:"
+        )
+    }
+}
+
 /// The line that keeps a capped report honest, or `None` when it was not capped.
 ///
 /// A truncated list the operator cannot detect reads as "this is everything",
@@ -167,10 +191,7 @@ pub(crate) fn run_stock_variance(conn: &Connection, args: &StockVarianceArgs) ->
         return Ok(());
     }
 
-    println!(
-        "Stock variance — stock_summary vs stock_movements, {} divergent (item, location) pair(s), ordered by absolute difference:",
-        rows.len()
-    );
+    println!("{}", format_report_header(&rows, args.min_difference));
     for line in format_variance_rows(&rows) {
         println!("{line}");
     }

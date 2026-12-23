@@ -8022,3 +8022,11 @@ the sink prefers it. api 405, local-api 29, `100d7408b`.
 
 `LOCAL-API-UNAUDITED-START-01` recorded as a documented limit: the bare `start` entry point installs no
 sink (it has no store id to attribute a row to), and the module doc no longer claims otherwise.
+
+## 2026-12-23 — round 24: the variance header that cried wolf
+
+`CLI-STOCK-VARIANCE-HEADER-01`. `stock-variance --min-difference 0` returned every pair with movement
+history and the header called all of them "divergent", so a fully reconciling store printed "35
+divergent" with every DIFF column at 0. The header now counts divergent and consistent pairs
+separately through `format_report_header` and names the threshold when consistent rows are present.
+RED→GREEN test in `stock_variance_tests.rs`; CLI lib 241 passed; binary probes clean.
