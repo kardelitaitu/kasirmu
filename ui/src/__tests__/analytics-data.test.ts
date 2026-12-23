@@ -171,8 +171,22 @@ describe('rangeForGranularity — store-timezone anchoring (REP-03)', () => {
     });
   });
 
-  it('IANA names and garbage anchor to UTC, never the device zone', () => {
-    const iana = rangeForGranularity('daily', '', '', 'Asia/Jakarta');
+  it('an ADR #48 preset anchors on the STORE day, not the UTC day', () => {
+    // PRESET-OFFSET-UNRESOLVED-01: the clock is fixed at 2026-08-31T18:30Z, so a
+    // Jakarta store is already on 2026-09-01 while UTC is still on the 31st. The
+    // regional card writes this exact name, and the backend's report buckets
+    // resolve it to +07:00, so a UTC-anchored window here labelled one day behind
+    // the figures it fetched.
+    const jakarta = rangeForGranularity('daily', '', '', 'Asia/Jakarta');
+    expect(jakarta.to).toBe('2026-09-01');
+    expect(rangeForGranularity('daily', '', '', 'Asia/Makassar').to).toBe('2026-09-01');
+    expect(rangeForGranularity('daily', '', '', 'Asia/Jayapura').to).toBe('2026-09-01');
+    // Same instant, same rule as the fixed-offset spelling it resolves to.
+    expect(jakarta).toEqual(rangeForGranularity('daily', '', '', '+07:00'));
+  });
+
+  it('an IANA name outside the presets and garbage anchor to UTC, never the device zone', () => {
+    const iana = rangeForGranularity('daily', '', '', 'Europe/Amsterdam');
     const junk = rangeForGranularity('daily', '', '', 'nonsense');
     expect(iana.to).toBe('2026-08-31');
     expect(junk.to).toBe('2026-08-31');
@@ -195,9 +209,26 @@ describe('rangeForGranularity — store-timezone anchoring (REP-03)', () => {
     expect(storeOffsetMs('+07:00')).toBe(7 * 3_600_000);
     expect(storeOffsetMs('-05:30')).toBe(-19_800_000);
     expect(storeOffsetMs('UTC')).toBe(0);
-    expect(storeOffsetMs('Asia/Jakarta')).toBe(0);
     expect(storeOffsetMs('+99:00')).toBe(0);
     expect(storeOffsetMs(null)).toBe(0);
+  });
+
+  it('resolves ADR #48\'s three IANA presets to their statutory offsets', () => {
+    // PRESET-OFFSET-UNRESOLVED-01: the regional card can only WRITE these three
+    // names, and the backend resolves them (`parse_utc_offset` ->
+    // `offset_for_zone`), so treating them as UTC anchored the UI one day behind
+    // the report it labels for seven/nine hours a day.
+    expect(storeOffsetMs('Asia/Jakarta')).toBe(7 * 3_600_000);
+    expect(storeOffsetMs('Asia/Makassar')).toBe(8 * 3_600_000);
+    expect(storeOffsetMs('Asia/Jayapura')).toBe(9 * 3_600_000);
+  });
+
+  it('still refuses a DST-bearing IANA name it cannot resolve safely', () => {
+    // The limitation is narrower than it was, not gone: only the three DST-free
+    // presets are resolved, and core refuses to store anything else, so this is
+    // the documented floor rather than a value a writer could produce.
+    expect(storeOffsetMs('Europe/Amsterdam')).toBe(0);
+    expect(storeOffsetMs('Asia/Tokyo')).toBe(0);
   });
 });
 

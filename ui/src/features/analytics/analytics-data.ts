@@ -89,15 +89,46 @@ export interface AnalyticsQuery {
 // ── Date-range helper ───────────────────────────────────────────────
 
 /**
+ * ADR #48's three Indonesian presets as their FIXED statutory offsets.
+ *
+ * The regional card can only WRITE these three IANA names
+ * (`REGIONAL_TIMEZONE_PRESETS`) or the legacy `UTC` sentinel — core rejects
+ * anything else — so resolving exactly these three client-side cannot disagree
+ * with a value the writer could store. They carry no DST rule (Indonesia keeps
+ * one offset per zone all year), which is why resolving them is safe while an
+ * arbitrary IANA name is not; see [`storeOffsetMs`].
+ */
+const ADR48_PRESET_OFFSET_MS: ReadonlyMap<string, number> = new Map([
+  ['Asia/Jakarta', 7 * 3_600_000],
+  ['Asia/Makassar', 8 * 3_600_000],
+  ['Asia/Jayapura', 9 * 3_600_000],
+]);
+
+/**
  * Parse the store-timezone contract (REP-03, mirrored in Rust at
- * `db/reports.rs::parse_utc_offset`): a fixed UTC offset `'+HH:MM'` /
- * `'-HH:MM'` → milliseconds; `'UTC'`, IANA names, and anything else
- * unparseable → 0. IANA names are deliberately NOT interpreted — the
- * report buckets are fixed-offset too, so the UI must agree with the
- * backend rather than resolve a possibly-different DST rule client-side.
+ * `crates/kasirmu-core/src/db/reports/datetime.rs:43` `parse_utc_offset`):
+ *
+ * - a fixed UTC offset `'+HH:MM'` / `'-HH:MM'` → milliseconds;
+ * - ADR #48's three IANA presets → their fixed offsets (see
+ *   [`ADR48_PRESET_OFFSET_MS`]). The backend resolves those names too
+ *   (`is_known_zone` + `offset_for_zone`), so the report buckets are NOT
+ *   fixed-offset-only — this function used to treat every preset as UTC while
+ *   the backend filed the same sale on the next day, which is the header/body
+ *   disagreement REP-03 exists to prevent. The Indonesian presets are the only
+ *   IANA names the write contract admits, which bounds the table;
+ * - `'UTC'` and anything else unparseable → 0.
+ *
+ * IANA names OUTSIDE the preset list stay uninterpreted on purpose: resolving a
+ * DST-bearing zone client-side would have to agree with the backend's rule for
+ * every instant, and a wrong DST guess silently moves a day boundary. `0` is
+ * the documented fallback (the schema default is `'UTC'`), and core refuses to
+ * store those names, so this is a floor rather than a lost value.
  */
 export function storeOffsetMs(tz: string | null | undefined): number {
-  const m = /^([+-])(\d{2}):(\d{2})$/.exec(tz ?? '');
+  const value = tz ?? '';
+  const preset = ADR48_PRESET_OFFSET_MS.get(value);
+  if (preset !== undefined) return preset;
+  const m = /^([+-])(\d{2}):(\d{2})$/.exec(value);
   if (!m) return 0;
   const hh = Number(m[2]);
   const mm = Number(m[3]);
@@ -120,9 +151,9 @@ export function storeOffsetMs(tz: string | null | undefined): number {
  * crates/kasirmu-core/migrations/20260813_init.sql:803 and the generated
  * 20260813_init.pg.sql:199. Because the column is NOT NULL, a persisted store
  * always has a zone; null here means the profile is still loading or the fetch
- * failed. storeOffsetMs() parses only fixed ±HH:MM offsets and returns 0 for
- * anything else, so 'UTC' resolves to offset 0 — the correct value, reached the
- * same way the backend reaches it.
+ * failed. storeOffsetMs() resolves ±HH:MM offsets and the three ADR #48 presets,
+ * and returns 0 for anything else, so 'UTC' resolves to offset 0 — the correct
+ * value, reached the same way the backend reaches it.
  */
 export const FALLBACK_STORE_TZ = 'UTC';
 

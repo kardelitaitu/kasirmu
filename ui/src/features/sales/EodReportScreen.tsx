@@ -140,9 +140,10 @@ export const EOD_TAG_KEYS = {
  *
  * Converting the instant to the store's day is the same two-step isoToday uses
  * -- shift by the offset, then read the calendar on UTC -- so the filter cannot
- * disagree with the report it sits under. storeOffsetMs returns 0 for anything
- * that is not a fixed +-HH:MM offset, including FALLBACK_STORE_TZ ('UTC'), which
- * is the correct value for it.
+ * disagree with the report it sits under. storeOffsetMs resolves a fixed
+ * +-HH:MM offset and ADR #48's three IANA presets (the names the regional card
+ * can write, which the backend also resolves), and returns 0 for anything else
+ * including FALLBACK_STORE_TZ ('UTC') — the correct value for it.
  *
  * Exported so the test asserts against this function's own contract rather than
  * a second copy of the comparison.
