@@ -8079,3 +8079,11 @@ sales into a 203 MB database with no bound. Added `SEED_DEMO_MAX_DAYS = 3650` an
 `validate_seed_days`, shared by the pre-open guard and `run_seed_demo`; clap help says `1..=3650`.
 RED→GREEN tests in `seed_demo_tests.rs` and `commands_tests.rs`; CLI lib 244 passed; fmt + clippy
 clean; binary probes clean.
+
+## 2026-12-23 — round 128: the guard the suite would not allow
+
+`LOYALTY-POINTS-CROSS-CURRENCY-01`. A loyalty point has no currency while its value is one minor unit of
+the redeeming sale, so IDR-earned points redeem as USD minor units. Wrote the refusal, saw
+`redeem_points_note_uses_sale_currency_exponent` fail because it earns USD and redeems IDR ON PURPOSE,
+and reverted the guard: an existing pin says this path is intended, so it is the owner's call, not mine.
+Recorded with that test as the evidence. Also cleared the shell command layer of float money conversion.

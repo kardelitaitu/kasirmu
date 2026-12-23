@@ -11763,3 +11763,32 @@ plus `seed_demo_with_an_overflowing_days_window_refuses_before_opening_a_databas
 `--days 4000000000` → exit 1 with the message and an empty `/tmp/r25`; `--days 3650` completes with
 120,050 sales spanning 2016-12-26..2026-12-23; `--days 0` still refuses. `cargo test -p kasirmu-cli
 --lib` → **244 passed**; fmt + clippy `--all-targets -- -D warnings` clean.
+
+## `LOYALTY-POINTS-CROSS-CURRENCY-01` — OPEN: a point has no currency (found round 128, guard reverted)
+
+`loyalty_accounts` (`20260813_init.sql:300-308`) has no currency column, and
+`POINTS_TO_MINOR_RATIO = 1` (`crates/kasirmu-core/src/db/loyalty.rs:25`) makes one point worth one
+MINOR UNIT of whichever sale redeems it. Points earned on a sale in another currency therefore convert
+at a rate nobody chose: 1,000,000 points earned on an IDR sale (IDR 1,000,000) redeem on a USD sale as
+a USD 10,000 discount; the guard that exists compares them anyway
+(`loyalty.rs:529-533`, `discount_minor > sale_total_minor`). Earning is proportional to spent minor
+units, so the two currencies' points are not even commensurate.
+
+I implemented a refusal — "points earned on a {currency} sale cannot be redeemed against a
+{sale_currency} sale" — ran it, and the suite rejected it: `redeem_points_note_uses_sale_currency_exponent`
+(`loyalty.rs` unit tests, `loyalty_tests.rs:187-217`) EARNS on a USD sale and REDEEMS on an IDR sale on
+purpose, to pin that the ledger note formats with the SALE's exponent. Cross-currency redemption is
+therefore an exercised, pinned path, and refusing it is a product decision, not a bug fix — so the
+guard and its test were reverted and nothing was committed.
+
+Repair options, all needing the owner: a points-currency column (migration) and a conversion at
+redemption; or denomination of points in the store currency with a refusal on mismatch (would change
+the pinned test); or an explicit exchange rate per redemption.
+
+## Checked and cleared (round 128)
+
+No float money conversion exists in either shell's command layer: a search for `* 100.0`, `/ 100.0`,
+`round() as i64` and `as i64` across `apps/desktop-tauri/src/commands` and
+`apps/mobile-tauri/src/commands` returns only time/duration and progress-percentage arithmetic — every
+money figure crosses the IPC boundary as integer minor units.
+
