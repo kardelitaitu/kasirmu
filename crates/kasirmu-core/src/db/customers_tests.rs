@@ -643,12 +643,12 @@ fn every_customer_read_door_projects_the_same_fields() {
         assert_eq!(got.id, created.id, "{door}: id");
         assert_eq!(got.name, "Dewi Lestari", "{door}: name");
         assert_eq!(
-            got.email.as_ref().map(|e| e.as_str()),
+            got.email.as_ref().map(Email::as_str),
             Some("dewi@example.com"),
             "{door}: email"
         );
         assert_eq!(
-            got.phone.as_ref().map(|p| p.as_str()),
+            got.phone.as_ref().map(Phone::as_str),
             Some("+62 812 3456 7890"),
             "{door}: phone"
         );
