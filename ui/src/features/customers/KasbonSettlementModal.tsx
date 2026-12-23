@@ -390,11 +390,16 @@ export default function KasbonSettlementModal({
                       <span>Amount</span>
                     </Localized>
                   </label>
+                  {/* KASBON-AMOUNT-GROUPING-01: `type="number"` REFUSES the grouped form
+                      ("3.000.000" leaves the field empty), so the parser that reads grouping
+                      could never be reached by an operator typing what the debt slip says.
+                      `inputMode="decimal"` keeps the numeric keypad on tablets; validation is
+                      `parseMoneyInput`'s job and refusal is silent-by-design (no submit). */}
                   <input
                     id="kasbon-pay-amount"
-                    type="number"
-                    step="any"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
                     required
                     className="kasbon-input"
                     value={paymentAmountMajor}
