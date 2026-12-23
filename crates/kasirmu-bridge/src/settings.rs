@@ -773,6 +773,26 @@ pub fn settle_credit_in_tx(
         )));
     }
 
+    // AR-SETTLE-AFTER-WRITEOFF-01: a written-off receivable has left the AR book,
+    // so the open-receivable guard above no longer fires — yet this stamp would
+    // free the ceiling the uncollected credit sale consumed. Forgiving a debt is
+    // not collecting it: refuse, and name the receivable.
+    let written_off: Option<String> = tx
+        .query_row(
+            "SELECT id FROM receivables
+              WHERE sale_id = ?1 AND status = 'written_off'
+              LIMIT 1",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(receivable_id) = written_off {
+        return Err(BridgeError::Invalid(format!(
+            "sale '{sale_id}' was written off as receivable '{receivable_id}'; a forgiven debt \
+             must not restore credit headroom"
+        )));
+    }
+
     let now = chrono::Utc::now().to_rfc3339();
     tx.execute(
         "UPDATE payments SET settled_at = ?1

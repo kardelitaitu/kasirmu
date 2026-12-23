@@ -2842,3 +2842,53 @@ async fn settle_credit_refuses_a_sale_tracked_by_an_open_receivable() {
         "a refused settlement must not have stamped the tender row"
     );
 }
+
+/// AR-SETTLE-AFTER-WRITEOFF-01: `settle_credit_in_tx` refuses a sale tracked by an
+/// OPEN receivable (CREDIT-SETTLE-BYPASSES-RECEIVABLES-01) but not one the book has
+/// already WRITTEN OFF. Forgiving the debt drops it from the AR ageing
+/// (`db/receivables.rs:530` counts open/partial only) while the credit tender is
+/// still unsettled — so settling it afterwards frees ceiling headroom that the
+/// uncollected credit sale legitimately consumed. A forgiven debt must not restore
+/// the limit.
+#[tokio::test]
+async fn settle_credit_refuses_a_sale_whose_receivable_was_written_off() {
+    let (bridge, sale_id) = credit_settlement_fixture("s-woff", "credit");
+    {
+        let conn = bridge.db_manager().open_store("default").unwrap();
+        let conn = conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO customers (id, name, created_at, updated_at)
+               VALUES ('cust-w', 'Write-off Customer', '2026-01-01', '2026-01-01');
+             INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                      amount_minor, paid_minor, currency, status)
+               VALUES ('recv-w', 'default', 'cust-w', 's-woff', 'pos', 'KASBON-W',
+                       25000, 0, 'IDR', 'written_off');",
+        )
+        .expect("seeding the written-off receivable");
+    }
+
+    let err = settle_credit_scoped(&bridge.ctx(), "tok", &sale_id)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("written off"),
+        "the refusal must say the debt was written off, got: {err}"
+    );
+
+    let settled: Option<String> = bridge
+        .db_manager()
+        .open_store("default")
+        .unwrap()
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE sale_id = ?1 AND method = 'credit'",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        settled.is_none(),
+        "a refused settlement must not have stamped the tender row"
+    );
+}
