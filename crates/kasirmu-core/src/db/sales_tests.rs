@@ -6311,3 +6311,53 @@ fn complete_sale_with_resolved_shortfalls_in_locations_still_refuses_when_the_ro
         "the refused retry must roll the whole transaction back"
     );
 }
+
+/// `held_carts` stores the header a waiter quotes and the till reads, and it has no
+/// CHECK on any of its money/quantity columns (`20260813_init.sql:159-165`). Every
+/// value came straight off the IPC payload: the bridge forwards `args.total_minor`,
+/// `args.item_count` and `&args.currency` unchanged
+/// (`crates/kasirmu-bridge/src/pos/hold_orders.rs:150-157`), and the bridge's own
+/// refund comment says as much ("`hold_cart` … still trust caller money").
+///
+/// A parked order is a real queue entry — the retail screen lists it with its total
+/// — so a negative total or an unparseable currency becomes a wrong figure the shop
+/// acts on, not an inert row. (A negative line total would be refused at checkout,
+/// but this row is the promise, not the sale.)
+#[test]
+fn hold_cart_refuses_a_negative_header_or_a_bad_currency() {
+    let conn = crate::migrations::fresh_db();
+    let s = crate::db::Store::new(&conn);
+
+    let err = s
+        .hold_cart("Parked", "[]", 1, -500, "USD", "hold", None, None)
+        .expect_err("a negative held total must be refused");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "total_minor"),
+        other => panic!("total: expected Validation{{field: total_minor}}, got {other:?}"),
+    }
+
+    let err = s
+        .hold_cart("Parked", "[]", -2, 500, "USD", "hold", None, None)
+        .expect_err("a negative item count must be refused");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "item_count"),
+        other => panic!("count: expected Validation{{field: item_count}}, got {other:?}"),
+    }
+
+    let err = s
+        .hold_cart("Parked", "[]", 1, 500, "not-a-currency", "hold", None, None)
+        .expect_err("an unparseable currency must be refused");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "currency"),
+        other => panic!("currency: expected Validation{{field: currency}}, got {other:?}"),
+    }
+
+    // Nothing landed: a refused hold must not leave a row in the queue.
+    assert!(s.list_held_carts().unwrap().is_empty());
+
+    // The happy path still works, and a free-form bill_type stays legal — the
+    // retail/restaurant screens park orders as "takeaway"/"dine_in" today.
+    s.hold_cart("Parked", "[]", 1, 500, "USD", "dine_in", None, None)
+        .expect("a well-formed hold is accepted");
+    assert_eq!(s.list_held_carts().unwrap().len(), 1);
+}
