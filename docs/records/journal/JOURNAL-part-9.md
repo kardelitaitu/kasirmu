@@ -8146,3 +8146,16 @@ Excluded written-off sales from the outstanding query (without pretending the de
 `update-status <id> Completed` was refused as an invalid status. `sale_status_word` now prints
 `as_stored_str()` on all three text surfaces, and the parser lowercases plus keeps the `done` alias.
 CLI 248 passed; `CLI-SALE-STATUS-SPELLINGS-01`.
+
+## 2026-12-24 — round 135: three doors, three ideas of "settled"
+
+The bridge money audit found one of each. `CREDIT-SETTLE-BYPASSES-RECEIVABLES-01` fixed: settling a
+credit sale stamped the tender row the ceiling reads (freeing the limit) while the receivables book kept
+the debt — the third divergent definition after rounds 131 and 134. It now refuses and names the
+receivable. Bridge 1659, `f8bae4c09`.
+
+Recorded OPEN from the same audit: `POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01` (add-to-cart takes the
+client price under SALES_PROCESS; only the edit path demands SALES_OVERRIDE_PRICE, so a cashier can sell
+for 1 minor unit), `RECEIVABLES-SUMMARY-HARDCODES-IDR-01` (single MoneyDto over a currency-blind SUM),
+and `CURRENCY-DOORS-WITHOUT-A-SESSION-01` (global set_default_currency / exchange-rate doors take no
+token while their scoped twins require SETTINGS_EDIT).
