@@ -11925,7 +11925,7 @@ Fix: settling refuses when the sale is tracked by an open/partial receivable and
 has one settlement path. Red: `settle_credit_refuses_a_sale_tracked_by_an_open_receivable` (the door
 answered `Ok` and stamped the row).
 
-### `POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01` — OPEN (high)
+### `POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01` — FIXED `0630cd906` (was HIGH)
 
 `add_line_scoped` (`pos/cart.rs:245,264`) turns the client's `unit_price_minor` into the line price
 under `SALES_PROCESS` only, while the dedicated edit path demands `SALES_OVERRIDE_PRICE`
@@ -11968,3 +11968,19 @@ lowercases its argument (so `Completed`/`COMPLETED` work) and keeps the historic
 Test `run_sale_status_display_is_canonical_and_parsing_accepts_any_case`. Verified CLI lib 248 passed;
 clippy clean; binary probe `sale list` shows `completed`, `sale get` shows `Status: completed`, and
 `sale update-status <id> Completed` parses (refused only by the terminal-state transition rule).
+
+#### The price-override fix (round 136)
+
+`add_line_scoped` now resolves the SKU's catalog price (variant price first, then the
+product's) and requires `SALES_OVERRIDE_PRICE` when the requested unit price differs in amount
+OR currency; a line at the catalog price needs nothing extra, and an unknown SKU keeps the
+legacy behaviour. A negative price is refused by name. The resolver is
+`catalog_unit_price` in `crates/kasirmu-bridge/src/pos/cart.rs`.
+
+Proof: `staff_cannot_add_a_line_below_the_catalog_price` — a `role-staff` cashier (SALES_PROCESS
+only) adds at 1000 (catalog) fine, and at 1 is refused with `PermissionDenied`. Mutation check:
+with the guard short-circuited the same call returned
+`AddLineResult { line_total: Some(Money { minor_units: 1, … }) }` — the one-minor-unit sale the
+audit predicted. Verified: bridge **1660** (no existing add-line test regressed; they price at
+catalog or hold the override role).
+

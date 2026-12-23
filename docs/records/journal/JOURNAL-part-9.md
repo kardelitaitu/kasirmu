@@ -8159,3 +8159,11 @@ client price under SALES_PROCESS; only the edit path demands SALES_OVERRIDE_PRIC
 for 1 minor unit), `RECEIVABLES-SUMMARY-HARDCODES-IDR-01` (single MoneyDto over a currency-blind SUM),
 and `CURRENCY-DOORS-WITHOUT-A-SESSION-01` (global set_default_currency / exchange-rate doors take no
 token while their scoped twins require SETTINGS_EDIT).
+
+## 2026-12-24 — round 136: the one-rupiah sale
+
+`POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01`. Add-to-cart accepted a client price under SALES_PROCESS
+while the edit path demanded SALES_OVERRIDE_PRICE, and nothing downstream re-checked the catalog. The
+add door now compares the requested price with the resolved catalog price (variant first) and asks for
+the override privilege on any difference; unknown SKUs keep the legacy path. Mutation showed the
+unguarded door selling a 1000-cent item for one minor unit. Bridge 1660, `0630cd906`.
