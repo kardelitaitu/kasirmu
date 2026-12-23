@@ -8353,3 +8353,20 @@ Recorded as a new register entry and decision-queue row #11 with two options: gr
 for the freeze window; one row, reversible, re-accepts the known bypass), or build the bundle
 command (the clean repair, post-freeze). No code changed: choosing between "bypass" and "checkout
 refuses work" is an owner call, not a lane's.
+
+## 2026-12-24 — round 152: a refund of a draft cart minted stock
+
+`REFUND-MINTS-STOCK-FOR-AN-UNCOMPLETED-SALE-01` closed in `b5185cbb9`. `create_refund` never read
+`sales.status`; the over-refund guard bounds value, not state. An `active` cart could be refunded —
+stock credited where none had left, a payout recorded for money never taken. Guard now admits `pending`
+and `completed` only, and the pending pin matters as much as the refusal: the first draft refused
+`pending` too and the KDS suite caught it (189 tests, refunds of in-service tables).
+
+## 2026-12-24 — round 34: the export that looked like a failure
+
+`CLI-EXPORT-CSV-EMPTY-HEADER-01`. On a store with no completed sales today, both `export-csv` kinds
+wrote zero bytes to stdout: `csv::Writer::serialize` emits the header with its first record, and there
+was none. An empty-but-valid report was indistinguishable from a truncated or failed export. The
+renderer now writes the header line itself when a report has no rows (naming the columns from
+one constant per report), leaving row-bearing output unchanged. New test
+`run_export_csv_emits_the_header_even_with_no_rows`; CLI lib 251 passed.

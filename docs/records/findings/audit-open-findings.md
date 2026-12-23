@@ -12231,3 +12231,29 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   customer gets back. Reverted; refund suite 91 green. A header BELOW Σ lines was not observed in any
   production path (the bridge folds it), so no narrower guard was added rather than one that guesses.
 
+## 2026-12-24 — a refund could be issued against a cart nobody had paid for
+
+- **`REFUND-MINTS-STOCK-FOR-AN-UNCOMPLETED-SALE-01`** — **closed** in `b5185cbb9`. `create_refund`
+  read the sale's total, currency, customer, base total and tenant, but never its `status`. The
+  over-refund guard below it bounds VALUE and cannot tell a finalized sale from a draft, so an
+  `active` sale could be refunded: stock was credited back into locations that had never given it up
+  (phantom inventory) and a payout was recorded for money nobody had paid. Every other money door in
+  the crate refuses a non-finalized sale. The guard now admits exactly what reaches the store floor —
+  `pending` (checkout writes this; stock already deducted, KDS tickets raised) and `completed`
+  (post-`finalize_sale`) — and refuses everything else, `active` above all. Pinned both directions:
+  `a_refund_of_an_uncompleted_sale_is_refused` (red before: `unwrap_err()` on `Ok(())`) and
+  `a_pending_sale_is_still_refundable` (so nobody tightens the guard to `completed` alone and breaks
+  refunds of tables still being served — the KDS suites refund pending sales by design). Refund suite
+  **93** green, KDS suite **189** green.
+
+
+## 2026-12-24 — export-csv on an empty report wrote zero bytes
+
+- **`CLI-EXPORT-CSV-EMPTY-HEADER-01` — FIXED (round 34).** `export-csv daily-summary` and
+  `export-csv sales-by-hour` wrote 0 bytes to stdout when the report had no rows, because
+  `csv::Writer::serialize` only emits the header when it sees its first record. A consumer could not
+  tell an empty-but-valid report from a failed or truncated export — both are an empty stream, and
+  the UI's own `downloadCsv` always writes the header even with zero rows. `render_export_csv` now
+  writes the header line (`DAILY_SUMMARY_HEADER` / `SALES_BY_HOUR_HEADER`) when there are no rows;
+  row-bearing reports are unchanged. Test `run_export_csv_emits_the_header_even_with_no_rows`; CLI lib
+  251 passed.
