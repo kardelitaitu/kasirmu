@@ -2472,7 +2472,12 @@
           "test workspace flake receipt (junit)"
         ]
       },
-      "_note": "Added 2026-11-08: the step grades the nextest JUnit report for bought-back flakes (verify-pg-tests-ran.py --nextest-junit) and had no row -- invisible to verify-gate-completeness.py because STEP_RE anchored at column 0 while the step sits inside the nextest branch, and prefix-hidden in verify-ci-docs-drift.py behind the 'test workspace' needle: the exact omission shape these checks exist to close. Local-runner-only by design: the cargo-test fallback emits no JUnit report, so the step cannot run there; the checker's own proof is the pg-receipt-selftest row."
+            "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "cargo-nextest",
+        "steps": ["Check Nextest flake receipt"]
+      },
+"_note": "Added 2026-11-08: the step grades the nextest JUnit report for bought-back flakes (verify-pg-tests-ran.py --nextest-junit) and had no row -- invisible to verify. UPDATE 2026-12-23 (development-goal round 108): the ci block was MISSING, not the coverage -- dev-ci.yml#cargo-nextest has run the step named Check Nextest flake receipt on every Rust-touching PR since the row was written, so the manifest understated enforcement for six weeks. Same defect class as local-matrix-unlisted-gates: a live CI step with no ci block reads as local-only coverage.-gate-completeness.py because STEP_RE anchored at column 0 while the step sits inside the nextest branch, and prefix-hidden in verify-ci-docs-drift.py behind the 'test workspace' needle: the exact omission shape these checks exist to close. Local-runner-only by design: the cargo-test fallback emits no JUnit report, so the step cannot run there; the checker's own proof is the pg-receipt-selftest row."
     },
     {
       "id": "entry-point-guard",
