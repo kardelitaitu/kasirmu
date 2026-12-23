@@ -464,6 +464,191 @@ fn create_service_product_never_gets_inventory_row() {
 
 // ── Product update / delete ─────────────────────────────────
 
+// CLI-PRODUCT-TYPE-SWITCH-STOCK-01: moving a product between a type that
+// tracks finished-goods stock (`retail`) and one that does not
+// (`service`/`restaurant`) rewrote only `products.product_type`. The stock
+// rows stayed behind in both directions:
+//   * retail -> service kept inventory/stock_summary/stock_movements, so
+//     `product get` still printed `Stock: 5` for a service item and a
+//     zero-stock retail product became `stock_qty = Some(0)`, which
+//     `is_in_stock()` turns into "sold out" — a service should be orderable;
+//   * service -> retail left NO authoritative zero-stock row, violating the
+//     rule create_product states ("retail always gets an initial stock row,
+//     even when initial_stock == 0"), so `stock_qty` was None/"no inventory".
+// A retail product that still holds stock must not silently become a
+// non-stock item (its units would be frozen and invisible to deduction).
+
+#[test]
+fn update_product_refuses_to_switch_to_a_non_stock_type_while_holding_stock() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_product(
+        "RETAIL5",
+        "Retail Five",
+        price(1000),
+        None,
+        None,
+        5,
+        Some("retail"),
+    )
+    .unwrap();
+
+    let err = s
+        .update_product(
+            "RETAIL5",
+            "Retail Five",
+            price(1000),
+            None,
+            None,
+            Some("service"),
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "product_type",
+                ..
+            }
+        ),
+        "expected a product_type validation error, got {err:?}"
+    );
+    // Everything is untouched.
+    let p = s.get_product("RETAIL5").unwrap().unwrap();
+    assert_eq!(p.product.product_type, crate::ProductType::Retail);
+    assert_eq!(p.stock_qty, Some(5));
+}
+
+#[test]
+fn update_product_to_a_non_stock_type_clears_zero_stock_rows() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_product(
+        "RETAIL0",
+        "Retail Zero",
+        price(1000),
+        None,
+        None,
+        0,
+        Some("retail"),
+    )
+    .unwrap();
+    // Zero stock (the authoritative initial-stock row from create); the
+    // type switch is allowed.
+    s.update_product(
+        "RETAIL0",
+        "Retail Zero",
+        price(1000),
+        None,
+        None,
+        Some("service"),
+        None,
+    )
+    .unwrap();
+
+    let p = s.get_product("RETAIL0").unwrap().unwrap();
+    assert_eq!(p.product.product_type, crate::ProductType::Service);
+    assert_eq!(
+        p.stock_qty, None,
+        "a service item must not keep a finished-goods stock row"
+    );
+    assert!(
+        p.is_in_stock(),
+        "an untracked product with no stock row is orderable by default — a          leftover stock_summary 0 read as sold out"
+    );
+    let item_id = &p.product.id;
+    assert_eq!(
+        s.stock_variance_report(1, 50).unwrap().len(),
+        0,
+        "no ledger rows may outlive the stock tracking"
+    );
+    let movements: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id = ?1",
+            rusqlite::params![item_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(movements, 0);
+    let summary: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_summary WHERE item_id = ?1",
+            rusqlite::params![item_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(summary, 0);
+    let archive: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements_archive WHERE item_id = ?1",
+            rusqlite::params![item_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        archive, 1,
+        "the initial-stock movement belongs in the archive"
+    );
+}
+
+#[test]
+fn update_product_to_retail_creates_the_authoritative_zero_stock_row() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_product(
+        "SVC1",
+        "Haircut",
+        price(50000),
+        None,
+        None,
+        10,
+        Some("service"),
+    )
+    .unwrap();
+    let p = s
+        .update_product(
+            "SVC1",
+            "Haircut",
+            price(50000),
+            None,
+            None,
+            Some("retail"),
+            None,
+        )
+        .unwrap();
+    assert_eq!(p.product_type, crate::ProductType::Retail);
+
+    let details = s.get_product("SVC1").unwrap().unwrap();
+    assert_eq!(
+        details.stock_qty,
+        Some(0),
+        "retail always gets an authoritative stock row, even at zero"
+    );
+    assert!(
+        !details.is_in_stock(),
+        "a retail product with zero stock is not in stock"
+    );
+    let item_id = &details.product.id;
+    let inventory: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = ?1",
+            rusqlite::params![item_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(inventory, 0);
+    let summary: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = ?1",
+            rusqlite::params![item_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(summary, 0);
+    assert!(s.stock_variance_report(1, 50).unwrap().is_empty());
+}
+
 #[test]
 fn update_product_basic() {
     let conn = fresh();

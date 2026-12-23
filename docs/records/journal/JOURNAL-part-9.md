@@ -7968,3 +7968,12 @@ Bridge 1654, `48ca2eca5`.
 `BUNDLE-CURRENCY-DEFAULT-01`. The bundle door invented USD whenever the GUI omitted a currency, so
 an IDR store's bundles were unsellable. The currency now follows the items, and a mixed-currency or
 mismatched bundle is refused by name. Bridge 1655, `6ff20845b`.
+
+## 2026-12-23 — round 22: product type switches reconcile the stock tables
+
+`CLI-PRODUCT-TYPE-SWITCH-STOCK-01`. `update_product` only rewrote `product_type`. Retail→service kept
+inventory/stock_summary/stock_movements (Stock: 5 on a service item; a switched zero-stock item read sold out);
+service→retail created no authoritative zero-stock row. Now tracks vs untracked transitions reconcile inside the
+UPDATE's transaction: refuse while holding non-zero finished stock (stock_summary sum, inventory fallback), at zero
+archive + delete movements and drop rows; untracked→retail creates the zero-stock triple if no legacy row exists.
+Tests: 3 core pins RED→GREEN + 1 CLI pin; CLI lib 239 passed; binary probes clean.

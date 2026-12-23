@@ -11382,3 +11382,36 @@ with the mismatch/mixed/empty cases refused.
 
 Verified: bridge **1655**. Commit `6ff20845b`.
 
+
+## `CLI-PRODUCT-TYPE-SWITCH-STOCK-01` — switching a product's type left stock rows behind in both directions (FIXED 2026-12-23)
+
+**Defect.** `Store::update_product` rewrote only `products.product_type` (`COALESCE(?7, product_type)`) and never
+reconciled the stock tables. Measured through the CLI:
+- retail (with stock) → service: `product get` still printed `Stock: 5`; the inventory/stock_summary/stock_movements
+  rows survived for a type that "does not track finished-goods stock", so a zero-stock retail product that was
+  switched became `stock_qty = Some(0)` and `is_in_stock()` read "sold out" for an item that is orderable by default
+  once untracked. Non-zero stock was frozen and invisible to the sale deduction path.
+- service/restaurant → retail: no authoritative zero-stock row was created, so `stock_qty = None` / "(no inventory)"
+  broke the rule `create_product` states ("retail always gets an initial stock row, even when initial_stock == 0").
+
+**Fix.** `update_product` reads the current type/id inside its BEGIN IMMEDIATE transaction and, when the type
+changes between tracked (`retail`) and untracked (`service`/`restaurant`):
+- tracked → untracked refuses with `CoreError::Validation { field: "product_type" }` while any finished-goods stock
+  is held (`stock_summary` sum, falling back to legacy `inventory.qty`), naming the SKU, both types and the amount
+  to drain — nothing is changed. At zero stock it archives the movements
+  (`INSERT OR IGNORE INTO stock_movements_archive`) and deletes the live `stock_movements` / `stock_summary` /
+  `inventory` rows, matching what `create_product` never creates for an untracked type.
+- untracked → tracked creates the authoritative zero-stock triple (`inventory`, `stock_summary` at the canonical
+  location, and a 0 `initial-stock` movement) unless a legacy row already exists, in which case it is left alone.
+All in the same transaction as the UPDATE.
+
+**Proof.** Core pins `update_product_refuses_to_switch_to_a_non_stock_type_while_holding_stock` (RED: switch
+returned `Ok`, type became `Service`), `update_product_to_a_non_stock_type_clears_zero_stock_rows`,
+`update_product_to_retail_creates_the_authoritative_zero_stock_row`; CLI pin
+`run_product_update_refuses_switching_a_stock_holding_product_to_service` (refuses with 5 on hand, succeeds after
+draining to zero and ends with no stock rows, `is_in_stock()` true). `cargo test -p kasirmu-cli --lib` → 239
+passed; core products 129 passed; clippy/rustfmt clean. Binary: switch with 4 on hand → exit 1 naming `4 unit(s)`
+and `inventory adjust SW1 -4`, type stays retail / `Stock: 4`; drain then switch → `Type: service`, `Stock: (no
+inventory)`; service → retail → `Stock: 0` with inv/ss 0 and a 0 initial-stock movement; `stock-variance` clean.
+
+**Commit:** `fix(core): reconcile stock rows when a product changes type`.

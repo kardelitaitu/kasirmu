@@ -1786,6 +1786,69 @@ fn product_create_refuses_an_unknown_product_type() {
 }
 
 #[test]
+fn run_product_update_refuses_switching_a_stock_holding_product_to_service() {
+    // CLI-PRODUCT-TYPE-SWITCH-STOCK-01 through the CLI door: a retail product
+    // that still holds stock must not be turned into a service item (its stock
+    // would be frozen and invisible); draining it to zero and switching is the
+    // supported path, and the result carries no stock rows.
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    run_product_create(
+        &store,
+        "SW-STOCK",
+        "Stocked",
+        1000,
+        "USD",
+        None,
+        None,
+        Some("retail"),
+    )
+    .unwrap();
+    run_inventory_adjust(&store, "SW-STOCK", 5).unwrap();
+
+    let err = run_product_update(
+        &store,
+        "SW-STOCK",
+        "Stocked",
+        1000,
+        None,
+        None,
+        None,
+        Some("service"),
+    )
+    .unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("non-stock product type") || msg.contains("finished-goods stock"),
+        "the refusal must explain why and how to drain first, got: {msg}"
+    );
+    let p = store.get_product("SW-STOCK").unwrap().unwrap();
+    assert_eq!(
+        p.product.product_type,
+        ProductType::Retail,
+        "nothing changed"
+    );
+
+    // Drain to zero, then the switch is allowed and leaves no stock rows.
+    run_inventory_adjust(&store, "SW-STOCK", -5).unwrap();
+    run_product_update(
+        &store,
+        "SW-STOCK",
+        "Stocked",
+        1000,
+        None,
+        None,
+        None,
+        Some("service"),
+    )
+    .unwrap();
+    let p = store.get_product("SW-STOCK").unwrap().unwrap();
+    assert_eq!(p.product.product_type, ProductType::Service);
+    assert_eq!(p.stock_qty, None, "a service item must have no stock row");
+    assert!(p.is_in_stock(), "a service item is orderable by default");
+}
+
+#[test]
 fn product_update_changes_and_preserves_the_product_type() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);

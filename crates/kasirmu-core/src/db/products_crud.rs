@@ -772,6 +772,47 @@ impl Store<'_> {
         // full — never a blend of two.
         let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
 
+        // CLI-PRODUCT-TYPE-SWITCH-STOCK-01: the UPDATE below changed only
+        // `product_type`, leaving the stock tables in whatever shape the old
+        // type required. A retail product switched to service/restaurant kept
+        // its inventory/stock_summary/stock_movements rows — `product get`
+        // still printed `Stock: 5` for a service item, and a zero-stock retail
+        // row made `is_in_stock()` read "sold out" for something that is
+        // orderable by default once untracked. A service/restaurant product
+        // switched to retail got no authoritative zero-stock row at all
+        // (`stock_qty = None`), breaking the rule `create_product` states: a
+        // retail product always has a stock row, even at zero. Read the
+        // current type and id inside the same transaction so the check, the
+        // UPDATE and the row moves are one unit.
+        let (current_type_str, product_id): (String, String) = match tx.query_row(
+            "SELECT product_type, id FROM products WHERE sku = ?1",
+            params![sku],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ) {
+            Ok(row) => row,
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                tx.rollback()?;
+                return Err(CoreError::NotFound {
+                    entity: "product",
+                    id: sku.to_owned(),
+                });
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let current_type = crate::ProductType::parse_stored_or_default(
+            Some(current_type_str.as_str()),
+            sku,
+            "Store::update_product:current_type",
+        );
+        let new_type = match product_type {
+            Some(raw) => crate::ProductType::parse_stored_or_default(
+                Some(raw),
+                sku,
+                "Store::update_product:new_type",
+            ),
+            None => current_type,
+        };
+
         // MSL-45: same normalisation as the create path (see `normalise_barcode`),
         // so an update cannot install the blank value the create path now refuses
         // to leave behind.
@@ -864,6 +905,104 @@ impl Store<'_> {
             )?;
             stmt.query_row(params![sku], row_to_product)?
         };
+
+        // CLI-PRODUCT-TYPE-SWITCH-STOCK-01: reconcile stock rows with the new
+        // type, in the SAME transaction as the UPDATE.
+        if current_type != new_type {
+            let old_tracks = current_type.tracks_inventory();
+            let new_tracks = new_type.tracks_inventory();
+            if old_tracks && !new_tracks {
+                // The product's finished-goods stock is about to become
+                // untracked: any non-zero quantity would be frozen and
+                // invisible to the sale deduction path, so refuse instead of
+                // silently stranding units. Zero stock is the clean case:
+                // move the movements to the archive and drop the live rows,
+                // mirroring what `create_product` never creates for an
+                // untracked type.
+                // Held quantity: stock_summary is the authoritative
+                // per-location aggregate; inventory.qty is the legacy
+                // single-location fallback for a ledger-less row.
+                let held: i64 = tx.query_row(
+                    "SELECT COALESCE( \
+                         (SELECT SUM(qty) FROM stock_summary WHERE item_id = ?1), \
+                         (SELECT qty FROM inventory WHERE product_id = ?1), \
+                         0)",
+                    params![product_id],
+                    |r| r.get(0),
+                )?;
+                if held != 0 {
+                    tx.rollback()?;
+                    return Err(CoreError::Validation {
+                        field: "product_type",
+                        message: format!(
+                            "cannot switch {sku} from '{}' to '{}' while it holds {held} \
+                             unit(s) of finished-goods stock: a non-stock product type does \
+                             not deduct or display stock. Adjust the stock to 0 first \
+                             (e.g. inventory adjust {sku} {}) — nothing was changed.",
+                            current_type.as_str(),
+                            new_type.as_str(),
+                            -held
+                        ),
+                    });
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO stock_movements_archive
+                         (id, item_id, delta, reason, source_terminal_id, source_user_id,
+                          store_id, created_at, location_id, inventory_transaction_id)
+                     SELECT id, item_id, delta, reason, source_terminal_id, source_user_id,
+                            store_id, created_at, location_id, inventory_transaction_id
+                       FROM stock_movements
+                      WHERE item_id = ?1",
+                    params![product_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM stock_movements WHERE item_id = ?1",
+                    params![product_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM stock_summary WHERE item_id = ?1",
+                    params![product_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM inventory WHERE product_id = ?1",
+                    params![product_id],
+                )?;
+            } else if !old_tracks && new_tracks {
+                // Retail always carries an authoritative stock row, even at
+                // zero, exactly as `create_product` does. If a legacy row
+                // survives from an older version (before the type switch was
+                // refused / cleaned up), leave it alone rather than inserting
+                // a zero movement that would disagree with its quantity.
+                let has_rows: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM stock_summary WHERE item_id = ?1) \
+                             OR EXISTS(SELECT 1 FROM inventory WHERE product_id = ?1)",
+                    params![product_id],
+                    |r| r.get(0),
+                )?;
+                if !has_rows {
+                    tx.execute(
+                        "INSERT INTO inventory (product_id, qty, updated_at) \
+                         VALUES (?1, 0, ?2)",
+                        params![product_id, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO stock_summary (item_id, location_id, qty, updated_at) \
+                         VALUES (?1, ?2, 0, ?3)",
+                        params![
+                            product_id,
+                            crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+                            now
+                        ],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO stock_movements (id, item_id, delta, reason, \
+                                                      source_terminal_id, source_user_id, created_at) \
+                         VALUES (?1, ?2, 0, 'initial-stock', NULL, NULL, ?3)",
+                        params![uuid::Uuid::now_v7().to_string(), product_id, now],
+                    )?;
+                }
+            }
+        }
 
         // Audit log entry (P1.2).
         let audit = crate::AuditEntry::new(
