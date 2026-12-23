@@ -10918,3 +10918,28 @@ fall-through.
 
 Verified: tablet **818 passed**, clippy `-D warnings` exit 0 under the 1.98.1 pin.
 
+## `VARIANT-PRICE-SIGN-01` — the product door refused a negative price; the variant doors did not (FIXED `37de21d79`)
+
+`product_variants.price_minor` has no CHECK constraint. The PRODUCT door validates its price
+(`crates/kasirmu-core/src/db/products_crud.rs:382-386`, "price must be ≥ 0"), and
+`create_product_variant` / `update_product_variant`
+(`crates/kasirmu-core/src/db/products.rs:278,:385`) wrote `variant.price.minor_units` out unchecked —
+the same field, validated on one table and not on the one that holds it per variant.
+
+A negative variant price persisted into the catalog. At the till, every line of that variant is then
+refused by the negative-line-total rule (`sales_tax.rs:113-130`) — an error about the SALE, raised
+where nobody can fix it, about a column two screens away. Not reachable from a shipped screen today
+(the variant editor has no price field wired; the dev mock is the only caller), which is why this
+was a catalog-corruption defect rather than a wrong sale.
+
+Fix: both doors take their `(price_minor, currency)` columns from one helper,
+`variant_price_columns`, which returns `Validation { field: "price" }` for a negative amount and
+otherwise extracts exactly what the old two copies extracted. The extraction had been duplicated
+verbatim, so the dedupe paid for the guard: db **29028** against a 29035 ceiling.
+
+Red: `create_product_variant_refuses_a_negative_price` — `price(-1)` returned `Ok`. Green: both
+doors answer the field-named validation, a refused create writes no row, and a refused update leaves
+the stored 500 untouched.
+
+Verified: core **3866 passed**, clippy `-D warnings` exit 0 under the 1.98.1 pin.
+

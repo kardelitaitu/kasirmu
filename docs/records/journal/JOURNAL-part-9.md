@@ -7839,3 +7839,11 @@ clippy clean, `6aa782baf`.
 store handle to answer honestly; the desktop had read the store default since M-6. IDR is exponent 0
 and USD is 2, so the divergence is a 100x gap, not a rounding one. The currency now resolves after
 `resolve_store`, through one tested helper. Tablet 818, clippy clean, `df4fec53e`.
+
+## 2026-12-23 — round 105: the same field, validated on one table only
+
+`VARIANT-PRICE-SIGN-01`. The products door refuses a negative price; the variant doors wrote the
+column straight out, and the column has no CHECK. The cost is a catalog defect that only shows up at
+the till, as an error about the sale. One helper now owns the rule for both doors, and it replaced a
+verbatim duplicate, so the size gate came out ahead. Core 3866, db 29028, clippy clean,
+`37de21d79`.
