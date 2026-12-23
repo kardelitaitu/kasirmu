@@ -163,9 +163,9 @@ pub fn validate_sale_charges(sale: &Sale) -> Result<(), CoreError> {
 /// "no conversion"; it is a conversion claim whose proof is missing, and the
 /// loyalty award reads `base_total_minor` on its own
 /// (`sales_lifecycle.rs`: `earn_total = base_total_minor when > 0`), so an
-/// unproven base total mints redeemable points. The shipped UI always sends all
-/// three (`ui/src/features/sales/payment/PaymentModal.tsx`), and the sync
-/// appliers never replay these columns, so refusing changes no working path.
+/// unproven base total mints redeemable points. The shipped payment screen
+/// always sends all three, and the sync appliers never replay these columns, so
+/// refusing changes no working path.
 ///
 /// Exponents matter: minor units are per-currency, so a USD base (exp 2) and an
 /// IDR sale (exp 0) differ by 10^2. `rate` is millionths of sale units per base
