@@ -8310,3 +8310,10 @@ from a red refusal. The detail door now carries the refunded units per line and 
 Same round, a pre-existing break: `npm run typecheck` was red at HEAD (`setCtxCurrency` widened to take a
 session token; the settings save hook and two tests still called it with one argument, and a test
 imported a removed export). Repaired separately, `22e34c4a1`.
+
+## 2026-12-24 — round 150: the refund button that could only fail
+
+`REFUND-ACTION-ALWAYS-OFFERED-01`. The history detail gated "Refund" on the refund read having
+answered, never on anything having come back — so a fully refunded sale still offered the action, and
+the click ended in a server refusal the UI had already made inevitable. `isFullyRefunded` counts units
+per line across all refund rows; the action hides when every unit is out. UI 64, `e2c0d8f26`.
