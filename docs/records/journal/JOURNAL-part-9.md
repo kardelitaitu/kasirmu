@@ -7535,3 +7535,7 @@ Also worth noting what this round REFUTED: I expected `PRAGMA foreign_keys` to b
 production, which would have made every declared FK decorative. It is not — `migrations::run`
 sets it on every connection (`crates/kasirmu-core/src/migrations.rs:594`), which is why the
 RESTRICT fired at all.
+
+## 2026-12-23 — round 10 (cont.): sale customer_id FK on import
+
+`CLI-IMPORT-SALE-CUSTOMER-FK-01`. `sales.customer_id` references `customers(id)`; a `--types sales` package whose sale names a customer imported into a store without it died `FOREIGN KEY constraint failed`. The sales arm now nulls a customer_id the target lacks and reports the count after commit. Initially `sale.customer_id.take()` nulled the FK even when the customer existed — caught by the existing customers-before-sales test; the fix checks membership before clearing. Test `kasirpkg_import_nulls_a_sale_customer_the_target_store_lacks` (RED before, GREEN after); CLI lib 213 passed. Commit `6c2081959`.

@@ -9933,3 +9933,21 @@ built), but the operator-facing help in `credential_deltas.rs` said `then oz cre
 **Proof.** `operator_help_names_the_kasir_binary_not_oz` (`credential_deltas_tests.rs`) and
 `rekey_help_names_the_kasir_binary_not_oz` (`rekey_tests.rs`); binary help probes print `kasir credential-deltas --db
 <copy.db>` and `kasir rekey --db <copy.db>`. `cargo test -p kasirmu-cli --lib` -> 212 passed; clippy clean.
+
+## `CLI-IMPORT-SALE-CUSTOMER-FK-01` — a sale naming a customer the target store lacks aborted the whole import (FIXED 2026-12-23 `6c2081959`)
+
+**Defect.** `sales.customer_id` is a foreign key to `customers(id)` (`PRAGMA foreign_key_list(sales)`). A package
+whose sale carries a `customer_id` but whose customer arm is absent (`--types sales`) or does not carry that customer
+imported into a store lacking the row died with `FOREIGN KEY constraint failed` (SQLite 787) and rolled back every row.
+Reproduced: set one demo sale's `customer_id` to an existing customer, export `--types sales` only, import into a fresh
+migrated store -> FK error. (A `--types all` package escaped because the customer arm ran first — the round-8 ordering
+fix, `00e960854`.)
+
+**Fix.** The sales import arm reads the target's customer ids and nulls a `customer_id` the store does not carry,
+counting it; a post-commit note reports the count (mirroring `products_without_category` / `lines_without_tax_rate`).
+A customer the package itself carries is unaffected (customers arm now runs before sales).
+
+**Proof.** `kasirpkg_import_nulls_a_sale_customer_the_target_store_lacks` (`kasirpkg_tests.rs`) — RED before (FK
+constraint failed), GREEN after (sale present, `customer_id` NULL). Binary probe: the sales-only package imports with
+`13 sale(s) imported WITHOUT a customer_id`; the customers-before-sales test still passes. `cargo test -p kasirmu-cli
+--lib` -> 213 passed; clippy clean.
