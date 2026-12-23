@@ -1264,8 +1264,10 @@ fn redeem_gift_card_race_cannot_double_spend_the_same_balance() {
 ///
 /// Both redeem and top-up used to take a bare amount_minor: i64 with no currency
 /// argument and no comparison against the card's stored currency -- the only money
-/// writer in the crate that did not check. receivables.rs:263, payables.rs:225 and
-/// refunds.rs:111 all refuse a mismatch server-side; this pins the same rule here.
+/// writer in the crate that did not check. `receivables.rs`, `payables.rs` and
+/// `refunds.rs` each refuse a mismatch in their payment/refund doors server-side;
+/// this pins the same rule here. (Named by file, not by line: the lines moved
+/// twice in the 2026-12-24 refactor and a stale number is worse than no number.)
 ///
 /// Both directions are asserted, because a guard that refuses EVERYTHING would also
 /// pass a refusal-only test.
