@@ -318,12 +318,18 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
                             checked={selectedQty > 0}
                             onChange={() => toggleLine(line.id, refundable)}
                             disabled={refundable <= 0}
-                            title={
+                            // A native `title` here was caught by
+                            // nativeTooltipCompliance: a disabled control's title
+                            // shows on hover in every browser, but the project
+                            // reserves tooltips for the Tooltip component and this
+                            // modal's own row already explains the cap. The
+                            // aria-label below stays: screen readers must hear why
+                            // the row is disabled.
+                            aria-label={
                               refundable <= 0
-                                ? 'Every unit of this line has already been refunded'
-                                : undefined
+                                ? `Refund ${line.sku} (already fully refunded)`
+                                : `Refund ${line.sku}`
                             }
-                            aria-label={`Refund ${line.sku}`}
                           />
                         </Localized>
                       <span className="refund-line-sku">{line.sku}</span>
