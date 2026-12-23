@@ -124,12 +124,15 @@ pub(crate) fn build_app() -> Result<(), AppError> {
             commands::currencies::currency_info,
             commands::currencies::currency_info_scoped,
             commands::currencies::list_currencies_scoped,
-            // Bootstrap: get_default_currency/set_default_currency are
-            // pre-session commands — CurrencyProvider sits above
-            // AuthProvider/WorkspaceProvider and has no session token.
+            // Bootstrap: get_default_currency is a pre-session READ —
+            // CurrencyProvider sits above AuthProvider/WorkspaceProvider and
+            // has no session token. The WRITE has no pre-session caller (the
+            // context setter it once served is gone), so only the scoped
+            // variant is registered: an unscoped setter would let any IPC
+            // caller rewrite the store currency with no permission check
+            // (`CURRENCY-DOORS-WITHOUT-A-SESSION-01`).
             commands::currencies::get_default_currency,
             commands::currencies::get_default_currency_scoped,
-            commands::currencies::set_default_currency,
             commands::currencies::set_default_currency_scoped,
             commands::exchange_rates::list_exchange_rates_scoped,
             commands::exchange_rates::list_latest_exchange_rates_scoped,

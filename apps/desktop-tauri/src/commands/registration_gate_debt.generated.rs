@@ -38,7 +38,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "currencies::get_default_currency_scoped",
         "resolves_session_names_no_permission",
     ),
-    ("currencies::set_default_currency", "no_session_resolution"),
     (
         "currencies::set_default_currency_scoped",
         "resolves_session_names_no_permission",
@@ -170,9 +169,13 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
 /// Re-read 22-09-26: regenerated to 468 with the floor's raise for the staff/role trash's
 /// five gated commands. 74 debt rows before and after, which is the measurement saying they
 /// arrived already gated.)
-pub const REGISTERED_TOTAL: usize = 510;
+pub const REGISTERED_TOTAL: usize = 509;
 
 /// Debt entries today: the ceiling the ledger may only shrink under.
+///
+/// 78 -> 77 on 2026-12-24: `currencies::set_default_currency` was REMOVED from the
+/// handler list with `CURRENCY-DOORS-WITHOUT-A-SESSION-01` (it wrote the store
+/// currency with no session and no permission), so its debt row went with it.
 /// 70 -> 69: `security::rotate_encryption_key` was deregistered, and its ledger row
 /// left in the same commit that moved this number. That coupling is the only way a
 /// ceiling is allowed to go down.
@@ -199,7 +202,7 @@ pub const REGISTERED_TOTAL: usize = 510;
 /// so the only honest gate would be a bespoke pre-auth exemption keyed to a constant. Same
 /// class as the `link_device_*` rows above and `license::activate_license`; reason recorded
 /// in docs/records/journal/JOURNAL.md, which is what the ceiling pin asks of a rise.
-pub const DEBT_CEILING: usize = 78;
+pub const DEBT_CEILING: usize = 77;
 
 /// Names that never resolve a session at all.
 /// 42: `topology::load_topology` now resolves session (moved to class 2, mirroring

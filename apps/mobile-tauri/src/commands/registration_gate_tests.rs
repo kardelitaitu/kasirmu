@@ -285,7 +285,7 @@ mod debt;
 // The floor is an EQUALITY against the tree (see drift_pin_registration_floor_is_met),
 // so this number and the ledger total must move together in the same pass as the
 // registrations. Both were regenerated here rather than typed.
-const REGISTERED_FLOOR: usize = 437;
+const REGISTERED_FLOOR: usize = 436;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.

@@ -2,15 +2,20 @@
 // CurrencyContext mismatch.
 /// @refresh reset
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback, type ReactNode } from 'react';
-import { getDefaultCurrency, getDefaultCurrencyScoped, setDefaultCurrency as setDefaultCurrencyApi } from '@/api/currency';
+import { getDefaultCurrency, getDefaultCurrencyScoped, setDefaultCurrencyScoped } from '@/api/currency';
 
 // ── Types ──────────────────────────────────────────────────────────
 
 interface CurrencyContextValue {
   /** The current default currency code (e.g. "IDR", "USD"). */
   currency: string;
-  /** Persist a new default currency to the backend and update the context. */
-  setCurrency: (code: string) => Promise<void>;
+  /**
+   * Persist a new default currency through the SESSION-SCOPED command and
+   * update the context. `sessionToken` is required: the unscoped setter was
+   * retired (`CURRENCY-DOORS-WITHOUT-A-SESSION-01`) because it wrote with no
+   * permission check.
+   */
+  setCurrency: (code: string, sessionToken: string) => Promise<void>;
   /**
    * Re-read the default currency (CurrencyContext reload): the scoped
    * per-store value (CUR-03) when a session token is supplied, the
@@ -59,8 +64,8 @@ export function CurrencyProvider({ children, fallback = 'USD' }: CurrencyProvide
     return () => { cancelled = true; };
   }, [fallback]);
 
-  const setCurrency = useCallback(async (code: string) => {
-    await setDefaultCurrencyApi({ code });
+  const setCurrency = useCallback(async (code: string, sessionToken: string) => {
+    await setDefaultCurrencyScoped(sessionToken, { code });
     setCurrencyState(code);
   }, []);
 

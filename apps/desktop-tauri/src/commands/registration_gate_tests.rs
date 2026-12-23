@@ -231,7 +231,7 @@ mod debt;
 /// lower this number, and it is recorded here for the same reason a raise is.
 ///
 /// Raising the floor records what landed; it does not approve it.
-const REGISTERED_FLOOR: usize = 510;
+const REGISTERED_FLOOR: usize = 509;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is
