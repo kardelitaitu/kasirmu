@@ -8167,3 +8167,14 @@ while the edit path demanded SALES_OVERRIDE_PRICE, and nothing downstream re-che
 add door now compares the requested price with the resolved catalog price (variant first) and asks for
 the override privilege on any difference; unknown SKUs keep the legacy path. Mutation showed the
 unguarded door selling a 1000-cent item for one minor unit. Bridge 1660, `0630cd906`.
+
+## 2026-12-24 — round 137: two currencies in one number
+
+`RECEIVABLES-SUMMARY-HARDCODES-IDR-01`. The customer summary summed `amount - paid` with no currency
+predicate and stamped IDR on it; the core now exposes a per-currency total and the summary reports the
+store's bucket (or the largest, labelled truthfully). Mutation reproduced 1500 for a 1000 IDR + 500 USD
+book. Bridge 1661, `027e76abf`.
+
+Also re-read the auditor's fourth finding: only `set_default_currency` is registered unscoped, and that
+is the documented pre-session bootstrap the currency provider depends on — the exchange-rate globals are
+not registered at all. Partially refuted, recorded.

@@ -11938,7 +11938,7 @@ Fix shape: require `SALES_OVERRIDE_PRICE` when the requested price differs from 
 that SKU (variant price first), leaving the catalog-price add unchanged. Not done this round: it needs
 a catalog-price resolver in the bridge and touches 31 existing add-line call sites in tests.
 
-### `RECEIVABLES-SUMMARY-HARDCODES-IDR-01` — OPEN (high)
+### `RECEIVABLES-SUMMARY-HARDCODES-IDR-01` — FIXED `027e76abf` (was HIGH)
 
 `get_customer_receivables_summary_scoped` (`crates/kasirmu-bridge/src/receivables.rs:262-283`) labels
 `store.customer_outstanding_total` as `"IDR"` while the underlying SQL sums `amount_minor - paid_minor`
@@ -11983,4 +11983,29 @@ with the guard short-circuited the same call returned
 `AddLineResult { line_total: Some(Money { minor_units: 1, … }) }` — the one-minor-unit sale the
 audit predicted. Verified: bridge **1660** (no existing add-line test regressed; they price at
 catalog or hold the override role).
+
+#### The receivables-summary fix (round 137)
+
+Core gained `customer_outstanding_totals_by_currency` (`db/receivables.rs:248-274`), a
+`GROUP BY currency` over the same open/partial rows. The bridge summary no longer hardcodes
+`"IDR"` over a currency-blind SUM: it reports the STORE's currency bucket — the currency the
+credit ceiling is defined in — and, when the customer owes nothing in it, the largest bucket,
+labelled with the currency actually owed. The single-`MoneyDto` shape is unchanged, so the
+pay-later panel keeps working.
+
+Proof: `customer_summary_reports_one_currency_not_a_mixed_sum` (IDR 1000 + USD 500 → reports
+IDR 1000, `open_count` 2). Mutation check restored the old arithmetic and the assertion read
+`left: 1500, right: 1000`. Verified: bridge **1661**, core receivables **17**.
+
+#### `CURRENCY-DOORS-WITHOUT-A-SESSION-01` — REFUTED IN PART (round 137)
+
+The audit claimed three unprotected global doors. Reading the registrations refutes two: only
+`set_default_currency` is registered globally (`apps/desktop-tauri/src/app_builder.rs:132`,
+`apps/mobile-tauri/src/app_builder.rs:136`); `create_exchange_rate` and `delete_exchange_rate`
+appear nowhere in either builder, so their un-scoped bodies are not reachable from the UI.
+The remaining write is documented and deliberate — the comment at `app_builder.rs:127-129`
+says the currency provider sits ABOVE the auth provider and has no session token, and the UI
+calls exactly that command (`ui/src/contexts/CurrencyContext.tsx:63`). Changing it is a
+provider-ordering decision, not a missing guard. Left OPEN for the owner, downgraded to
+informational.
 
