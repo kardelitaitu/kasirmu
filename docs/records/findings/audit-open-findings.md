@@ -10733,7 +10733,7 @@ against a 29035 ceiling, core **3865 passed**, clippy clean under the pin.
 
 
 
-## `BRIDGE-IMPORT-SALE-FK-01` — a dangling sale foreign key aborted the whole desktop import (FIXED 2026-12-23 `PENDING`)
+## `BRIDGE-IMPORT-SALE-FK-01` — a dangling sale foreign key aborted the whole desktop import (FIXED 2026-12-23 `9964bcc8a`)
 
 **Defect.** The bridge import (`crates/kasirmu-bridge/src/data.rs`) wrote a package sale straight
 through `create_sale_in_tx`, including its `customer_id` and each line's `tax_rate_id` — both real
