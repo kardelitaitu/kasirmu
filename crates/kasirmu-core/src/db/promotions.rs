@@ -551,9 +551,14 @@ pub(crate) fn persist_checkout_applications(
                 message: "checkout application references a different sale".into(),
             });
         }
+        // PROMO-ZERO-ROW-BLOCKS-CHECKOUT-01: same predicate as the apply door
+        // (`apply_promotion_to_sale`), and it must stay the same. A 0-worth row
+        // is history, not a claim on the once-per-sale slot; counting it here
+        // refused the real discount at settlement — the customer paid full
+        // price while the promotion list showed it as applied.
         let dup: i64 = tx.query_row(
             "SELECT COUNT(*) FROM promotion_applications
-             WHERE sale_id = ?1 AND promotion_id = ?2",
+             WHERE sale_id = ?1 AND promotion_id = ?2 AND discount_minor > 0",
             params![app.sale_id, app.promotion_id],
             |r| r.get(0),
         )?;

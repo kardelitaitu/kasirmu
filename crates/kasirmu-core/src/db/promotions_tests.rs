@@ -832,3 +832,83 @@ fn apply_category_promotion_propagates_db_error_when_resolving_product() {
         "expected CoreError::Db, got {err:?}"
     );
 }
+
+/// PROMO-ZERO-ROW-BLOCKS-CHECKOUT-01. The apply door learned that a 0-worth
+/// application must not claim the once-per-sale slot
+/// (`a_zero_application_does_not_block_a_later_valid_one`), but the checkout
+/// door's duplicate probe counted ANY row for the promotion — so a zero row
+/// recorded while the cart was too small refused the real discount at
+/// settlement ("promotion already applied to this sale"), leaving the customer
+/// paying full price for a promotion the promotion list still showed as
+/// applied.
+#[test]
+fn a_zero_row_does_not_block_the_checkout_door() {
+    let store_db = migrations::fresh_db();
+    let store = setup(&store_db);
+    let sale = cart_sale(&store);
+    store.create_promotion(&test_promo("chk-zero")).unwrap();
+
+    // A previous attempt recorded a 0-worth application on this sale (the cart
+    // was too small at the time).
+    store_db
+        .execute(
+            "INSERT INTO promotion_applications (id, promotion_id, sale_id, discount_minor, description, created_at)
+             VALUES ('app-zero', 'chk-zero', ?1, 0, 'nothing off', '2026-01-01T00:00:00.000Z')",
+            rusqlite::params![sale.id],
+        )
+        .unwrap();
+
+    // The cart now qualifies and checkout computes a real discount for the
+    // same promotion.
+    let real = PromotionApplication {
+        id: "app-real".into(),
+        promotion_id: "chk-zero".into(),
+        sale_id: sale.id.clone(),
+        discount_minor: 150,
+        description: "chk-zero: 1.50 off".into(),
+        created_at: "2026-01-01T00:00:01.000Z".into(),
+    };
+    let tx = store_db.unchecked_transaction().unwrap();
+    crate::db::promotions::persist_checkout_applications(&tx, &sale.id, &[real])
+        .expect("a zero row must not refuse the real checkout discount");
+    tx.commit().unwrap();
+
+    let applied: i64 = store_db
+        .query_row(
+            "SELECT COALESCE(SUM(discount_minor), 0) FROM promotion_applications
+             WHERE sale_id = ?1 AND promotion_id = 'chk-zero'",
+            rusqlite::params![sale.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(applied, 150, "the real discount must be recorded");
+}
+
+/// The other half of the same predicate: a REAL application still claims the
+/// slot at checkout, so the discount cannot be taken twice.
+#[test]
+fn a_real_row_is_still_single_use_at_checkout() {
+    let store_db = migrations::fresh_db();
+    let store = setup(&store_db);
+    let sale = cart_sale(&store);
+    store.create_promotion(&test_promo("chk-dup")).unwrap();
+
+    let app = |id: &str, minor: i64| PromotionApplication {
+        id: id.into(),
+        promotion_id: "chk-dup".into(),
+        sale_id: sale.id.clone(),
+        discount_minor: minor,
+        description: "off".into(),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+    };
+    let tx = store_db.unchecked_transaction().unwrap();
+    crate::db::promotions::persist_checkout_applications(&tx, &sale.id, &[app("a1", 100)]).unwrap();
+    let err =
+        crate::db::promotions::persist_checkout_applications(&tx, &sale.id, &[app("a2", 100)])
+            .expect_err("a second real application must be refused");
+    assert!(
+        format!("{err:?}").contains("already applied"),
+        "got {err:?}"
+    );
+    tx.rollback().unwrap();
+}
