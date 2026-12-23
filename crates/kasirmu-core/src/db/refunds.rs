@@ -76,14 +76,22 @@ impl Store<'_> {
         // this check the same sale could be refunded unlimited times and
         // stock credited each time. Reject when the cumulative refunded
         // amount plus this refund would exceed the sale's total.
-        let (sale_total, sale_currency, sale_customer_id, sale_base_total, sale_tenant): (
+        let (
+            sale_total,
+            sale_currency,
+            sale_customer_id,
+            sale_base_total,
+            sale_tenant,
+            sale_status,
+        ): (
             i64,
             String,
             Option<String>,
             Option<i64>,
             Option<String>,
+            String,
         ) = match tx.query_row(
-            "SELECT total_minor, currency, customer_id, base_total_minor, tenant_id FROM sales WHERE id = ?1",
+            "SELECT total_minor, currency, customer_id, base_total_minor, tenant_id, status FROM sales WHERE id = ?1",
             params![refund.sale_id],
             |row| {
                 Ok((
@@ -92,6 +100,7 @@ impl Store<'_> {
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         ) {
@@ -104,6 +113,24 @@ impl Store<'_> {
             }
             Err(e) => return Err(CoreError::Db(e)),
         };
+        // REFUND-MINTS-STOCK-FOR-AN-UNCOMPLETED-SALE-01: nothing read the sale's
+        // status, so an ACTIVE cart could be refunded — crediting back stock the
+        // cart never deducted and paying out money nobody had paid. The over-refund
+        // guard below only bounds VALUE; it cannot tell a completed sale from a
+        // draft. Every other money door in this crate refuses a non-completed sale.
+        // A refundable sale is one that reached the store floor: checkout writes
+        // the row as 'pending' (stock already deducted, KDS tickets raised) and
+        // `finalize_sale` promotes it to 'completed'. Both are real, paid sales.
+        // 'active' is a DRAFT — the cart a cashier is still editing.
+        if sale_status != "completed" && sale_status != "pending" {
+            tx.rollback()?;
+            return Err(CoreError::Validation {
+                field: "status",
+                message: format!(
+                    "only a sale that reached checkout can be refunded (current: {sale_status})"
+                ),
+            });
+        }
         // COR-26: the refund must be denominated in the sale's own currency.
         // The per-currency SUM below only bounds refunds that share the
         // sale's unit; a foreign-currency refund would compare minor units

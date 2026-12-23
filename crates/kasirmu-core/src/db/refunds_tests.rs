@@ -3009,3 +3009,46 @@ fn refunded_qty_by_sale_line_reports_units_already_returned() {
     );
     assert_eq!(map.get("qty-sl-2"), None, "the JAM line was not refunded");
 }
+
+/// REFUND-MINTS-STOCK-FOR-AN-UNCOMPLETED-SALE-01: a draft sale has taken no
+/// money and deducted no stock, but `create_refund` never read `sales.status`
+/// — so refunding an ACTIVE cart credited stock back into locations that never
+/// gave it up (phantom inventory) and sent a payment out for a sale nobody had
+/// paid for. Every other money door in this crate refuses a non-completed sale.
+#[test]
+fn a_refund_of_an_uncompleted_sale_is_refused() {
+    let conn = fresh();
+    seed_quantity_sale(&conn);
+    conn.execute(
+        "UPDATE sales SET status = 'active' WHERE id = 'qty-sale-1'",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+
+    let err = s.create_refund(&tea_refund(1, 100)).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "status"),
+        "an active (never finalized) sale must not be refundable, got: {err:?}"
+    );
+}
+
+/// The positive half of `REFUND-MINTS-STOCK-FOR-AN-UNCOMPLETED-SALE-01`: a sale
+/// that reached checkout is written 'pending' (stock deducted, kitchen ticket
+/// raised) and only later promoted to 'completed' — both are refundable, and
+/// tightening the guard to 'completed' alone would have made every refund of a
+/// table still being served impossible.
+#[test]
+fn a_pending_sale_is_still_refundable() {
+    let conn = fresh();
+    seed_quantity_sale(&conn);
+    conn.execute(
+        "UPDATE sales SET status = 'pending' WHERE id = 'qty-sale-1'",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+
+    s.create_refund(&tea_refund(1, 100))
+        .expect("a pending (in-service) sale must still be refundable");
+}
