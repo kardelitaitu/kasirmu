@@ -8139,3 +8139,10 @@ refuse a non-date by name. Core 3881, `d90ed75bc`.
 the checkout ceiling, because the ceiling reads `payments.settled_at` and a write-off stamps nothing.
 Excluded written-off sales from the outstanding query (without pretending the debt was paid). Core 3885,
 `27a8f599a`.
+
+## 2026-12-24 — round 28/29: one sale state, one spelling
+
+`sale list` said `done`, `sale get` said Debug `Completed`, stored/JSON said `completed`, and
+`update-status <id> Completed` was refused as an invalid status. `sale_status_word` now prints
+`as_stored_str()` on all three text surfaces, and the parser lowercases plus keeps the `done` alias.
+CLI 248 passed; `CLI-SALE-STATUS-SPELLINGS-01`.

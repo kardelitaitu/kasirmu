@@ -43,12 +43,7 @@ pub(crate) fn run_sale_list(store: &Store<'_>) -> Result<()> {
 
     for s in &sales {
         let total_str = format_minor(s.total.minor_units, s.total.currency);
-        let status_str = match s.status {
-            SaleStatus::Pending => "pending",
-            SaleStatus::Active => "active",
-            SaleStatus::Completed => "done",
-            SaleStatus::Voided => "voided",
-        };
+        let status_str = sale_status_word(s.status);
         let date_str = sale_date_prefix(s.created_at.as_str());
         println!(
             "{:<40} {:>10} {:>6}  {:>10}  {}",
@@ -73,6 +68,20 @@ pub(crate) fn sale_date_prefix(created_at: &str) -> &str {
     }
 }
 
+/// The canonical status word every CLI surface prints, and the one the
+/// stored row, `sale get --format json` and `update-status` use.
+///
+/// CLI-SALE-STATUS-SPELLINGS-01: the CLI showed three spellings for one
+/// state — `sale list` printed `done`, `sale get` printed the Rust Debug
+/// `Completed`, `sale update-status` echoed `Completed`, and the stored/JSON
+/// value was `completed` — so an operator copying any printed word back into
+/// `update-status` got `invalid status 'Completed'` (and `done` only worked
+/// because of the round-10 alias). Print the stored canonical spelling
+/// everywhere; the historical `done` alias keeps parsing for old scripts.
+pub(crate) fn sale_status_word(status: SaleStatus) -> &'static str {
+    status.as_stored_str()
+}
+
 /// Print one sale (text or JSON).
 pub(crate) fn run_sale_get(store: &Store<'_>, id: &str, format: &str) -> Result<()> {
     // CLI-SALE-GET-FORMAT-01: `--format yaml` fell through the `format ==
@@ -95,7 +104,7 @@ pub(crate) fn run_sale_get(store: &Store<'_>, id: &str, format: &str) -> Result<
                     std::str::from_utf8(&sale.currency.0).unwrap_or("???"),
                 );
                 println!("ID:           {}", sale.id);
-                println!("Status:       {:?}", sale.status);
+                println!("Status:       {}", sale_status_word(sale.status));
                 println!("Total:        {total_str}");
                 println!("Line count:   {}", sale.line_count);
                 println!(
@@ -140,10 +149,14 @@ pub(crate) fn run_sale_update_status(store: &Store<'_>, id: &str, status_str: &s
     // commonest terminal state could not be fed back to the status verb.
     // Accept `done` as the same status as `completed`; `completed` stays
     // valid, so every existing caller keeps working.
-    let normalized = if status_str == "done" {
+    // CLI-SALE-STATUS-SPELLINGS-01: accept any case (`Completed` is what
+    // `sale get` printed before the canonical display change, and a user may
+    // type either) and keep the historical `done` alias.
+    let lower = status_str.to_ascii_lowercase();
+    let normalized = if lower == "done" {
         "completed"
     } else {
-        status_str
+        lower.as_str()
     };
     let to = SaleStatus::from_stored_str(normalized).ok_or_else(|| {
         anyhow::anyhow!(
@@ -170,6 +183,9 @@ pub(crate) fn run_sale_update_status(store: &Store<'_>, id: &str, status_str: &s
         _ => anyhow::anyhow!("{e}"),
     })?;
 
-    println!("Sale {id} status updated to {:?}", sale.status);
+    println!(
+        "Sale {id} status updated to {}",
+        sale_status_word(sale.status)
+    );
     Ok(())
 }

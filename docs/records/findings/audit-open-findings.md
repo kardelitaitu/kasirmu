@@ -11906,3 +11906,65 @@ NOT changed, and named here so nobody re-derives it: this releases the ceiling, 
 defaulter. A shop that wants to refuse a customer after a write-off needs a customer-level credit flag,
 which this schema does not have.
 
+## Bridge money-layer audit (round 135) — four findings, one fixed
+
+Subagent `bridge-money-auditor` swept `crates/kasirmu-bridge/src` for client-supplied money that the
+core layer assumes is sane. Triage below; every claim was re-read against the tree.
+
+### `CREDIT-SETTLE-BYPASSES-RECEIVABLES-01` — FIXED (this round)
+
+`settle_credit_in_tx` (`crates/kasirmu-bridge/src/settings.rs:728`) stamps
+`payments.settled_at`, which is exactly what the checkout ceiling reads
+(`crates/kasirmu-core/src/db/sales_checkout.rs:395-408`) — while the customer's debt lives in
+`receivables` and the AR ageing report counts only `open`/`partial` (`db/receivables.rs:530`). One
+click on a settings screen therefore reopened the ceiling while the book still owed, so the same limit
+could be lent twice. It is the mirror of `RECEIVABLE-PAID-BUT-CREDIT-STILL-CONSUMED-01` (round 131) and
+`CREDIT-WRITEOFF-STILL-CONSUMES-01` (round 134): three doors, three different ideas of "settled".
+
+Fix: settling refuses when the sale is tracked by an open/partial receivable and names it, so one debt
+has one settlement path. Red: `settle_credit_refuses_a_sale_tracked_by_an_open_receivable` (the door
+answered `Ok` and stamped the row).
+
+### `POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01` — OPEN (high)
+
+`add_line_scoped` (`pos/cart.rs:245,264`) turns the client's `unit_price_minor` into the line price
+under `SALES_PROCESS` only, while the dedicated edit path demands `SALES_OVERRIDE_PRICE`
+(`pos/cart.rs:355`). Nothing downstream recovers the catalog price: `foundation/src/cart.rs:339-345`
+checks currency only, `sales_checkout.rs:161` selects `sku, id, product_type` (no price), and
+`sales_crud.rs:29-64` refuses only non-positive qty and negative totals — an arbitrarily LOW positive
+price is accepted everywhere, and `pos/preview.rs:202-210` mirrors it so the fake total looks normal.
+So a cashier can sell any item for 1 minor unit without the override privilege.
+Fix shape: require `SALES_OVERRIDE_PRICE` when the requested price differs from the catalog price for
+that SKU (variant price first), leaving the catalog-price add unchanged. Not done this round: it needs
+a catalog-price resolver in the bridge and touches 31 existing add-line call sites in tests.
+
+### `RECEIVABLES-SUMMARY-HARDCODES-IDR-01` — OPEN (high)
+
+`get_customer_receivables_summary_scoped` (`crates/kasirmu-bridge/src/receivables.rs:262-283`) labels
+`store.customer_outstanding_total` as `"IDR"` while the underlying SQL sums `amount_minor - paid_minor`
+with NO currency predicate — a customer holding a USD receivable is reported as IDR with the raw cents
+added, off by ~16,000x per USD row. The DTO carries a single `MoneyDto`, so the fix is a shape change
+(per-currency totals) like the AR ageing bucket fix.
+
+### `CURRENCY-DOORS-WITHOUT-A-SESSION-01` — OPEN (medium)
+
+`currency.rs:96-101` (`set_default_currency`), `:206-226` and `:229-234` (`create/delete_exchange_rate`)
+validate arguments but take no session token and check no permission, unlike their `_scoped` twins which
+require `SETTINGS_EDIT` — and both globals are registered in `apps/desktop-tauri/src/app_builder.rs:132,136-137`,
+so the unprotected door is live. Exchange rates feed every `base_total_minor` conversion.
+
+
+## `CLI-SALE-STATUS-SPELLINGS-01` — one sale state had three spellings, and the printed one was refused back (FIXED)
+
+`sale list` printed `done` for a completed sale, `sale get` printed the Rust Debug spelling `Completed`,
+`sale update-status` echoed `Completed`, and the stored/JSON value was `completed`. Copying a printed word
+into the status verb failed for `Completed` (`Error: invalid status 'Completed'`) — the round-10 `done`
+alias only covered the list's spelling. Measured on a seeded store before the fix.
+
+Fix: `sale_status_word(status)` in `crates/kasirmu-cli/src/commands/sale.rs` returns `as_stored_str()`, and
+`sale list`, `sale get` text and the `update-status` confirmation all print that canonical word. The parser
+lowercases its argument (so `Completed`/`COMPLETED` work) and keeps the historical `done` alias.
+
+Test `run_sale_status_display_is_canonical_and_parsing_accepts_any_case`. Verified CLI lib 248 passed;
+clippy clean; binary probe `sale list` shows `completed`, `sale get` shows `Status: completed`, and
+`sale update-status <id> Completed` parses (refused only by the terminal-state transition rule).

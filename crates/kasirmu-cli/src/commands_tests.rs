@@ -2027,3 +2027,27 @@ fn run_inventory_adjust_reports_overflow_not_negative_stock() {
         "overflow must not be reported as negative stock, got: {msg}"
     );
 }
+
+/// CLI-SALE-STATUS-SPELLINGS-01: one state had three spellings — `sale list`
+/// printed `done`, `sale get` printed Debug `Completed`, and the stored/JSON
+/// value was `completed` — so copying a printed word back into
+/// `update-status` failed. Display uses the stored canonical word everywhere,
+/// and `update-status` accepts any case plus the legacy `done` alias.
+#[test]
+fn run_sale_status_display_is_canonical_and_parsing_accepts_any_case() {
+    let conn = setup_in_memory_db();
+    seed_active_sale_for_void(&conn);
+    let store = make_store(&conn);
+
+    assert_eq!(sale_status_word(SaleStatus::Completed), "completed");
+    assert_eq!(sale_status_word(SaleStatus::Active), "active");
+    assert_eq!(sale_status_word(SaleStatus::Pending), "pending");
+    assert_eq!(sale_status_word(SaleStatus::Voided), "voided");
+
+    // `Completed` (the old Debug spelling) and `done` (the old list spelling)
+    // both still parse; the stored status stays canonical.
+    run_sale_update_status(&store, "sale-1", "Completed").unwrap();
+    let sale = store.get_sale("sale-1").unwrap().unwrap();
+    assert_eq!(sale.status, SaleStatus::Completed);
+    assert_eq!(sale.status.as_stored_str(), "completed");
+}
