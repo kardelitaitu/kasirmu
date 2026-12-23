@@ -8590,3 +8590,10 @@ Added test module wire-up to `workspaces_lifecycle.rs` for proper test discovery
 - Quota enforcement depends on `count_active_pos_instances`, `count_active_warehouse_instances`, `count_active_kds_instances` — these counting functions are not directly tested here (they're in separate modules)
 - The payload-widened KDS limit logic (C3.2 bundle case) is complex and could use dedicated tests
 - `persist_over_quota_markers` is called by archive/suspend but not tested in isolation
+
+## 2026-12-24 — round 161: a write-off that documented an audit it never wrote
+
+Opened as a refutation round — the currency-mismatch guard on `record_payable_payment` turned out to
+be implemented *and* tested (`nonpositive_and_currency_mismatch_payments_rejected`), and the AP ageing
+report already keeps currencies apart. The finding came from the doc comment instead:
+"money-destruction action, terminal and audited" was three-quarters true.

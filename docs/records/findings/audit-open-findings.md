@@ -12417,3 +12417,20 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   `HashMap<currency, minor>`. Tests retargeted, plus `outstanding_totals_do_not_add_currencies`
   (IDR 1,000 + USD 500 → two buckets, the old reading would have been 1500). Payables family 19 green.
 
+## 2026-12-24 — the payable write-off promised to be audited and was not
+
+- **`PAYABLE-WRITEOFF-UNAUDITED-01`** — **closed**. `kasirmu-bridge/src/payables.rs:260-262`
+  documents `write_off_payable_scoped` as "a money-destruction action, terminal and **audited**",
+  and `Store::write_off_payable` said "the caller is expected to audit-log it" — no caller did. The
+  core method wrote no `audit_log` row, the bridge wrapper wrote none, and the four existing tests
+  only asserted the status flip. So an AP forgiveness (which changes profit) left no record of who,
+  when or how much, while the *payments* against the same payable were always recorded in
+  `payable_payments`. Fixed by `write_off_payable_audited` (actor + reason), logging
+  `action='payable.write_off'` with `forgiven_minor`, `amount_minor`, `paid_minor`, `currency`,
+  `supplier_id` and the reason **in the same transaction** as the status UPDATE; the old
+  `write_off_payable` delegates with actor `system` so no unaudited path survives. The row is written
+  through `log_audit_in_tx`, so it participates in the hash chain (`hash` non-empty) instead of
+  reading as absent to `VERIFY_AUDIT_CHAIN_SQL`. Pin
+  `write_off_records_the_forgiveness_in_the_audit_chain` (1,000 payable, 400 paid, 600 forgiven,
+  actor `user-7`); core payables 20, bridge payables 11.
+
