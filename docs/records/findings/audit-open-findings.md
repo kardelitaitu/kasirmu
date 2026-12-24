@@ -15109,3 +15109,46 @@ filenames (`ui/src/features/sales/SalesHistoryScreen.tsx:1063`,
 `ui/src/features/audit/AuditLogScreen.tsx:305,352`), the purchasing money-display family,
 PO-RECEIVE-PAYABLE-UNATOMIC-01, the tablet's skipped on-account payable in
 `ReceivePoModal.tsx:77-88`, and the tablet debt panel's redundant "View Vendor Bills".
+
+## TABLE-RELEASE-BILL-READ-FAILS-OPEN-01 — a failed open-bills read freed a table whose tab was still open (FIXED 2026-12-24 round 61, UI lane)
+
+**Defect.** On sale completion the POS frees the dine-in table it just settled, but only
+after proving no OTHER open bill still sits on it — the floor plan is the only surface
+that can resume an open tab, so freeing a table that still has one lets the next guest
+be seated there and the tab is reachable only by whoever remembers it. That
+precondition was read as:
+
+    const remainingBills = await listOpenBillsScoped(sessionToken).catch(() => []);
+    const stillHasOpenBill = remainingBills.some((b) => matchesTableBill(b, tableNumber));
+
+(`ui/src/features/sales/PosScreen.tsx:1021-1022`). The catch collapses two different
+answers — "there are no open bills" and "I could not find out" — into the empty
+array, which is the permissive one: a transient failure of that read made `some(...)`
+false, the release below ran, and the table read free while a bill was still open on
+it. The chain already carried the right destination for a floor-plan failure (the
+`tables-action-error` warning added for the release itself, `:1043-1045`); the READ was
+simply answering on its behalf.
+
+**Fix.** The read is no longer caught. A rejection now falls to the chain's existing
+warning path, so the release is skipped when the bill list is unknown and the cashier
+is told — the same doctrine the block already states for a failed release: warn, do
+not block, and never leave the floor plan silently stale.
+
+**Tests.** New case in `ui/src/__tests__/PosScreenTableSyncReporting.test.ts`,
+`does not read a failed open-bills query as "no open bills"` — source-level for the
+reason that suite's own header gives (reaching the completion arm needs the whole
+checkout; the difference IS the catch). RED: the guard matched the old
+`.catch(() => [])` and reported the line verbatim. GREEN after the fix. That run also
+turned `PosScreenTableReleaseOrderType.test.ts` red: its dependency-list guard sliced a
+fixed 6000 characters from the callback start, and the comment added here pushed the
+deps array past it. The window is gone — the guard now slices to EOF and anchors on
+`}, [resetCart` — so the next comment inside that callback cannot fake a missing
+dependency list. 151 passed across the five PosScreen suites.
+
+**Follow-ups.** The class — a failed read caught into the empty value that passes a
+safety check — has no walker yet; the surviving `.catch(() => null)` sites
+(`ui/src/features/offline/OfflineQueueScreen.tsx:227,299`,
+`ui/src/features/tables/TableManagementScreen.tsx:298-299`) were read this round and
+each documents why unknown is rendered as unknown rather than as zero. Also carried:
+the UTC-day export filenames in `ui/src/features/sales/SalesHistoryScreen.tsx:1063` and
+`ui/src/features/audit/AuditLogScreen.tsx:305,352`.

@@ -11082,3 +11082,23 @@ clean, verify-scoped-reads clean for desktop.
 not: date fields need a BY-VALUE assertion in every era this project enters, and a shape
 check (`expect.any(String)`) proves nothing. The carried UI-lane list is otherwise
 unchanged.
+
+## 2026-12-24 — job: the table release took a failed bill read as an all-clear
+
+**Problem:** Completing a dine-in sale frees the table, but first it checked whether any
+open bill still sat on it — and that check read the bill list through `.catch(() => [])`.
+An unreadable list therefore looked exactly like an empty one, the release proceeded,
+and the floor plan offered a table whose tab was still open. The chain already had a
+warning path for floor-plan failures; the read just never used it.
+
+**Solution:** Drop the catch. Unknown now means "do not release, and say so", which is
+what the rest of that block already does for a failed release.
+
+**Commits:** fix(sales): stop a failed open-bills read passing the release guard; plus
+this record. Nothing pushed.
+
+**Test counts:** 2 in `PosScreenTableSyncReporting` (1 new, red first), 151 across the
+five PosScreen suites, tsc and eslint clean, verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** no walker for the class yet (a failed read caught into
+the value that passes a safety check); the UTC-day export filenames are still open.
