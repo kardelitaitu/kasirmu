@@ -13947,9 +13947,14 @@ Read-only audit of `kds_sync.rs`, `table_sync.rs`, `replay.rs`, `noise.rs`, `pee
   hello's `station_ids`/`device_id`. A discover with empty stations widens the peer to
   everything, and a lost `device_id` re-keys replay by address (`replay.rs:66-74`), so a
   device's queue is stranded on reconnect.
-- `LAN-FIRST-UPLINK-LINE-DISCARDED-01` — the phase-1 read acts only on `op == "discover"`;
-  a `kds.`/`crdt.` line arriving as the peer's first line is dropped, because uplink
-  dispatch lives only in phase 3 (`peer.rs:545-550`).
+- `LAN-FIRST-UPLINK-LINE-DISCARDED-01` — FIXED (`fae4ed090`): the phase-1 read acted only
+  on `op == "discover"`, so a `kds.`/`table.`/`crdt.` line arriving first was dropped.
+  Both arms now dispatch it through the same handler phase 3 uses, via a shared
+  `is_uplink_line` predicate (phase 3 also calls it, so the namespaces cannot drift).
+  Pin `crates/kasirmu-lan/tests/first_uplink_line_tests.rs`; mutation `&& false &&` fails
+  with "consumed by the discovery read and never dispatched". The noise arm's identical
+  dispatch has no pin (the harness would need a full noise handshake client sending a
+  non-discover first frame) — stated, not implied.
 - `LAN-BROADCAST-DROPS-WITH-NO-PEERS-01` — `KdsSyncHandler`/`TableSyncHandler` discard
   `tx.send` (`kds_sync.rs:253`, `table_sync.rs:272`) and buffer only on write failure;
   with zero receivers nothing is queued, contrary to `replay.rs:1-8`.

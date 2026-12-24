@@ -10100,3 +10100,20 @@ scope and strand a device queue, a first-line uplink event that is discarded, an
 broadcasts that vanish when no peer is connected. Each needs a design decision about what
 a peer's identity means on reconnect — the same question `LAN-PEER-NOT-AUTHENTICATED-01`
 has been waiting on.
+
+## 194 — a peer's first mutation was read and thrown away
+
+`LAN-FIRST-UPLINK-LINE-DISCARDED-01` is a data-loss bug with a boring shape: phase 1 reads
+exactly one line to look for a discovery request, and everything that is not a discover is
+dropped. Uplink dispatch lives in phase 3. So a peer whose first line was a CRDT delta (the
+natural order for a terminal that starts pushing before it asks for a snapshot) had that
+delta consumed by a reader that decided it was not a discovery request and forgot it.
+
+The fix routes the line to the same handler phase 3 uses, behind one shared predicate
+(`is_uplink_line`) that phase 3 now calls too — previously the three tag prefixes were
+spelled inline in the loop, which is how the two call sites could drift. Both arms (plain
+and noise) dispatch.
+
+The pin is a bare client whose first line is a `crdt.` event; mutation `&& false &&` makes
+it fail with the message that names the bug exactly. The noise arm's copy of the dispatch
+has no pin, and the register says so rather than implying cover the harness does not have.
