@@ -3470,7 +3470,7 @@ async fn staff_cannot_add_a_line_below_the_catalog_price() {
         &bridge.ctx(),
         "tok-belt",
         AddLineArgs {
-            cart_id: started.cart_id.clone(),
+            cart_id: started.cart_id,
             sku: Sku::new("BELT-1"),
             qty: 1,
             unit_price_minor: 1000,
