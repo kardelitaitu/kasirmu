@@ -80,6 +80,23 @@ const FORMERLY_CURATED = [
   'create_customer_scoped', 'update_customer_scoped', 'delete_customer_scoped',
 ];
 
+// DEV-MOCK-OFFLINE-SCOPED-NULL-01 (round 9, 2026-12-24). The offline queue's
+// `_scoped` commands are what the UI calls (api/offline.ts through
+// OfflineQueueScreen.tsx and UpdateSettingsCard's offline gate), and the base
+// handlers for them live in system.ts/sync.ts — so the alias rule had nothing to
+// mirror and the browser dev-mock answered each with a warn plus null. The
+// offline queue screen then rendered a null queue and the Settings retry gate
+// treated the pending count as 0. Each name now has an explicit `_scoped` handler
+// with the same shape as its base; these pins fail (warn + null) against the
+// pre-fix tree.
+const OFFLINE_SCOPED = [
+  'list_all_offline_scoped',
+  'pending_offline_count_scoped',
+  'delete_offline_item_scoped',
+  'offline_queue_status_summary_scoped',
+  'retry_offline_sync_scoped',
+];
+
 async function resolvesToData(cmd: string) {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -137,6 +154,14 @@ describe('dev-mock scoped command aliasing', () => {
       expect(unhandled).toBe(false);
     },
   );
+
+  it.each(OFFLINE_SCOPED)('offline %s has an explicit handler, not a fall-through null', async (cmd) => {
+    // Warn is the load-bearing assertion: the pre-fix tree warned "Unhandled command"
+    // and returned null, which a `value !== null` assertion alone would also have
+    // caught — but the warn pins the mechanism (no handler found) rather than the value.
+    const { unhandled } = await resolvesToData(cmd);
+    expect(unhandled).toBe(false);
+  });
 });
 
 // ── Registry integrity over the REAL registry (moved-set review) ───────────
