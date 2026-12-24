@@ -102,6 +102,9 @@ const ROOT = findRoot();
 const read = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 const EOD_SCREEN = 'ui/src/features/sales/EodReportScreen.tsx';
+// The tag keys live in the rows/format module since react-refresh required the
+// screen to export components only; the screen still READS the constant.
+const EOD_ROWS = 'ui/src/features/sales/eodReportRows.ts';
 const WIDGETS = 'ui/src/features/sales/widgets/index.ts';
 const EN_BUNDLE = 'shared-ui/locales/sales.ftl';
 const ID_BUNDLE = 'shared-ui/locales/sales.id.ftl';
@@ -182,9 +185,9 @@ describe('EOD cash-difference tag keys have one source', () => {
       expect(
         sites.map((s) => s.file + ':' + s.line),
         "'" + key + "' is spelled at " + sites.length + ' site(s). The single source is the EOD_TAG_KEYS ' +
-          'object in ' + EOD_SCREEN + ' and nothing else. INVERT, DO NOT DELETE - see the file header.',
+          'object in ' + EOD_ROWS + ' and nothing else. INVERT, DO NOT DELETE - see the file header.',
       ).toHaveLength(1);
-      expect(sites[0]?.file, "'" + key + "' moved out of the sales feature - re-run both Fluent gates").toBe(EOD_SCREEN);
+      expect(sites[0]?.file, "'" + key + "' moved out of the sales feature - re-run both Fluent gates").toBe(EOD_ROWS);
     }
   });
 
@@ -194,7 +197,7 @@ describe('EOD cash-difference tag keys have one source', () => {
     // duplication, so a count alone could be satisfied by moving the literal to
     // a second call site. Both halves are asserted.
     expect(/getString\(\s*['"]eod-tag-/.test(screen), 'a getString site still spells a tag key inline').toBe(false);
-    const consts = constantValues(screen, 'EOD_TAG_KEYS');
+    const consts = constantValues(read(EOD_ROWS), 'EOD_TAG_KEYS');
     expect(Object.keys(consts).sort()).toEqual(['over', 'short']);
     expect(consts).toEqual({ over: 'eod-tag-over', short: 'eod-tag-short' });
   });

@@ -9,7 +9,8 @@ import { renderWithProvidersSync } from '@/__tests__/test-utils/render';
 import salesFtl from '@/locales/sales.ftl?raw';
 import shiftsFtl from '@/locales/shifts.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
-import EodReportScreen, { closedShiftsOnStoreDay, printHourlyGroups } from '@/features/sales/EodReportScreen';
+import EodReportScreen from '@/features/sales/EodReportScreen';
+import { closedShiftsOnStoreDay, printHourlyGroups } from '@/features/sales/eodReportRows';
 import type { EodReport } from '@/api/sales';
 import { FALLBACK_STORE_TZ } from '@/features/analytics/analytics-data';
 
