@@ -56,7 +56,9 @@
   margin: 0 0 var(--space-5);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
-  background: var(--color-bg-subtle, var(--color-bg-secondary));
+  /* No fallback: --color-bg-subtle is defined in every theme block, so a tail
+     here can never render (themeTokenCompliance's frozen-tail rule). */
+  background: var(--color-bg-subtle);
   color: var(--color-fg-secondary);
   font-size: var(--text-sm);
 }
