@@ -12237,7 +12237,7 @@ Verified: kasirmu-reporting **73**. Kept OPEN nearby: the same two queries use
 `(tenant_id, sku)` (`20261020_product_type_check.sql:81`), so two tenants sharing a SKU fan the join
 out and multiply `SUM(qty)`/`SUM(line_minor)` — next round.
 
-## `REPORT-PRODUCT-JOIN-CROSSES-TENANTS-01` — one sale line counted once per tenant (FIXED in reporting, `7ba455379`; OPEN in core)
+## `REPORT-PRODUCT-JOIN-CROSSES-TENANTS-01` — one sale line counted once per tenant (FIXED in reporting, `7ba455379`; core: round 126 partial, round 159 complete)
 
 `products` is unique on `(tenant_id, sku)` (`crates/kasirmu-core/migrations/20261020_product_type_check.sql:81`),
 so two tenants may hold the same SKU in one file. The reporting queries joined the product on the SKU
@@ -12281,10 +12281,26 @@ tenants (cost 400 and 900), the sale line predates `sale_lines.product_id`, and 
 ONE row's cost (800 for qty 2). Mutation check: restoring the bare `p.sku = sl.sku` join turns COGS
 **2600** and the pin fails, which is the size of the double count it guards.
 
-**Attribution limit, not a defect:** the fallback cannot pick the *correct* tenant's row because
-`sales` has no `tenant_id` column — `MIN(p2.id)` is the most a repair can do without a schema change,
-and it is what the seven sites use. A store database spanning tenants would need that column before
-attribution could be per-tenant; recorded as schema-gated rather than open.
+**Attribution was never schema-gated — that claim was false (corrected 2026-12-24 round 159).**
+`sales.tenant_id` has existed since `crates/kasirmu-core/migrations/20260814_sales_tenant.sql:8`
+(`ALTER TABLE sales ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default'`, added for the sales
+insert path, and `refunds.tenant_id` likewise). So `MIN(p2.id)` was not "the most a repair can do":
+every one of these queries has the sale (or refund) row in scope and can prefer THAT tenant's product.
+
+Fixed round 159 across all seven sites plus the revenue engine (which the earlier "seven sites" list
+had missed): each join is now two-step —
+`COALESCE(sl.product_id, (SELECT MIN(p2.id) … WHERE p2.sku = sl.sku AND p2.tenant_id = s.tenant_id),
+(SELECT MIN(p2.id) … WHERE p2.sku = sl.sku))`. The same-tenant row wins when it exists; the
+all-tenant fallback is kept ONLY so a legacy line in a database whose sale tenant has no product row
+still books a cost rather than zero (that is what keeps round 177's shift pin green: its sale sits in
+`default` while both `DUP` products live in other tenants, so it still books 400 × 2).
+
+Reds: `daily_revenue_counts_cost_from_the_sales_own_tenant_product`
+(`crates/kasirmu-core/src/db/reports_tests.rs`) — products with the SAME sku at cost 100 (the sale's
+tenant) and 900 (another tenant); COGS must be 100, and restoring the bare `p2.sku = sl2.sku` join
+turns it **1000**. Suites after the change: core lib **4010 passed**, shifts 99, reports 139,
+popularity 42, `verify-core-size.py` unchanged at its ceiling (the edits kept every line count),
+fmt clean.
 
 ## Menu-engineering residuals from the round-123 audit — three OPEN, each needing a display decision
 

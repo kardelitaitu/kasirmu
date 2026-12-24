@@ -2983,3 +2983,40 @@ fn top_products_nets_refunded_units() {
         "the returned unit's 1000 is not revenue"
     );
 }
+
+/// REPORT-PRODUCT-JOIN-CROSSES-TENANTS-01 (core residual): the COGS join matched
+/// `products` by bare SKU, and the per-tenant unique rebuild
+/// (`20260831_per_tenant_unique_rebuild.sql`) deliberately allows two tenants to
+/// own the same SKU. In a local database that holds more than one tenant — demo
+/// workspaces inside the main DB, an imported or synchronised store — the LEFT
+/// JOIN then matched EVERY tenant's row and the COGS sum multiplied: the same
+/// cost counted once per tenant, understating the day's profit.
+#[test]
+fn daily_revenue_counts_cost_from_the_sales_own_tenant_product() {
+    let conn = fresh();
+    seed_completed_sale(&conn, "TEA", 1, 500);
+    conn.execute("UPDATE products SET cost_minor = 100 WHERE sku = 'TEA'", [])
+        .unwrap();
+    // A second tenant with the same SKU at a different cost: the per-tenant
+    // unique index allows (tenant_id, sku) duplicates, so one database can hold
+    // both rows — which is exactly what the bare-SKU join multiplied.
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, cost_minor,
+                               created_at, updated_at)
+         SELECT 'p-other-tenant', sku, name, price_minor, currency, 'tenant-b', 900,
+                created_at, updated_at
+         FROM products WHERE sku = 'TEA'",
+        [],
+    )
+    .unwrap();
+
+    let rows = store(&conn)
+        .daily_revenue("2000-01-01", "2099-12-31")
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].cogs_minor, 100,
+        "COGS must come from the sale's OWN tenant product; matching every tenant's \
+         row by SKU sums 100 + 900 and overstates cost"
+    );
+}

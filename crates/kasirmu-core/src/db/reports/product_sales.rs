@@ -75,7 +75,7 @@ pub const TOP_PRODUCTS_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
                      - SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * (sl.qty - COALESCE(rq.q, 0)))) AS gross_profit_minor
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
-             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
+             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku AND p2.tenant_id = s.tenant_id), (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
              LEFT JOIN (
                  SELECT rl.sale_line_id AS sl_id,
                         SUM(rl.qty) AS q,
@@ -105,7 +105,7 @@ pub const CATEGORY_BREAKDOWN_SQL: &str = "SELECT COALESCE(sl.category_id, p.cate
                     COUNT(DISTINCT s.id) AS sale_count
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
-             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
+             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku AND p2.tenant_id = s.tenant_id), (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
              LEFT JOIN categories c ON c.id = COALESCE(sl.category_id, p.category_id)
              LEFT JOIN (
                  SELECT rl.sale_line_id AS sl_id,
