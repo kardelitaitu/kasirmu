@@ -983,6 +983,14 @@ export const systemHandlers: Record<string, MockHandler> = {
   'pending_offline_count_scoped': () => 0,
   'delete_offline_item_scoped': () => null,
   'offline_queue_status_summary_scoped': () => ({ pendingCount: 0, syncedCount: 0, failedCount: 0, conflictCount: 0 }),
+  // The sync-plan probe (DEV-MOCK-OFFLINE-REMOTE-SCOPED-NULL-01, round 10).
+  // `list_remote_failures_scoped` and
+  // `requeue_remote_failure_scoped` already live in handlers/sync.ts next to
+  // `list_sync_conflicts_scoped` — registering them here too trips the
+  // "exactly ONE registration site" pin. Only `get_sync_plan_scoped` was missing:
+  // useDataSyncDraft.ts:173 calls it, so with no handler the mock warned and
+  // resolved null and the sync plan screen showed `null` instead of a plan shape.
+  'get_sync_plan_scoped': () => ({ ok: true, plan: 'free', status: 'ok' }),
   'get_deployment_info': (_args) => {
     // Mirrors the real command (category 2 unscoped, gated on settings:read):
     // returns the running build version. The mock cannot read CARGO_PKG_VERSION
