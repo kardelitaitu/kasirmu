@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, screen, waitFor, fireEvent } from '@testing-library/react';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import { ToastProvider } from '@/components/Toast';
 import { CurrencyProvider } from '@/contexts/CurrencyContext';
@@ -507,5 +507,44 @@ describe('GiftCardsScreen', () => {
       expect(screen.getByText(/cannot be applied to a IDR sale/i)).toBeInTheDocument();
     }, FAST_WAIT);
     expect(mockTopUpGiftCard).not.toHaveBeenCalled();
+  });
+});
+
+describe('GiftCardsScreen — a double-tapped top-up credits once', () => {
+  it('writes the top-up once when Confirm Top-Up is tapped twice', async () => {
+    // GIFT-CARD-DOUBLE-TOPUP-01. Confirm Top-Up had no synchronous re-entry guard
+    // and no loading state, and the top-up command is ADDITIVE with no idempotency
+    // key (crates/kasirmu-core/src/db/gift_cards.rs top_up_gift_card increments
+    // current_balance_minor and inserts a ledger row). Two dispatches before the
+    // first settles therefore credit the card twice: stored value, not a cosmetic
+    // replay.
+    mockListGiftCards.mockResolvedValue(sampleCards);
+    let release: (v: unknown) => void = () => {};
+    const held = new Promise((resolve) => { release = resolve; });
+    mockTopUpGiftCard.mockImplementation(() => held);
+
+    renderWithFluentSync(<ToastProvider><GiftCardsScreen /></ToastProvider>, giftCardsFtl, sharedFtl);
+    await expandCard('GC-001');
+    await waitAndClickButton(/top up/i);
+
+    const amountInput = await screen.findByPlaceholderText(/amount/i);
+    fireEvent.change(amountInput, { target: { value: '50000' } });
+
+    const confirm = screen.getByRole('button', { name: /confirm top-up/i });
+    await act(async () => {
+      fireEvent.click(confirm);
+      // The disabled flag React set is not yet authoritative for a live double tap;
+      // dropping it sends the second click to the handler the way a real one would.
+      confirm.removeAttribute('disabled');
+      fireEvent.click(confirm);
+    });
+
+    expect(
+      mockTopUpGiftCard.mock.calls.length,
+      'a second tap re-sent the top-up; the core command is additive, so the card was credited twice',
+    ).toBe(1);
+
+    release({});
+    await act(async () => { await held; });
   });
 });

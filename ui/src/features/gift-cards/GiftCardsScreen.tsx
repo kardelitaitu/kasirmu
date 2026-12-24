@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import {
   listGiftCards,
@@ -57,6 +57,13 @@ export default function GiftCardsScreen() {
   const [topUpCardId, setTopUpCardId] = useState<string | null>(null);
   const [topUpAmount, setTopUpAmount] = useState('');
   const [topUpError, setTopUpError] = useState('');
+  // GIFT-CARD-DOUBLE-TOPUP-01. `top_up_gift_card` is ADDITIVE and carries no
+  // idempotency key (a second call increments the balance again and writes a second
+  // ledger row), so two dispatches of this handler are twice the stored value. The
+  // button's disabled state is the NEXT render; a double tap both arrives before it.
+  // Same shape as KasbonSettlementModal's paymentPendingRef, for the same reason.
+  const topUpPendingRef = useRef(false);
+  const [topUpBusy, setTopUpBusy] = useState(false);
   const { addToast } = useToast();
   // A rejected read used to be reported only by an auto-dismissing toast, so the
   // render fell through to the empty state and claimed there are no gift cards,
@@ -131,6 +138,10 @@ export default function GiftCardsScreen() {
       return;
     }
     setTopUpError('');
+    // Taken AFTER the refusals above, which return before the finally that clears it.
+    if (topUpPendingRef.current) return;
+    topUpPendingRef.current = true;
+    setTopUpBusy(true);
     try {
       await topUpGiftCard(sessionToken, cardNumber, amount, currency);
       setTopUpCardId(null);
@@ -138,6 +149,11 @@ export default function GiftCardsScreen() {
       await load();
     } catch (err) {
       setTopUpError(l10nErrorMessage(err, l10n, 'gift-cards-error-topup'));
+    } finally {
+      // Released however the write settled: a failed top-up must not lock the card
+      // out of a retry for the rest of the session.
+      topUpPendingRef.current = false;
+      setTopUpBusy(false);
     }
   }, [topUpAmount, load, l10n, sessionToken, currency]);
 
@@ -302,7 +318,7 @@ export default function GiftCardsScreen() {
                         aria-label={requiredLocalized(l10n, 'gift-cards-topup-aria')}
                       />
                       <Localized id="gift-cards-confirm-topup">
-                        <Button variant="primary" onClick={() => handleTopUp(gc.card.card_number, gc.card.currency)}>
+                        <Button variant="primary" loading={topUpBusy} disabled={topUpBusy} onClick={() => handleTopUp(gc.card.card_number, gc.card.currency)}>
                           <span>Confirm Top-Up</span>
                         </Button>
                       </Localized>
