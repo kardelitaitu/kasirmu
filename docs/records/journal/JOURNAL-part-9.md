@@ -13174,3 +13174,15 @@ extended `open_db_refuses_a_path_that_names_no_file` (7 URI spellings), new
 `open_db_creates_the_parent_of_a_file_uri_database`; CLI `--lib` 285 passed, clippy and
 rustfmt clean, binary probes confirmed (all five URI forms exit 1, no files; URI parent
 opens at the real path).
+
+## 2026-12-24 — job: stop the POS close-shift dialog closing blind
+
+**Problem:** round 69 gave the Shift Management screen a real drawer expectation, but the dialog cashiers actually use — the POS one — still asked for a physical count beside nothing. The backend then stored a shortage/surplus against a number the operator never saw, and that stored difference is a reconciliation fact nobody can undo.
+
+**Solution:** the POS close dialog reads `get_shift_expected_cash_scoped` when it opens and renders the same five terms the close will sum, plus the backend total; a failed read shows an alert and no figure rather than a derived one. Optional token prop keeps the dialog renderable without a session, so the three existing modal suites are unaffected.
+
+**Commits:** `ed069e0e5` fix(sales).
+
+**Test counts:** 3 in `posCloseShiftExpectation.test.tsx`, 202 across the eight shift/POS suites; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop; CSS walker clean.
+
+**Remaining risks / follow-ups:** preview and close remain two reads at two instants; a closed shift still cannot be re-shown with its breakdown because `ShiftDto` does not carry receivable-cash or cash-refund amounts.
