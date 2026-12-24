@@ -10200,3 +10200,14 @@ VERIFIED: `-p kasirmu-lan -- -D warnings` clean; then the CI-shaped run
 `cargo clippy --workspace --all-targets -- -D warnings` → exit 0 with ZERO errors (that run is the
 evidence the gate is green now); `cargo test -p kasirmu-lan` → 2 passed; fmt clean; comment-citations 0
 findings; cite-lines no graded drift.
+
+## 197 — the same file guarded the refund and not the charge
+
+The QRIS driver refused a non-IDR refund with a named error, and then sent a non-IDR charge
+as bare minor units with the response relabelled IDR. USD 50 became a 5,000-rupiah QR. The
+guard now runs before the body is built, and the pin points the driver at an unreachable
+endpoint so the error VARIANT is the evidence: `Unsupported` means the guard ran, `Network`
+means it did not. Mutation turns the second into the first.
+
+Six more payment findings are in the register. The two I would take next are the retry that
+replays capture (`resilience.rs:583`) and Square's PENDING-refund-as-success (`square.rs:463`).

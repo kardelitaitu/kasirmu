@@ -14046,3 +14046,29 @@ phase-2 write-failure path re-queues without loss.
   `DecimalSeparator::None` truncates each field while the total is unrounded (printed lines
   stop summing to the printed total); no `ESC t` codepage means the column separator is 3x
   wide and non-ASCII is mojibake; per-field currency with no cross-check.
+
+## `QRIS-CHARGE-WITHOUT-CURRENCY-GUARD-01`
+
+- **Found:** 2026-12-24, payment/QRIS audit (subagent). **Status:** FIXED (`81f9873e7`).
+- **Defect:** `charge_qris` sent `amount.minor_units` as the Midtrans `gross_amount` and
+  rebuilt the response as `Currency(*b"IDR")`, with no currency check — while `refund` in the
+  same file DID refuse non-IDR (`PaymentError::Unsupported`). USD 50.00 (`minor_units: 5000`)
+  became a 5,000-rupiah QR (~160x undercharge) and was reported back as IDR. Live callers
+  (`apps/cloud-server/src/payment_api.rs:234-241`, `crates/kasirmu-bridge/src/qris_auto.rs:131-136`)
+  happen to guard; the crate API did not.
+- **Fix:** the charge path refuses non-IDR before building any request, matching refund's
+  shape and message.
+- **Proof:** `a_non_idr_charge_is_refused_before_any_request` points the driver at an
+  unreachable endpoint, so the variant distinguishes "guard ran" (`Unsupported`) from
+  "guard absent" (`Network`) — mutation `if false &&` yields
+  `expected the currency refusal, got Network(.../charge)`.
+- **Registered, not fixed:** `resilience.rs:583` keyed retry re-runs the default `sale()`
+  (authorize + capture), so a capture that committed but timed out is replayed even though
+  `capture` is documented single-shot; `drivers/square.rs:463` reports a PENDING refund as
+  `success: true`; `drivers/stripe.rs:369` `amount_received.unwrap_or(amount)` cannot tell
+  Stripe's manual-capture `0` from absent (authorize reports `amount_charged = 0`);
+  `drivers/qris.rs:437` a retried charge with the same `order_id` is rejected as `Duplicate`
+  instead of re-resolving the live QR; `qris.rs:512` never reads the body `status_code`, so a
+  definitive gateway error polls as pending for 30 rounds; `qris-core/src/amount.rs:31`
+  truncates a fractional amount and accepts `"0"`, and `crc_tests.rs:11-18` pins no expected
+  CRC value (the algorithm is correct — the Bank Jatim sticker recomputes to `A923`).
