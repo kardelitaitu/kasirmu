@@ -460,11 +460,16 @@ impl crate::db::Store<'_> {
 /// shared resolver already reads as zero — so an unreadable value still reaches the
 /// caller's UTC fallback (and its warning).
 fn prefixed_offset_to_hhmm(raw: &str) -> Option<String> {
-    let rest = raw
-        .strip_prefix("UTC")
-        .or_else(|| raw.strip_prefix("GMT"))
-        .or_else(|| raw.strip_prefix("utc"))
-        .or_else(|| raw.strip_prefix("gmt"))?;
+    // Case-insensitive on the PREFIX only: the doc above promises "any letter case",
+    // and the four literal `strip_prefix` calls this replaced accepted exactly `UTC`,
+    // `GMT`, `utc` and `gmt` — so `Utc+7` fell through to the UTC warn path. `get`
+    // keeps the slice on a char boundary instead of indexing bytes.
+    let prefix_len = 3;
+    let head = raw.get(..prefix_len)?;
+    if !(head.eq_ignore_ascii_case("UTC") || head.eq_ignore_ascii_case("GMT")) {
+        return None;
+    }
+    let rest = &raw[prefix_len..];
     let (sign, body) = match rest.chars().next()? {
         '+' => ('+', &rest[1..]),
         '-' => ('-', &rest[1..]),

@@ -740,3 +740,13 @@ fn resolve_receipt_date_accepts_a_prefixed_offset_spelling() {
     assert!(resolve_receipt_date("2026-09-18T23:30:00Z", "UTC+25").is_ok());
     assert!(resolve_receipt_date("2026-09-18T23:30:00Z", "UTC").is_ok());
 }
+
+#[test]
+fn resolve_receipt_date_prefixed_offset_prefix_is_case_insensitive() {
+    // The doc on `prefixed_offset_to_hhmm` promises any letter case; the first
+    // version matched only `UTC`/`GMT`/`utc`/`gmt`, so this spelling drifted to UTC.
+    let (mixed, _) = resolve_receipt_date("2026-09-18T23:30:00Z", "Utc+7").unwrap();
+    assert_eq!(mixed, "260919");
+    let (lower, _) = resolve_receipt_date("2026-09-18T02:30:00Z", "gmt-5:30").unwrap();
+    assert_eq!(lower, "260917");
+}
