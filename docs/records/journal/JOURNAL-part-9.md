@@ -12956,3 +12956,17 @@ its own tense. The tool's own footer says it well — "existence only. A path ca
 sentence about it still wrong" — so a STALE hit on an archived record is information, not a defect. What
 would be a defect is a *current* plan row citing a moved path; the sweep found none (`_active` open rows
 resolved clean).
+
+## Round 234 — six active plans swept: no open row asserts a missing path (2026-12-24)
+
+`verify-plan-citations.py` per plan, this time by name: `todo-optimize-crates-part-6.md` 0 open rows;
+`todo-open-findings-decisions.md` 0; `todo-beta-testing-january-2027.md` 3 open rows, 0 path citations;
+`plan-docs-system-and-budget.md` 3 open rows, 0 path citations; `plan-freeze-window-0.0.42.md` 0 open rows
+(the plan tracks its work in §3.x tables, not checkbox rows, so the row-based checker sees nothing — a
+coverage limit worth naming rather than reading as "clean"); `manager-codebase-review-checklist.md` was
+not re-swept this round (its own row model is the one C-rows above).
+
+**Net**: the only STALE rows in the corpus are the three historical ones in the archived
+`done-todo-refactor-oz-pos-app-agents-3.md` (previous journal). No active plan asserts a path that is
+absent today. The checker's own note is the honest caveat: "rows that cite no backticked path contribute
+nothing here, so a clean run is not a clean ledger."
