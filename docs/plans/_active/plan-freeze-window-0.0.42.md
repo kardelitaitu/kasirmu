@@ -490,3 +490,37 @@ not when the checklist above is full.
     live files; live-fire sabotage (JPY 0 → 2 in `ui/src/types/domain.ts`) exits 1 naming JPY, and
     restoring exits 0. `verify-gate-completeness.py`, `check-gate-runners.py` and
     `verify-ci-docs-drift.py` are all green with the new record.
+
+### Round 146 · 2026-12-24 — CI equivalence, verified job by job at HEAD
+
+Round 145 proved main's clippy job was red while every local gate stayed green: `.githooks/pre-push`
+runs `cargo check --workspace` and a diff-scoped rustfmt and lints nothing. That is a hole in what "the
+workspace is verified" means, so this pass ran **each runnable `dev-ci.yml` job's own command at HEAD**
+rather than trusting the pre-push shape.
+
+| Job (`dev-ci.yml`) | Command run locally (same shape) | Result |
+|---|---|---|
+| `rust-fmt` | `cargo fmt --all -- --check` | exit 0 |
+| `cargo-clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | **exit 0, 0 errors** |
+| (not a CI job) agent-only lane | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | exit 0 |
+| `rust-doc` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | exit 0 |
+| `migration` | `cargo run -q -p kasirmu-cli -- --db <scratch> migrate` twice | planted; second run prints `migrations up to date` |
+| `fuzz-typecheck` | `(cd tools/fuzz) cargo check --bins --all-features` | exit 0 |
+| `rls-cutover-acceptance` | `bash scripts/db/rls-cutover-acceptance.sh` | 31/31 protected tables enforced and granted as `oz_app` |
+| `release-bridge-test` | `cargo nextest run -p kasirmu-bridge --release` | 1671 passed, 1 skipped |
+| `coverage-floors` | `cargo llvm-cov nextest … --exclude kasirmu-app --exclude kasirmu-mobile --exclude kasirmu-bridge --json` + `verify-coverage-floors.py` | 9831 passed, 0 failed; floors OK (workspace total 82.8%) |
+| `cargo-nextest` | `cargo nextest run --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --no-fail-fast` + `verify-pg-tests-ran.py --nextest-junit` | 11489 passed, 0 failed, 7 skipped; flake receipt PASS |
+| `ui-test` (Vitest) | `cd ui && npx vitest run` | 875 passed (71 files) |
+
+**Not runnable here, and named rather than implied green:** `website` (needs `CLOUDFLARE_API_TOKEN`),
+`android.yml` / `ios.yml` (tag or dispatch gated, and the Android SDK lives on the external volume),
+`release.yml` (tag gated), and the Windows installer digests (§3.2 above, still open). The `E2E` suite
+is not a `dev-ci.yml` job; its acceptance run is recorded in the round-126 log entry above.
+
+**What this pass found:** exactly one red gate — `kasirmu-lan` under `-D warnings` (three lints;
+`LAN-CRATE-CLIPPY-RED-AT-HEAD-01`, fixed `ae436f591`). Everything else was already green, which is the
+outcome the freeze window wanted but had no evidence for until now.
+
+**Why the hole existed:** the pre-push hook is a *compile-and-format* gate by design (its header says
+so), and CI is the only linter. A lane that never pushes a branch never meets it. So "the hooks passed"
+and "CI would pass" are different claims, and this table is the second one.
