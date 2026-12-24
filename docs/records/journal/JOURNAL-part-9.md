@@ -14090,3 +14090,15 @@ hardcoded-copy and the theme/CSS walkers all green.
 **Remaining risks / follow-ups:** the bounds still ride in free-text notes (a typed column is the structural fix);
 `ItemModifierModal` sorts the caller's `group.modifiers` array in place; and a legacy record whose maximum exceeds the
 options on offer is clamped in the editor but still renders `0/5` in the modal header.
+
+## 2026-12-25 — job: the import said it had added the sales it skipped
+
+**Problem:** The Data Management completion card read "500 sales imported, 0 updated, 0 skipped" for a package re-imported into a store that already held all 500. Both halves were wrong in different ways: the bridge incremented `sales_imported` outside its `if !exists` branch, so a skipped sale was reported as written (the desktop twin of the CLI lane's CLI-IMPORT-SKIPPED-SALES-COUNT-01, fixed there on 2026-12-23 and not mirrored); and the screen hardcoded `updated: 0, skipped: 0` on top of that counter in both the analyse and the confirm step, then printed the invented breakdown as fact. The products arm does `UPDATE products SET ... price_minor = ?2 ...` for an existing SKU, so the same re-import silently repriced the catalogue while the card said nothing had been updated.
+
+**Solution:** A `sales_skipped` counter in the bridge (with `sales_imported` moved inside the create branch) and the matching `sales_skipped` wire field; the UI state now holds only answers — `packageRows` from `import_preview`, `imported: { written, salesSkipped }` from `import_data` — and the screen states them: the package row count plus what the import replaces before it runs, rows written and sales left untouched after, and no "All data has been imported successfully." when anything was skipped. The in-flight counter grid (two thirds invented) is deleted with its CSS.
+
+**Commits:** `cda85f075` fix(settings) 'report the import the command actually ran, not an invented split' (13 files, +327/-114: bridge sales-skip counter + DTO, ImportState packageRows/imported, ImportSection preview + completion cards, both locales) and this records commit.
+
+**Test counts:** bridge data 77 (new case red first, `left: 1 right: 0`); UI data-management suites 52 (both new cases red against HEAD of the hook/section/model, `Unable to find an element by: [data-testid="import-done-written"]`); full UI suite 869 files / 13524 passed; tsc + eslint clean; parity 0 missing; hardcoded copy 48/48.
+
+**Remaining risks / follow-ups:** the command still cannot report how many rows it REPLACED (needs a bridge updated-counter); `import_preview` cannot know what this store already holds, so the preview states the package total only; the sales arm remains a skip-or-create, not an update, and a package's sale money is written verbatim. Also learned: the UI fixture used camelCase where the DTO is snake_case, so the summary had been summing NaN since extraction — a fixture that never matches the wire can hide a screen for years.
