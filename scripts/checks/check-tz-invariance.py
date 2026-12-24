@@ -126,6 +126,16 @@ TESTS = [
     # failure on one machine. A file that is never replayed under another zone
     # cannot demonstrate host-independence.
     "src/__tests__/EodReportScreen.test.tsx",
+    # Added 2026-12-24 with PURCHASING-DUE-DATE-DEVICE-CLOCK-01. Both purchasing
+    # surfaces PRE-FILL a `<input type=date>` (the fifth route to the calendar: not a
+    # window they query, not a bucket they file into, but a legal date the operator
+    # then sends to a supplier), and both seeded it from `new Date()` plus 30 local
+    # days read back through `toISOString()` — a device-calendar addition paired with a
+    # UTC read. The new cases pin the instant AND stub the store offset, and assert the
+    # literal store day + 30, so they hold identically under every host zone and
+    # redden if either default goes back to reading the device or the UTC day.
+    "src/__tests__/ReceivePoModal.test.tsx",
+    "src/__tests__/VendorBillsScreen.test.tsx",
 ]
 
 # Chosen to straddle the date line and both sides of UTC, and to include the

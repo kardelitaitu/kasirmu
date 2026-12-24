@@ -11,6 +11,13 @@ vi.mock('@/contexts/CurrencyContext', () => ({
   useCurrency: () => ({ currency: 'IDR', setCurrency: vi.fn(), loading: false }),
 }));
 
+// The store's REP-03 offset, pinned so the default-date cases below do not depend on
+// where the test host sits.
+const storeTz = vi.hoisted(() => ({ value: '+07:00' as string | null }));
+vi.mock('@/hooks/useStoreTimezone', () => ({
+  useStoreTimezone: () => storeTz.value,
+}));
+
 const samplePo: purchasingApi.PurchaseOrderDto = {
   id: 'po-101',
   po_number: 'PO-2026-101',
@@ -199,4 +206,48 @@ describe('ReceivePoModal', () => {
     expect(onReceived).not.toHaveBeenCalled();
   });
 
+  // PURCHASING-DUE-DATE-DEVICE-CLOCK-01. The default due date was built by adding 30
+  // LOCAL days to `new Date()` and then reading the UTC day (`toISOString().split('T')[0]`),
+  // so for any store that is not on UTC it named a different day than the store's own
+  // calendar — the REP-03 anchor every report surface already uses.
+  it("defaults the due date to the STORE's day plus thirty, not the UTC day", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // 2026-12-23T23:00Z is 2026-12-24 06:00 in a +07:00 store, so the store has already
+    // crossed midnight while UTC has not.
+    vi.setSystemTime(new Date('2026-12-23T23:00:00Z'));
+    try {
+      const { container } = await renderWithFluent(
+        <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={vi.fn()} onReceived={vi.fn()} />,
+        purchasingFtl,
+        sharedFtl,
+      );
+      fireEvent.click(screen.getByRole('radio', { name: /On Account/i }));
+      const due = container.querySelector('input[type="date"]') as HTMLInputElement | null;
+      expect(due).not.toBeNull();
+      expect(due!.value).toBe('2027-01-23');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("defaults the due date to the store's day west of UTC too", async () => {
+    storeTz.value = '-05:00';
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // 2026-12-24T02:00Z is still 2026-12-23 (21:00) for a -05:00 store.
+    vi.setSystemTime(new Date('2026-12-24T02:00:00Z'));
+    try {
+      const { container } = await renderWithFluent(
+        <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={vi.fn()} onReceived={vi.fn()} />,
+        purchasingFtl,
+        sharedFtl,
+      );
+      fireEvent.click(screen.getByRole('radio', { name: /On Account/i }));
+      const due = container.querySelector('input[type="date"]') as HTMLInputElement | null;
+      expect(due).not.toBeNull();
+      expect(due!.value).toBe('2027-01-22');
+    } finally {
+      vi.useRealTimers();
+      storeTz.value = '+07:00';
+    }
+  });
 });

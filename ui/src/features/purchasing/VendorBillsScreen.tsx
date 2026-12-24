@@ -7,6 +7,8 @@ import { requiredLocalized, EmptyState } from '@/components';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useCurrency } from '@/contexts/CurrencyContext';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { isoDaysAgo } from '@/features/analytics/analytics-data';
 import { minorUnitExponent, parseMoneyInput } from '@/types/domain';
 import {
   listPayablesScoped,
@@ -100,11 +102,16 @@ function VendorBillsScreenContent() {
   const [newSupplierId, setNewSupplierId] = useState('');
   const [newRef, setNewRef] = useState('');
   const [newAmountInput, setNewAmountInput] = useState('');
-  const [newDueDate, setNewDueDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 30);
-    return d.toISOString().split('T')[0] ?? '';
-  });
+  // PURCHASING-DUE-DATE-DEVICE-CLOCK-01 (twin of the ReceivePoModal default). The due
+  // date proposed here was `new Date()` plus 30 LOCAL days read back as the UTC day, so
+  // it named the previous day for an eastern store until the local clock passed the
+  // offset, and the next day for a western one after it — a payment-schedule error on
+  // the bill the supplier holds. Anchored to the STORE's calendar (REP-03) instead, and
+  // held as a draft so an untouched field re-anchors when the offset arrives late.
+  const storeTz = useStoreTimezone(sessionToken);
+  const defaultDueDate = isoDaysAgo(-30, storeTz);
+  const [newDueDateDraft, setNewDueDateDraft] = useState<string | null>(null);
+  const newDueDate = newDueDateDraft ?? defaultDueDate;
   const [newNote, setNewNote] = useState('');
   const [addLoading, setAddLoading] = useState(false);
 
@@ -276,7 +283,7 @@ function VendorBillsScreenContent() {
         <Localized id="vendor-bills-title">
           <h1 className="vendor-bills-title">Vendor Bills (Hutang Supplier)</h1>
         </Localized>
-        <Button variant="primary" onClick={() => setShowAddModal(true)}>
+        <Button variant="primary" onClick={() => { setNewDueDateDraft(null); setShowAddModal(true); }}>
           <Localized id="vendor-bills-add-btn">
             <span>+ Add Vendor Bill</span>
           </Localized>
@@ -586,7 +593,7 @@ function VendorBillsScreenContent() {
                     type="date"
                     className="receive-po-input"
                     value={newDueDate}
-                    onChange={(e) => setNewDueDate(e.target.value)}
+                    onChange={(e) => setNewDueDateDraft(e.target.value)}
                   />
                 </label>
               </div>
