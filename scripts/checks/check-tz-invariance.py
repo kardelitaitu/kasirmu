@@ -60,6 +60,13 @@ TESTS = [
     "src/__tests__/analyticsTimezoneAnchor.test.ts",
     "src/__tests__/DashboardScreen.test.tsx",
     "src/__tests__/SalesReportScreen.test.tsx",
+    # Added 2026-12-24 with the paper-date repair (PAPER-DATE-NOT-STORE-DAY-01).
+    # The date line on a printed receipt, bill and kitchen chit is the STORE's
+    # trading day, and every case pins an instant plus a store offset, so a
+    # regression to the device calendar or to a raw UTC instant reddens in the
+    # four zones that are not the host's. This file is the only place the three
+    # builders' date field is asserted by value.
+    "src/__tests__/paperDateStoreDay.test.ts",
     # Added 2026-12-24 with the store-day stamping repair. Both report exports in
     # this file name the day they were produced (CSV filename, printed date line),
     # and the assertions are literals for the store's day, so a regression to the
