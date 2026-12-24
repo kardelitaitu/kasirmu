@@ -16,6 +16,26 @@
 
 ---
 
+## Round 222 — two latent hazards measured, neither live (2026-12-24)
+Swept eight money modules this round (`purchase_orders`, `payables`, `receivables`,
+`cash_payouts`, `stock_transfers`, `promotions`, `refunds`, `loyalty`) and found no
+reachable defect — the guards already present read as the prior rounds' work (COR-25/26,
+COR-28/29, MSL-19, PO-NO-STATUS-MACHINE-01, GIFT-CARD-REDEEM-AMOUNT-REPLAY-01). Two
+hazards are recorded here because they are one caller away from being live:
+
+1. **`payments` and `sale_lines` cascade from `sales`.** `20260813_init.sql:366` and
+   `:582` both declare `REFERENCES sales(id) ON DELETE CASCADE`, while `refunds`
+   (`:548`) is RESTRICT. There is **no production `DELETE FROM sales` today** — the only
+   hits are tests, and `kasirmu-plugin`'s `validate_sql` refuses the statement — so this
+   is latent, not live. If a sale-delete path is ever added, it will silently remove the
+   money rows (payments) and the sold lines together with the header. Any such path must
+   be a soft void (`void_sale` already exists) or the two FKs must move to RESTRICT.
+2. **`release_table(id)` has no owning-sale parameter.** The UI calls it only from the
+   occupied-table action and the move flow, both of which own the table, but the bridge
+   exposes it to any session with `tables.assign`-class permission, so a client can free
+   a table another open sale holds. Making that a refusal needs an API change (pass the
+   sale or the session's sale), which is why it is not fixed here.
+
 ## `TBL-STATUS-LEAVES-STALE-SALE-LINK-01` — CLOSED round 221
 - Measured: TBL-01 forbade *reaching* `occupied` without an active sale but nothing forbade *leaving* it. `update_table_status(id, "available")` on a table an open sale held cleared the status and kept `active_sale_id`, yielding a row that was free and owned at once — `status: "available", active_sale_id: Some(...)` in the same read. The floor plan showed the table as available, `delete_table` refused it as linked, `assign_table_order` refused every other sale as held, and only `release_table` could untangle it.
 - Reachable from IPC directly (`update_table_status_scoped`); the desktop UI's own status action routes occupied tables through `releaseTableScoped`, so the torn row came from any other client — the sweep exists for exactly that.
