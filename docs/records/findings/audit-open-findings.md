@@ -13221,6 +13221,23 @@ are registered OPEN with their lines.
   hash preserving the slot's position, `products_clear_image_scoped` removes the slot).
   **Tests:** presence pins plus set → list → clear round-trip; 88/88 pass, tsc and eslint clean.
 
+- **`DEV-MOCK-RESTORE-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 21; test
+  `0de0139da`, fix `b33a2bf9e`). Settings → Data Management → Restore
+  (`useRestore.ts:156-181`, `DataManagementScreen.tsx:201` through `api/data.ts:440-459`) calls
+  `list_restore_candidates`, `restore_status` and `restore_prepare`; the tablet-only backup door
+  `create_backup_to` (`apps/mobile-tauri/src/commands/data.rs`, `useBackupStatus.ts:153`) had no
+  handler either. All four warned "Unhandled command" and resolved `null` — `useRestore` read
+  `null.candidates`/used a null status, so the Restore tab could never list a generation or
+  show a pending request. **Fixed:** `restoreHandlers` in `ui/src/dev-mock/handlers/system.ts`:
+  two seeded candidates newest-first (`OlderButAcceptable`, `Acceptable`) with the bridge's full
+  `RestoreCandidate` field set and verdict wire names; `restore_status` reports the pending
+  request (or none); `restore_prepare` validates the candidate exists, is restorable, and the
+  typed confirm matches the candidate's own store name (`Kasir Demo`), throwing `unknown restore
+  candidate` / `does not match` / not-restorable messages, then records the request; plus
+  `create_backup_to` answering `{path: targetPath, size_bytes}`. **Tests:** DTO shape it.each for
+  the two reads, prepare → status pending round-trip, refusal cases, tablet backup shape;
+  93/93 pass, tsc and eslint clean.
+
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 
 - **`TAB-LEASE-CROSS-TERMINAL-DEAD-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 7; fixed in

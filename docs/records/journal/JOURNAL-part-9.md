@@ -9500,8 +9500,33 @@ tsc and eslint clean).
 
 **Remaining risks / follow-ups:** image state is module-level and resets on
 reload; the upload path itself is not simulated (only the hash assignment).
-Remaining unmocked families: sync settings, hardware, backup/restore, topology
-templates, shift.
+Remaining unmocked families: sync settings, hardware, topology templates, shift.
+
+## 2026-12-24 — the Restore tab could not list or request a restore in the browser preview
+
+**Problem:** Settings → Data Management → Restore (`useRestore.ts:156-181`,
+`DataManagementScreen.tsx:201` through `api/data.ts:440-459`) reads
+`list_restore_candidates` and `restore_status`, and submits through
+`restore_prepare`. The tablet-only backup door `create_backup_to` was unhandled
+too. All four warned "Unhandled command" and resolved null — `useRestore` then
+read `null.candidates` and used a null status, so the Restore tab could never
+list a generation or show a pending request. (DEV-MOCK-RESTORE-NULL-01)
+
+**Solution:** `restoreHandlers` in `ui/src/dev-mock/handlers/system.ts`: two
+seeded candidates newest-first (`OlderButAcceptable`, `Acceptable`) carrying the
+full `RestoreCandidate` field set and the bridge's verdict wire names;
+`restore_status` reports the pending request or none; `restore_prepare`
+validates the candidate exists, is restorable, and the typed confirm matches the
+candidate's own store name (`Kasir Demo`), throwing `unknown restore candidate`
+/ `does not match` / not-restorable, then records the request; `create_backup_to`
+answers `{path: targetPath, size_bytes}`. Tests: DTO shape it.each for the two
+reads, prepare → status pending round-trip, the refusal cases, tablet backup
+shape (93/93).
+
+**Remaining risks / follow-ups:** restore state is module-level; the candidate
+list is fixed (generation 0/1) and only `/data/kasirmu.backup.db` has a store
+name. Remaining unmocked families: sync settings, hardware, topology templates,
+shift.
 
 ## 2026-12-24 — the preview promised a sale the checkout would refuse
 
