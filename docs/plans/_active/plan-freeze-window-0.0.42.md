@@ -65,7 +65,14 @@ churn only: an untracked `dateFilterStoreDay.test.ts` mid-write (`EXEMPT is not 
 90 s later, 5/5 green) and a fresh 29-path edit wave across the GitHub workflows, README and
 ARCHITECTURE.md. The certificate therefore reads: **each band has now passed inside a single
 process** (1–9, 12–69, 70–115, 116–246), and one continuous 1–246 process needs a tree no lane is
-writing to — a scheduling fact, not a gate result. Freeze invariants re-verified the same day: version
+writing to — a scheduling fact, not a gate result.
+
+**Re-verified 2026-12-24 (21:27, round 236)**: with the crates dirty from three lanes, another full run
+stopped at **step 10 fmt** on their unformatted test files (`receipt_tests.rs` among them), so the
+sequence was measured piecewise instead. The head gates all pass: root policy clean, bundle parity 0
+missing, migration column types ok (85 files, 13 exempt float hits), PG schema matches the generator
+(129 tables / 169 indexes / 7 seed inserts), FTL fixture keys clean (41 files), FTL attrs all defined.
+The UI band (step 116) is green in full — **895 files, 13 934 passed, 3 skipped, 1 todo**. Freeze invariants re-verified the same day: version
 `0.0.43` in `Cargo.toml:37`, `ui/package.json:4`, `apps/desktop-tauri/tauri.conf.json:4`; IPC parity
 **OK**; root policy **clean**; dead-refs **0 unresolved** over 13 live docs. The honest reading: **no gate is red.** The risk in this window is not an unfinished work
 item — it is that a certification artifact (a signed installer, a timed onboarding, a
