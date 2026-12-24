@@ -14204,6 +14204,34 @@ phase-2 write-failure path re-queues without loss.
   deterministically without a shrunken socket buffer. The decision helpers are pinned; the
   async wiring is not. Stated, not implied.
 
+## `RECEIPT-DATE-UNRESOLVABLE-ZONE-SILENT-UTC-01`
+
+**Filed:** 2026-12-24, round 152.
+
+**Defect.** `resolve_receipt_date` (`crates/kasirmu-core/src/db/receipt_code.rs:507`) dated
+receipts from `offset_seconds(locations.timezone).unwrap_or(0)`. MSL-29 fixed the
+RESOLVABLE half — the receipt path and `tz_modifier` both go through `parse_utc_offset`
+now — but a value that is neither an offset (`±HH:MM`, `UTC`, `Z`) nor a known IANA zone
+(a typo, or a spelling like `UTC+7`) still fell to UTC **with no trace**, while
+`tz_modifier` warns on its own fallback. The module's own comment named that asymmetry
+("`receipt_code.rs` has zero `tracing::` calls") and left it. Consequence: the printed
+`yymmdd` and the `fiscal_year` that selects the receipt sequence silently shift to UTC for
+any store whose timezone the resolver cannot read — up to a day, and at a year boundary a
+wrong sequence key.
+
+**Fix (`e5593d71b`), behaviour unchanged, trace added.** The fallback now warns with the
+offending value (`crates/kasirmu-core/src/db/receipt_code.rs:512-527`). Refusing the sale,
+or normalising `UTC±N` spellings, is a product decision and was not taken here.
+
+**Proof.** `cargo test -p kasirmu-core --lib receipt` 41 passed; `clippy -p kasirmu-core
+--all-targets -- -D warnings` 0. The warning is NOT asserted by a test — no core test
+installs a tracing subscriber; the change is observability and claiming it "tested" would
+be a claim without a gate.
+
+**Open decision for the owner:** refuse an unresolvable `locations.timezone` at the receipt
+door (loud, but blocks a sale until the setting is fixed) versus normalise `UTC±N` in the
+shared resolver (quiet, changes the report path's error contract too).
+
 ## `RECEIPT-NO-SEPARATOR-TRUNCATES-EACH-FIELD-01`
 
 - **Found:** 2026-12-24, print/HAL audit (subagent). **Status:** FIXED (`51e6aebf5`).
