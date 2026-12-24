@@ -9456,6 +9456,53 @@ breakdown, low stock alerts, menu engineering, custom report, sale-line margins)
 are still base-only or unhandled. Remaining unmocked families: sync settings,
 hardware, backup/restore, topology templates, shift.
 
+## 2026-12-24 — the promotion preview in the payment modal never appeared in the browser preview
+
+**Problem:** `PaymentModal.tsx:800` previews the promoted payable from raw cart
+lines through `preview_promoted_total_from_lines_scoped` on every cart/promo
+change (`promotionIds.length > 0`). The dev-mock had neither a handler nor a base
+of that name, so the alias rule could not mirror it: the call warned "Unhandled
+command", resolved null, and the modal's `.catch` fell back to the un-promoted
+total — the promotion preview row and the discounted Total Due never appeared.
+(DEV-MOCK-PREVIEW-LINES-NULL-01)
+
+**Solution:** `preview_promoted_total_from_lines_scoped` in
+`ui/src/dev-mock/handlers/sales.ts` mirrors the cart-based door: lines → gross,
+`discountPercent` off it, the existing `applyMockPromotionDiscounts` engine over
+that, then tip + service charge added (the Rust door's PREVIEW-OMITS-TIP-AND-
+SERVICE rule). Result is camelCase `{baseTotalMinor, totalMinor, discounts}`
+matching `PreviewPromotedTotalResult`. Tests: discounted case (2 × 20,000, promo-2
+15% → 6,000 off, tip 1,000 → 35,000) and an empty-promotion case leaving the base
+(88/88 pass).
+
+**Remaining risks / follow-ups:** the preview is not tied to the mock cart (the
+cart door is a separate handler); buy_x_get_y promotions read `cartState` lines,
+so a promotion of that type without a matching cart line discounts nothing in
+preview. Remaining unmocked families: sync settings, hardware, backup/restore,
+topology templates, shift.
+
+## 2026-12-24 — product images in the product editor saved against nothing in the browser preview
+
+**Problem:** the product editor (`EditProductModal.tsx:72,114,144` through
+`api/products.ts:250-275`) lists/sets/clears product images with
+`products_list_images_scoped`, `products_set_image_scoped` and
+`products_clear_image_scoped`. None had a handler or a base, so list warned and
+resolved null (`asArray(null)` hid the warn as "no images") and set/clear warned
+and resolved null — a save that never happened once the modal closed.
+(DEV-MOCK-PRODUCT-IMAGE-NULL-01)
+
+**Solution:** module-level slot state (`productId → slot → {hash, position}`) in
+`ui/src/dev-mock/handlers/catalog.ts`; list returns slots ordered by position,
+set validates slot 1..=5 and returns a deterministic 16-hex hash while keeping the
+slot's original position on overwrite, clear removes the slot. Tests: presence
+pins for all three plus a set → list → overwrite/clear round-trip (88/88 pass,
+tsc and eslint clean).
+
+**Remaining risks / follow-ups:** image state is module-level and resets on
+reload; the upload path itself is not simulated (only the hash assignment).
+Remaining unmocked families: sync settings, hardware, backup/restore, topology
+templates, shift.
+
 ## 2026-12-24 — the preview promised a sale the checkout would refuse
 
 The checkout runs the plugin's `validate_order` and refuses when it reports an

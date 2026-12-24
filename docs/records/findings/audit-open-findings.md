@@ -13199,6 +13199,28 @@ are registered OPEN with their lines.
   row keys defined (pre-fix: `AssertionError: expected undefined to be defined`); 82/82 pass,
   tsc and eslint clean.
 
+- **`DEV-MOCK-PREVIEW-LINES-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 20; test
+  `3277a06b7`, fix `8ed818e0b`). `PaymentModal.tsx:800` previews the promoted payable from raw
+  cart lines via `preview_promoted_total_from_lines_scoped` on every cart/promo change
+  (`promotionIds.length > 0`). No dev-mock handler or base of that name existed, so the alias
+  rule could not mirror it; the call warned "Unhandled command" → `null`, and the modal's
+  `.catch` fell back to the un-promoted total — the promotion row and discounted Total Due
+  never rendered. **Fixed:** the handler in `ui/src/dev-mock/handlers/sales.ts` mirrors the
+  cart-based preview: lines → gross, `discountPercent` off, `applyMockPromotionDiscounts` over
+  that, then tip + service charge added; camelCase `{baseTotalMinor, totalMinor, discounts}`.
+  **Tests:** discounted case (2 × 20,000, promo-2 15% → 6,000 off, tip 1,000 → 35,000) and an
+  empty-promotion case; 88/88 pass.
+
+- **`DEV-MOCK-PRODUCT-IMAGE-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 20; test
+  `3277a06b7`, fix `8ed818e0b`). `EditProductModal.tsx:72,114,144` through
+  `api/products.ts:250-275` calls `products_list_images_scoped`, `products_set_image_scoped`,
+  `products_clear_image_scoped`; none had a handler or base, so list resolved null
+  (`asArray(null)` hid it) and set/clear "succeeded" against nothing. **Fixed:** module-level
+  slot state in `ui/src/dev-mock/handlers/catalog.ts` (`products_list_images_scoped` ordered by
+  position, `products_set_image_scoped` validates slot 1..=5 and returns a deterministic 16-hex
+  hash preserving the slot's position, `products_clear_image_scoped` removes the slot).
+  **Tests:** presence pins plus set → list → clear round-trip; 88/88 pass, tsc and eslint clean.
+
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 
 - **`TAB-LEASE-CROSS-TERMINAL-DEAD-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 7; fixed in
