@@ -135,6 +135,25 @@ const CUSTOMER_SCOPED = [
   'delete_customer_scoped',
 ];
 
+// DEV-MOCK-LOCAL-API-NULL-01 (round 13, 2026-12-24). Settings → Local API
+// (LocalApiSection.tsx through api/localApi.ts) calls six `local_api_*_scoped`
+// commands, and the dev-mock had no handler for any of them (no unscoped base
+// exists either, so the alias rule could not mirror one). Each call warned
+// "Unhandled command" and resolved null: the panel rendered the "stopped" state
+// forever, every toggle/port/store/rotate/mint landed in its catch and toasted a
+// failure, and the screen could never show a running server or a minted token.
+// The pins below mirror the Rust door's lifecycle (commands/local_api.rs): status
+// shapes use camelCase on the wire (`baseUrl`, `storeId`), the token DTO is
+// snake_case (`expires_at`, `token_id`), and only an enabled server is running.
+const LOCAL_API_CMDS = [
+  'local_api_status_scoped',
+  'local_api_set_enabled_scoped',
+  'local_api_set_port_scoped',
+  'local_api_set_store_scoped',
+  'local_api_rotate_secret_scoped',
+  'local_api_mint_token_scoped',
+];
+
 async function resolvesToData(cmd: string) {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -229,6 +248,85 @@ describe('dev-mock scoped command aliasing', () => {
   it.each(CUSTOMER_SCOPED)('customer %s has an explicit handler, not a fall-through null', async (cmd) => {
     const { unhandled } = await resolvesToData(cmd);
     expect(unhandled).toBe(false);
+  });
+
+  it.each(LOCAL_API_CMDS)('local API %s has an explicit handler, not a fall-through null', async (cmd) => {
+    const { unhandled } = await resolvesToData(cmd);
+    expect(unhandled).toBe(false);
+  });
+
+  it('local API status has the camelCase wire shape the panel reads', async () => {
+    const status = await invoke<Record<string, unknown>>('local_api_status_scoped', { sessionToken: 'tok' });
+    // LocalApiSection reads status.enabled, status.running, status.port, status.storeId
+    // and (only while running) status.baseUrl. A null here crashed the panel's
+    // status.port compare and left the toggle permanently "off".
+    expect(status).not.toBeNull();
+    expect(typeof status.enabled).toBe('boolean');
+    expect(typeof status.running).toBe('boolean');
+    expect(typeof status.port).toBe('number');
+    expect(typeof status.storeId).toBe('string');
+    expect(status.storeId).toBe('store-1');
+    // Off by default, like the Rust setting default.
+    expect(status.baseUrl).toBeNull();
+  });
+
+  it('local API enable/port/store/rotate/mint follow the Rust lifecycle', async () => {
+    const api = <T,>(cmd: string, args: Record<string, unknown> = {}) =>
+      invoke<T>(cmd, { sessionToken: 'tok', ...args });
+
+    // Start from a known disabled state.
+    const off = await api<{ enabled: boolean; running: boolean; baseUrl: string | null }>(
+      'local_api_set_enabled_scoped', { enabled: false });
+    expect(off.enabled).toBe(false);
+    expect(off.running).toBe(false);
+    expect(off.baseUrl).toBeNull();
+
+    // Enable -> listening on the configured port, baseUrl rendered by the panel.
+    const on = await api<{ enabled: boolean; running: boolean; port: number; baseUrl: string | null }>(
+      'local_api_set_enabled_scoped', { enabled: true });
+    expect(on.enabled).toBe(true);
+    expect(on.running).toBe(true);
+    expect(on.port).toBe(3099);
+    expect(on.baseUrl).toBe('http://127.0.0.1:3099/api/v1');
+
+    // Port change while running restarts on the new port.
+    const moved = await api<{ running: boolean; port: number; baseUrl: string | null }>(
+      'local_api_set_port_scoped', { port: 4123 });
+    expect(moved.port).toBe(4123);
+    expect(moved.running).toBe(true);
+    expect(moved.baseUrl).toBe('http://127.0.0.1:4123/api/v1');
+
+    // Out-of-range port is rejected, and the previous port is kept.
+    await expect(api('local_api_set_port_scoped', { port: 80 })).rejects.toThrow();
+    const kept = await api<{ port: number }>('local_api_status_scoped');
+    expect(kept.port).toBe(4123);
+
+    // Store selection: primary store exists; an unknown store is rejected.
+    const stored = await api<{ storeId: string }>('local_api_set_store_scoped', { storeId: 'store-1' });
+    expect(stored.storeId).toBe('store-1');
+    await expect(api('local_api_set_store_scoped', { storeId: 'store-nope' })).rejects.toThrow();
+    const primary = await api<{ storeId: string }>('local_api_set_store_scoped', { storeId: '' });
+    expect(primary.storeId).toBe('store-1');
+
+    // Rotating the secret keeps the running server on its port.
+    const rotated = await api<{ running: boolean; port: number }>('local_api_rotate_secret_scoped');
+    expect(rotated.running).toBe(true);
+    expect(rotated.port).toBe(4123);
+
+    // Minted token has the snake_case shape the panel renders (token.expires_at).
+    const token = await api<{ token: string; expires_at: string; token_id: string }>(
+      'local_api_mint_token_scoped', { label: 'test' });
+    expect(typeof token.token).toBe('string');
+    expect(token.token.length).toBeGreaterThan(0);
+    expect(typeof token.token_id).toBe('string');
+    expect(Number.isNaN(Date.parse(token.expires_at))).toBe(false);
+
+    // Disable stops the server; a minted token no longer implies a running one.
+    const stopped = await api<{ enabled: boolean; running: boolean; baseUrl: string | null }>(
+      'local_api_set_enabled_scoped', { enabled: false });
+    expect(stopped.enabled).toBe(false);
+    expect(stopped.running).toBe(false);
+    expect(stopped.baseUrl).toBeNull();
   });
 
   it('scoped customer commands mutate the customer list the screen reads', async () => {
