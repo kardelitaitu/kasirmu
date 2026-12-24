@@ -1,4 +1,5 @@
 use super::*;
+use crate::processor::PaymentProcessor as _;
 
 fn test_key() -> String {
     "MID-server_test_key_123456".to_string()
@@ -259,4 +260,33 @@ fn qris_base64_encoding() {
     let encoded = base64_standard("test:key");
     assert!(!encoded.is_empty());
     assert!(!encoded.contains('\n'));
+}
+
+#[tokio::test]
+async fn a_non_idr_charge_is_refused_before_any_request() {
+    // The endpoint is unreachable on purpose: if the currency guard were absent the
+    // call would fail as a Network error, so the variant proves the guard ran first.
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", "http://127.0.0.1:1/", true);
+    let request = PaymentRequest {
+        amount: Money {
+            minor_units: 5_000,
+            currency: "USD".parse::<Currency>().unwrap(),
+        },
+        reference: None,
+        description: None,
+        idempotency_key: Some("qr-currency-guard".to_string()),
+    };
+    let err = processor
+        .authorize(&request)
+        .await
+        .expect_err("a USD charge must be refused, not sent as 5,000 rupiah");
+    assert!(
+        matches!(err, PaymentError::Unsupported(_)),
+        "expected the currency refusal, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("IDR"),
+        "the refusal must name the supported currency: {err}"
+    );
 }

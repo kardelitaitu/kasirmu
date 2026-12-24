@@ -463,6 +463,18 @@ impl QrisPaymentProcessor {
         request: &PaymentRequest,
         order_id: &str,
     ) -> Result<QrisChargeResponse, PaymentError> {
+        // PAY-CUR: the charge body carries bare minor units and the response is
+        // relabelled IDR, so a non-IDR `Money` would be charged at its minor-unit
+        // value in rupiah (USD 50.00 -> a 5,000-rupiah QR, ~160x undercharge) and
+        // reported back as IDR. `refund` already refuses this; the charge path did
+        // not (asymmetric guard). Refuse before any request is built.
+        if request.amount.currency != Currency(*b"IDR") {
+            return Err(PaymentError::Unsupported(format!(
+                "QRIS charges support IDR only, got {}",
+                request.amount.currency
+            )));
+        }
+
         let amount_str = Self::to_amount_string(&request.amount);
         let mut body = serde_json::json!({
             "payment_type": "qris",
