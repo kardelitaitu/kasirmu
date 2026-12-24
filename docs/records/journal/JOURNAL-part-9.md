@@ -12733,3 +12733,24 @@ code* is a false claim wearing a citation's clothes.
 **Test counts:** 3 cases added (baseline paging, dataset reset, date reset) to a suite that had no paging coverage; 24 in the file, 137 across the report suites; typecheck, eslint and scoped-reads clean.
 
 **Remaining risks / follow-ups:** column selection intentionally does not reset the cursor (it changes cells, not rows); a full-but-not-truncated response keeps the pager hidden by the backend contract.
+
+## Round 225 — ADR-76 verified clean, ADR-77's anchors moved by the file's own growth (2026-12-24)
+
+**ADR-76 re-checked claim by claim**: `POINTS_TO_MINOR_RATIO = 1` (`loyalty.rs:25`), the
+`discount_minor > sale_total_minor` guard (`:527-533`), the pinned cross-currency test
+`redeem_points_note_uses_sale_currency_exponent` (`loyalty_tests.rs:187`), and `loyalty_accounts`
+without a currency column (`20260813_init.sql:300-308`) — all as the memo states. The worked example
+(IDR 1,000,000 → USD 10,000) is reachable only when the target sale's total is that large because the
+guard compares minor units; the mismatch it illustrates (points carry no denomination) is still the
+defect, so the memo stands.
+
+**ADR-77's anchors had drifted inside the same file**: the breakdown query is `shifts.rs:524-534` with
+`GROUP BY p.method` at `:531`, and `ShiftPaymentBreakdown` is `:725-734` — both were cited 60-80 lines
+earlier (`:443-464`, `:652-659`), at lines that now hold the open-shift SELECT and the report
+construction. Corrected in place; the claims themselves (no currency on the struct; the query groups by
+method alone) are unchanged and true. `payments.currency` at `init.sql:369` confirmed, so D2's "no
+schema change" premise holds.
+
+**Pattern.** Shorthand `file:line` cites inside a growing file decay silently, and the sweep only
+catches them when the cited line reads as a *different* statement — which is exactly the check worth
+running on decision memos, since their premises become the owner's ruling.
