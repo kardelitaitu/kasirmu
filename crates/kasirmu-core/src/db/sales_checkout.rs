@@ -470,8 +470,8 @@ impl Store<'_> {
             // refused every split sale at a store that configures rails (measured
             // 2026-12-24 — `payment rail "split" is not offered at this location`).
             // The splits themselves are still checked, below.
-            let is_split_marker = header_method.eq_ignore_ascii_case("split")
-                && !payment_splits.is_empty();
+            let is_split_marker =
+                header_method.eq_ignore_ascii_case("split") && !payment_splits.is_empty();
             if !is_split_marker {
                 tenders.push(header_method);
             }
