@@ -12358,3 +12358,21 @@ was checked too and is correct, which is why the defect needed a new fixture rat
 **Lesson.** The parser and the verdict about the parser must share one currency argument; when one moves,
 grep for the other.
 
+## Round 212 — the tender row's last currency seam closed, and three newer money commits verified (2026-12-24)
+
+**Verified at HEAD after the lane's three new landings** (`e6d03efa0 fix(sales): judge an unreadable tender in
+the currency it is parsed in`, `fb3225b94 test(ui): fail a zero money figure that hardcodes a currency`,
+`e15812551 fix(reports): print the inventory sheet in the currency of its rows`):
+- the four tender-currency suites — `PaymentModalTenderParseCurrency`, `PaymentModalCashTenderCurrency`,
+  `PaymentModalSplitTenderCurrency`, `PaymentModalNoRateCurrency` — **8 passed** together.
+- The test-path trap is mine, not the tree's: money specs live in `ui/src/__tests__/`, not next to the
+  component, so a filter built from the component directory silently matched nothing (vitest printed
+  `filter:` + include/exclude, no tests, no failure). A zero-test run must never be read as green.
+- `e6d03efa0` touched `useTenderMath.ts` (+8/−2 after the parse-currency row) and added
+  `PaymentModalTenderParseCurrency.test.tsx` (142 lines) + `PaymentModalCashTenderCurrency.test.tsx`;
+  its journal entry already records the defect (an unreadable cash tender judged in the wrong currency).
+
+**State.** The UI suite was last certified all-green at 18:22 (881 files, 13841 passed) — before these
+three commits; a full re-run is owed after the current lattice settles. AOV row (`AovCard.tsx:72` raw
+`periodDelta`) is the only §3.6a row still open; the lane is closing money defects in order and has not
+reached analytics.
