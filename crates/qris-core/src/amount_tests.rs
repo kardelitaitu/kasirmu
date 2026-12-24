@@ -104,3 +104,30 @@ fn fee_percentage_accuracy_and_rounding() {
     assert!(calculate_percentage_fee(100_000, "-0.5").is_err());
     assert!(calculate_percentage_fee(100_000, "abc").is_err());
 }
+
+#[test]
+fn a_fractional_amount_is_refused_not_truncated() {
+    // "50000.99" used to parse as 50000 and reach the payload as 5408...0.99.
+    assert!(
+        parse_amount("50000.99").is_err(),
+        "fractional rupiah is invalid"
+    );
+    assert!(
+        parse_amount("5.1").is_err(),
+        "one fractional digit is invalid"
+    );
+    assert!(
+        parse_amount("50000.").is_err(),
+        "an empty fraction is invalid"
+    );
+    assert!(parse_amount("1.2.3").is_err(), "two dots is invalid");
+    assert!(!is_valid_amount_str("5.1"));
+}
+
+#[test]
+fn the_canonical_forms_still_parse() {
+    assert_eq!(parse_amount("50000").unwrap(), 50_000);
+    assert_eq!(parse_amount("50000.00").unwrap(), 50_000);
+    assert_eq!(parse_amount("0").unwrap(), 0);
+    assert!(is_valid_amount_str("50000.00"));
+}
