@@ -64,7 +64,7 @@ impl PaperWidth {
 // ── Decimal separator ────────────────────────────────────
 
 /// How fractional amounts are displayed on receipts.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecimalSeparator {
     /// Period separator: `12.50`
     Dot,
@@ -352,6 +352,29 @@ pub struct SalesReceipt {
 /// zero-padding — is delegated to `foundation::format_minor`, which
 /// renders the signed decimal with a `.` separator and the currency's
 /// canonical exponent (e.g. `"15.50"`, `"-0.012"`, or `"4450000"` for
+/// Round a major-unit digit string up by one, carrying through nines.
+///
+/// Used when a receipt prints without a decimal separator and the hidden fraction
+/// is at least half a unit: the digit string is incremented rather than truncating
+/// the amount downward.
+fn increment_decimal_string(major: &str) -> String {
+    let mut digits: Vec<u8> = major.bytes().collect();
+    let mut index = digits.len();
+    while index > 0 {
+        index -= 1;
+        if digits[index] == b'9' {
+            digits[index] = b'0';
+        } else {
+            digits[index] += 1;
+            return String::from_utf8(digits).unwrap_or_default();
+        }
+    }
+    let mut out = String::with_capacity(digits.len() + 1);
+    out.push('1');
+    out.push_str(&String::from_utf8(digits).unwrap_or_default());
+    out
+}
+
 /// exp-0 IDR). This wrapper only applies the receipt-specific display
 /// config: the currency prefix and the decimal separator style.
 fn format_money(m: &Money, config: &ReceiptConfig) -> String {
@@ -381,10 +404,36 @@ fn format_money(m: &Money, config: &ReceiptConfig) -> String {
         None => major.to_owned(),
     };
 
+    // No separator: the fraction is hidden, so print the NEAREST whole amount.
+    //
+    // Truncating it (`"12"` for USD 12.99) made every printed line read low while the
+    // printed total was truncated by the same rule, so the lines stopped summing to
+    // the total — a receipt whose arithmetic does not check out
+    // (`RECEIPT-NO-SEPARATOR-TRUNCATES-EACH-FIELD-01`).
+    if config.decimal_separator == DecimalSeparator::None {
+        if let Some(fr) = frac {
+            // Truncating the fraction printed USD 12.99 as "12" on every line and the
+            // total by the same rule, so the visible lines stopped summing to the
+            // visible total (`RECEIPT-NO-SEPARATOR-TRUNCATES-EACH-FIELD-01`). Round
+            // half-up instead: the nearest whole amount is the honest one.
+            let round_up = fr.as_bytes().first().is_some_and(|d| *d >= b'5');
+            let rounded = if round_up {
+                increment_decimal_string(&major)
+            } else {
+                major.clone()
+            };
+            let digits = match config.grouping.separator() {
+                Some(sep) => group_thousands(&rounded, sep),
+                None => rounded,
+            };
+            return format!("{sign}{prefix}{digits}");
+        }
+    }
+
     match (config.decimal_separator, frac) {
         (DecimalSeparator::Comma, Some(fr)) => format!("{sign}{prefix}{major},{fr}"),
         (DecimalSeparator::Dot, Some(fr)) => format!("{sign}{prefix}{major}.{fr}"),
-        // `None` separator, or an exp-0 currency with nothing after the dot.
+        // An exp-0 currency with nothing after the dot.
         (_, _) => format!("{sign}{prefix}{major}"),
     }
 }

@@ -95,8 +95,32 @@ fn format_money_no_decimals() {
         decimal_separator: DecimalSeparator::None,
         ..default_config()
     };
-    assert_eq!(format_money(&usd_money(1550), &cfg), "15");
+    // 15.50 rounds half-up to 16. This pin used to read "15", which was the
+    // truncation bug itself; the fraction below half still rounds down.
+    assert_eq!(format_money(&usd_money(1550), &cfg), "16");
+    assert_eq!(format_money(&usd_money(1449), &cfg), "14");
     assert_eq!(format_money(&usd_money(100), &cfg), "1");
+}
+
+#[test]
+fn receipt_lines_sum_to_the_printed_total_without_a_separator() {
+    // Two lines of USD 12.99 and a total of USD 25.98, printed with no decimal
+    // separator. Truncation printed 12 + 12 = 24 against a total of 25 — a receipt
+    // whose own arithmetic does not check out.
+    let cfg = ReceiptConfig {
+        decimal_separator: DecimalSeparator::None,
+        ..default_config()
+    };
+    let line = format_money(&usd_money(1299), &cfg);
+    let total = format_money(&usd_money(2598), &cfg);
+    assert_eq!(line, "13");
+    assert_eq!(total, "26");
+    let sum: i64 = line.parse::<i64>().unwrap() + line.parse::<i64>().unwrap();
+    assert_eq!(
+        sum.to_string(),
+        total,
+        "the printed lines ({line} + {line}) must equal the printed total ({total})"
+    );
 }
 
 #[test]
