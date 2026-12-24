@@ -221,6 +221,23 @@ const STOCK_COUNT_SCOPED = [
   'update_stock_count_status_scoped',
 ];
 
+// DEV-MOCK-REPORTS-SCOPED-NULL-01 (round 19, 2026-12-24). The dashboard and the
+// sales report charts (analytics-data.ts:647,821, SalesReportScreen.tsx:185,261,
+// DashboardScreen.tsx:219,224 through api/reports.ts:169-193) read revenue through
+// `get_daily_revenue_scoped`, `get_weekly_revenue_scoped` and
+// `get_monthly_revenue_scoped`. analytics.ts registers the BASE names only
+// (`get_daily_revenue` :111, `get_weekly_revenue` :121, `get_monthly_revenue` :143)
+// and the alias rule mirrors only a base that exists — the scoped twins were never
+// created, so each call warned "Unhandled command" and resolved null: no revenue
+// chart could draw in the browser preview. The scoped rows must carry the full
+// REP-04 revenue shape (cogs, profit, margin, refund, net), not just the base's
+// date/total/sale_count stub.
+const REVENUE_REPORT_SCOPED = [
+  'get_daily_revenue_scoped',
+  'get_weekly_revenue_scoped',
+  'get_monthly_revenue_scoped',
+];
+
 // The pins run in file order; the line/status ones need a real count (and for the
 // count guard a draft one), so the workflow case below leaves `count-1` and a line.
 async function stockCountPinArgs(cmd: string): Promise<Record<string, unknown>> {
@@ -301,6 +318,30 @@ describe('dev-mock scoped command aliasing', () => {
     // stay loud, which is the whole point of the dev-mock's warn.
     const { unhandled } = await resolvesToData('this_command_does_not_exist_scoped');
     expect(unhandled).toBe(true);
+  });
+
+  it.each(REVENUE_REPORT_SCOPED)('revenue report %s resolves a full REP-04 revenue row', async (cmd) => {
+    const value = await invoke<Record<string, unknown>[]>(cmd, {
+      sessionToken: 'tok',
+      startDate: '2026-01-01',
+      endDate: '2026-01-07',
+    });
+    expect(Array.isArray(value)).toBe(true);
+    expect(value.length).toBeGreaterThan(0);
+    for (const row of value) {
+      for (const key of [
+        'total_minor',
+        'currency',
+        'sale_count',
+        'cogs_minor',
+        'gross_profit_minor',
+        'gross_margin_percent',
+        'refund_minor',
+        'net_revenue_minor',
+      ]) {
+        expect(row[key]).toBeDefined();
+      }
+    }
   });
 
   it.each(FORMERLY_CURATED.filter((c) => !STOCK_COUNT_SCOPED.includes(c as never)))(
