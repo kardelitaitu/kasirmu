@@ -39,7 +39,102 @@ YELLOW = "\033[33m"
 NC = "\033[0m"
 
 def get_python():
+    """The interpreter every gate runs under.
+
+    `sys.executable` was the whole answer until 2026-12-24: a hook started by
+    `zsh -c` inherits whatever python3 PATH finds first, which on this macOS
+    host is /usr/bin/python3 (3.9.6). The gate scripts use PEP 604 unions and
+    f-string backslashes (3.12 syntax), so five static gates died at import
+    with SyntaxError/TypeError and the push reported them as gate failures.
+
+    The repo's own ladder (scripts/python-env.sh, scripts/python-interpreter.mjs,
+    .githooks/pre-commit) is newest-first and requires >= 3.10; this function
+    follows the same rule and adds $PYTHON first. The test:
+        import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)
+    is deliberately 3.10 rather than 3.12: the ladder in python-env.sh probes
+    names newest-first and only falls back to a version-less `python3` when no
+    versioned interpreter exists, so a host whose newest is 3.10/3.11 keeps it.
+    Every candidate that is too old is skipped; if none passes, sys.executable
+    (or python3) is returned so the caller gets the real traceback instead of
+    an unexplained missing-binary error.
+    """
+    probe = "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)"
+
+    def usable(exe):
+        if not exe:
+            return False
+        if Path(exe).is_absolute() and not Path(exe).exists():
+            return False
+        try:
+            return subprocess.run(
+                [exe, "-c", probe],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            ).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    env_python = os.environ.get("PYTHON", "")
+    if usable(env_python):
+        return env_python
+    if usable(sys.executable):
+        return sys.executable
+    for name in ("python3.13", "python3.12", "python3.11", "python3.10", "python3"):
+        found = shutil.which(name)
+        if usable(found):
+            return found
     return sys.executable or "python3"
+
+def get_cargo():
+    found = shutil.which("cargo")
+    if found:
+        return found
+    cargo_home = Path(os.environ.get("USERPROFILE", "")) / ".cargo" / "bin" / "cargo.exe"
+    if cargo_home.exists():
+        return str(cargo_home)
+    # macOS: Homebrew installs the rustup shims (cargo, rustc, rustfmt, clippy)
+    # under /opt/homebrew/opt/rustup/bin. $HOME/.cargo/bin holds only the
+    # cargo-* subcommands, so `shutil.which("cargo")` finds nothing for a bash
+    # hook that never sourced ~/.zprofile or ~/.zshrc.
+    for candidate in (Path("/opt/homebrew/opt/rustup/bin/cargo"),
+                      Path.home() / ".cargo" / "bin" / "cargo"):
+        if candidate.exists():
+            return str(candidate)
+    return "cargo"
+
+def get_rustfmt():
+    """rustfmt sits beside cargo in a rustup install; PATH is the fallback."""
+    found = shutil.which("rustfmt")
+    if found:
+        return found
+    beside_cargo = Path(get_cargo()).parent / "rustfmt.exe"
+    if beside_cargo.exists():
+        return str(beside_cargo)
+    beside_cargo_shim = Path(get_cargo()).parent / "rustfmt"
+    if beside_cargo_shim.exists():
+        return str(beside_cargo_shim)
+    return "rustfmt"
+
+def toolchain_env():
+    """The environment every child task runs under.
+
+    The hook is started by git from whatever shell pushed, so a bash/zsh
+    non-login shell never read ~/.zprofile. Enriching PATH HERE (rather than
+    relying on each gate script's own resolution) makes `cargo metadata`,
+    `rustfmt` and `cargo check` inside verify-architecture-boundaries and the
+    rest of the static gates find the same toolchain a login shell would.
+    Order: the resolved toolchain dirs first, then the host's Homebrew bin
+    (python3.12 / npm / sccache live there), then whatever PATH the caller had.
+    """
+    env = os.environ.copy()
+    parts = [str(Path(get_cargo()).parent)]
+    homebrew = "/opt/homebrew/bin"
+    if Path(homebrew).is_dir():
+        parts.append(homebrew)
+    parts.append(env.get("PATH", ""))
+    env["PATH"] = os.pathsep.join(p for p in parts if p)
+    return env
 
 def bash_candidates():
     """Where Git's bash lives on Windows, most-likely first. Pure: no disk.
@@ -66,25 +161,6 @@ def get_bash():
                 return str(candidate)
     return shutil.which("bash") or "bash"
 
-def get_cargo():
-    found = shutil.which("cargo")
-    if found:
-        return found
-    cargo_home = Path(os.environ.get("USERPROFILE", "")) / ".cargo" / "bin" / "cargo.exe"
-    if cargo_home.exists():
-        return str(cargo_home)
-    return "cargo"
-
-def get_rustfmt():
-    """rustfmt sits beside cargo in a rustup install; PATH is the fallback."""
-    found = shutil.which("rustfmt")
-    if found:
-        return found
-    beside_cargo = Path(get_cargo()).parent / "rustfmt.exe"
-    if beside_cargo.exists():
-        return str(beside_cargo)
-    return "rustfmt"
-
 def get_npm():
     if os.name == "nt":
         return shutil.which("npm.cmd") or "npm.cmd"
@@ -103,6 +179,7 @@ def run_task(task):
         proc = subprocess.run(
             cmd,
             cwd=str(cwd),
+            env=toolchain_env(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

@@ -32,10 +32,36 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 . "${PWD}/scripts/msvc-env.sh"
 
 # ── Portable toolchain resolution ────────────────────────────────────────
+# Two host-specific traps, measured 2026-12-24 on the macOS dev box:
+#   * Rust: Homebrew's rustup ships the cargo/rustc/rustfmt shims under
+#     /opt/homebrew/opt/rustup/bin, NOT on the PATH a bash hook inherits.
+#   * Python: system python3 is 3.9.6, which cannot parse the gate scripts
+#     (f-string backslashes in verify-ipc-parity.py); Homebrew's 3.12 sits
+#     beside it as python3.12.
+# A hook that never sourced ~/.zprofile sees neither. Probe the usual
+# install prefixes before falling back to PATH order so the gate runs the
+# same toolchain a login shell would.
 PYTHON=""
-for p in python3 python; do
-    if command -v "$p" >/dev/null 2>&1; then PYTHON="$p"; break; fi
+for cand in python3.12 python3 python; do
+    if command -v "$cand" >/dev/null 2>&1; then PYTHON="$cand"; break; fi
 done
+if [ -z "$PYTHON" ]; then
+    for cand in /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3 \
+                /usr/local/bin/python3.12 /usr/local/bin/python3; do
+        if [ -x "$cand" ]; then PYTHON="$cand"; break; fi
+    done
+fi
+if [ -z "$PYTHON" ]; then
+    for cand in python3 python; do
+        if command -v "$cand" >/dev/null 2>&1; then PYTHON="$cand"; break; fi
+    done
+fi
+if [ -d /opt/homebrew/opt/rustup/bin ]; then
+    case ":$PATH:" in
+        *":/opt/homebrew/opt/rustup/bin:"*) ;;
+        *) export PATH="/opt/homebrew/opt/rustup/bin:$PATH" ;;
+    esac
+fi
 
 # ── Which refs are being pushed, and what changed? ───────────────────────
 ZERO=0000000000000000000000000000000000000000
