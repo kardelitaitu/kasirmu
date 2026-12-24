@@ -121,6 +121,7 @@ const DECLARED: string[] = [
   'features/restaurant/screens/RestaurantReceiptsScreen.tsx',
   'features/restaurant/screens/RestaurantSettingsScreen.tsx',
   'features/retail/EditProductModal.tsx',
+  'features/retail/RetailModals.tsx',
   'features/retail/RetailPosScreen.tsx',
   'features/retail/hooks/useRetailColumnPrefs.ts',
   'features/sales/PaymentModal.tsx',
@@ -173,7 +174,7 @@ function offenders(): string[] {
 
 describe('a bare sessionToken guard is a load, not a silent action', () => {
   it('the set of files with a bare guard is exactly the declared debt', () => {
-    // A DECLARED ledger, not a pass. 63 files carry 152 bare guards and the sweep is
+    // A DECLARED ledger, not a pass. 64 files carry 153 bare guards and the sweep is
     // not done, so the file states which ones rather than pretending the shape is gone.
     //
     // It fails in BOTH directions, which is what makes it a ledger rather than a

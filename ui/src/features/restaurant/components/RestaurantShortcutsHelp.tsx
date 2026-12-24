@@ -13,7 +13,7 @@
 // was dead code.
 //
 // The retail till does not have this gap: it renders `RETAIL_HELP_SHORTCUTS`
-// through `RetailModals.tsx:731`, reached by the `?` binding. That is the shape
+// through `RetailModals.tsx:821`, reached by the `?` binding. That is the shape
 // copied here, and the comparison is the reason the gap was findable.
 //
 // WHY IT RENDERS FROM THE MANIFEST AND NOT A LITERAL LIST
