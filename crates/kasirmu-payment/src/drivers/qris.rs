@@ -669,6 +669,12 @@ impl PaymentProcessor for QrisPaymentProcessor {
     /// calls [`PaymentProcessor::capture`] with the returned
     /// `transaction_id` to poll for settlement (see `capture` for the
     /// per-call poll budget vs. the 300 s QR validity window).
+    /// The whole sale is one `charge` call under the order id (`order_id_for`),
+    /// so the gateway dedupes a retry instead of issuing a second charge.
+    fn sale_is_keyed(&self) -> bool {
+        true
+    }
+
     async fn sale(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
         let order_id = Self::order_id_for(request);
         let charge = self.charge_qris(request, &order_id).await?;
