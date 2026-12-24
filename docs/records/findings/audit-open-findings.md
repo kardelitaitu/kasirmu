@@ -13883,3 +13883,22 @@ gates). 26 gate-audit tests pass.
   `kasirpkg_import_refuses_a_migrated_store_with_no_seeded_roles`; CLI
   `--lib` 273 passed; clippy clean; binary probe: migrate-only target refused
   with the init-db message and no writes, init-db target imported 112 records.
+
+## 2026-12-24 (round 192) — the ten multi-write doors, triaged
+
+`scripts/db/check-write-transactions.py` reports ten multi-write doors (four in
+`core-db`, six in `rest`) and calls each one "an atomicity gap". Triaged at HEAD:
+
+| door | verdict |
+|---|---|
+| `crates/kasirmu-core/src/db/staff.rs:714,733` (`create_user_in_tx`) | COVERED — both statements run on the caller's transaction; the only public entry (`:625`) opens it before the call. |
+| `crates/kasirmu-core/src/db/staff.rs:821,867` (`update_user_in_tx`) | COVERED — same shape; `crates/kasirmu-bridge/src/staff.rs:799-834` opens the tx around quota veto, profile and assignment. |
+| `apps/cloud-server/src/webhooks.rs:813,828` (`record_event_processed`) | RULING — the side effect/dedup split is register CC2, already chosen as duplicate-over-lost; the write failure is surfaced as 5xx, not swallowed. |
+| `crates/kasirmu-bridge/src/settings.rs:351,389` (`get_hardware_settings`) | IDEMPOTENT — lazy per-terminal migration of the profile JSON into `hardware_profiles`; `INSERT OR REPLACE`, so a concurrent duplicate converges. |
+| `crates/kasirmu-bridge/src/workspaces.rs:147,160` (`repair_store_db_from_global_rows`) | IDEMPOTENT — `INSERT OR IGNORE` parent then instance; both are retried on the next boot and every failure is reported (the `let _ =` that made this silent was removed earlier). |
+
+No repair is owed here. The gate's wording ("an atomicity gap") is a census
+classification, not a finding: it means "more than one write, no door the census can
+prove", and for the `_in_tx`/`_on_` helpers the proof lives at the call site. Re-run with
+`--chains` when changing one of these functions.
+
