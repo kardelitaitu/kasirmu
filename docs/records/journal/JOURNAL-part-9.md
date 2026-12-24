@@ -11895,3 +11895,22 @@ three-state comment covers unknown, not absent — absent is the state that sile
 records the independent confirmation so the claim is not just a journal "next". The second-order hole
 worth naming with it: the `exchangeRateInfo` fallback answers "newest row per pair", which is a
 different question than "the rate this sale should use".
+
+## Round 195 — the split "Remaining" is charge-currency minor units formatted as base (2026-12-24)
+
+**Confirmed at HEAD (UI lane's shortlist item 4).** `useTenderMath.ts:206-223` computes
+`remaining = BigInt(effectiveTotalInCartCurrency) - splitSum` — the charge currency's minor units, the
+same unit its split rows are parsed in (`parseSplitMinor` reads `s.amountMinor` at `cartCurrency`). But
+`PaymentModal.tsx:2685` renders `<SplitTenderRows currency={total.currency} … remainingMinor={splitTotals.remaining}>`,
+and `SplitTenderRows.tsx:268-271` formats it with `formatMoney({ minor_units: Number(remainingMinor), currency })`.
+For a base-IDR / charge-USD sale the line reads "Remaining Rp 100" for $0.01 — exponent and symbol both
+from the wrong currency, while the rows above it are dollars.
+
+**Why it matters beyond cosmetics.** Two bigint minors of different currencies formatted with one
+exponent is exactly the class the tender panel fix (`56b6e2fbd`) closed at the input side; the split
+rows' readout still has it. The `payment-split-remaining-positive` class is the cashier's cue to keep
+tendering, so the wrong unit can send a collection short by a factor of 100 per exponent step.
+
+**Left to the lane.** The fix is a one-line prop change (`currency={cartCurrency}`) plus a cross-currency
+test; registered in its shortlist. Chips/row amounts should be checked in the same pass — they format
+`amountMinor` from the same rows.
