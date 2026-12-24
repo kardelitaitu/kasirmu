@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, fireEvent, act } from '@testing-library/react';
+import { screen, waitFor, fireEvent, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import { ToastProvider } from '@/components/Toast';
@@ -13,6 +13,7 @@ const {
   mockCloseShift,
   mockGetShiftReport,
   mockCreateCashPayout,
+  mockGetShiftExpectedCash,
 } = vi.hoisted(() => ({
   mockListShifts: vi.fn(),
   mockGetActiveShift: vi.fn(),
@@ -20,6 +21,7 @@ const {
   mockCloseShift: vi.fn(),
   mockGetShiftReport: vi.fn(),
   mockCreateCashPayout: vi.fn(),
+  mockGetShiftExpectedCash: vi.fn(),
 }));
 
 vi.mock('@/api/shifts', () => ({
@@ -36,6 +38,7 @@ vi.mock('@/api/shifts', () => ({
   // any test that triggered a payout would have thrown, and none did, which is the
   // only reason this stayed green. Now caught by mockFactorySurface.test.ts.
   createCashPayoutScoped: (...args: unknown[]) => mockCreateCashPayout(...args),
+  getShiftExpectedCashScoped: (...args: unknown[]) => mockGetShiftExpectedCash(...args),
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -632,5 +635,79 @@ describe('ShiftManagementScreen', () => {
     });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(mockGetShiftReport).toHaveBeenCalledTimes(1);
+  });
+// ── Drawer expectation: the five terms, from the backend ─────────
+  //
+  // SHIFT-EXPECTED-CASH-MISSING-TERMS-01. The close modal derived its 'Expected in
+  // drawer' figure itself as opening + total_cash − payouts. The backend that
+  // actually writes `expected_cash_minor` (crates/kasirmu-core/src/db/shifts.rs,
+  // close_shift_with_actor) computes opening + cash tenders + cash collected from
+  // kasbon/receivables − cash refunds − payouts. The two figures disagree in BOTH
+  // directions on a normal Indonesian shift: the screen is short by every kasbon
+  // collection and long by every cash refund, so a cashier counting against it
+  // reports a phantom overage. The screen now shows the backend's own terms and
+  // its own total, and prints no total at all when that read fails.
+
+  /** Terms a real close would use: 100 000 float + 500 000 cash + 200 000 kasbon cash − 50 000 refunds. */
+  const expectedCashPayload = {
+    openingBalanceMinor: 100000,
+    totalCashMinor: 500000,
+    receivableCashMinor: 200000,
+    cashRefundsMinor: 50000,
+    totalPayoutsMinor: 0,
+    expectedCashMinor: 750000,
+  };
+
+  /** Open the close-shift modal on the active shift and wait for its body. */
+  async function openCloseModal() {
+    const user = userEvent.setup();
+    mockListShifts.mockResolvedValue([activeShift]);
+    mockGetActiveShift.mockResolvedValue(activeShift);
+    renderWithFluentSync(<ToastProvider><ShiftManagementScreen /></ToastProvider>, shiftsFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Close Shift')).toBeInTheDocument();
+    });
+    await user.click(screen.getByText('Close Shift'));
+    await waitFor(() => {
+      expect(screen.getByText('Cash Reconciliation')).toBeInTheDocument();
+    });
+    return user;
+  }
+
+  it('shows every term the close will actually use, and its total', async () => {
+    mockGetShiftExpectedCash.mockResolvedValue(expectedCashPayload);
+    await openCloseModal();
+
+    await waitFor(() => {
+      expect(screen.getByText('+ Kasbon cash collected')).toBeInTheDocument();
+    });
+    // The two terms the screen used to omit entirely.
+    expect(within(screen.getByTestId('shift-recon-receivable-cash')).getByText(/Rp 200[.,]000/)).toBeInTheDocument();
+    expect(within(screen.getByTestId('shift-recon-cash-refunds')).getByText(/Rp 50[.,]000/)).toBeInTheDocument();
+    // The backend's figure, not the narrower sum (100 000 + 500 000 − 0 = 600 000).
+    expect(within(screen.getByTestId('shift-recon-expected-cash')).getByText(/Rp 750[.,]000/)).toBeInTheDocument();
+    expect(screen.queryByText(/Rp 600[.,]000/)).toBeNull();
+  });
+
+  it('asks the backend for the expectation of the shift being closed', async () => {
+    mockGetShiftExpectedCash.mockResolvedValue(expectedCashPayload);
+    await openCloseModal();
+
+    await waitFor(() => {
+      expect(mockGetShiftExpectedCash).toHaveBeenCalledWith('mock-session-token', 'shift-1');
+    });
+  });
+
+  it('prints no drawer total when the expectation cannot be read', async () => {
+    mockGetShiftExpectedCash.mockRejectedValue(new Error('invoke failed'));
+    await openCloseModal();
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not read the expected cash');
+    });
+    // Neither the backend's figure nor the screen's own narrower guess may appear:
+    // a number here is what the cashier counts the drawer against.
+    expect(screen.queryByText(/Rp 750[.,]000/)).toBeNull();
+    expect(screen.queryByText(/Rp 600[.,]000/)).toBeNull();
   });
 });

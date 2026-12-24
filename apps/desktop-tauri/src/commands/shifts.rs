@@ -16,8 +16,9 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 pub use kasirmu_bridge::shifts::{
-    CashPayoutDto, CloseShiftArgs, CloseShiftScopedArgs, CreateCashPayoutArgs, OpenShiftArgs,
-    OpenShiftScopedArgs, ShiftDto, ShiftPaymentBreakdownDto, ShiftReportDto, ShiftSalesByHourDto,
+    CashPayoutDto, CloseShiftArgs, CloseShiftScopedArgs, CreateCashPayoutArgs,
+    GetShiftExpectedCashArgs, OpenShiftArgs, OpenShiftScopedArgs, ShiftDto, ShiftExpectedCashDto,
+    ShiftPaymentBreakdownDto, ShiftReportDto, ShiftSalesByHourDto,
 };
 
 /// Open a shift in the store resolved from a session token. ADR #7.
@@ -105,6 +106,19 @@ pub async fn get_shift_report_scoped(
 ) -> Result<ShiftReportDto, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::shifts::get_shift_report_scoped(&ctx, &shift_id, &session_token)
+        .await
+        .map_err(Into::into)
+}
+
+/// The drawer expectation a close will store, without closing the shift (ADR #7).
+#[tauri::command]
+pub async fn get_shift_expected_cash_scoped(
+    session_token: String,
+    args: GetShiftExpectedCashArgs,
+    state: State<'_, AppState>,
+) -> Result<ShiftExpectedCashDto, AppError> {
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::shifts::get_shift_expected_cash_scoped(&ctx, &session_token, &args)
         .await
         .map_err(Into::into)
 }

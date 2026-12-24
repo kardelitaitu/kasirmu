@@ -513,6 +513,7 @@ pub(crate) fn build_app() -> Result<(), AppError> {
             commands::shifts::get_shift_scoped,
             commands::shifts::create_cash_payout_scoped,
             commands::shifts::get_shift_report_scoped,
+            commands::shifts::get_shift_expected_cash_scoped,
             // Multi-location inventory, shifts, transactions, thresholds, alerts, and sale checkout
             commands::inventory::create_inventory_location,
             commands::inventory::list_inventory_locations,

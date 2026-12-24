@@ -112,6 +112,32 @@ export interface ShiftSalesByHourDto {
   saleCount: number;
 }
 
+// ── Drawer expectation ───────────────────────────────────────────────
+
+/**
+ * The five terms a close will use for `expected_cash_minor`, and the total they
+ * produce — the same code path the close itself runs, so a screen can show the
+ * figure that is about to be recorded without re-deriving it.
+ */
+export interface ShiftExpectedCashDto {
+  openingBalanceMinor: number;
+  totalCashMinor: number;
+  /** Cash collected against customer receivables (kasbon / piutang) this shift. */
+  receivableCashMinor: number;
+  /** Refunds of cash sales processed by this cashier — money that left the drawer. */
+  cashRefundsMinor: number;
+  totalPayoutsMinor: number;
+  expectedCashMinor: number;
+}
+
+/**
+ * The drawer expectation a close WOULD store, without closing anything. ADR #7.
+ *
+ * Refused once the shift is closed: its `expectedCashMinor` is final at that point.
+ */
+export const getShiftExpectedCashScoped = (sessionToken: string, id: string): Promise<ShiftExpectedCashDto> =>
+  loggedInvoke<ShiftExpectedCashDto>('get_shift_expected_cash_scoped', { sessionToken, args: { id } });
+
 /** Get a comprehensive report for the session's shift. ADR #7. */
 export const getShiftReportScoped = (sessionToken: string, shiftId: string): Promise<ShiftReportDto> =>
   loggedInvoke<ShiftReportDto>('get_shift_report_scoped', { sessionToken, shiftId });

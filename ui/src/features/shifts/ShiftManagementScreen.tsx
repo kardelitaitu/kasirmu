@@ -27,8 +27,10 @@ import {
   closeShiftScoped,
   getActiveShiftScoped,
   getShiftReportScoped,
+  getShiftExpectedCashScoped,
   createCashPayoutScoped,
   type ShiftDto,
+  type ShiftExpectedCashDto,
   type ShiftReportDto,
 
 } from '@/api/shifts';
@@ -57,6 +59,14 @@ export default function ShiftManagementScreen() {
   // partial unique index (migrations/20261011_open_shift_uniqueness.sql) would
   // refuse that write, but the operator would be told the wrong reason.
   const [activeShiftUnknown, setActiveShiftUnknown] = useState(false);
+  // The drawer expectation the close is about to record, read from the backend that
+  // writes it (SHIFT-EXPECTED-CASH-MISSING-TERMS-01). This screen used to derive the
+  // figure itself as opening + cash sales − payouts, which is short by every kasbon
+  // collection and long by every cash refund — a phantom overage on a normal shift.
+  // Without the backend read there is no honest number to print, so the row shows
+  // no figure rather than a narrower sum.
+  const [expectedCash, setExpectedCash] = useState<ShiftExpectedCashDto | null>(null);
+  const [expectedCashFailed, setExpectedCashFailed] = useState(false);
 /**
  * The shift-LIST read did not answer.
  *
@@ -178,6 +188,33 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
     });
     return () => { cancelled = true; };
   }, [showDetailModal, sessionToken, reportNonce]);
+
+  // Read the drawer expectation when the close modal opens. The read is the backend's
+  // own close path (SHIFT-EXPECTED-CASH-MISSING-TERMS-01), so this is the figure the
+  // close will store, not a second opinion about it. A refusal is a third state: the
+  // modal keeps its count/notes inputs but prints NO drawer total, because every
+  // narrower sum this screen could compute is wrong on a shift with kasbon
+  // collections or cash refunds — the two terms it cannot see.
+  useEffect(() => {
+    if (!showCloseModal || !activeShift) {
+      setExpectedCash(null);
+      setExpectedCashFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setExpectedCash(null);
+    setExpectedCashFailed(false);
+    getShiftExpectedCashScoped(sessionToken, activeShift.id)
+      .then((read) => {
+        if (cancelled) { return; }
+        setExpectedCash(read);
+      })
+      .catch(() => {
+        if (cancelled) { return; }
+        setExpectedCashFailed(true);
+      });
+    return () => { cancelled = true; };
+  }, [showCloseModal, activeShift, sessionToken]);
 
   // The retry is a new READ, not a re-render, so it bumps the nonce the effect
   // above depends on. Calling the read directly from the handler instead would
@@ -870,32 +907,67 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
                 <Localized id="shift-recon-title">
                   <h3 className="shift-mgmt-recon-title">Cash Reconciliation</h3>
                 </Localized>
-                <div className="shift-mgmt-recon-row">
-                  <Localized id="shift-recon-opening">
-                    <span>Opening balance</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">{fmt(activeShift.openingBalanceMinor, currency)}</span>
-                </div>
-                <div className="shift-mgmt-recon-row">
-                  <Localized id="shift-recon-cash-sales">
-                    <span>+ Cash sales</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">{fmt(activeShift.totalCashMinor, currency)}</span>
-                </div>
-                <div className="shift-mgmt-recon-row">
-                  <Localized id="shift-recon-payouts">
-                    <span>− Payouts</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">−{fmt(activeShift.totalPayoutsMinor, currency)}</span>
-                </div>
-                <div className="shift-mgmt-recon-row shift-mgmt-recon-row--total">
-                  <Localized id="shift-recon-expected">
-                    <span>Expected in drawer</span>
-                  </Localized>
-                  <span className="shift-mgmt-cell-mono">
-                    {fmt(activeShift.openingBalanceMinor + activeShift.totalCashMinor - activeShift.totalPayoutsMinor, currency)}
-                  </span>
-                </div>
+                {/* Every figure below is one of the terms the backend close actually
+                    uses, and the total is the backend's own figure. Deriving any of
+                    them here is how this modal used to print 600 000 for a drawer the
+                    close would record at 750 000 (SHIFT-EXPECTED-CASH-MISSING-TERMS-01). */}
+                {expectedCash ? (
+                  <>
+                    <div className="shift-mgmt-recon-row">
+                      <Localized id="shift-recon-opening">
+                        <span>Opening balance</span>
+                      </Localized>
+                      <span className="shift-mgmt-cell-mono">{fmt(expectedCash.openingBalanceMinor, currency)}</span>
+                    </div>
+                    <div className="shift-mgmt-recon-row">
+                      <Localized id="shift-recon-cash-sales">
+                        <span>+ Cash sales</span>
+                      </Localized>
+                      <span className="shift-mgmt-cell-mono">{fmt(expectedCash.totalCashMinor, currency)}</span>
+                    </div>
+                    <div className="shift-mgmt-recon-row" data-testid="shift-recon-receivable-cash">
+                      <Localized id="shift-recon-receivable-cash">
+                        <span>+ Kasbon cash collected</span>
+                      </Localized>
+                      <span className="shift-mgmt-cell-mono">{fmt(expectedCash.receivableCashMinor, currency)}</span>
+                    </div>
+                    <div className="shift-mgmt-recon-row" data-testid="shift-recon-cash-refunds">
+                      <Localized id="shift-recon-cash-refunds">
+                        <span>− Cash refunds</span>
+                      </Localized>
+                      <span className="shift-mgmt-cell-mono">−{fmt(expectedCash.cashRefundsMinor, currency)}</span>
+                    </div>
+                    <div className="shift-mgmt-recon-row">
+                      <Localized id="shift-recon-payouts">
+                        <span>− Payouts</span>
+                      </Localized>
+                      <span className="shift-mgmt-cell-mono">−{fmt(expectedCash.totalPayoutsMinor, currency)}</span>
+                    </div>
+                    <div className="shift-mgmt-recon-row shift-mgmt-recon-row--total" data-testid="shift-recon-expected-cash">
+                      <Localized id="shift-recon-expected">
+                        <span>Expected in drawer</span>
+                      </Localized>
+                      <span className="shift-mgmt-cell-mono">{fmt(expectedCash.expectedCashMinor, currency)}</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {expectedCashFailed && (
+                      <div className="shift-mgmt-modal-error" role="alert" data-testid="shift-recon-expected-unavailable">
+                        {l10n.getString('shift-recon-expected-unavailable')}
+                      </div>
+                    )}
+                    <div className="shift-mgmt-recon-row shift-mgmt-recon-row--total" data-testid="shift-recon-expected-cash">
+                      <Localized id="shift-recon-expected">
+                        <span>Expected in drawer</span>
+                      </Localized>
+                      {/* No number: the two terms this screen cannot read (kasbon
+                          collections, cash refunds) are exactly the ones that make a
+                          derived figure wrong, and the cashier counts against this. */}
+                      <span className="shift-mgmt-cell-mono" aria-label={l10n.getString('shift-recon-expected-unavailable-short')}>—</span>
+                    </div>
+                  </>
+                )}
                 <div className="shift-mgmt-recon-divider" />
                 <div className="shift-mgmt-close-info-row">
                   <Localized id="shift-recon-opened">

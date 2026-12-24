@@ -292,6 +292,19 @@ export function createShiftsApiMock(overrides: ShiftsApiOverrides = {}) {
     openShiftScoped: vi.fn((_token: string, _openingBalanceMinor: number) => Promise.resolve({ ...defaultShift, openingBalanceMinor: 100000 })),
     closeShiftScoped: vi.fn((_token: string, _id: string, _closingBalanceMinor: number) => Promise.resolve()),
     listShiftsScoped: vi.fn((_token: string) => Promise.resolve([])),
+    // The close screen's drawer expectation (SHIFT-EXPECTED-CASH-MISSING-TERMS-01):
+    // all-zero terms, so a suite that opens the close modal without arranging this
+    // read gets an honest zero rather than an unmocked call.
+    getShiftExpectedCashScoped: vi.fn((_token: string, _id: string) =>
+      Promise.resolve({
+        openingBalanceMinor: 0,
+        totalCashMinor: 0,
+        receivableCashMinor: 0,
+        cashRefundsMinor: 0,
+        totalPayoutsMinor: 0,
+        expectedCashMinor: 0,
+      }),
+    ),
     ...overrides,
   };
 }

@@ -11,7 +11,7 @@ findings: close_shift exemplary — all aggregation reads + final write in one t
 next: none for COR-27. | perf: N/A
 */
 
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use crate::Shift;
 use crate::error::CoreError;
@@ -263,57 +263,15 @@ impl Store<'_> {
         // $10 cash + $10 card contributes 1000 to cash, not 2000. That is what
         // makes the drawer agree with get_shift_report's payment_breakdown,
         // which sums `payments.amount_minor` the same way.
-        let (total_sales, total_cash, total_card, total_other, total_voids): (
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-        ) = tx.query_row(
-            "WITH tender AS (
-                 SELECT s.id AS sale_id,
-                        COALESCE(p.method, s.payment_method) AS tender,
-                        COALESCE(p.amount_minor, s.total_minor) AS amount_minor
-                   FROM sales s
-                   LEFT JOIN payments p ON p.sale_id = s.id
-                  WHERE s.status = 'completed'
-                    AND s.user_id = ?1 AND s.created_at >= ?2 AND s.created_at <= ?3
-             )
-             SELECT
-                COALESCE((SELECT SUM(total_minor) FROM sales
-                           WHERE status = 'completed'
-                             AND user_id = ?1 AND created_at >= ?2 AND created_at <= ?3), 0),
-                COALESCE((SELECT SUM(amount_minor) FROM tender WHERE tender = 'cash'), 0),
-                COALESCE((SELECT SUM(amount_minor) FROM tender WHERE tender = 'card'), 0),
-                COALESCE((SELECT SUM(amount_minor) FROM tender
-                           WHERE tender NOT IN ('cash', 'card')), 0),
-                COALESCE((SELECT SUM(total_minor) FROM sales
-                           WHERE status = 'voided'
-                             AND user_id = ?1 AND created_at >= ?2 AND created_at <= ?3), 0)",
-            params![shift.user_id, shift.opened_at, now],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            },
-        )?;
+        let (total_sales, total_cash, total_card, total_other, total_voids) =
+            shift_sales_totals(&tx, &shift.user_id, &shift.opened_at, &now)?;
 
         // Refunds are attributed to the user who PROCESSED them
         // (`refunds.processed_by`), not to the seller of the original sale.
         // The old join on `s.user_id` filed a refund under whoever rang up the
         // sale, so a refund handled the next day by another cashier belonged to
         // no shift at all -- silently absent from every drawer (review 8.4).
-        let total_refunds: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(r.total_minor), 0)
-             FROM refunds r
-             WHERE r.processed_by = ?1 AND r.created_at >= ?2 AND r.created_at <= ?3",
-            params![shift.user_id, shift.opened_at, now],
-            |row| row.get(0),
-        )?;
+        let total_refunds = shift_total_refunds(&tx, &shift.user_id, &shift.opened_at, &now)?;
 
         // Cash refunds take cash OUT of the drawer, so the expected cash must
         // subtract them -- otherwise a refund makes the drawer look OVER by
@@ -326,22 +284,10 @@ impl Store<'_> {
         // "the refund's own tender" to read. Re-typing a cash sale's refund as
         // a card payout would need a column this schema does not have; do not
         // pretend otherwise here (review 8.4, second half).
-        let cash_refunds: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(r.total_minor), 0)
-             FROM refunds r
-             JOIN sales s ON r.sale_id = s.id
-             WHERE r.processed_by = ?1 AND s.payment_method = 'cash'
-               AND r.created_at >= ?2 AND r.created_at <= ?3",
-            params![shift.user_id, shift.opened_at, now],
-            |row| row.get(0),
-        )?;
+        let cash_refunds = shift_cash_refunds(&tx, &shift.user_id, &shift.opened_at, &now)?;
 
         // Include cash payouts (safe drops) in the expected cash calculation.
-        let total_payouts: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(amount_minor), 0) FROM cash_payouts WHERE shift_id = ?1",
-            params![id],
-            |row| row.get(0),
-        )?;
+        let total_payouts = shift_total_payouts(&tx, id)?;
 
         // Include cash collected from customer receivables (piutang / kasbon)
         // during this shift. Cash paid by customers toward their debts physically enters
@@ -353,31 +299,19 @@ impl Store<'_> {
         // result -- it turned every read failure into "no kasbon cash was
         // collected", understating expected cash and persisting the wrong
         // difference in the same statement that closes the shift. Propagate.
-        let receivable_cash: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(amount_minor), 0)
-             FROM receivable_payments
-             WHERE method = 'cash'
-               AND (recorded_by = ?1 OR recorded_by IS NULL)
-               AND paid_at >= ?2 AND paid_at <= ?3",
-            params![shift.user_id, shift.opened_at, now],
-            |row| row.get(0),
-        )?;
+        let receivable_cash = shift_receivable_cash(&tx, &shift.user_id, &shift.opened_at, &now)?;
 
         // SHIFT-EXPECTED-CASH-OVERFLOW-01: bare operators here wrapped the expected
         // cash NEGATIVE for a large opening float plus one cash sale (COR-29's ruling
         // on this table family: no bare `+` on an unbounded IPC input), and the wrap
         // surfaced as a phantom shortage rather than a refusal.
-        let overflow = || CoreError::Validation {
-            field: "expected_cash_minor",
-            message: "the shift's expected cash does not fit in i64".into(),
-        };
-        let expected_cash = shift
-            .opening_balance_minor
-            .checked_add(total_cash)
-            .and_then(|v| v.checked_add(receivable_cash))
-            .and_then(|v| v.checked_sub(cash_refunds))
-            .and_then(|v| v.checked_sub(total_payouts))
-            .ok_or_else(overflow)?;
+        let expected_cash = expected_cash_from(
+            shift.opening_balance_minor,
+            total_cash,
+            receivable_cash,
+            cash_refunds,
+            total_payouts,
+        )?;
         let cash_difference = closing_balance_minor
             .checked_sub(expected_cash)
             .ok_or_else(|| CoreError::Validation {
@@ -437,6 +371,64 @@ impl Store<'_> {
         self.get_shift(id)?.ok_or_else(|| CoreError::NotFound {
             entity: "shift",
             id: id.to_owned(),
+        })
+    }
+
+    /// The drawer expectation a close WOULD store, without closing anything.
+    ///
+    /// `close_shift_with_actor` is the only writer of `expected_cash_minor`, and
+    /// it computes the figure from FIVE terms — opening float + cash tenders +
+    /// cash collected against customer receivables (piutang / kasbon) minus cash
+    /// refunds minus cash payouts. Every other surface used to guess at it: the
+    /// close screen in `ui/src/features/shifts/ShiftManagementScreen.tsx` printed
+    /// `opening + total_cash − total_payouts`, which is short by the kasbon
+    /// collections and long by the cash refunds, so a cashier counted the drawer
+    /// against a figure that was wrong in BOTH directions and reported a phantom
+    /// overage (register: `SHIFT-EXPECTED-CASH-MISSING-TERMS-01`).
+    ///
+    /// This is a READ: it never opens a transaction and never writes, so a screen
+    /// can show the operator what the close is about to record. It is
+    /// deliberately the same code path — [`expected_cash_from`] and the five
+    /// aggregate helpers are what `close_shift_with_actor` itself calls — so the
+    /// preview and the stored number cannot drift apart.
+    ///
+    /// Refuses a shift that is already closed: its `expected_cash_minor` is
+    /// final, and re-deriving it over a window that has since widened would
+    /// present a number the row does not hold.
+    pub fn expected_cash_for_shift(&self, id: &str) -> Result<ShiftExpectedCash, CoreError> {
+        let shift = self.get_shift(id)?.ok_or_else(|| CoreError::NotFound {
+            entity: "shift",
+            id: id.to_owned(),
+        })?;
+        if shift.is_closed() {
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "shift is already closed".into(),
+            });
+        }
+
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let (_, total_cash, _, _, _) =
+            shift_sales_totals(self.conn, &shift.user_id, &shift.opened_at, &now)?;
+        let receivable_cash =
+            shift_receivable_cash(self.conn, &shift.user_id, &shift.opened_at, &now)?;
+        let cash_refunds = shift_cash_refunds(self.conn, &shift.user_id, &shift.opened_at, &now)?;
+        let total_payouts = shift_total_payouts(self.conn, id)?;
+        let expected_cash_minor = expected_cash_from(
+            shift.opening_balance_minor,
+            total_cash,
+            receivable_cash,
+            cash_refunds,
+            total_payouts,
+        )?;
+
+        Ok(ShiftExpectedCash {
+            opening_balance_minor: shift.opening_balance_minor,
+            total_cash_minor: total_cash,
+            receivable_cash_minor: receivable_cash,
+            cash_refunds_minor: cash_refunds,
+            total_payouts_minor: total_payouts,
+            expected_cash_minor,
         })
     }
 
@@ -750,6 +742,180 @@ pub struct ShiftSalesByHour {
     pub total_minor: i64,
     /// Number of sales in this hour.
     pub sale_count: i64,
+}
+
+// ── Drawer expectation — ONE definition, shared by close and preview ───
+
+/// The five terms `close_shift_with_actor` derives the drawer expectation from,
+/// plus the expectation those terms produce.
+///
+/// Read by [`Store::expected_cash_for_shift`] so a screen can show the operator
+/// the figure a close is about to record, rather than re-deriving it from a
+/// narrower set of terms (register: `SHIFT-EXPECTED-CASH-MISSING-TERMS-01`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShiftExpectedCash {
+    /// The float the shift opened with.
+    pub opening_balance_minor: i64,
+    /// Cash tenders rung up during the shift window (one `payments` row per
+    /// split leg, `sales.payment_method` for every other sale).
+    pub total_cash_minor: i64,
+    /// Cash collected against customer receivables (piutang / kasbon) during
+    /// the shift window — money that entered the drawer without a sale.
+    pub receivable_cash_minor: i64,
+    /// Refunds whose ORIGINAL sale was a cash sale, processed by this user.
+    pub cash_refunds_minor: i64,
+    /// Cash payouts (safe drops) recorded against this shift.
+    pub total_payouts_minor: i64,
+    /// opening + cash tenders + receivable cash − cash refunds − payouts.
+    pub expected_cash_minor: i64,
+}
+
+/// Completed/voided sale totals and the three tender buckets for a shift window.
+///
+/// Tender methods come from `payments` for split sales and from
+/// `sales.payment_method` for every other sale: a split tender is stamped
+/// `split` and records one `payments` row per leg, so reading the stamp alone
+/// would hide the cash leg from the drawer (the defect
+/// `close_shift_and_report_agree_on_cash_for_a_split_tender` pins shut).
+/// Bucket totals are TENDER amounts, not sale totals.
+fn shift_sales_totals(
+    conn: &Connection,
+    user_id: &str,
+    start: &str,
+    end: &str,
+) -> Result<(i64, i64, i64, i64, i64), CoreError> {
+    let row = conn.query_row(
+        "WITH tender AS (
+             SELECT s.id AS sale_id,
+                    COALESCE(p.method, s.payment_method) AS tender,
+                    COALESCE(p.amount_minor, s.total_minor) AS amount_minor
+               FROM sales s
+               LEFT JOIN payments p ON p.sale_id = s.id
+              WHERE s.status = 'completed'
+                AND s.user_id = ?1 AND s.created_at >= ?2 AND s.created_at <= ?3
+         )
+         SELECT
+            COALESCE((SELECT SUM(total_minor) FROM sales
+                       WHERE status = 'completed'
+                         AND user_id = ?1 AND created_at >= ?2 AND created_at <= ?3), 0),
+            COALESCE((SELECT SUM(amount_minor) FROM tender WHERE tender = 'cash'), 0),
+            COALESCE((SELECT SUM(amount_minor) FROM tender WHERE tender = 'card'), 0),
+            COALESCE((SELECT SUM(amount_minor) FROM tender
+                       WHERE tender NOT IN ('cash', 'card')), 0),
+            COALESCE((SELECT SUM(total_minor) FROM sales
+                       WHERE status = 'voided'
+                         AND user_id = ?1 AND created_at >= ?2 AND created_at <= ?3), 0)",
+        params![user_id, start, end],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        },
+    )?;
+    Ok(row)
+}
+
+/// Refunds attributed to the user who PROCESSED them (`refunds.processed_by`),
+/// not to the seller of the original sale — a refund handled by another cashier
+/// belongs to that cashier's drawer, not to nobody's.
+fn shift_total_refunds(
+    conn: &Connection,
+    user_id: &str,
+    start: &str,
+    end: &str,
+) -> Result<i64, CoreError> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(SUM(r.total_minor), 0)
+         FROM refunds r
+         WHERE r.processed_by = ?1 AND r.created_at >= ?2 AND r.created_at <= ?3",
+        params![user_id, start, end],
+        |row| row.get(0),
+    )?)
+}
+
+/// Refunds that took CASH out of the drawer, so the expectation subtracts them.
+///
+/// The CASH test reads the ORIGINAL sale's tender, and that is the honest limit
+/// of this calculation: `refunds` has no tender column and nothing records how a
+/// refund was paid out, so there is no "the refund's own tender" to read.
+fn shift_cash_refunds(
+    conn: &Connection,
+    user_id: &str,
+    start: &str,
+    end: &str,
+) -> Result<i64, CoreError> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(SUM(r.total_minor), 0)
+         FROM refunds r
+         JOIN sales s ON r.sale_id = s.id
+         WHERE r.processed_by = ?1 AND s.payment_method = 'cash'
+           AND r.created_at >= ?2 AND r.created_at <= ?3",
+        params![user_id, start, end],
+        |row| row.get(0),
+    )?)
+}
+
+/// Cash payouts (safe drops) recorded against a shift.
+fn shift_total_payouts(conn: &Connection, shift_id: &str) -> Result<i64, CoreError> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(SUM(amount_minor), 0) FROM cash_payouts WHERE shift_id = ?1",
+        params![shift_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Cash collected against customer receivables (piutang / kasbon) in the window.
+///
+/// COR-25 residue: this is an aggregate, so the query always returns exactly one
+/// row and `QueryReturnedNoRows` cannot be a legitimate answer. The earlier
+/// `.unwrap_or(0)` therefore did not absorb an empty result — it turned every
+/// read failure into "no kasbon cash was collected", understating expected cash
+/// and persisting the wrong difference in the same statement that closes the
+/// shift. Propagate.
+fn shift_receivable_cash(
+    conn: &Connection,
+    user_id: &str,
+    start: &str,
+    end: &str,
+) -> Result<i64, CoreError> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(SUM(amount_minor), 0)
+         FROM receivable_payments
+         WHERE method = 'cash'
+           AND (recorded_by = ?1 OR recorded_by IS NULL)
+           AND paid_at >= ?2 AND paid_at <= ?3",
+        params![user_id, start, end],
+        |row| row.get(0),
+    )?)
+}
+
+/// The drawer expectation: opening + cash tenders + receivable cash − cash
+/// refunds − payouts.
+///
+/// SHIFT-EXPECTED-CASH-OVERFLOW-01: bare operators here wrapped the expected
+/// cash NEGATIVE for a large opening float plus one cash sale (COR-29's ruling on
+/// this table family: no bare `+` on an unbounded IPC input), and the wrap
+/// surfaced as a phantom shortage rather than a refusal.
+fn expected_cash_from(
+    opening_balance_minor: i64,
+    total_cash_minor: i64,
+    receivable_cash_minor: i64,
+    cash_refunds_minor: i64,
+    total_payouts_minor: i64,
+) -> Result<i64, CoreError> {
+    opening_balance_minor
+        .checked_add(total_cash_minor)
+        .and_then(|v| v.checked_add(receivable_cash_minor))
+        .and_then(|v| v.checked_sub(cash_refunds_minor))
+        .and_then(|v| v.checked_sub(total_payouts_minor))
+        .ok_or_else(|| CoreError::Validation {
+            field: "expected_cash_minor",
+            message: "the shift's expected cash does not fit in i64".into(),
+        })
 }
 
 #[cfg(test)]
