@@ -152,25 +152,80 @@ impl Store<'_> {
                 |row| row.get(0),
             )
             .map_err(CoreError::Db)?;
-        let after = already_refunded
+        // The running total is still overflow-checked; the VALUE bound is now the
+        // cash/debt split below (applied + cash <= uncollected + collected).
+        already_refunded
             .checked_add(refund.total.minor_units)
             .ok_or_else(|| CoreError::Validation {
                 field: "total",
                 message: "refund total overflow".into(),
             })?;
-        if after > sale_total {
-            return Err(CoreError::Validation {
-                field: "total",
+        // REFUND-CEILING-IS-THE-SALE-TOTAL-01: the sale TOTAL is not the money the
+        // store holds, and a refund on a kasbon sale is not a cash payout either.
+        // The two are separated here, in the only place that holds both figures
+        // inside one transaction:
+        //   applied  = what the refund cancels off the customer's debt
+        //   cash_out = the rest, which is money leaving the drawer
+        // Bounding only the TOTAL paid cash for money never collected (a pay_later
+        // sale with a `pending` tender), and — through the receivable shrink — also
+        // cancelled the debt it had just paid out.
+        let uncollected: i64 = tx
+            .query_row(
+                "SELECT COALESCE(SUM(amount_minor), 0) FROM payments
+                 WHERE sale_id = ?1 AND currency = ?2
+                   AND (gateway_status = 'pending'
+                        OR method IN ('open_bill', 'pay_later', 'credit'))",
+                params![refund.sale_id, cur_str],
+                |row| row.get(0),
+            )
+            .map_err(CoreError::Db)?;
+        // Fail CLOSED on an impossible pair (deferred > total), exactly like the
+        // cumulative read above: corrupt rows must block a payout, not widen it.
+        let collected = sale_total.checked_sub(uncollected).ok_or_else(|| {
+            CoreError::Validation {
+                field: "total".into(),
                 message: format!(
-                    "refund total {} exceeds refundable balance {} for sale {} (already refunded {})",
+                    "sale {} records {uncollected} uncollected but totals {sale_total}; refusing to refund",
+                    refund.sale_id
+                ),
+            }
+        })?;
+        // What this sale still owes, as of now.
+        let debt_room: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(amount_minor - paid_minor), 0) FROM receivables
+                 WHERE sale_id = ?1 AND status IN ('open','partial')",
+                params![refund.sale_id],
+                |row| row.get(0),
+            )
+            .map_err(CoreError::Db)?;
+        let applied = refund.total.minor_units.min(debt_room);
+        let cash_out = refund.total.minor_units - applied;
+        // Money already paid out by earlier refunds: whatever they returned beyond
+        // the debt they had already cancelled. `uncollected - debt_room` is the
+        // debt those refunds applied before this one, so the difference is cash.
+        let applied_before = (uncollected - debt_room).max(0);
+        let cash_already_out = (already_refunded - applied_before).max(0);
+        let cash_ceiling = collected;
+        if cash_already_out
+            .checked_add(cash_out)
+            .map(|total| total > cash_ceiling)
+            .unwrap_or(true)
+        {
+            return Err(CoreError::Validation {
+                field: "total".into(),
+                message: format!(
+                    "refund total {} would pay out {} in cash, but sale {} collected {} (already paid out {}); {} of its {} is kasbon and can only be cancelled",
                     refund.total.minor_units,
-                    sale_total - already_refunded,
+                    cash_out,
                     refund.sale_id,
-                    already_refunded
+                    collected,
+                    cash_already_out,
+                    uncollected,
+                    sale_total
                 ),
             });
         }
-
         // ── 0b. Cumulative QUANTITY bound ─────────────────────
         // The money guard above bounds VALUE, never UNITS. A sale line that
         // sold N units can still be refunded over and over in units, as long
@@ -538,8 +593,9 @@ impl Store<'_> {
         // `receivables`, and nothing on this path touched it — so returning goods
         // shrank the sale while the customer kept owing for them. This is the only
         // place that knows both figures inside one transaction, so the reduction
-        // rides along: the debt falls by the refunded total, never below what was
-        // already paid.
+        // rides along: the debt falls by the part of the refund that was never
+        // collected (`applied`), never below what was already paid. The cash half
+        // leaves the drawer and must not ALSO reduce the debt.
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let adjusted = tx.execute(
             "UPDATE receivables
@@ -553,7 +609,10 @@ impl Store<'_> {
               WHERE sale_id = ?1
                 AND currency = ?4
                 AND status IN ('open','partial')",
-            params![refund.sale_id, refund.total.minor_units, &now, cur_str,],
+            // `applied`, not the refund total: the cash half of a refund must not
+            // also come off the debt (that is how a kasbon refund paid out money
+            // never collected AND cancelled the debt it was paid for).
+            params![refund.sale_id, applied, &now, cur_str,],
         )?;
         // When the reduction closed the debt, the credit tender is settled too —
         // otherwise the checkout ceiling keeps counting a receivable that no longer

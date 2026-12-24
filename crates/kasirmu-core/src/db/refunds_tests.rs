@@ -3055,3 +3055,171 @@ fn a_pending_sale_is_still_refundable() {
     s.create_refund(&tea_refund(1, 100))
         .expect("a pending (in-service) sale must still be refundable");
 }
+
+/// A completed sale whose ONLY tender is deferred, i.e. nothing was collected.
+fn seed_uncollected_pay_later_sale(conn: &Connection) {
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+            ('ref-credit-p1', 'COFFEE', 'Coffee', 500000, 'USD',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at) VALUES
+            ('ref-credit-sale', 500000, 'USD', 1, 'completed',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES
+            ('ref-credit-line', 'ref-credit-sale', 'COFFEE', 1, 500000, 500000, 'USD', 1);
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at, gateway_status) VALUES
+            ('ref-credit-pay', 'ref-credit-sale', 'pay_later', 500000, 'USD',
+             '2025-01-01T00:00:00.000Z', 'pending');",
+    )
+    .unwrap();
+}
+
+/// The same sale with the money actually collected.
+fn seed_collected_cash_sale(conn: &Connection) {
+    seed_uncollected_pay_later_sale(conn);
+    conn.execute(
+        "UPDATE payments SET method = 'cash', gateway_status = 'settled' WHERE id = 'ref-credit-pay'",
+        [],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_refund_cannot_pay_out_money_that_was_never_collected() {
+    // REFUND-CEILING-IS-THE-SALE-TOTAL-01. A pay_later sale is recorded at its
+    // full value with a `pending` tender and NO money collected. Bounding the
+    // refund by `sale_total` let a full refund hand the whole amount back as
+    // cash (and, via the receivable shrink, ALSO cancel the debt).
+    let conn = fresh();
+    seed_uncollected_pay_later_sale(&conn);
+    let s = store(&conn);
+
+    let line = RefundLine::new("ref-credit-line", "COFFEE", 1, price(500000), price(500000));
+    let refund = Refund::new(
+        "ref-credit-sale",
+        price(500000),
+        "customer changed mind",
+        "",
+        "user-1",
+        vec![line],
+    );
+    match s.create_refund(&refund) {
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(field, "total");
+            assert!(
+                message.contains("collected") || message.contains("0"),
+                "the refusal must say nothing was collected: {message}"
+            );
+        }
+        other => panic!("a refund of uncollected money must be refused, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_refund_of_collected_money_is_still_allowed() {
+    let conn = fresh();
+    seed_collected_cash_sale(&conn);
+    let s = store(&conn);
+
+    let line = RefundLine::new("ref-credit-line", "COFFEE", 1, price(500000), price(500000));
+    let refund = Refund::new(
+        "ref-credit-sale",
+        price(500000),
+        "customer changed mind",
+        "",
+        "user-1",
+        vec![line],
+    );
+    s.create_refund(&refund)
+        .expect("settled money is refundable");
+}
+
+#[test]
+fn a_kasbon_return_cancels_the_debt_without_paying_out_cash() {
+    // The flip side of the ceiling: refunding goods bought on kasbon must still
+    // work when NOTHING was collected — the refund applies to the debt.
+    let conn = fresh();
+    seed_uncollected_pay_later_sale(&conn);
+    let s = store(&conn);
+    conn.execute_batch(
+        "INSERT INTO customers (id, name, created_at, updated_at)
+           VALUES ('cust-credit', 'Kasbon Customer', '2025-01-01', '2025-01-01');
+         INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                  amount_minor, paid_minor, currency, status)
+           VALUES ('recv-credit', 'default', 'cust-credit', 'ref-credit-sale', 'pos', 'KASBON-1',
+                   500000, 0, 'USD', 'open');",
+    )
+    .unwrap();
+
+    let line = RefundLine::new("ref-credit-line", "COFFEE", 1, price(500000), price(500000));
+    let refund = Refund::new(
+        "ref-credit-sale",
+        price(500000),
+        "returned",
+        "",
+        "user-1",
+        vec![line],
+    );
+    s.create_refund(&refund)
+        .expect("a kasbon return cancels debt instead of paying cash");
+
+    let (amount, status): (i64, String) = conn
+        .query_row(
+            "SELECT amount_minor, status FROM receivables WHERE id = 'recv-credit'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(amount, 0, "the returned goods came off the debt");
+    assert_eq!(status, "paid", "nothing is owed any more");
+}
+
+#[test]
+fn a_second_cash_refund_cannot_pay_out_more_than_was_collected() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+            ('ref-cash-p1', 'COFFEE', 'Coffee', 100000, 'USD',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at) VALUES
+            ('ref-cash-sale', 400000, 'USD', 4, 'completed',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES
+            ('ref-cash-line', 'ref-cash-sale', 'COFFEE', 4, 100000, 400000, 'USD', 1);
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at, gateway_status) VALUES
+            ('ref-cash-pay', 'ref-cash-sale', 'cash', 400000, 'USD',
+             '2025-01-01T00:00:00.000Z', 'settled');",
+    )
+    .unwrap();
+    let s = store(&conn);
+
+    let refund = |qty: i64, total: i64| {
+        Refund::new(
+            "ref-cash-sale",
+            price(total),
+            "returned",
+            "",
+            "user-1",
+            vec![RefundLine::new(
+                "ref-cash-line",
+                "COFFEE",
+                qty,
+                price(100000),
+                price(total),
+            )],
+        )
+    };
+    s.create_refund(&refund(3, 300000))
+        .expect("300,000 of the 400,000 collected is payable");
+
+    match s.create_refund(&refund(2, 200000)) {
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(field, "total");
+            assert!(
+                message.contains("cash") || message.contains("collected"),
+                "the refusal must name the cash ceiling: {message}"
+            );
+        }
+        other => panic!("the second payout must be refused, got {other:?}"),
+    }
+}
