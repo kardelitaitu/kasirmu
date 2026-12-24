@@ -35,13 +35,13 @@ const staffRow = {
   closed_shift_count: 1,
   shift_sales_minor: 20000,
   sale_count: 2,
-  sale_total_minor: 20000,
+  sale_totals_by_currency: [{ currency: 'USD', sale_count: 2, sale_total_minor: 20000 }],
 };
 
 const dailyRow = {
   day: '2026-07-10',
   sale_count: 2,
-  sale_total_minor: 20000,
+  sale_totals_by_currency: [{ currency: 'USD', sale_count: 2, sale_total_minor: 20000 }],
   shift_count: 1,
   shift_sales_minor: 20000,
 };

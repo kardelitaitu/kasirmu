@@ -11,10 +11,25 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use kasirmu_core::db::Store;
+use kasirmu_core::db::analytics::SaleCurrencyTotal;
 use kasirmu_core::permissions;
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
+
+/// Completed-sale totals for one currency.
+///
+/// `sale_total_minor` is in `currency` minor units, so entries with different
+/// currencies are not addable (ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01).
+#[derive(Debug, Serialize)]
+pub struct SaleCurrencyTotalDto {
+    /// ISO-4217 code of the sales folded into this entry.
+    pub currency: String,
+    /// Completed sales in this currency.
+    pub sale_count: i64,
+    /// Sum of `sales.total_minor` for those sales.
+    pub sale_total_minor: i64,
+}
 
 /// Per-staff analytics row as seen by the front-end.
 #[derive(Debug, Serialize)]
@@ -31,8 +46,11 @@ pub struct StaffAnalyticsDto {
     pub shift_sales_minor: i64,
     /// Number of completed sales in the range.
     pub sale_count: i64,
-    /// Sum of completed `sales.total_minor` in the range.
-    pub sale_total_minor: i64,
+    /// Completed-sale totals, one entry per currency, sorted by currency.
+    ///
+    /// A list, not a scalar: `sales.total_minor` lives in each sale's own
+    /// currency, so a single sum across currencies would be a unit error.
+    pub sale_totals_by_currency: Vec<SaleCurrencyTotalDto>,
 }
 
 /// Per-day series row for one staff member.
@@ -42,12 +60,25 @@ pub struct StaffAnalyticsDailyDto {
     pub day: String,
     /// Completed sales attributed to the staff member that day.
     pub sale_count: i64,
-    /// Sum of `sales.total_minor` for those sales.
-    pub sale_total_minor: i64,
+    /// Completed-sale totals for the day, one entry per currency.
+    pub sale_totals_by_currency: Vec<SaleCurrencyTotalDto>,
     /// Shifts opened that day.
     pub shift_count: i64,
     /// Sum of `shifts.total_sales_minor` for those shifts.
     pub shift_sales_minor: i64,
+}
+
+/// Map core currency totals onto the wire DTO (order preserved: sorted by
+/// currency by the core query layer).
+fn map_currency_totals(totals: Vec<SaleCurrencyTotal>) -> Vec<SaleCurrencyTotalDto> {
+    totals
+        .into_iter()
+        .map(|t| SaleCurrencyTotalDto {
+            currency: t.currency,
+            sale_count: t.sale_count,
+            sale_total_minor: t.sale_total_minor,
+        })
+        .collect()
 }
 
 /// Per-staff shift + sales summary for the session's store over `[from, to]`.
@@ -97,7 +128,7 @@ pub async fn get_staff_analytics_scoped(
             closed_shift_count: r.closed_shift_count,
             shift_sales_minor: r.shift_sales_minor,
             sale_count: r.sale_count,
-            sale_total_minor: r.sale_total_minor,
+            sale_totals_by_currency: map_currency_totals(r.sale_totals_by_currency),
         })
         .collect())
 }
@@ -130,7 +161,7 @@ pub async fn get_staff_analytics_daily_scoped(
         .map(|r| StaffAnalyticsDailyDto {
             day: r.day,
             sale_count: r.sale_count,
-            sale_total_minor: r.sale_total_minor,
+            sale_totals_by_currency: map_currency_totals(r.sale_totals_by_currency),
             shift_count: r.shift_count,
             shift_sales_minor: r.shift_sales_minor,
         })
