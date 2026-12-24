@@ -13804,3 +13804,15 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** TableManagementScreen 110-line block added (2 new cases); 147 across the two edited retail/table suites; 315 across the five POS/payment suites; 860 files / 13427 passed for the full UI suite (3 skipped, 1 todo); typecheck, eslint, verify-scoped-reads (desktop 19 sites), bundle parity (0 missing), hardcoded-copy (48/48) all clean.
 
 **Remaining risks / follow-ups:** the discount row is anonymous (no label is stored on a tab); the split-payment hold still parks the remaining subtotal; legacy tabs keep their pre-discount figure until re-saved; a merge still displays the sum of two stored totals rather than a derived one. Retail's positive stamp path shares the POS gate but has no test of its own with a fresh tax estimate — the hook and PaymentModal cases cover the same helper and gate.
+
+## 2026-12-24 — job: the reservation the floor plan seated empty
+
+**Problem:** Seating a reserved party read the reservation's held cart through a `.catch(() => null)`, so an unreadable record looked exactly like a reservation with no pre-order. The handler then wrote a replacement tab from that null — empty lines, `item_count: 0`, `total_minor: 0` — and deleted the reservation. A party booked for 75.000 of food was seated against nothing, with a success toast.
+
+**Solution:** Made the read's failure a fact the handler acts on (`reservationUnreadable`) and refused the seating before the first write, with localized copy that says nothing was changed, plus a plan reload. This is the third handler in the file to replace a held cart; the other two already refuse on an unreadable record, which is why the class was easy to name once the payload was on screen.
+
+**Commits:** fix(tables) `refuse to seat a party over a reservation it cannot read` (4 files: screen, test, both tables FTL bundles).
+
+**Test counts:** 85/85 TableManagementScreen; full UI suite re-run for the tree.
+
+**Remaining risks / follow-ups:** a concurrently deleted reservation still seats empty by design; the merge display sum remains (display only).
