@@ -12204,3 +12204,38 @@ five decision memos. Citation drift is the failure mode of that much writing —
 entry naming a file that moved is the archaeology these documents exist to prevent — and the walks say
 it has not happened yet. The one citation this session did re-anchor (ShiftBar → `inventory.rs:946`)
 stays out of reach of these walks, which is why the UI suite is still run separately.
+
+## 2026-12-24 — job: the bundle editor asked for minor units under a label that named no currency
+
+**Problem:** Product Bundles lists every bundle's price as an amount (`formatMoney`:
+`$ 12,50`), then its editor bound the price field and each item's price override to the raw
+integer minor units behind that amount, under a `Price` label with no currency and a
+`Number.isInteger` guard ("BUND-05: prices are integer minor units"). A USD store's $12.50
+bundle opened as `1250`; typing the visible amount `12.50` was refused with "Bundle price must
+be a whole, non-negative number" (zero `updateBundle` calls), and typing `12` saved
+`bundle_price_minor: 12` — $0.12. Every fixture in the bundle suites is IDR, where major and
+minor units are the same integer, so nothing caught it.
+
+**Solution:** the fields hold typed text and convert at the boundary with the canonical
+`formatMoneyInput` / `parseMoneyInput` pair. Prefill in the bundle's own currency (the bridge
+derives it from the items; store currency as the fallback), parse at submit, refuse
+unparsable text with `aria-invalid` and keep it visible, keep empty = "sum of items", switch
+both money inputs to `type="text" inputMode="decimal"`, and name the currency in the field
+label and the item override's aria-label (`bundles-price-field`, new; the item id gained a
+`{ $currency }` variable). Both error messages stopped claiming prices must be whole numbers.
+
+**Commits:** `fix(products)` "ask the bundle editor for the amount its row shows" and
+`docs(findings)` "record the bundle editor that asked for minor units".
+
+**Test counts:** new `ui/src/__tests__/BundleManagementCurrencyEntry.test.tsx` 4/4 (Red
+captured as `expected '1250' to be '12.50'` and `expected "vi.fn()" to be called at least
+once`); 63 across the four bundle suites; 115 across nine bundle/product-editor suites;
+`noMinorUnitsInUxCompliance` + `i18nBundle` 460; typecheck clean for these files; eslint clean;
+`verify-bundle-parity --include-getstring` 0 missing; `verify-ftl-orphans` clean;
+`verify-scoped-reads.py` clean for desktop (19 sites).
+
+**Remaining risks / follow-ups:** the create form has no way to know its items' currency, so it
+prices in the STORE currency; if that disagrees with the items the bridge refuses the create
+(`resolve_bundle_currency`) rather than reinterpreting the amount. The item qty field stays
+`type="number"` (a count, not money). Grouping on blur was not added — the value is parsed at
+submit, which is the boundary the repo's money rule names.

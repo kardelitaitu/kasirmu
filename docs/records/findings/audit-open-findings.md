@@ -15830,3 +15830,54 @@ compared: two 10 % tabs merge and the destination's label then describes the sou
 lines too (cosmetic, and a label mismatch is not worth blocking a merge). The
 `combinedTotalMinor` sum still adds two pre-discount line sums; it is only a display
 figure on the merged record, and the resumed cart recomputes from the lines.
+
+## BUNDLE-PRICE-MINOR-UNIT-ENTRY-01 — the bundle editor asked an operator to type minor units under a label that named no currency (FIXED 2026-12-24 round 72, UI lane)
+
+**Defect.** `ui/src/features/products/BundleManagementScreen.tsx` rendered each bundle's
+price through `formatMoney` — the row read `$ 12,50` — and then opened an editor whose
+price field was bound to the INTEGER MINOR UNITS behind that amount
+(`bundle_price_minor: String(b.bundle.bundle_price_minor)`, a `type="number"` input labelled
+plain `Price`), with the same shape on the per-item price override. `handleSave` read both
+with `Number(...)` plus a `Number.isInteger` guard, and the comment that justified it
+("BUND-05: prices are integer minor units") codified the unit instead of the boundary.
+
+Measured on a USD store (`useOptionalCurrency` pinned to USD, bundle `{ minor_units: 1250, currency: 'USD' }`,
+one item with no override): `EVIDENCE prefill field value = "1250" | type = number | label = "Price"`;
+typing the amount the row displays — `12.50` — produced
+`EVIDENCE typed 12.50 -> updateBundle calls = 0 | alert = "Bundle price must be a whole, non-negative number"`,
+so the amount the operator could SEE was unenterable; and typing `12` (a $12 bundle) recorded
+`EVIDENCE typed 12 -> saved bundle_price_minor = 12`, i.e. **$0.12** — a 100x mispricing saved
+with no warning, on the feature that prices several products as one.
+
+It survived because every bundle test fixture is IDR (exponent 0), where the amount and its
+minor units are the same integer.
+
+**Fix.** The fields now hold what the operator types, and the conversion happens at the
+boundary with the canonical parsers (`ui/src/types/domain.ts`: `formatMoneyInput` /
+`parseMoneyInput`, the same pair rounds 56/64 used for the price override and the product
+editor): `priceInput` / `unitPriceInput` string state, `formatMoneyInput` prefill in
+`openEdit` (in the bundle's OWN `currency`, which the bridge derives from its items —
+BUNDLE-CURRENCY-DEFAULT-01 — falling back to the store currency `useOptionalCurrency()`),
+`parseMoneyInput` at submit, `type="text"` + `inputMode="decimal"` (a number input cannot hold
+the grouped `1.250,00` an Indonesian operator types), `aria-invalid` on input the parser
+cannot read, and an empty field still meaning "sum of items" (`null`). The label now names the
+currency (`bundles-price-field = Price ({ $currency })`, the item override's aria-label gained
+the same variable) and the two error messages stopped claiming prices must be whole numbers.
+No silent zero: unparsable text blocks the save and keeps the text visible.
+
+**Tests.** New `ui/src/__tests__/BundleManagementCurrencyEntry.test.tsx` (4 cases, Red first:
+`expected '1250' to be '12.50'`, then `expected "vi.fn()" to be called at least once` for both
+save cases; the empty-price case passed before the fix and is the regression guard). Green:
+4/4 in the new file, 63 across the four bundle suites, 115 across nine bundle/product-editor
+suites. `npm run typecheck` clean for these files, eslint clean, `verify-bundle-parity
+--include-getstring` 0 missing, `verify-ftl-orphans` clean, `verify-scoped-reads.py` clean for
+desktop (19 sites), `noMinorUnitsInUxCompliance` + `i18nBundle` 460 passed.
+
+**Follow-ups.** `bundles-price` (the table header) and the new `bundles-price-field` (the field
+label) are separate ids on purpose — the header has no currency to name. The create form's
+currency is the STORE's, because the modal never looks up its item SKUs; if a bundle's items
+are priced in another currency the bridge refuses the create outright
+(`resolve_bundle_currency`), so the typed amount is never silently reinterpreted. The
+`+ Add Item` row's qty field is still `type="number"` (a count, not money). Grouping
+on blur are not added — the value is parsed at submit, which is what the boundary
+requires.
