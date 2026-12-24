@@ -10211,3 +10211,14 @@ means it did not. Mutation turns the second into the first.
 
 Six more payment findings are in the register. The two I would take next are the retry that
 replays capture (`resilience.rs:583`) and Square's PENDING-refund-as-success (`square.rs:463`).
+
+## 198 — `unwrap_or` treated Stripe's zero as "field absent"
+
+Two states collapsed: field absent, and field present and zero. On a manual-capture intent
+Stripe sends zero until capture, so the authorize path reported an authorization of nothing,
+and any receipt printed before capture said the customer owed zero. `Option::filter` restores
+the distinction: zero falls back to the authorized amount, non-zero is the captured total.
+
+The mutation that matters is against the ORIGINAL expression, not against my fallback — my
+first attempt neutralised the new code and proved nothing, because the fallback path equals
+the old behaviour when the field is absent. Reverting to `unwrap_or` is what fails (0 vs 5000).

@@ -14072,3 +14072,18 @@ phase-2 write-failure path re-queues without loss.
   definitive gateway error polls as pending for 30 rounds; `qris-core/src/amount.rs:31`
   truncates a fractional amount and accepts `"0"`, and `crc_tests.rs:11-18` pins no expected
   CRC value (the algorithm is correct — the Bank Jatim sticker recomputes to `A923`).
+
+## `STRIPE-AUTHORIZE-REPORTS-ZERO-01`
+
+- **Found:** 2026-12-24, payment audit (subagent). **Status:** FIXED (`600ecaeaa`).
+- **Defect:** `intent_result` read `amount_received.unwrap_or(amount)`. Stripe reports
+  `amount_received: 0` on a manual-capture intent until it is captured, and `Some(0)` is
+  distinguishable from absent, so `unwrap_or` preferred the 0: every authorization returned
+  `success: true, amount_charged = 0` and any receipt printed before capture read zero.
+  `stripe_tests.rs` only covered the field being absent — the one case where the fallback
+  works.
+- **Fix:** zero means "nothing captured yet", not "nothing authorized"; the authorized amount
+  is used until a non-zero received amount exists (capture then reports the real figure).
+- **Proof:** `stripe_authorize_reports_the_authorized_amount_before_capture`; reverting to
+  `amount_received.unwrap_or(amount)` fails `left: 0, right: 5000`. A second pin keeps the
+  non-zero capture figure.
