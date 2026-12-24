@@ -14857,3 +14857,48 @@ positive override price, so a correct entry path is the only thing standing betw
 mistyped amount and a 100x error — `SALES_OVERRIDE_PRICE` proves WHO approved, not
 WHAT they meant.
 
+
+## PRODUCT-EDITOR-MINOR-UNIT-ENTRY-01 — the product editors charged in IDR whatever the price said (FIXED 2026-12-24 round 57, UI lane)
+
+**Defect.** `ui/src/features/retail/EditProductModal.tsx` and `ui/src/features/retail/AddProductModal.tsx`
+bound their Price and Cost fields to raw minor-unit integers (`value={priceMinor}` / `value={costMinor}`,
+a change handler that dropped fractional keystrokes) behind labels that hardcoded the currency:
+`shared-ui/locales/sales.ftl:1044` `retail-edit-field-price = Price (IDR)` and `:1089`
+`retail-edit-field-cost = Cost (IDR)` (`sales.id.ftl:949/:994` the same in Indonesian). The product
+carries its own currency — `ProductDto.price = { minor_units, currency }` (`ui/src/api/products.ts:15`)
+— and `AddProductModal.handleSubmit` hardcoded `currency: 'IDR'` on the new product, so a USD store
+created IDR products and edited USD ones through a field labelled IDR.
+
+Measured on a USD product priced $15.00 (`{ minor_units: 1500, currency: 'USD' }`): the Price field
+rendered `1500` under the label `Price (IDR)`, i.e. it named a currency the product is not priced in
+AND showed a number in a different unit from every other money field in the app. Typing `15` (dollars)
+saved `minor_units: 15`, a 100× undercharge; typing `12.50` was refused keystroke-by-keystroke by the
+integer guard, so the DOM kept showing `12.50` while the state still held the old amount. It survived
+because every suite in the folder mounts the modals without a currency context, where the app default
+IDR has exponent 0 and major units equal minor units.
+
+**Fix.** Both fields are now typed strings converted at the boundary: `formatMoneyInput(...)` prefills
+(`EditProductModal.tsx:215-220`), `parseMoneyInput(...)` converts on submit, and the input is
+`type="text" inputMode="decimal"` so a 2-exponent amount (`12.50`) and an Indonesian grouped amount
+(`50.000`) can be entered at all. The price field names and reads the PRODUCT's currency
+(`priceCurrency = product?.price?.currency ?? storeCurrency`); the cost field names and reads the STORE
+default (`cost_minor` carries no currency of its own), both via `useOptionalCurrency()`
+(`ui/src/contexts/CurrencyContext.tsx:145`). `AddProductModal` now stamps the store currency on the new
+product instead of `'IDR'`. An amount that does not parse keeps the operator's text, sets
+`aria-invalid`, and disables the primary button rather than saving a silent zero — the same shape
+`PriceOverrideModal` uses for its Next step. The two FTL labels take `{ $currency }` in both bundles.
+
+**Tests.** New `ui/src/__tests__/ProductEditorCurrencyEntry.test.tsx` (4 cases, all Red first with
+`Unable to find a label with the text of: Price (USD)`): label + prefill for a USD product, `12.50`
+saves `1250`, `9.99` cost saves `999`, and `AddProductModal` creates `price.currency: 'USD'` with
+`750` for a typed `7.50`. `AddProductModal.test.tsx`'s old "rejects fractional price input" case — which
+encoded the defect — became "keeps an unparsable amount visible and blocks submit instead of saving
+zero" (asserts `1850.5` stays, `aria-invalid`, disabled button, `onSave` never called). 800 tests green
+across the two modals, `RetailModals`, `RetailPosScreenInteractions`, `RetailPosAttributes`,
+`screenExtraction` and `noMinorUnitsInUxCompliance`; `npm run typecheck` and `eslint` clean;
+`scripts/verify/verify-scoped-reads.py` clean for desktop.
+
+**Follow-ups.** `cost_minor` still has no currency in the DTO, so the cost field can only assume the
+store default — worth an API note if per-supplier currency ever matters. The retail Price/Cost fields
+accept a grouped `50.000`-style entry now, but nothing formats the typed value back with grouping on
+blur (same residual as KASBON-AMOUNT-GROUPING-01).
