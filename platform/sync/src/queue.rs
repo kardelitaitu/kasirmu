@@ -493,6 +493,25 @@ impl SyncQueue {
                     apply_one(delta)?;
                 }
             }
+            "product.deleted" => {
+                // SYNC-DELETE-NEVER-PROPAGATES-01: the receiving side of a product
+                // delete. Absent locally means the deletion is already satisfied —
+                // a terminal that never had the row must not fail (and must not
+                // dead-letter) the pull for that reason.
+                let payload: Value =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
+                let sku = payload["sku"].as_str().unwrap_or("");
+                if !sku.is_empty()
+                    && let Err(error) = Store::new(tx).delete_product_in_tx(tx, sku)
+                    && !matches!(error, CoreError::NotFound { .. })
+                {
+                    return Err(error);
+                }
+                return Ok(());
+            }
             "product.created" => {
                 let payload: Value =
                     serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
@@ -755,6 +774,23 @@ impl SyncQueue {
                 };
                 for delta in envelope_deltas(&payload) {
                     apply_one(delta)?;
+                }
+                Ok(())
+            }
+            // A product deleted on another terminal — delete locally (absent is
+            // already satisfied; see the atomic arm for the reasoning).
+            "product.deleted" => {
+                let payload: Value =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
+                let sku = payload["sku"].as_str().unwrap_or("");
+                if !sku.is_empty()
+                    && let Err(error) = store.delete_product(sku)
+                    && !matches!(error, CoreError::NotFound { .. })
+                {
+                    return Err(error);
                 }
                 Ok(())
             }

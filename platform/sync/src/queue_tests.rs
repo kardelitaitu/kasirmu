@@ -3773,3 +3773,41 @@ fn a_remote_won_conflict_without_a_local_applier_is_a_warning_not_an_error() {
         "nothing was applied, so no receipt may claim it was"
     );
 }
+
+/// `SYNC-DELETE-NEVER-PROPAGATES-01`: nothing produced a delete action, so a
+/// product deleted on one terminal stayed sellable on every other. The
+/// `product.deleted` arm now removes it locally, and a terminal that never had
+/// the row treats the delete as already satisfied.
+#[test]
+fn a_remote_product_deletion_removes_the_row_and_tolerates_an_absent_one() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at,
+                                      product_type, version)
+                 VALUES ('prod-tea', 'TEA', 'Tea', 500, 'USD',
+                         '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 'retail', 1)",
+            [],
+        )
+        .unwrap();
+
+    let remote = OfflineQueueItem::new("product.deleted", r#"{"sku":"TEA"}"#);
+    assert!(
+        queue.apply_remote_atomic(&store, &remote).unwrap(),
+        "the deletion must apply"
+    );
+    assert!(
+        store.get_product("TEA").unwrap().is_none(),
+        "the product must be gone on this terminal too"
+    );
+
+    // A receiver that never had the row: the delete is already satisfied.
+    let absent = OfflineQueueItem::new("product.deleted", r#"{"sku":"NEVER-HERE"}"#);
+    assert!(
+        queue.apply_remote_atomic(&store, &absent).unwrap(),
+        "an absent product must not fail the pull"
+    );
+}

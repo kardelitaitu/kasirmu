@@ -26,7 +26,7 @@ use kasirmu_core::Money;
 use kasirmu_core::availability::UsageCounts;
 use kasirmu_core::db::Store;
 use kasirmu_core::entitlements::Entitlements;
-use kasirmu_core::events::ProductCreated;
+use kasirmu_core::events::{ProductCreated, ProductDeleted};
 use kasirmu_core::permissions;
 use rusqlite::Connection;
 
@@ -879,6 +879,14 @@ pub async fn delete_scoped(
         let store = Store::new(&db);
         store.delete_product(&args.sku)?;
     }
+
+    // SYNC-DELETE-NEVER-PROPAGATES-01: publish the domain event the sync enqueuer
+    // subscribes to. Without it the delete stayed on this terminal and the product
+    // stayed sellable everywhere else (and a stale `product.created` could
+    // re-create it).
+    ctx.publish_event(&ProductDeleted {
+        sku: args.sku.clone(),
+    });
 
     tracing::info!(sku = %args.sku, "product deleted (scoped)");
     Ok(())

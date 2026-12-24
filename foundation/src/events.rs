@@ -74,6 +74,25 @@ impl DomainEvent for ProductCreated {
     }
 }
 
+/// Published when a product is deleted from the catalog.
+///
+/// The counterpart to [`ProductCreated`] and the producer `product.deleted` never
+/// had: without it a deletion stayed on the terminal that made it. A product
+/// deleted here stayed sellable on every other terminal, and a stale
+/// `product.created` could re-create it there. The payload is the SKU alone —
+/// the id is resolved locally, so a receiver that never had the row is a no-op.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProductDeleted {
+    /// Stock-keeping unit of the deleted product.
+    pub sku: String,
+}
+
+impl DomainEvent for ProductDeleted {
+    fn event_name(&self) -> &'static str {
+        "product.deleted"
+    }
+}
+
 /// Published when a product's stock level is adjusted.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StockAdjusted {
