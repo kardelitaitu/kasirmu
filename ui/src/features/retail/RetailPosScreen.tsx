@@ -2047,7 +2047,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   if (showPayment && total) {
     return (
       // Crash isolation (F9) on the money dialog — see the twin in
-      // PosScreen.tsx:2588 for the boundary and :2581-2586 for the reasoning. `onReset` closes the dialog and
+      // PosScreen.tsx:2234 for the boundary and :2230-2233 for the reasoning. `onReset` closes the dialog and
       // returns to the cart instead of letting AppProviders' full-page boundary
       // reload the app, which would log the cashier out mid-transaction.
       <LocalizedErrorBoundary onReset={() => setShowPayment(false)}>

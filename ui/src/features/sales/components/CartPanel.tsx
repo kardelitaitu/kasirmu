@@ -799,7 +799,7 @@ export function CartPanel({
                 // ⚠️ THE PARTY SIZE BELONGS TO THE TAB TOO. Round 99 added the
                 // promotions line by comparing this handler against the HOLD path,
                 // and that comparison also leaves guestCount behind: the hold path
-                // clears it (usePosHeldCarts.ts:305) and so does the after-sale reset
+                // clears it (usePosHeldCarts.ts:355) and so does the after-sale reset
                 // (PosScreen.tsx:871), while this handler did not.
                 //
                 // It is reachable and it is PERSISTED — the field renders for dine-in
