@@ -14219,3 +14219,41 @@ phase-2 write-failure path re-queues without loss.
 - **Proof:** `receipt_lines_sum_to_the_printed_total_without_a_separator` (asserts the lines'
   sum equals the printed total); forcing `round_up = false` fails it and the updated pin.
   kasirmu-hal 450 green.
+
+## `QRIS-DUPLICATE-CHARGE-REPORTED-AS-FAILURE-01` — FIXED 2026-12-24 `3283976cd`
+
+- **Found:** 2026-12-24, payment/HAL audit. **Status:** FIXED.
+- **Defect:** `QrisPaymentProcessor::authorize` returned the gateway's 406 "duplicate" straight
+  to the caller. That code is what a retried charge after a timeout produces once the first
+  charge HAS landed — so the cashier was told the payment failed while the money had moved.
+- **Fix:** `authorize` catches `PaymentError::Duplicate`, resolves the landed order through
+  `capture` (the existing status poll) and returns the real state; if the resolve itself
+  fails, the original duplicate is returned rather than inventing a settlement.
+- **Proof:** local HTTP server answering `/charge` with 406 and `/{order}/status` with a
+  settlement body — `a_retried_charge_resolves_the_landed_transaction` asserts
+  `success && Confirmed && transaction_id == "tx-1"`; `an_unresolvable_duplicate_reports_the_duplicate`
+  pins the fallback (status 500 → still `Duplicate`). Mutation `if false =>` reproduces the
+  old failure. kasirmu-payment 205 green.
+
+## KDS / LAN routing audit — QUEUED (subagent `kds-auditor`, 2026-12-24)
+
+Ranked from source; none fixed yet. Premise corrected: `crates/kasirmu-kds` does not exist —
+the code is `kasirmu-bridge/src/kds.rs` + `kds_routing.rs`, `kasirmu-lan/src/kds_sync.rs`, and
+the router in `kasirmu-core/src/kds.rs`.
+
+1. `kds_sync.rs:388-390` — `should_deliver` compares subscription station ids against
+   `stations` filled from `resolve_kds_targets`, which inserts DEVICE ids
+   (`kasirmu-core/src/kds.rs:334`); different id spaces never intersect, so a station-scoped
+   peer receives nothing and an unscoped peer everything.
+2. `kds_sync.rs:452-459` — `build_discovery_response` carries no subscription, so a
+   reconnecting peer gets the whole active queue regardless of its scope.
+3. `kasirmu-core/src/kds.rs:351-357` — an unclaimed station broadcasts to every active device.
+4. `apps/desktop-tauri/src/commands/kds.rs:150-153` — `resolve_kds_targets(..).unwrap_or_default()`
+   degrades a resolve error to a broadcast.
+5. `apps/mobile-tauri/src/setup_lan.rs:240-248` — remote recall applied with no stamp check.
+6. `apps/desktop-tauri/src/commands/kds.rs:248-257` — a forward accept publishes `Recalled`.
+7. `kds_sync.rs:99-123` — unbounded `items`/`stations` from peer input.
+8. `apps/desktop-tauri/src/setup_lan.rs:170,183` — `let _ =` on remote apply, event emitted anyway.
+9. `crates/kasirmu-hal/src/drivers/kds_chit.rs:87-90` — `received_at` printed raw UTC (7 h off
+   in Asia/Jakarta).
+

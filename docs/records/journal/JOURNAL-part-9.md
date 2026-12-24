@@ -10397,3 +10397,17 @@ this round found a comparison whose comment had talked a future reader out of ch
 VERIFIED: core lib 4005 passed / 1 ignored; clippy 0; fmt clean; cite-lines 518 OK / 0 drifted; ratchet 42905 (+9,
 the helper, attributed). Matrix still blocked at step 11 by the OTHER lane's uncommitted `kasirmu-hal` WIP
 (`receipt.rs`: `E0425 Currency`, `E0369 DecimalSeparator ==`), so the workspace-wide gate waits for their tree.
+
+## 205 — the duplicate that was not a failure
+
+A retried QRIS charge after a timeout comes back 406 "duplicate" once the first charge landed.
+The driver handed that straight to the caller, so the cashier was told the payment failed while
+the money had moved — the worst of both states.
+
+`authorize` now resolves the order through the status poll and returns the real state, and if
+the resolve fails it returns the duplicate instead of inventing a settlement. Two tests: the
+resolve (406 on charge, settlement on status) and the fallback (status 500 → still Duplicate).
+
+The KDS/LAN routing audit is queued in the register, nine findings; #1 is the interesting one —
+the delivery filter compares station ids against device ids, so a scoped peer gets nothing.
+
