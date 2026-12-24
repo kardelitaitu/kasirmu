@@ -11307,3 +11307,23 @@ diffs — the first time since round 160 that the *Rust* gates were all green at
 surface is mid-edit, and the matrix walks every surface in one line. That is not a flaw in the matrix;
 it is why `CHECK_FROM` exists — and why the *step* that stops the run should be quoted by owner, not
 just by number.
+
+## Round 168 — the two shell crates compile at HEAD, and a register belief corrected (2026-12-24)
+
+**Goal.** Between churn windows, verify the two facts the register's own lessons keep pointing at: the
+shells compile, and the register's open entries are current.
+
+**Measured.** `cargo check -p kasirmu-app --all-targets` → 0 errors; `cargo check -p kasirmu-mobile
+--all-targets` → 0 errors. That is the pair the register says `cargo test -p <crate>` under-reports
+(the round-129 addendum's two HEAD build breaks were both invisible to the crate-only run).
+
+**Corrected belief.** `CURRENCY-DOORS-WITHOUT-A-SESSION-01` was already retired today: `6ec8b8d38`
+removed the unscoped setter from both shells and the registration ledgers were regenerated (509/69,
+436/86); only `_scoped` variants are registered, `CurrencyContext.setCurrency` passes the session and
+`22e34c4a1` followed it through settings. The entry's REFUTED-IN-PART section plus its 2026-12-24
+addendum are the current record — no edit needed, which is itself the improvement: I checked instead of
+"fixing" a finding that had already landed.
+
+**Matrix.** Still stopped at step 70: the promotions UI lane's stylesheet is newer than the font
+artifact (verdict STALE, "1 stylesheet(s) modified after the build"). Rebuilding another lane's
+artifact would capture their half-finished styles, so the run waits.
