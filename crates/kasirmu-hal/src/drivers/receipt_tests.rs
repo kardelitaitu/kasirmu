@@ -1297,7 +1297,8 @@ fn a_kitchen_chit_names_its_table_even_when_receipts_hide_it() {
     // KITCHEN-CHIT-TABLE-SETTING-01 (round 99): `show_table_number` is a RECEIPT
     // layout option ("Show table number" under Receipt format, settings.ftl:1108)
     // and it DEFAULTS TO FALSE - ReceiptConfig::default at receipt.rs:208, the bridge's
-    // unwrap_or(false) at hardware.rs:479, pinned by settings_tests.rs:47. The table
+    // unwrap_or(false) at crates/kasirmu-bridge/src/hardware.rs:479, pinned by
+    // crates/kasirmu-bridge/src/settings_tests.rs:47. The table
     // line honoured it for every document, so a restaurant on shipped defaults sent
     // kitchen and bar tickets that named their items and no table, with nothing for the
     // pass to route by. A production ticket has no privacy to protect: its only job is
