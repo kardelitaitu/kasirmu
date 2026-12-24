@@ -19,6 +19,10 @@ export const syncHandlers: Record<string, MockHandler> = {
   'open_cash_drawer': () => ({ opened: true }),
   'print_receipt': () => ({ printedLines: 3 }),
   'retry_offline_sync': () => ({ syncedCount: 0, failedCount: 0, totalCount: 0 }),
+  // Scoped spelling the UI calls (api/offline.ts retryOfflineSyncScoped,
+  // UpdateSettingsCard's offline gate). Same zero-work answer as the unscoped
+  // sibling; without it the browser mock warns and resolves null.
+  'retry_offline_sync_scoped': () => ({ syncedCount: 0, failedCount: 0, totalCount: 0 }),
 
   'get_sync_settings': () => ({ serverUrl: null, hasApiKey: false, enabled: false, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' }),
   'get_sync_settings_scoped': () => ({ serverUrl: null, hasApiKey: false, enabled: false, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' }),

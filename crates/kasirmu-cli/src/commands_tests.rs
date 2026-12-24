@@ -1263,6 +1263,52 @@ fn restore_removes_wal_sidecars_and_replaces_database() {
     // No explicit cleanup: `dir` is a ScratchDir and removes itself on drop.
 }
 
+/// CLI-RESTORE-OLDER-CANDIDATE-NOT-MIGRATED-01: `validate_candidate` accepts
+/// an older/unmigrated snapshot and says migrations bring it forward; the CLI
+/// restore must honour that promise. Before the fix the file was swapped and
+/// the next read lane failed with `no such table: sales`.
+#[test]
+fn restore_migrates_an_unmigrated_candidate_forward() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-unmigrated");
+    let db_path = dir.path().join("live.db");
+    let backup_path = dir.path().join("pre-migration.bak");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('live');")
+            .unwrap();
+    }
+    // A snapshot with no schema_migrations: the pre-chain state.
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('old');")
+            .unwrap();
+    }
+
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+    super::run_restore(conn, backup_path.to_str().unwrap()).unwrap();
+
+    let check = Connection::open(&db_path).unwrap();
+    let applied: i64 = check
+        .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
+        .expect("the restored database must carry its migration ledger");
+    assert!(applied > 0, "restore must bring the candidate forward");
+    let sales: i64 = check
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sales'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        sales, 1,
+        "the restored database must be usable by the read lanes"
+    );
+    let value: String = check
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(value, "old", "the candidate's own data is what remains");
+}
+
 /// CLI-RESTORE-FRESH-SNAPSHOT-01: restoring into a path that did not exist
 /// opens (and so creates) an empty destination first. The pre-restore snapshot
 /// of that empty file used to be kept and announced — `pre-restore snapshot:
@@ -1602,6 +1648,51 @@ fn product_update_with_omitted_optional_flags_keeps_category_and_barcode() {
         "explicit empty clears category"
     );
     assert_eq!(p.product.barcode, None, "explicit empty clears barcode");
+}
+
+// ── CLI-PRODUCT-UPDATE-CONFLICT-CASE-01: a duplicate barcode on `update`
+//    must fail with the same `Conflict:` wording as `create`.
+
+/// `product create` renders a duplicate as `Conflict: product already exists
+/// (…)`; `update` fell through to the core Display (`conflict: …`). Both verbs
+/// surface the same CoreError::Conflict and a script matching on the message
+/// must see one casing.
+#[test]
+fn product_update_conflict_uses_the_same_casing_as_create() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let usd = Currency::from_str("USD").unwrap();
+    let money = Money {
+        minor_units: 1000,
+        currency: usd,
+    };
+    store
+        .create_product("SKU-1", "Widget", money, None, Some("BC-1"), 0, None)
+        .unwrap();
+    store
+        .create_product("SKU-2", "Gadget", money, None, Some("BC-2"), 0, None)
+        .unwrap();
+
+    let err = run_product_update(
+        &store,
+        "SKU-2",
+        "Gadget",
+        1000,
+        Some("USD"),
+        None,
+        Some("BC-1"),
+        None,
+    )
+    .expect_err("a duplicate barcode must be refused");
+    let msg = err.to_string();
+    assert!(
+        msg.starts_with("Conflict: product already exists"),
+        "update must use the capitalised Conflict wording, got: {msg}"
+    );
+    assert!(
+        !msg.starts_with("conflict:"),
+        "the raw core Display spelling must not leak through update, got: {msg}"
+    );
 }
 
 // ── CLI-PRODUCT-UPDATE-CURRENCY-01: an omitted --currency must not rewrite
@@ -1990,6 +2081,56 @@ fn run_export_csv_emits_the_header_even_with_no_rows() {
         "sale_id,total_minor,currency,line_count,status,created_at"
     );
     assert!(with_row.contains(sale_id), "the row is present: {with_row}");
+}
+
+// ── CLI-EXPORT-CSV-FORMULA-01: the UI escapers neutralise OWASP CSV formula
+//    injection; the Rust writer did not. A cell starting with = + - @ TAB or
+//    CR is now prefixed with a single quote before CSV quoting.
+#[test]
+fn export_csv_neutralises_formula_cells() {
+    assert_eq!(
+        super::neutralize_csv_cell("=HYPERLINK(\"x\")"),
+        "'=HYPERLINK(\"x\")"
+    );
+    assert_eq!(super::neutralize_csv_cell("+1"), "'+1");
+    assert_eq!(super::neutralize_csv_cell("-2"), "'-2");
+    assert_eq!(super::neutralize_csv_cell("@SUM(A1)"), "'@SUM(A1)");
+    assert_eq!(super::neutralize_csv_cell("\tfoo"), "'\tfoo");
+    assert_eq!(super::neutralize_csv_cell("\rfoo"), "'\rfoo");
+    assert_eq!(super::neutralize_csv_cell("plain"), "plain");
+    assert_eq!(super::neutralize_csv_cell(""), "");
+}
+
+/// A sale whose id reaches the CSV with a leading `=` must be neutralised in
+/// the rendered output — the whole path from row type through the writer.
+#[test]
+fn export_csv_neutralises_a_formula_sale_id_end_to_end() {
+    let conn = setup_in_memory_db();
+    let sale_id = "=HYPERLINK(\"http://evil.example\",\"click\")";
+    conn.execute(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+         VALUES (?1, 'u1', 'completed', 1150, 'cash', 'USD', 1, 1150, 0,
+                 strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        rusqlite::params![sale_id],
+    )
+    .unwrap();
+
+    let csv = super::render_export_csv(&conn, "daily-summary").unwrap();
+    let mut reader = csv::Reader::from_reader(csv.as_bytes());
+    // `Reader` treats row 1 as headers by default, so the first record is the
+    // daily-summary data row.
+    let mut records = reader.records();
+    let row = records.next().expect("a daily-summary data row").unwrap();
+    let id_cell = &row[0];
+    assert!(
+        id_cell.starts_with("'=HYPERLINK"),
+        "the formula cell must carry the neutralising prefix, got: {id_cell}"
+    );
+    assert!(
+        !id_cell.starts_with("=HYPERLINK"),
+        "the raw formula must not lead the cell: {id_cell}"
+    );
 }
 
 // ── CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01

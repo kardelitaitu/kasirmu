@@ -1133,8 +1133,8 @@ impl Store<'_> {
             return Err(CoreError::Validation {
                 field: "status",
                 message: format!(
-                    "only active sales can be voided (current: {:?})",
-                    sale.status
+                    "only active sales can be voided (current: {})",
+                    sale.status.as_stored_str()
                 ),
             });
         }

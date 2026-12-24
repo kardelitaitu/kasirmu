@@ -59,6 +59,26 @@ export const deleteTable = (sessionToken: string, id: string) =>
 export const deleteTableScoped = (sessionToken: string, id: string) =>
   loggedInvoke<void>('delete_table_scoped', { sessionToken, id });
 
+/**
+ * Claim the cross-terminal edit lease for an open bill / tab. The LAN bridge
+ * records the lease and broadcasts `LockAcquired` to every peer terminal so a
+ * second terminal warns before it overwrites the same tab (ADR #7).
+ */
+export const claimTableLeaseScoped = (
+  sessionToken: string,
+  tabId: string,
+  tableNumber: string | null,
+) =>
+  loggedInvoke<void>('claim_table_lease_scoped', {
+    sessionToken,
+    tabId,
+    tableNumber,
+  });
+
+/** Release the cross-terminal edit lease for an open bill / tab. */
+export const releaseTableLeaseScoped = (sessionToken: string, tabId: string) =>
+  loggedInvoke<void>('release_table_lease_scoped', { sessionToken, tabId });
+
 /** Update a table's status (e.g. free, occupied, reserved) (session-scoped — ADR #7). */
 export const updateTableStatus = (sessionToken: string, id: string, status: string) =>
   loggedInvoke<Table>('update_table_status_scoped', { sessionToken, id, status });

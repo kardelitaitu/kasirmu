@@ -195,6 +195,25 @@ pub(crate) fn bound_note(rows: &[StockVarianceRow], limit: i64) -> Option<String
     }
 }
 
+/// The line printed when the report returned no rows.
+///
+/// A clean store and a store with nothing to compare are different facts. With
+/// at least one `(item, location)` pair carrying movement history and no row
+/// above the threshold, the ledger agrees; with zero pairs the report compared
+/// nothing and must not present that as reconciliation
+/// (CLI-STOCK-VARIANCE-VACUOUS-EMPTY-01).
+pub(crate) fn empty_report_line(min_difference: i64, pairs_with_history: i64) -> String {
+    if pairs_with_history == 0 {
+        format!(
+            "No stock variance is checkable at --min-difference {min_difference}: no (item, location) pair has stock movement history, so there is nothing to compare. Every divergence this report can find is a disagreement between stock_summary and the stock_movements ledger, and an empty ledger proves neither agreement nor disagreement."
+        )
+    } else {
+        format!(
+            "No stock variance at --min-difference {min_difference}. Every (item, location) pair with movement history ({pairs_with_history} pair(s)) has stock_summary.qty agreeing with SUM(stock_movements.delta) at or above this threshold."
+        )
+    }
+}
+
 /// `kasir stock-variance` — report `stock_summary` vs the `stock_movements` ledger.
 ///
 /// Read-only: the only statement issued is the report's own `SELECT`. Validation
@@ -214,9 +233,22 @@ pub(crate) fn run_stock_variance(conn: &Connection, args: &StockVarianceArgs) ->
         })?;
 
     if rows.is_empty() {
+        // CLI-STOCK-VARIANCE-VACUOUS-EMPTY-01: the empty line asserted
+        // agreement ("Every (item, location) with movement history has
+        // stock_summary.qty agreeing with SUM(stock_movements.delta)") even
+        // when there is NO movement history at all — a migrated store with
+        // zero stock_movements rows printed that as a clean bill of health,
+        // the vacuous truth the report's own help warns about for a missing
+        // file. Count the pairs the report could compare: with none, say
+        // there is nothing to verify instead of claiming agreement.
+        let pairs_with_history: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM stock_movements GROUP BY item_id, location_id)",
+            [],
+            |row| row.get(0),
+        )?;
         println!(
-            "No stock variance at --min-difference {}. Every (item, location) with movement history has stock_summary.qty agreeing with SUM(stock_movements.delta) at or above this threshold.",
-            args.min_difference
+            "{}",
+            empty_report_line(args.min_difference, pairs_with_history)
         );
         return Ok(());
     }

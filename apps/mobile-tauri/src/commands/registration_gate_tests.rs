@@ -285,7 +285,13 @@ mod debt;
 // The floor is an EQUALITY against the tree (see drift_pin_registration_floor_is_met),
 // so this number and the ledger total must move together in the same pass as the
 // registrations. Both were regenerated here rather than typed.
-const REGISTERED_FLOOR: usize = 436;
+//
+// The 436 -> 438 step, 2026-12-24. `claim_table_lease_scoped` and
+// `release_table_lease_scoped` were registered on both shells so the LAN
+// cross-terminal edit lease (ADR #7) has a real claim/release door instead of
+// the dead `tabs:lease-acquired` Tauri event. Both arrive already session-gated
+// on TABLES_EDIT, so they move no debt ledger row or ceiling.
+const REGISTERED_FLOOR: usize = 438;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.
@@ -569,7 +575,7 @@ fn resolves_session(text: &str) -> bool {
 
 /// Spellings that mean "this body checked a permission".
 ///
-/// Mirrors `apps/desktop-tauri/src/commands/registration_gate_tests.rs:532`, where the
+/// Mirrors `apps/desktop-tauri/src/commands/registration_gate_tests.rs:540`, where the
 /// `GUARD_MARKERS` list carrying the bespoke half of this vocabulary begins; this shell's
 /// copy had only the first four, and that was not cosmetic. `inventory_counts.rs` and
 /// `stock_transfers.rs` route all twenty of their scoped commands through a domain helper

@@ -56,6 +56,7 @@ pub async fn get_table_scoped(
 // `{sessionToken, tableId, saleId}`, `release_table_scoped` `{sessionToken, tableId}`.
 // Tauri camelCase-converts outer argument names and passes nothing else, so the
 // missing key was a hard rejection (`tauri-2.11.3/src/ipc/command.rs:100`)
+// comment-citation: allow: vendored Tauri macro source, resolved in the cargo registry
 // before any body ran — the whole table-management write surface was dead on
 // this shell, the third occurrence after settings (T4-1) and terminals (T7-2).
 // The actor now comes from the session, matching `kasirmu_bridge::tables`, whose
@@ -172,6 +173,68 @@ pub async fn update_table_status_scoped(
     }
 
     Ok(table)
+}
+
+/// Claim the cross-terminal edit lease for an open bill / tab. ADR #7.
+///
+/// Mobile tablets are peers on the LAN bridge: the claim is published as a
+/// `LockAcquired` table-sync event so a desktop terminal raises its tab-conflict
+/// warning. Without a LAN uplink the call is a no-op success (local-only use).
+#[command]
+pub async fn claim_table_lease_scoped(
+    session_token: String,
+    tab_id: String,
+    table_number: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_EDIT)
+        .await?;
+    let terminal_id = state
+        .terminal_id
+        .lock()
+        .await
+        .clone()
+        .unwrap_or_else(|| "local-terminal".to_string());
+    let lock = kasirmu_lan::TableLockAcquired {
+        table_id: table_number.unwrap_or_else(|| tab_id.clone()),
+        terminal_id: terminal_id.clone(),
+        terminal_label: Some(terminal_id),
+        held_cart_id: Some(tab_id),
+        lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
+        acquired_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    };
+    if let Ok(json) = serde_json::to_string(&kasirmu_lan::TableSyncEvent::LockAcquired(lock)) {
+        crate::send_lan_uplink(json);
+    }
+    Ok(())
+}
+
+/// Release the cross-terminal edit lease for an open bill / tab. ADR #7.
+#[command]
+pub async fn release_table_lease_scoped(
+    session_token: String,
+    tab_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_EDIT)
+        .await?;
+    let terminal_id = state
+        .terminal_id
+        .lock()
+        .await
+        .clone()
+        .unwrap_or_else(|| "local-terminal".to_string());
+    let released = kasirmu_lan::TableLockReleased {
+        table_id: tab_id,
+        terminal_id,
+        released_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    };
+    if let Ok(json) = serde_json::to_string(&kasirmu_lan::TableSyncEvent::LockReleased(released)) {
+        crate::send_lan_uplink(json);
+    }
+    Ok(())
 }
 
 /// Assign an order to a table, resolved from a session token. ADR #7.

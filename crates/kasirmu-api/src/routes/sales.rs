@@ -452,6 +452,21 @@ pub async fn update_sale_status(
     Path(id): Path<String>,
     Json(body): Json<UpdateSaleStatusRequest>,
 ) -> Response {
+    // API-SALE-VOID-SKIPS-REVERSALS-01: this route only moves the status column.
+    // The audited void path (kasirmu_bridge::void::void_sale) restores the stock the
+    // sale deducted, reverses the loyalty it awarded, and records who voided it and
+    // why — all in one transaction. A status flip here leaves the shop holding cash
+    // it refunded and stock it never put back, and leaves no actor or reason, so a
+    // void is refused rather than half-applied. `active`/`completed` stay allowed:
+    // they are markers, not reversals.
+    if body.status == SaleStatus::Voided {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": "voiding a sale must run through the audited void path, which restores stock, reverses loyalty, and records the actor and reason; this endpoint cannot void"})),
+        )
+            .into_response();
+    }
+
     let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
     if let Some(pool) = &state.pg {
         return match crate::pg::update_sale_status(pool, tenant_id, &id, body.status).await {

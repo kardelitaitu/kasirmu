@@ -132,7 +132,13 @@ pub async fn set_cart_discount_scoped(
 /// USD on the tablet and IDR on the desktop, a 10^exp gap on every amount. A
 /// requested code is authoritative when present.
 ///
-/// CURRENT BEHAVIOUR UNDER TEST: still hardcodes USD on the empty arm.
+/// FIXED (`MOBILE-CART-CURRENCY-DEFAULT-01`): the empty arm reads
+/// `Settings::get_default_currency` and only falls back to USD when the store has
+/// no default stored — pinned by `an_empty_requested_currency_uses_the_store_default`
+/// and `an_empty_requested_currency_falls_back_to_usd_without_a_store_default`
+/// (`commands/pos_tests.rs`). The paragraph above this one described the defect as
+/// live long after it was repaired; that is the stale half, kept only so the
+/// original reasoning is not lost.
 fn cart_currency(
     db: &rusqlite::Connection,
     requested: &str,
@@ -258,11 +264,71 @@ pub async fn add_line_scoped(
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_PROCESS)
         .await?;
+
+    // MOBILE-ADD-LINE-SKIPS-PRICE-OVERRIDE-01: this door took the client's price
+    // under `SALES_PROCESS` alone. The desktop bridge fixed the same bypass
+    // (`POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01`) and demands
+    // `SALES_OVERRIDE_PRICE` for any price that differs from the catalog, but this
+    // fork never received the fix: a tablet cashier without that privilege could
+    // add any SKU at one minor unit. Nothing downstream re-checks the catalog.
+    //
+    // The privilege is decided in a first pass and checked with the store lock
+    // RELEASED (the permission check reads the global DB), exactly as the bridge
+    // does — awaiting it under the guard is what made the desktop wrapper
+    // non-Send when the bridge first grew this gate.
+    let needs_override = {
+        let conn_arc = state.resolve_store(&session_token)?;
+        let db = conn_arc
+            .lock()
+            .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+        add_line_override_required(&db, &args)?
+    };
+    if needs_override {
+        require_permission_for_session(
+            &state,
+            &session,
+            kasirmu_core::permissions::SALES_OVERRIDE_PRICE,
+        )
+        .await?;
+    }
+
     let conn_arc = state.resolve_store(&session_token)?;
     let db = conn_arc
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     run_add_line_scoped_store(&db, &args)
+}
+
+/// Decide whether `add_line_scoped` needs `SALES_OVERRIDE_PRICE`, and refuse a
+/// negative unit price on the way.
+///
+/// Extracted from the command so the decision is unit-testable without an
+/// `AppState`: the command's permission check is the only part that needs the
+/// global database, and keeping the price decision in one function means the
+/// two checks cannot drift apart the way the two shells did
+/// (`MOBILE-ADD-LINE-SKIPS-PRICE-OVERRIDE-01`).
+fn add_line_override_required(
+    db: &rusqlite::Connection,
+    args: &AddLineArgs,
+) -> Result<bool, AppError> {
+    let store = Store::new(db);
+    let cart = store
+        .load_active_cart(&args.cart_id)?
+        .ok_or_else(|| AppError::Invalid(format!("cart not found: {}", args.cart_id)))?;
+    let unit_price = line_unit_price(args, cart.currency())?;
+    if unit_price.minor_units < 0 {
+        return Err(AppError::Invalid(format!(
+            "unit price must be >= 0, got {}",
+            unit_price.minor_units
+        )));
+    }
+    match kasirmu_bridge::pos::catalog_unit_price(&store, args.sku.as_str())
+        .map_err(|e| AppError::Internal(e.to_string()))?
+    {
+        Some(catalog) => Ok(catalog.currency != unit_price.currency
+            || catalog.minor_units != unit_price.minor_units),
+        None => Ok(false),
+    }
 }
 
 fn run_add_line_scoped_store(

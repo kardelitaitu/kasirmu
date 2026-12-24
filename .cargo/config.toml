@@ -34,3 +34,16 @@ linker = "rust-lld.exe"
 
 # [target.aarch64-apple-darwin]
 # linker = "ld64.lld"
+
+# ------------------------------------------------------------------
+# Rust toolchain PATH (macOS dev host)
+# ------------------------------------------------------------------
+# Homebrew's rustup ships the shims (cargo, rustc, rustfmt, clippy) in
+# /opt/homebrew/opt/rustup/bin, NOT in $HOME/.cargo/bin (which holds only
+# the cargo-* subcommands). Shells that never read ~/.zprofile or ~/.zshrc
+# (bash hooks, scripts, agents) do not see them, so cargo metadata and
+# rustfmt inside a gate die with "No such file or directory: 'cargo'".
+# Cargo injects this into every command it spawns, so a child that
+# re-invokes cargo or rustfmt still finds them.
+[env]
+PATH = { value = "/opt/homebrew/opt/rustup/bin", relative = false }

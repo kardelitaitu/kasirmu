@@ -546,10 +546,17 @@ async fn pg_integration_rest_roundtrip() {
     );
 
     // Pending → Completed is invalid (the state machine requires Active).
-    assert!(matches!(
-        update_sale_status(&pool, &tenant, &sale.id, SaleStatus::Completed).await,
-        Err(PgError::Validation(_))
-    ));
+    // CLI-SALE-TRANSITION-SPELLING-02 PG twin: the message names the stored
+    // spelling, matching the SQLite arm and the read lanes.
+    let err = update_sale_status(&pool, &tenant, &sale.id, SaleStatus::Completed)
+        .await
+        .expect_err("pending -> completed is not a legal transition");
+    assert!(matches!(err, PgError::Validation(_)), "got {err:?}");
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("from pending to completed"),
+        "the PG message must use the stored spelling, got: {rendered}"
+    );
     // Pending → Active → Completed is the legal path.
     let updated = update_sale_status(&pool, &tenant, &sale.id, SaleStatus::Active)
         .await

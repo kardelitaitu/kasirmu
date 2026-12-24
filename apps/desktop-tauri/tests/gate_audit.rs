@@ -251,13 +251,15 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // kasirmu-bridge/src/pos.rs and did not bump this row. The key was
     // already pinned, so only the count moved. The tablet row below stays at
     // 17: its census scans apps/mobile-tauri only, not the bridge.
-    // Re-pinned 2026-12-24 (was 18): abe4026a8 split the override check in
-    // pos/cart.rs into its own require_session_permission call (the gate is
-    // counted per call start, not per line), so the bridge now has a ninth
-    // gate site. All three keys were already pinned; only the count moved.
     (
+        // 18 -> 21, measured 2026-12-24 while re-pinning the lease doors
+        // (DESKTOP-TABLE-LEASE-UNGATED-01): three gate calls landed in
+        // `kasirmu-bridge/src/pos/` with earlier rounds' preview work —
+        // the shared `validate_plugin_order` plus the two preview plugin gates —
+        // and the row was never moved. The three constants were already pinned,
+        // so only the count changes.
         "pos",
-        19,
+        21,
         &["SALES_DISCOUNT", "SALES_OVERRIDE_PRICE", "SALES_PROCESS"],
     ),
     (
@@ -384,8 +386,13 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // non-skipped .rs in the directory -- an added module is a row, gated or not.
     ("sync_test_pins", 0, &[]),
     (
+        // 6 -> 8 on 2026-12-24: `claim_table_lease_scoped` and
+        // `release_table_lease_scoped` replaced an ungated
+        // `list_tables_scoped` call with a real `TABLES_EDIT` gate
+        // (DESKTOP-TABLE-LEASE-UNGATED-01), so the module grew two calls, and
+        // the constant list already named TABLES_EDIT.
         "tables",
-        6,
+        8,
         &[
             "TABLES_ASSIGN",
             "TABLES_CLOSE",
@@ -515,8 +522,11 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // get_active_cart_scoped and list_active_carts_scoped" -- two gated commands
     // with no callers retired together.
     (
+        // 20 -> 21 on 2026-12-24: `add_line_scoped` grew the catalog-price
+        // override gate (MOBILE-ADD-LINE-SKIPS-PRICE-OVERRIDE-01); the constant
+        // was already in this list, so only the count moves.
         "pos",
-        20,
+        21,
         &["SALES_DISCOUNT", "SALES_OVERRIDE_PRICE", "SALES_PROCESS"],
     ),
     (
@@ -525,9 +535,13 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         &["PRODUCTS_CREATE", "PRODUCTS_UPDATE"],
     ),
     (
+        // 8 -> 9 on 2026-12-24: `adjust_stock_scoped` grew the INVENTORY_ADJUST
+        // gate it never had (MOBILE-ADJUST-STOCK-SKIPS-PERMISSION-01), so the
+        // count and the constant list both move.
         "products",
-        8,
+        9,
         &[
+            "INVENTORY_ADJUST",
             "PRODUCTS_CREATE",
             "PRODUCTS_DELETE",
             "PRODUCTS_EDIT_COST",
@@ -585,8 +599,12 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // carried the same gated duplicate.
     ("sync", 8, &["SYNC_MANAGE"]),
     (
+        // 6 -> 8: `5406870f7` registered the tablet's cross-terminal tab lease
+        // doors, which carry a TABLES_EDIT gate each, and the pin was left at 6
+        // (measured 2026-12-24 by the desktop round that added the same gates to
+        // its own lease doors — DESKTOP-TABLE-LEASE-UNGATED-01).
         "tables",
-        6,
+        8,
         &[
             "TABLES_ASSIGN",
             "TABLES_CLOSE",
@@ -1293,7 +1311,7 @@ fn raw_permission_literals_reports_a_string_literal_argument() {
 /// walker's real behaviour on the shape it was written for, and the next one
 /// pins the shape the tree actually uses. Neither is a claim that the brace
 /// branch is LOAD-BEARING: test bodies are also excluded by FILENAME, since
-/// `census_dir` skips any file whose stem ends in `_tests` (gate_audit.rs:860)
+/// `census_dir` skips any file whose stem ends in `_tests` (gate_audit.rs:780)
 /// before this function is ever called. Recording the redundancy so nobody
 /// "removes the dead branch" without knowing what else depends on it.
 #[test]

@@ -9060,3 +9060,729 @@ it changed anything, keeping `migrations up to date` for a true no-op. Two pins
 in `commands_tests.rs`; the CI/check.sh idempotency step still asserts the
 second run. CLI lib 265 passed; clippy clean; README, `scripts/check.sh` comment
 and the stale agent-gates verdict line corrected with it.
+
+## 2026-12-24 — three writers of one column, two of them gated
+
+A subagent diffed every bridge door pair looking for a guard that exists on one
+sibling and not the other. `locations.currency` had three writers and only two
+gate it: the update door parses it as a `Currency` (MSL-42), provisioning parses
+it (MSL-43), and the create door wrote the caller's string into an unconstrained
+TEXT column — with the bridge defaulting it to "USD" when absent, which reads
+like a guard and is not one. A location created as "US" becomes the money
+context every report for that site reads.
+
+The create door now parses and stores the canonical code. The audit's other
+three asymmetries are registered OPEN with their exact lines: the bundle update
+that can strip every item (its create sibling refuses an empty list), the
+inventory location retype that bypasses the warehouse quota (create gates by
+type, update does not), and the import preview that runs none of the import's
+gates.
+
+## 2026-12-24 — round 41: the variance report that compared nothing
+
+`CLI-STOCK-VARIANCE-VACUOUS-EMPTY-01`. On a freshly migrated store with zero
+`stock_movements` rows, `kasir stock-variance` printed the clean-store
+sentence — "Every (item, location) with movement history has stock_summary.qty
+agreeing with SUM(stock_movements.delta)" — a vacuous claim about a population
+of zero. The empty path now counts movement-history pairs; with none it says
+there is nothing to compare, and with some it names how many pairs it checked.
+Two pins in `stock_variance_tests.rs`; CLI lib 267 passed; clippy clean.
+
+## 2026-12-24 — round 43: the same conflict, two casings
+
+`CLI-PRODUCT-UPDATE-CONFLICT-CASE-01`. A duplicate barcode on `kasir product
+update` printed the core Display `conflict: product already exists (…)` while
+`product create` printed `Conflict: …`. Same CoreError::Conflict, two
+casings depending on the verb, so a script matching the message saw only one
+of them. The update mapping in `crates/kasirmu-cli/src/commands/product.rs`
+gained the Conflict arm its create sibling already had. Measured before and
+after on the binary; pin `product_update_conflict_uses_the_same_casing_as_create`
+in `commands_tests.rs`; CLI lib 269 passed; clippy clean.
+
+## 2026-12-24 — round 44: the CLI CSV writer had no formula guard
+
+`CLI-EXPORT-CSV-FORMULA-01`. The round-166 UI fix neutralised OWASP CSV
+formula injection in both TypeScript escapers and left a journal follow-up
+saying `render_export_csv` still wrote every cell raw. It did: a sale id of
+`=1+1` came out of `kasir export-csv daily-summary` as a live spreadsheet
+formula. The Rust writer now uses a `CsvReportRow` per report type, runs every
+cell through `neutralize_csv_cell` (same prefix rule as the UI) before
+`csv::Writer` quotes it, and emits the header from the shared constants on
+both the empty and row-bearing paths. Two pins in `commands_tests.rs`; CLI lib
+271 passed; clippy clean; binary probe confirmed the leading `'` survives the
+CSV quoting round-trip.
+
+### 2026-12-24 — the ratchet, the receipt and a matrix that cannot stay green in a moving tree
+
+Round 135-136 result, measured rather than asserted. The whole workspace nextest suite is GREEN:
+**11 434 tests run, 11 433 passed, 1 failed → fixed → 11 434 passed, 7 skipped** after two stale
+count pins were repaired (`38c7c4f96`, `84a40235d`; the overflow variant and the pilot queue, both
+recorded above). The skip-arm census was raised 108 → 109 with the new arm attributed
+(`68462cd33`). Steps 154→246 of `scripts/check.sh` ran green end to end (`all checks passed (291s)`),
+and 219→246 green separately.
+
+What would not hold still is the core-size ratchet, and its behaviour is the record here: it went
+red three times inside two hours and every raise was individually correct — 42321 → 42795 (+474,
+currency- and audit-row sweeps), → 42827 (+32, report paging and terminal identity), → 42873 (+46,
+bundle currency refusals and the locations create door). At ~3 commits per 5 minutes, a ceiling that
+is by rule equal to its measurement ages before a matrix run can reach step 108. Three raises are
+recorded with their attribution and with that signal written into the baseline description; the
+alternative — headroom — the file forbids, and pausing the metric is an owner decision, so it is
+not taken unilaterally.
+
+The last gate that is actually red is step 116 (UI suite), on a FOREIGN dirty file: another lane
+is mid-edit in `ui/src/__tests__/hooks/useTabLeases.test.ts` and it currently fails 3 of its 8
+cases. It is untracked-in-the-index-shaped work (dirty, uncommitted), so it is theirs to finish —
+the same rule that kept me out of the refactor's three untracked test files earlier, whose 21
+clippy errors I did clear once they stayed quiet (`workspaces_lifecycle_tests.rs`,
+`sales_tax_tests.rs`, `kds_lines_tests.rs`), because a crate that cannot pass clippy blocks every
+later step for everyone.
+
+Test repairs this round were all the same species, worth naming once: a pin that hardcodes a
+count, a line or a variant that other writers move. The rehearsal's `4`, the pilot's `100`, the
+census's `108`, the doors' line numbers, the test citing `customers.rs:228`. When the pin encodes
+someone else's code, the pin is what should change.
+
+## 2026-12-24 — a gate on the create door is not a gate on the type
+
+The create door checked the warehouse quota and the update door checked nothing,
+so on every tier that can never create a warehouse (Free, OneTime, Plus and Pro
+all cap at zero) the way in was to create a "store" and change its type. The
+update door now gates a promotion — only a promotion, because an existing
+warehouse is not growing the count and a legacy tenant over a lowered cap must
+still be able to rename one.
+
+There is no finite warehouse cap to race: `max_warehouses()` is zero or
+unlimited, so the create path's in-tx armed re-check has no analogue here.
+
+## 2026-12-24 — the export header said 0.0.1 in a 0.0.43 build
+
+`kasir export` wrote a frozen `0.0.1` into the package header while the binary
+printed `kasir 0.0.43` on `--version`. Both the CLI and the GUI bridge passed
+that literal to `export_kasirpkg`; both now pass `env!("CARGO_PKG_VERSION")`.
+Same species as the earlier round's stale default: a constant that was right
+once and nobody moves.
+
+## 2026-12-24 — a preview that promised what the import would refuse
+
+`import_preview` decoded the package and reported counts; `import_data` ran the
+product and staff batch gates plus a per-row money check. So a package with a
+negative cost, an over-quota catalog or an undecodable row previewed as a clean
+"1 products, 0 issues" and was refused on import with no indication which row
+was the problem.
+
+Both doors now call one `preflight_import_package`: the two batch gates, then a
+per-row decode and money check in the import's own 1-based numbering. The Red
+builds a real package through `export_kasirpkg` with `cost_minor = -100` — the
+preview used to return a count for it.
+
+## 2026-12-24 — the tab-conflict banner could only ever see itself
+
+`useTabLeases` advertised multi-terminal conflict protection, but no lease left
+the window it was claimed in. Outbound, it emitted `tabs:lease-acquired` /
+`tabs:lease-released` (Tauri `emit` plus a DOM event) that no Rust code listens
+for; it never touched the LAN uplink or `TableLeaseTracker`. Inbound, the LAN
+receivers did emit `tables:lock-acquired` / `tables:lock-released` /
+`tables:claim-requested`, but the hook listened to none of them. So `getConflict`
+and `forceTakeover` only reacted to a lease written by the same window, and the
+two e2e specs stood in for the second terminal with a DOM event.
+
+The hook now consumes the LAN wire events (snake_case `TableLockAcquired` /
+`TableLockReleased`, keyed on `held_cart_id || table_id`) and claims/releases
+through new scoped commands `claim_table_lease_scoped` /
+`release_table_lease_scoped` in `ui/src/api/tables.ts`. Both shells implement
+them: desktop validates the session via `list_tables_scoped`, records the lease
+in `TableLeaseTracker` and publishes `TableSyncEvent::{LockAcquired,
+LockReleased}` on the kernel bus for the LAN bridge to forward; mobile gates on
+`TABLES_EDIT` and writes the same JSON to `send_lan_uplink`; the browser dev-mock
+answers both commands. A claim colliding with another terminal's live lease is
+refused. Registration ratchets moved 509→511 and 436→438.
+
+Tests: 6 hook cases (`ui/src/__tests__/hooks/useTabLeases.test.tsx`) and 3 Rust
+command cases (`apps/desktop-tauri/src/commands/tables_tests.rs`). The e2e specs
+still use the DOM event — no e2e over a real LAN wire yet.
+
+## 2026-12-24 — the preview did not know a plugin was discounting
+
+The checkout resolves the plugin's cart discount and folds it into the cart
+before pricing the sale; the preview never called a plugin. On a 1000 cart with
+a plugin queueing 20%, the preview said 1000 and the checkout settled 800.
+
+The decision now lives in one `resolve_plugin_discount` both doors call, and the
+preview peeks the queue instead of draining it — draining from a read-only door
+would have made the checkout apply nothing. The second test pins exactly that:
+preview, then complete, and the sale still settles at 800.
+
+What the preview still does not do is fire `validate_order`, so an order the
+checkout would refuse can still preview; that is a refusal gap, not a total, and
+it is recorded as such.
+
+## 2026-12-24 — a terminal's own lease echo looked like a foreign conflict
+
+Once the LAN lease wire went live (round 7), the desktop bridge answered a
+claim with a `TableLockAcquired` whose `terminal_id` is the registered terminal
+row id, or the `local-terminal` fallback — but the hook compared it against
+`useWorkspace().terminalId`, which is the raw hostname. So the claiming
+terminal saw its own lock returned as a conflict banner.
+
+`useTabLeases` now tracks the lease keys this window claimed (`ownHeldKeys`,
+added on claim, cleared on release and on `tables:lock-released`, reset by
+`resetMemoryLeasesForTest`); `getConflict` ignores those keys before the
+terminal-id comparison. A foreign takeover after release still conflicts.
+
+Tests: 8 hook cases (two new for the echo and the release latch).
+
+## 2026-12-24 — the offline queue was a null screen in the browser dev-mock
+
+Five scoped commands the offline queue screen and the Settings retry gate call
+(`list_all_offline_scoped`, `pending_offline_count_scoped`, `delete_offline_item_scoped`,
+`offline_queue_status_summary_scoped`, `retry_offline_sync_scoped`) had no dev-mock
+handler. The mock's alias rule mirrors only a base handler that exists, and the
+bases (`list_all_offline`, `pending_offline_count`, …) are real — but no handler
+was registered for the base either, so every scoped call warned "Unhandled
+command" and resolved null. The screen rendered a null queue; the retry gate read
+the pending count as 0.
+
+Explicit `_scoped` handlers now sit in `ui/src/dev-mock/handlers/system.ts` and
+`sync.ts` with the same shapes as their unscoped siblings. Five pins added to
+`ui/src/__tests__/dev-mock-scoped-aliases.test.ts` (45/45); pre-fix they fail
+on the warn + null. The unknown-command warn stays for the 96 other unhandled
+names in the backlog (stock counts, reports, sync settings, hardware,
+backup/restore, …).
+
+## 2026-12-24 — the sync-plan probe got a null fall-through, and that was the last of the offline set
+
+`get_sync_plan_scoped` had no dev-mock handler and no base handler for the alias
+rule to mirror, so the browser mock warned "Unhandled command" and resolved
+`null`; `useDataSyncDraft.ts` read the subscription plan from it and the sync
+plan screen showed null. `list_remote_failures_scoped` and
+`requeue_remote_failure_scoped` were already handled in handlers/sync.ts —
+the initial sweep had missed them, and adding them again tripped the
+"exactly ONE registration site" pin, which caught the duplicate.
+
+Fix `81fe4cb5b`: `'get_sync_plan_scoped': () => ({ ok: true, plan: 'free',
+status: 'ok' })` in handlers/system.ts; pin `f42a2b103` adds the three-name
+`OFFLINE_REMOTE_SCOPED` it.each to dev-mock-scoped-aliases.test.ts (48/48).
+This closes the offline-family gap opened by DEV-MOCK-OFFLINE-SCOPED-NULL-01.
+
+## 2026-12-24 — the status-bar gateway pill could never light in the browser mock
+
+**Problem:** `useGatewayStatus` polls `gateway_status` every 60 s and finds the Stripe
+entry with `list.find(g => g.name.toLowerCase().includes('stripe'))` to light the
+StatusBar pill. The dev-mock had no handler for `gateway_status`, so the mock warned
+"Unhandled command" and resolved `null`; `find` threw inside the hook's catch, the
+previous reading was kept, and the pill could never light in the browser even with a key
+configured. (DEV-MOCK-GATEWAY-STATUS-NULL-01)
+
+**Solution:** the mock answers `gateway_status` with the Rust door's shape (bridge
+`settings.rs`: one entry per gateway, booleans only, credentials never cross the wire) —
+Stripe, Square and QRIS (Midtrans), all `configured: false, online: false` because a
+browser mock holds no keys. `ui/src/dev-mock/handlers/system.ts`; pin in
+`ui/src/__tests__/dev-mock-scoped-aliases.test.ts` (49/49).
+
+**Remaining risks / follow-ups:** the mock always reports unconfigured, so the pill's
+configured branch is still only exercised by hook tests, not the browser mock.
+
+## 2026-12-24 — the customer screen's scoped commands were a silent null in the browser mock
+
+**Problem:** the customer management screen calls `create_customer_scoped`,
+`update_customer_scoped` and `delete_customer_scoped` (`ui/src/api/customers.ts`, from
+`CustomerManagementScreen.tsx`). The dev-mock had only the unscoped base names in
+`crm.ts`, and applyScopedAliases() mirrors only a base handler that exists. The bases
+existed but their `_scoped` twins did not, so each call warned "Unhandled command" and
+resolved null; the screen showed success while `MOCK_CUSTOMERS` never changed — the
+preview promised a create/edit/delete it would not remember. (DEV-MOCK-CUSTOMER-SCOPED-NULL-01)
+
+**Solution:** explicit `_scoped` handlers in `ui/src/dev-mock/handlers/crm.ts` commit to
+the list the screen reads: create pushes a fresh-id record, update edits the named
+record in place, delete splices it out; payloads accept flat and `{args: …}` nesting.
+Test `98b9e477b` adds `CUSTOMER_SCOPED` it.each plus a mutation case (create grows the
+list, update persists name/notes, delete shrinks it back; 53/53).
+
+**Remaining risks / follow-ups:** `delete_customer_scoped` mutates the module-level
+fixture list; the mutation test snapshots `beforeCount` before creating because the
+list handler returns the live array. Remaining unmocked families are unchanged
+(stock counts, reports, sync settings, hardware, backup/restore, topology templates,
+pg_sync_*, payment gateways, brand, shift).
+
+## 2026-12-24 — the Local API settings panel was a dead screen in the browser mock
+
+**Problem:** `LocalApiSection.tsx` loads through `getLocalApiStatusScoped`
+(`local_api_status_scoped`) and writes through the other five `local_api_*_scoped`
+commands (`ui/src/api/localApi.ts:28-60`). None of the six had a dev-mock handler —
+and unlike the customer family, no base handler existed for applyScopedAliases to
+mirror. `local_api_status_scoped` warned "Unhandled command" and resolved null; the
+panel's `status.port` comparison ran against null and the enable/port/store/rotate/
+mint controls could not do anything in the browser preview.
+(DEV-MOCK-LOCAL-API-NULL-01)
+
+**Solution:** `localApiHandlers` in `ui/src/dev-mock/handlers/system.ts` mirrors the
+desktop `commands/local_api.rs` lifecycle: status is camelCase `{enabled, running,
+port, baseUrl, storeId}` (off by default), enable starts on 3099, port validates
+1024-65535 with the Rust error message and moves the base URL, store takes a known id
+or empty-for-primary (unknown throws), rotate keeps the running port, mint returns
+snake_case `{token, expires_at, token_id}`. Tests: `LOCAL_API_CMDS` it.each with a
+valid payload per command, camelCase shape pin and the full lifecycle (61/61).
+
+**Remaining risks / follow-ups:** test state is module-level and the lifecycle case
+leaves the mock disabled on port 4123; the two validation throws are plain `Error`
+matching the Rust door's message, not the AppError envelope. Remaining unmocked
+families: stock counts, reports, sync settings, hardware, backup/restore, topology
+templates, pg_sync_*, payment gateways, brand, shift.
+
+## 2026-12-24 — the restaurant payments settings screen lost its saved gateway credentials in the browser mock
+
+**Problem:** `RestaurantPaymentsScreen` loads the saved Midtrans/Stripe configuration through
+`get_payment_gateway_config_scoped` and saves through `set_payment_gateway_config_scoped`
+(`ui/src/api/payment-gateways.ts`), and the family also carries list/delete. No dev-mock handler
+existed for any of the four and no base existed for applyScopedAliases() to mirror, so each call
+warned "Unhandled command" and resolved null. The load's `.catch(() => { setLoadFailed(true); return
+null; })` caught the guaranteed failure: the screen showed "load failed" and blank credential
+fields, and a save was silently dropped. (DEV-MOCK-PAYMENT-GATEWAY-NULL-01)
+
+**Solution:** `paymentGatewayHandlers` in `ui/src/dev-mock/handlers/system.ts` keeps an in-memory
+Map of gateway rows in the camelCase `PaymentGatewayConfig` wire shape; get returns the row or
+null, list all rows, set upserts preserving id/createdAt (accepts flat or `args` nested payload),
+delete returns whether one was removed. Tests: `PAYMENT_GATEWAY_CMDS` it.each plus a
+set → get → list → overwrite → delete → get-null lifecycle (66/66).
+
+**Remaining risks / follow-ups:** the mock stores rows in module state (not persisted across
+reload), and `configJson` is plaintext in the mock as elsewhere in the dev-mock. Remaining unmocked
+families: stock counts, reports, sync settings, hardware, backup/restore, topology templates,
+pg_sync_*, brand, shift.
+
+## 2026-12-24 — the brand settings screen toasted success without writing anything
+
+**Problem:** `AppearanceSettings.tsx` (and `useSettingsSave.ts`) saves the white-label
+identity through `set_brand_primary_colour_scoped`, `set_brand_logo_path_scoped` and
+`set_brand_store_name_scoped` (`ui/src/api/branding.ts`). None had a dev-mock handler and
+no unscoped base existed for applyScopedAliases() to mirror, so each call warned
+"Unhandled command" and resolved null. The screen treated the null as a saved write and
+toasted success, while the next `get_brand_settings_scoped` still returned the hard-coded
+constants — the preview showed a brand change that never took effect.
+(DEV-MOCK-BRAND-SET-SCOPED-NULL-01)
+
+**Solution:** `brandHandlers` in `ui/src/dev-mock/handlers/settings.ts` now shares one
+module-level row (`primary_colour`, `logo_path`, `store_name`) between the reads and the
+three writes; the writes accept flat or `{args}` payloads, the empty logo path clears to
+null like the Rust door, and they resolve to null (void). Tests: `BRAND_WRITE_CMDS`
+it.each (no unhandled warn, null result) plus a persistence lifecycle (write → generic
+read → restore baseline), and the guarded-twins expectation moved 9 → 12 explicit settings
+twins (70/70).
+
+**Remaining risks / follow-ups:** brand state is module-level (not persisted across
+reload), and the read still carries the extra `colour_hover` field the mock always had.
+`pick_logo_file_scoped` resolves through the alias rule to the null base, so the browser
+preview can never actually pick a logo. Remaining unmocked families: stock counts,
+reports, sync settings, hardware, backup/restore, topology templates, shift.
+
+## 2026-12-24 — the PostgreSQL sync panel and its dead-letter badge were null in the browser mock
+
+**Problem:** `ui/src/api/offline.ts:223-240` calls `get_pg_sync_settings_scoped`,
+`update_pg_sync_settings_scoped`, `pg_sync_status_scoped`, `pg_sync_start_scoped` and
+`pg_sync_stop_scoped`; the dead-letter nav badge on `SettingsPage.tsx:196` polls the
+status. `ui/src/dev-mock/handlers/settings.ts` had the unscoped base names only and
+no unscoped `_scoped` twin for applyScopedAliases() to mirror, so each call warned
+"Unhandled command" and resolved null — the badge could never light and the form
+reads came back null. (DEV-MOCK-PG-SYNC-NULL-01)
+
+**Solution:** one module-level `mockPgSyncSettings` + `mockPgStatus` (camelCase
+`PgDaemonStatusDto` shape `{running, lastSyncAt, lastPushed, lastPulled, lastError,
+pendingCount, deadLetterCount}`) drives both the base handlers and the explicit
+`_scoped` twins; update applies `{enabled, host, port, dbname, user}` through
+`applyPgSyncSettingsUpdate` and never stores or echoes `password`; start sets
+`running` true, stop clears it. Tests: `PG_SYNC_CMDS` it.each, camelCase status
+shape, start → running true → update → read-back → restore baseline, guarded-twins
+expectation 12 → 17 (77/77).
+
+**Remaining risks / follow-ups:** pg sync state is module-level; lastSyncAt stays
+null (no simulated sync). Remaining unmocked families: reports, sync
+settings, hardware, backup/restore, topology templates, shift.
+
+## 2026-12-24 — the stock count screen could not create, edit or complete a count in the browser mock
+
+**Problem:** `ui/src/api/stockCounts.ts` drives the stock count workflow through
+`create_stock_count_scoped`, `get_stock_count_scoped`, `get_count_lines_scoped`,
+`add_count_line_scoped`, `update_count_line_scoped`, `remove_count_line_scoped`,
+`complete_stock_count_scoped` and `update_stock_count_status_scoped`. The
+`ui/src/dev-mock/handlers/inventory.ts` stubs were registered under the base names
+only, returning empty lists or `{id, result: 'updated'}` probes, so every `_scoped`
+workflow command warned "Unhandled command" and resolved null — the count screen
+could not create, edit, complete or list anything.
+(DEV-MOCK-STOCK-COUNT-NULL-01)
+
+**Solution:** module-level `mockStockCounts` / `mockCountLines` /
+`mockStockAdjustments` seed state with the real guards (`stock count not found`,
+`stock count is no longer editable` unless draft|in_progress, `stock count line not
+found`); add_line computes `difference = counted - expected`; complete builds one
+adjustment per counted line (`count_id`, `previous_qty`, `adjusted_qty`,
+`reason: 'stock_count'`) and sets `completed` + `completed_at`; bases are stateful
+and the `_scoped` twins come from applyScopedAliases. Tests:
+`STOCK_COUNT_SCOPED` pins (fresh draft count + line per pin, since the workflow
+case completes `count-1`), the full workflow create → in_progress → line → counted
+7 → difference −3 → complete → one adjustment → completed → update-status
+rejection, and an uncounted-line case spawning no adjustment (79/79).
+
+**Remaining risks / follow-ups:** stock state is module-level; counts are not
+persisted across reload and no stock level is changed by the adjustments.
+Remaining unmocked families: reports, sync settings, hardware, backup/restore,
+topology templates, shift.
+
+## 2026-12-24 — the revenue charts had no data in the browser preview
+
+**Problem:** the dashboard and the sales report charts
+(`ui/src/features/analytics/analytics-data.ts:647,821`,
+`ui/src/features/reports/SalesReportScreen.tsx:185,261`,
+`ui/src/features/reports/DashboardScreen.tsx:219,224`) read revenue through
+`get_daily_revenue_scoped`, `get_weekly_revenue_scoped` and
+`get_monthly_revenue_scoped` (`ui/src/api/reports.ts:169-193`).
+`ui/src/dev-mock/handlers/analytics.ts` registered the BASE names only
+(`get_daily_revenue` :111, `get_weekly_revenue` :121, `get_monthly_revenue` :143)
+and the alias rule mirrors only a base that exists — the scoped twins were never
+created, so each call warned "Unhandled command" and resolved null: no revenue
+chart could draw in the browser preview. (DEV-MOCK-REVENUE-REPORT-SCOPED-NULL-01)
+
+**Solution:** every revenue row now carries the full REP-04 shape (`cogs_minor`,
+`gross_profit_minor`, `gross_margin_percent`, `refund_minor`, `net_revenue_minor`)
+from `mockRevenueCosts(totalMinor, i)` — cogs ~40%, refunds ~2% every third day,
+net = total − refund — and explicit `_scoped` twins for all three commands.
+Tests: `REVENUE_REPORT_SCOPED` it.each with a date range, array non-empty and all
+eight row keys defined (pre-fix: `AssertionError: expected undefined to be
+defined`); 82/82 pass, tsc and eslint clean.
+
+**Remaining risks / follow-ups:** revenue rows are deterministic fixtures (not
+derived from sales); the other scoped report commands (top products, category
+breakdown, low stock alerts, menu engineering, custom report, sale-line margins)
+are still base-only or unhandled. Remaining unmocked families: sync settings,
+hardware, backup/restore, topology templates, shift.
+
+## 2026-12-24 — the promotion preview in the payment modal never appeared in the browser preview
+
+**Problem:** `PaymentModal.tsx:800` previews the promoted payable from raw cart
+lines through `preview_promoted_total_from_lines_scoped` on every cart/promo
+change (`promotionIds.length > 0`). The dev-mock had neither a handler nor a base
+of that name, so the alias rule could not mirror it: the call warned "Unhandled
+command", resolved null, and the modal's `.catch` fell back to the un-promoted
+total — the promotion preview row and the discounted Total Due never appeared.
+(DEV-MOCK-PREVIEW-LINES-NULL-01)
+
+**Solution:** `preview_promoted_total_from_lines_scoped` in
+`ui/src/dev-mock/handlers/sales.ts` mirrors the cart-based door: lines → gross,
+`discountPercent` off it, the existing `applyMockPromotionDiscounts` engine over
+that, then tip + service charge added (the Rust door's PREVIEW-OMITS-TIP-AND-
+SERVICE rule). Result is camelCase `{baseTotalMinor, totalMinor, discounts}`
+matching `PreviewPromotedTotalResult`. Tests: discounted case (2 × 20,000, promo-2
+15% → 6,000 off, tip 1,000 → 35,000) and an empty-promotion case leaving the base
+(88/88 pass).
+
+**Remaining risks / follow-ups:** the preview is not tied to the mock cart (the
+cart door is a separate handler); buy_x_get_y promotions read `cartState` lines,
+so a promotion of that type without a matching cart line discounts nothing in
+preview. Remaining unmocked families: sync settings, hardware, backup/restore,
+topology templates, shift.
+
+## 2026-12-24 — product images in the product editor saved against nothing in the browser preview
+
+**Problem:** the product editor (`EditProductModal.tsx:72,114,144` through
+`api/products.ts:250-275`) lists/sets/clears product images with
+`products_list_images_scoped`, `products_set_image_scoped` and
+`products_clear_image_scoped`. None had a handler or a base, so list warned and
+resolved null (`asArray(null)` hid the warn as "no images") and set/clear warned
+and resolved null — a save that never happened once the modal closed.
+(DEV-MOCK-PRODUCT-IMAGE-NULL-01)
+
+**Solution:** module-level slot state (`productId → slot → {hash, position}`) in
+`ui/src/dev-mock/handlers/catalog.ts`; list returns slots ordered by position,
+set validates slot 1..=5 and returns a deterministic 16-hex hash while keeping the
+slot's original position on overwrite, clear removes the slot. Tests: presence
+pins for all three plus a set → list → overwrite/clear round-trip (88/88 pass,
+tsc and eslint clean).
+
+**Remaining risks / follow-ups:** image state is module-level and resets on
+reload; the upload path itself is not simulated (only the hash assignment).
+Remaining unmocked families: sync settings, hardware, topology templates, shift.
+
+## 2026-12-24 — the Restore tab could not list or request a restore in the browser preview
+
+**Problem:** Settings → Data Management → Restore (`useRestore.ts:156-181`,
+`DataManagementScreen.tsx:201` through `api/data.ts:440-459`) reads
+`list_restore_candidates` and `restore_status`, and submits through
+`restore_prepare`. The tablet-only backup door `create_backup_to` was unhandled
+too. All four warned "Unhandled command" and resolved null — `useRestore` then
+read `null.candidates` and used a null status, so the Restore tab could never
+list a generation or show a pending request. (DEV-MOCK-RESTORE-NULL-01)
+
+**Solution:** `restoreHandlers` in `ui/src/dev-mock/handlers/system.ts`: two
+seeded candidates newest-first (`OlderButAcceptable`, `Acceptable`) carrying the
+full `RestoreCandidate` field set and the bridge's verdict wire names;
+`restore_status` reports the pending request or none; `restore_prepare`
+validates the candidate exists, is restorable, and the typed confirm matches the
+candidate's own store name (`Kasir Demo`), throwing `unknown restore candidate`
+/ `does not match` / not-restorable, then records the request; `create_backup_to`
+answers `{path: targetPath, size_bytes}`. Tests: DTO shape it.each for the two
+reads, prepare → status pending round-trip, the refusal cases, tablet backup
+shape (93/93).
+
+**Remaining risks / follow-ups:** restore state is module-level; the candidate
+list is fixed (generation 0/1) and only `/data/kasirmu.backup.db` has a store
+name. Remaining unmocked families: sync settings, hardware, topology templates,
+shift.
+
+## 2026-12-24 — the preview promised a sale the checkout would refuse
+
+The checkout runs the plugin's `validate_order` and refuses when it reports an
+error. The preview ran no hook, so an order the checkout rejects — a
+time-of-day rule, an age gate, a stock rule the plugin enforces — previewed with
+a confident payable.
+
+The refusal now lives in one `validate_plugin_order` both doors call, so the
+message is identical in both. The preview still does not fire
+`sale.before_complete`: that is an event with side effects, and firing it from a
+read-only door would run it twice per sale.
+
+### 2026-12-24 — a real non-Send future, and a matrix that keeps meeting other lanes' buffers
+
+Round 137 fixed one real defect and cleared a pile of drift, then hit the wall that is worth naming
+plainly: `scripts/check.sh` grades the WHOLE WORKING TREE, so any lane's uncommitted, unformatted or
+half-typed file fails steps the other lanes depend on. Measured this round, three times in a row:
+step 10 (fmt) on dirty `commands/tables.rs` then `pos_tests.rs` then `inventory_tests.rs`; step 11
+(clippy) on dirty `pos_tests.rs` (`CartId` clones) and `pos/checkout.rs` (a `u8 as u8` cast); step
+115 (typecheck) on dirty `dev-mock/handlers/crm.ts` and its test. Each was fixed only where the fix
+was mechanical and the file was already complete enough to format; the moment a file referenced an
+API that did not exist (`pending_discounts_snapshot` before `3403390d6` landed, a stale build that
+one `touch` cleared) I stopped rather than guess at intent.
+
+THE REAL FIX: `crates/kasirmu-bridge/src/inventory.rs` `update_inventory_location` held the store
+`MutexGuard` across `ctx.lock_global().await` — the exact shape clippy's `await_holding_lock` names,
+which also makes the returned future non-Send and the desktop `#[tauri::command]` wrapper uncompilable.
+The quota read and the current-row read now happen in a short first pass, the lock is dropped, the
+tier is awaited, and a fresh lock does the quota enforcement and the write. Committed `994fc3401`;
+clippy clean, bridge lib 1664 passed.
+
+DRIFT CLEARED (all committed): `docs(api)` documented `claim_table_lease_scoped` and
+`release_table_lease_scoped` (tables section 9 -> 11) after the LAN lock commit registered them;
+`docs(quickstart)` retargeted three `run-pre-push.py` citations to their symbols (158 -> 245,
+184 -> 117) — the checker grades by the nearest backticked symbol, not by intent; `docs(mobile)`
+pointed the guard-vocabulary mirror at the desktop `GUARD_MARKERS` const (`:532` -> `:540`); and the
+write-transaction baseline renamed the two `locations.rs` doors the currency parse moved (365 -> 384,
+444 -> 463), shape unchanged, multi-write population still 4 + 6.
+
+State at the end of the round: steps 1-114 PASS in a full run; 115 is red on foreign WIP; 153, 156,
+208 and 219-246 were each re-run green after their repairs. The acceptance cannot close while ~3
+commits per 5 minutes land with dirty buffers — the churn is the blocker, not a defect.
+
+## 2026-12-24 — the sales screen's own preview had both gaps
+
+The two earlier preview fixes covered the stored-cart door. The one the sales
+screen calls before a cart exists (`preview_promoted_total_from_lines_scoped`,
+wired at ui/src/api/sales.ts:372) builds an in-memory cart and skipped the plugin
+the same way: an 800 basket with a 10% plugin discount previewed at 800, and a
+1000 basket the plugin's own limit refuses previewed happily.
+
+Both doors now call one `apply_plugin_gates_to_cart`. The plugin percent replaces
+the caller's discount_percent, matching cart.set_discount on the persisted cart.
+
+### 2026-12-24 — misattribution: one foreign test rode into a lint commit (kept, not reverted)
+
+`08c4d5aeb chore(lint): drop the copy clone on the cart id in the pos tests` was meant to be one
+line of my edit in `crates/kasirmu-bridge/src/pos_tests.rs`. It is `1 file changed, 69 insertions(+),
+1 deletion(-)`, because the file's owner was mid-write: a `git status --porcelain -- <path>` issued
+between their save and their commit returned empty, and the pathspec commit then took the working
+tree copy — which included their new
+`lines_preview_charges_the_plugin_discount_and_honours_validation` (the from-lines twin of
+PREVIEW-SKIPS-PLUGIN-DISCOUNT-01, with a Lua `validate_order` house-limit plugin).
+
+The test is not damaged: it passes (`1 passed, 1669 filtered`). It is not reverted: `--amend` and
+`git revert` both rewrite an object the other lane may already be building on, and the shared-index
+rule forbids the first outright. Their work is preserved in that commit; this record is the
+attribution correction. The guard for next time is cheap and I should have used it: after every
+pathspec commit, read the `insertions(+)/deletions(-)` line — a diff far larger than my own edit is
+someone else's buffer, and the fix is to stop, not to explain it afterwards.
+
+## 2026-12-24 — two checkout doors, one plugin
+
+The register has two checkout doors: the main one, and the retry taken after a
+cashier resolves a stock shortfall. Only the main one ran the plugin — its
+validation hook, the sale.before_complete event, and the discount percent.
+
+So the same basket priced two ways depending on which door the UI picked, and a
+plugin's refusal could be bypassed by taking the other door. The retry now runs
+the same three steps in the same order, and its two tests pin both the price and
+the refusal.
+
+### 2026-12-24 — the gate matrix is GREEN, and the price of it was six foreign buffers
+
+`bash scripts/check.sh` on a quiet-enough tree: **exit 0**, steps 1..246 all PASS, 0 FAIL
+(10:38–10:59, HEAD `70f028208`-era). That is the freeze-window acceptance for the local matrix;
+E2E was separately green at 612 passed earlier the same day.
+
+Getting here cost six repairs, and only one of them was a defect in my area:
+
+* `scripts/ipc-parity-allowlist.json` twice — the dev-mock lane's new handlers made 1 then 10
+  `dev_mock` entries stale ("the mock can now answer it"). Removed those rows, parity OK both times
+  (`65a8a61ec`, `40ef672fb`).
+* `docs/operations/runbook.md` — the CLI backup split moved `run_restore` to `:258` and its CLI-4
+  comment to `:241-247`; both citations retargeted, `check-cite-lines` 0 DRIFTED (`575391589`).
+* `crates/kasirmu-cli/src/commands_tests.rs` — a lane COMMITTED an over-long CSV assert that was
+  fmt-red at HEAD; reflowed the single file (not `cargo fmt --all`, which would rewrite other
+  lanes' dirty files) (`e4ceed907`).
+* `crates/kasirmu-bridge/src/pos_tests.rs` — one more `started.cart_id.clone()` after the same
+  lane's next save, removed.
+* `ui/…/crm.ts` and `pos_tests.rs` buffered saves forced two waits of ~5 min each before a run
+  could even start.
+
+The lesson this round makes unavoidable: **the matrix is a property of the TREE, not of a
+commit.** A green run proves "this tree at this moment", and every lane saving mid-run can redden
+it after the fact. The acceptance record above should therefore be read with its window, and the
+CI job is the only thing that can hold a commit to it.
+
+## 2026-12-24 — round 45: the GUI import kept wiping customer balances
+
+`CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01` (bridge twin). Round 33 fixed the
+CLI's `.kasirpkg` customer INSERT to carry the package's `loyalty_points` /
+`total_spent_minor` / `currency` and left a journal follow-up naming the
+bridge as the remaining hardcoded `0, 0, 'USD'`. The bridge
+(`crates/kasirmu-bridge/src/data.rs`) still wrote those defaults in its
+INSERT arm, so a fresh import through the desktop GUI zeroed every customer's
+balance and relabelled an IDR balance USD, while the same package restored via
+`kasir import` kept it. The INSERT now binds the package fields (empty currency
+falls back to USD, matching the CLI); the UPDATE arm is unchanged and still
+leaves a live customer's balance alone. Pin
+`import_data_fresh_customer_carries_the_package_balance`; bridge `data::` tests
+76 passed; clippy `-p kasirmu-bridge --lib` clean.
+
+### 2026-12-24 — the census residual explained, and the last 10 citations that cannot be graded
+
+Round 140 closed the one name the IPC census kept reporting without a record: `get_over_quota_report`.
+It is not a dead door and it is not owed a dev-mock handler — it is the AMBIENT half of a deliberately
+divergent pair, and the mobile module doc (`apps/mobile-tauri/src/commands/subscription.rs`, grounds
+1-2) names its retirement as an OWNER decision: the shell locks `state.db` and calls
+`load_over_quota_report(&db)` while the `_scoped` twin calls async `compute_over_quota_report(ctx)`,
+so neither may delegate. The only shipped caller uses the scoped twin (`ui/src/api/subscription.ts:288`).
+The reason is now in `_desktop_comment` and `_tablet_comment` of `scripts/ipc-parity-allowlist.json`
+(a non-`_scoped` name cannot live in `scoped_orphans`; self-test case 10 refuses it). Contrast
+`set_default_currency`, retired in round 129 — that one had no divergent twin, so no owner was needed.
+
+Citation corpus: 519 graded, 519 OK, 0 DRIFTED, 10 ungraded. The 10 are now ALL structural, and this
+round verified them by hand: four cite `scripts/check.sh` wiring lines (`check-replay-fork` companion
+test at :861 with self-test at :866; `verify-shell-syntax --self-test` at :1259), one cites
+`verify-scoped-authorization.sh:135` (Authorization's 150 floor), three cite `.github/workflows/release.yml:24`
+(the in-app browser preview gate). A shell call site has no `fn` for the checker to resolve — the
+grader greps `\b<symbol>\b` in the target file, so a citation pointing at a call line either drifts
+forever or gets fake-anchored to a function's first line (which would be a different claim). Marking
+them `dead-ref: ok:` would be a lie too: they are LIVE, just ungradable. The honest answer is the
+number 10 and this note.
+
+## 2026-12-24 — round 46: refusals spoke a different status language
+
+`CLI-SALE-TRANSITION-SPELLING-02`. After round 12 made every read lane print
+the stored status word (`pending` / `active` / `completed` / `voided`), the
+error paths still formatted `SaleStatus` with `{:?}`. Probed:
+`sale update-status <completed-sale> pending` → `Error: Validation error:
+cannot transition from Completed to Pending`, and `void_sale` on a completed
+sale → `only active sales can be voided (current: Completed)`. Both leaked the
+Debug spelling the list no longer prints. Fixed the four producers to
+`as_stored_str()` — SQLite `update_sale_status`, SQLite `void_sale`, PG
+`update_sale_status`, and the PG CAS-loser re-read — and pinned them: core
+`invalid_transition_message_uses_the_stored_status_spelling` asserting
+`from pending to completed` with no Debug spelling, the lifecycle test now
+also asserting `(current: completed)`, and the PG integration assertion
+checking the same wording. `foundation`'s `InvalidTransition` Display keeps
+its PascalCase contract because `foundation/src/enums_tests.rs` pins it.
+CLI lib 271 passed; core lifecycle tests 17 passed; API 422 test passed.
+
+## 2026-12-24 — the desktop shell gated a write with a read the bridge marks ungated
+
+The twin audit of the desktop IPC layer (74 files, 510 `pub async fn`) found one structural
+fact that shaped everything: no command in `apps/desktop-tauri/src/commands/` opens a
+transaction or issues SQL — 487 of 510 delegate to `kasirmu_bridge`. So desktop drift cannot
+corrupt a row from the shell. It appears where a door replaced a PERMISSION GATE with an
+ungated read, and that is exactly what both tab-lease doors did:
+`list_tables_scoped` is marked `ungated-ok` in the bridge, which makes it the wrong thing to
+call as a gate. The marker exists to say "this read needs no permission"; using it as proof
+that a WRITE is allowed inverts its meaning without changing a character.
+
+The tablet's twins had the gate all along (`TABLES_EDIT`), which is how the asymmetry was
+findable: when one shell has a permission constant on the same door and the other has none,
+the one with none is the suspect — no judgment call needed.
+
+Operational note that cost two follow-up fixes: a guard call is COUNTED by
+`apps/desktop-tauri/tests/gate_audit.rs`, and adding one while leaving the pin stale turns the
+census red for every module except the one you touched. Re-pinning the row you changed exposes
+the rows other lanes left stale (desktop `pos` 18 → 21, tablet `tables` 6 → 8), which is the
+pin doing its job — bump them in the same deliberate pass, with the reason in a comment.
+
+## Round 180 — a blank secret is not a weak one
+
+The local API's secret handling looked thorough: 32 `OsRng` bytes, encrypted at rest,
+rotation that restarts the server and kills every old token, and no log line that names a
+secret. What the audit found is that one argument can undo both halves of that design.
+`start_with_audit` passed the secret into `AppState.admin_key` unchecked, and with `""`
+the admin check compares against an EMPTY key — so an empty `X-Admin-Key` authorises —
+while `signing_secret` filters the empty string out and signs with the public development
+constant, making every minted token forgeable. Neither failure is loud.
+
+No caller in the tree passes an empty secret; the desktop generates real bytes. That is
+exactly why the guard is worth writing: the defect is reachable only by an embedder that
+has not been written yet, and it fails in the direction that cannot be noticed. Fixed by
+refusing the start before the listener binds, with a pin that asserts the reason names it.
+
+The same audit's more serious findings are structural and stay open: three mutating
+routes on the shared `kasirmu_api` router carry no permission at all, and the local API's
+minted tokens carry none to check. Registered with file:line, awaiting a ruling on the
+legacy-token policy (`permissions: None` means full for reads today).
+
+## Round 181 — a void that voids nothing
+
+The shared HTTP router carries a status route, and its name reads like a void: PATCH
+`/api/v1/sales/{id}/status` with `{"status": "voided"}`. It writes one column. The in-app
+void — the one every cashier actually uses — restores the stock the sale deducted,
+reverses the loyalty it awarded, and records who voided it and why, all inside one
+transaction. The two are not the same operation, and nothing said so.
+
+The repair refuses the transition rather than half-applying it: a route that can flip a
+sale to `voided` without the reversals is worse than a route that cannot void at all,
+because the second failure is loud and the first is a shop that refunded cash and kept
+the stock deducted. `active` and `completed` stay allowed — they are markers.
+
+This is the second finding from the same route in two rounds (the first was the missing
+`SALES_VOID` gate). Worth stating plainly: the HTTP surface was written before the
+bridge, and it has been drifting from it ever since. Each round now adds one pin that
+makes the drift visible; a proper fix is one reconciliation pass, and that needs a
+ruling on the legacy-token policy first.
+
+## 2026-12-24 — round 47: `kasir restore` now brings the candidate forward
+
+`CLI-RESTORE-OLDER-CANDIDATE-NOT-MIGRATED-01`. `validate_candidate` accepts a
+pre-chain snapshot as `OlderButAcceptable` with "brought forward by
+migrations", and the desktop boot path honours that promise by running
+`migrations::run` after `consume_pending_restore` (app_setup.rs → state.rs).
+The CLI restore lane only swapped the file, so
+`kasir --db s.db restore --input s.pre-migration.bak` exited 0 and the next
+`sale list` failed with `no such table: sales`; the runbook's operator
+recovery step (`restore --input "$DB.pre-migration.bak"`) ended unusable until
+a separate `kasir migrate`. `run_restore` now reopens the restored file, runs
+`migrations::run`, and reports `applied N migration(s)`. Pin
+`restore_migrates_an_unmigrated_candidate_forward`; CLI `--lib` 272 passed;
+clippy clean; binary probe restored a marker-only .bak (84 migrations applied)
+and `sale list` answered `No sales found.` rc 0.
+
+## Round 182 — the fallback that was right by coincidence
+
+`default_snapshot_version()` existed for one purpose: an old server that predates the
+version field. It returned `SNAPSHOT_SCHEMA_VERSION` — the version THIS binary
+implements. Both are 1, so the function was correct, the comment was true, and no test
+noticed. The first bump turns it into a lie: an unversioned payload would be labelled as
+the new schema and imported through code paths whose new fields default silently, which
+is precisely what the newer-peer refusal on the next line is there to stop.
+
+The fix is a constant with a name that says what it means. The pin is worth more than
+usual because it discriminates only in the future: with 1/1 it passes against the old
+code, so the mutation proof deliberately bumps the constant to 2 and shows
+`left: 2, right: 1`. A test that cannot fail today but must fail on the day someone
+touches the constant is exactly what a latent defect needs.
+
+Also measured this round: the scoped-token half of the API write finding is already
+closed — `read_gate_middleware`'s not-in-map arm answers 403 for any non-GET, so only
+legacy `permissions: None` tokens can still write without a permission. That is the
+ruling, and the register now says so instead of implying a larger hole.

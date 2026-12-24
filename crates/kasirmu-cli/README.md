@@ -60,8 +60,8 @@ the `Cli`-field `:33`→`:39` (+6 only — that field sits above the two doc lin
 **Re-pointed 2026-12-22.** `init-db` now seeds roles through the shared
 `Store::seed_default_roles` (`db.rs:168`) — six presets from `ROLE_PRESETS`, not
 a hand-written three-row table — and the whole init runs in one transaction
-(`db.rs:81`); the currency seed at `crates/kasirmu-cli/src/commands/db.rs:118` holds
-39 currencies. The four `--preset` arms are at `crates/kasirmu-cli/src/commands/db.rs:93-96`.
+(`db.rs:81`); `run_init_db` (`crates/kasirmu-cli/src/commands/db.rs:74`) seeds the ISO-4217
+currency table in the same transaction. The four `--preset` arms are at `crates/kasirmu-cli/src/commands/db.rs:93-96`.
 (The coordinates moved again when `init-db` became able to provision a fresh
 database (`d9c00b6e5`), and once more when it refused to re-seed an already
 initialised store (`be3dec251`, +19 lines above them).)

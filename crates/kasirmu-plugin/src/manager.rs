@@ -636,6 +636,20 @@ impl PluginManager {
         self.content_hash
     }
 
+    /// Snapshot the queued discounts WITHOUT clearing the queue.
+    ///
+    /// PREVIEW-SKIPS-PLUGIN-DISCOUNT-01: a read-only preview must see exactly the
+    /// discount the checkout will drain, but it must not consume it — draining
+    /// here would leave the checkout with nothing to apply and the customer with
+    /// a silent discount. This is the peek the preview door uses.
+    #[must_use]
+    pub fn pending_discounts_snapshot(&self) -> Vec<PendingDiscount> {
+        self.pending_discounts
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
     /// Drain all queued discounts, returning them and clearing the queue.
     pub fn drain_pending_discounts(&self) -> Vec<PendingDiscount> {
         self.pending_discounts

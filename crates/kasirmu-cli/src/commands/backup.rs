@@ -13,6 +13,8 @@ use rusqlite::Connection;
 
 use kasirmu_core::db::{Store, pre_restore_snapshot_path, restore_from};
 
+use super::applied_migration_count;
+
 /// Create an online SQLite snapshot of the database.
 pub(crate) fn run_backup(conn: &Connection, output: &str) -> Result<()> {
     let store = Store::new(conn);
@@ -85,21 +87,76 @@ pub(crate) const DAILY_SUMMARY_HEADER: &[&str] = &[
 pub(crate) const SALES_BY_HOUR_HEADER: &[&str] = &["hour", "currency", "total_minor", "sale_count"];
 
 /// Write one report's rows, or just its header when there are none.
-fn write_report_rows<T: serde::Serialize>(
+///
+/// CLI-EXPORT-CSV-FORMULA-01: the UI CSV escapers neutralise OWASP CSV
+/// formula injection (a cell starting with `=`, `+`, `-`, `@`, TAB or CR is
+/// prefixed with `'`) since `d146e175a`, but this Rust writer serialized each
+/// field raw. A package-imported sale id or currency beginning with `=` then
+/// evaluated as a formula in Excel / LibreOffice / Google Sheets. Every cell
+/// now goes through [`neutralize_csv_cell`] before it is written, and header
+/// names are emitted from the same constants the empty path uses.
+fn write_report_rows<T: CsvReportRow>(
     wtr: &mut csv::Writer<Vec<u8>>,
     rows: &[T],
     header: &[&str],
 ) -> Result<()> {
-    if rows.is_empty() {
-        wtr.write_record(header)
-            .context("writing the CSV report header")?;
-    } else {
-        for r in rows {
-            wtr.serialize(r).context("serializing a CSV report row")?;
-        }
+    wtr.write_record(header)
+        .context("writing the CSV report header")?;
+    for r in rows {
+        let cells: Vec<String> = r
+            .cells()
+            .into_iter()
+            .map(|c| neutralize_csv_cell(&c))
+            .collect();
+        wtr.write_record(&cells)
+            .context("serializing a CSV report row")?;
     }
     wtr.flush().context("flushing the CSV report")?;
     Ok(())
+}
+
+/// Neutralise a CSV cell that a spreadsheet would evaluate as a formula.
+///
+/// The rule matches the UI escapers (`neutralizeFormula` in
+/// `ui/src/utils/export-csv.ts` and `ui/src/features/reports/csv.ts`): a cell
+/// beginning with `=`, `+`, `-`, `@`, TAB or CR gets a leading `'` so the
+/// spreadsheet treats it as text. `-` covers negative numeric-looking text as
+/// well, deliberately, so the CLI and the UI cannot disagree about a cell.
+pub(crate) fn neutralize_csv_cell(s: &str) -> String {
+    match s.chars().next() {
+        Some('=' | '+' | '-' | '@' | '\t' | '\r') => format!("'{s}"),
+        _ => s.to_owned(),
+    }
+}
+
+/// One CSV report row as display cells, in the order of its report header.
+pub(crate) trait CsvReportRow {
+    /// The row's cells as strings, before formula neutralisation.
+    fn cells(&self) -> Vec<String>;
+}
+
+impl CsvReportRow for kasirmu_core::db::DailySummaryRow {
+    fn cells(&self) -> Vec<String> {
+        vec![
+            self.sale_id.clone(),
+            self.total_minor.to_string(),
+            self.currency.clone(),
+            self.line_count.to_string(),
+            self.status.clone(),
+            self.created_at.clone(),
+        ]
+    }
+}
+
+impl CsvReportRow for kasirmu_core::db::SalesByHourRow {
+    fn cells(&self) -> Vec<String> {
+        vec![
+            self.hour.to_string(),
+            self.currency.clone(),
+            self.total_minor.to_string(),
+            self.sale_count.to_string(),
+        ]
+    }
 }
 
 /// Whether the destination database holds no user schema at all.
@@ -226,6 +283,28 @@ pub(crate) fn run_restore(conn: Connection, input: &str) -> Result<()> {
             pre_restore_snapshot_path(&db_path).display()
         );
     }
+    // CLI-RESTORE-OLDER-CANDIDATE-NOT-MIGRATED-01: `validate_candidate`
+    // accepts an older or unmigrated candidate as `OlderButAcceptable` with
+    // the reason "migrations re-apply forward" / "brought forward by
+    // migrations", and the desktop boot path honours that promise (AppState
+    // runs migrations after consume_pending_restore). This CLI lane did not:
+    // it swapped the file and returned, so restoring a pre-migration snapshot
+    // left the store with zero applied migrations and the next `kasir sale
+    // list` (or any read lane) failed with `no such table: sales` until the
+    // operator separately discovered `kasir migrate`. Open the restored
+    // database and bring it forward now, so a successful `kasir restore`
+    // always yields a usable store in the schema this build expects.
+    let mut restored = Connection::open(&db_path)
+        .with_context(|| format!("reopening the restored database at {}", db_path.display()))?;
+    let applied_before = applied_migration_count(&restored)?;
+    kasirmu_core::migrations::run(&mut restored)
+        .context("bringing the restored database forward to this build's schema")?;
+    let applied_after = applied_migration_count(&restored)?;
+    let migrated = applied_after - applied_before;
+    drop(restored);
     eprintln!("restore complete — database replaced with backup");
+    if migrated > 0 {
+        eprintln!("  applied {migrated} migration(s) to bring the restored database forward");
+    }
     Ok(())
 }

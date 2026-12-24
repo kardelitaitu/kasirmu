@@ -962,3 +962,31 @@ fn snapshot_tax_rate_round_trips_scope_and_window_verbatim() {
         "an unscoped-by-entity row serializes as null, which the branch reads back as None"
     );
 }
+
+/// SYNC-LEGACY-SNAPSHOT-VERSION-01: absence means v1, not "whatever this binary is".
+///
+/// `default_snapshot_version` returned `SNAPSHOT_SCHEMA_VERSION`, which is 1 today — so
+/// the bug was invisible and the doc comment ("treat them as schema v1") was true only by
+/// coincidence. The moment the constant is bumped, an unversioned legacy payload is
+/// labelled with the new version and imported by code paths whose new fields default
+/// silently, which is exactly what the newer-peer refusal in `lib.rs` is meant to stop.
+#[test]
+fn an_unversioned_snapshot_is_treated_as_v1_not_as_the_current_schema() {
+    let snapshot: SyncSnapshotResponse = serde_json::from_value(serde_json::json!({
+        "products": [],
+        "tax_rates": [],
+        "users": []
+    }))
+    .expect("a legacy snapshot without a version field must deserialize");
+
+    assert_eq!(
+        snapshot.version, LEGACY_SNAPSHOT_SCHEMA_VERSION,
+        "an absent version means the FIRST schema, whatever SNAPSHOT_SCHEMA_VERSION is"
+    );
+    assert_eq!(LEGACY_SNAPSHOT_SCHEMA_VERSION, 1);
+    assert_eq!(
+        default_snapshot_version(),
+        LEGACY_SNAPSHOT_SCHEMA_VERSION,
+        "the serde default must follow the legacy constant, not the current one"
+    );
+}

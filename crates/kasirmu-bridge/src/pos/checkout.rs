@@ -304,6 +304,109 @@ pub struct CompleteSaleWithResolvedShortfallsArgs {
 
 /// Plugin `calc_line_tax` overrides for a cart — shared by the complete
 /// and preview commands so a previewed total matches the charged one.
+/// Resolve the ONE cart discount this sale carries from the plugin's two doors.
+///
+/// `hook` is the legacy `apply_discount` result and `queued` the
+/// `oz.apply_discount` queue (already drained by the checkout, or merely
+/// snapshotted by the preview). The sale carries exactly one discount
+/// (`cart.discount_percent` + `discount_label`, `foundation/src/cart.rs:227`), so
+/// every case the model cannot express is REFUSED rather than silently resolved:
+///
+/// * more than one queued entry — `.next()` used to apply the first and delete
+///   the rest with no error and no log;
+/// * a queued entry beside the legacy hook's discount — the queued one used to
+///   overwrite it and neither was reported;
+/// * a `line:<SKU>` target — applied to the WHOLE basket, the one spelling the
+///   model cannot express (PLG-LINETARGET-01, open: implementing it is owner
+///   design, applying the wrong thing is not a stand-in).
+///
+/// `PendingDiscount` carries no author label, so a queued discount takes the
+/// same `"Lua Rule"` default the legacy hook uses (PLG-DLABEL-01: the target
+/// string used to be written onto the receipt).
+///
+/// Percent is validated `0..=100` on BOTH doors here, so callers can trust the
+/// `u8` conversion.
+/// Refuse the sale when any plugin's `validate_order` hook reports a problem.
+///
+/// Shared by the checkout and the preview (PREVIEW-SKIPS-ORDER-VALIDATION-01):
+/// the preview used to run no plugin hook, so an order the checkout refuses on
+/// validation previewed with a confident payable. One function means one
+/// message, so a refusal reads the same in both doors.
+pub(super) fn validate_plugin_order(
+    plugins: &kasirmu_plugin::PluginManager,
+    lines: &[kasirmu_lua::CartLineData],
+    total_minor: i64,
+    currency: &str,
+) -> Result<(), BridgeError> {
+    let errors = plugins
+        .validate_order(lines, total_minor, currency)
+        .map_err(|e| BridgeError::Internal(e.to_string()))?;
+    if !errors.is_empty() {
+        return Err(BridgeError::Invalid(format!(
+            "order validation failed: {}",
+            errors.join("; ")
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn resolve_plugin_discount(
+    hook: Option<kasirmu_lua::DiscountResult>,
+    queued: Vec<kasirmu_plugin::manager::PendingDiscount>,
+) -> Result<Option<(u8, String)>, BridgeError> {
+    let mut resolved = None;
+    if let Some(discount) = hook {
+        if !(0..=100).contains(&discount.percent) {
+            return Err(BridgeError::Invalid(format!(
+                "Lua returned invalid discount percent: {}",
+                discount.percent
+            )));
+        }
+        let label = discount.label.unwrap_or_else(|| "Lua Rule".into());
+        resolved = Some((discount.percent as u8, label));
+    }
+
+    if !queued.is_empty() {
+        if queued.len() > 1 {
+            let listed = queued
+                .iter()
+                .map(|d| format!("{}% on {:?}", d.percent, d.target))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(BridgeError::Invalid(format!(
+                "the plugin queue holds {} discounts ({listed}); a sale carries one \
+                 discount_percent, so only one can be honoured — queue exactly one",
+                queued.len()
+            )));
+        }
+        let pd = &queued[0];
+        if !(0..=100).contains(&pd.percent) {
+            return Err(BridgeError::Invalid(format!(
+                "Plugin returned invalid discount percent: {}",
+                pd.percent
+            )));
+        }
+        if pd.target != "cart" {
+            return Err(BridgeError::Invalid(format!(
+                "oz.apply_discount was queued with target {:?}; this checkout can only \
+                 honour \"cart\" — a per-line discount has no field in the sale model \
+                 (PLG-LINETARGET-01), so a whole-basket percent is not a substitute",
+                pd.target
+            )));
+        }
+        if resolved.is_some() {
+            return Err(BridgeError::Invalid(
+                "the plugin produced a discount twice — once from the legacy \
+                 apply_discount hook and once from oz.apply_discount; keep one door"
+                    .to_string(),
+            ));
+        }
+        resolved = Some((pd.percent as u8, "Lua Rule".into()));
+    }
+
+    Ok(resolved)
+}
+
 pub(super) async fn lua_calc_line_overrides(
     ctx: &BridgeCtx<'_>,
     cart: &kasirmu_core::Cart,
@@ -449,6 +552,47 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
             foundation::Percentage::new(checkout_discount_percent(args.discount_percent) as u8)
     {
         cart.set_discount(pct, args.discount_label.clone());
+    }
+
+    // CHECKOUT-SHORTFALL-DOOR-SKIPS-PLUGINS-01: the register has two checkout
+    // doors, and only `complete_sale_scoped` ran the plugin. This one is the
+    // retry taken after the cashier resolves a shortfall — so the SAME basket
+    // priced two ways depending on which door the UI picked, and a plugin's
+    // refusal (an age gate, a house rule) could be bypassed by taking this door.
+    // Same three steps as the main door, in the same order.
+    let plugin_discount = {
+        let plugins = ctx.plugins.lock().await;
+        match *plugins {
+            Some(ref plugins) => {
+                let lines: Vec<kasirmu_lua::CartLineData> = cart
+                    .lines()
+                    .iter()
+                    .map(|cl| kasirmu_lua::CartLineData {
+                        sku: cl.sku.as_str().to_owned(),
+                        qty: cl.qty,
+                        unit_price_minor: cl.unit_price.minor_units,
+                        currency: String::from_utf8_lossy(&cl.unit_price.currency.0).into_owned(),
+                    })
+                    .collect();
+                let currency = String::from_utf8_lossy(&cart.currency().0).into_owned();
+                let total_minor = cart.total().map(|m| m.minor_units).unwrap_or(0);
+                validate_plugin_order(plugins, &lines, total_minor, &currency)?;
+                let hook = plugins
+                    .apply_discount(&lines)
+                    .map_err(|e| BridgeError::Internal(e.to_string()))?;
+                plugins
+                    .fire_sale_before_complete(&lines, total_minor, &currency, &session.user_id)
+                    .map_err(|e| BridgeError::Internal(e.to_string()))?;
+                resolve_plugin_discount(hook, plugins.drain_pending_discounts())?
+            }
+            None => None,
+        }
+    };
+    if let Some((percent, label)) = plugin_discount {
+        ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_DISCOUNT)
+            .await?;
+        // SAFETY: `resolve_plugin_discount` validates 0..=100 on both doors.
+        cart.set_discount(foundation::Percentage::new(percent).unwrap(), Some(label));
     }
 
     let line_count = cart.line_count();
@@ -718,7 +862,7 @@ pub async fn complete_sale_scoped(
     // A plugin discount is collected here and applied AFTER the plugin guard
     // is dropped, because applying it now needs a permission check that
     // awaits (C13) and a guard must never be held across one.
-    let mut plugin_discount: Option<(i64, String)> = None;
+    let mut plugin_discount: Option<(u8, String)> = None;
     {
         let plugins = ctx.plugins.lock().await;
         if let Some(ref plugins) = *plugins {
@@ -733,33 +877,22 @@ pub async fn complete_sale_scoped(
                 })
                 .collect();
 
-            let errors = plugins
-                .validate_order(
-                    &lines,
-                    cart.total().map(|m| m.minor_units).unwrap_or(0),
-                    &String::from_utf8_lossy(&cart.currency().0),
-                )
-                .map_err(|e| BridgeError::Internal(e.to_string()))?;
-            if !errors.is_empty() {
-                return Err(BridgeError::Invalid(format!(
-                    "order validation failed: {}",
-                    errors.join("; ")
-                )));
-            }
+            validate_plugin_order(
+                plugins,
+                &lines,
+                cart.total().map(|m| m.minor_units).unwrap_or(0),
+                &String::from_utf8_lossy(&cart.currency().0),
+            )?;
 
-            if let Some(discount) = plugins
+            // PLG-QUEUEMONEY-01 / PREVIEW-SKIPS-PLUGIN-DISCOUNT-01: the discount
+            // decision lives in ONE function so the readonly preview door resolves
+            // exactly the percent this door will charge. The legacy hook is
+            // evaluated before `sale.before_complete` (which may queue its own
+            // discount) and the queue is drained afterwards, so the helper takes
+            // both facts separately.
+            let hook_discount = plugins
                 .apply_discount(&lines)
-                .map_err(|e| BridgeError::Internal(e.to_string()))?
-            {
-                let label = discount.label.clone().unwrap_or_else(|| "Lua Rule".into());
-                if !(0..=100).contains(&discount.percent) {
-                    return Err(BridgeError::Invalid(format!(
-                        "Lua returned invalid discount percent: {}",
-                        discount.percent
-                    )));
-                }
-                plugin_discount = Some((discount.percent, label));
-            }
+                .map_err(|e| BridgeError::Internal(e.to_string()))?;
 
             let currency = String::from_utf8_lossy(&cart.currency().0).into_owned();
             let total_minor = cart.total().map(|m| m.minor_units).unwrap_or(0);
@@ -767,64 +900,8 @@ pub async fn complete_sale_scoped(
                 .fire_sale_before_complete(&lines, total_minor, &currency, &session.user_id)
                 .map_err(|e| BridgeError::Internal(e.to_string()))?;
 
-            // PLG-QUEUEMONEY-01: the queue is the plugin's instruction list and the sale
-            // carries exactly ONE discount (`cart.discount_percent` plus `discount_label`,
-            // foundation/src/cart.rs:227). Everything this door used to do with the queue
-            // silently is now refused, because a discarded or misapplied percent is a
-            // wrong total, not a warning:
-            //   * more than one queued entry — only `.next()` (the first) was applied and
-            //     the rest were deleted with no error and no log;
-            //   * an entry queued beside the legacy hook's discount — the queued one
-            //     overwrote it and neither was reported;
-            //   * a `line:<SKU>` target — applied to the WHOLE basket, the one spelling
-            //     the model cannot express (PLG-LINETARGET-01, open: implementing it is
-            //     owner design, applying the wrong thing is not a stand-in).
-            let queued = plugins.drain_pending_discounts();
-            if !queued.is_empty() {
-                if queued.len() > 1 {
-                    let listed = queued
-                        .iter()
-                        .map(|d| format!("{}% on {:?}", d.percent, d.target))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    return Err(BridgeError::Invalid(format!(
-                        "the plugin queue holds {} discounts ({listed}); a sale carries one \
-                         discount_percent, so only one can be honoured — queue exactly one",
-                        queued.len()
-                    )));
-                }
-                let pd = &queued[0];
-                if !(0..=100).contains(&pd.percent) {
-                    return Err(BridgeError::Invalid(format!(
-                        "Plugin returned invalid discount percent: {}",
-                        pd.percent
-                    )));
-                }
-                if pd.target != "cart" {
-                    return Err(BridgeError::Invalid(format!(
-                        "oz.apply_discount was queued with target {:?}; this checkout can only \
-                         honour \"cart\" — a per-line discount has no field in the sale model \
-                         (PLG-LINETARGET-01), so a whole-basket percent is not a substitute",
-                        pd.target
-                    )));
-                }
-                if plugin_discount.is_some() {
-                    return Err(BridgeError::Invalid(
-                        "the plugin produced a discount twice — once from the legacy \
-                         apply_discount hook and once from oz.apply_discount; keep one door"
-                            .to_string(),
-                    ));
-                }
-                // PLG-DLABEL-01: the drained discount used to carry `pd.target`
-                // into the sale as its LABEL. `Sale::from_cart` copies
-                // `cart.discount_label()` and the receipt/POS print it, so a
-                // plugin calling `oz.apply_discount("cart", 20)` wrote the machine
-                // token `"cart"` onto every discounted receipt (and a
-                // `"line:<SKU>"` target wrote the internal target spelling). The
-                // queued discount has no author-supplied label, so it takes the
-                // same default the legacy hook path uses above.
-                plugin_discount = Some((pd.percent, "Lua Rule".into()));
-            }
+            plugin_discount =
+                resolve_plugin_discount(hook_discount, plugins.drain_pending_discounts())?;
         }
     }
 
@@ -840,7 +917,7 @@ pub async fn complete_sale_scoped(
             .await?;
         // SAFETY: `percent` is validated 0..=100 at the point it is collected
         // above, on both the apply_discount and the drained path.
-        let pct = Percentage::new(percent as u8).unwrap();
+        let pct = Percentage::new(percent).unwrap();
         cart.set_discount(pct, Some(label));
     }
 

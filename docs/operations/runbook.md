@@ -820,7 +820,7 @@ captures and surfaces in **Dashboard → service → Logs**.
 Both Tauri apps initialise logging near the top of their `setup` closure
 (`app_setup::configure`, wired in `app_builder.rs`) via
 `kasirmu_logging::try_init_with_file_or_stdout(dir, "kasirmu", 30)`
-(`apps/desktop-tauri/src/app_setup.rs:32`, `apps/mobile-tauri/src/app_setup.rs:32`). The helper
+(`configure` at `apps/desktop-tauri/src/app_setup.rs:17`, `apps/mobile-tauri/src/app_setup.rs:16`; the init call sits inside it). The helper
 resolves `app.path().app_log_dir()`, runs the LOG-2 writability pre-flight and
 starts an hourly rolling file sink with 30-day retention; if the directory
 cannot be prepared it reports on stderr and falls back to stdout rather than
@@ -1468,8 +1468,8 @@ first one.
 1. **Quit the app completely** — not just close the window. The snapshot is taken by the app's
    own boot path, and the runner is the only writer you want on that file.
 2. **Confirm where the store is.** The path is `resolve_db_path(app)` = Tauri's
-   `app_data_dir()` + `kasir.db` (desktop `apps/desktop-tauri/src/state.rs:892`; tablet
-   `apps/mobile-tauri/src/state.rs:499`). The bundle identifier is `mu.kasir.app`
+   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:888`, tablet
+   `resolve_db_path` at `apps/mobile-tauri/src/state.rs:496`). The bundle identifier is `mu.kasir.app`
    (`apps/desktop-tauri/tauri.conf.json:5`), so on Windows the path is
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
    this runbook has no way to call the OS API. The same function copies a pre-rename store from
@@ -1518,7 +1518,7 @@ database flag defaulting to `./var/kasir.db` (`crates/kasirmu-cli/src/cli.rs:31-
 `restore --input` takes the backup path (`:68-73`). It checkpoints the WAL, closes the
 connection, then hands the swap to `restore_from` — validate, snapshot, drop the
 `-wal`/`-shm` sidecars, stage and verify, atomic rename, re-verify, roll back on failure
-(`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:125`, with the CLI-4 rationale at `:58-68`). It prints the candidate's verdict reason
+(`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:258`, with the CLI-4 rationale at `:241-247`). It prints the candidate's verdict reason
 and the pre-restore snapshot path. §11 covers the boot-time request path and the rest of the
 recovery surface.
 
@@ -1535,7 +1535,7 @@ The swap therefore happens at boot, before anything opens the database.
 
 The request is a file beside the live database:
 
-- **`<db>.restore-request.json`** — writer `crates/kasirmu-bridge/src/data/restore.rs:184-262`
+- **`<db>.restore-request.json`** — writer `restore_prepare` (`crates/kasirmu-bridge/src/data/restore.rs:184`, and the struct it fills runs to `:262`)
   (constant `:41`); consumers `RESTORE_REQUEST_SUFFIX` at `apps/desktop-tauri/src/recovery.rs:33` and
   `apps/mobile-tauri/src/recovery.rs:38`. The suffix exists as two copies on purpose (the
   bridge's is private) and is pinned against the **consumer's own literal** by a bridge test
@@ -1703,8 +1703,9 @@ caller logs, and the app starts on the existing database either way.
 
 > **Where these lines live:** in a log file on the device. Both shells
 > initialise logging in their `setup` closure via
-> `kasirmu_logging::try_init_with_file_or_stdout(...)` (desktop
-> `apps/desktop-tauri/src/app_setup.rs:32`, tablet `apps/mobile-tauri/src/app_setup.rs:32`), which writes hourly rolling files into the platform log
+> `kasirmu_logging::try_init_with_file_or_stdout(...)` — desktop
+> `configure` at `apps/desktop-tauri/src/app_setup.rs:17`, and
+> `configure` at `apps/mobile-tauri/src/app_setup.rs:16`, which writes hourly rolling files into the platform log
 > directory — §8.6 has the per-platform table — and falls back to stdout only
 > when that directory cannot be prepared. `apps/cloud-server` stays on
 > `try_init_json()` (stdout) because the container already collects it.

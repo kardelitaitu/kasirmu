@@ -13,6 +13,7 @@
 import type { MockHandler } from '../core/mockDispatcher';
 import { getMockTier, getMockTierCaps } from '../core/mockTier';
 import pkg from '../../../package.json';
+import { getMockStores } from './locationState';
 
 function unwrapArgs<T extends Record<string, unknown> = Record<string, unknown>>(args: unknown): T {
   return ((args as Record<string, unknown>)?.['args'] ?? args ?? {}) as T;
@@ -447,6 +448,294 @@ const MOCK_PRESET_FEATURE_KEYS: Record<string, readonly string[]> = {
   ],
   custom: [],
 };
+// ── Local REST API (loopback) settings controls ───────────────────────────
+interface MockLocalApiState {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  baseUrl: string | null;
+  storeId: string;
+}
+
+const DEFAULT_LOCAL_API_PORT = 3099;
+
+function localApiBaseUrl(port: number): string {
+  return `http://127.0.0.1:${port}/api/v1`;
+}
+
+function primaryStoreId(): string {
+  return getMockStores().find((s) => s.is_primary)?.id ?? getMockStores()[0]?.id ?? 'store-1';
+}
+
+const localApiState: MockLocalApiState = {
+  enabled: false,
+  running: false,
+  port: DEFAULT_LOCAL_API_PORT,
+  baseUrl: null,
+  storeId: 'store-1',
+};
+
+function snapshotLocalApi(): MockLocalApiState {
+  return {
+    enabled: localApiState.enabled,
+    running: localApiState.running,
+    port: localApiState.port,
+    baseUrl: localApiState.running ? localApiBaseUrl(localApiState.port) : null,
+    storeId: localApiState.storeId,
+  };
+}
+
+function startLocalApi(): void {
+  localApiState.running = true;
+  localApiState.baseUrl = localApiBaseUrl(localApiState.port);
+}
+
+function stopLocalApi(): void {
+  localApiState.running = false;
+  localApiState.baseUrl = null;
+}
+
+const localApiHandlers: Record<string, MockHandler> = {
+  'local_api_status_scoped': () => snapshotLocalApi(),
+  'local_api_set_enabled_scoped': (payload) => {
+    const raw = (payload ?? {}) as { enabled?: boolean; args?: { enabled?: boolean } };
+    const enabled = Boolean((raw.args ?? raw).enabled);
+    if (enabled) {
+      localApiState.enabled = true;
+      if (!localApiState.running) startLocalApi();
+    } else {
+      localApiState.enabled = false;
+      stopLocalApi();
+    }
+    return snapshotLocalApi();
+  },
+  'local_api_set_port_scoped': (payload) => {
+    const raw = (payload ?? {}) as { port?: unknown; args?: { port?: unknown } };
+    const port = Number((raw.args ?? raw).port);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      // Same message as commands/local_api.rs run_set_port.
+      throw new Error('port must be between 1024 and 65535');
+    }
+    localApiState.port = port;
+    if (localApiState.running) {
+      // Restart on the new port when running.
+      localApiState.baseUrl = localApiBaseUrl(port);
+    }
+    return snapshotLocalApi();
+  },
+  'local_api_set_store_scoped': (payload) => {
+    const raw = (payload ?? {}) as { storeId?: unknown; args?: { storeId?: unknown } };
+    const storeId = String((raw.args ?? raw).storeId ?? '').trim();
+    if (storeId === '') {
+      localApiState.storeId = primaryStoreId();
+    } else if (!getMockStores().some((s) => s.id === storeId)) {
+      throw new Error(`unknown store: ${storeId}`);
+    } else {
+      localApiState.storeId = storeId;
+    }
+    return snapshotLocalApi();
+  },
+  'local_api_rotate_secret_scoped': () => snapshotLocalApi(),
+  'local_api_mint_token_scoped': (payload) => {
+    const raw = (payload ?? {}) as { label?: string; expiryHours?: number; args?: { label?: string; expiryHours?: number } };
+    const input = raw.args ?? raw;
+    const hours = typeof input.expiryHours === 'number' && input.expiryHours > 0 ? input.expiryHours : 24;
+    return {
+      // A browser mock holds no signing secret; the token is an opaque placeholder
+      // with the shape the panel renders (token / expires_at / token_id).
+      token: `mock-local-api-token-${Date.now()}`,
+      expires_at: new Date(Date.now() + hours * 3600_000).toISOString(),
+      token_id: `local-token-${Date.now()}`,
+      label: input.label ?? '',
+    };
+  },
+};
+
+// ── Payment gateway configurations (Settings → Restaurant payments) ───────
+//
+// `ui/src/api/payment-gateways.ts` calls four `_scoped` commands whose base
+// names never existed in this mock: get/list/set/delete_payment_gateway*.
+// `RestaurantPaymentsScreen.tsx:503-531` loads the midtrans + stripe rows with
+// `getPaymentGatewayConfigScoped(...).catch(() => { setLoadFailed(true); return null; })`
+// — the dev-mock warned "Unhandled command" and resolved null, and the screen
+// then flipped `loadFailed`, so the browser preview could never open the
+// payments screen cleanly. The Rust door (kasirmu_bridge::local_payment) returns
+// a camelCase `PaymentGatewayConfig` row and `bool` from delete; mirror that.
+interface MockPaymentGatewayConfig {
+  id: string;
+  tenantId: string;
+  name: string;
+  isActive: boolean;
+  configJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const MOCK_TENANT_ID = 'default';
+const mockPaymentGateways = new Map<string, MockPaymentGatewayConfig>();
+
+function paymentGatewayArgs<T extends Record<string, unknown>>(args: unknown): T {
+  return mockHandlerPayload<T>(args);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// RESTORE (Settings → Data Management → Restore, round 21)
+// ═══════════════════════════════════════════════════════════════
+
+// DEV-MOCK-RESTORE-NULL-01 (round 21). useRestore.ts:156-181 reads
+// `list_restore_candidates` and `restore_status`; submit calls `restore_prepare`.
+// None had a handler or a base, so every request resolved null and the Restore tab
+// could never list a generation or show a pending request. Mirror the bridge
+// (crates/kasirmu-bridge/src/data/restore.rs): verdict wire names Acceptable /
+// OlderButAcceptable / NewerThanThisBuild / Corrupt, a candidate list newest
+// generation first, and a prepare that refuses an unknown candidate or a wrong
+// store-name confirmation and otherwise writes a pending request that
+// restore_status reports back.
+interface MockRestoreCandidate {
+  generation: number;
+  path: string;
+  size_bytes: number;
+  modified: string | null;
+  verdict: string;
+  restorable: boolean;
+  reason: string;
+  candidate_schema: string | null;
+  build_schema: string | null;
+}
+
+const MOCK_RESTORE_CANDIDATES: MockRestoreCandidate[] = [
+  {
+    generation: 1,
+    path: '/data/kasirmu.backup.1.db',
+    size_bytes: 2_048_000,
+    modified: '2026-12-23 18:00:00',
+    verdict: 'OlderButAcceptable',
+    restorable: true,
+    reason: 'Older schema, but all migrations are present',
+    candidate_schema: '20261220_add_variants',
+    build_schema: '20261224_current',
+  },
+  {
+    generation: 0,
+    path: '/data/kasirmu.backup.db',
+    size_bytes: 2_113_536,
+    modified: '2026-12-24 09:30:00',
+    verdict: 'Acceptable',
+    restorable: true,
+    reason: 'Candidate validates and matches this build',
+    candidate_schema: '20261224_current',
+    build_schema: '20261224_current',
+  },
+];
+
+// The store name a candidate carries. Only one candidate is tied to a known
+// name; the operator must type it (the typed confirmation is the store name the
+// CANDIDATE carries — never the live store's, and never echoed by the backend).
+const MOCK_RESTORE_STORE_NAMES: Record<string, string> = {
+  '/data/kasirmu.backup.db': 'Kasir Demo',
+};
+
+interface MockRestoreRequest {
+  candidate_path: string;
+  requested_at: string;
+  verdict: string;
+  candidate_schema: string | null;
+}
+
+let mockRestoreRequest: MockRestoreRequest | null = null;
+
+export const restoreHandlers: Record<string, MockHandler> = {
+  'list_restore_candidates': () => ({
+    candidates: MOCK_RESTORE_CANDIDATES.map((c) => ({ ...c })),
+    generations_examined: MOCK_RESTORE_CANDIDATES.length,
+  }),
+  'restore_status': () =>
+    mockRestoreRequest
+      ? {
+          pending: true,
+          candidate_path: mockRestoreRequest.candidate_path,
+          requested_at: mockRestoreRequest.requested_at,
+          verdict: mockRestoreRequest.verdict,
+          error: null,
+        }
+      : {
+          pending: false,
+          candidate_path: null,
+          requested_at: null,
+          verdict: null,
+          error: null,
+        },
+  'restore_prepare': (args) => {
+    const { candidate_path, confirm_store_name } = mockHandlerPayload<{
+      candidate_path?: string;
+      confirm_store_name?: string;
+    }>(args);
+    const candidate = MOCK_RESTORE_CANDIDATES.find((c) => c.path === candidate_path);
+    if (!candidate) {
+      throw new Error(`unknown restore candidate: ${candidate_path ?? ''}`);
+    }
+    if (!candidate.restorable) {
+      throw new Error(`candidate is not restorable: ${candidate.reason}`);
+    }
+    const expected = MOCK_RESTORE_STORE_NAMES[candidate.path];
+    if (!expected) {
+      throw new Error('the candidate carries no store name to confirm against');
+    }
+    if ((confirm_store_name ?? '').trim() !== expected) {
+      throw new Error("the confirmed store name does not match the candidate's store name");
+    }
+    const requested_at = new Date().toISOString();
+    mockRestoreRequest = {
+      candidate_path: candidate.path,
+      requested_at,
+      verdict: candidate.verdict,
+      candidate_schema: candidate.candidate_schema,
+    };
+    return {
+      candidate_path: candidate.path,
+      request_path: `${candidate.path}.restore-request.json`,
+      requested_at,
+      verdict: candidate.verdict,
+      candidate_schema: candidate.candidate_schema,
+    };
+  },
+};
+
+export const paymentGatewayHandlers: Record<string, MockHandler> = {
+  'get_payment_gateway_config_scoped': (args) => {
+    const { gatewayName } = paymentGatewayArgs<{ gatewayName?: string }>(args);
+    return gatewayName ? mockPaymentGateways.get(gatewayName) ?? null : null;
+  },
+  'list_payment_gateways_scoped': () => [...mockPaymentGateways.values()],
+  'set_payment_gateway_config_scoped': (args) => {
+    const { gatewayName, isActive, configJson } = paymentGatewayArgs<{
+      gatewayName?: string;
+      isActive?: boolean;
+      configJson?: string;
+    }>(args);
+    const name = gatewayName ?? '';
+    const now = new Date().toISOString();
+    const existing = mockPaymentGateways.get(name);
+    const row: MockPaymentGatewayConfig = {
+      id: existing?.id ?? `pgw-${name || 'unnamed'}`,
+      tenantId: MOCK_TENANT_ID,
+      name,
+      isActive: Boolean(isActive),
+      configJson: configJson ?? '',
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    mockPaymentGateways.set(name, row);
+    return row;
+  },
+  'delete_payment_gateway_scoped': (args) => {
+    const { gatewayName } = paymentGatewayArgs<{ gatewayName?: string }>(args);
+    if (!gatewayName) return false;
+    return mockPaymentGateways.delete(gatewayName);
+  },
+};
+
+
 export const systemHandlers: Record<string, MockHandler> = {
 
   // Local-IP banner for the boot/setup screen — moved verbatim from
@@ -821,6 +1110,11 @@ export const systemHandlers: Record<string, MockHandler> = {
 
   'get_backup_status': () => ({ last_backup: null, last_backup_size: null }),
   'create_backup': () => ({ path: '/backups/backup.db', size_bytes: 1024 }),
+  // Tablet-only door (apps/mobile-tauri registers it; desktop uses create_backup*).
+  'create_backup_to': (args) => {
+    const { targetPath } = mockHandlerPayload<{ targetPath?: string }>(args);
+    return { path: targetPath ?? '/backups/backup.db', size_bytes: 1024 };
+  },
   'export_data': () => ({ path: '/exports/data.kasirpkg', size_bytes: 512, types: ['products'] }),
   'export_data_without_session': () => ({ path: '/exports/data.kasirpkg', size_bytes: 512, types: ['products'] }),
   'import_preview': () => ({ store_name: 'Test Store', app_version: pkg.version, exportedAt: new Date().toISOString(), types: ['products'], product_count: 10, category_count: 2, sale_count: null, customer_count: null, user_count: null, setting_count: null }),
@@ -973,6 +1267,24 @@ export const systemHandlers: Record<string, MockHandler> = {
   'list_remote_failures': () => [],
   'requeue_remote_failure': () => null,
   'offline_queue_status_summary': () => ({ pendingCount: 0, syncedCount: 0, failedCount: 0, conflictCount: 0 }),
+  // The offline queue's scoped spellings. `applyScopedAliases` mirrors only
+  // base handlers that exist, and the UI (OfflineQueueScreen.tsx:11-19 through
+  // api/offline.ts) calls the `_scoped` names — without these the browser
+  // dev-mock warns "Unhandled command" and resolves null, so the screen sees a
+  // null queue and the Settings offline-retry gate treats the count as 0.
+  // Same shapes as their unscoped siblings above.
+  'list_all_offline_scoped': () => [],
+  'pending_offline_count_scoped': () => 0,
+  'delete_offline_item_scoped': () => null,
+  'offline_queue_status_summary_scoped': () => ({ pendingCount: 0, syncedCount: 0, failedCount: 0, conflictCount: 0 }),
+  // The sync-plan probe (DEV-MOCK-OFFLINE-REMOTE-SCOPED-NULL-01, round 10).
+  // `list_remote_failures_scoped` and
+  // `requeue_remote_failure_scoped` already live in handlers/sync.ts next to
+  // `list_sync_conflicts_scoped` — registering them here too trips the
+  // "exactly ONE registration site" pin. Only `get_sync_plan_scoped` was missing:
+  // useDataSyncDraft.ts:173 calls it, so with no handler the mock warned and
+  // resolved null and the sync plan screen showed `null` instead of a plan shape.
+  'get_sync_plan_scoped': () => ({ ok: true, plan: 'free', status: 'ok' }),
   'get_deployment_info': (_args) => {
     // Mirrors the real command (category 2 unscoped, gated on settings:read):
     // returns the running build version. The mock cannot read CARGO_PKG_VERSION
@@ -1024,6 +1336,37 @@ export const systemHandlers: Record<string, MockHandler> = {
   }),
 
   'notify_memory_pressure': (_args) => null,
+
+  // DEV-MOCK-GATEWAY-STATUS-NULL-01 (round 11). `useGatewayStatus` polls
+  // `gateway_status` every 60 s and does `list.find(g => g.name.includes('stripe'))`
+  // to light the StatusBar pill; with no handler the mock warned and resolved null,
+  // `find` threw inside the hook's catch, and the pill could never light in the
+  // browser. Mirror the Rust door's shape (bridge settings.rs `gateway_status`:
+  // one entry per gateway, booleans only, credentials never cross the wire) with
+  // every gateway unconfigured — a browser mock holds no keys.
+  'gateway_status': () => [
+    { name: 'Stripe', configured: false, online: false },
+    { name: 'Square', configured: false, online: false },
+    { name: 'QRIS (Midtrans)', configured: false, online: false },
+  ],
+
+  // DEV-MOCK-LOCAL-API-NULL-01 (round 13). Settings → Local API calls six
+  // `local_api_*_scoped` commands (ui/src/api/localApi.ts). The mock had none of
+  // them (no unscoped base exists either, so the alias rule could not mirror
+  // one): every call warned "Unhandled command" and resolved null, so the panel
+  // rendered "stopped" forever and every toggle/port/store/rotate/mint landed
+  // in its catch. Mirror the Rust door's lifecycle (commands/local_api.rs):
+  // camelCase status (LocalApiStatus), snake_case token (TokenResponse), default
+  // port 3099, port range 1024..=65535, and an unknown store rejected exactly as
+  // `store_exists` rejects it. State is module-scoped so the preview survives a
+  // remount for the page's lifetime.
+  ...localApiHandlers,
+
+  // Payment gateway configurations (Settings → Restaurant payments).
+  ...paymentGatewayHandlers,
+
+  // Restore tab (Settings → Data Management → Restore).
+  ...restoreHandlers,
 };
 
 export { MOCK_ROLE_PERMISSIONS, mockHandlerPayload };

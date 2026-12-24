@@ -189,6 +189,62 @@ pub async fn update_inventory_location(
         kasirmu_core::permissions::INVENTORY_LOCATIONS_MANAGE,
     )
     .await?;
+    // INVENTORY-LOCATION-TYPE-SWITCH-BYPASSES-QUOTA-01: the create door gates
+    // `enforce_warehouse_quota` by TYPE and this one gated nothing, so "create a
+    // store, then retype it" was the whole of the warehouse cap. Since the
+    // 2026-09-29 ruling warehouses are Premium+ only, i.e. every gated tier's
+    // cap is ZERO — so on those tiers the bypass was the only way in.
+    //
+    // Only a PROMOTION is gated. A location that is already a warehouse is not
+    // growing the count, and a legacy tenant sitting over a lowered cap must
+    // still be able to rename its warehouse; the tier here is the same
+    // ledger-aware read the create door uses.
+    //
+    // The current-row read and the quota check are settled BEFORE the store
+    // lock is taken: the tier read awaits the global DB, and holding the store
+    // MutexGuard across that await makes the returned future non-Send (clippy
+    // `await_holding_lock`, and the desktop `#[tauri::command]` wrapper would
+    // fail to compile on it). One short lock, drop, await, then the write lock.
+    let promote_to_warehouse = if location_type == "warehouse" {
+        let conn = ctx
+            .db_manager
+            .open_store(&session.store_id)
+            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+        let db = conn
+            .lock()
+            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let store = Store::new(&db);
+        store
+            .list_inventory_locations()?
+            .into_iter()
+            .find(|l| l.id == id)
+            .is_some_and(|l| l.location_type != "warehouse" && l.is_active)
+    } else {
+        false
+    };
+
+    if promote_to_warehouse {
+        let effective_tier = {
+            let identity = ctx.lock_global().await;
+            let sub = kasirmu_core::subscription::TenantSubscription::load(&identity, "default")?
+                .ok_or_else(|| {
+                BridgeError::Internal("default tenant subscription not found".into())
+            })?;
+            sub.verify_signature()?;
+            Entitlements::from_subscription_for_connection(&sub, &identity, UsageCounts::default())
+                .tier
+        };
+        let conn = ctx
+            .db_manager
+            .open_store(&session.store_id)
+            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+        let db = conn
+            .lock()
+            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let store = Store::new(&db);
+        store.enforce_warehouse_quota(&effective_tier, "warehouse")?;
+    }
+
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -197,7 +253,6 @@ pub async fn update_inventory_location(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
-
     store.update_inventory_location(&id, &name, &location_type, &description)?;
     Ok(())
 }

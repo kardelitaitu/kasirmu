@@ -251,7 +251,7 @@ pub fn line_unit_price(args: &AddLineArgs, cart_currency: Currency) -> Result<Mo
 /// The catalog price a SKU is supposed to be sold at: its variant price when the SKU
 /// is a variant, otherwise the product price. `None` when the catalog does not know
 /// the SKU (free-text/service lines), which keeps the legacy behaviour for those.
-fn catalog_unit_price(store: &Store<'_>, sku: &str) -> Result<Option<Money>, BridgeError> {
+pub fn catalog_unit_price(store: &Store<'_>, sku: &str) -> Result<Option<Money>, BridgeError> {
     if let Some(variant) = store.get_product_variant(sku)?
         && let Some(price) = variant.price
     {

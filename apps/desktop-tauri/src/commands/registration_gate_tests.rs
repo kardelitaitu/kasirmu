@@ -231,7 +231,15 @@ mod debt;
 /// lower this number, and it is recorded here for the same reason a raise is.
 ///
 /// Raising the floor records what landed; it does not approve it.
-const REGISTERED_FLOOR: usize = 509;
+///
+/// The 509 -> 511 step, 2026-12-24. `claim_table_lease_scoped` and
+/// `release_table_lease_scoped` were registered on both shells so the LAN
+/// cross-terminal edit lease (ADR #7) has a real claim/release door instead of
+/// the dead `tabs:lease-acquired` Tauri event. Both arrive already
+/// session-gated through the `list_tables_scoped` read path, so they move no
+/// debt ledger row or ceiling — raising the floor is the only thing that sees
+/// them.
+const REGISTERED_FLOOR: usize = 511;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is

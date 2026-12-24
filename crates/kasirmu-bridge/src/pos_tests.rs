@@ -3571,3 +3571,382 @@ async fn preview_payable_includes_the_tip_and_the_service_charge() {
         "the previewed payable must carry the tip and the service charge checkout charges"
     );
 }
+
+#[tokio::test]
+async fn preview_charges_the_plugin_discount_the_checkout_will_apply() {
+    // PREVIEW-SKIPS-PLUGIN-DISCOUNT-01: `complete_sale_scoped` resolves the
+    // plugin's cart discount (legacy `apply_discount` hook, then the
+    // `oz.apply_discount` queue) and applies it to the cart BEFORE pricing the
+    // sale; `preview_promoted_total_scoped` never called the plugin at all. The
+    // preview therefore showed the pre-discount payable, and the checkout then
+    // charged 20% less than the number the operator confirmed.
+    let dir = plugin_dir(
+        "preview-discounter",
+        "oz.apply_discount(\"cart\", 20)\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-preview",
+        "user-plugin-preview",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+
+    let started = start_sale_scoped(
+        &ctx,
+        "plugin-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &ctx,
+        "plugin-tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("PLUGIN-COFFEE"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let preview = preview_promoted_total_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalArgs {
+            cart_id: started.cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        preview.base_total_minor, 800,
+        "the plugin cart discount lands on the cart BEFORE tax, so the \
+         pre-promotion total is already 800 — the same sequence the checkout runs"
+    );
+    assert_eq!(
+        preview.total_minor, 800,
+        "the plugin's 20% cart discount is what the checkout will charge"
+    );
+}
+
+#[tokio::test]
+async fn preview_does_not_consume_the_plugin_discount() {
+    // The companion guard to PREVIEW-SKIPS-PLUGIN-DISCOUNT-01: a preview that
+    // DRAINED the queue would make the checkout apply no discount at all, so the
+    // customer would silently lose the money the operator just saw taken off.
+    // Preview first, then complete, and the sale must still carry the 20%.
+    let dir = plugin_dir(
+        "preview-queue-keeper",
+        "oz.apply_discount(\"cart\", 20)\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-preview-twice",
+        "user-plugin-preview-twice",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+
+    let started = start_sale_scoped(
+        &ctx,
+        "plugin-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &ctx,
+        "plugin-tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("PLUGIN-COFFEE"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let preview = preview_promoted_total_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalArgs {
+            cart_id: started.cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        preview.total_minor, 800,
+        "preview charges the discounted total"
+    );
+
+    let settled = complete_sale_scoped(
+        &ctx,
+        "plugin-tok",
+        CompleteSaleScopedArgs {
+            cart_id: started.cart_id,
+            payment_method: "cash".into(),
+            tendered_minor: Some(800),
+            customer_id: None,
+            payment_splits: None,
+            customer_name: None,
+            serial_numbers: None,
+            base_currency: None,
+            base_total_minor: None,
+            tender_rate_millionths: None,
+            tip_minor: None,
+            service_charge_minor: None,
+            promotion_ids: None,
+            attempt_id: None,
+            tax_estimated: None,
+            document_kind: None,
+        },
+    )
+    .await
+    .expect("the checkout must still settle after a preview");
+    assert_eq!(
+        settled.total.map(|t| t.minor_units),
+        Some(800),
+        "the preview must not have drained the discount the checkout applies"
+    );
+}
+
+#[tokio::test]
+async fn preview_refuses_an_order_the_plugin_validation_rejects() {
+    // PREVIEW-SKIPS-ORDER-VALIDATION-01: `complete_sale_scoped` runs the plugin's
+    // `validate_order` hook and refuses the sale when it returns errors; the
+    // preview ran no plugin hook at all, so an order the checkout will reject
+    // previewed with a confident payable — and the operator only met the refusal
+    // after taking payment details.
+    let dir = plugin_dir(
+        "preview-validator",
+        "function validate_order(lines, total_minor, currency)\n    return {\"no alcohol before 10:00\"}\nend\n",
+        &["cart:read"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-preview-validate",
+        "user-plugin-preview-validate",
+        &["sales:process"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+
+    let started = start_sale_scoped(
+        &ctx,
+        "plugin-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &ctx,
+        "plugin-tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("PLUGIN-COFFEE"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let err = preview_promoted_total_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalArgs {
+            cart_id: started.cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("the checkout refuses this order, so the preview must too");
+    assert!(
+        err.to_string().contains("no alcohol before 10:00"),
+        "the preview must repeat the plugin's own refusal, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn lines_preview_charges_the_plugin_discount_and_honours_validation() {
+    // PREVIEW-SKIPS-PLUGIN-DISCOUNT-01 / PREVIEW-SKIPS-ORDER-VALIDATION-01, the
+    // from-lines twin: `preview_promoted_total_from_lines_scoped` is what the
+    // sales screen calls (ui/src/api/sales.ts:372) before the cart exists, and it
+    // built its in-memory cart without consulting the plugin at all — so it
+    // showed the undiscounted payable, and previewed orders the checkout refuses.
+    let dir = plugin_dir(
+        "lines-preview-plugin",
+        "function validate_order(lines, total_minor, currency)\n    if total_minor > 900 then\n        return {\"basket over the house limit\"}\n    end\n    return {}\nend\n\nfunction apply_discount(lines, total_minor, currency)\n    return { percent = 10, label = \"House rule\" }\nend\n",
+        &["cart:read"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-lines-preview",
+        "user-plugin-lines-preview",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+
+    let line = |unit_price_minor: i64| PreviewLineArgs {
+        sku: "PLUGIN-COFFEE".into(),
+        qty: 1,
+        unit_price_minor,
+        unit_price_currency: "USD".into(),
+    };
+
+    // 800 is under the plugin's 900 limit: the preview must price it with the 10%.
+    let preview = preview_promoted_total_from_lines_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalFromLinesArgs {
+            lines: vec![line(800)],
+            discount_percent: 0,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect("800 is under the plugin's limit");
+    assert_eq!(
+        preview.total_minor, 720,
+        "the plugin's 10% cart discount is what the checkout will charge"
+    );
+
+    // 1000 trips the plugin's own limit: the checkout refuses it, so must the preview.
+    let err = preview_promoted_total_from_lines_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalFromLinesArgs {
+            lines: vec![line(1000)],
+            discount_percent: 0,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("the checkout refuses a 1000 basket, so the preview must too");
+    assert!(
+        err.to_string().contains("basket over the house limit"),
+        "the preview must repeat the plugin's refusal, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn shortfall_retry_door_charges_the_plugin_discount_and_honours_validation() {
+    // CHECKOUT-SHORTFALL-DOOR-SKIPS-PLUGINS-01: the register has TWO checkout
+    // doors. `complete_sale_scoped` runs the plugin's `validate_order`, offers
+    // it `sale.before_complete`, and applies the `apply_discount` /
+    // `oz.apply_discount` percent; `complete_sale_with_resolved_shortfalls_scoped`
+    // — the retry the UI takes after the cashier resolves a shortfall — ran none
+    // of them. Same basket, two prices, and a plugin's refusal (age gate, house
+    // rule) silently bypassed by choosing the other door.
+    let dir = plugin_dir(
+        "shortfall-doorkeeper",
+        "function validate_order(lines, total_minor, currency)\n    if total_minor > 900 then\n        return {\"basket over the house limit\"}\n    end\n    return {}\nend\n\nfunction apply_discount(lines, total_minor, currency)\n    return { percent = 20, label = \"House rule\" }\nend\n",
+        &["cart:read"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-shortfall",
+        "user-plugin-shortfall",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+
+    let line = |unit_price_minor: i64| CartLineData {
+        sku: "PLUGIN-COFFEE".into(),
+        qty: 1,
+        unit_price_minor,
+        unit_price_currency: Some("USD".into()),
+        course: None,
+        modifiers_json: None,
+        note: None,
+    };
+    let args = |unit_price_minor: i64| CompleteSaleWithResolvedShortfallsArgs {
+        cart_id: CartId::new(),
+        payment_method: "cash".into(),
+        tendered_minor: Some(5000),
+        customer_id: None,
+        payment_splits: None,
+        customer_name: None,
+        serial_numbers: None,
+        lines: vec![line(unit_price_minor)],
+        total_minor: unit_price_minor,
+        currency: "USD".into(),
+        discount_percent: 0,
+        discount_label: None,
+        resolutions: vec![],
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: None,
+        service_charge_minor: None,
+        promotion_ids: None,
+        attempt_id: None,
+    };
+
+    // 800 is under the plugin's limit: the retry must charge the same 640 the
+    // main door charges.
+    let settled = complete_sale_with_resolved_shortfalls_scoped(&ctx, "plugin-tok", args(800))
+        .await
+        .expect("800 is under the plugin's limit");
+    assert_eq!(
+        settled.total.map(|t| t.minor_units),
+        Some(640),
+        "the shortfall retry must charge the plugin's 20%, like the main door"
+    );
+
+    // 1000 trips the plugin's own limit: the main door refuses it, so must the retry.
+    let err = complete_sale_with_resolved_shortfalls_scoped(&ctx, "plugin-tok", args(1000))
+        .await
+        .expect_err("the main door refuses a 1000 basket, so the retry must too");
+    assert!(
+        err.to_string().contains("basket over the house limit"),
+        "the retry must repeat the plugin's refusal, got: {err}"
+    );
+}

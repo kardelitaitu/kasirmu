@@ -520,7 +520,11 @@ function selfTest() {
  * here. RAISE it only with the reason beside the number -- a raise without one is
  * exactly the drift this line exists to stop.
  */
-const UNRESOLVED_BASELINE = 116;
+// Lowered 116 -> 115 on 2026-12-24: the tablet `tables` module's two
+// `tauri-2.11.3/src/ipc/command.rs:100` citations now carry a
+// `comment-citation: allow:` pragma (the vendored Tauri macro's source is resolved
+// through the cargo registry, not this tree), so they left the unresolvable set.
+const UNRESOLVED_BASELINE = 115;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with

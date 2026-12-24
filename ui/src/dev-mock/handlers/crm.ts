@@ -34,6 +34,53 @@ export const crmHandlers: Record<string, MockHandler> = {
   'update_customer': () => ({ id: 'cust-upd', name: 'Updated', email: null, phone: null, notes: '', created_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
   'delete_customer': () => null,
 
+  // DEV-MOCK-CUSTOMER-SCOPED-NULL-01 (round 12). The customer screen calls the
+  // `_scoped` spellings (api/customers.ts:115,122,126 — `{ sessionToken, args }`
+  // for create/update, `{ sessionToken, id }` for delete). Before these,
+  // applyScopedAliases() aliased the scoped names to the base handlers above,
+  // whose writes only RETURN a record and never commit it — so the screen
+  // showed success and the refreshed list did not contain the created/deleted
+  // row. The scoped handlers commit to the list the screen reads, honouring the
+  // payload's id when the caller supplies one.
+  'create_customer_scoped': (payload) => {
+    // mockDispatcher hands the handler `args` (the inner object) — {name, phone, …} —
+    // but a couple of older call sites nest it under `args`. Accept both.
+    const raw = (payload ?? {}) as Record<string, unknown> & { args?: Record<string, unknown> };
+    const input = (raw.args ?? raw) as Partial<{
+      name: string; email: string; phone: string; notes: string;
+    }>;
+    const now = new Date().toISOString();
+    const created = {
+      id: `cust-new-${Date.now()}-${MOCK_CUSTOMERS.length}`,
+      name: input.name ?? 'New Customer',
+      email: input.email ?? '',
+      phone: input.phone ?? '',
+      notes: input.notes ?? '',
+      created_at: now,
+      updated_at: now,
+    };
+    MOCK_CUSTOMERS.push(created);
+    return created;
+  },
+  'update_customer_scoped': (payload) => {
+    const raw = (payload ?? {}) as Record<string, unknown> & { args?: Record<string, unknown> };
+    const input = (raw.args ?? raw) as { id?: string; name?: string; email?: string; phone?: string; notes?: string };
+    const target = MOCK_CUSTOMERS.find((c) => c.id === input.id) ?? null;
+    if (!target) return null;
+    if (input.name !== undefined) target.name = input.name;
+    if (input.email !== undefined) target.email = input.email as string;
+    if (input.phone !== undefined) target.phone = input.phone as string;
+    if (input.notes !== undefined) target.notes = input.notes;
+    target.updated_at = new Date().toISOString();
+    return target;
+  },
+  'delete_customer_scoped': (payload) => {
+    const p = payload as { id?: string } | undefined;
+    const idx = MOCK_CUSTOMERS.findIndex((c) => c.id === p?.id);
+    if (idx >= 0) MOCK_CUSTOMERS.splice(idx, 1);
+    return null;
+  },
+
   // ═══════════════════════════════════════════════════════════════
   // PURCHASING / SUPPLIERS
   // ═══════════════════════════════════════════════════════════════

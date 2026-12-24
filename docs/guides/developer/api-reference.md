@@ -914,15 +914,17 @@ compiled cold-boot market profile.
 - **`list_sync_conflicts_scoped`** [D+T] — List conflicts flagged for manager review (scoped).
 - **`resolve_sync_conflict_scoped`** [D+T] — Record a manager's decision on a conflict (scoped). Returns `false` when the row was not open.
 
-### `commands::tables` (9)
+### `commands::tables` (11)
 
 - **`assign_table_order_scoped`** [D+T] — Assign an order to a table in the store resolved from a session token. ADR #7.
+- **`claim_table_lease_scoped`** [D+T] — Claim this terminal's real-time edit lease on a table, in the store resolved from a session token. A second terminal's claim is answered with the holder instead of overwriting it.
 - **`create_table_scoped`** [D+T] — Create a table in the store resolved from a session token. ADR #7.
 - **`delete_table_scoped`** [D+T] — Delete a table in the store resolved from a session token. ADR #7.
 - **`get_table_scoped`** [D+T] — Get a table from the store resolved from a session token. ADR #7.
 - **`list_sections_scoped`** [D+T] — List sections for the store resolved from a session token. ADR #7.
 - **`list_tables_scoped`** [D+T] — List tables for the store resolved from a session token. ADR #7.
 - **`release_table_scoped`** [D+T] — Release a table in the store resolved from a session token. ADR #7.
+- **`release_table_lease_scoped`** [D+T] — Release this terminal's edit lease on a table, in the store resolved from a session token.
 - **`update_table_scoped`** [D+T] — Update a table in the store resolved from a session token. ADR #7.
 - **`update_table_status_scoped`** [D+T] — Update a table's status in the store resolved from a session token. ADR #7.
 

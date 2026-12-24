@@ -2351,7 +2351,7 @@ async fn import_data_reimport_moves_catalog_attributes_but_keeps_is_active_local
 /// account (package says inactive) or restore one the operator deliberately
 /// disabled (package says active). The CLI lane pins the opposite policy in
 /// \`kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched\`
-/// (\`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1131\`): a re-import
+/// (\`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1573\`): a re-import
 /// must neither blank a live account's verifier nor change its active flag.
 ///
 /// The live account here is the one \`token_granting\` seeds, so the case adds
@@ -2956,6 +2956,61 @@ async fn import_data_reports_a_row_that_cannot_be_decoded() {
     );
 }
 
+/// CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01 bridge twin: a fresh import through
+/// the GUI door wrote every new customer as 0 loyalty / 0 spend / 'USD' even
+/// when the package carried real values (the CLI's own INSERT arm was fixed
+/// first). Mirror the CLI pin: the INSERT path carries the package balance.
+#[tokio::test]
+async fn import_data_fresh_customer_carries_the_package_balance() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let mut customer = kasirmu_core::Customer::new("Balanced");
+    customer.id = "cust-balance-bridge".to_owned();
+    customer.loyalty_points = 500;
+    customer.total_spent_minor = 12_345;
+    customer.currency = "IDR".to_owned();
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: Some(vec![
+            serde_json::to_value(&customer).expect("customer serializes"),
+        ]),
+        users: None,
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-import-customer-balance", &payload);
+
+    let ctx = bridge.ctx();
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("a package carrying a customer balance must import");
+    assert_eq!(result.customers_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    let (points, spent, currency) = conn
+        .query_row(
+            "SELECT loyalty_points, total_spent_minor, currency FROM customers WHERE id = 'cust-balance-bridge'",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
+        )
+        .expect("read back the imported customer");
+    assert_eq!(
+        (points, spent, currency.as_str()),
+        (500, 12_345, "IDR"),
+        "a fresh GUI import must restore the package's customer balance, not zero it"
+    );
+}
+
 // ── IMPORT-05: a package user's role that this install does not have ──
 //
 // Roles are not an exported arm of the package (`KasirpkgPayload` carries no
@@ -3342,5 +3397,109 @@ fn an_import_refuses_a_negative_price_or_cost() {
     assert!(
         cost.to_string().contains("negative cost"),
         "the refusal must name the cost, got: {cost}"
+    );
+}
+
+#[tokio::test]
+async fn import_preview_refuses_a_package_the_import_would_refuse() {
+    // IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01: `import_data` runs
+    // `gate_import_product_batch`, `gate_import_user_batch` and the per-row
+    // `check_imported_product_money`; `import_preview` ran none of them. A
+    // package the import refuses therefore previewed as a clean import — the
+    // operator is told "3 products, 0 issues" and then hits a refusal with no
+    // way to tell which row it was.
+    use crate::testing::TestBridge;
+    use kasirmu_core::kasirpkg::{KasirpkgPayload, export_kasirpkg};
+    use kasirmu_core::session::SessionContext;
+    use kasirmu_test_support::ScratchDir;
+
+    let identity = crate::testing::temp_conn();
+    Store::new(&identity).seed_default_roles().unwrap();
+    identity
+        .execute_batch(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('u-1', 'rina', 'h', 'Rina', 'role-owner', 1, '2026-01-01', '2026-01-01');",
+        )
+        .expect("seeding the identity user");
+    let bridge = TestBridge::new().with_conn(identity);
+    bridge.sessions().write().unwrap().insert(
+        "tok".into(),
+        SessionContext::new(
+            "u-1".into(),
+            "role-owner".into(),
+            "term-1".into(),
+            "default".into(),
+            "inst-1".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+
+    // A product row exactly as the export writes it, with one field poisoned.
+    let mut product = {
+        let conn = bridge.db_manager().open_store("default").unwrap();
+        let conn = conn.lock().unwrap();
+        let store = Store::new(&conn);
+        let existing = match store
+            .list_products()
+            .expect("listing the catalog")
+            .into_iter()
+            .next()
+        {
+            Some(row) => row,
+            None => {
+                conn.execute(
+                    "INSERT INTO products (id, sku, name, price_minor, currency, cost_minor, created_at, updated_at)
+                     VALUES ('p-preview', 'SKU-PREVIEW', 'Preview Product', 500, 'USD', 200, '2026-01-01', '2026-01-01')",
+                    [],
+                )
+                .expect("seeding a product row");
+                store
+                    .list_products()
+                    .expect("listing the seeded catalog")
+                    .into_iter()
+                    .next()
+                    .expect("the row just inserted must be listed")
+            }
+        };
+        serde_json::to_value(&existing).expect("serialising a product")
+    };
+    product["cost_minor"] = serde_json::json!(-100);
+
+    let payload = KasirpkgPayload {
+        products: vec![product],
+        categories: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bytes = export_kasirpkg(
+        "pw12345678",
+        "Preview Store",
+        "0.0.43",
+        vec!["products".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("writing a package");
+    let dir = ScratchDir::new("kasirmu-bridge-preview-gates");
+    let path = dir.path().join("poisoned.kasirpkg");
+    std::fs::write(&path, &bytes).expect("writing the package file");
+
+    let err = import_preview(
+        &bridge.ctx(),
+        "tok",
+        ImportPreviewArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw12345678".into(),
+        },
+    )
+    .await
+    .expect_err("a package with a negative cost must not preview as clean");
+    assert!(
+        err.to_string().contains("negative cost"),
+        "the preview must name the refusal the import would hit, got: {err}"
     );
 }

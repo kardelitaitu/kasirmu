@@ -1204,3 +1204,55 @@ fn an_empty_requested_currency_falls_back_to_usd_without_a_store_default() {
     let conn = fresh_conn();
     assert_eq!(cart_currency(&conn, "").unwrap().to_string(), "USD");
 }
+
+/// MOBILE-ADD-LINE-SKIPS-PRICE-OVERRIDE-01: the tablet door must demand
+/// `SALES_OVERRIDE_PRICE` whenever the price it is handed differs from the
+/// catalog, exactly as the desktop bridge does. Before this gate the door took
+/// the client's price under `SALES_PROCESS` alone, so a cashier could sell any
+/// SKU for one minor unit — the bypass the bridge closed in
+/// `POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01` but this fork never received.
+#[test]
+fn an_add_line_below_the_catalog_price_needs_the_override_privilege() {
+    let conn = fresh_conn();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+         VALUES ('p-cat', 'COFFEE', 'Coffee', 500, 'USD', 'retail')",
+        [],
+    )
+    .unwrap();
+    let cart_id = seed_cart_with_line(&conn, "COFFEE", 1, 500);
+    let mut args = AddLineArgs {
+        cart_id,
+        sku: Sku::new("COFFEE"),
+        qty: 1,
+        unit_price_minor: 500,
+        unit_price_currency: None,
+        course: None,
+        modifiers_json: None,
+        note: None,
+    };
+
+    // At the catalog price: no privilege beyond SALES_PROCESS.
+    assert!(!add_line_override_required(&conn, &args).unwrap());
+
+    // One minor unit instead of 500: the override privilege is required.
+    args.unit_price_minor = 1;
+    assert!(
+        add_line_override_required(&conn, &args).unwrap(),
+        "selling below catalog must require SALES_OVERRIDE_PRICE"
+    );
+
+    // A negative price is refused outright, not treated as an override.
+    args.unit_price_minor = -1;
+    let err = add_line_override_required(&conn, &args).unwrap_err();
+    assert!(
+        err.to_string().contains("unit price must be >= 0"),
+        "got {err}"
+    );
+
+    // A SKU the catalog does not know (service/free-text line) keeps the legacy
+    // behaviour: no catalog price, so nothing to override.
+    args.sku = Sku::new("SERVICE-CHARGE");
+    args.unit_price_minor = 1;
+    assert!(!add_line_override_required(&conn, &args).unwrap());
+}

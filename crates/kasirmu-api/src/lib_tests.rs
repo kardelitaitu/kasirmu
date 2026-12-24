@@ -1017,7 +1017,7 @@ async fn memo_active_read_requires_auth() {
 /// consults `AppState::allow_terminal_credentials`, which the sibling that MINTS
 /// terminal tokens does check (routes/tokens.rs:198).
 ///
-/// On the desktop local API that flag is FALSE (kasirmu-local-api/src/lib.rs:488)
+/// On the desktop local API that flag is FALSE (kasirmu-local-api/src/lib.rs:515)
 /// and the memo routes are mounted there anyway (via `router_with_openapi`), so
 /// this pins the rule the surface means to enforce: a terminal-scoped token must
 /// not write tenant-wide memo state on a deployment that disabled device
@@ -1567,4 +1567,56 @@ async fn plain_router_does_not_serve_the_docs_route() {
     // `.layer` wraps the not-found service too) — 401 without a bearer,
     // never a 200 with a spec body.
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// API-SALE-VOID-SKIPS-REVERSALS-01: a status flip is not a void.
+///
+/// The audited void path restores stock, reverses loyalty and records the actor and
+/// reason in one transaction (`crates/kasirmu-bridge/src/void.rs:56`). This route writes
+/// the `status` column and nothing else, so allowing `voided` here would leave the shop
+/// holding cash it refunded and stock it never put back, with no trail. `active` and
+/// `completed` remain allowed — they are markers, not reversals.
+#[tokio::test]
+async fn a_status_flip_to_voided_is_refused_with_the_audited_path_named() {
+    let token = auth::create_token("test", Some(1), Some("default"), None).unwrap();
+    let app = test_app();
+
+    let create_body = r#"{
+        "lines": [{"sku": "A", "qty": 1, "unit_price": {"minor_units": 100, "currency": "USD"}}]
+    }"#;
+    let create_req = auth_post_json("/api/v1/sales", &token.token, create_body);
+    let sale_id = body_json(app.clone().oneshot(create_req).await.unwrap()).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Reach the state from which a void would be legal, so the refusal below is the
+    // route's own rule and not an invalid-transition side effect. A created sale
+    // starts `pending`, so it is walked through the legal transitions first.
+    for status in ["active", "completed"] {
+        let r = auth_patch_json(
+            &format!("/api/v1/sales/{sale_id}/status"),
+            &token.token,
+            &format!(r#"{{"status": "{status}"}}"#),
+        );
+        assert_eq!(
+            app.clone().oneshot(r).await.unwrap().status(),
+            StatusCode::OK,
+            "the fixture must reach completed before the void attempt"
+        );
+    }
+
+    let void = auth_patch_json(
+        &format!("/api/v1/sales/{sale_id}/status"),
+        &token.token,
+        r#"{"status": "voided"}"#,
+    );
+    let resp = app.clone().oneshot(void).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = body_json(resp).await;
+    let message = body["error"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("audited void path"),
+        "the refusal must name the path that can void, got: {message}"
+    );
 }

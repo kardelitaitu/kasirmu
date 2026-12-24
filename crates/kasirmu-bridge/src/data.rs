@@ -29,7 +29,7 @@ use kasirmu_core::db::{Store, validate_candidate};
 // import here would be unused in the lib build.
 #[cfg(test)]
 use kasirmu_core::db::BACKUP_GENERATIONS;
-use kasirmu_core::kasirpkg::{export_kasirpkg, import_kasirpkg};
+use kasirmu_core::kasirpkg::{KasirpkgPayload, export_kasirpkg, import_kasirpkg};
 use kasirmu_core::permissions;
 use kasirmu_core::settings::{IngestPolicy, IngestPolicyKind};
 
@@ -494,7 +494,10 @@ async fn export_data_direct(
     let kasirpkg_bytes = export_kasirpkg(
         &args.password,
         &store_name,
-        "0.0.1",
+        // CLI-KASIRPKG-APP-VERSION-01: the GUI export hardcoded the same
+        // frozen `0.0.1` literal as the CLI; the header names the build that
+        // produced the file.
+        env!("CARGO_PKG_VERSION"),
         data_types,
         features,
         &payload,
@@ -531,6 +534,14 @@ pub async fn import_preview(
     let data = std::fs::read(&args.file_path)
         .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
     let (header, payload) = import_kasirpkg(&data, &args.password)?;
+
+    // Same gates, same order, same messages as `import_data` — the preview's
+    // whole job is to predict that call.
+    {
+        let conn = ctx.lock_global().await;
+        let store = Store::new(&conn);
+        preflight_import_package(&store, &payload)?;
+    }
 
     Ok(ImportPreviewResult {
         store_name: header.store_name,
@@ -594,6 +605,36 @@ fn check_imported_product_money(
     Ok(())
 }
 
+/// Run every gate the import applies to a package, before anything is written
+/// or reported.
+///
+/// IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01: `import_data` gated the product and
+/// staff batches and checked each product row's money, while `import_preview`
+/// did none of it — so a package the import refuses previewed as a clean
+/// "N products, 0 issues" and the operator only met the refusal on import,
+/// with no hint which row caused it. Both doors now run this one function, so
+/// the preview reports exactly what the import will do.
+///
+/// The row decode is part of it on purpose: `import_data` refuses an undecodable
+/// row by naming its arm and 1-based position (IMPORT-04), and a preview that
+/// counted such a row as fine would be the same lie one step earlier.
+fn preflight_import_package(
+    store: &Store<'_>,
+    payload: &KasirpkgPayload,
+) -> Result<(), BridgeError> {
+    gate_import_product_batch(store, &payload.products)?;
+    gate_import_user_batch(store, payload.users.as_deref().unwrap_or(&[]))?;
+    for (row, val) in payload.products.iter().enumerate() {
+        let product: kasirmu_core::Product = decode_import_row(val.clone(), "products", row + 1)?;
+        check_imported_product_money(
+            &product.sku.to_string(),
+            product.price.minor_units,
+            product.cost_minor,
+        )?;
+    }
+    Ok(())
+}
+
 /// Import data.
 pub async fn import_data(
     ctx: &BridgeCtx<'_>,
@@ -616,14 +657,16 @@ pub async fn import_data(
     // transaction opens when it would push the catalog past the tier's
     // product cap (a rejected import writes nothing; nothing is
     // partially gated).
-    gate_import_product_batch(&store, &payload.products)?;
     // W6-A / S2.1: the users arm rides the same pre-tx batch gate (the
     // Staff dimension is tenant-global like Products). The customers and
     // sales arms stay un-gated BY RULING: QuotaDimension has no Customers
     // or Sales/Transactions variant, and inventing a cap is a schema +
     // entitlements change reserved for the owner — recorded as the S2.1
     // residue, not papered over here.
-    gate_import_user_batch(&store, payload.users.as_deref().unwrap_or(&[]))?;
+    //
+    // IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01: the same function the preview runs,
+    // so a package cannot be reported clean by one door and refused by the other.
+    preflight_import_package(&store, &payload)?;
 
     // Use a transaction for atomic import
     let tx = conn
@@ -923,10 +966,35 @@ pub async fn import_data(
                     rusqlite::params![cust.name, email_str, phone_str, cust.notes, &now, cust.id],
                 )?;
             } else {
+                // CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01 bridge twin: the
+                // INSERT arm hardcoded `0, 0, 'USD'` while the CLI's own
+                // INSERT arm (fixed in round 33) carries the package's
+                // `loyalty_points` / `total_spent_minor` / `currency`. A
+                // fresh import through this door therefore wiped every
+                // customer's lifetime spend and points and relabelled an IDR
+                // balance USD. Mirror the CLI: INSERT carries the package
+                // values; the UPDATE arm above still leaves a live customer's
+                // balance alone.
+                let currency = if cust.currency.trim().is_empty() {
+                    "USD".to_owned()
+                } else {
+                    cust.currency
+                };
                 tx.execute(
                     "INSERT INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    rusqlite::params![cust.id, cust.name, email_str, phone_str, cust.notes, 0i64, 0i64, "USD", &now, &now],
+                    rusqlite::params![
+                        cust.id,
+                        cust.name,
+                        email_str,
+                        phone_str,
+                        cust.notes,
+                        cust.loyalty_points,
+                        cust.total_spent_minor,
+                        currency,
+                        &now,
+                        &now
+                    ],
                 )?;
                 existing_customers.insert(cust.id);
             }
@@ -977,7 +1045,7 @@ pub async fn import_data(
                     // or revive one the operator had disabled. The CLI twin
                     // has always left the column alone:
                     // `kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched`
-                    // (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1131`)
+                    // (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1573`)
                     // pins the same policy for this repo.
                     tx.execute(
                         "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, updated_at = ?4 WHERE id = ?5",

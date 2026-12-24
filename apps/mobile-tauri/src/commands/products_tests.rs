@@ -387,3 +387,57 @@ fn serial_track_batch_fails_when_the_products_read_fails() {
     let text = format!("{err:?}");
     assert!(text.contains("products"), "unexpected error: {text}");
 }
+
+/// MOBILE-ADJUST-STOCK-SKIPS-PERMISSION-01, the attribution half: the tablet's
+/// adjustment must land in `stock_movements` WITH the reason and the actor. The
+/// deployed door used the deprecated `store.adjust_stock`, which wrote
+/// `reason = NULL`, no terminal and no user — a stock move no one can trace, and
+/// no permission check in front of it either (the `inventory:adjust` gate the
+/// desktop bridge has is pinned by the command wrapper, not reachable here).
+#[test]
+fn a_stock_adjustment_records_its_reason_and_actor() {
+    let conn = fresh_conn();
+    conn.execute(
+        "INSERT OR IGNORE INTO inventory_locations (id, name, type)
+         VALUES ('01926b3a-0000-7000-8000-000000000001', 'Default', 'store')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+         VALUES ('p-1', 'WIDGET', 'Widget', 500, 'USD', 'retail')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty)
+         VALUES ('p-1', '01926b3a-0000-7000-8000-000000000001', 10)",
+        [],
+    )
+    .unwrap();
+
+    let store = kasirmu_core::db::Store::new(&conn);
+    let qty = apply_stock_adjustment(
+        &store,
+        &conn,
+        "WIDGET",
+        5,
+        "restock",
+        &kasirmu_core::terminal::TerminalId::from("term-mobile"),
+        &kasirmu_core::user::UserId::from("user-stock"),
+    )
+    .unwrap();
+    assert_eq!(qty, 15);
+
+    let (reason, terminal, user): (Option<String>, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT reason, source_terminal_id, source_user_id FROM stock_movements
+             WHERE item_id = 'p-1' AND delta = 5",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(reason.as_deref(), Some("restock"));
+    assert_eq!(terminal.as_deref(), Some("term-mobile"));
+    assert_eq!(user.as_deref(), Some("user-stock"));
+}
