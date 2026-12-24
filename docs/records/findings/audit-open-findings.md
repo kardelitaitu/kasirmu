@@ -612,8 +612,9 @@ made in round 182: adding a per-route check would be dead code behind the middle
 `create_sale` (`crates/kasirmu-api/src/routes/sales.rs:275`) takes
 `Extension<ApiTokenClaims>` and never reads `claims.permissions`; the price is the
 caller's: `CartLine::new(Sku::new(&line.sku), line.qty, line.unit_price)` (`:322`).
-Its IPC twin requires `SALES_PROCESS` (`crates/kasirmu-bridge/src/pos/checkout.rs:454`)
-and demands `SALES_OVERRIDE_PRICE` when the price leaves the catalog
+Its IPC twin requires `SALES_PROCESS` (`crates/kasirmu-bridge/src/pos/checkout.rs:473`, the
+`complete_sale_scoped` gate; `:776` is the resolved-shortfalls twin) and demands
+`SALES_OVERRIDE_PRICE` when the price leaves the catalog
 (`crates/kasirmu-bridge/src/pos/cart.rs:320`). On the cloud mount (multi-tenant, not
 loopback) any valid token books sales at arbitrary prices. Needs a ruling on the
 legacy-token policy (`permissions: None` means "full" for reads at
