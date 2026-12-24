@@ -448,3 +448,53 @@ fn report_header_counts_consistent_pairs_apart_from_divergent_ones() {
     assert!(header.contains("1 divergent"), "{header}");
     assert!(!header.contains("consistent"), "{header}");
 }
+
+// ── CLI-STOCK-VARIANCE-VACUOUS-EMPTY-01 ──────────────────────────────
+
+/// A migrated store with zero `stock_movements` rows used to print the same
+/// agreement sentence as a clean store, even though the report compared no
+/// pair at all. With no movement history the line must say there is nothing
+/// to compare, not that everything agrees.
+#[test]
+fn empty_report_line_distinguishes_no_history_from_a_clean_ledger() {
+    let no_history = empty_report_line(1, 0);
+    assert!(
+        no_history.contains("nothing to compare")
+            && no_history.contains("no (item, location) pair"),
+        "zero pairs must not be reported as agreement: {no_history}"
+    );
+    assert!(
+        !no_history.contains("has stock_summary.qty agreeing"),
+        "the vacuous agreement claim must be gone: {no_history}"
+    );
+
+    let clean = empty_report_line(1, 3);
+    assert!(
+        clean.contains("No stock variance at --min-difference 1")
+            && clean.contains("3 pair(s)")
+            && clean.contains("agreeing with SUM(stock_movements.delta)"),
+        "a real clean ledger still reports agreement and its population size: {clean}"
+    );
+}
+
+/// The counter that feeds the empty line: a fresh migrated database has zero
+/// movement-history pairs, a seeded movement gives exactly one.
+#[test]
+fn empty_report_counts_only_pairs_with_movement_history() {
+    let conn = fresh_db();
+    let count_pairs = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM stock_movements GROUP BY item_id, location_id)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(count_pairs(&conn), 0, "fresh migrated store has no history");
+
+    let loc = "loc-empty";
+    seed_location(&conn, loc);
+    let item = seed_product(&conn, "SV-EMPTY");
+    seed_movement(&conn, &item, loc, 1);
+    assert_eq!(count_pairs(&conn), 1);
+}

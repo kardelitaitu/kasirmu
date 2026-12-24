@@ -12949,3 +12949,24 @@ are registered OPEN with their lines.
   265 passed; clippy clean. Docs updated where they asserted the old two-run
   output: `scripts/check.sh:624-631`, `docs/operations/agent-gates.md` heavy-step
   table, and `crates/kasirmu-cli/README.md` migrate row.
+
+## 2026-12-24 — stock-variance called an empty ledger "clean"
+
+- **`CLI-STOCK-VARIANCE-VACUOUS-EMPTY-01` — FIXED (round 41).** With zero
+  rows returned, `run_stock_variance` printed the same sentence as a clean
+  store: `No stock variance at --min-difference 1. Every (item, location) with
+  movement history has stock_summary.qty agreeing with SUM(stock_movements.delta)…`
+  — vacuous over an empty `stock_movements` table. A freshly migrated store
+  (0 movements, 0 summary rows) printed that as a clean bill of health, the
+  same false comfort `HELP_BYTES_NOT_CONTENT` warns about for a missing file.
+  `run_stock_variance` now counts movement-history pairs
+  (`SELECT COUNT(*) FROM (SELECT 1 FROM stock_movements GROUP BY item_id, location_id)`)
+  and `empty_report_line(min_difference, pairs_with_history)` prints
+  `No stock variance is checkable at --min-difference N: no (item, location) pair
+  has stock movement history, so there is nothing to compare…` when the count is
+  0, and the agreement sentence with the population size `(N pair(s))` when it
+  is non-zero. Pins: `empty_report_line_distinguishes_no_history_from_a_clean_ledger`
+  and `empty_report_counts_only_pairs_with_movement_history` in
+  `crates/kasirmu-cli/src/commands/stock_variance_tests.rs`. Binary probe:
+  `init-db` store → no-history line; after one `inventory adjust` → agreement
+  line naming `1 pair(s)`. CLI lib 267 passed; clippy clean.

@@ -9077,3 +9077,13 @@ that can strip every item (its create sibling refuses an empty list), the
 inventory location retype that bypasses the warehouse quota (create gates by
 type, update does not), and the import preview that runs none of the import's
 gates.
+
+## 2026-12-24 — round 41: the variance report that compared nothing
+
+`CLI-STOCK-VARIANCE-VACUOUS-EMPTY-01`. On a freshly migrated store with zero
+`stock_movements` rows, `kasir stock-variance` printed the clean-store
+sentence — "Every (item, location) with movement history has stock_summary.qty
+agreeing with SUM(stock_movements.delta)" — a vacuous claim about a population
+of zero. The empty path now counts movement-history pairs; with none it says
+there is nothing to compare, and with some it names how many pairs it checked.
+Two pins in `stock_variance_tests.rs`; CLI lib 267 passed; clippy clean.
