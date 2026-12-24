@@ -12297,3 +12297,18 @@ suites (the config names mockFactorySurface, focusVisible, errorPopup), not as o
 
 **State.** The UI suite was green at 17:49 (13798/0 failed) and is red now only through this WIP; re-run
 after the lane commits to certify it again. Nothing in the five money fixes has produced a red.
+
+## Round 196 — a delta subtracted a mixed-currency period (2026-12-24)
+
+**Found.** The dashboard's period-over-period delta gated the current period on "one currency" and
+summed the previous period across every currency. USD 100 today against USD 50 + IDR 500,000 yesterday
+printed "▼ 98.0%" — a collapse that never happened, on a card that also took the down-arrow styling.
+
+**Fix.** `comparableSingleCurrency` refuses the subtraction unless both sides are one denomination, and
+keeps the empty-previous-period case comparable so the existing "New" badge survives. Revenue and Gross
+Profit use the verdict; Orders is currency-free and unchanged.
+
+**Evidence.** 5 helper cases red first, then 2 component cases — and the component case was proven red
+against the old expression by temporarily restoring it, because a test added after a fix is otherwise
+only evidence that the test agrees with the fix. Suite 13,841 passed.
+

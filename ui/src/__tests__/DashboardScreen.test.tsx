@@ -422,6 +422,39 @@ describe('DashboardScreen', () => {
     });
   });
 
+  // ── Delta honesty across mixed-currency periods (BUG-238) ────────
+  it('shows no revenue delta when the previous period mixes currencies', async () => {
+    resolveAllWithDefaults();
+    // Today is USD only; yesterday has USD and IDR. Summing yesterday across
+    // denominations made USD 100 look like a 98% collapse vs a 505,000 "total".
+    mockGetDailyRevenue.mockResolvedValueOnce([buildRevenueRow({ total_minor: 100, currency: 'USD' })]);
+    mockGetDailyRevenue.mockResolvedValueOnce([
+      buildRevenueRow({ total_minor: 50, currency: 'USD' }),
+      buildRevenueRow({ total_minor: 500_000, currency: 'IDR' }),
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Revenue Trend')).toBeTruthy());
+    // Orders are currency-free and keep their delta; the MONEY cards must not.
+    const moneyDeltas = Array.from(document.querySelectorAll('.dashboard-kpi'))
+      .slice(0, 2)
+      .map((card) => card.querySelector('.dashboard-kpi-delta')?.textContent ?? '');
+    expect(moneyDeltas.some((t) => t.includes('%'))).toBe(false);
+  });
+
+  it('still shows the delta when both periods are the same single currency', async () => {
+    resolveAllWithDefaults();
+    mockGetDailyRevenue.mockResolvedValueOnce([buildRevenueRow({ total_minor: 200, currency: 'USD' })]);
+    mockGetDailyRevenue.mockResolvedValueOnce([buildRevenueRow({ total_minor: 100, currency: 'USD' })]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Revenue Trend')).toBeTruthy());
+    await waitFor(() => {
+      const moneyDeltas = Array.from(document.querySelectorAll('.dashboard-kpi'))
+        .slice(0, 2)
+        .map((card) => card.querySelector('.dashboard-kpi-delta')?.textContent ?? '');
+      expect(moneyDeltas.every((t) => t.includes('%'))).toBe(true);
+    });
+  });
+
   // ── Lazy granularity loading ─────────────────────────────────────
   it('lazy-loads the weekly/monthly series only when that granularity is selected', async () => {
     resolveAllWithDefaults();

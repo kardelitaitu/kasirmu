@@ -18,6 +18,7 @@ import { Card } from '@/components/Card';
 import { Spinner } from '@/components/Spinner';
 import { minorUnitExponent } from '@/types/domain';
 import { sumRevenueByCurrency, sumGrossProfitByCurrency } from './revenueTotals';
+import { comparableSingleCurrency } from '@/features/analytics/analytics-data';
 import { downloadCsv } from '@/utils/export-csv';
 import ReactEChartsCore from 'echarts-for-react/lib/core';
 import * as echarts from 'echarts/core';
@@ -334,6 +335,19 @@ function DashboardScreenContent() {
     const prevOrders = prevDaily.reduce((s, r) => s + r.sale_count, 0);
     const top = topProducts[0];
 
+    // REP-02/BUG-238: a delta is a subtraction, so BOTH operands must be one
+    // denomination. Only the current period was gated, so a USD-only today
+    // against a USD+IDR yesterday subtracted a mixed sum and printed "▼ 98.0%".
+    const revenueComparable = comparableSingleCurrency(
+      revenueTotals,
+      prevRevenueTotals,
+      (t) => t.total_minor,
+    );
+    const profitComparable = comparableSingleCurrency(
+      profitTotals,
+      prevProfitTotals,
+      (t) => t.gross_profit_minor,
+    );
     const multiCurrency = revenueTotals.length > 1;
     // For single-currency periods, use that currency; otherwise undefined
     // signals the render layer to display per-currency breakdown.
@@ -344,6 +358,8 @@ function DashboardScreenContent() {
       prevRev, prevProfit, prevOrders,
       currency: singleCurrency,
       multiCurrency,
+      revenueComparable,
+      profitComparable,
       revenueTotals,
       profitTotals,
     };
@@ -522,8 +538,10 @@ function DashboardScreenContent() {
           ) : (
             <span className="dashboard-kpi-value">{fmtCurrency(rangeKPIs.rangeRev, rangeKPIs.currency ?? currency, numLocale)}</span>
           )}
-          <span className={`dashboard-kpi-delta${!rangeKPIs.multiCurrency && rangeKPIs.rangeRev >= rangeKPIs.prevRev ? '' : ' dashboard-kpi-delta--down'}`}>
-            {!rangeKPIs.multiCurrency ? renderDelta(rangeKPIs.rangeRev, rangeKPIs.prevRev) : null}
+          <span className={`dashboard-kpi-delta${rangeKPIs.revenueComparable && rangeKPIs.rangeRev >= rangeKPIs.prevRev ? '' : ' dashboard-kpi-delta--down'}`}>
+            {rangeKPIs.revenueComparable
+              ? renderDelta(rangeKPIs.revenueComparable.current, rangeKPIs.revenueComparable.previous)
+              : null}
           </span>
         </Card>
         <Card shadow="sm" className="dashboard-kpi">
@@ -537,8 +555,10 @@ function DashboardScreenContent() {
               {fmtCurrency(rangeKPIs.rangeProfit, rangeKPIs.currency ?? currency, numLocale)}
             </span>
           )}
-          <span className={`dashboard-kpi-delta${!rangeKPIs.multiCurrency && rangeKPIs.rangeProfit >= rangeKPIs.prevProfit ? '' : ' dashboard-kpi-delta--down'}`}>
-            {!rangeKPIs.multiCurrency ? renderDelta(rangeKPIs.rangeProfit, rangeKPIs.prevProfit) : null}
+          <span className={`dashboard-kpi-delta${rangeKPIs.profitComparable && rangeKPIs.rangeProfit >= rangeKPIs.prevProfit ? '' : ' dashboard-kpi-delta--down'}`}>
+            {rangeKPIs.profitComparable
+              ? renderDelta(rangeKPIs.profitComparable.current, rangeKPIs.profitComparable.previous)
+              : null}
           </span>
         </Card>
         <Card shadow="sm" className="dashboard-kpi">

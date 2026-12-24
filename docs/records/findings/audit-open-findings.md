@@ -16,6 +16,12 @@
 
 ---
 
+## `DASHBOARD-PREV-PERIOD-MIXED-CURRENCY-01` — CLOSED round 238 (2026-12-24)
+- `DashboardScreen`'s period-over-period delta gated the CURRENT period on single-currency (`multiCurrency = revenueTotals.length > 1`) but summed the PREVIOUS period across every currency (`prevRevenueTotals.reduce(...)`). A USD-only today against a USD+IDR yesterday subtracted a mixed total: USD 100 vs (USD 50 + IDR 500,000) printed "▼ 98.0%" where the truth was "+100% vs $50.00" — and the card even took the `--down` class from that comparison.
+- Fix: `comparableSingleCurrency(current, previous, pick)` in `ui/src/features/analytics/analytics-data.ts` — `null` unless both periods hold at most one currency and (when both are non-empty) the same code; an EMPTY previous period stays comparable with 0 so a genuinely new metric keeps its localized "New" badge. Revenue and Gross Profit deltas now render from that verdict; Orders is untouched (currency-free).
+- Red→green: 5 helper cases (`expected [USD 100] vs [USD 50 + IDR 500000] … to be null`) plus 2 component cases in `DashboardScreen.test.tsx`; the component case was verified RED against the old expression by temporarily restoring it, then restored (patch/restore, file byte-identical after).
+- Full UI suite: 881 files / 13,841 passed / 3 skipped / 1 todo. `tsc`, `eslint` clean.
+
 ## `SPLIT-ROWS-BASE-CURRENCY-LABEL-01` — CLOSED round 237 (2026-12-24)
 - `useTenderMath` parses every split row at `cartCurrency` and computes `splitTotals.remaining` in that unit, but BOTH `SplitTenderRows` instances in `PaymentModal` were rendered with `currency={total.currency}` — the BASE currency. A base-IDR / charge-USD sale showed a row chip reading "IDR" beside dollar amounts, and the Remaining line printed a rupiah figure while `splitComplete` gated on a charge-currency sum. With `$10.00` split two ways, each row read "IDR 5.00" and the leftover printed "Rp 500" where $5.00 remained.
 - Fix: both call sites pass `cartCurrency` (the unit the rows are parsed and the sum is computed in); the prop's doc comment was corrected from `total.currency` to the charge currency.
