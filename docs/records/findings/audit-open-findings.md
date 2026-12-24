@@ -334,7 +334,7 @@ cannot recognise a redelivered merge at all. That is the design work this entry 
 for, not an id change. (The payload-inclusive variant would also have suppressed a genuine
 re-merge of the same pair after both sides moved again.)
 
-### `SYNC-DELETE-NEVER-PROPAGATES-01` — OPEN
+### `SYNC-DELETE-NEVER-PROPAGATES-01` — CLOSED round 217 (`704dbc60d`)
 
 The applier's catch-all rejects unknown actions (`platform/sync/src/queue.rs:637-640`) and
 `is_permanent` dead-letters on the first attempt; nothing produces a delete action in the
@@ -343,6 +343,24 @@ first place (`crates/kasirmu-core/src/db/products_crud.rs:1242` deletes with no 
 stays sellable everywhere else, and a stale `product.created` re-creates it.
 
 ---
+
+FIXED end to end, because every layer was missing: a `ProductDeleted` domain event
+did not exist (`foundation/src/events.rs`), the bridge's `delete_scoped` deleted
+without publishing anything, `InventorySyncEnqueuer` had no arm to enqueue the
+delete, and the pull applier had no `product.deleted` arm to apply one. Now: the
+event exists; `delete_scoped` publishes it; the enqueuer writes
+`product.deleted {sku}`; the applier deletes locally inside its own receipt
+transaction via the new `Store::delete_product_in_tx` (the body of
+`delete_product`, split out because SQLite has no nested `BEGIN`), and treats an
+absent SKU as already satisfied rather than a pull failure. Effect key
+`product:<sku>:delete` dedupes a redelivery.
+
+Pin: `a_remote_product_deletion_removes_the_row_and_tolerates_an_absent_one`
+(row gone; an absent SKU applies without error). Mutation: disabling the arm fails
+it on "the product must be gone on this terminal too". Residual (unchanged and
+deliberately not touched here): a stale `product.created` arriving AFTER the
+delete still re-creates the row — ordering the two actions is the tombstone work
+this entry always deferred.
 
 ## Local API / shared HTTP surface (AUDITED 2026-12-24)
 
