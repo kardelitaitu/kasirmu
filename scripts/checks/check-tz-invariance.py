@@ -136,6 +136,16 @@ TESTS = [
     # redden if either default goes back to reading the device or the UTC day.
     "src/__tests__/ReceivePoModal.test.tsx",
     "src/__tests__/VendorBillsScreen.test.tsx",
+    # Added 2026-12-24 with SALES-HISTORY-DATE-RANGE-UTC-FROM-01 (round 94) and
+    # INVENTORY-TRANSACTION-LOG-DATE-WINDOW-SHIFT-01 (round 95). Both screens filter
+    # a list by a day RANGE typed into two `<input type=date>` controls, and both did
+    # it by turning the day into an instant: `new Date('YYYY-MM-DD')` is UTC midnight,
+    # i.e. 07:00 local in a +07:00 store. Every case pins the instant and stubs the
+    # store zone, then asserts which named rows survive a range that names one store
+    # day -- so a regression to the instant comparison reddens in any zone that is
+    # not +07:00 rather than passing on this machine by coincidence.
+    "src/__tests__/SalesHistoryScreen.test.tsx",
+    "src/__tests__/TransactionLogScreen.test.tsx",
 ]
 
 # Chosen to straddle the date line and both sides of UTC, and to include the

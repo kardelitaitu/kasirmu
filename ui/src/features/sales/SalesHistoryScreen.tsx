@@ -42,6 +42,7 @@ import Tooltip from '@/app/Tooltip';
 import { NoSalesIcon, NotFoundIcon } from '@/components/EmptyStateIllustrations';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from './eodReportRows';
 import { isoToday } from '@/features/analytics/analytics-data';
 import RefundModal from './RefundModal';
 import './SalesHistoryScreen.css';
@@ -121,9 +122,19 @@ interface SwipeableOrderRowProps {
   onView: (id: string) => void;
   onVoid: (sale: SaleListItem) => void;
   cashierName: string;
+  storeTz: string | null;
+  numLocale: string;
 }
 
-function SwipeableOrderRow({ sale, canVoid, onView, onVoid, cashierName }: SwipeableOrderRowProps) {
+function SwipeableOrderRow({
+  sale,
+  canVoid,
+  onView,
+  onVoid,
+  cashierName,
+  storeTz,
+  numLocale,
+}: SwipeableOrderRowProps) {
   const { l10n } = useLocalization();
   const [revealed, setRevealed] = useState(false);
   const swipe = useSwipe({
@@ -181,7 +192,7 @@ function SwipeableOrderRow({ sale, canVoid, onView, onVoid, cashierName }: Swipe
           </Tooltip>
         )}
       </td>
-      <td>{new Date(sale.createdAt).toLocaleString()}</td>
+      <td>{formatStoreTimestamp(sale.createdAt, storeTz, numLocale)}</td>
       <td className="sales-history-cell-total">{formatMoney(sale.total)}</td>
       <td>{sale.lineCount}</td>
       <td>
@@ -322,6 +333,10 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const { sessionToken } = useWorkspace();
   // The store's REP-03 calendar for the export's filename — see the day it names below.
   const storeTz = useStoreTimezone(sessionToken);
+  // Instant formatting follows the active Fluent locale AND the store's zone: a bare
+  // toLocaleString() read the DEVICE zone, so the same sale printed a different wall
+  // clock on every machine that exported it (r95).
+  const numLocale = [...l10n.bundles][0]?.locales?.[0] ?? 'en-US';
   // ── Per-line cost / margin (HPP) for the open sale detail ──
   const [lineMargins, setLineMargins] = useState<SaleLineMarginDto[]>([]);
   // The same three-way split `refundsUnknown` makes above, and the same reason it
@@ -1045,7 +1060,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
         const margins = marginData.ok ? marginData.value : [];
         const context = [
           s.id,
-          new Date(s.createdAt).toLocaleString(),
+          formatStoreTimestamp(s.createdAt, storeTz, numLocale),
           formatMoney(s.total),
           String(s.lineCount),
           s.status,
@@ -1094,7 +1109,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       csvExportExportingRef.current = false;
       setCsvExporting(false);
     }
-  }, [filteredSales, cashierName, l10n, sessionToken, addToast, storeTz]);
+  }, [filteredSales, cashierName, l10n, sessionToken, addToast, storeTz, numLocale]);
 
   // ── Focus trap refs ───────────────────────────────
   const voidPanelRef = useRef<HTMLDivElement>(null);
@@ -1554,6 +1569,8 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                   onView={openDetail}
                   onVoid={handleOpenVoid}
                   cashierName={cashierName(s.userId)}
+                  storeTz={storeTz}
+                  numLocale={numLocale}
                 />
               ))}
 </tbody>
@@ -1887,7 +1904,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                     <Localized id="sales-history-detail-date">
                       <strong><span>Date:</span></strong>
                     </Localized>
-                    {' '}{new Date(detail.createdAt).toLocaleString()}
+                    {' '}{formatStoreTimestamp(detail.createdAt, storeTz, numLocale)}
                   </div>
                   <div>
                     <Localized id="sales-history-detail-status">
@@ -2242,7 +2259,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                     {refunds.map((rf) => (
                       <div key={rf.id} className="sales-history-refund-item">
                         <div className="sales-history-refund-meta">
-                          <span>{new Date(rf.createdAt).toLocaleString()}</span>
+                          <span>{formatStoreTimestamp(rf.createdAt, storeTz, numLocale)}</span>
                           <span className="sales-history-refund-total">{formatMoney(rf.total)}</span>
                         </div>
                         <div className="sales-history-refund-reason">{rf.reason}</div>

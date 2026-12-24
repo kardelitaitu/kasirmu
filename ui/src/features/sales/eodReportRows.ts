@@ -157,3 +157,28 @@ export function closedShiftsOnStoreDay<T extends { status: string; closedAt: str
       new Date(Date.parse(s.closedAt) + offset).toISOString().slice(0, 10) === today,
   );
 }
+
+/**
+ * An instant rendered as the STORE's wall clock ("7/7/2026, 5:00:00 PM").
+ *
+ * The counterpart of `formatStoreDay` for a full timestamp: the sales-history table,
+ * its CSV export and the receipt detail each printed `new Date(ts).toLocaleString()`,
+ * which reads the DEVICE's zone. Two tills exporting the same sale therefore wrote
+ * different cells, and a store at +07:00 exporting from a UTC laptop filed every
+ * row seven hours early -- the same device-calendar class as the day RANGE around
+ * it (r95). Shapes the instant like `storeDayOf` does (shift by the store offset,
+ * then read it on UTC) so the printed wall clock cannot drift from the day it lands
+ * on. An unreadable instant renders as an em dash, the same gap the cashier column
+ * uses, rather than 'Invalid Date' in an exported file.
+ */
+export function formatStoreTimestamp(
+  instant: string | number | Date,
+  storeTz: string | null | undefined,
+  locale: string,
+): string {
+  const ms = typeof instant === 'number' ? instant : new Date(instant).getTime();
+  if (!Number.isFinite(ms)) return '\u2014';
+  const offset = storeOffsetMs(storeTz ?? FALLBACK_STORE_TZ);
+  return new Date(ms + offset).toLocaleString(locale, { timeZone: 'UTC' });
+}
+
