@@ -11694,3 +11694,26 @@ presentation choice on top of A; C (single-currency-per-shift) is a checkout dec
 **Why post-freeze.** DTO shape changes ripple through bridge commands, IPC parity maps, both shells
 and both locales — a feature-shaped change, not a bug fix inside the freeze.
 Index row added (71 rows, 0 unlisted); dead-refs 0.
+
+## Round 179 — the decision queue: eleven rulings, one page (2026-12-24)
+
+**Goal.** The window now has five PROPOSED ADRs and several open findings that all wait on the owner.
+Turn them into one page the owner can rule against, instead of eleven documents and a register search.
+
+**Delivered.** The freeze plan gained §3.6 "Decision queue — the rulings this window still owes": a
+table of eleven rows, each with the one-line ask, the memo (ADR-73…77) or register section, and this
+lane's recommendation. The rulings: split-sale header; reprint honesty; legacy API tokens' meaning on
+the cloud mount; loyalty points' currency; mixed-currency aggregates; the cloud report's day bucket
+(store-local vs UTC); the inert topology step-up PIN (drop it, rely on `TOPOLOGY_WRITE`); the tablet's
+two store databases (one store of record, post-freeze); a corrupt hardware row's read order (row is
+authoritative, named repair notice, never stale file config); menu-engineering cost merging
+(volume-weighted); and the core-size ratchet pause (raised nine times today).
+
+**Weighted for the owner, not for the lane.** Three of the eleven (ratchet pause, cloud day, corrupt
+row) need one sentence each and unblock nothing else; the other eight each have a memo whose wrong
+option is named. Nothing in the queue is blocked on code, which is the point: the window's remaining
+work is decisions, not implementation.
+
+**Measured context kept.** The queue cites the pins that make each ask checkable — e.g. the cloud-day
+divergence has a reproducible PG test; the drawer's 505000 and staff's 512000 are the measured
+numbers; the ratchet's nine raises are in the baseline's own history.
