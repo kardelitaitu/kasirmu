@@ -1591,13 +1591,20 @@ async fn a_status_flip_to_voided_is_refused_with_the_audited_path_named() {
         .to_string();
 
     // Reach the state from which a void would be legal, so the refusal below is the
-    // route's own rule and not an invalid-transition side effect.
-    let r = auth_patch_json(
-        &format!("/api/v1/sales/{sale_id}/status"),
-        &token.token,
-        r#"{"status": "completed"}"#,
-    );
-    assert_eq!(app.clone().oneshot(r).await.unwrap().status(), StatusCode::OK);
+    // route's own rule and not an invalid-transition side effect. A created sale
+    // starts `pending`, so it is walked through the legal transitions first.
+    for status in ["active", "completed"] {
+        let r = auth_patch_json(
+            &format!("/api/v1/sales/{sale_id}/status"),
+            &token.token,
+            &format!(r#"{{"status": "{status}"}}"#),
+        );
+        assert_eq!(
+            app.clone().oneshot(r).await.unwrap().status(),
+            StatusCode::OK,
+            "the fixture must reach completed before the void attempt"
+        );
+    }
 
     let void = auth_patch_json(
         &format!("/api/v1/sales/{sale_id}/status"),
