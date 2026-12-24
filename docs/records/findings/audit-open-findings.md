@@ -16521,6 +16521,29 @@ asserted the store's `5:00:00 PM` at a pinned 10:00Z and got `10:00:00 AM`, and 
 registered in scripts/checks/check-tz-invariance.py, and the census is **PASS: identical result under 5
 host zones -> 667 passed, 0 failed**.
 
+## TERMINAL-HEARTBEAT-DEVICE-CLOCK-01 — the terminals table read heartbeats on the host clock (FIXED 2026-12-24 round 99, this session)
+
+**Defect.** `TerminalManagementScreen.formatDate` rendered `lastSeenAt` and `createdAt` with a bare
+`new Date(iso).toLocaleString(locale, {year, month, day, hour, minute})`. A terminal's last-seen is a
+heartbeat reported INTO the store, and its creation is the store's registration event: on a manager's
+laptop set to another zone the table showed a device "last seen" hours away from the shift it was in,
+while every other surface names the store calendar.
+
+**Fix.** `formatDate` now parses the instant and calls `formatStoreTimestamp(ms, storeTz, locale,
+{year, month, day, hour, minute})`, where `storeTz` is `useStoreTimezone(sessionToken)`. Both cells
+(last-seen and created) pass it.
+
+**Test.** Red first: with the old body restored, `TZ=UTC npx vitest run TerminalManagementScreen.test.tsx`
+→ 1 failed / 22 passed, the failure exactly the new case (expected `Jul 1, 2026, 07:00 PM` for a 12:00Z
+fixture in a +07:00 store, got `Jul 1, 2026, 12:00 PM`). Restored 23/23; suite registered in
+`check-tz-invariance.py` → **PASS under 5 host zones, 717 passed, 0 failed**.
+
+**Remaining deliberate non-fixes in the same class** (so a later sweep starts from the list, not from a
+grep): the KOT print PREVIEW's clock (`RestaurantReceiptsScreen` KOT header, a sample), the restaurant
+test-print date, the settings footer clock and the KDS footer wall clock (the honest device time for a
+clock), the backup FILE's own created instant, the license validity window (an absolute licence term,
+not a store event), and `MenuEngineeringScreen`'s number formatter.
+
 ## GIFT-CARD-DAY-READ-ON-THE-DEVICE-CALENDAR-01 — a date-only card day was parsed as an instant (FIXED 2026-12-24 round 98, this session)
 
 **Defect.** `GiftCardsScreen.formatDate` read every gift-card day with a bare

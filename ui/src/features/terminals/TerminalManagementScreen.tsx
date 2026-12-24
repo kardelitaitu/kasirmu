@@ -24,6 +24,8 @@ import {
 } from '@/api/workspaces';
 import { FEATURES } from '@/hooks/useFeatures';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import { useSubscription } from '@/contexts/SubscriptionContext';
 import { LocaleContext } from '@/i18n/locale-context';
 import { useContext } from 'react';
@@ -136,13 +138,16 @@ const EMPTY_FORM: FormData = {
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
-/** Short readable "last seen" / created timestamp in the active locale.
- *  Uses toLocaleString (not toLocaleDateString) so the hour/minute options
- *  are honored instead of silently ignored. */
-function formatDate(iso: string, locale: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(locale, {
+/** Short readable "last seen" / created timestamp on the STORE's clock.
+ *
+ * A terminal's heartbeat and registration are store events (STORE-EVENT-STAMP class):
+ * a bare toLocaleString() read them on the DEVICE calendar, so a manager on a laptop
+ * set to another zone saw a "last seen" hours off the shift the device was in. The
+ * instant is shifted into the store's zone by `formatStoreTimestamp`. */
+function formatDate(iso: string, locale: string, storeTz: string | null): string {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  return formatStoreTimestamp(ms, storeTz, locale, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -164,6 +169,8 @@ export default function TerminalManagementScreen() {
     caps !== null && caps.maxPosInstances !== null && caps.terminalCount >= caps.maxPosInstances;
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken ?? '';
+  // Terminal heartbeats are store events: print them on the store calendar.
+  const storeTz = useStoreTimezone(sessionToken);
   const { addToast } = useToast();
   // Timestamps follow the active Fluent locale (not the browser default).
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
@@ -695,13 +702,13 @@ export default function TerminalManagementScreen() {
                     )}
                   </td>
                   <td className="terminal-mgmt-cell-last-seen">
-                    {terminal.lastSeenAt ? formatDate(terminal.lastSeenAt, numLocale) : (
+                    {terminal.lastSeenAt ? formatDate(terminal.lastSeenAt, numLocale, storeTz) : (
                       <Localized id="terminal-never">
                         <span>Never</span>
                       </Localized>
                     )}
                   </td>
-                  <td className="terminal-mgmt-cell-created">{formatDate(terminal.createdAt, numLocale)}</td>
+                  <td className="terminal-mgmt-cell-created">{formatDate(terminal.createdAt, numLocale, storeTz)}</td>
                   <td>
                     <div className="terminal-mgmt-cell-actions">
                     <Localized id="terminal-edit-action" attrs={{ "aria-label": true }} vars={{ name: terminal.name }}>

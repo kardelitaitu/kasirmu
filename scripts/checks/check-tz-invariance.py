@@ -166,6 +166,10 @@ TESTS = [
     # as UTC midnight and re-read it on the device calendar, so a host west of UTC
     # printed the day BEFORE. The case pins 'Jun 1, 2026' and would name May 31 instead.
     "src/__tests__/GiftCardsScreen.test.tsx",
+    # Added 2026-12-24 with TERMINAL-HEARTBEAT-DEVICE-CLOCK-01 (round 99): the terminals
+    # table printed last-seen/created with a bare toLocaleString(). The case pins +07:00
+    # and asserts 12:00Z reads as 7:00 PM; it reddens on any host but +07:00 otherwise.
+    "src/__tests__/TerminalManagementScreen.test.tsx",
 ]
 
 # Chosen to straddle the date line and both sides of UTC, and to include the
