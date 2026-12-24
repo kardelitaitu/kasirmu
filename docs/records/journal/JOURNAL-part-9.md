@@ -11197,3 +11197,16 @@ the cheapest way to say "the verification layer at HEAD is healthy" while the ma
 
 **Remaining risks / follow-ups:** the continuous matrix run; the checker battery's greens still do not
 certify the Rust workspace.
+
+## 2026-12-24 — job: the export that filed itself under yesterday
+
+**Problem:** Three download names read the UTC calendar instead of the store's: SalesHistoryScreen.tsx:1063 (sales CSV), AuditLogScreen.tsx:305 (AUD-09 evidence CSV) and :352 (security-events CSV). Under +07:00 all three are a day behind between local midnight and 07:00, so a shift exported at 00:30 — or evidence pulled before the morning — landed dated the day before the events inside it. Rounds 54 and 55 had already removed this reading from the printed report headers and the EOD sheet; these were the last three call sites, and the reason they survived is that no test looked at a filename at all.
+
+**Solution:** All three route through `isoToday(storeTz)` with `useStoreTimezone(sessionToken)` — the same store calendar (REP-03) the report bodies use. Two new cases capture the anchor's `download` under fake timers at an instant where the two calendars disagree (2026-07-07T17:30Z in +07:00 = 2026-07-08). A new walker (ui/src/__tests__/downloadFilenameStoreDay.test.ts) owns the invariant: it resolves both the inline and the helper-variable filename shapes and refuses any UTC calendar construct.
+
+**Commits:** fix(sales) — SalesHistoryScreen + its suite; fix(audit) — AuditLogScreen + its suite; test(ui) — the walker; docs(findings) — these two entries and this journal.
+
+**Test counts:** SalesHistoryScreen suite 62 passed (was 61), AuditLogScreen suite 46 (was 45), walker 3; tsc clean, eslint clean on all four touched files, `verify-scoped-reads.py` → clean for desktop.
+
+**Remaining risks / follow-ups:** The walker reads only the filename expression, so a day computed in a shared helper it cannot resolve by name (e.g. `buildFilename(...)`) escapes it. The purchasing money-display family (PurchaseOrdersScreen.tsx:23-28, PurchaseOrderForm.tsx:359/:374, VendorBillsScreen.tsx:24-25/:178-179) is still carried, as are PO-RECEIVE-PAYABLE-UNATOMIC-01, the ReceivePoModal tablet on-account payable, and the VendorBills double-submit refs.
+
