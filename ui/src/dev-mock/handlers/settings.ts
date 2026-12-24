@@ -202,6 +202,58 @@ export const settingsHandlers: Record<string, MockHandler> = {
 // Settings writes + PG sync (were trailing handlers[...] = ... patches)
 // ═══════════════════════════════════════════════════════════════
 
+// PG sync mock state, shared by the unscoped stubs and their explicit scoped
+// twins (DEV-MOCK-PG-SYNC-NULL-01). `password` is never returned on the read —
+// the Rust UpdatePgSyncSettingsArgs only writes it when provided and the DTO
+// deliberately omits it.
+const mockPgSyncSettings: {
+  enabled: boolean;
+  host: string;
+  port: string;
+  dbname: string;
+  user: string;
+} = {
+  enabled: false,
+  host: '',
+  port: '5432',
+  dbname: '',
+  user: '',
+};
+
+// Mirrors platform/sync/src/pg_daemon.rs PgDaemonStatus (serde camelCase).
+const mockPgStatus = {
+  running: false,
+  lastSyncAt: null as string | null,
+  lastPushed: 0,
+  lastPulled: 0,
+  lastError: null as string | null,
+  pendingCount: 0,
+  deadLetterCount: 0,
+};
+
+// One shared update path for both spellings: a missing field keeps its stored
+// value and `password` is never persisted on the mock (the read must not echo it).
+function applyPgSyncSettingsUpdate(payload: unknown): void {
+  const input = unwrapFlat<{
+    enabled?: boolean;
+    host?: string;
+    port?: string;
+    dbname?: string;
+    user?: string;
+  }>(payload);
+  if (typeof input.enabled === 'boolean') mockPgSyncSettings.enabled = input.enabled;
+  if (typeof input.host === 'string') mockPgSyncSettings.host = input.host;
+  if (typeof input.port === 'string') mockPgSyncSettings.port = input.port;
+  if (typeof input.dbname === 'string') mockPgSyncSettings.dbname = input.dbname;
+  if (typeof input.user === 'string') mockPgSyncSettings.user = input.user;
+}
+
+// `...mockPgStatusCounts` keeps the two count fields out of the object literal
+// spread above the way the Rust serializer always emits them.
+function mockPgStatusCounts(): { pendingCount: number; deadLetterCount: number } {
+  return { pendingCount: mockPgStatus.pendingCount, deadLetterCount: mockPgStatus.deadLetterCount };
+}
+
 export const settingsWriteHandlers: Record<string, MockHandler> = {
   // All three share the one store, so a value written through any spelling is
   // read back by get_setting / get_setting_scoped.
@@ -211,15 +263,41 @@ export const settingsWriteHandlers: Record<string, MockHandler> = {
 
 // PG sync
   'get_sync_plan': () => ({ pushed: 0, pulled: 0, conflicts: 0 }),
-  'get_pg_sync_settings': () => ({
-  enabled: false, host: '', port: '5432', dbname: '', user: '',
-  }),
-  'update_pg_sync_settings': () => true,
-  'pg_sync_status': () => ({
-  running: false, last_error: null, last_sync_at: null,
-  }),
-  'pg_sync_start': () => true,
-  'pg_sync_stop': () => true,
+  'get_pg_sync_settings': () => ({ ...mockPgSyncSettings }),
+  'update_pg_sync_settings': (payload) => {
+    applyPgSyncSettingsUpdate(payload);
+    return true;
+  },
+  'pg_sync_status': () => ({ ...mockPgStatus, ...mockPgStatusCounts() }),
+  'pg_sync_start': () => {
+    mockPgStatus.running = true;
+    return true;
+  },
+  'pg_sync_stop': () => {
+    mockPgStatus.running = false;
+    return true;
+  },
+  // DEV-MOCK-PG-SYNC-NULL-01 (round 16, 2026-12-24). The five scoped PostgreSQL
+  // sync commands (ui/src/api/offline.ts:223-240) had no `_scoped` handler and no
+  // unscoped base for applyScopedAliases to mirror, so each warned "Unhandled
+  // command" and resolved null. SettingsPage.tsx:196 reads `pg_sync_status_scoped`
+  // for the nav's dead-letter badge and the DTO field is camelCase
+  // (`deadLetterCount`), which the old snake_case stub never carried. These share
+  // mockPgSyncSettings / mockPgStatus with the unscoped siblings.
+  'get_pg_sync_settings_scoped': () => ({ ...mockPgSyncSettings }),
+  'update_pg_sync_settings_scoped': (payload) => {
+    applyPgSyncSettingsUpdate(payload);
+    return true;
+  },
+  'pg_sync_status_scoped': () => ({ ...mockPgStatus, ...mockPgStatusCounts() }),
+  'pg_sync_start_scoped': () => {
+    mockPgStatus.running = true;
+    return true;
+  },
+  'pg_sync_stop_scoped': () => {
+    mockPgStatus.running = false;
+    return true;
+  },
 };
 
 // ═══════════════════════════════════════════════════════════════
