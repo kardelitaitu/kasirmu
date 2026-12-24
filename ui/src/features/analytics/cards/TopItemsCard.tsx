@@ -22,7 +22,7 @@ export function TopItemsCard({ q, title, expanded, compare }: { q: AnalyticsQuer
   // in as many words: "Format with THIS code, never the workspace default — that
   // is what previously labelled a USD row as Rp." The workspace's `short` was
   // doing exactly that, understating a USD 50.00 row as "Rp 50" under IDR.
-  const { fmtIn, fmt } = useMoney();
+  const { fmtIn } = useMoney();
   const { data: raw, prev: prevRaw, error } = useCardDataCompare<(TopProductRow | MenuEngineeringRow)[]>('top-items', q, compare ?? false);
   if (error) return <CardError error={error} />;
   if (!raw) return <CardLoading />;
@@ -72,7 +72,7 @@ export function TopItemsCard({ q, title, expanded, compare }: { q: AnalyticsQuer
         {topLabel && <Kpi value={topLabel} label={l10n.getString('analytics-card-top-product')} />}
         <div className="analytics-kpi-actions">
           {delta !== null && <DeltaChip value={delta} compare={compare === true} />}
-          <ExportCsvButton ariaLabel={l10n.getString('analytics-export-top-items-aria')} onClick={() => exportTopItemsCsv(raw, q.from, q.to, fmt, (id) => l10n.getString(id))} />
+          <ExportCsvButton ariaLabel={l10n.getString('analytics-export-top-items-aria')} onClick={() => exportTopItemsCsv(raw, q.from, q.to, fmtIn, (id) => l10n.getString(id))} />
         </div>
       </div>
       {groups.map((group) => (

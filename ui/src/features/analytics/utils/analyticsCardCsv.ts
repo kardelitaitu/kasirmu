@@ -90,7 +90,10 @@ export function exportTopItemsCsv(
   raw: (TopProductRow | MenuEngineeringRow)[],
   from: string,
   to: string,
-  fmt: (minor: number) => string,
+  // Rows are per (product, currency) (REP-06): the code column is not
+  // decoration — without it the file invites summing minor units across
+  // denominations, and a workspace-code formatter mislabels a row's money.
+  fmtIn: (minor: number, currency: string) => string,
   getString: (id: string) => string,
 ) {
   downloadCsv(
@@ -98,12 +101,13 @@ export function exportTopItemsCsv(
     [
       { key: 'name', label: getString('analytics-export-col-name') },
       { key: 'sku', label: getString('analytics-export-col-sku') },
+      { key: 'currency', label: getString('analytics-export-col-currency') },
       { key: 'units', label: getString('analytics-export-col-units') },
       { key: 'revenue', label: getString('analytics-export-col-revenue') },
     ],
     raw.map((r) => ('total_qty' in r
-      ? { name: r.name, sku: r.sku, units: String(r.total_qty), revenue: fmt(r.total_minor) }
-      : { name: r.name, sku: r.sku, units: String(r.total_volume), revenue: fmt(r.total_revenue_minor) })),
+      ? { name: r.name, sku: r.sku, currency: r.currency, units: String(r.total_qty), revenue: fmtIn(r.total_minor, r.currency) }
+      : { name: r.name, sku: r.sku, currency: r.currency, units: String(r.total_volume), revenue: fmtIn(r.total_revenue_minor, r.currency) })),
   );
 }
 
@@ -293,7 +297,9 @@ export function exportLowStockCsv(
   alerts: LowStockAlert[],
   from: string,
   to: string,
-  fmt: (minor: number) => string,
+  // Each alert carries its product's own currency, so the restock cost is
+  // priced and labelled per row.
+  fmtIn: (minor: number, currency: string) => string,
   getString: (id: string) => string,
 ) {
   downloadCsv(
@@ -301,6 +307,7 @@ export function exportLowStockCsv(
     [
       { key: 'name', label: getString('analytics-export-col-name') },
       { key: 'sku', label: getString('analytics-export-col-sku') },
+      { key: 'currency', label: getString('analytics-export-col-currency') },
       { key: 'stock', label: getString('analytics-export-col-stock') },
       { key: 'reorder', label: getString('analytics-export-col-reorder') },
       { key: 'cost', label: getString('analytics-export-col-restock-cost') },
@@ -310,9 +317,10 @@ export function exportLowStockCsv(
       return {
         name: a.name,
         sku: a.sku,
+        currency: a.currency,
         stock: String(a.current_qty),
         reorder: String(reorder),
-        cost: fmt(reorder * a.cost_minor),
+        cost: fmtIn(reorder * a.cost_minor, a.currency),
       };
     }),
   );

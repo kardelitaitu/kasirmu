@@ -16,7 +16,10 @@ import { useMoney } from './shared/useMoney';
 
 export function LowStockCard({ q, title, expanded }: { q: AnalyticsQuery; title: string; expanded?: boolean | undefined }) {
   const { l10n } = useLocalization();
-  const { fmt } = useMoney();
+  // `fmtIn` — each alert carries its product's own currency, so a restock
+  // figure must be priced in that code; the workspace `fmt` summed minor units
+  // across denominations and then labelled the total with one of them.
+  const { fmtIn } = useMoney();
   // Low-stock alerts are a live inventory snapshot with no time-bounded
   // history, so a period-over-period baseline would diff the snapshot
   // against itself (a spurious 0.0% chip). Load through the plain
@@ -29,21 +32,32 @@ export function LowStockCard({ q, title, expanded }: { q: AnalyticsQuery; title:
     name: a.name,
     stock: a.current_qty,
     reorder: Math.max(0, a.threshold - a.current_qty),
-    cost: a.cost_minor,
   }));
-  const restockCost = rows.reduce((s, r) => s + r.reorder * r.cost, 0);
+  // One restock figure per currency, joined for display. Summing the products'
+  // minor units across codes produced a number that exists in no denomination
+  // (and a USD store read its restock cost in rupiah).
+  const restockByCurrency = (() => {
+    const byCurrency = new Map<string, number>();
+    for (const a of alerts) {
+      const reorder = Math.max(0, a.threshold - a.current_qty);
+      byCurrency.set(a.currency, (byCurrency.get(a.currency) ?? 0) + reorder * a.cost_minor);
+    }
+    return Array.from(byCurrency.entries())
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([code, minor]) => fmtIn(minor, code));
+  })();
   const criticalCount = rows.filter((r) => r.stock <= CRITICAL_STOCK_LEVEL).length;
   // Collapsed cards cap the alert list; expanding reveals every alert.
   const shown = expanded ? rows : rows.slice(0, 5);
   return (
     <Visual>
       <div className="analytics-kpi-tiles">
-        <Kpi value={fmt(restockCost)} label={l10n.getString('analytics-card-low-stock-restock')} tone="bad" />
+        <Kpi value={restockByCurrency.join(' · ')} label={l10n.getString('analytics-card-low-stock-restock')} tone="bad" />
         <Kpi value={String(rows.length)} label={l10n.getString('analytics-card-low-stock-items')} />
         <Kpi value={String(criticalCount)} label={l10n.getString('analytics-card-low-stock-critical')} tone="bad" />
       </div>
       <div className="analytics-kpi-actions analytics-card-insight">
-        <ExportCsvButton ariaLabel={l10n.getString('analytics-export-low-stock-aria')} onClick={() => exportLowStockCsv(alerts, q.from, q.to, fmt, (id) => l10n.getString(id))} />
+        <ExportCsvButton ariaLabel={l10n.getString('analytics-export-low-stock-aria')} onClick={() => exportLowStockCsv(alerts, q.from, q.to, fmtIn, (id) => l10n.getString(id))} />
       </div>
       <ul className="analytics-alert-list" aria-label={title}>
         {shown.map((r, i) => {
