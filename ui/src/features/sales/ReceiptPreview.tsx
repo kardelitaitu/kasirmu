@@ -155,6 +155,18 @@ export default function ReceiptPreview({
               {formatMoney(dtoToMoney(receipt.subtotal))}
             </span>
           </div>
+          {receipt.discount && receipt.discount.minorUnits > 0 && (
+            <div className="receipt-preview-total-line">
+              <span className="receipt-preview-total-label">
+                {l10n.getString('receipt-preview-discount', null, 'DISCOUNT:')}
+              </span>
+              <span className="receipt-preview-total-value">
+                {/* Negative on the page because that is how it acts on the total:
+                    100 000 - 10 000 = 90 000 has to be readable without arithmetic. */}
+                {`-${formatMoney(dtoToMoney(receipt.discount))}`}
+              </span>
+            </div>
+          )}
           {receipt.tax && (
             <div className="receipt-preview-total-line">
               <span className="receipt-preview-total-label">

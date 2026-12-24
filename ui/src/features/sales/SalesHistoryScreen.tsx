@@ -24,6 +24,7 @@ import { getSaleLineMarginsScoped, type SaleLineMarginDto } from '@/api/reports'
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { formatMoney } from '@/types/domain';
 import { buildCsv } from '@/features/reports/csv';
+import { readBackDiscountMinor } from './payment/completedSale';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import { Badge } from '@/components/Badge';
@@ -673,6 +674,11 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const handleReprint = useCallback(async () => {
     if (!detail) return;
     setPrinting(true);
+    // RECEIPT-DISCOUNT-ROW-ABSENT-01: a reprint is the same customer document as the
+    // original, so it must reconcile the same way. `detail.subtotal` is the pre-discount
+    // sum, so without this row a reprint of a discounted sale printed SUBTOTAL above a
+    // smaller TOTAL with the difference unexplained.
+    const reprintDiscountMinor = readBackDiscountMinor(detail, detail.total.minor_units);
     try {
       await printSalesReceipt(sessionToken!, {
         date: detail.createdAt,
@@ -695,6 +701,9 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
         subtotal: { minorUnits: detail.subtotal?.minor_units ?? detail.total.minor_units, currency: detail.total.currency },
         ...((detail.taxTotal?.minor_units ?? 0) > 0
           ? { tax: { minorUnits: detail.taxTotal!.minor_units, currency: detail.total.currency } }
+          : {}),
+        ...(reprintDiscountMinor > 0
+          ? { discount: { minorUnits: reprintDiscountMinor, currency: detail.total.currency } }
           : {}),
         total: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
         payments: [

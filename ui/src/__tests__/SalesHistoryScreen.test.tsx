@@ -75,6 +75,7 @@ import {
   getSale,
   listSalesScoped,
   getSaleScoped,
+  printSalesReceipt,
   listRefundsScoped,
   stampFakturPajakScoped,
   createFakturPenggantiScoped,
@@ -94,6 +95,7 @@ const mockListSales = listSales as ReturnType<typeof vi.fn>;
 const mockGetSale = getSale as ReturnType<typeof vi.fn>;
 const mockListSalesScoped = listSalesScoped as ReturnType<typeof vi.fn>;
 const mockGetSaleScoped = getSaleScoped as ReturnType<typeof vi.fn>;
+const mockPrintSalesReceipt = printSalesReceipt as ReturnType<typeof vi.fn>;
 const mockListRefunds = listRefundsScoped as ReturnType<typeof vi.fn>;
 const mockStampFakturPajakScoped = stampFakturPajakScoped as ReturnType<typeof vi.fn>;
 const mockVoidSale = voidSaleScoped as ReturnType<typeof vi.fn>;
@@ -1351,10 +1353,10 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
   // refused for a reason the operator cannot see on screen.
 
   /** Open the detail modal for the first sample sale. */
-  async function openFirstSaleDetail() {
+  async function openFirstSaleDetail(detail: typeof sampleDetail = sampleDetail) {
     const user = userEvent.setup();
     mockListSalesScoped.mockResolvedValue({ sales: [sampleSales[0]!], salesHistoryCapped: false });
-    mockGetSaleScoped.mockResolvedValue(sampleDetail);
+    mockGetSaleScoped.mockResolvedValue(detail);
     renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
 
     await waitFor(() => {
@@ -1389,6 +1391,36 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
     expect(screen.getByRole('button', { name: /reprint/i })).toBeInTheDocument();
   });
 
+  it('reprints the discount instead of printing SUBTOTAL above a smaller TOTAL', async () => {
+    // RECEIPT-DISCOUNT-ROW-ABSENT-01. A reprint is the same customer document as the
+    // original, and it was rebuilt from a read-back whose `subtotal` is the sum BEFORE
+    // any discount (foundation/src/sales.rs:121-123). Printing 100 000 above 90 000
+    // without the 10 000 in between is a receipt that does not add up.
+    const discounted = {
+      ...sampleDetail,
+      subtotal: { minor_units: 100000, currency: 'IDR' },
+      total: { minor_units: 90000, currency: 'IDR' },
+      discountPercent: 10,
+      discountLabel: 'Staff 10%',
+      tipMinor: 0,
+      serviceChargeMinor: 0,
+    };
+    mockPrintSalesReceipt.mockResolvedValue({ printed: true });
+    mockListRefunds.mockResolvedValue([]);
+    await openFirstSaleDetail(discounted);
+
+    fireEvent.click(screen.getByRole('button', { name: /reprint/i }));
+
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalled());
+    const args = mockPrintSalesReceipt.mock.calls[0]![1] as {
+      subtotal: { minorUnits: number };
+      total: { minorUnits: number };
+      discount?: { minorUnits: number };
+    };
+    expect(args.subtotal.minorUnits).toBe(100000);
+    expect(args.total.minorUnits).toBe(90000);
+    expect(args.discount).toEqual({ minorUnits: 10000, currency: 'IDR' });
+  });
   it('does not offer a refund once every unit has been refunded', async () => {
     // REFUND-ACTION-ALWAYS-OFFERED-01: the action was gated only on the refund read
     // having answered, so a sale refunded in full still offered "Refund" and the

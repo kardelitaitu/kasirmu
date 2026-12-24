@@ -1028,6 +1028,14 @@ export interface PrintSalesReceiptArgs {
   receiptNumber: string;
   items: LineItemDto[];
   subtotal: MoneyDto;
+  /**
+   * Total taken off the sale (percent discount, promotions, loyalty) when the sale
+   * carried one. Printed as its own DISCOUNT line: SUBTOTAL must reconcile with
+   * TOTAL on the customer's paper, and before this field existed a discounted sale
+   * printed SUBTOTAL 100 000 / TOTAL 90 000 with nothing in between
+   * (RECEIPT-DISCOUNT-ROW-ABSENT-01).
+   */
+  discount?: MoneyDto | undefined;
   tax?: MoneyDto;
   total: MoneyDto;
   payments: PaymentDto[];

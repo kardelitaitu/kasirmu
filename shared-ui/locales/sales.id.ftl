@@ -1052,6 +1052,7 @@ receipt-preview-col-qty = Jum
 receipt-preview-col-price = Harga
 receipt-preview-col-total = Total
 receipt-preview-subtotal = SUBTOTAL:
+receipt-preview-discount = DISKON:
 receipt-preview-tax = PAJAK:
 receipt-preview-total = TOTAL:
 receipt-preview-change = KEMBALIAN:

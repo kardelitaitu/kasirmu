@@ -1137,6 +1137,7 @@ receipt-preview-col-qty = Qty
 receipt-preview-col-price = Price
 receipt-preview-col-total = Total
 receipt-preview-subtotal = SUBTOTAL:
+receipt-preview-discount = DISCOUNT:
 receipt-preview-tax = TAX:
 receipt-preview-total = TOTAL:
 receipt-preview-change = CHANGE:
