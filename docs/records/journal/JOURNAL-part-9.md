@@ -11819,3 +11819,20 @@ again (28 passed in isolation). `lint` and `typecheck` remain clean.
 **Significance.** This is the first UI-suite run today with no failures. The shell-side walks had been
 green while this suite was red, so the suite is the surface that grades feature comments and mock
 surfaces — the two things the static walks do not see.
+
+## Round 191 — the receipt E2E failure does not reproduce on fresh images (2026-12-24)
+
+**Measured.** Last full E2E attempt ended 3 flaky / 1 failed, the failure on a receipt-printing
+spec. Today the targeted re-run tells the two apart: the first invocation was refused by the stale-image
+guard (`e2e-license-server` and `e2e-cloud-server` predated their build contexts, 10:39/10:46); after
+`npm run e2e -- --build e2e/restaurant-receipts-diagnostics.spec.ts` the spec ran **4 passed / 0 failed**
+(desktop + tablet, 10 s), and `restaurant-receipts-diagnostics-more.spec.ts` then hit the guard again
+(the rebuild itself re-arms the staleness stamp), so further spec runs need a rebuild each time on a
+tree this busy.
+
+**Read.** The receipt-print failure is not a reproducible defect: it was either a stale binary (the
+guard's whole point) or one of the three flakes. What is worth pinning is the guard's behaviour, which
+this round measured — refusing to run is correct, and a green spec on fresh images is the evidence.
+
+**Left open.** The three flakes are unnamed; only the failure symptom (receipt printing) was recorded.
+Naming them needs a full `npm run e2e -- --build` run (672 tests) at a quiet moment.
