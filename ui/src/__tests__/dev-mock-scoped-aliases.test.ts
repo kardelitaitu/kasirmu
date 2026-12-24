@@ -204,6 +204,60 @@ const PG_SYNC_CMDS: Array<[string, Record<string, unknown>]> = [
   ['pg_sync_stop_scoped', {}],
 ];
 
+// DEV-MOCK-STOCK-COUNT-NULL-01 (round 18, 2026-12-24). The physical-count workflow
+// (ui/src/api/inventoryCounts.ts) is driven entirely by `_scoped` commands that had
+// no dev-mock handler. The count commands now share module state and enforce the
+// editable-status guards like the Rust store, so the presence pins hand each one a
+// count/line that exists (create -> line -> counted -> complete).
+const STOCK_COUNT_SCOPED = [
+  'create_stock_count_scoped',
+  'get_stock_count_scoped',
+  'list_stock_counts_scoped',
+  'get_count_lines_scoped',
+  'add_count_line_scoped',
+  'update_count_line_scoped',
+  'remove_count_line_scoped',
+  'complete_stock_count_scoped',
+  'update_stock_count_status_scoped',
+];
+
+// The pins run in file order; the line/status ones need a real count (and for the
+// count guard a draft one), so the workflow case below leaves `count-1` and a line.
+async function stockCountPinArgs(cmd: string): Promise<Record<string, unknown>> {
+  if (cmd === 'create_stock_count_scoped') {
+    return { args: { countType: 'full', notes: '' } };
+  }
+  const needsEditable =
+    cmd === 'add_count_line_scoped' ||
+    cmd === 'update_count_line_scoped' ||
+    cmd === 'remove_count_line_scoped' ||
+    cmd === 'complete_stock_count_scoped' ||
+    cmd === 'update_stock_count_status_scoped';
+  if (needsEditable) {
+    // The workflow case earlier completed count-1, so make a fresh draft count and
+    // (for the line commands) a line inside it.
+    const created = await invoke<{ id: string }>('create_stock_count_scoped', {
+      sessionToken: 'tok',
+      args: { countType: 'full', notes: '' },
+    });
+    const line = await invoke<{ id: string }>('add_count_line_scoped', {
+      sessionToken: 'tok',
+      args: { countId: created.id, sku: 'PIN', productName: 'Pin', expectedQty: 1 },
+    });
+    if (cmd === 'update_stock_count_status_scoped') {
+      return { id: created.id, status: 'in_progress' };
+    }
+    if (cmd === 'complete_stock_count_scoped') {
+      return { args: { countId: created.id } };
+    }
+    return { args: { lineId: line.id, countId: created.id, sku: 'PIN', productName: 'Pin', expectedQty: 1, countedQty: 1, notes: '' } };
+  }
+  if (cmd === 'get_stock_count_scoped' || cmd === 'get_count_lines_scoped') {
+    return { id: 'count-1', args: { countId: 'count-1' } };
+  }
+  return {};
+}
+
 async function resolvesToData(cmd: string, args: Record<string, unknown> = {}) {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -249,7 +303,7 @@ describe('dev-mock scoped command aliasing', () => {
     expect(unhandled).toBe(true);
   });
 
-  it.each(FORMERLY_CURATED)(
+  it.each(FORMERLY_CURATED.filter((c) => !STOCK_COUNT_SCOPED.includes(c as never)))(
     'general rule covers formerly-curated %s',
     async (cmd) => {
       // Only "a handler was found" is asserted. Several of these bases legitimately
@@ -257,6 +311,11 @@ describe('dev-mock scoped command aliasing', () => {
       // `() => null` in the mock -- so asserting data would conflate "aliased" with
       // "returns something", and the rule guarantees only the first. That mistake made
       // six of these thirty-four fail on the first run, against unmodified code.
+      //
+      // STOCK_COUNT_SCOPED is excluded because its stock-count commands now have real
+      // handlers that validate (as the Rust store does): a bare `{sessionToken}` call
+      // throws `stock count not found` for the line/status commands, which is not an
+      // unhandled-command warn. Their presence is pinned by the explicit it.each below.
       const { unhandled } = await resolvesToData(cmd);
       expect(unhandled).toBe(false);
     },
@@ -592,6 +651,74 @@ describe('dev-mock scoped command aliasing', () => {
     expect(afterDelete.some((c) => c.id === created.id)).toBe(false);
   });
 });
+
+  it('stock count workflow: create, add line, count, complete and adjust', async () => {
+    const created = await invoke<{ id: string; count_number: string; status: string; count_type: string }>(
+      'create_stock_count_scoped',
+      { sessionToken: 'tok', args: { countType: 'full', notes: 'year end' } },
+    );
+    expect(created.count_type).toBe('full');
+    expect(created.status).toBe('draft');
+
+    const listed = await invoke<Array<{ id: string }>>('list_stock_counts_scoped', { sessionToken: 'tok' });
+    expect(listed.some((c) => c.id === created.id)).toBe(true);
+
+    await invoke('update_stock_count_status_scoped', { sessionToken: 'tok', id: created.id, status: 'in_progress' });
+
+    const line = await invoke<{ id: string; difference: number; counted_qty: number | null }>(
+      'add_count_line_scoped',
+      { sessionToken: 'tok', args: { countId: created.id, sku: 'SKU-1', productName: 'Product One', expectedQty: 10 } },
+    );
+    expect(line.counted_qty).toBeNull();
+    await invoke('update_count_line_scoped', { sessionToken: 'tok', args: { lineId: line.id, countedQty: 7, notes: '' } });
+
+    const lines = await invoke<Array<{ id: string; difference: number }>>('get_count_lines_scoped', { sessionToken: 'tok', countId: created.id });
+    expect(lines.find((l) => l.id === line.id)?.difference).toBe(-3);
+
+    const adjustments = await invoke<Array<{ count_id: string | null; previous_qty: number; adjusted_qty: number }>>(
+      'complete_stock_count_scoped',
+      { sessionToken: 'tok', args: { countId: created.id } },
+    );
+    expect(adjustments).toHaveLength(1);
+    expect(adjustments[0]?.count_id).toBe(created.id);
+    expect(adjustments[0]?.previous_qty).toBe(10);
+    expect(adjustments[0]?.adjusted_qty).toBe(7);
+
+    const after = await invoke<{ status: string; completed_at: string | null } | null>(
+      'get_stock_count_scoped',
+      { sessionToken: 'tok', id: created.id },
+    );
+    expect(after?.status).toBe('completed');
+    expect(after?.completed_at).not.toBeNull();
+
+    // A completed count is no longer editable, as the Rust store refuses.
+    await expect(
+      invoke('update_stock_count_status_scoped', { sessionToken: 'tok', id: created.id, status: 'cancelled' }),
+    ).rejects.toThrow('stock count is no longer editable');
+  });
+
+  it('stock count completion: an uncounted line produces no adjustment', async () => {
+    const created = await invoke<{ id: string }>('create_stock_count_scoped', {
+      sessionToken: 'tok',
+      args: { countType: 'spot', notes: '' },
+    });
+    await invoke('add_count_line_scoped', {
+      sessionToken: 'tok',
+      args: { countId: created.id, sku: 'SKU-2', productName: 'Product Two', expectedQty: 5 },
+    });
+    const adjustments = await invoke<unknown[]>('complete_stock_count_scoped', {
+      sessionToken: 'tok',
+      args: { countId: created.id },
+    });
+    expect(adjustments).toEqual([]);
+  });
+
+  it.each(STOCK_COUNT_SCOPED)('stock count %s has an explicit handler, not a fall-through null', async (cmd) => {
+    // Create a fresh editable count for the line/complete pins so the validating
+    // handlers resolve instead of throwing on a missing id.
+    const { unhandled } = await resolvesToData(cmd, await stockCountPinArgs(cmd));
+    expect(unhandled).toBe(false);
+  });
 
 // ── Registry integrity over the REAL registry (moved-set review) ───────────
 //
