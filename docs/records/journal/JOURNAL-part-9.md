@@ -13284,3 +13284,15 @@ certificate therefore needs one quiet tree, not more repairs — with this round
 **Test counts:** 2 new cases in `GiftCardsSearchRace.test.tsx`, 28 across the two gift-card suites; both were red first (`expected <div …> to be null`, and the failure banner rendered over the loaded list); tsc/eslint/scoped-reads/parity clean.
 
 **Remaining risks / follow-ups:** census found five other screens with a search-driven list read and no sequence guard (inventory adjustment, topology, suppliers, sales history, feature toggles); each needs its own Red. The census is a heuristic and can miss other guard idioms.
+
+## 2026-12-24 — job: the sales-history date range that started the day seven hours late
+
+**Problem:** the history's date range compared instants. Its lower bound came from `new Date('YYYY-MM-DD')`, which is UTC midnight, while the upper bound was pushed to the local end of day — so in a +07:00 store a range naming 2026-07-08 excluded everything rung between midnight and 07:00. A manager looking for an early-morning sale could not find it, and the screen reported fewer sales than the day had.
+
+**Solution:** compare store days, not instants: `storeDayOf(createdAt, storeTz)` against the two YYYY-MM-DD bounds, with storeTz in the memo deps. Both bounds are now the same kind of value as the picker.
+
+**Commits:** 27d228f01 fix(sales).
+
+**Test counts:** 65 in SalesHistoryScreen.test.tsx, red first (`expected 1 to be 2`); tz-invariance 510 identical under 5 host zones; tsc/eslint/scoped-reads clean.
+
+**Remaining risks / follow-ups:** census found no other instant-compared date filter in production UI code (KdsCompletedView's pair is a duration label). The new case is only meaningful when the file runs whole: under -t the renders come up empty — a pre-existing harness trait of that file.
