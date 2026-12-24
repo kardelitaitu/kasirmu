@@ -12597,3 +12597,16 @@ question is not a code question, and the ruling is still owed.
 **Method note.** The correction came from reading the *test* the door ships with, not the door's prose:
 the test is the closest thing to a wire capture this repo has, and it contradicted the entry. Same shape
 as the AOV retraction — a claim about intent where an executed artifact was available.
+
+## Round 220 — the whole core suite green after the marker fix (2026-12-24)
+
+`cargo test -p kasirmu-core --lib`: **4037 passed / 0 failed / 1 ignored** (171.85 s), after
+`fix(sales): validate a split sale's rails, not its header marker`. That is the regression gate the
+single-condition change needed: the rail re-validation is on the single settlement door every core
+caller shares, and the suite exercises shifts' cash leg of a split tender, split outbox rows,
+overflowing split sums, and the split-settlement estimate lane — all green.
+
+**State.** §3.6a closed/retracted; `MOBILE-SPLIT-TENDER-MARKER-01` reframed to stored-history + ruling;
+§3.6's eleven ADR decisions still owner-pending; the continuous `scripts/check.sh` 1–246 run remains
+owed to a quiet tree (the checkout change is inside `cargo` territory, where step 60 would catch it —
+the scoped suite above is this round's narrower proof).
