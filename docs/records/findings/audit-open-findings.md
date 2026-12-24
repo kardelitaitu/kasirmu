@@ -5708,6 +5708,21 @@ pre-existing ones, bounded in the round-16 entry above.
 
 **Why this is recorded rather than fixed.** The mode's contract is "round half away from zero" and its implementation meets that contract on its stated domain and quietly does not on the other one. Two options were considered and both rejected as out of a round's remit: (a) `debug_assert!(numerator >= 0)`, which converts a documented bound into a panic on a future negative caller without answering what that caller should get; (b) a sign-symmetric implementation, which is a behaviour change to a money-rounding function for a domain the code does not produce. The observation is filed so the next lane to hit `divide` with a negative amount — a refund reversal, a credit-note netting, any future negative tax base — finds the analysis already written and decides once.
 
+**REACHABILITY MEASURED 2026-12-24 (round 156): no producer exists, so this stays a documented
+domain bound rather than an open defect.** `RoundingMode::divide` has exactly ONE non-test caller in
+the tree — `compute_line_tax` (`crates/kasirmu-core/src/db/sales.rs:786-816`), reached from
+`compute_sale_tax`/`compute_sale_tax_for_location` and the cart-tax inputs — and its numerator is
+`base_minor * rate_bps` where `base_minor` is a SALE LINE TOTAL. Every door that can write a line
+refuses a negative one: `validate_sale_money` (`crates/kasirmu-core/src/db/sales_crud.rs:29-70`)
+rejects `line_total < 0`, `tax_amount < 0`, `total < 0` and `subtotal < 0`, and both legacy write
+doors call it (`:393` `create_sale_for_tenant`, `:433` `create_sale_in_tx`, the one the CLI import
+and the bridge import use); the cloud API door answers 400 for the same class
+(`SALE-LINE-NEGATIVE-TOTAL`); round 29's `validate_sale_charges` covers tip/service/discount. No
+refund, credit-note or netting path calls `divide` at all — refunds book `refunds.total_minor` and
+net it at report level, they never re-divide a tax base. So a negative dividend cannot be produced
+by any code path today; if one is ever introduced, the fix belongs with that caller (the entry's own
+(a)/(b) options stand), and the observation stays filed so that caller does not re-derive this.
+
 **The misreading this entry corrects, because it will otherwise be re-reported.** The area-6 harvest claimed the exact-division branch "returns the wrong sign (`divide(-4,2) → -1`, while the comment says `-2`)". The code returns `-2`; the comment says the *formula* would return `-1`. **The branch was read as the bug and the comment as the truth, when the comment explains the branch.** Reading a code comment as a claim about the output — rather than as a claim about the path not taken — inverts the defect. This is the register's own "trace the claim to the reader" rule applied to prose.
 
 ## MISC-AREASWEEP-CENSUS — the whole-repo sweep frontier, measured 2026-12-10 (`OBSERVATION`, filed 2026-12-10 round 16)
