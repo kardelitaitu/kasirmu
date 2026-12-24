@@ -10598,3 +10598,47 @@ History rendered "Subtotal: 0" for every seeded sale. Both INSERTs now bind
 `seed_retail_sales_carry_a_subtotal_matching_their_total`,
 `seed_restaurant_sales_carry_a_subtotal_matching_their_total`; CLI `--lib` 278
 passed; binary probe: zero rows where `subtotal_minor<>total_minor`.
+
+## 2026-12-24 — job: the tablet's Vendor Bills screen promised bills it never wrote
+
+**Problem:** `VENDOR-BILLS-TABLET-WRITE-01`. Payables is desktop-only — the tablet
+registers none of the five payables commands (`scripts/ipc-parity-allowlist.json`,
+tablet section) — yet `features/index.ts:141` is reached from `main.mobile.tsx:16`
+and neither `purchasing/register.tsx:30-38` nor the nav registry filters on the
+shell. On a tablet the screen mounted, skipped the list read
+(`VendorBillsScreen.tsx:86-89`) so the debt stats honestly read 0 over an empty
+table, and still offered "+ Add Vendor Bill". `handleCreateBill` skipped the IPC
+under `if (!isTabletShell())` (:208), toasted "Vendor bill recorded successfully"
+(:218) and closed the modal (:219). The user watched a bill succeed that does not
+exist, with no error. The payment (:155-163) and write-off (:180-183) handlers have
+the same skipped-call-then-success shape; they were unreachable only because the
+list never loads.
+
+**Solution:** Withdraw the screen on that shell, mirroring round 154's
+`TopologyTabletNotice` (`TopologyScreen.tsx:65`): the default export became a
+hook-free wrapper returning `VendorBillsTabletNotice` for `isTabletShell()` and
+otherwise mounting `VendorBillsScreenContent` (the old body, renamed). The notice
+is `data-testid="vendor-bills-tablet-unavailable"` with two new keys in both
+bundles (`vendor-bills-tablet-unavailable-title` / `-body`) and a small CSS block.
+Nothing the wrapper renders can call a payables or suppliers command: the component
+that owns them never mounts.
+
+**Commits:** 68021be76 — `fix(purchasing): stop the tablet reporting vendor bills it
+never creates` (5 files, +144: screen + CSS + EN/ID bundles + the test file).
+
+**Test counts:** Red first, 2 failed / 5 passed of 7 in
+`ui/src/__tests__/VendorBillsScreen.test.tsx` — the second red received the literal
+toast "Vendor bill recorded successfully" while `createPayableScoped` had zero
+calls, i.e. the lie itself, not a shape opinion. Green: 7 passed. `npm run
+typecheck` clean; eslint clean on both files;
+`python3.12 scripts/verify/verify-scoped-reads.py` → clean for desktop (694
+production files graded, 19 guard-window call sites cleared).
+
+**Remaining risks / follow-ups:** `ReceivePoModal.tsx:77-88` skips the on-account
+payable on the tablet and still reports the receipt as succeeded — the same class,
+one screen over, unproven this round. The three `isTabletShell()` branches left in
+the content are now dead on the tablet and kept as defence in depth. A double-submit
+ref guard (the `KasbonSettlementModal` pattern) is still absent from all three
+money handlers, but the create path it would protect is unreachable behind the
+notice and the other two cannot be reached while the list does not load, so that
+remains a latent item rather than a finding.

@@ -14439,3 +14439,48 @@ tax/discount, so subtotal is the sum of the lines). Pins in
 CLI `--lib` 278 passed; clippy clean; seeded binary probe:
 `select count(*) from sales where subtotal_minor<>total_minor` = 0 and every
 `sale list --format json` row has `subtotal == total`.
+
+## VENDOR-BILLS-TABLET-WRITE-01 — the tablet reported "Vendor bill recorded successfully" for a bill it never sent (FIXED 2026-12-24 round 51, UI lane)
+
+**Defect.** Payables is a desktop-only command module — `apps/mobile-tauri` registers
+none of the five names (the tablet section of `scripts/ipc-parity-allowlist.json`
+lists `create_payable_scoped`, `list_payables_scoped`,
+`record_payable_payment_scoped`, `write_off_payable_scoped`,
+`get_ap_aging_report_scoped`) — but the screen is registered on every shell:
+`ui/src/features/index.ts:141` is reached from `ui/src/main.mobile.tsx:16`, and
+nothing between `ui/src/features/purchasing/register.tsx:30-38` and the nav
+registry filters by `isTabletShell()`. So on a tablet `VendorBillsScreen` mounted,
+skipped the payables read (`VendorBillsScreen.tsx:86-89`, so the stats read 0
+outstanding over an empty table) and still rendered the header's "+ Add Vendor
+Bill". `handleCreateBill` skipped the IPC under `if (!isTabletShell())`
+(`:208`), then toasted "Vendor bill recorded successfully" (`:218`) and closed
+the modal (`:219`): the operator watched a bill succeed that was never written,
+with no error naming the shell. The payment (`:155-163`) and write-off
+(`:180-183`) handlers carry the same skipped-call-then-success shape; they were
+unreachable only because the list above them never loads.
+
+**Fix.** Route-level withdrawal in the shape round 154 recorded for
+`TopologyTabletNotice` (`ui/src/features/locations/TopologyScreen.tsx:65`): the
+default export is now a hook-free wrapper that returns
+`VendorBillsTabletNotice` when `isTabletShell()` and otherwise mounts the
+renamed `VendorBillsScreenContent`. No payables or suppliers call can fire on a
+tablet, because the component that owns them never runs. The notice carries
+`data-testid="vendor-bills-tablet-unavailable"` and two new bundle keys
+(`vendor-bills-tablet-unavailable-title/-body`, EN + ID).
+
+**Tests.** Red first in `ui/src/__tests__/VendorBillsScreen.test.tsx` (a
+`vi.hoisted` shell flag mocks `isTabletShell`):
+`withdraws the screen rather than offer a bill it cannot create` and
+`never reports a recorded bill, even if the old affordance is driven`. Before the
+fix both failed — the second received the literal toast
+"Vendor bill recorded successfully" while `createPayableScoped` had zero calls,
+which is the defect itself. After: 7 passed. `npm run typecheck` clean, eslint
+clean on both files, `python3.12 scripts/verify/verify-scoped-reads.py` clean for
+desktop (694 production files, 19 guard-window call sites cleared). Commit
+68021be76.
+
+**Follow-ups.** (1) `ReceivePoModal.tsx:77-88` skips the on-account payable on the
+tablet and still reports the receipt as succeeded — the debt record is lost with no
+notice; unproven this round, same class. (2) The withdrawal makes the three
+`isTabletShell()` branches in the content dead on that shell; they are left as
+defence in depth.
