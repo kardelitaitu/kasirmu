@@ -731,3 +731,49 @@ describe('KioskScreen', () => {
     expect(screen.getByText(/RCP-QRIS-202/)).toBeInTheDocument();
   });
 });
+
+describe('KioskScreen — a double-tapped Pay places one order', () => {
+  it('opens one sale when Pay is tapped twice', async () => {
+    // KIOSK-DOUBLE-ORDER-01. `processOrder` starts with
+    // `if (processingOrder || cart.length === 0) return;` and the Pay button with
+    // `disabled={processingOrder}` -- both React state, so both are one render behind.
+    // Two taps dispatched inside that window run the whole flow twice: a SECOND
+    // startSaleScoped -> a second cart -> a second completeSaleScoped -> two sales,
+    // two stock deductions, two kitchen tickets for one customer order. The kiosk
+    // shows only the last success screen, and nothing on it ever says 'two'.
+    mockListProducts.mockResolvedValue(sampleProducts);
+    mockListCategories.mockResolvedValue(sampleCategories);
+    let release: (v: unknown) => void = () => {};
+    const held = new Promise((resolve) => { release = resolve; });
+    mockStartSaleScoped.mockImplementation(() => held);
+
+    await renderKiosk(kioskFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Indomie Goreng')).toBeInTheDocument();
+    });
+
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => {
+      expect(screen.getByText('Pay')).toBeInTheDocument();
+    });
+
+    const pay = screen.getByRole('button', { name: /^pay$/i });
+    await act(async () => {
+      fireEvent.click(pay);
+      // The attribute React set is not authoritative for a live double tap.
+      pay.removeAttribute('disabled');
+      fireEvent.click(pay);
+    });
+
+    await waitFor(() => {
+      expect(mockStartSaleScoped.mock.calls.length).toBeGreaterThan(0);
+    });
+    expect(
+      mockStartSaleScoped.mock.calls.length,
+      'a second tap started a second sale for the same order',
+    ).toBe(1);
+
+    release({ cartId: 'cart-kiosk-101' });
+  });
+});
