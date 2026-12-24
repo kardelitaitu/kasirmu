@@ -2986,7 +2986,7 @@ info[tablet-unrequested]: 10 of 440 ... (same shape)
 inventory nobody has acted on. Worse, the ledger already discusses two of the names in detail --
 and corrects itself twice on them. `get_active_cart_scoped` and
 `list_active_carts_scoped` are the two, and their territory is charted in BR-D4's closure note
-(`docs/records/findings/audit-open-findings.md:1140`) and the 2026-09-13 addendum
+(`docs/records/findings/audit-open-findings.md:1189`) and the 2026-09-13 addendum
 (`docs/records/findings/audit-open-findings.md:1179`) — dead-ref: ok: a register entry, and the
 register only grows, so its line number is historical.
 
