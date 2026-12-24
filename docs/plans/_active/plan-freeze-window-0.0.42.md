@@ -199,9 +199,10 @@ lane owns the fix. Listed here so the window's ledger does not depend on one jou
 | Split "Remaining" formats charge minor units with the base currency | `useTenderMath.ts:206-223` computes it from `effectiveTotalInCartCurrency`; `PaymentModal.tsx:2685` passes `currency={total.currency}` and `SplitTenderRows.tsx:268-271` formats with it | a $0.01 remainder reads "Rp 100"; the cashier's keep-tendering cue is off by the exponent |
 | Pay-later warning vanishes when the receivables read fails | `PaymentModal.tsx:411-432` leaves the summary null on rejection; `PayLaterTenderPanel.tsx:67-69` reads `?? 0` | fails OPEN: an over-limit customer looks clean and pay-later stays armed |
 | Printed pay-later outstanding is a base sum labelled with the charge currency | `PaymentModal.tsx:1825-1830` adds `outstandingTotal + total` (both base) and stamps `currency: cartCurrency` | the one debt figure a customer keeps can be 100× off per exponent step |
+| AOV's period delta compares two ranges without checking they share a currency | `AovCard.tsx:58-72` computes `multiCurrency` from the CURRENT range only, then `periodDelta(avg, prevAvg)` | a store that changed denomination mid-window gets a percentage of two different currencies; the shared guard `periodDeltaByCurrency` already encodes the rule |
 
-The first is the highest severity of the four; the last shares the `?? 0` with the third, so the two
-should land together.
+The first is the highest severity; the pay-later pair shares its `?? 0`, so those two should land
+together. The AOV row is the same currency rule as ADR-77 with a percentage in place of a sum.
 
 ## 4. Explicitly out of scope
 
