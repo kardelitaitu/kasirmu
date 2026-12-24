@@ -13059,4 +13059,15 @@ verify-scoped-reads clean for desktop.
 **Remaining risks / follow-ups:** The ceiling is still advisory by design (no sale-time
 consumer), and the currency refusal now precedes the reminder-interval validation — fine
 while the whole save is held, worth revisiting if the three keys ever save independently.
-\n## 2026-12-24 — job: the gift card that credited a double tap twice\n\n**Problem:** 's  had no in-flight guard, and the command behind it () increments the stored balance rather than setting it. A double tap therefore credited the card twice with no way to tell it had happened from the UI.\n\n**Solution:** a synchronous  taken after the input refusals and released in , plus a  state that drives / on the button. Tests hold the API on a deferred promise and click twice, asserting exactly one write.\n\n**Commits:**  fix(gift-cards).\n\n**Test counts:** 26 in , 68 across the four gift-card suites, 5441 across the full UI run, /eslint clean,  clean for desktop.\n\n**Remaining risks / follow-ups:** VendorBills' three money handlers still lack the synchronous refs their Kasbon sibling has (recorded earlier); every other two-tap money button in the app should be audited the same way before the class is considered closed.
+
+## 2026-12-24 — job: the gift card that credited a double tap twice
+
+**Problem:** `GiftCardsScreen`'s `Confirm Top-Up` had no in-flight guard, and the command behind it (`top_up_gift_card`) increments the stored balance rather than setting it. A double tap therefore credited the card twice with no way to tell it had happened from the UI.
+
+**Solution:** a synchronous `topUpPendingRef` taken after the input refusals and released in `finally`, plus a `topUpBusy` state that drives `loading`/`disabled` on the button. Tests hold the API on a deferred promise and click twice, asserting exactly one write.
+
+**Commits:** `68682028a` fix(gift-cards).
+
+**Test counts:** 26 in `GiftCardsScreen.test.tsx`, 68 across the four gift-card suites; `tsc`/eslint clean, `verify-scoped-reads` clean for desktop.
+
+**Remaining risks / follow-ups:** `VendorBillsScreen`'s three money handlers still lack the synchronous refs their Kasbon sibling has (recorded earlier).
