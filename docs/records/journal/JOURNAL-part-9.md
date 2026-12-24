@@ -13468,3 +13468,20 @@ The HAL prints that field verbatim (`crates/kasirmu-hal/src/drivers/receipt.rs:6
 **Remaining risks / follow-ups:** the date line has no time, so same-day paper cannot be ordered (HAL struct change); `ReceiptPreview.tsx:92` shows the same field, so the preview moved with it; two receipt-fixture files still hardcode a literal date for *today*, which will read as stale.
 
 **Refuted this round (do not re-hunt without new evidence):** filter/refetch races in `AuditLogScreen` (`loadSeqRef`), `SecurityTrailScreen` (`loadSeqRef`), `CustomerManagementScreen` (`searchSeqRef` + `loadSeqRef`), and `ProductLookupScreen` (filters client-side, `:167`); settings save-on-a-failed-load (`WorkspaceStorePosSettings:465`, `WorkspaceRestaurantPosSettings:488`, the statutory/regional/receipt-format cards, `TerminalPreferencesCard:309` all gate); the attribute-copy hypothesis (every literal inspected is a correct `<Localized attrs>` fallback, and `barePlaceholderScan.test.ts` + `nativeTooltipCompliance.test.ts` already own the class — the one bare literal, `ProductLookupScreen.tsx:561`, is grandfathered in `scripts/native-tooltip-baseline.json`); the empty-catch census (`RetailPosScreen:1626` deletes a corrupt held cart on purpose, the rest are reads/telemetry/subscriptions); `react-hooks/exhaustive-deps` (0 warnings over `ui/src`); table moves onto an occupied tab (`TableManagementScreen:2687` filters to `available`). A throwaway walker written for the attribute hypothesis was deleted, not committed.
+
+## Round 241 — three citations the tree had outgrown, and a full UI suite green again (2026-12-24)
+
+After three rounds of edits in the customers/gift-card/terminal surfaces, the full UI suite (step 116)
+named exactly the citations those edits had moved: `SalesHistoryScreen.css` cited the stamp dialog at
+`SalesHistoryScreen.tsx:1220` (now :1735), `LoyaltyTenderPanel` cited its only production caller at
+`PaymentModal.tsx:2937` (now :3073), and `GiftCardsScreen`'s currency guard cited the store-currency read
+at `:48` (now `:61`). Re-anchored in one commit (`docs(ui): re-anchor three line citations the tree had
+outgrown`).
+
+Then the suite: **895 files, 13 934 passed, 3 skipped, 1 todo (13 938), 0 failed**. The lane's own new
+tz tests are included — the step-116 band is green again, and the three guards that own comment
+citations (`check-cite-lines`, `check-comment-citations`, `featureCommentPaths`) all agree.
+
+**Lesson.** Editing a file invalidates citations OTHER files carry about it, not only the ones inside it;
+the cheap loop is "edit → full UI suite → repair what the citation guards name", which is the fourth
+time today the same suite has paid for itself.
