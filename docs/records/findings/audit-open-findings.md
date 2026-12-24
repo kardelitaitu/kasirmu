@@ -47,13 +47,21 @@ Any line starting with `kds.` / `table.` / `crdt.` is dispatched verbatim
 (`table_sync.rs:159-161`) or drive KDS line state. On the default loopback bind `psk` is
 `None` and `peer.rs:247-249` accepts any local connection as `PeerTx::Plain`.
 
-### `LAN-DELTA-APPLIED-TO-EVERY-STORE-01` — OPEN
+### `LAN-DELTA-APPLIED-TO-EVERY-STORE-01` — FIXED on desktop (`ec928a409`); mobile OPEN
 
 Every remote delta is applied to every OPEN store
 (`apps/desktop-tauri/src/setup_lan.rs:263-270`) and the batch's `tenant_id` is written
 verbatim (`crates/kasirmu-core/src/db/offline/crdt.rs:47`), so a delta for one store lands
 in all of them and its tenant is whatever the wire says. `apps/mobile-tauri/src/setup_lan.rs:200`
 carries a `store_id` it never compares.
+
+FIXED on desktop: `kasirmu_lan::crdt_sync::delta_belongs_to_store` compares the batch's
+tenant with each open store's `license.tenant_id`, and the apply loop skips a store whose
+tenant differs (an unstamped store or an unstamped batch keeps applying — the legacy
+behaviour, so replication does not stop on installs that were never stamped). Pin
+`a_delta_belongs_only_to_a_store_with_the_same_tenant`; mutation that returns `true`
+fails with "another tenant's store must not receive it". Mobile's identical gap
+(`apps/mobile-tauri/src/setup_lan.rs:200`, a `store_id` it never compares) remains OPEN.
 
 ### `LAN-LINE-UNBOUNDED-01` — FIXED (`2319f8482`)
 

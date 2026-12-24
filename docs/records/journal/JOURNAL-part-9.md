@@ -10000,3 +10000,23 @@ message now also points at `init-db` rather than `migrate`. Pin
 `kasirpkg_import_refuses_a_migrated_store_with_no_seeded_roles`; CLI `--lib`
 273 passed; clippy clean; binary probe migrate-only refused before writes,
 init-db target imported 112 records.
+
+## 190 — every store received every store's deltas
+
+`LAN-DELTA-APPLIED-TO-EVERY-STORE-01`: the desktop's CRDT arm looped
+`open_store_ids()` and called `apply_crdt_delta_batch` on each, with the batch's
+`tenant_id` taken from the wire. On a one-store install that is invisible. On a
+multi-store one, store A's mutations landed in B and the attacker-chosen tenant they
+carried then sat in B's outbox, bound for the cloud — the LAN wire was writing identity
+into a store that never asked for it.
+
+The guard is a pure comparison (`delta_belongs_to_store`) rather than an in-closure
+check, because the interesting part is the three "unknown" cases: no tenant on the store,
+no tenant on the batch, and an empty string. All three must keep applying — refusing
+would silently stop replication for every install whose stores predate tenant stamping,
+which is a worse failure than the one being fixed. Only two known, different tenants
+skip.
+
+The pin covers those five combinations; the mutation (`true` unconditionally) fails on
+the mismatched pair. Mobile keeps the identical gap at
+`apps/mobile-tauri/src/setup_lan.rs:200` — recorded OPEN in the register.
