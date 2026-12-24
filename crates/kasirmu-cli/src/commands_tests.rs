@@ -1263,6 +1263,52 @@ fn restore_removes_wal_sidecars_and_replaces_database() {
     // No explicit cleanup: `dir` is a ScratchDir and removes itself on drop.
 }
 
+/// CLI-RESTORE-OLDER-CANDIDATE-NOT-MIGRATED-01: `validate_candidate` accepts
+/// an older/unmigrated snapshot and says migrations bring it forward; the CLI
+/// restore must honour that promise. Before the fix the file was swapped and
+/// the next read lane failed with `no such table: sales`.
+#[test]
+fn restore_migrates_an_unmigrated_candidate_forward() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-unmigrated");
+    let db_path = dir.path().join("live.db");
+    let backup_path = dir.path().join("pre-migration.bak");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('live');")
+            .unwrap();
+    }
+    // A snapshot with no schema_migrations: the pre-chain state.
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('old');")
+            .unwrap();
+    }
+
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+    super::run_restore(conn, backup_path.to_str().unwrap()).unwrap();
+
+    let check = Connection::open(&db_path).unwrap();
+    let applied: i64 = check
+        .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
+        .expect("the restored database must carry its migration ledger");
+    assert!(applied > 0, "restore must bring the candidate forward");
+    let sales: i64 = check
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sales'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        sales, 1,
+        "the restored database must be usable by the read lanes"
+    );
+    let value: String = check
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(value, "old", "the candidate's own data is what remains");
+}
+
 /// CLI-RESTORE-FRESH-SNAPSHOT-01: restoring into a path that did not exist
 /// opens (and so creates) an empty destination first. The pre-restore snapshot
 /// of that empty file used to be kept and announced — `pre-restore snapshot:

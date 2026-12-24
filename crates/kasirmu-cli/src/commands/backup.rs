@@ -13,6 +13,8 @@ use rusqlite::Connection;
 
 use kasirmu_core::db::{Store, pre_restore_snapshot_path, restore_from};
 
+use super::applied_migration_count;
+
 /// Create an online SQLite snapshot of the database.
 pub(crate) fn run_backup(conn: &Connection, output: &str) -> Result<()> {
     let store = Store::new(conn);
@@ -281,6 +283,28 @@ pub(crate) fn run_restore(conn: Connection, input: &str) -> Result<()> {
             pre_restore_snapshot_path(&db_path).display()
         );
     }
+    // CLI-RESTORE-OLDER-CANDIDATE-NOT-MIGRATED-01: `validate_candidate`
+    // accepts an older or unmigrated candidate as `OlderButAcceptable` with
+    // the reason "migrations re-apply forward" / "brought forward by
+    // migrations", and the desktop boot path honours that promise (AppState
+    // runs migrations after consume_pending_restore). This CLI lane did not:
+    // it swapped the file and returned, so restoring a pre-migration snapshot
+    // left the store with zero applied migrations and the next `kasir sale
+    // list` (or any read lane) failed with `no such table: sales` until the
+    // operator separately discovered `kasir migrate`. Open the restored
+    // database and bring it forward now, so a successful `kasir restore`
+    // always yields a usable store in the schema this build expects.
+    let mut restored = Connection::open(&db_path)
+        .with_context(|| format!("reopening the restored database at {}", db_path.display()))?;
+    let applied_before = applied_migration_count(&restored)?;
+    kasirmu_core::migrations::run(&mut restored)
+        .context("bringing the restored database forward to this build's schema")?;
+    let applied_after = applied_migration_count(&restored)?;
+    let migrated = applied_after - applied_before;
+    drop(restored);
     eprintln!("restore complete — database replaced with backup");
+    if migrated > 0 {
+        eprintln!("  applied {migrated} migration(s) to bring the restored database forward");
+    }
     Ok(())
 }

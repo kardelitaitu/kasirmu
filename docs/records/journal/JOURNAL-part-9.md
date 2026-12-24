@@ -9750,3 +9750,19 @@ This is the second finding from the same route in two rounds (the first was the 
 bridge, and it has been drifting from it ever since. Each round now adds one pin that
 makes the drift visible; a proper fix is one reconciliation pass, and that needs a
 ruling on the legacy-token policy first.
+
+## 2026-12-24 — round 47: `kasir restore` now brings the candidate forward
+
+`CLI-RESTORE-OLDER-CANDIDATE-NOT-MIGRATED-01`. `validate_candidate` accepts a
+pre-chain snapshot as `OlderButAcceptable` with "brought forward by
+migrations", and the desktop boot path honours that promise by running
+`migrations::run` after `consume_pending_restore` (app_setup.rs → state.rs).
+The CLI restore lane only swapped the file, so
+`kasir --db s.db restore --input s.pre-migration.bak` exited 0 and the next
+`sale list` failed with `no such table: sales`; the runbook's operator
+recovery step (`restore --input "$DB.pre-migration.bak"`) ended unusable until
+a separate `kasir migrate`. `run_restore` now reopens the restored file, runs
+`migrations::run`, and reports `applied N migration(s)`. Pin
+`restore_migrates_an_unmigrated_candidate_forward`; CLI `--lib` 272 passed;
+clippy clean; binary probe restored a marker-only .bak (84 migrations applied)
+and `sale list` answered `No sales found.` rc 0.

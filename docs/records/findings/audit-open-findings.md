@@ -13603,3 +13603,20 @@ row was already stale; `apps/desktop-tauri/tests/gate_audit.rs` pins were re-mea
 tables 6 → 8 (desktop and tablet; the tablet's own count went stale when `5406870f7` added
 its lease doors), desktop pos 18 → 21, tablet pos 20 → 21 and products 8 → 9 (the round-178
 gates). 26 gate-audit tests pass.
+
+## 2026-12-24 — CLI restore left an older candidate unmigrated
+
+- **`CLI-RESTORE-OLDER-CANDIDATE-NOT-MIGRATED-01` — FIXED (round 47).**
+  `validate_candidate` accepts a pre-chain/unmigrated snapshot as
+  `OlderButAcceptable` with the reason "migrations re-apply forward", and
+  the desktop boot path honours that (AppState runs migrations after
+  consume_pending_restore). The CLI `run_restore` swapped the file and
+  returned: a `kasir --db live.db restore --input pre-migration.bak` exited 0
+  and left the store with zero applied migrations, so the next read lane
+  failed with `database error: no such table: sales` until the operator
+  separately ran `kasir migrate`. `run_restore` now reopens the restored
+  database and runs `kasirmu_core::migrations::run`, printing how many
+  migrations it applied. Pin: `restore_migrates_an_unmigrated_candidate_forward`
+  in `crates/kasirmu-cli/src/commands_tests.rs`; CLI `--lib` 272 passed;
+  clippy clean. Verified end-to-end with a marker-only `.bak`: restore
+  applied 84 migrations and `sale list` printed `No sales found.` (rc 0).
