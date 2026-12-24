@@ -388,9 +388,10 @@ impl Store<'_> {
     ///
     /// This is a READ: it never opens a transaction and never writes, so a screen
     /// can show the operator what the close is about to record. It is
-    /// deliberately the same code path — [`expected_cash_from`] and the five
-    /// aggregate helpers are what `close_shift_with_actor` itself calls — so the
-    /// preview and the stored number cannot drift apart.
+    /// deliberately the same code path — `expected_cash_from` (private, so it is
+    /// named in prose rather than linked) and the five aggregate helpers are what
+    /// `close_shift_with_actor` itself calls — so the preview and the stored
+    /// number cannot drift apart.
     ///
     /// Refuses a shift that is already closed: its `expected_cash_minor` is
     /// final, and re-deriving it over a window that has since widened would
