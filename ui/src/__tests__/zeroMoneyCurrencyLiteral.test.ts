@@ -23,6 +23,14 @@ const UI_SRC = path.resolve(__dirname, '..');
 /** A money literal with zero minor units and a hardcoded ISO code. */
 const ZERO_MONEY_LITERAL = /\bminor_?[Uu]nits:\s*0\s*,\s*currency:\s*['"][A-Za-z]{3}['"]/;
 
+/**
+ * The CALL form of the same mistake, added by round 88 after
+ * DASHBOARD-ZERO-DAY-USD-01: formatTotal(0, 'USD') in the daily-total widget. A
+ * zero passed as a NUMBER argument with a literal code is the same claim as the
+ * object literal above, and the first pattern cannot see it.
+ */
+const ZERO_MONEY_CALL = /\bformat\w*\(\s*0\s*,\s*['"][A-Za-z]{3}['"]/;
+
 /** Files allowed to build a zero money from a literal code, with the reason. */
 const ALLOWED = new Map<string, string>([]);
 
@@ -37,7 +45,7 @@ function walk(dir: string, out: string[] = []): string[] {
 }
 
 export function hasHardcodedZeroCurrency(source: string): boolean {
-  return ZERO_MONEY_LITERAL.test(source);
+  return ZERO_MONEY_LITERAL.test(source) || ZERO_MONEY_CALL.test(source);
 }
 
 describe('zero money figures name a real currency', () => {
@@ -58,6 +66,15 @@ describe('zero money figures name a real currency', () => {
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  it('the detector flags the CALL form round 88 found', () => {
+    // Interpolated so the source of this test does not itself trip the walker.
+    const zeroWithCode = 'formatTotal(0, ' + String.fromCharCode(39) + 'USD' + String.fromCharCode(39) + ')';
+    expect(hasHardcodedZeroCurrency(zeroWithCode)).toBe(true);
+    expect(hasHardcodedZeroCurrency('formatMoney(0, ' + String.fromCharCode(39) + 'IDR' + String.fromCharCode(39) + ')')).toBe(true);
+    // The fixed shape names a variable, and stays green.
+    expect(hasHardcodedZeroCurrency('formatTotal(0, storeCurrency)')).toBe(false);
   });
 
   it('the detector flags the two shapes round 73 found', () => {
