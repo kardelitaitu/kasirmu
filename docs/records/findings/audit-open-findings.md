@@ -16,6 +16,14 @@
 
 ---
 
+## `ANALYTICS-DELTA-MIXED-BASELINE-02` — CLOSED round 224 (`RevenueCard`, `TopItemsCard`)
+- Measured, the same one-sided currency guard in two more cards:
+  - `RevenueCard.tsx:59` gated the delta on `multiCurrency`, derived from the CURRENT buckets only, while `prevTotal` summed every previous bucket. A USD-only window against a baseline holding a second denomination drew a chip dividing dollars by dollars-plus-rupiah.
+  - `TopItemsCard.tsx:40` had no guard at all: both `total` and `prevTotal` summed per-(product, currency) rows, so any multi-currency store got a percentage of two sums that are not money in any single currency.
+- Fix: both cards require the current and baseline currency sets to be exactly one and identical (`RevenueCard` also folds the baseline total only in that case). `CategoryCard` was checked and already filters both sides by the active currency; `AovCard` guards `multiCurrency` and its baseline path was verified.
+- Tests: `revenueCardPrevCurrency.test.tsx`, `topItemsCardPrevCurrency.test.tsx` — mixed baseline draws nothing, same-currency baseline draws the chip (the control each fix needs, since `undefined`-total bugs hide behind a passing negative assertion — that happened in round 223).
+- Class detector (grep-level, for future rounds): every `periodDelta(` call site must derive its currency sets from BOTH operands. Remaining call sites are count-valued (`Orders`, `Voids`, `Waitstaff`, `Occupancy`, `Discounts`, `Refunds`, `Tables`, `Inventory`, `Basket`) or already guarded.
+
 ## `PAYMENTS-DELTA-MIXED-BASELINE-01` — CLOSED round 223
 - Measured: `PaymentsCard` guarded the comparison delta with `!multiCurrency`, but `multiCurrency` is derived from the CURRENT period's currency groups only. A single-currency current window (USD) compared against a baseline carrying USD **and** IDR summed every previous row into `prevTotal`, so the chip divided dollar minor units by a rupiah-plus-dollar total — the REP-06 cross-currency defect, one period later. `StaffCard.singleCurrencyTotal` already refused a mixed pair on both sides; this card checked one.
 - Reachable in production: the compare chip is shown whenever `compare` is on and the previous window had any foreign-currency tender, which a multi-rail store produces routinely.

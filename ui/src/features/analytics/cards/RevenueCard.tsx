@@ -47,7 +47,18 @@ export function RevenueCard({ q, title, expanded, compare }: { q: AnalyticsQuery
   // the full breakdown.
   const primary = multiCurrency ? (data ?? []).filter((b) => b.currency === totalsByCurrency[0]?.currency) : (data ?? []);
   const primaryTotal = primary.reduce((s, b) => s + b.value, 0);
-  const prevTotal = prevData.reduce((s, b) => s + b.value, 0);
+  // REP-06, the baseline side (round 223's `PaymentsCard` defect repeated):
+  // `multiCurrency` looks only at the CURRENT buckets, so a USD-only window
+  // compared against a baseline holding a second denomination summed every
+  // previous bucket into `prevTotal` and drew a % true in no currency. The
+  // delta needs the baseline in one currency, and the same one.
+  const prevCurrencies = new Set(prevData.map((b) => b.currency ?? ''));
+  const prevOnlyCurrency = prevCurrencies.size === 1 ? [...prevCurrencies][0] : null;
+  const currentCurrency = totalsByCurrency.length === 1 ? totalsByCurrency[0]!.currency : null;
+  const prevTotal =
+    prevOnlyCurrency !== null && prevOnlyCurrency === currentCurrency
+      ? prevData.reduce((s, b) => s + b.value, 0)
+      : null;
   const peak = primary.length ? primary.reduce((a, b) => (b.value > a.value ? b : a)) : null;
   const low = primary.length ? primary.reduce((a, b) => (b.value < a.value ? b : a)) : null;
   // Compare mode replaces the in-period trend with the true period-over-
@@ -56,7 +67,9 @@ export function RevenueCard({ q, title, expanded, compare }: { q: AnalyticsQuery
   const delta = multiCurrency
     ? null
     : compare
-      ? periodDelta(primaryTotal, prevTotal)
+      ? prevTotal === null
+        ? null
+        : periodDelta(primaryTotal, prevTotal)
       : data
         ? seriesDelta(primary)
         : null;

@@ -35,9 +35,25 @@ export function TopItemsCard({ q, title, expanded, compare }: { q: AnalyticsQuer
   });
   const rows = rowDeltas(buildRows(raw), prevRaw ? buildRows(prevRaw) : null);
   const total = rows.reduce((s, r) => s + r.value, 0);
-  const prevTotal = prevRaw ? prevRaw.reduce((s, r) => s + ('total_qty' in r ? r.total_minor : r.total_revenue_minor), 0) : 0;
+  // REP-06, the delta side: rows are per (product, currency), so `total` is a
+  // sum across denominations and comparing it to the baseline's sum is a
+  // percentage of two numbers that are not money in any one currency. The chip
+  // is withheld unless BOTH periods sit in one and the same currency — the rule
+  // `StaffCard.singleCurrencyTotal` already applies (round 223 closed the
+  // identical one-sided guard in `PaymentsCard` and `RevenueCard`).
+  const codesOf = (list: (TopProductRow | MenuEngineeringRow)[] | null | undefined): Set<string> =>
+    new Set((list ?? []).map((r) => r.currency));
+  const currentCodes = codesOf(raw);
+  const prevCodes = codesOf(prevRaw);
+  const sameSingleCurrency =
+    currentCodes.size === 1 &&
+    prevCodes.size === 1 &&
+    [...currentCodes][0] === [...prevCodes][0];
+  const prevTotal = prevRaw
+    ? prevRaw.reduce((s, r) => s + ('total_qty' in r ? r.total_minor : r.total_revenue_minor), 0)
+    : 0;
   const topName = rows[0]?.name;
-  const delta = compare ? periodDelta(total, prevTotal) : null;
+  const delta = compare && sameSingleCurrency ? periodDelta(total, prevTotal) : null;
   return (
     <Visual>
       <div className="analytics-kpi-row">
