@@ -11264,3 +11264,28 @@ rebuilt binary refuses all four bad shapes with exit 1 and no row written.
 
 **Remaining risks / follow-ups:** none for this site; the verifier's `Ok(false)` contract is
 unchanged.
+
+## 2026-12-24 — job: the tablet promised a vendor debt it could not write
+
+**Problem:** `ReceivePoModal` offered "On Account (Beli Tempo) — Record vendor debt to be paid
+later" on the tablet, where `create_payable_scoped` does not exist. The receipt landed, the
+payable was skipped behind `if (!isTabletShell())`, and the modal closed reporting success:
+measured `receive=1 payable=0 onReceived=1 onClose=1 errorShown=no` on a 5.000.000 PO. Stock
+moved, the debt evaporated, nobody was told.
+
+**Solution:** Withdraw the term on the tablet and put a note in its place saying vendor debt is
+recorded on the desktop app (FTL `po-receive-on-account-tablet-*`, CSS
+`.receive-po-tablet-note`, testid `receive-po-tablet-on-account-unavailable`). Cash still
+receives, so the stock movement is never blocked. The old shell guard around
+`createPayableScoped` stays as defence in depth rather than as the screen's only honesty.
+
+**Commits:** `5f9c9e879` fix(purchasing) — ReceivePoModal.tsx, ReceivePoModal.css,
+ReceivePoModal.test.tsx, purchasing.ftl, purchasing.id.ftl (+141/−19); this docs commit.
+
+**Test counts:** 10/10 `ReceivePoModal.test.tsx` (3 new, 1 new Red), 481 across
+purchasing/tabletShellComposition/noMinorUnitsInUxCompliance, typecheck + eslint clean,
+verify-scoped-reads clean for desktop (19 guarded sites) and tablet (63).
+
+**Remaining risks / follow-ups:** the desktop On-Account path is still two writes
+(`PO-RECEIVE-PAYABLE-UNATOMIC-01`); the tablet note is the UI answer to a backend split, not a
+transaction.

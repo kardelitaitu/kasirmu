@@ -15314,3 +15314,41 @@ because the crate's builder fills defaults at verify time.
 `crates/kasirmu-cli/src/commands_tests.rs`. CLI `--lib` **281 passed**; clippy
 `-p kasirmu-cli --lib` clean; changed files rustfmt clean. Binary probe: all
 four bad shapes exit 1 with no row written; a real hash still creates the user.
+
+## PO-RECEIVE-TABLET-ON-ACCOUNT-SILENT-01 — the tablet took an On-Account receipt and dropped the debt it promised to record (FIXED 2026-12-24 round 65, UI lane)
+
+**Defect.** `ReceivePoModal` offered both payment terms on every shell, but only the desktop
+can book the payable: `create_payable_scoped` exists in `apps/desktop-tauri/src/commands/`
+alone and is listed under the tablet section of `scripts/ipc-parity-allowlist.json`. On the
+tablet the handler received the PO, stepped past `if (!isTabletShell())` around the payable
+(`ReceivePoModal.tsx:87-88` pre-fix) and closed with the same success a cash receipt gets.
+Measured with the tablet shell pinned and "On Account (Beli Tempo)" selected on a PO of
+5.000.000: `receive=1 payable=0 onReceived=1 onClose=1 errorShown=no` — stock moved, the
+supplier debt vanished, and the operator was told the receipt worked. The terms copy made it
+worse: the card promised "Record vendor debt to be paid later", so the one thing the operator
+was promised is the one thing the shell cannot do. This is the modal sibling of
+`VENDOR-BILLS-TABLET-WRITE-01` (round 51) and the UI half of the tablet arm that
+`PO-RECEIVE-PAYABLE-UNATOMIC-01` documents as "skips the payable by design" — the design is
+unchanged here; what changed is that the operator is no longer told a debt exists.
+
+**Fix.** The On-Account card is withdrawn on the tablet (`{!tablet && (…)}`), and a note in its
+place (`data-testid="receive-po-tablet-on-account-unavailable"`, FTL
+`po-receive-on-account-tablet-title`/`-body`, CSS `.receive-po-tablet-note`) says vendor debt
+is recorded on the desktop app and names what to do instead. Cash stays available, so the
+receipt itself is not blocked. The old `isTabletShell()` guard around
+`createPayableScoped` is kept as defence in depth, with a comment saying the affordance is
+gone and it no longer carries the honesty of the screen. Needs no transaction — the
+transactional fix for the desktop arm remains `PO-RECEIVE-PAYABLE-UNATOMIC-01`.
+
+**Tests.** `ui/src/__tests__/ReceivePoModal.test.tsx` gained a hoisted shell mock and three
+cases: "does not offer the tablet a supplier-debt term it cannot record" (Red:
+`expected <div …role="radio"> to be null`; also asserts the due-date field went with the
+term), "still receives on the tablet, as cash, and books no payable", and "keeps the
+On-Account term on the desktop, where the payable can be recorded". 10/10 in the file, 481
+across the purchasing/tablet/no-minor-unit suites, `npm run typecheck` clean, eslint clean,
+`verify-scoped-reads.py` clean for desktop and for tablet (695 files; 19 / 63 guarded call
+sites).
+
+**Follow-ups.** The transactional arm of `PO-RECEIVE-PAYABLE-UNATOMIC-01` is still open for
+the desktop path (receipt and payable are two calls); `VendorBillsScreen`'s money handlers
+still lack the synchronous double-submit refs its Kasbon sibling has.
