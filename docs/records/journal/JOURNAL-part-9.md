@@ -10367,3 +10367,33 @@ against 25, and no amount of staring at it reconciles.
 The fraction is now rounded half-up on the digit string, so 12.99 → 13 and 13 + 13 = 26
 matches the rounded total. One existing test had to change: it asserted 15.50 → "15", which
 was the truncation itself rather than a rule anyone chose.
+
+### 2026-12-24 — round 149: the freshness guard was ordering timestamps as text
+
+THE DEFECT (`02f081637`). `apply_remote_table_status_on` and `apply_discovered_tables_on` decided freshness with
+`occurred_at.as_str() <= local.updated_at.as_str()`. The stamps arrive in THREE shapes — this crate writes
+milliseconds + `Z`, the tablet shell writes NANOSECONDS + `+00:00` (`apps/mobile-tauri/src/commands/tables.rs:169`
+calls `to_rfc3339()`), and old rows carry whole seconds — and an applied remote stamp is stored VERBATIM, so one
+table holds mixed shapes. Text order agrees with time only within a shape:
+
+- `2026-12-24T06:00:00.500000000+00:00` sorts BEFORE `2026-12-24T06:00:00Z` (`'.' < 'Z'`), so a transition 500 ms
+  into a whole-second row was REFUSED;
+- `2026-12-24T13:00:00+07:00` (same instant as `06:00:00Z`, one second EARLIER than a stored `06:00:01Z`) sorts
+  AFTER it (`'1' > '0'`), so an OLDER peer stamp rolled the row back.
+
+The doc comment above the function asserted the premise: "millisecond precision — the shape every writer in this
+crate stamps". Three appliers, one of them not in this crate.
+
+THE FIX. `remote_is_newer(incoming, stored)` parses both sides and compares instants; unparseable values keep the
+text rule, which is the only rule they admit. Both appliers route through it. Three pins, each MEASURED RED against
+the text rule (sabotage: restore the string comparison → all three fail, `53 passed` with it): the sub-second
+transition against a whole-second row, the stale `+07:00` stamp, and the same shape through
+`apply_discovered_tables`.
+
+THE META-LESSON, third time today in a different layer: the bug was a false PREMISE in prose, not a typo in code.
+Round 144 fixed an unstamped snapshot that the comment said could not win; round 148 fixed the comment itself;
+this round found a comparison whose comment had talked a future reader out of checking the shapes.
+
+VERIFIED: core lib 4005 passed / 1 ignored; clippy 0; fmt clean; cite-lines 518 OK / 0 drifted; ratchet 42905 (+9,
+the helper, attributed). Matrix still blocked at step 11 by the OTHER lane's uncommitted `kasirmu-hal` WIP
+(`receipt.rs`: `E0425 Currency`, `E0369 DecimalSeparator ==`), so the workspace-wide gate waits for their tree.
