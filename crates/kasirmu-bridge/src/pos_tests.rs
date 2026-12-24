@@ -3950,3 +3950,55 @@ async fn shortfall_retry_door_charges_the_plugin_discount_and_honours_validation
         "the retry must repeat the plugin's refusal, got: {err}"
     );
 }
+
+// ── Plugin hooks must not be handed a zeroed total ───────────────────
+
+/// `PLUGIN-HOOK-ZEROED-UNPRICEABLE-CART-01`: the plugin-hook calls in both POS
+/// doors read `cart.total().map(|m| m.minor_units).unwrap_or(0)`. `Cart::total()`
+/// is `Option` because a cart can be unpriceable — a persisted line with
+/// `qty <= 0`, a `unit_price * qty` overflow, or lines that disagree on currency —
+/// and `unwrap_or(0)` turned every one of those into a sale of 0.00. A plugin's
+/// `validate_order` (age gates, house rules keyed on the amount) and
+/// `before_complete` then saw a zero-total order and passed it.
+#[test]
+fn an_unpriceable_cart_is_refused_instead_of_handed_a_zero_total() {
+    // A persisted cart is the reachable shape: `qty <= 0` cannot be built through
+    // `CartLine::new` (it asserts), but `Deserialize` does not run the constructor.
+    let persisted = r#"{
+        "id": "018f7c1e-0000-7000-8000-000000000000",
+        "currency": "USD",
+        "lines": [{
+            "id": "018f7c1e-0000-7000-8000-000000000001",
+            "sku": "SKU-1",
+            "qty": 0,
+            "unit_price": { "minor_units": 1000, "currency": "USD" }
+        }]
+    }"#;
+    let cart: kasirmu_core::Cart = serde_json::from_str(persisted).expect("fixture parses");
+    assert!(
+        cart.total().is_none(),
+        "precondition: a qty-0 line makes the cart unpriceable"
+    );
+
+    let err = crate::pos::checkout::cart_total_minor_for_plugins(&cart)
+        .expect_err("the door must refuse, not hand the hooks a zero total");
+    let text = err.to_string();
+    assert!(
+        text.contains("cannot be priced"),
+        "the refusal must name the reason: {text}"
+    );
+
+    // And a priceable cart still answers its real total, so the guard is not a
+    // blanket refusal.
+    let mut ok = kasirmu_core::Cart::new("USD".parse().unwrap());
+    let line = kasirmu_core::CartLine::new(
+        "SKU-1".into(),
+        2,
+        Money::from_major(5, "USD".parse().unwrap()).unwrap(),
+    );
+    ok.add_line(line).expect("line adds");
+    assert_eq!(
+        crate::pos::checkout::cart_total_minor_for_plugins(&ok).unwrap(),
+        1000
+    );
+}

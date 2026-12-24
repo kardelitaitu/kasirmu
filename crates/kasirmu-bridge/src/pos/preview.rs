@@ -101,7 +101,7 @@ async fn apply_plugin_gates_to_cart(
                 validate_plugin_order(
                     plugins,
                     &lines,
-                    cart.total().map(|m| m.minor_units).unwrap_or(0),
+                    crate::pos::checkout::cart_total_minor_for_plugins(cart)?,
                     &String::from_utf8_lossy(&cart.currency().0),
                 )?;
                 let hook = plugins
