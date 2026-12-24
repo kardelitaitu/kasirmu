@@ -13715,3 +13715,15 @@ satisfy every core table name AND has a ledger row would pass; a foreign file wh
 coincidentally match all nine names is the only false negative. `restore` still accepts an
 older candidate and migrates it forward (round 47); no other lane runs migrations on an
 existing file.
+
+## 2026-12-24 — job: the tablet sidebar that offered a door onto a notice
+
+**Problem:** Round 101 stopped the tablet opening Vendor Bills and Topology from inside the app, but both screens kept a sidebar entry: the menu registry had no way to say an item belongs to one shell, so `getNavItems` offered the withdrawn destinations on the tablet anyway.
+
+**Solution:** `NavItemRegistration.shells?: ShellKind[]` (omitted = every shell), filtered in `getNavItems`; both registrations now declare `shells: ['desktop']` beside the notice that withdraws the screen. Routes remain registered so a deep link still lands on the notice rather than a blank page.
+
+**Commits:** one `fix(nav)` commit (registry, two registrations, new test), records in one `docs(findings)` commit.
+
+**Test counts:** 3 new cases, red first (`expected [ 'sales', 'sales-history', …(43) ] to not include 'vendor-bills'`); 58 across nav/layout/setup suites; full-suite state recorded on the commit (two pre-existing failures in another lane's uncommitted PaymentModal work, excluded and named).
+
+**Remaining risks / follow-ups:** no gate ties a `*-tablet-unavailable` notice to its nav registration; a future withdrawn screen has to remember the field.
