@@ -14315,7 +14315,18 @@ the router in `kasirmu-core/src/kds.rs`.
 3. `kasirmu-core/src/kds.rs:351-357` — an unclaimed station broadcasts to every active device.
 4. `apps/desktop-tauri/src/commands/kds.rs:150-153` — `resolve_kds_targets(..).unwrap_or_default()`
    degrades a resolve error to a broadcast.
-5. `apps/mobile-tauri/src/setup_lan.rs:240-248` — remote recall applied with no stamp check.
+5. `apps/mobile-tauri/src/setup_lan.rs:240-248` — **FIXED 2026-12-24**
+   (`KDS-RECALL-REPLAY-UNSERVES-TICKETS-01`): both LAN receive arms applied every `Recalled`
+   event unconditionally, so a recall generated before the ticket was served — buffered,
+   replayed on reconnect, or simply late — un-served a finished ticket. `Store::
+   apply_remote_kds_recall_at` compares `occurred_at` with the row's `served_at` and returns
+   the ticket unchanged when the event is not newer; an unparsable stamp is treated the same
+   way (leaving it served is recoverable, un-serving it is not). Both apps pass
+   `recalled.occurred_at`; the keyless signature is untouched for other callers. Pin
+   `a_replay_older_than_served_at_does_not_unserve_the_ticket`; mutation (comparison forced to
+   false) fails it. core 4008, both apps compile. **Residual:** forward events (`OrderReady`,
+   `LineItemBumped`) still apply without a stamp check — the forward-only CAS absorbs most of
+   it, and line items are the remaining replay surface.
 6. `apps/desktop-tauri/src/commands/kds.rs:248-257` — a forward accept publishes `Recalled`.
 7. `kds_sync.rs:99-123` — unbounded `items`/`stations` from peer input.
 8. `apps/desktop-tauri/src/setup_lan.rs:170,183` — `let _ =` on remote apply, event emitted anyway.
