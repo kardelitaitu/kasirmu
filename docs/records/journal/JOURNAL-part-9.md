@@ -12159,3 +12159,19 @@ dedicated "balance could not be read, limit check skipped" alert instead of sile
 `creditLimitMinor` carries no currency, so the limit comparison silently assumes a base-currency
 limit — recorded in the ledger rather than guessed at.
 
+## Round 203 — the pay-later tri-state verified on the working tree (2026-12-24)
+
+**Measured (uncommitted WIP at 18:11).** `payLaterOutstanding.test.ts` +
+`PayLaterTenderPanelCurrency.test.tsx` + `PayLaterTender.test.tsx` → **14 passed, 3 files**. The fix is
+`outstanding.ts`: `outstandingAfterSale(summary, saleTotal)` returns `null` when no summary was read or
+when the prior debt and this sale are in different currencies, and only then is the figure printed; the
+panel (`PayLaterTenderPanel.tsx:96-105`) renders a `data-debt-unknown` alert that names what was
+skipped — "the credit-limit check was skipped — retry before approving this credit sale" — instead of
+the old `?? 0` that made unreadable debt look like no debt.
+
+**Honest labels.** The receipt side now prints nothing rather than the sale alone (undercount) or a
+mixed-currency sum. That is the same judgement ADR-74 makes for a reprint, applied to a KPI.
+
+**Left open.** The split "Remaining" row and the AOV delta row were still open in the committed tree at
+this round (see the plan's §3.6a). The WIP is the lane's to commit; this entry only records that its reds
+are green and its semantics match the plan's recommendation.
