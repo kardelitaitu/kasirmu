@@ -115,7 +115,7 @@ fn tender_with_colliding_keys(total: i64) -> Vec<crate::PaymentSplitArg> {
 // ── Split marker vs the rail surface ─────────────────────────────
 
 /// The UI writes the header `payment_method` as the MARKER "split" whenever a sale
-/// is split across rails (`PaymentModal.tsx`, `storedMethod`), and the per-rail
+/// is split across rails (the payment modal's `storedMethod`), and the per-rail
 /// truth lives in `payment_splits`. The checkout's rail re-validation walked BOTH
 /// the header and every split row, so a site with a configured rail surface
 /// refused the marker itself ("split" is not a rail) — every split sale at a

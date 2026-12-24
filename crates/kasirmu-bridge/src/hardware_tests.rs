@@ -722,7 +722,7 @@ fn print_sales_receipt_args_carry_the_adjustment_rows() {
     // `serviceCharge` on every receipt since round 66, and the bridge dropped all
     // three because this struct had no field for them — so paper still printed a
     // SUBTOTAL larger than its TOTAL with the difference unprinted. The JSON below
-    // is exactly what the builders in `completedSale.ts` and `SalesHistoryScreen.tsx`
+    // is exactly what the sale-builder helpers and the sales-history screen
     // produce.
     let json = r#"{
         "date": "01 Jan 2026",

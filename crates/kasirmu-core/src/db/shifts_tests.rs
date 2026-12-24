@@ -1288,7 +1288,7 @@ fn get_shift_report_does_not_double_count_a_line_whose_sku_exists_twice() {
 /// RED: the drawer expectation a screen shows must be the one the close stores.
 ///
 /// `SHIFT-EXPECTED-CASH-MISSING-TERMS-01`. The close modal in
-/// `ui/src/features/shifts/ShiftManagementScreen.tsx` derived its 'Expected in
+/// shift close modal derived its 'Expected in
 /// drawer' figure as opening + cash sales − payouts, while `close_shift` uses FIVE
 /// terms: opening + cash tenders + cash collected against receivables (kasbon) −
 /// cash refunds − payouts. On a normal shift with a kasbon collection and a cash

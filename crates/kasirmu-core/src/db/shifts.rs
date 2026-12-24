@@ -380,7 +380,7 @@ impl Store<'_> {
     /// it computes the figure from FIVE terms — opening float + cash tenders +
     /// cash collected against customer receivables (piutang / kasbon) minus cash
     /// refunds minus cash payouts. Every other surface used to guess at it: the
-    /// close screen in `ui/src/features/shifts/ShiftManagementScreen.tsx` printed
+    /// shift close screen printed
     /// `opening + total_cash − total_payouts`, which is short by the kasbon
     /// collections and long by the cash refunds, so a cashier counted the drawer
     /// against a figure that was wrong in BOTH directions and reported a phantom
