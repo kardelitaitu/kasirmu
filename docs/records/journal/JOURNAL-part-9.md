@@ -12772,3 +12772,15 @@ the point of writing it as an explicit marker assertion rather than a by-product
 **Also this round.** E2E stayed deferred: 31 dirty entries, including the E2E server's own build context
 (`apps/desktop-tauri/src`, `apps/mobile-tauri/src/commands`, `crates/kasirmu-api/src`). The stale-image
 guard would refuse, and forcing a build over three lanes' in-flight edits would certify nothing.
+
+## 2026-12-24 — job: the zero-priced line no price could satisfy
+
+**Problem:** `PriceOverrideModal` bounded the new price by `current * 10`. For a catalog price of 0 — legal, the core refuses only negatives — that ceiling is 0, while the same modal refuses a new price of 0. The two rules left no possible amount, so a manager could not price the line. Measured red: typing 5.00 and pressing Next kept the modal on the price step with "Maximum allowed is $ 0.00".
+
+**Solution:** the ceiling is applied only when the current price is positive; with no reference price the manager PIN is the control. Real prices keep the 10x typo guard.
+
+**Commits:** fix(sales) + docs(findings) on branch 0.0.43; nothing pushed.
+
+**Test counts:** 2 cases in `PriceOverridePriceStep.test.tsx` (typed amount reaches the manager step, untouched zero still disables Next); 52 across the six override suites, 489 across POS/compliance; typecheck, eslint and scoped-reads clean.
+
+**Remaining risks / follow-ups:** the mount alert for a zero-priced line still says "Price must be greater than 0" (about the prefilled field); the 10x ceiling remains a typo guard, not a policy.
