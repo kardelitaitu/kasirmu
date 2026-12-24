@@ -12990,3 +12990,26 @@ green, committed `style(test): use a char literal in the refund refusal assertio
 **What this round actually certified:** the matrix is not yet continuously runnable in this checkout, and
 the reason is a queue of small, real debts rather than one blocker — my own formatting, one lane's WIP, one
 committed lint. Each attempt retired one item; the remaining known stopper is the `timezone.rs` WIP.
+
+## 2026-12-24 — job: the repayment button that refused without saying so
+
+**Problem:** `KasbonSettlementModal.handlePaymentSubmit` returned early for an unreadable
+amount and again for an amount above the balance, with no message, no invalid marking and an
+enabled Confirm Payment button. The cashier could not distinguish a refusal from a hung
+screen, and the balance ceiling — the one figure that explains the refusal — was never shown.
+
+**Solution:** A `payError` line now names both refusals, interpolating the formatted balance
+for the over-payment case; the amount input carries `aria-invalid`/`aria-describedby` while
+it holds and clears on edit. New FTL keys in both bundles plus a `.kasbon-pay-error` rule.
+
+**Commits:** fa21c819d fix(customers), 9fc92567d test(customers), and this documentation
+commit.
+
+**Test counts:** 11 in the kasbon suite (2 new, both red first with "Unable to find
+role=alert"), 487 across the kasbon/CustomerManagement/noMinorUnitsInUxCompliance sweep;
+typecheck and eslint clean; bundle parity 0 missing keys; verify-scoped-reads clean for
+desktop.
+
+**Remaining risks / follow-ups:** The prefilled amount is still an unformatted digit string
+(`String(balance / 10 ** exp)`), so the field does not read like the money row it came from;
+the note area still has no place to record what remains owed before the write.

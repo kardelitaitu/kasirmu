@@ -16115,3 +16115,40 @@ screenExtraction, 3 in warehouseConsole*; `npm run typecheck` and eslint clean;
 **Follow-ups.** Both counted inputs are still `type="number"`, which drops a grouped or
 decimal keystroke rather than explaining it; the row list does not distinguish "uncounted"
 from a recorded 0 visually, so the operator must trust the empty field.
+
+## KASBON-OVERPAY-SILENT-REFUSAL-01 — a refused repayment returned with no reason (FIXED 2026-12-24 round 80, UI lane)
+
+**Defect.** `ui/src/features/customers/KasbonSettlementModal.tsx`'s `handlePaymentSubmit`
+guarded the recorded amount twice — `if (minorUnits === null || minorUnits <= 0) return;`
+and `if (minorUnits > payingTarget.balance.minor_units) return;` — with no message, no
+`aria-invalid`, and a Confirm button that stayed enabled. A cashier who typed an amount
+above the balance (easy: the prefilled balance is a bare digit string, and paying the
+rounded-up figure is a common habit on a written debt slip) pressed Confirm Payment and
+watched nothing happen: no IPC call, no toast, no inline text. The same silence covered an
+unreadable amount. The drawer's own comment justified "refusal is silent-by-design" for the
+PARSE arm; the over-balance arm copied the shape without a reason to, and no FTL key for
+either case existed.
+
+**Fix.** `payError` state now carries the refusal into the drawer: an unreadable or
+non-positive amount renders `kasbon-payment-error-amount`; an amount above the balance
+renders `kasbon-payment-error-over-balance` interpolated with the balance formatted for
+the operator (`formatMoney(…, numLocale)`). The message is a `role="alert"` paragraph with
+`id="kasbon-pay-error"`, the amount input carries `aria-invalid` and `aria-describedby`
+while it holds, and typing clears it. Both FTL keys added to
+`shared-ui/locales/customers.ftl` and `customers.id.ftl`; `.kasbon-pay-error` in
+`KasbonSettlementModal.css`.
+
+**Detector / tests.** Two cases appended to `ui/src/__tests__/KasbonSettlementModal.test.tsx`
+in a new describe, "…a refused repayment says why": over-balance (5.000.000 typed against
+rec-1's 4.000.000 balance) and unreadable `abc`. RED pre-fix was
+`TestingLibraryElementError: Unable to find role="alert"` for both, with
+`recordReceivablePaymentScoped` correctly uncalled. GREEN 11/11 in the file, 487 across
+`CustomerManagementScreen`, `noMinorUnitsInUxCompliance` and the kasbon suite; typecheck and
+eslint clean; `verify-bundle-parity --include-getstring` reports 0 missing keys;
+`verify-scoped-reads.py` clean for desktop.
+
+**Follow-ups.** The prefilled amount is still `String(balance / 10 ** exp)` — unformatted
+("4000000" for a 2-exponent currency's 40000.00) — so the field the operator edits does not
+read like the row above it; and the drawer keeps no room for a note about a partial payment's
+remaining balance until after the write.
+
