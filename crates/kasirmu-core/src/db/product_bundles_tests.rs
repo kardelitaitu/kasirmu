@@ -702,3 +702,41 @@ fn updating_a_bundle_that_does_not_exist_is_not_found() {
         other => panic!("expected NotFound for the bundle, got {other:?}"),
     }
 }
+
+#[test]
+fn a_duplicate_bundle_sku_is_a_conflict_not_a_missing_product() {
+    // BUNDLE-UNIQUE-MISLABELED-NOTFOUND-01. `map_sku_constraint` mapped ANY
+    // `ConstraintViolation` to `NotFound { entity: "product" }`, so re-using a
+    // bundle SKU — a UNIQUE collision on `product_bundles.bundle_sku`, where
+    // BOTH rows exist — told the caller the product was missing. `NotFound` is
+    // kind NotFound on the wire, so the UI drops the row from a picker instead
+    // of saying "that bundle sku is taken".
+    let store_db = migrations::fresh_db();
+    let store = fresh_store(&store_db);
+    let first = make_bundle("Gift Box");
+    store
+        .create_bundle(&first, &[make_item(&first.id, "ITEM-A", 1)])
+        .unwrap();
+
+    // Same bundle_sku, different id: the UNIQUE index is the only thing in the way.
+    let second = ProductBundle {
+        id: "second-bundle".into(),
+        ..make_bundle("Gift Box")
+    };
+    match store.create_bundle(&second, &[make_item(&second.id, "ITEM-A", 1)]) {
+        Ok(bundle) => panic!("a duplicate bundle sku must be refused: {bundle:?}"),
+        Err(CoreError::Conflict { entity, field }) => {
+            assert_eq!(entity, "bundle");
+            assert_eq!(field, "bundle_sku");
+        }
+        Err(other) => panic!("expected Conflict, got {other:?}"),
+    }
+
+    // The FK arm keeps its meaning: an unknown component SKU IS a missing product.
+    let third = make_bundle("Sampler");
+    match store.create_bundle(&third, &[make_item(&third.id, "NO-SUCH-SKU", 1)]) {
+        Ok(bundle) => panic!("an unknown component must be refused: {bundle:?}"),
+        Err(CoreError::NotFound { entity, .. }) => assert_eq!(entity, "product"),
+        Err(other) => panic!("expected NotFound product, got {other:?}"),
+    }
+}

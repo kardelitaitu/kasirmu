@@ -109,15 +109,30 @@ fn validate_bundle_currencies(
 const BUNDLE_COLUMNS: &str = "id, bundle_sku, name, description, bundle_price_minor, currency, active, created_at, updated_at";
 
 fn map_sku_constraint(result: rusqlite::Result<usize>, sku: &str) -> Result<(), CoreError> {
+    // BUNDLE-UNIQUE-MISLABELED-NOTFOUND-01: this used to answer EVERY
+    // `ConstraintViolation` with `NotFound { entity: "product" }`. The two arms
+    // are different facts and the coarse code cannot tell them apart, so a
+    // duplicate `product_bundles.bundle_sku` — both rows exist — was reported
+    // as a missing product, which is `CoreErrorKind::NotFound` on the wire and
+    // makes a client drop the row from a picker instead of saying "taken".
+    //
+    // Switch on the EXTENDED code: 787 = SQLITE_CONSTRAINT_FOREIGNKEY (the
+    // caller named a SKU that is not a product — the original meaning), 2067 =
+    // SQLITE_CONSTRAINT_UNIQUE (the bundle sku is already in use). Anything
+    // else (CHECK, NOT NULL) stays a raw `Db`: it is not a caller-fixable
+    // refusal and labelling it would hide a schema fault.
     match result {
-        Err(rusqlite::Error::SqliteFailure(e, _))
-            if e.code == rusqlite::ErrorCode::ConstraintViolation =>
-        {
-            Err(CoreError::NotFound {
+        Err(rusqlite::Error::SqliteFailure(e, message)) => match e.extended_code {
+            787 => Err(CoreError::NotFound {
                 entity: "product",
                 id: sku.to_owned(),
-            })
-        }
+            }),
+            2067 => Err(CoreError::Conflict {
+                entity: "bundle",
+                field: "bundle_sku",
+            }),
+            _ => Err(rusqlite::Error::SqliteFailure(e, message).into()),
+        },
         Err(e) => Err(e.into()),
         Ok(_) => Ok(()),
     }

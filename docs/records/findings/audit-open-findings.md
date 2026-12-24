@@ -16,6 +16,15 @@
 
 ---
 
+## `BUNDLE-UNIQUE-MISLABELED-NOTFOUND-01` — CLOSED round 230 (2026-12-24)
+- `map_sku_constraint` (`crates/kasirmu-core/src/db/product_bundles.rs:111`) answered EVERY `ErrorCode::ConstraintViolation` with `NotFound { entity: "product", id: sku }`. The two facts it conflated are different: a FOREIGN KEY failure on `bundle_items.sku`/`product_bundles.bundle_sku` really does mean "no such product", but a UNIQUE failure on `product_bundles.bundle_sku` means the bundle sku is TAKEN and both rows exist.
+- Impact: `NotFound` maps to `CoreErrorKind::NotFound` on the wire, so re-using a bundle SKU told the client the product was missing — a picker drops the row / a UI shows "not found" for a conflict the operator can fix by choosing another name. The round-229 triage had already flagged this precedent as the one not to copy; this closes it at the source.
+- Red: `a_duplicate_bundle_sku_is_a_conflict_not_a_missing_product` panicked `expected Conflict, got NotFound { entity: "product", id: "B-Gift Box" }`.
+- Fix: switch on the EXTENDED code — 787 `SQLITE_CONSTRAINT_FOREIGNKEY` → `NotFound { product }` (unchanged meaning), 2067 `SQLITE_CONSTRAINT_UNIQUE` → `Conflict { entity: "bundle", field: "bundle_sku" }`, anything else (CHECK/NOT NULL) passes through as the raw `Db` WITH its message preserved, because those are schema faults and labelling them would hide the fault.
+- The same test pins the FK arm too (unknown component SKU still `NotFound { product }`), so the split is proven in both directions rather than only where the bug was.
+- Proof: 32 `db::product_bundles` tests + bridge bundle tests green.
+- Caution for the next sweeper: `crates/kasirmu-core/src/db/inventory.rs:134-140` and `:254-260` still map a coarse `ConstraintViolation` to `Conflict { entity: "inventory_location", field: "name" }`. That is right for the name UNIQUE index the message intends, but a CHECK failure there would also read as a duplicate name. Not changed this round — it needs the same extended-code split plus a case that can actually fire a CHECK.
+
 ## `INV-SHIFT-STALE-LOCATION-01` — CLOSED round 229 (2026-12-24)
 - Third door of the COR-23 shape, found by TRIAGING the seven tests that pinned `CoreError::Db` instead of assuming all seven were the same defect. Six of them are correct and stay: each injects a READ fault (bad blob, dropped table, renamed column, malformed JSON) and `Db` is the honest answer for an unreadable store. Only `start_shift_nonexistent_user_fk_errors` (`crates/kasirmu-core/src/db/inventory_tests.rs`) sat on a real constraint.
 - `Store::start_inventory_shift` (`crates/kasirmu-core/src/db/inventory.rs`) takes `location_id` from the caller — `crates/kasirmu-bridge/src/inventory.rs:403` passes it straight to the INSERT — and `inventory_shifts.location_id` references `inventory_locations(id)`. A location deleted in another session surfaced as `Db(SqliteFailure(ConstraintViolation, 787, "FOREIGN KEY constraint failed"))` from a registered IPC command.
