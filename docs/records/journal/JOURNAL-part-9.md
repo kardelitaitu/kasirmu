@@ -10285,3 +10285,27 @@ The loop advances by the acknowledged count, and a transfer that acknowledges ze
 stall rather than a spin: the task holds the device lock, so an infinite `while` on a wedged
 endpoint would freeze printing entirely. Three tests, and the mutation from `while` to `if`
 fails the two that matter.
+
+### 2026-12-24 — round 147: the website gates, and a backup/restore round-trip on real data
+
+Two verifications the freeze window had not actually performed on this machine.
+
+THE WEBSITE. Round 146's table called the `website` job "not runnable here (needs a CF token)" — true of
+its DEPLOY step, false of the four steps before it. Ran them: `npm run check` → 210 files, 0 errors,
+0 warnings, 33 hints (astro check behind the i18n and password-policy prechecks); `npm run build` → 121
+HTML files; `npm run check:links` → no broken internal links, the single external release URL answered
+200; `npm run check:seo` → SEO/HEAD OK. The two post-build auditors had never run locally because both
+walk `dist/`, which a clean checkout does not have — the build is what made them runnable. Corrected the
+doc claim with the numbers instead of reworded around it.
+
+THE BACKUP. `kasir backup`/`restore` are release-critical and only unit-tested, so: seed-demo 3 days,
+backup to a file, restore into a fresh path, then compare. sales 83, sale_lines 259, payments 80,
+stock_movements 35, stock_summary 35, inventory 35, customers 30, products 35 — identical on both
+sides, and `sum(sales.total_minor)` 12 081 500 = 12 081 500. Restoring over a POPULATED database wrote
+`restored.db.pre-restore.db` first and then replaced, which is the documented pre-restore snapshot.
+Also worth recording: seed-demo 3 days creates SIX workspaces inside the main DB (no `store-*.sqlite`
+files), so "workspace" and "store database" are not the same thing in this build — the round-105
+per-store ledger fix covers the separate-store flow, not this one.
+
+No defect found in either. Both are now dated evidence rather than assumptions, and the freeze plan
+carries them.
