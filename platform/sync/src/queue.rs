@@ -491,7 +491,7 @@ impl SyncQueue {
                     apply_stock_adjustment_delta_in_tx(tx, &sub)?;
                     Ok(())
                 };
-                for delta in envelope_deltas(&payload) {
+                for delta in envelope_deltas(&payload)? {
                     apply_one(delta)?;
                 }
             }
@@ -592,7 +592,7 @@ impl SyncQueue {
                             &m.created_at,
                         )
                     };
-                for delta in envelope_deltas(&payload) {
+                for delta in envelope_deltas(&payload)? {
                     apply_one(&delta)?;
                 }
             }
@@ -785,7 +785,7 @@ impl SyncQueue {
                     tx.commit()?;
                     Ok(())
                 };
-                for delta in envelope_deltas(&payload) {
+                for delta in envelope_deltas(&payload)? {
                     apply_one(delta)?;
                 }
                 Ok(())
@@ -915,7 +915,7 @@ impl SyncQueue {
                             &m.created_at,
                         )
                     };
-                for delta in envelope_deltas(&payload) {
+                for delta in envelope_deltas(&payload)? {
                     apply_one(&delta)?;
                 }
                 Ok(())

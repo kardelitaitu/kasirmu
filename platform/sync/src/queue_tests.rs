@@ -4491,3 +4491,59 @@ fn a_product_deletion_without_a_sku_refuses_instead_of_silent_success() {
         "no malformed deletion may remove a product"
     );
 }
+
+/// A `crdt_delta` envelope whose `extra` is present but not an array is
+/// payload drift: the only producer (`resolve_stock_crdt`) writes `extra`
+/// as an array of surplus deltas. Reading a non-array `extra` as "no
+/// surplus" silently drops whatever fact it carried and receipts the
+/// delivery as applied — the same fail-open shape as the sku-less
+/// deletion. The whole envelope must refuse as permanent Validation,
+/// before any side lands, so the item quarantines visibly instead of
+/// losing a stock movement.
+#[test]
+fn a_crdt_envelope_with_a_non_array_extra_refuses_instead_of_dropping_it() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let base = inventory_qty(&store, "COFFEE");
+
+    for (id, extra) in [
+        (
+            "extra-object",
+            serde_json::json!({"sku": "COFFEE", "delta": 3}),
+        ),
+        ("extra-string", serde_json::json!("COFFEE:+3")),
+        ("extra-number", serde_json::json!(3)),
+    ] {
+        let merged = serde_json::json!({
+            "local": {"sku": "COFFEE", "delta": 4},
+            "remote": serde_json::Value::Null,
+            "extra": extra,
+            "merge_type": "crdt_delta"
+        })
+        .to_string();
+        let mut remote = OfflineQueueItem::new("stock.adjusted", &merged);
+        remote.id = id.into();
+        let result = queue.apply_remote_atomic(&store, &remote);
+        assert!(
+            matches!(
+                result,
+                Err(CoreError::Validation {
+                    field: "payload",
+                    ..
+                })
+            ),
+            "non-array extra {extra} must refuse as malformed, got {result:?}"
+        );
+        assert!(
+            !store.is_remote_item_applied(id).unwrap(),
+            "a refused envelope must not be receipted as applied"
+        );
+    }
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        base,
+        "no side of a refused envelope may land"
+    );
+}

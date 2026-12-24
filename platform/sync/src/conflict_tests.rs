@@ -997,3 +997,32 @@ fn sale_lww_unknown_status_loses_to_active_even_with_higher_version() {
         "unknown status must lose to active regardless of version"
     );
 }
+
+/// A re-merge whose input envelope carries a present but non-array
+/// `extra` must not silently lose that value in the flatten: the
+/// resolver preserves facts and leaves malformed-shape judgement to the
+/// applier (which refuses a non-array `extra` on the pull path). The
+/// value therefore survives into the winner's `extra` array as a side,
+/// where the applier's deserialiser is the authority on it.
+#[test]
+fn crdt_remerge_preserves_a_non_array_extra_instead_of_dropping_it() {
+    let local = stock_item(
+        r#"{"merge_type":"crdt_delta","local":{"sku":"A","delta":1},"remote":{"sku":"B","delta":2},"extra":{"sku":"C","delta":3}}"#,
+    );
+    let remote = stock_item(r#"{"sku":"D","delta":4}"#);
+    let resolved = resolve_stock_crdt(&local, &remote);
+    let payload: Value = serde_json::from_str(&resolved.winner.payload).unwrap();
+    let mut skus: Vec<&str> = vec![
+        payload["local"]["sku"].as_str().unwrap(),
+        payload["remote"]["sku"].as_str().unwrap(),
+    ];
+    for extra in payload["extra"].as_array().unwrap() {
+        skus.push(extra["sku"].as_str().unwrap());
+    }
+    skus.sort_unstable();
+    assert_eq!(
+        skus,
+        ["A", "B", "C", "D"],
+        "a non-array extra must be preserved, not dropped"
+    );
+}

@@ -196,9 +196,20 @@ fn flatten_stock_deltas(payload: &str) -> (Vec<Value>, bool) {
         }
     }
     // The surplus deltas a prior flatten carried, in their original order.
-    if let Some(extras) = value.get("extra").and_then(|e| e.as_array()) {
-        for extra in extras {
-            push_side(extra, &mut deltas);
+    // A present but non-array `extra` is preserved as a side rather than
+    // dropped: this resolver's job is to lose no fact, and the applier is
+    // the authority on malformed shapes (it refuses a non-array `extra`
+    // on the pull path, and its deserialiser refuses a preserved side
+    // that is not a delta). Dropping it here lost the fact silently,
+    // before any authority saw it (measured 2026-12-25).
+    if let Some(extra) = value.get("extra") {
+        match extra.as_array() {
+            Some(extras) => {
+                for extra in extras {
+                    push_side(extra, &mut deltas);
+                }
+            }
+            None => push_side(extra, &mut deltas),
         }
     }
     // Legacy keys, kept for rows written before `extra` existed.

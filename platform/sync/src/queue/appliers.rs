@@ -532,12 +532,20 @@ pub(super) fn sale_completed_here_in_tx(
 /// apply. A non-envelope payload is emitted verbatim, so a top-level null
 /// still reaches the arm's deserialiser and is reported as the malformed
 /// item it is.
-pub(super) fn envelope_deltas(payload: &Value) -> Vec<Value> {
+///
+/// A present but non-array `extra` REFUSES the whole envelope: the only
+/// producer (`resolve_stock_crdt`) writes `extra` as an array of surplus
+/// deltas, so any other shape is payload drift. Reading it as "no surplus"
+/// silently dropped whatever fact it carried and receipted the delivery
+/// as applied (measured 2026-12-25, `Ok(true)` with the extra delta
+/// lost). Permanent Validation, before any side lands, so the item
+/// quarantines visibly instead of losing a stock movement.
+pub(super) fn envelope_deltas(payload: &Value) -> Result<Vec<Value>, CoreError> {
     let is_envelope = payload.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta");
     let mut out: Vec<Value> = Vec::new();
     if !is_envelope {
         out.push(payload.clone());
-        return out;
+        return Ok(out);
     }
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut push = |side: &Value, out: &mut Vec<Value>| {
@@ -555,12 +563,19 @@ pub(super) fn envelope_deltas(payload: &Value) -> Vec<Value> {
             push(side, &mut out);
         }
     }
-    if let Some(extras) = payload.get("extra").and_then(|e| e.as_array()) {
+    if let Some(extra) = payload.get("extra") {
+        let Some(extras) = extra.as_array() else {
+            return Err(CoreError::Validation {
+                field: "payload",
+                message: "invalid pull payload: crdt_delta extra must be an array of deltas"
+                    .to_string(),
+            });
+        };
         for extra in extras {
             push(extra, &mut out);
         }
     }
-    out
+    Ok(out)
 }
 
 pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
