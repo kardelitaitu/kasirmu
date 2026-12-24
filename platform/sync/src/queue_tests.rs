@@ -3829,7 +3829,7 @@ fn successive_remote_settings_updates_all_land() {
     ] {
         let mut item = OfflineQueueItem::new(
             "settings.update",
-            &format!(r#"{{"key":"store.name","value":"{value}","terminal_id":"term-remote"}}"#),
+            format!(r#"{{"key":"store.name","value":"{value}","terminal_id":"term-remote"}}"#),
         );
         item.id = id.into();
         assert!(
@@ -3994,4 +3994,117 @@ fn void_of_pending_sale_is_a_conflict() {
     let remote = OfflineQueueItem::new("void_sale", r#"{"sale_id":"sale-pending-1"}"#);
     assert!(queue.apply_remote_atomic(&store, &remote).is_err());
     assert_eq!(sale_status(&store, "sale-pending-1"), "pending");
+}
+
+/// REFUND-DOES-NOT-REDUCE-KASBON-01 sync half: a remote refund against a
+/// credit sale shrinks the receivable to paid and settles the credit
+/// payment, so the receiving terminal stops charging for returned goods.
+#[test]
+fn remote_refund_shrinks_receivable_and_settles_credit_payment() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-kasbon-1", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO receivables (id, tenant_id, customer_id, sale_id, amount_minor,
+                                      paid_minor, currency, status)
+             VALUES ('recv-1', 'default', 'cust-1', 'sale-kasbon-1', 1000, 0, 'USD', 'open')",
+            [],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+             VALUES ('pay-kasbon-1', 'sale-kasbon-1', 'credit', 1000, 'USD',
+                     '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-kasbon-1", "sale-kasbon-1"),
+    );
+    queue.apply_remote_atomic(&store, &remote).unwrap();
+
+    let (amount, status): (i64, String) = store
+        .conn()
+        .query_row(
+            "SELECT amount_minor, status FROM receivables WHERE id = 'recv-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(amount, 0, "full refund zeroes the receivable");
+    assert_eq!(status, "paid");
+    let settled: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE id = 'pay-kasbon-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(settled.is_some(), "credit payment must be settled");
+}
+
+/// A partial remote refund leaves the receivable open at the reduced
+/// amount and does not settle the credit payment early.
+#[test]
+fn remote_partial_refund_keeps_receivable_open() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-kasbon-2", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO receivables (id, tenant_id, customer_id, sale_id, amount_minor,
+                                      paid_minor, currency, status)
+             VALUES ('recv-2', 'default', 'cust-1', 'sale-kasbon-2', 1000, 0, 'USD', 'open')",
+            [],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+             VALUES ('pay-kasbon-2', 'sale-kasbon-2', 'credit', 1000, 'USD',
+                     '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-kasbon-2", "sale-kasbon-2", 400),
+    );
+    queue.apply_remote_atomic(&store, &remote).unwrap();
+
+    let (amount, status): (i64, String) = store
+        .conn()
+        .query_row(
+            "SELECT amount_minor, status FROM receivables WHERE id = 'recv-2'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(amount, 600);
+    assert_eq!(status, "open");
+    let settled: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE id = 'pay-kasbon-2'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(settled.is_none(), "partial refund must not settle credit");
 }
