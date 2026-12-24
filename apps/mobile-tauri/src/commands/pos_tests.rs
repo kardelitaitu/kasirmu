@@ -1233,13 +1233,12 @@ fn an_add_line_below_the_catalog_price_needs_the_override_privilege() {
     };
 
     // At the catalog price: no privilege beyond SALES_PROCESS.
-    assert_eq!(add_line_override_required(&conn, &args).unwrap(), false);
+    assert!(!add_line_override_required(&conn, &args).unwrap());
 
     // One minor unit instead of 500: the override privilege is required.
     args.unit_price_minor = 1;
-    assert_eq!(
+    assert!(
         add_line_override_required(&conn, &args).unwrap(),
-        true,
         "selling below catalog must require SALES_OVERRIDE_PRICE"
     );
 
@@ -1255,5 +1254,5 @@ fn an_add_line_below_the_catalog_price_needs_the_override_privilege() {
     // behaviour: no catalog price, so nothing to override.
     args.sku = Sku::new("SERVICE-CHARGE");
     args.unit_price_minor = 1;
-    assert_eq!(add_line_override_required(&conn, &args).unwrap(), false);
+    assert!(!add_line_override_required(&conn, &args).unwrap());
 }
