@@ -16,6 +16,14 @@
 
 ---
 
+## `LOC-DELETE-RAW-FK-REFUSAL-01` — CLOSED round 228 (2026-12-24)
+- COR-23's shape in the locations door, and the reason it survived two rounds of the same sweep: two tests PINNED the raw error as expected behaviour (`assert!(matches!(err, CoreError::Db(_)), "expected DB error from FK constraint")`), which reads as a documented invariant instead of a leak. A test that asserts the defect is worse than no test, because it argues against the fix.
+- The RESTRICT constraints are correct — `workspace_instances`, `user_location_access`, memo targeting (`ON DELETE RESTRICT` since `20260911_memo_fk_restrict.sql:57`), inventory, stock movements and tax scopes all pin a location in use — but `delete_location_profile` (`crates/kasirmu-core/src/db/locations.rs`) let the bare DELETE's `FOREIGN KEY constraint failed` escape as `CoreError::Db`.
+- Red: both tests failed with `got Db(SqliteFailure(Error { code: ConstraintViolation, extended_code: 1811 }, Some("FOREIGN KEY constraint failed")))`.
+- Fix: map `ConstraintViolation` to `Validation { field: "id" }` with a message naming the referrer families and the remedy. Both pinned tests now assert the named refusal (one per referrer type: workspace instance, user access grant).
+- Proof: 41 `db::locations` tests, 108 `db::workspaces` tests green.
+- Residue (deliberately not in this fix): `create_store_with_is_primary_true_rejected_by_db` still expects `CoreError::Db` for the partial-unique violation on `is_primary`; that message at least names the index, and mapping unique violations is a separate, wider class (`Conflict` vs `Validation`) that should be decided once rather than per module.
+
 ## `CATFK-02-PRODUCT-DELETE-BUNDLE-REFUSAL` — CLOSED round 227 (2026-12-24)
 - COR-23's shape in the products door: `delete_product` runs a bare `DELETE FROM products`, and two tables reference `products(sku)` with NO ACTION — `bundle_items.sku` (`crates/kasirmu-core/migrations/20260813_init.sql:62`) and `product_bundles.bundle_sku` (`:389`). So a product that is a bundle COMPONENT, or is itself a bundle, cannot be deleted, and the refusal reached the client as `CoreError::Db(SqliteFailure(ConstraintViolation, "FOREIGN KEY constraint failed"))` — a storage fault naming neither the product nor the bundle.
 - Red: `delete_product_refuses_a_bundle_component_with_a_named_reason` panicked with exactly `got Db(SqliteFailure(Error { code: ConstraintViolation, extended_code: 787 }, Some("FOREIGN KEY constraint failed")))`.
@@ -15450,3 +15458,84 @@ line between SUBTOTAL and TAX when it is `Some` and positive, thread it through 
 mobile structs, and extend the four literals. The value must be recovered by subtraction on
 the caller's side (as `readBackDiscountMinor` does in the UI) rather than by re-rounding the
 percentage.
+
+**Addendum, round 67 (2026-12-24).** The same struct change must carry `tip: Option<Money>`
+and `service_charge: Option<Money>` too: `Sale.total` includes both
+(`compute_sale_tax_for_location`: `total + tip + service`), and the UI now sends all three
+fields on every receipt and bill — the bridge simply drops the two it does not know. Until the
+HAL prints them, paper still hands the customer a document whose rows cannot reach its total
+for any tipped or service-charged sale (`RECEIPT-TIP-SERVICE-ROW-ABSENT-01`,
+`BILL-DISCOUNT-SERVICE-ROW-ABSENT-01`).
+
+## RECEIPT-TIP-SERVICE-ROW-ABSENT-01 — a tipped receipt printed a total larger than its own subtotal (FIXED 2026-12-24 round 67, UI lane)
+
+**Defect.** Round 66 fixed the receipt whose TOTAL was SMALLER than its SUBTOTAL. The mirror
+case had the same cause with the opposite sign: checkout adds the tip and the service charge
+on top of the discounted, taxed amount (`crates/kasirmu-core/src/db/sales_crud.rs:92`,
+`compute_sale_tax_for_location`: `total + tip + service`), while `Sale.subtotal` is the sum of
+line totals and contains neither (`foundation/src/sales.rs:121-123`, `:150-157`). The receipt
+printed SUBTOTAL / TAX / TOTAL only, so a 100 000 bill with a 5 000 tip and a 10 000 service
+charge read `SUBTOTAL 100 000` directly above `TOTAL 115 000` — a customer document that
+looks like an overcharge, and the preview had nothing to check. The discount helper could not
+help: `readBackDiscountMinor` returns 0 for a positive difference, so a charge with no row was
+invisible to it. Both surfaces were affected (the completed-sale preview and the Sales History
+reprint), and neither `PrintSalesReceiptArgs` nor the HAL `SalesReceipt` had a field for
+either charge.
+
+**Fix.** `PrintSalesReceiptArgs` gained optional `tip` and `serviceCharge`
+(`ui/src/api/sales.ts`), both printed from the read-back's own stored fields
+(`tip_minor` / `service_charge_minor`) — no arithmetic, unlike the discount. The builder
+spreads each only when > 0 and keeps them out of the discount (the conflation
+`PROMO-DISCOUNTS-TIP-AND-SERVICE-01` fixed server-side); the reprint does the same from
+`detail.tipMinor` / `detail.serviceChargeMinor`; `ReceiptPreview` renders TIP and
+SERVICE CHARGE rows between the tax line and TOTAL. FTL: `receipt-preview-tip` and
+`receipt-preview-service-charge` in `shared-ui/locales/sales.ftl` and `sales.id.ftl`.
+
+**Tests.** `ui/src/__tests__/receiptChargesRows.test.tsx` (7): builder carries the tip and
+the service charge; a discounted tipped sale still reads its discount as the discount only;
+neither row is invented when the read-back recorded neither; neither is printed when the
+read-back is absent; the preview's rows are exactly
+`['SUBTOTAL:Rp 100.000','TIP:Rp 5.000','SERVICE CHARGE:Rp 10.000','TOTAL:Rp 115.000']`. Red
+before the fix: `expected undefined to deeply equal { minorUnits: 5000, currency: 'IDR' }`
+and the row-list mismatch. `SalesHistoryScreen.test.tsx` gained a reprint case (Red with the
+spread disabled: `expected undefined to deeply equal { minorUnits: 5000 … }`, and it also
+asserts the tip did not become a discount). 175 tests green across the receipt / reprint /
+preview / element-parity suites, 874 across the POS / table / retail / restaurant / minor-unit
+suites, `npm run typecheck` clean, eslint clean, `verify-scoped-reads.py` clean for desktop.
+
+**Follow-ups.** The paper receipt cannot print either row until the HAL struct change below
+lands; the tip is not itemised per line, so a per-person split is not derivable from the slip.
+
+## BILL-DISCOUNT-SERVICE-ROW-ABSENT-01 — the table bill's total included charges it never printed (FIXED 2026-12-24 round 67, UI lane)
+
+**Defect.** `buildPreCheckoutBillReceipt` (the pre-payment bill a waiter hands the guest)
+accepted only `subtotal`, `taxAmount` and `total`, while the `total` it is handed already
+contains the discount, the service charge and the tip: `usePosState` derives
+`total = discounted + floor(discounted × service%) + floor(discounted × tip%)`
+(`ui/src/features/sales/usePosState.ts:300-311`), and `PosScreen.handlePrintBill` passes it
+straight through. A 100 000 table with a 10 % service charge therefore printed
+`SUBTOTAL 100 000` above `TOTAL 110 000` with nothing between them, and a discounted table
+printed the reverse — the same non-reconciling document as the receipt defects, on the one
+surface a guest reads BEFORE paying and can query at the counter.
+
+**Fix.** `PreCheckoutBillReceiptInput` gained optional `discount`, `serviceCharge` and
+`tip`, each printed as its own row by the shared `ReceiptPreview`; the POS call site passes
+the cart's own derived amounts (`discountAmount`, `serviceChargeAmount`, `tipAmount`) —
+never a re-rounding of the percentages, per `CART-DISCOUNT-ROW-DOES-NOT-RECONCILE-01` — and
+lists all three in the callback's dependencies. The held-cart path
+(`TableManagementScreen.handlePrintBillForTable`) starts from `HeldCartFull.total_minor`,
+which carries no breakdown, so it passes none and now says so in a comment: printing the bill
+from the POS screen is the path that reconciles.
+
+**Tests.** `ui/src/__tests__/completedSale.test.ts` gained two bill cases: the rows are
+carried and `100 000 − 10 000 + 9 000 + 5 000 = 104 000` reconciles on the printed figures
+(Red with the spreads disabled: `expected undefined to deeply equal { minorUnits: 10000,
+currency: 'IDR' }`), and no row is invented for a plain cart. The CALL SITE is pinned by
+`ui/src/__tests__/billChargeRows.test.ts` (source-level, the callback's own body anchored on
+its declaration), because no render test covers that callback. 874 tests green across the POS
+/ table / retail / restaurant / minor-unit suites, typecheck + eslint clean,
+`verify-scoped-reads.py` clean for desktop.
+
+**Follow-ups.** The held-cart bill path cannot print the rows without persisting the cart's
+breakdown on `HeldCartFull`; the paper arm needs the HAL fields named in
+`RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01`.
