@@ -1,6 +1,6 @@
 {
   "meta": {
-    "description": "The lightweight, easy, free POS app for cafes, restaurants, and retail. Runs on Android, tablets, and Windows — keeps selling with no internet."
+    "description": "The lightweight, easy, free POS app for cafes, restaurants, and retail. Runs on Windows today, Android coming soon — keeps selling with no internet."
   },
   "nav": {
     "home": "Home",
@@ -93,7 +93,7 @@
       },
       {
         "q": "Does kasir.mu run on cheap Android tablets or phones?",
-        "a": "Yes. kasir.mu is lightweight and runs smoothly on Android tablets, phones, and low-spec PCs — a native Android app is coming soon."
+        "a": "Not yet — the native Android app is coming soon. Today kasir.mu runs on Windows, including low-spec PCs, and the interface is already touch-friendly for tablets."
       },
       {
         "q": "Is this POS app easy for non-technical staff?",
@@ -172,7 +172,7 @@
   "hero": {
     "badge": "Not backed by Y Combinator",
     "title": "The Lightweight, Easy, Free POS",
-    "subtitle": "Corporate-grade POS that stays cheap: runs on Android, tablets, and old PCs, stays fast, and keeps selling without internet — with no hidden add-on fees.",
+    "subtitle": "Corporate-grade POS that stays cheap: runs on Windows and old PCs today (Android coming soon), stays fast, and keeps selling without internet — with no hidden add-on fees.",
     "ctaPrimary": "Download free",
     "ctaSecondary": "See Pricing",
     "carousel": {
@@ -199,7 +199,7 @@
     "items": [
       {
         "title": "Works Offline",
-        "description": "Sales, checkout, and inventory keep working 100% without internet. Never lose a sale or halt checkout during outages."
+        "description": "Sales, checkout, and inventory keep working without internet, and sync when the connection returns — an outage does not halt checkout."
       },
       {
         "title": "No Hardware Barrier",
@@ -652,7 +652,7 @@
     "boilerplateShortTitle": "One line",
     "boilerplateShort": "kasir.mu is a lightweight point-of-sale application for Indonesian cafes, restaurants, and retail that keeps selling without an internet connection.",
     "boilerplateLongTitle": "Short paragraph",
-    "boilerplateLong": "kasir.mu is a native point-of-sale and inventory application for Indonesian retail and hospitality. It runs on the register itself, so sales, shifts, and stock keep working when the internet does not, and it syncs across registers, branches, and the cloud once a connection returns. It runs on Windows, Linux, macOS, and Android, including low-spec hardware.",
+    "boilerplateLong": "kasir.mu is a native point-of-sale and inventory application for Indonesian retail and hospitality. It runs on the register itself, so sales, shifts, and stock keep working when the internet does not, and it syncs across registers, branches, and the cloud once a connection returns. It runs on Windows today, including low-spec hardware, with Android coming soon.",
     "assetsTitle": "Logos and images",
     "assetsIntro": "Download the assets this site serves. For the full vector logo set and the app icon exports, ask us and we will send them.",
     "assetMark": "Brand mark (SVG)",
@@ -1096,7 +1096,7 @@
       "benefits": [
         "Simple enough for a warung — no training needed.",
         "Track what sells so you stock smarter.",
-        "Works offline: never lose a sale during an outage."
+        "Works offline: keep selling during an outage, sync when it ends."
       ],
       "day": [
         "Open the shift with the cash that is already in the drawer. The opening float is optional — enter it, and the evening count reconciles itself.",

@@ -358,6 +358,29 @@ describe('tier shape invariants', () => {
   });
 });
 
+describe('marketing claim invariants', () => {
+  it('no absolute data-loss or instant-sync claims in either dictionary', () => {
+    // Offline-first sync is eventual: sales record locally and sync when a
+    // connection returns. "Never lose data" / "instant sync" overpromise
+    // what the architecture guarantees, so the copy must not say it.
+    const BANNED = ['tidak pernah hilang', 'never lose a sale', 'sinkronisasi instan', 'instant sync'];
+    for (const locale of LOCALES) {
+      for (const leaf of stringLeaves(DICTS[locale])) {
+        for (const phrase of BANNED) {
+          expect(leaf.toLowerCase(), `${locale} copy must not claim "${phrase}"`).not.toContain(phrase);
+        }
+      }
+    }
+  });
+
+  it('hero and meta do not claim Android is available today', () => {
+    // Windows is the available platform; Android is coming soon (download
+    // and Android pages say so). Hero/meta copy must agree.
+    expect(DICTS.en.hero.subtitle).toContain('Android coming soon');
+    expect(DICTS.id.hero.subtitle).toContain('Android segera hadir');
+  });
+});
+
 describe('locale parity invariants', () => {
   it('paid tiers carry the same Paddle price ids in both locales', () => {
     // Per types.ts: Paddle has no IDR billing currency, so when it is

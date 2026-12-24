@@ -24,15 +24,15 @@ sync, and scripting — is shown on the [pricing page](../../pricing/).
 | Warehouses      | No   | No   | No  | Unlimited | Unlimited |
 | Staff users     | 1    | 5    | 20  | 50      | Unlimited |
 | Sales history   | 3 months | 1 year | 5 years | Unlimited | Unlimited |
-| QRIS payments   | Static only ¹ | ✓ (static + dynamic) | ✓ | ✓ | ✓ |
+| QRIS payments   | ✓ (static + dynamic) ¹ | ✓ | ✓ | ✓ | ✓ |
 | Cloud sync      | No   | ✓    | ✓   | ✓       | ✓         |
 | Scripting (Lua) | No   | No   | No  | ✓       | ✓         |
 
-¹ **Static QR** (your own store QR sticker, reconciled on the receipt) needs no
-entitlement and rides every plan. **Dynamic QR** (the checkout generates a
-per-transaction QR through Midtrans) is gated behind the Plus plan, matching
-`SubscriptionTier::supports_qris()` — on Free the checkout shows the upgrade
-prompt instead of the QR.
+¹ **Static QR** (your own store QR sticker, reconciled on the receipt) and
+**dynamic QR** (the checkout generates a per-transaction QR through Midtrans)
+both ride every plan, including Free — dynamic QRIS is included on every tier
+(`SubscriptionTier::supports_qris()`), subject to the subscription being in a
+state that grants entitlements.
 
 Yearly plans = 2 months free (pay 10 months, get 12).
 

@@ -72,7 +72,7 @@ workspace, and tune features per device. See [Terminals](../terminals/) and
 
 kasir.mu is **free forever** to get started — one location, one register, and
 3 months of sales history. Paid plans add more registers, and from Pro more
-locations, plus dynamic QRIS, cloud sync, and automation; warehouse workspaces
+locations, plus cloud sync and automation; warehouse workspaces
 come with Premium.
 See [Licensing & Plans](../licensing/).
 
@@ -123,7 +123,7 @@ working counter in about 15 minutes.
 2. Run the [Setup Wizard](../setup-wizard/) — account (or offline only),
    shop type, owner login.
 3. [Activate a license key](../activation/) when you're ready to unlock more
-   registers, dynamic QRIS, cloud sync and, from Pro, extra locations.
+   registers, cloud sync and, from Pro, extra locations.
 4. [Ring up your first sale](../first-sale/) from the workspace you need —
    [Workspaces](../workspaces/) covers Retail POS, Restaurant POS, Kitchen
    Display, and Warehouse — even without internet.

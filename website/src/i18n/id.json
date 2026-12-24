@@ -1,6 +1,6 @@
 {
   "meta": {
-    "description": "Aplikasi kasir ringan dan mudah untuk kafe, restoran, dan ritel — tetap jalan tanpa internet. Gratis, dan bisa dipakai di Android, tablet, maupun Windows."
+    "description": "Aplikasi kasir ringan dan mudah untuk kafe, restoran, dan ritel — tetap jalan tanpa internet. Gratis untuk Windows, Android segera hadir."
   },
   "nav": {
     "home": "Beranda",
@@ -93,7 +93,7 @@
       },
       {
         "q": "Apakah kasir.mu jalan di tablet atau HP Android murah?",
-        "a": "Ya. kasir.mu ringan dan berjalan mulus di tablet Android, HP, dan PC spesifikasi rendah — aplikasi Android native segera hadir."
+        "a": "Belum — aplikasi Android native segera hadir. Saat ini kasir.mu berjalan di Windows, termasuk PC spesifikasi rendah, dan antarmukanya sudah ramah sentuh untuk tablet."
       },
       {
         "q": "Apakah aplikasi kasir ini mudah dipakai orang gaptek?",
@@ -176,7 +176,7 @@
   "hero": {
     "badge": "Tidak didanai Y Combinator",
     "title": "Aplikasi Kasir yang Ringan, Mudah, dan Gratis",
-    "subtitle": "Sistem POS kelas korporasi yang tetap murah: jalan di Android, tablet, dan PC tua, ringan, dan tetap jualan tanpa internet — tanpa biaya tambahan yang tersembunyi.",
+    "subtitle": "Sistem POS kelas korporasi yang tetap murah: jalan di Windows dan PC tua saat ini (Android segera hadir), ringan, dan tetap jualan tanpa internet — tanpa biaya tambahan yang tersembunyi.",
     "ctaPrimary": "Unduh Gratis",
     "ctaSecondary": "Lihat Harga",
     "carousel": {
@@ -203,7 +203,7 @@
     "items": [
       {
         "title": "Bisa Dipakai Offline",
-        "description": "Penjualan, kasir, dan stok tetap bekerja 100% tanpa koneksi internet. Transaksi dan data Anda tidak pernah hilang."
+        "description": "Penjualan, kasir, dan stok tetap bekerja tanpa koneksi internet, lalu tersinkron saat koneksi kembali."
       },
       {
         "title": "Tanpa Perangkat Mahal",
@@ -211,7 +211,7 @@
       },
       {
         "title": "Multi-Toko & Multi-Kasir",
-        "description": "Kelola banyak cabang toko, register kasir, dan gudang dalam satu topologi terpadu dengan sinkronisasi instan."
+        "description": "Kelola banyak cabang toko, register kasir, dan gudang dalam satu topologi terpadu, tersinkron saat koneksi tersedia."
       },
       {
         "title": "Laporan & Analitik Lengkap",
@@ -1046,7 +1046,7 @@
       "benefits": [
         "Tidak ada lagi stok kosong atau salah belanja — lihat produk yang bergerak cepat.",
         "QRIS di kasir tanpa perangkat tambahan.",
-        "Cadangan cloud agar data tidak pernah hilang."
+        "Cadangan cloud untuk melindungi data Anda."
       ],
       "day": [
         "Scan sambil jalan. Barcode membuat satu keranjang penuh selesai sekali lewat, dan stok berkurang otomatis tiap barang terjual.",
