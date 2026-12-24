@@ -179,6 +179,26 @@ export default function ReceiptPreview({
               </span>
             </div>
           )}
+          {receipt.tip && receipt.tip.minorUnits > 0 && (
+            <div className="receipt-preview-total-line">
+              <span className="receipt-preview-total-label">
+                {l10n.getString('receipt-preview-tip', null, 'TIP:')}
+              </span>
+              <span className="receipt-preview-total-value">
+                {formatMoney(dtoToMoney(receipt.tip))}
+              </span>
+            </div>
+          )}
+          {receipt.serviceCharge && receipt.serviceCharge.minorUnits > 0 && (
+            <div className="receipt-preview-total-line">
+              <span className="receipt-preview-total-label">
+                {l10n.getString('receipt-preview-service-charge', null, 'SERVICE CHARGE:')}
+              </span>
+              <span className="receipt-preview-total-value">
+                {formatMoney(dtoToMoney(receipt.serviceCharge))}
+              </span>
+            </div>
+          )}
           <div className="receipt-preview-separator" aria-hidden="true" />
           <div className="receipt-preview-grand-total">
             <span className="receipt-preview-grand-label">

@@ -310,6 +310,16 @@ export function buildCompletedSaleReceipt({
     ...(printedDiscountMinor > 0
       ? { discount: { minorUnits: printedDiscountMinor, currency: cartCurrency } }
       : {}),
+    // RECEIPT-TIP-SERVICE-ROW-ABSENT-01: both are stored fields of the sale
+    // (`tip_minor` / `service_charge_minor`), so they print as read — no
+    // arithmetic, and they must not be folded into the discount above (that is
+    // the conflation PROMO-DISCOUNTS-TIP-AND-SERVICE-01 fixed server-side).
+    ...((completedSale?.tipMinor ?? 0) > 0
+      ? { tip: { minorUnits: completedSale!.tipMinor!, currency: cartCurrency } }
+      : {}),
+    ...((completedSale?.serviceChargeMinor ?? 0) > 0
+      ? { serviceCharge: { minorUnits: completedSale!.serviceChargeMinor!, currency: cartCurrency } }
+      : {}),
     total: { minorUnits: saleTotal?.minor_units ?? fallbackTotalMinor, currency: cartCurrency },
     // PRINTED-CASH-TENDER-UNDERSTATED-01 (round 100): a caller passes the amount
     // APPLIED to the sale, and the renderer prints `CASH <amount>` directly above
@@ -345,7 +355,19 @@ export interface PreCheckoutBillReceiptInput {
   cartLines: CartLine[];
   cartCurrency: string;
   subtotal: Money;
+  /**
+   * The amount the BILL will collect: after the discount, after the service
+   * charge and the tip, and (in the exclusive tax model) after the tax. The rows
+   * below exist so this number can be reached by reading, not trusting
+   * (BILL-DISCOUNT-SERVICE-ROW-ABSENT-01).
+   */
   total: Money;
+  /** Amount taken off between `subtotal` and `total`; omitted = no row. */
+  discount?: Money | null | undefined;
+  /** Service charge added between `subtotal` and `total`; omitted = no row. */
+  serviceCharge?: Money | null | undefined;
+  /** Tip added between `subtotal` and `total`; omitted = no row. */
+  tip?: Money | null | undefined;
   taxAmount?: Money | null | undefined;
   tableNumber?: string | undefined;
   customerName?: string | undefined;
@@ -362,6 +384,9 @@ export function buildPreCheckoutBillReceipt({
   cartCurrency,
   subtotal,
   total,
+  discount: discountProp,
+  serviceCharge: serviceChargeProp,
+  tip: tipProp,
   taxAmount,
   tableNumber,
   customerName,
@@ -403,8 +428,22 @@ export function buildPreCheckoutBillReceipt({
       };
     }),
     subtotal: { minorUnits: subtotal.minor_units, currency: cartCurrency },
+    ...((discountProp?.minor_units ?? 0) > 0
+      ? { discount: { minorUnits: discountProp!.minor_units, currency: cartCurrency } }
+      : {}),
     ...(taxAmount && taxAmount.minor_units > 0
       ? { tax: { minorUnits: taxAmount.minor_units, currency: cartCurrency } }
+      : {}),
+    // BILL-DISCOUNT-SERVICE-ROW-ABSENT-01: the cart's `total` already contains the
+    // service charge and the tip (`usePosState` adds both to the discounted
+    // subtotal), so a bill that printed neither read SUBTOTAL 100 000 above
+    // TOTAL 110 000 with the 10 % unexplained. Printed from the caller's stored
+    // amounts, never re-derived from the percentages (round 59).
+    ...((serviceChargeProp?.minor_units ?? 0) > 0
+      ? { serviceCharge: { minorUnits: serviceChargeProp!.minor_units, currency: cartCurrency } }
+      : {}),
+    ...((tipProp?.minor_units ?? 0) > 0
+      ? { tip: { minorUnits: tipProp!.minor_units, currency: cartCurrency } }
       : {}),
     total: { minorUnits: total.minor_units, currency: cartCurrency },
     payments: [],

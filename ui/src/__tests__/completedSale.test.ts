@@ -410,6 +410,44 @@ describe('buildCompletedSaleReceipt', () => {
 });
 
 describe('buildPreCheckoutBillReceipt', () => {
+  it('prints the discount and service charge its total already contains', () => {
+    // BILL-DISCOUNT-SERVICE-ROW-ABSENT-01: the POS bill is built from the cart's
+    // total, which usePosState derives as discounted + service charge + tip. A bill
+    // for a 10 % service-charged 100 000 table therefore read SUBTOTAL 100 000 /
+    // TOTAL 110 000 with nothing between the two lines.
+    const bill = buildPreCheckoutBillReceipt({
+      billNumber: 'BILL-T3-0001',
+      cartLines: [makeCartLine('Nasi Goreng', 4, 25000)],
+      cartCurrency: 'IDR',
+      subtotal: makeMoney(100000),
+      discount: makeMoney(10000),
+      serviceCharge: makeMoney(9000),
+      tip: makeMoney(5000),
+      total: makeMoney(104000),
+      tableNumber: 'T3',
+    });
+    expect(bill.subtotal).toEqual({ minorUnits: 100000, currency: 'IDR' });
+    expect(bill.discount).toEqual({ minorUnits: 10000, currency: 'IDR' });
+    expect(bill.serviceCharge).toEqual({ minorUnits: 9000, currency: 'IDR' });
+    expect(bill.tip).toEqual({ minorUnits: 5000, currency: 'IDR' });
+    expect(bill.total).toEqual({ minorUnits: 104000, currency: 'IDR' });
+    // 100 000 - 10 000 + 9 000 + 5 000 = 104 000: the bill reconciles.
+    expect(100000 - 10000 + 9000 + 5000).toBe(104000);
+  });
+
+  it('invents no adjustment rows when the cart had none', () => {
+    const bill = buildPreCheckoutBillReceipt({
+      billNumber: 'BILL-T3-0002',
+      cartLines: [makeCartLine('Nasi Goreng', 4, 25000)],
+      cartCurrency: 'IDR',
+      subtotal: makeMoney(100000),
+      total: makeMoney(100000),
+      tableNumber: 'T3',
+    });
+    expect('discount' in bill).toBe(false);
+    expect('serviceCharge' in bill).toBe(false);
+    expect('tip' in bill).toBe(false);
+  });
   it('formats pre-checkout bill receipt with table number, modifiers, and notes', () => {
     const lines: CartLine[] = [
       {

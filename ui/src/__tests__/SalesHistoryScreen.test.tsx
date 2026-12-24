@@ -1421,6 +1421,34 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
     expect(args.total.minorUnits).toBe(90000);
     expect(args.discount).toEqual({ minorUnits: 10000, currency: 'IDR' });
   });
+  it('reprints the tip and service charge that make up the total', async () => {
+    // RECEIPT-TIP-SERVICE-ROW-ABSENT-01: total includes both, subtotal includes
+    // neither, so a reprint of this sale printed SUBTOTAL 100 000 above
+    // TOTAL 115 000 with no rows between them.
+    const charged = {
+      ...sampleDetail,
+      subtotal: { minor_units: 100000, currency: 'IDR' },
+      total: { minor_units: 115000, currency: 'IDR' },
+      discountPercent: 0,
+      tipMinor: 5000,
+      serviceChargeMinor: 10000,
+    };
+    mockPrintSalesReceipt.mockResolvedValue({ printed: true });
+    mockListRefunds.mockResolvedValue([]);
+    await openFirstSaleDetail(charged);
+
+    fireEvent.click(screen.getByRole('button', { name: /reprint/i }));
+
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalled());
+    const args = mockPrintSalesReceipt.mock.calls[0]![1] as {
+      tip?: { minorUnits: number };
+      serviceCharge?: { minorUnits: number };
+      discount?: { minorUnits: number };
+    };
+    expect(args.discount).toBeUndefined();
+    expect(args.tip).toEqual({ minorUnits: 5000, currency: 'IDR' });
+    expect(args.serviceCharge).toEqual({ minorUnits: 10000, currency: 'IDR' });
+  });
   it('does not offer a refund once every unit has been refunded', async () => {
     // REFUND-ACTION-ALWAYS-OFFERED-01: the action was gated only on the refund read
     // having answered, so a sale refunded in full still offered "Refund" and the

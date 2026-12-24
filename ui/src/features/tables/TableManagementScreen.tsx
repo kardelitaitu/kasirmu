@@ -701,6 +701,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         parsed = {};
       }
       const cartLines = (Array.isArray(parsed.lines) ? parsed.lines : []) as CartLine[];
+      // ⚠️ No discount / service-charge / tip rows are passed here, and that is a
+      // limitation of this path, not a claim that the cart had none: a held cart
+      // exposes only its stored `total_minor` (ui/src/api/sales.ts HeldCartFull),
+      // so the breakdown that `PosScreen.handlePrintBill` hands over from
+      // usePosState is not available. When it matters, print the bill from the POS
+      // screen, which does pass them.
       const receipt = buildPreCheckoutBillReceipt({
         billNumber: `CHECK-${bareTableNumber(t.name) || t.name}-${Date.now().toString().slice(-4)}`,
         cartLines,

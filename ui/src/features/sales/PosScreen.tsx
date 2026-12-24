@@ -1093,6 +1093,14 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           ? { minor_units: total.minor_units + cartTax, currency: total.currency }
           : total,
         taxAmount: cartTax > 0 ? { minor_units: cartTax, currency: activeCurrency } : undefined,
+        // BILL-DISCOUNT-SERVICE-ROW-ABSENT-01: `total` above already includes the
+        // discount and the service charge, so the bill has to print them or it
+        // cannot add up on paper. The figures come from the cart's own derived
+        // amounts (usePosState: discount by SUBTRACTION, service by its floor),
+        // never from a second rounding here.
+        discount: discountAmount ?? undefined,
+        serviceCharge: serviceChargeAmount ?? undefined,
+        tip: tipAmount ?? undefined,
         tableNumber: billTable || undefined,
         customerName: customerName || undefined,
       });
@@ -1108,7 +1116,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       });
     }
       // orderType gates the table this prints, so it must be listed.
-  }, [lines, total, sessionToken, tableNumber, orderType, customerName, subtotal, activeCurrency, cartTaxExclusive, cartTax, cartTaxFresh, addToast, l10n]);
+  }, [lines, total, sessionToken, tableNumber, orderType, customerName, subtotal, activeCurrency, cartTaxExclusive, cartTax, cartTaxFresh, addToast, l10n, discountAmount, serviceChargeAmount, tipAmount]);
 
   const handleConfirmSplitBill = useCallback(
     async (selectedLines: CartLine[], remainingLines: CartLine[]) => {

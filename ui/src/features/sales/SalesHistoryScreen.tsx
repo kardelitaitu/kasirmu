@@ -705,6 +705,13 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
         ...(reprintDiscountMinor > 0
           ? { discount: { minorUnits: reprintDiscountMinor, currency: detail.total.currency } }
           : {}),
+        // RECEIPT-TIP-SERVICE-ROW-ABSENT-01: read-back fields, printed as stored.
+        ...((detail.tipMinor ?? 0) > 0
+          ? { tip: { minorUnits: detail.tipMinor!, currency: detail.total.currency } }
+          : {}),
+        ...((detail.serviceChargeMinor ?? 0) > 0
+          ? { serviceCharge: { minorUnits: detail.serviceChargeMinor!, currency: detail.total.currency } }
+          : {}),
         total: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
         payments: [
           {
