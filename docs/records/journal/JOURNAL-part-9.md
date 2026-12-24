@@ -11118,3 +11118,21 @@ are cheap to re-measure and do not need the 20-minute matrix; the matrix certifi
 health*, these certify the *window's promises*. Separate them and both stay checkable.
 
 **Remaining risks / follow-ups:** the continuous matrix run remains the single owed artifact.
+
+## Round 163 — the matrix lessons become handbook law (2026-12-24)
+
+**Goal.** The continuous run is owed to the owner's window; turn what three blocked attempts taught
+into documentation the next session inherits.
+
+**Changed.** `docs/operations/agent-gates.md` — the shared-checkout section gained the matrix-scale
+rules: `CHECK_FROM=<N>` as the resume answer to a foreign red at step 10, the nextest
+`[double-spawn] … No such file or directory` exit-70 as an environment race (a concurrent build
+replacing the test binary), and "formatting or linting foreign WIP is a chore, not a repair". One
+table row points the situation at the section.
+
+**Measured.** Same quiet-check as round 162: five concurrent cargo processes, twelve dirty files,
+seven foreign clippy errors (two files, both other lanes'). The matrix was not re-run on purpose.
+
+**Lesson.** When an operation keeps failing for a reason that is not its own, the durable output is
+the rule that tells the next reader how to read the failure — the matrix already had the answer, it
+just lived in three journals and nobody's handbook.
