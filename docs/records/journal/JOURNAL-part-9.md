@@ -10320,3 +10320,40 @@ I tried to pin it over a real socket and could not: 12 KB of payload fits entire
 buffers, so the write never fails mid-payload and the path cannot be reached without shrinking
 the socket buffer. The decision helpers are tested; the register says the async wiring is not.
 A test that cannot go red for the bug would have been worse than none.
+
+### 2026-12-24 — round 148: the doc that outlived its guard, and a lint fix undone by the next commit
+
+THE DOC (`97b3cd6c1`). Round 144's guard said an unstamped LAN snapshot may create but never overwrite;
+the doc comment above `apply_discovered_tables` still said the old rule ("treated as now so it cannot win
+over a stamped local row"). Fixed to state what the code does, naming the measurement and the commit.
+Same defect class as the code it documents, one layer up: prose that describes intent nobody re-checked.
+
+THE FALSE NAME, CORRECTED IN THE REGISTER. My round-144 residual named an `apply_remote_table_snapshot`
+at `tables.rs:477`. There is no such function — `grep -rn apply_remote_table --include=*.rs` returns
+exactly two appliers, and `:477` is a comparison INSIDE `apply_discovered_tables_on`. The false name came
+from the doc comment's phrase "applies each snapshot row", not from the code — the entry's own subject,
+committed to. Corrected with the grep as evidence.
+
+THE SECOND CLIPPY-RED CRATE (`crates/qris-core/src/amount.rs`). The full matrix stopped at step 11:
+`collapsible_if` on the fraction guard added by `eaaf960d6 fix(qris): refuse a fractional amount instead
+of truncating it`. The irony is on the record: `5ee67d38d fix(qris): collapse the nested if-let chains
+clippy -D warnings rejects` had fixed exactly this lint in this file four commits earlier, and the next
+functional commit re-introduced the shape. Collapsed with a let-chain (clippy's own suggestion); qris-core
+clippy 0 errors, 23 tests pass (9 + 14). So today's count is TWO crates that were clippy-red at HEAD
+(`kasirmu-lan`, `qris-core`) and one lane each.
+
+WHY IT KEEPS HAPPENING, stated once: `.githooks/pre-push` compiles and formats; it does not lint. The
+only linter is CI, and a branch that never pushes never meets it. The guard that would catch both is a
+local `-D warnings` run of the crate being touched, which neither the hook nor the roundtrip budget asks
+for — recorded as a process observation for the owner rather than patched into the hook unilaterally
+(the hook is shared furniture).
+
+MISATTRIBUTION, THIRD TODAY: my register correction rode into another lane's `16805c507 docs(records):
+write the TCP resume fix` because they path-committed the file while my edit sat in the working tree.
+Nothing was lost; the journal records it. Same rule as before: a shared file can be swept by someone
+else's pathspec commit, and `git show --stat HEAD` is how you find out.
+
+MATRIX STATUS AT THE END OF THE ROUND: steps 1–10 green (fmt clean again after the lane repaired its own
+file), step 11 blocked by ANOTHER lane's uncommitted, unbuildable `crates/kasirmu-hal/src/drivers/receipt.rs`
+(`E0425 cannot find type Currency`, `E0369 DecimalSeparator ==`) — their ESC/POS work in progress, not
+committed state. Re-run when their tree settles; nothing in MY diff is involved.
