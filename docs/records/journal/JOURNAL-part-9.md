@@ -14174,3 +14174,15 @@ census that replays under five zones.
 **Commits:** `fix(ui): print transfer instants on the store clock, not the tablet's` (component, red
 test, census registration, register entry). **Numbers:** three transfer suites 33 passed; typecheck 0;
 lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of five host zones.
+
+## 2026-12-25 — job: the retail till closed blind
+
+**Problem:** close_shift_with_actor has stored an expected drawer figure and a signed difference since round 69, and the POS copy has shown it since round 87. The retail till renders its own close-shift dialog (RetailModals.tsx), which never asked for the read: the operator counted cash against nothing, and a mismatch was recorded as fact with no figure ever shown.
+
+**Solution:** RetailModals now fetches get_shift_expected_cash_scoped while its close modal is open, renders the five terms plus the backend total, and prints no figure at all when the read fails (role=alert, unknown is not derived). Same scoped command and same shift-recon-* Fluent ids as the POS copy, so the two surfaces cannot drift in wording.
+
+**Commits:** fix(retail) 'show the retail till the cash its close will be judged against'; docs(findings).
+
+**Test counts:** RetailModals 20 (two new cases, both red first); the three retail suites plus the theme and CSS gates 142; typecheck, eslint and verify-scoped-reads clean.
+
+**Remaining risks / follow-ups:** the retail close handler still relies on React state for re-entry rather than a synchronous ref; the counted-cash input is type=number; a shift closed before this fix has only expectedCashMinor persisted, not the breakdown.
