@@ -14034,3 +14034,37 @@ then `bash scripts/check.sh`.
 **Test counts:** scoped test-tdd.sh runs green; mutations (pending-void accepted, receivable not shrunk, KDS cancel disabled) each failed the new test before restore.
 
 **Remaining risks / follow-ups:** platform-sync unit total remains ~60% because pg_daemon/daemon_tick async paths dominate the denominator; the 90 critical tier needs integration-counted measurement plus daemon-level tests.
+## 2026-12-25 — job: the MDR field that recorded a fee nothing charged
+
+**Problem:** `ui/src/features/restaurant/screens/RestaurantPaymentsScreen.tsx` asked for an `MDR Fee (%)` and wrote the
+typed value into the qris rail's `parameters` bag as `surcharge`. A sweep for readers found none: not the QRIS charge
+path (`qris_auto_charge_scoped` sends the payable amount with no fee), not the bridge (rail parameters are an opaque
+String at `crates/kasirmu-bridge/src/local_payment.rs:42`), not the core, not reporting, and the only UI reader of any
+parameter key is `readStaticQrPayload` for `static_qr_payload`. The card therefore promised a merchant-discount surcharge
+and changed no figure at all. Two sibling defects shared the card: both seeds were EXAMPLE values, so a store that had
+configured neither was shown `0.7` and `ID1020030040050` as if they were its own (the NMID string is literally the FTL
+placeholder), and the rate accepted any text while the engine that will apply it refuses `abc`, `-0.5`, `1e3`,
+`0.00001` and `1.2.3` (`crates/qris-core/src/amount.rs`).
+
+**Solution:** the grammar now exists once, as text — new `ui/src/features/restaurant/screens/mdrPercent.ts` with
+`MDR_PERCENT_RE = /^\d+(?:\.\d{0,4})?$/` and `parseMdrPercent`. The screen writes only a parseable rate; unreadable
+text stays on screen with `aria-invalid`, a `role="alert"` error and Save disabled (plus a `handleSave` guard, so a
+screen dirtied by another edit cannot save while silently dropping the rate). Both seeds are empty so examples live in
+the placeholders, and a hint under the field says the rate is saved for the record and is not charged. New FTL ids in
+`products.ftl`/`products.id.ftl`; `.resto-compact-hint`/`.resto-compact-error` in `RestaurantSettingsScreens.css`.
+
+**Commits:** `7a734ad61` fix(restaurant) 'record the QRIS MDR rate without promising it is charged' (6 files, +170/-5).
+
+**Test counts:** 4 new cases in `ui/src/__tests__/RestaurantPaymentsScreen.test.tsx`, red first against `git show HEAD:`
+of the screen (4 failed / 52 passed, with `expect(element).toHaveValue()` and two `Unable to find an element by:`
+testid misses), green 56/56; full UI suite 868 files / 13513 tests passed; typecheck + eslint clean;
+`verify-scoped-reads.py` clean for desktop; bundle parity 0 missing; FTL attrs 0 unresolvable; hardcoded-copy 48/48;
+theme/css/minor-unit walkers 494 passed.
+
+**Remaining risks / follow-ups:** the rate is still applied nowhere — charging it is a money-semantics decision for the
+owner, and `calculate_percentage_fee` has no production caller today (tests plus
+`crates/qris-core/examples/web_inspector.rs:919` only). The NMID is stored and never read either; qris-core takes the
+NMID from the merchant's own EMVCo payload, so the field may be redundant rather than unwired. A bag written by an older
+build can hold any `surcharge` string: the screen now shows it as invalid and refuses to save, which is the honest
+ceiling until the key has a meaning. The theme gate's line-height freeze rejected a `line-height: 1.4` in the new rules
+— the rules inherit instead, and that gate is doing exactly its job.

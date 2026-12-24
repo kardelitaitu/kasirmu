@@ -17157,3 +17157,65 @@ New Fluent ids `sales-history-truncated-note` / `void-orders-truncated-note` in 
 **Tests.** Two cases in each suite — 500 rows shows the note, 499 stays silent (so the notice cannot become permanent furniture). Red first: "Unable to find an element by: [data-testid="sales-history-truncated"]" and its void twin. 88 across the two files; full suite 867 files / 13502 passed; tsc and eslint clean; bundle parity 0 missing; check-ftl-attrs 0 unresolvable; FTL census 5904/5904 with 0 candidates; hardcoded-copy 48/48; theme-token + cssDeclarationBalance + noMinorUnits 494; verify-scoped-reads clean for desktop.
 
 **Follow-ups.** (1) The bridge could answer exactly rather than MAYBE: fetch `limit + 1` (or a COUNT) and return a real `truncated` flag, so the note appears only when rows were truly dropped. (2) The date range is a client-side filter over the capped page; pushing it into `list_sales_with_history_cap_bounded` would let an older range actually be read. (3) VoidOrders has no export path yet — when it gains one it must carry this same caveat.
+## QRIS-MDR-FIELD-INERT-01 — the MDR field recorded a fee nothing in the app ever charged (FIXED 2026-12-25 round 120, UI lane)
+
+**Defect.** The Midtrans card on `ui/src/features/restaurant/screens/RestaurantPaymentsScreen.tsx` asks for an
+`MDR Fee (%)` (`shared-ui/locales/products.ftl:515`, placeholder 0.7) and stores the typed value into the qris rail's
+`parameters` JSON bag under the key `surcharge` (the input at :1225-1243 wrote it on every keystroke; the hydration
+effect at :451 reads it back). NOTHING in this repository reads that key:
+
+- `grep -rn surcharge crates apps modules platform` returns no consumer — only unrelated tax-fixture and
+  promotion-comment hits (`crates/kasirmu-core/tests/integration/refund_tax.rs:416`, `crates/kasirmu-core/src/promotion_tests.rs:447`).
+- `grep -rni` for `mdr` as a word finds only the product's own "Zero-MDR" prose (bridge/shell doc comments, `crates/qris-core/src/notification.rs:5`).
+- The bridge keeps rail parameters as an opaque String (`crates/kasirmu-bridge/src/local_payment.rs:42`, `:98`), and the
+  only UI reader of any parameter key is `readStaticQrPayload` (`ui/src/api/local-payment.ts:77-92`), which reads
+  `static_qr_payload`. The QRIS charge path (`ui/src/features/sales/payment/useAutoQr.ts` ->
+  `qris_auto_charge_scoped`, `crates/kasirmu-bridge/src/qris_auto.rs`) sends the payable amount with no fee at all.
+
+So the card promised a merchant-discount surcharge, stored it, echoed it back, and changed no figure anywhere — not
+the QRIS amount, not a receipt line, not a report. The operator's mental model ("QRIS carries my 0.7% MDR") could not
+be reconciled against any figure the app shows.
+
+Two sibling defects sat in the same card. Both money/identity fields were SEEDED with example values, so a store that
+had configured neither was shown a fee rate it never agreed to (`useState('0.7')`) and a merchant NMID it does not own
+(`useState('ID1020030040050')`, the very string `products.ftl:514` uses as the input's own placeholder) — while the
+stored bag held neither key. And the rate accepted ANY text: the engine that will eventually apply it is strict
+(`crates/qris-core/src/amount.rs` `calculate_percentage_fee`, whose `amount_tests.rs` cases reject `abc`, `-0.5`, `1e3`,
+`0.00001` and `1.2.3`), so the bag could hold a value documented as unreadable.
+
+**Fix.** New module `ui/src/features/restaurant/screens/mdrPercent.ts` states the one grammar —
+`MDR_PERCENT_RE = /^\d+(?:\.\d{0,4})?$/` (digits, optional dot, at most four fractional digits; a trailing dot is legal
+because the engine accepts it) — and `parseMdrPercent(raw)` trims and validates, returning TEXT rather than a number,
+because the fee engine parses the string itself and a float would reintroduce what the currency rules forbid.
+
+In the screen: both seeds are now empty, so the example values live only in the placeholders; typing a valid rate
+writes the trimmed text into the bag, and typing an unreadable one writes NOTHING and instead renders
+`role="alert"` with `data-testid="qris-surcharge-error"` plus `aria-invalid`/`aria-describedby`; a hint
+(`data-testid="qris-surcharge-hint"`) sits under the field in every state and says the rate is saved for the record
+and is not charged on QRIS sales. Save is disabled while the rate is unreadable (`disabled={... || mdrInvalid}`) and
+`handleSave` refuses at its top with `mdrInvalid` in its dependency list — otherwise a screen dirtied by another edit
+would have saved everything while silently dropping the rate the operator had just typed. New Fluent ids
+`restaurant-payment-midtrans-mdr-hint` and `restaurant-payment-midtrans-mdr-invalid` in `shared-ui/locales/products.ftl`
+and `products.id.ftl`; `.resto-compact-hint` / `.resto-compact-error` appended to
+`ui/src/features/restaurant/screens/RestaurantSettingsScreens.css` (no `line-height` literal — the leading-token freeze
+refuses a new one, so the rules inherit).
+
+**Tests.** Four cases appended to `ui/src/__tests__/RestaurantPaymentsScreen.test.tsx` under
+`RestaurantPaymentsScreen — the MDR field`, all red first against `git show HEAD:` of the screen (4 failed / 52 passed):
+the field is empty for a store whose bag has no rate (`expect(element).toHaveValue()`, it read `0.7`); `abc` shows the
+error, marks the input `aria-invalid`, keeps Save disabled even after another edit dirties the screen, and never calls
+`setLocalPaymentMethodsScoped` (`Unable to find an element by: [data-testid="qris-surcharge-error"]`); `0.75` shows no
+error, renders the hint's own FTL line, and saves `surcharge: '0.75'`; the NMID field is empty too
+(`Unable to find ...`, `toHaveValue`). Green 56/56 in the file; full UI suite 868 files / 13513 tests passed;
+`npm run typecheck` clean, eslint clean on the three changed files, `verify-scoped-reads.py` clean for desktop (19 sites),
+`verify-bundle-parity --include-getstring` 0 missing, `check-ftl-attrs.py` 0 unresolvable, `check-hardcoded-copy.py` 48/48,
+`themeTokenCompliance` + `cssDeclarationBalance` + `noMinorUnitsInUxCompliance` 494 passed.
+
+**Follow-ups.** (1) The rate is still applied nowhere: charging the customer an MDR on QRIS is a money-semantics
+decision the owner has to make (surcharge vs merchant cost), and it needs the charge path to take a fee —
+`calculate_percentage_fee` has NO production caller today (only its own tests and
+`crates/qris-core/examples/web_inspector.rs:919`). (2) The NMID is likewise stored and never read; `qris-core` reads the
+NMID out of the merchant's own EMVCo payload (`crates/qris-core/tests/integration.rs:81-86`), so the field may be
+redundant configuration rather than a missing wire. (3) A bag written by an older build can still hold an arbitrary
+`surcharge` string; the field now displays it as invalid and refuses to save, which is the honest ceiling until
+someone decides what the key means.
