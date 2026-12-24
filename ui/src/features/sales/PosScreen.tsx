@@ -2706,6 +2706,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         setShowCloseShift={setShowCloseShift}
         handleConfirmCloseShift={handleConfirmCloseShift}
         currency={activeCurrency}
+        sessionToken={sessionToken}
       />
       </LocalizedErrorBoundary>
 

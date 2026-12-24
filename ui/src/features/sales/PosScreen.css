@@ -845,3 +845,27 @@
 }
 
 
+
+/* POS-CLOSE-SHIFT-BLIND-01: the drawer expectation, so the counted figure has
+   something to be compared WITH before the close records the difference. */
+.pos-close-shift-recon {
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+
+.pos-close-shift-recon-total {
+  border-top: 1px solid var(--color-border-subtle);
+  padding-top: var(--space-1);
+  font-weight: 600;
+}
+
+.pos-close-shift-recon-unavailable {
+  margin: 0 0 var(--space-2);
+  color: var(--color-warning, var(--color-text));
+  font-size: var(--text-sm);
+}
