@@ -8947,3 +8947,41 @@ both what was rejected and what the dataset supports, dedupes a repeated column,
 and still answers the legitimate empty request with an empty response. The
 bug-pinning test is rewritten in place and its doc comment records what it used
 to assert.
+
+## 2026-12-24 — round 7: the cross-terminal tab lease never leaves the window
+
+**Problem:** `ui/src/features/sales/hooks/useTabLeases.ts` is the only conflict detector for a
+restaurant tab shared between terminals, and it is dead across real terminals in both directions.
+Outbound, `broadcastEvent` (`:67-85`) dispatches the DOM event `kasirmu:tabs:lease-acquired` and, in
+a Tauri webview, calls `emit('tabs:lease-acquired'|'tabs:lease-released', …)` — but no Rust code
+listens for those names (no `.listen(` / `app.listen` in either Tauri shell) and there is no lease
+command in the `invoke_handler`; the only table-write command is `release_table_scoped`. Desktop
+table commands publish only `TableSyncEvent::StatusChanged`
+(`apps/desktop-tauri/src/commands/tables.rs:63-86`), and `state.table_lease_tracker`
+(`apps/desktop-tauri/src/state.rs:238`) is read only by `apps/desktop-tauri/src/setup_lan.rs` — nothing
+writes a lease into it. Mobile's `send_lan_uplink` (`apps/mobile-tauri/src/lib.rs:95-102`) is called
+only from `kds.rs` and `tables.rs` for status, never for a lease. Inbound, the LAN receivers do emit
+`tables:lock-acquired` / `tables:lock-released` / `tables:claim-requested`
+(`apps/desktop-tauri/src/setup_lan.rs:295-308`, `apps/mobile-tauri/src/setup_lan.rs:177-189`), but no
+UI file listens for them; `useTabLeases` listens only to `tabs:lease-acquired/.released`, which
+nothing emits from Rust. So `getConflict` / `forceTakeover` (`TableManagementScreen.tsx:2085-2102`,
+`CartPanel.tsx:447,846`) can only react to a lease written by the same window. The e2e specs
+(`ui/e2e/restaurant-tab-conflict.spec.ts`, `ui/e2e/restaurant-tables-tab-conflict.spec.ts`) stand in
+for the second terminal by dispatching the DOM `kasirmu:tabs:lease-acquired` event directly, which is
+why they pass without exercising the dead Tauri/LAN path.
+
+**Solution:** none yet — registered **OPEN** as `TAB-LEASE-CROSS-TERMINAL-DEAD-01` in
+`docs/records/findings/audit-open-findings.md` with the fix sketch: a Tauri command that serialises a
+`TableSyncEvent::{LockAcquired,LockReleased,ClaimRequested}` onto the LAN peer/uplink path and feeds
+`TableLeaseTracker`, plus UI listeners mapping `tables:lock-*` back to `TabLease` (or routing
+`broadcastEvent` through that command). The fix is cross-layer (Rust command + UI hook) and deserves
+its own TDD slice rather than a rushed one-round patch.
+
+**Commits:** docs(ledgers) for `TAB-LEASE-CROSS-TERMINAL-DEAD-01`.
+
+**Test counts:** no code changed this round; the evidence is the greps and file reads named in the
+register entry (no Rust listener, no lease command, no UI listener for `tables:lock-*`).
+
+**Remaining risks / follow-ups:** the e2e conflict specs prove only the DOM-event seam; a real
+two-terminal test needs the LAN bridge first. `docs/plans/_done/done-todo-multi-terminal-sync-kds.md`
+Phase 2.3 claims the protocol is complete and should be corrected when the bridge lands.
