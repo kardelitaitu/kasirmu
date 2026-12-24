@@ -276,6 +276,21 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const [sales, setSales] = useState<SaleListItem[]>([]);
   /** C1.2: the backend capped this list to the tier's history window. */
   const [salesHistoryCapped, setSalesHistoryCapped] = useState(false);
+  /**
+   * TRUE when the read may have been cut off at `SALES_FETCH_LIMIT`.
+   *
+   * The bridge answers the NEWEST `limit` rows inside the tier window
+   * (crates/kasirmu-core/src/db/sales_crud.rs:466-488 — `ORDER BY created_at DESC, id DESC
+   * LIMIT n`), and this screen filters, sorts, paginates and EXPORTS that one array, so an
+   * over-ceiling store gets a count, a filter result and a CSV that all describe a truncated
+   * set while reading as complete. `salesHistoryCapped` cannot stand in for it: that flag
+   * reports the tier's DATE window, which is why the teaser above stays silent here.
+   *
+   * `>=` rather than `>` because a full page cannot be told apart from a truncated one
+   * without one extra row, and the honest direction is to say so when the ceiling was
+   * reached at all.
+   */
+  const salesTruncated = sales.length >= SALES_FETCH_LIMIT;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [staff, setStaff] = useState<StaffMemberDto[]>([]);
@@ -1201,6 +1216,20 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
           </Button>
         </div>
       </div>
+
+      {/* The FETCH ceiling — deliberately not folded into the tier teaser, which
+          reports the date window instead. Both can be true at once, and only this one
+          means "the list on screen is short". */}
+      {!loading && salesTruncated && (
+        <p className="sales-history-truncated" data-testid="sales-history-truncated" role="status">
+          <Localized id="sales-history-truncated-note" vars={{ limit: SALES_FETCH_LIMIT }}>
+            <span>
+              Only the most recent {SALES_FETCH_LIMIT} sales are loaded. Older sales are not
+              shown, so the filters and the CSV export cover these rows only.
+            </span>
+          </Localized>
+        </p>
+      )}
 
       {/* ── Filter bar ──────────────────────────────────────────── */}
       <Localized id="sales-history-filter-aria" attrs={{ 'aria-label': true }}>

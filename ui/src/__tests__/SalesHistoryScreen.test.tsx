@@ -2011,3 +2011,36 @@ describe('sales history date range follows the store calendar', () => {
   });
 });
 
+
+// ── The ceiling the screen asks the bridge for ────────────────────────
+//
+// `SALES_FETCH_LIMIT` is 500 and the bridge returns the NEWEST 500 rows inside the
+// tier's window (ORDER BY created_at DESC, id DESC LIMIT). The screen filters, sorts,
+// paginates AND exports that array, so with more than 500 sales in the window the count
+// line, the filters and the CSV all describe a truncated set while reading as complete.
+// A merchant looking for last quarter's receipt finds nothing, and an accountant's
+// "all sales in range" export is short — with no hint on screen or in the file.
+describe('SalesHistoryScreen — the fetch ceiling is disclosed', () => {
+  const atCeiling = (n: number) => Array.from({ length: n }, (_, i) => ({
+    id: 'sale-' + String(i).padStart(3, '0') + '-aaaa-bbbb-cccc-ddddeeee',
+    status: 'completed',
+    createdAt: '2026-07-07T10:00:00.000Z',
+    total: { minor_units: 50000, currency: 'IDR' },
+    lineCount: 2,
+    paymentMethod: 'cash',
+    userId: 'user-1',
+  }));
+
+  it('says so when the list may be cut off at the ceiling', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: atCeiling(500), salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    expect(await screen.findByTestId('sales-history-truncated')).toBeInTheDocument();
+  });
+
+  it('stays quiet below the ceiling, where the list IS the whole window', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: atCeiling(499), salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('Sales History')).toBeInTheDocument());
+    expect(screen.queryByTestId('sales-history-truncated')).toBeNull();
+  });
+});
