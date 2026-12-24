@@ -595,7 +595,21 @@ impl PaymentProcessor for QrisPaymentProcessor {
     /// a message with the QR code URL/content that the POS should display.
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
         let order_id = Self::order_id_for(request);
-        let charge = self.charge_qris(request, &order_id).await?;
+        let charge = match self.charge_qris(request, &order_id).await {
+            Ok(charge) => charge,
+            Err(duplicate @ PaymentError::Duplicate(_)) => {
+                // The same order id already landed at the gateway — a retried
+                // charge after a timeout. Reporting a failure here is useless to
+                // the caller: the money may well have moved. Resolve the landed
+                // transaction and return its real state; if the resolve fails too,
+                // the original duplicate is the honest answer.
+                return match self.capture(&order_id).await {
+                    Ok(resolved) => Ok(resolved),
+                    Err(_) => Err(duplicate),
+                };
+            }
+            Err(other) => return Err(other),
+        };
 
         let amount = Money {
             minor_units: Self::parse_amount(&charge.gross_amount)?,
