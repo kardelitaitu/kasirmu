@@ -8,6 +8,7 @@ import { Skeleton } from '@/components/Skeleton';
 import TierLockedFeature from '@/components/TierLockedFeature';
 import { useSubscription } from '@/contexts/SubscriptionContext';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useOptionalCurrency } from '@/contexts/CurrencyContext';
 /**
  * Daily Total Widget — shows revenue, sales count, and item count
  * for the current day. Registered with the WidgetRegistry so it
@@ -27,6 +28,11 @@ export default function DailyTotalWidget() {
   const { caps } = useSubscription();
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
+  // DASHBOARD-ZERO-DAY-USD-01: the zero-day branch below used to stamp a hardcoded
+  // 'USD' on an empty day, so every IDR store opened each morning to
+  // 'Daily Total: $ 0,00'. A zero is still this store's money — read the store's own
+  // currency (optional context, so a preview outside the provider still renders).
+  const storeCurrency = useOptionalCurrency()?.currency ?? 'IDR';
   // `null` = the read never answered; `[]` = the ANSWER that nothing was sold. They used
   // to be the same value, and this widget renders a money KPI — so a failed export
   // printed "… 0" as the day's revenue, the single most load-bearing number on the
@@ -147,7 +153,7 @@ export default function DailyTotalWidget() {
             <span className="reporting-widget-kpi-label">Daily Total</span>
           </Localized>
           <span className="reporting-widget-kpi-value reporting-widget-kpi-value--primary">
-            {dailyTotals.length > 0 ? joinPerCurrency(dailyTotals, formatTotal) : formatTotal(0, 'USD')}
+            {dailyTotals.length > 0 ? joinPerCurrency(dailyTotals, formatTotal) : formatTotal(0, storeCurrency)}
           </span>
         </div>
         <div className="reporting-widget-kpi">

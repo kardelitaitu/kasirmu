@@ -25,6 +25,17 @@ vi.mock('@/contexts/WorkspaceContext', () => ({
   useWorkspace: () => ({ sessionToken: 'tok-1' }),
 }));
 
+// The store's currency, for the ZERO-day branch. Kept as a passthrough so the real
+// CurrencyProvider (used by the shared test renderer) still mounts.
+vi.mock('@/contexts/CurrencyContext', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>;
+  return {
+    ...actual,
+    useOptionalCurrency: () => ({ currency: 'IDR', setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
+    useCurrency: () => ({ currency: 'IDR', setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
+  };
+});
+
 // ── access ─────────────────────────────────────────────────────────
 // The tile no longer decides its own access (4274ee416 had it ask
 // `hasGrantedPermission` in its own body; b3a1e6f7c moved that rule into the
@@ -82,13 +93,18 @@ describe('DailyTotalWidget', () => {
     expect(screen.getByText('17')).toBeTruthy();
   });
 
-  it('shows zero values when no rows returned', async () => {
+  it('shows a zero day in the STORE currency, not a dollar placeholder', async () => {
+    // DASHBOARD-ZERO-DAY-USD-01. The empty branch was `formatTotal(0, 'USD')`, so every
+    // store opened each morning to 'Daily Total: $ 0,00' — the dashboard's most
+    // load-bearing KPI, in a currency the store may not take. This test used to assert
+    // the '$' and so pinned the defect; a zero day is still this store's money.
     mockExportDailySummary.mockResolvedValue([]);
-    renderWithFluentSync(<DailyTotalWidget />, salesFtl);
+    const { container } = renderWithFluentSync(<DailyTotalWidget />, salesFtl);
 
     await waitFor(() => {
-      expect(screen.getByText((t) => /^\$/.test(t))).toBeTruthy();
+      expect(container.querySelector('.reporting-widget-kpi-value--primary')?.textContent).toMatch(/Rp/);
     });
+    expect(container.querySelector('.reporting-widget-kpi-value--primary')?.textContent).not.toMatch(/\$/);
 
     const zeros = screen.getAllByText('0');
     expect(zeros.length).toBeGreaterThanOrEqual(2);
