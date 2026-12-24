@@ -2042,7 +2042,10 @@ fn run_export_csv_emits_the_header_even_with_no_rows() {
 //    CR is now prefixed with a single quote before CSV quoting.
 #[test]
 fn export_csv_neutralises_formula_cells() {
-    assert_eq!(super::neutralize_csv_cell("=HYPERLINK(\"x\")"), "'=HYPERLINK(\"x\")");
+    assert_eq!(
+        super::neutralize_csv_cell("=HYPERLINK(\"x\")"),
+        "'=HYPERLINK(\"x\")"
+    );
     assert_eq!(super::neutralize_csv_cell("+1"), "'+1");
     assert_eq!(super::neutralize_csv_cell("-2"), "'-2");
     assert_eq!(super::neutralize_csv_cell("@SUM(A1)"), "'@SUM(A1)");
