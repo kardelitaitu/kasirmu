@@ -147,7 +147,7 @@ export default function StockCountDetail({ countId, onBack }: Props) {
     }
   }, [countId, selectedSku, selectedName, expectedQty, load, sessionToken]);
 
-  const handleRecordCount = useCallback(async (lineId: string, countedQty: number) => {
+  const handleRecordCount = useCallback(async (lineId: string, countedQty: number | null) => {
     try {
       if (!sessionToken) throw new Error('session unavailable');
       await updateCountLine(sessionToken, { lineId, countedQty, notes: '' });
@@ -402,7 +402,17 @@ export default function StockCountDetail({ countId, onBack }: Props) {
                     className="sc-counted-input"
                     value={line.counted_qty ?? ''}
                     onChange={(e) => {
-                      const v = e.target.value === '' ? 0 : Number(e.target.value);
+                      const raw = e.target.value.trim();
+                      // COUNT-CLEAR-RECORDS-ZERO-01: an emptied field means
+                      // "not counted yet", never a physical zero. Complete
+                      // skips a NULL count (stock_counts.rs skips only
+                      // counted_qty = NULL) but posts a shrink of the whole
+                      // expected quantity for a recorded 0.
+                      if (raw === '') {
+                        handleRecordCount(line.id, null);
+                        return;
+                      }
+                      const v = Number(raw);
                       // Counted quantities are whole units; ignore fractional
                       // in-progress input instead of silently truncating it.
                       if (Number.isInteger(v) && v >= 0) handleRecordCount(line.id, v);
