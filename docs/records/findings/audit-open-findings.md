@@ -16357,3 +16357,29 @@ so the successful-but-EMPTY branch — the state of every dashboard before the d
 **Tests.** `DailyTotalWidget.test.tsx` 13/13 (zero-day case red first); 462 across the widget, the walker, `noMinorUnitsInUxCompliance` and `SalesDashboardScreen`; `tsc --noEmit` clean; eslint clean; `verify-scoped-reads.py` clean for desktop.
 
 **Follow-ups.** The Free-tier teaser keeps its literal `Rp 1.250.000` deliberately (`TierLockedFeature` renders it `aria-hidden` and blurred as sample content, documented in the file) — a localization sweep should not key it. A row whose currency is blank is still attributed to the first code the day used (USD when it used none): that is the empty-string fallback, unchanged by this fix and tracked with the multi-currency dashboard work.
+
+## SALES-BY-HOUR-ERROR-AS-EMPTY-01 — a failed read was reported as a quiet day (FIXED 2026-12-24 round 89, UI lane)
+
+**Defect.** `ui/src/features/sales/widgets/SalesByHourWidget.tsx` loaded its rows with
+
+`} catch { setHourly([]); }`
+
+and then rendered `hourly.length === 0` as `sales-dashboard-no-data` — "No data for today". A rejected `export_sales_by_hour_scoped` therefore appeared on the dashboard as a **fact about the day**: no sales. Its three sibling tiles on the same screen (`CategoryPieChartWidget`, `HourlyHeatmapWidget`, `RevenueLineChartWidget`) each keep an `error` state and print the localized failure copy, so this one tile was the only place where an IPC failure was indistinguishable from a quiet shift. The suite pinned it: the case named *handles API error gracefully* asserted `getByText('No data for today')` after `mockRejectedValue`.
+
+**Fix.** An `error` state set from `l10nErrorMessage(e, l10n, 'app-error-generic')` (ERR-05: never the raw backend message), cleared at the start of each load, rendered before the chart as `<p className="reporting-widget-no-data" role="alert">{error}</p>`; `l10n` joined the `load` dependency list. The empty-state sentence now only appears for the ANSWER that nothing was sold.
+
+**Tests.** The pinned case became *shows the failure instead of a quiet day when the read fails*: it asserts `queryByText('No data for today')` is null and that `role="alert"` carries the generic failure copy. RED was the pre-fix DOM — `<p class="reporting-widget-no-data">No data for today</p>` with no alert. 10/10 in the file; 484 across the widget, currency-compliance and i18n suites.
+
+**Follow-ups.** `load` still runs `if (loading)` rather than the `loading && !hasLoaded` shape its siblings use, so a locale switch blanks the tile to a skeleton instead of keeping the previous bars visible while refetching.
+
+## DASHBOARD-DAILY-FAILURE-UNLOCALIZED-01 — a money tile said its failure in English only (FIXED 2026-12-24 round 89, UI lane)
+
+**Defect.** `ui/src/features/sales/widgets/DailyTotalWidget.tsx` already refused to print a zero for an unanswered read (its `failed` state), but the sentence it printed was a bare JSX literal — `Could not load today's figures.` — with no `<Localized>` and no Fluent id, so an Indonesian store read its dashboard money tile's failure in English. The same paragraph carried `className="reporting-widget-error"`, a class with **no rule anywhere** in `ui/src` (`grep -rn reporting-widget-error ui/src --include=*.css` → nothing), so the failure rendered as default body text at full contrast beside the muted `reporting-widget-no-data` state it exists to be distinguished from.
+
+**Why the copy gate missed it.** `scripts/checks/check-hardcoded-copy.py`'s `TEXT_RE` is `r"<[a-zA-Z][^<>]*>([A-Z][A-Za-z][^<>{}]{2,})\s*<"` — no whitespace allowance between the opening `>` and the captured text (documented as load-bearing against TypeScript generics). This copy sits on its own line inside the tag, so it is invisible: `count_copy_in_text('<p role="alert">\n  Could not load today figures.\n</p>')` returns **0**, the same string on one line returns **1**, and the real file scores **4**, exactly its budget — the gate reports OK over the untranslated sentence.
+
+**Fix.** `sales-dashboard-daily-failed` added to `shared-ui/locales/sales.ftl` ("Could not load today's figures.") and `sales.id.ftl` ("Gagal memuat angka hari ini."), the paragraph wrapped in `<Localized id="sales-dashboard-daily-failed">`, and a `.reporting-widget-error` rule added to `ui/src/features/sales/widgets/widgets.css` beside `.reporting-widget-no-data` (danger-tinted, centered, `--text-sm`, medium weight).
+
+**Tests.** New case *says the failure in the locale the operator reads* renders the widget against the Indonesian bundle and demands `Gagal memuat`; RED was `AssertionError: the failure sentence was not localized: expected 'Could not load today's figures.' to contain 'Gagal memuat'`. 14/14 in the file; `verify-bundle-parity --include-getstring` 0 missing; `check-hardcoded-copy.py` still OK (48 budgeted, 725 files read); `tsc --noEmit` and eslint clean; `verify-scoped-reads.py` clean for desktop.
+
+**Follow-ups.** The gate's multi-line blind spot is tree-wide, not specific to this file: it was measured here on a synthetic snippet plus this file's own count, and the other production `.tsx` files that carry JSX text on its own line were NOT enumerated this round — widening `TEXT_RE` would need that census first (and a budget re-baseline accepted by the lanes that own those files).

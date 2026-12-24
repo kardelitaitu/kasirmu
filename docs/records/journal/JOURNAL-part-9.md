@@ -13224,3 +13224,15 @@ repaired before the next:
 uncommitted `timezone.rs`; every committed step from 12 to 246 now passes in sequence. The single-run
 certificate therefore needs one quiet tree, not more repairs — with this round's ledger, the sequence
 1–9 + 12–246 has been observed green, and 10–11 are green on HEAD (the red is the WIP).
+
+## 2026-12-24 — job: the dashboard's quiet day that never happened, and the failure it read in English
+
+**Problem:** two tiles on the reporting dashboard told the operator something untrue. Sales by Hour caught a rejected read into `setHourly([])` and printed "No data for today" — a fact about the day rather than a failure, while its three siblings all carried error states; its own test asserted that sentence after a rejection, which is why earlier sweeps read the file as covered. The Daily Summary tile did show a failure, but in a hardcoded English sentence with an unstyled class name, invisible to the hardcoded-copy gate because that gate's text regex only matches copy beginning on the same line as the opening tag.
+
+**Solution:** error state + `role="alert"` + `l10nErrorMessage` in the by-hour widget (siblings' shape, empty state reserved for a real answer); Fluent keys `sales-dashboard-daily-failed` in EN and ID for the daily tile plus a `.reporting-widget-error` rule so the failure is visually distinct from the empty state. The gate blind spot was proved with the gate's own `count_copy_in_text`: multi-line 0, same-line 1, real file 4 = its budget.
+
+**Commits:** `96b9a4f7d` fix(sales).
+
+**Test counts:** 10 in `SalesByHourWidget.test.tsx`, 14 in `DailyTotalWidget.test.tsx`, 484 across the four-suite sweep; bundle parity 0 missing; copy gate OK; `tsc`/eslint/`verify-scoped-reads` clean.
+
+**Remaining risks / follow-ups:** the by-hour tile blanks to a skeleton on a locale switch (`loading` without `hasLoaded`); the copy gate's multi-line blind spot is tree-wide and needs a census before `TEXT_RE` can be widened; the register carries an OPEN note to that effect.
