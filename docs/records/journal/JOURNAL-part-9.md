@@ -8881,3 +8881,14 @@ showed the second half: `list_sales` loads headers only and serializes `lines: [
 so a sale with `line_count: 3` read as zero line items — the list entries now drop
 the `lines` key (`CLI-SALE-LIST-JSON-LINES-01`), while `sale get --format json`
 remains the full detail view. CLI lib 259 passed.
+
+## 2026-12-24 — round 168: the scalar was the bug
+
+The mixed-currency staff total was registered as OPEN because fixing it looked like a three-layer co-change
+and not a one-file patch. It was, and that is the point worth recording: the defect could not be repaired in
+the SQL alone. `StaffAnalyticsSummary.sale_total_minor` was a scalar, so the aggregate, the DTO, the card and
+the CSV each had a place to put money of unknown currency. Replacing the scalar with a per-currency list removed
+the place. Delegating the mechanical spread (analytics.rs, two test files, DTO, card, exporter, fixtures) to one
+subagent with an exact file list worked — the only gap it reported was a mobile test it was not allowed to touch,
+which took one edit to fix.
+
