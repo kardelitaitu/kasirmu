@@ -536,3 +536,25 @@ outcome the freeze window wanted but had no evidence for until now.
 **Why the hole existed:** the pre-push hook is a *compile-and-format* gate by design (its header says
 so), and CI is the only linter. A lane that never pushes a branch never meets it. So "the hooks passed"
 and "CI would pass" are different claims, and this table is the second one.
+
+**Round 150–153 addendum:** the acceptance table above was measured on a tree that four lanes were
+editing all afternoon, so the matrix itself became the hard part. Three `cargo clippy --workspace
+--all-targets -- -D warnings` runs landed in this window, one per lane that committed lint-red code
+(`kasirmu-lan` `ae436f591`, `qris-core` `5ec1f77d7`-era, `kasirmu-hal` `2344b86bb`), plus one rustdoc
+break of my own (`[Self::remote_is_newer]` in a public doc linking a private helper) — each found only
+because someone re-ran the lint step after a commit, which is exactly the gap this window's table
+exists to price. Three attempts at `scripts/check.sh` (246 steps) never completed: step 10 (hal tests
+fmt), step 11 (qris lint), step 13 (my rustdoc link), then step 10 again (`crates/kasirmu-lan/src/
+kds_sync.rs`, a lane mid-edit). The component verification that stands in its place: fmt on my files
+clean, `clippy --workspace --all-targets -- -D warnings` 0, `RUSTDOCFLAGS="-D warnings" cargo doc
+--workspace --no-deps` 0, core lib 4005 passed, hal clippy + tests clean.
+
+Two bug fixes landed in the same stretch, both in the receipt date path: `e5593d71b` warns (instead of
+silently dating in UTC) when a store's timezone resolves to neither an offset nor a known zone, and
+`87c19a738` normalises the `UTC+7` / `GMT-5:30` spelling receipts-only so those values stop drifting to
+UTC. Both are recorded in `RECEIPT-DATE-UNRESOLVABLE-ZONE-SILENT-UTC-01`; the remaining decision there
+(refuse at the door vs widen the shared resolver) is the owner's.
+
+**Window-close status: NOT met.** The one item that cannot be certified by component runs is the full
+`check.sh` at a quiet tree, and no quiet tree existed. Everything else in the table is green as of
+these rounds.
