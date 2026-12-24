@@ -246,8 +246,8 @@ jobs:
         run: cd website && npx playwright install --with-deps chromium
       - name: Typecheck & Lint
         run: cd website && npm run check
-      - name: Unit tests
-        run: cd website && npm test
+      # No separate unit-test step: prebuild runs vitest, so Build below
+      # is the test gate. (Check + test + build used to run the suite 3x.)
       - name: Build
         run: cd website && npm run build
       - name: Internal link check
