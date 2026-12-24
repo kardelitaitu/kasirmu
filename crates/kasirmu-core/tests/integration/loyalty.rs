@@ -613,3 +613,51 @@ fn refund_before_its_sale_is_credited_swallows_the_under_count() {
         .unwrap();
     assert_eq!(final_total, 1000);
 }
+
+/// FINALIZE-REFUNDS-READ-FAULT-ACCRUES-GROSS-01. `apply_customer_stats_on_
+/// completion` counts the refunded amount to keep `finalize_sale` from
+/// accruing money the customer already got back. That read used `.unwrap_or(0)`
+/// — the exact shape `crates/kasirmu-core/src/db/refunds.rs:147` records as
+/// fixed ("never be mistaken for 'no refunds yet' via unwrap_or(0)"), and here
+/// the mistake is larger than the over-refund guard's: an unreadable refunds
+/// table means "nothing was refunded", so the customer is credited loyalty
+/// points and lifetime spend for money they were refunded.
+///
+/// The award is deliberately non-fatal, so the correct response is to SKIP it,
+/// not to fabricate a zero baseline.
+#[test]
+fn a_refunds_read_fault_skips_the_award_instead_of_accruing_the_gross() {
+    let conn = setup();
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_pending_sale_for_finalize(&conn, "sale-r", "cust-1", 10_000, Some(10_000));
+    // Make the refunds read fail; the sale itself is untouched.
+    conn.execute_batch("ALTER TABLE refunds RENAME TO refunds_moved;")
+        .unwrap();
+
+    // Finalize still succeeds: the status flip is the sale's own business and
+    // the award is non-fatal by design.
+    store(&conn).finalize_sale("sale-r").unwrap();
+
+    let earn: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM loyalty_transactions WHERE sale_id = 'sale-r' AND txn_type = 'earn'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        earn, 0,
+        "an unreadable refunds table must skip the award, not accrue the gross"
+    );
+    let spent: i64 = conn
+        .query_row(
+            "SELECT COALESCE(total_spent_minor, 0) FROM customers WHERE id = 'cust-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        spent, 0,
+        "lifetime spend must not accrue on an unread refunds table"
+    );
+}

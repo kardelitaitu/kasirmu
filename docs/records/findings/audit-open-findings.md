@@ -16,6 +16,14 @@
 
 ---
 
+## `FINALIZE-REFUNDS-READ-FAULT-ACCRUES-GROSS-01` — CLOSED round 232 (2026-12-24)
+- `apply_customer_stats_on_completion` (`crates/kasirmu-core/src/db/sales_lifecycle.rs`) counts the refunded amount so `finalize_sale` does not accrue money the customer already got back (FINALIZE-ACCRUES-THE-REFUNDED-AMOUNT-01). That read used `.unwrap_or(0)`.
+- This is the exact shape `crates/kasirmu-core/src/db/refunds.rs:147` records as fixed — "never be mistaken for 'no refunds yet' via unwrap_or(0)" — reintroduced one module over. The consequence here is bigger than the over-refund guard's: an unreadable `refunds` table means "nothing was refunded", so the finalize path credited loyalty points AND lifetime spend (`total_spent_minor`) for refunded money.
+- Red: `a_refunds_read_fault_skips_the_award_instead_of_accruing_the_gross` (`crates/kasirmu-core/tests/integration/loyalty.rs`) renamed `refunds` and finalized a pending sale — `left: 1, right: 0` on the earn-row count.
+- Fix: on a read error, log and RETURN — the award is non-fatal by design, so skipping it is the honest outcome; fabricating a zero baseline is what the guard exists to prevent. The sale still completes (the status flip is the sale's own business).
+- Proof: 36 integration `loyalty` tests, plus the lifecycle unit suites, green.
+- Not changed, recorded: the sibling `i64::try_from(...).unwrap_or(gross_basis)` on the proportional mapping cannot overflow for in-range inputs (the result is bounded by `gross_basis`), so it is not the same class.
+
 ## `LOYALTY-READ-FAULT-AS-NOTFOUND-01` — CLOSED round 231 (2026-12-24)
 - Two probes turned a STORAGE fault into "the row is gone": `.unwrap_or(false)` on the raw `query_row` result.
   - `Store::update_tier` (`crates/kasirmu-core/src/db/loyalty/tier.rs`) — a missing table, renamed column or corrupt file reported `NotFound { entity: "loyalty_tier" }`.
