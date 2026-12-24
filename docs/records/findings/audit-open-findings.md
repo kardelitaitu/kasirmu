@@ -16168,3 +16168,40 @@ eslint clean; `verify-bundle-parity --include-getstring` reports 0 missing keys;
 read like the row above it; and the drawer keeps no room for a note about a partial payment's
 remaining balance until after the write.
 
+
+## CREDIT-CEILING-UNKNOWN-CURRENCY-01 — a failed currency read scaled the credit ceiling (FIXED 2026-12-24 round 81, UI lane)
+
+**Defect.** `ui/src/features/settings/screens/CreditFacilityCard.tsx` typed the credit
+ceiling in MAJOR units and converted it with `minorUnitExponent(currency)`, where
+`currency` starts as `'IDR'` (exp 0). Its currency read was `getDefaultCurrencyScoped`,
+whose catch carried this claim: *"the exponent falls back to the 2-decimal default"* — the
+code never applied a 2-decimal default; it kept `'IDR'`. On a USD store whose read failed,
+the field rendered `500000` for $5,000.00 and a typed `1000` saved `maxLimitMinor: 1000`
+= **$10.00**, a ceiling 100× below what the operator meant, with no warning. On a
+3-exponent currency the same mistake flips the other way. The field also named no currency
+at all, so the number was indistinguishable from a raw minor-unit count — the class the
+bundle editor (round 72) and the promotions form (round 64) were each fixed for.
+
+**Fix.** `currencyUnreadable` records a FAILED read (not merely an unanswered one, so the
+card's normal mount sequence is unchanged). On failure the ceiling input is disabled, a
+`data-testid="credit-currency-unknown"` hint explains why, and `handleSave` refuses BY NAME
+(`settings-credit-error-currency`) before parsing anything — no exponent is guessed. When
+the read succeeds the field carries `data-testid="credit-limit-currency"` reading
+`settings-credit-limit-currency` = `Entered in { $currency }` (EN + ID). The misleading
+catch comment was replaced with what the flag actually protects.
+
+**Tests.** New describe appended to `ui/src/__tests__/CreditFacilityCard.test.tsx` (a suite
+that already had a USD-exponent case, which is exactly why the FAILURE path had none):
+"withdraws the ceiling and refuses the save when the currency never answers" and "names the
+currency the ceiling is entered in". Red was proven by restoring the pre-fix file
+(`git show HEAD:<path>`) — `AssertionError: expected false to be true` on the disabled
+assertion and `Unable to find an element by: [data-testid="credit-limit-currency"]`. GREEN
+13 across this suite + `creditRailWithheld`; typecheck and eslint clean;
+`verify-bundle-parity --include-getstring` 0 missing; `verify-scoped-reads.py` clean for
+desktop.
+
+**Follow-ups.** The ceiling is still advisory by design (recorded in the card header: no
+sale-time consumer); the save-refusal returns before the reminder interval is validated, so
+with an unreadable currency the operator learns about the currency first — acceptable while
+the whole save is held, but the message order is worth revisiting if the card ever saves the
+three keys separately.

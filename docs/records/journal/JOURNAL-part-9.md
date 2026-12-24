@@ -13034,3 +13034,28 @@ inverted as their own comments instructed, cloud bin 460 green.
 **Owner decision still open.** DST is approximated at standard offset. `chrono-tz` would resolve it
 correctly; that is a dependency decision, not a bug fix.
 
+
+## 2026-12-24 — job: the credit ceiling that guessed its currency
+
+**Problem:** `CreditFacilityCard` converts a typed ceiling with the store currency's
+exponent but starts at `'IDR'` (exp 0). When `getDefaultCurrencyScoped` failed, the catch
+kept IDR while claiming a "2-decimal default", so a USD store showed the raw minor count and
+a typed 1000 saved 1000 minor — a $10 ceiling for an operator who meant $1,000. The field
+named no currency either, so nothing on screen could have caught it.
+
+**Solution:** a `currencyUnreadable` flag records a FAILED read; it disables the ceiling,
+renders a hint saying why, and makes Save refuse with its own named message before any
+parsing. On success the field names its unit (`Entered in { $currency }`). The false
+"2-decimal default" comment is gone.
+
+**Commits:** f4d154986 fix(settings), 6adedd532 test(settings), and this documentation
+commit.
+
+**Test counts:** 13 across CreditFacilityCard + creditRailWithheld (2 new cases, red proven
+against the pre-fix file: `expected false to be true` and a missing
+`credit-limit-currency` testid); typecheck and eslint clean; bundle parity 0 missing;
+verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** The ceiling is still advisory by design (no sale-time
+consumer), and the currency refusal now precedes the reminder-interval validation — fine
+while the whole save is held, worth revisiting if the three keys ever save independently.
