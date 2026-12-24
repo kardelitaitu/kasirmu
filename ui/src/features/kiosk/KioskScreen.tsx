@@ -115,6 +115,12 @@ export default function KioskScreen() {
   const idleTimer = useRef<ReturnType<typeof setTimeout>>();
   // KIOSK-DOUBLE-ORDER-01: synchronous one-order-at-a-time latch (see processOrder).
   const orderingRef = useRef(false);
+  // KIOSK-NO-ATTEMPT-ID-01. complete_sale_scoped dedupes on attemptId
+  // (ui/src/api/sales.ts:443-445): reusing it replays the sale already rung up, a
+  // fresh id rings up a SECOND. One id per ORDER ATTEMPT — rotated when an order
+  // commits and at every session boundary — so a retry after a lost response is a
+  // replay, while the next customer can never replay the last one's sale.
+  const attemptRef = useRef<string | null>(null);
   //
   // KIOSK-IDLE-01: the idle timeout is the only thing that discards an order, and
   // an IPC chain already in flight cannot be recalled. A generation counter is the
@@ -140,6 +146,7 @@ export default function KioskScreen() {
     // ref for the next customer's order. The stale chain's own finally skips this
     // reset via sessionIsCurrent(), exactly like setProcessingOrder below.
     orderingRef.current = false;
+    attemptRef.current = crypto.randomUUID();
     setProcessingOrder(false);
     setCart([]);
     setCheckout(false);
@@ -310,6 +317,7 @@ export default function KioskScreen() {
     // latch has to be synchronous.
     if (orderingRef.current || cart.length === 0) return;
     orderingRef.current = true;
+    if (attemptRef.current === null) attemptRef.current = crypto.randomUUID();
     // Capture the session this order belongs to. Every step below re-checks it,
     // so the idle timeout can discard an abandoned order instead of watching it
     // complete (KIOSK-IDLE-01).
@@ -348,6 +356,8 @@ export default function KioskScreen() {
         cartId,
         paymentMethod: method === 'qris' ? 'qris' : 'counter',
         tenderedMinor: null,
+        // KIOSK-NO-ATTEMPT-ID-01: the same id a retry of THIS order will send.
+        attemptId: attemptRef.current ?? undefined,
       });
 
       // Past `completeSaleScoped` the sale is durable in the database; the table
@@ -403,6 +413,10 @@ export default function KioskScreen() {
         });
       }
       setCart([]);
+      // The order committed, so the next order is a new attempt rather than a replay
+      // of this one. Rotation waits for the fully-successful branch on purpose: any
+      // failure above keeps the cart on screen and must keep the id retryable.
+      if (sessionIsCurrent()) attemptRef.current = crypto.randomUUID();
     } catch (err) {
       console.error('Kiosk checkout failed', err);
       addToast({
