@@ -16,6 +16,65 @@
 
 ---
 
+## Local API / shared HTTP surface (AUDITED 2026-12-24)
+
+`crates/kasirmu-local-api` mounts `kasirmu_api::router` on `127.0.0.1`; the cloud
+server mounts the same router multi-tenant. The local API's own secret/rotation
+handling was cleared (32 `OsRng` bytes, encrypted at rest, rotation restarts the
+server so old tokens die, nothing logs a token). Its **authorization** is not the
+local API's to give: three mutating routes carry no permission at all.
+
+### `LOCALAPI-EMPTY-SECRET-01` — FIXED `start_with_audit` refuses a blank secret
+
+`crates/kasirmu-local-api/src/lib.rs:489` set `admin_key: Some(secret.clone())`.
+With `secret = ""` two failures follow: `crates/kasirmu-api/src/auth.rs`'s
+`admin_key_authorised` accepts an EMPTY `X-Admin-Key` header, and `signing_secret`
+filters the empty string out so tokens are signed with the public `DEV_FALLBACK_SECRET`
+(`crates/kasirmu-api/src/auth.rs:203`, `:231-243`) — forgeable by anyone who reads the
+repository. No in-tree caller passes an empty secret (the desktop generates 32 `OsRng`
+bytes), which is why it was silent. **Fixed** in `crates/kasirmu-local-api/src/lib.rs`:
+`start_with_audit` returns `Err` before binding when `secret.trim().is_empty()`; pin
+`an_empty_secret_is_refused_before_binding` (`crates/kasirmu-local-api/src/lib_tests.rs`).
+
+### `API-SALE-WRITE-NO-PERMISSION-01` — OPEN
+
+`create_sale` (`crates/kasirmu-api/src/routes/sales.rs:275`) takes
+`Extension<ApiTokenClaims>` and never reads `claims.permissions`; the price is the
+caller's: `CartLine::new(Sku::new(&line.sku), line.qty, line.unit_price)` (`:322`).
+Its IPC twin requires `SALES_PROCESS` (`crates/kasirmu-bridge/src/pos/checkout.rs:454`)
+and demands `SALES_OVERRIDE_PRICE` when the price leaves the catalog
+(`crates/kasirmu-bridge/src/pos/cart.rs:320`). On the cloud mount (multi-tenant, not
+loopback) any valid token books sales at arbitrary prices. Needs a ruling on the
+legacy-token policy (`permissions: None` means "full" for reads at
+`crates/kasirmu-api/src/read_tiers.rs:272`).
+
+### `API-SALE-VOID-NO-PERMISSION-01` — OPEN
+
+`update_sale_status` (`crates/kasirmu-api/src/routes/sales.rs:449`) calls no gate and
+writes `UPDATE sales SET status = ?, updated_at = ?, version = version + 1`
+(`crates/kasirmu-core/src/db/sales_crud.rs:872`) — no `voided_by`, no reason. The twin
+requires `SALES_VOID` and records both (`crates/kasirmu-bridge/src/void.rs:56`).
+
+### `API-TOPOLOGY-PUBLISH-NO-PERMISSION-01` — OPEN
+
+`topology/publish` (`crates/kasirmu-api/src/routes/topology.rs:598`) requires no
+`TOPOLOGY_WRITE`; `body.step_up_pin` is rejected only when blank (`:696-699`) and never
+verified, so the control is inert. The twin needs `TOPOLOGY_WRITE` with location scope
+(`crates/kasirmu-bridge/src/topology/commands.rs:547`).
+
+### `LOCALAPI-TOKEN-NO-SCOPE-01` — OPEN (design)
+
+Tokens minted for the local API carry no `permissions`, no user and no tenant
+(`crates/kasirmu-local-api/src/lib.rs:418`), and the mint door requires only
+`SETTINGS_EDIT` (`apps/desktop-tauri/src/commands/local_api.rs:365`). With
+`permissions: None` the read-tier layer returns immediately
+(`crates/kasirmu-api/src/read_tiers.rs:272-274`), so the only barrier left is "a valid
+token exists", and no per-token revocation exists (`crates/kasirmu-api/src/auth.rs:14-16`).
+Documented as intentional for a loopback bind; it becomes the whole surface if the
+router is ever mounted elsewhere.
+
+---
+
 ## E2E acceptance (freeze window, 2026-12-23 → 12-24)
 
 ### `KDS-FETCH-RACE-01` — fixed 2026-12-23 (`5b1e9a826`)

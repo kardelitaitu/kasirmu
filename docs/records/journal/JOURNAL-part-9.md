@@ -9711,3 +9711,23 @@ Operational note that cost two follow-up fixes: a guard call is COUNTED by
 census red for every module except the one you touched. Re-pinning the row you changed exposes
 the rows other lanes left stale (desktop `pos` 18 → 21, tablet `tables` 6 → 8), which is the
 pin doing its job — bump them in the same deliberate pass, with the reason in a comment.
+
+## Round 180 — a blank secret is not a weak one
+
+The local API's secret handling looked thorough: 32 `OsRng` bytes, encrypted at rest,
+rotation that restarts the server and kills every old token, and no log line that names a
+secret. What the audit found is that one argument can undo both halves of that design.
+`start_with_audit` passed the secret into `AppState.admin_key` unchecked, and with `""`
+the admin check compares against an EMPTY key — so an empty `X-Admin-Key` authorises —
+while `signing_secret` filters the empty string out and signs with the public development
+constant, making every minted token forgeable. Neither failure is loud.
+
+No caller in the tree passes an empty secret; the desktop generates real bytes. That is
+exactly why the guard is worth writing: the defect is reachable only by an embedder that
+has not been written yet, and it fails in the direction that cannot be noticed. Fixed by
+refusing the start before the listener binds, with a pin that asserts the reason names it.
+
+The same audit's more serious findings are structural and stay open: three mutating
+routes on the shared `kasirmu_api` router carry no permission at all, and the local API's
+minted tokens carry none to check. Registered with file:line, awaiting a ruling on the
+legacy-token policy (`permissions: None` means full for reads today).
