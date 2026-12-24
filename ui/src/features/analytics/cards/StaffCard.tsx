@@ -16,7 +16,7 @@ import { useMoney } from './shared/useMoney';
 
 export function StaffCard({ q, title, expanded, compare }: { q: AnalyticsQuery; title: string; expanded?: boolean | undefined; compare?: boolean | undefined }) {
   const { l10n } = useLocalization();
-  const { short, fmt } = useMoney();
+  const { short, fmt, fmtIn } = useMoney();
   const { data: staff, prev: prevStaff, error } = useCardDataCompare<StaffAnalyticsRow[]>('staff', q, compare ?? false);
   if (error) return <CardError error={error} />;
   if (!staff) return <CardLoading />;
@@ -75,7 +75,7 @@ export function StaffCard({ q, title, expanded, compare }: { q: AnalyticsQuery; 
         <Kpi value={totalSales} label={l10n.getString('analytics-card-staff-sales')} />
         <div className="analytics-kpi-actions">
           {delta !== null && <DeltaChip value={delta} compare={compare === true} />}
-          <ExportCsvButton ariaLabel={l10n.getString('analytics-export-csv-aria')} onClick={() => exportStaffCsv('staff-performance', staff, q.from, q.to, fmt, (id) => l10n.getString(id))} />
+          <ExportCsvButton ariaLabel={l10n.getString('analytics-export-csv-aria')} onClick={() => exportStaffCsv('staff-performance', staff, q.from, q.to, fmt, fmtIn, (id) => l10n.getString(id))} />
         </div>
       </div>
       <RankedList rows={rows} ariaLabel={title} limit={expanded ? undefined : 5} />

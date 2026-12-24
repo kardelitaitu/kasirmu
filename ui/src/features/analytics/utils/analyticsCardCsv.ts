@@ -44,6 +44,10 @@ export function exportStaffCsv(
   from: string,
   to: string,
   fmt: (minor: number) => string,
+  // `sale_total` is split per currency below, so it is priced in the row's
+  // own code; `shift_sales` is the whole shift total in the STORE currency and
+  // repeats identically on every row for that staff member.
+  fmtIn: (minor: number, currency: string) => string,
   getString: (id: string) => string,
   rankBy: 'sales' | 'covers' = 'sales',
 ) {
@@ -78,7 +82,7 @@ export function exportStaffCsv(
         shift_count: String(r.shift_count),
         closed_shift_count: String(r.closed_shift_count),
         sale_count: String(r.sale_count),
-        sale_total: fmt(t.sale_total_minor),
+        sale_total: fmtIn(t.sale_total_minor, t.currency),
         shift_sales: fmt(r.shift_sales_minor),
       }));
     }),
@@ -116,19 +120,24 @@ export function exportPaymentsCsv(
   rows: PaymentMethodRow[],
   from: string,
   to: string,
-  fmt: (minor: number) => string,
+  // PaymentMethodRow is 'one row per method AND currency' (REP-06): without
+  // the code column the file invites summing minor units across currencies,
+  // and a workspace-code formatter would label a USD row as rupiah.
+  fmtIn: (minor: number, currency: string) => string,
   getString: (id: string) => string,
 ) {
   downloadCsv(
     `payments-${from}-to-${to}.csv`,
     [
       { key: 'method', label: getString('analytics-export-col-method') },
+      { key: 'currency', label: getString('analytics-export-col-currency') },
       { key: 'sales', label: getString('analytics-export-col-sales') },
       { key: 'orders', label: getString('analytics-export-col-orders') },
     ],
     rows.map((r) => ({
       method: PAYMENT_NAMES[r.payment_method] ? getString(PAYMENT_NAMES[r.payment_method]!) : r.payment_method,
-      sales: fmt(r.total_minor),
+      currency: r.currency,
+      sales: fmtIn(r.total_minor, r.currency),
       orders: String(r.sale_count),
     })),
   );

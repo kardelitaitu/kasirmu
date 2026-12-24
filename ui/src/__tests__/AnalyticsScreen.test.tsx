@@ -1190,10 +1190,11 @@ describe('AnalyticsScreen layout shell', () => {
     expect(downloadCsv).toHaveBeenCalledTimes(1);
     const [filename, columns, rows] = vi.mocked(downloadCsv).mock.calls[0]!;
     expect(filename).toContain('payments-');
-    expect(columns.map((c) => c.key)).toEqual(['method', 'sales', 'orders']);
-    expect(columns.map((c) => c.label)).toEqual(['Payment method', 'Total sales', 'Orders']);
-    expect(rows[0]).toMatchObject({ method: 'Cash', sales: '$6,000.00', orders: '30' });
-    expect(rows[1]).toMatchObject({ method: 'Card', sales: '$9,000.00', orders: '45' });
+    // REP-06: one row per method AND currency, so the file names the code.
+    expect(columns.map((c) => c.key)).toEqual(['method', 'currency', 'sales', 'orders']);
+    expect(columns.map((c) => c.label)).toEqual(['Payment method', 'Currency', 'Total sales', 'Orders']);
+    expect(rows[0]).toMatchObject({ method: 'Cash', currency: 'USD', sales: '$6,000.00', orders: '30' });
+    expect(rows[1]).toMatchObject({ method: 'Card', currency: 'USD', sales: '$9,000.00', orders: '45' });
   });
 
   it('rounds payment shares so the stacked segments sum to 100', async () => {
