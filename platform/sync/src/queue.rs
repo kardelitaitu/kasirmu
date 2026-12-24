@@ -505,9 +505,8 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
-                let sku = payload["sku"].as_str().unwrap_or("");
-                if !sku.is_empty()
-                    && let Err(error) = Store::new(tx).delete_product_in_tx(tx, sku)
+                let sku = product_delete_sku(&payload)?;
+                if let Err(error) = Store::new(tx).delete_product_in_tx(tx, sku)
                     && !matches!(error, CoreError::NotFound { .. })
                 {
                     return Err(error);
@@ -787,9 +786,8 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
-                let sku = payload["sku"].as_str().unwrap_or("");
-                if !sku.is_empty()
-                    && let Err(error) = store.delete_product(sku)
+                let sku = product_delete_sku(&payload)?;
+                if let Err(error) = store.delete_product(sku)
                     && !matches!(error, CoreError::NotFound { .. })
                 {
                     return Err(error);
@@ -1060,6 +1058,25 @@ fn settings_change_of(item: &OfflineQueueItem) -> Option<(String, String)> {
         return None;
     }
     Some((payload.key, payload.terminal_id))
+}
+
+/// The sku a `product.deleted` payload names, or a refusal.
+///
+/// The producer always sends `sku`, so a missing, empty, or non-string
+/// value is payload drift, not a deletion that is already satisfied.
+/// Refusing (permanent `Validation`, quarantined on first failure)
+/// keeps the item visible in the dead-letter queue; silently consuming
+/// it would receipt the delivery and leave the product sellable here
+/// with no trace. A sku naming a product this terminal never had is
+/// still a benign no-op at the call sites.
+fn product_delete_sku(payload: &Value) -> Result<&str, CoreError> {
+    match payload["sku"].as_str() {
+        Some(sku) if !sku.is_empty() => Ok(sku),
+        _ => Err(CoreError::Validation {
+            field: "payload",
+            message: "invalid pull payload: product.deleted requires a non-empty sku".to_string(),
+        }),
+    }
 }
 
 impl Default for SyncQueue {

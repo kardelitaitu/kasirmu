@@ -4199,3 +4199,131 @@ fn apply_resolution_remote_winner_value_lands_locally() {
         "the winner carries an applied receipt"
     );
 }
+
+/// The third outcome of applying a remote winner locally: the applier
+/// exists but REFUSES (here a same-SKU product whose data disagrees with
+/// the local row). Unlike the no-applier case above, that is not a
+/// warning — the error must propagate so the caller knows the winner did
+/// not land, the transaction must roll back, and no receipt may claim
+/// the item was applied. Swallowing it would mark the conflict resolved
+/// while the terminal silently keeps the losing value forever, which is
+/// the exact defect SYNC-REMOTE-WINS-DROPS-THE-WINNER-01 fixed for the
+/// success path.
+#[test]
+fn a_remote_won_conflict_whose_applier_refuses_propagates_and_rolls_back() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at,
+                                      product_type, version)
+                 VALUES ('prod-tea', 'TEA', 'Tea', 100, 'USD',
+                         '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 'retail', 1)",
+            [],
+        )
+        .unwrap();
+    let local = queue
+        .enqueue(
+            &store,
+            "product.created",
+            r#"{"sku":"TEA","name":"Tea","price_minor":100,"currency":"USD","initial_stock":0}"#,
+        )
+        .unwrap();
+    let payload = serde_json::json!({
+        "sku": "TEA",
+        "name": "Different Tea",
+        "price_minor": 999,
+        "currency": "USD",
+        "initial_stock": 0,
+        "product_type": "retail",
+    })
+    .to_string();
+    let mut remote = OfflineQueueItem::new("product.created", &payload);
+    remote.id = "remote-winner-refused".into();
+
+    let result = queue.apply_resolution(
+        &store,
+        &ResolvedItem {
+            local: Some(local),
+            remote: Some(remote.clone()),
+            winner: remote,
+        },
+    );
+
+    assert!(
+        matches!(result, Err(CoreError::Conflict { .. })),
+        "an applier refusal must propagate, not be logged away: {result:?}"
+    );
+    assert!(
+        !store
+            .is_remote_item_applied("remote-winner-refused")
+            .unwrap(),
+        "nothing landed, so no receipt may claim it did"
+    );
+    let product = store
+        .get_product("TEA")
+        .unwrap()
+        .expect("the local row must survive the refused winner");
+    assert_eq!(
+        product.product.price.minor_units, 100,
+        "the refused winner must not overwrite the local price"
+    );
+    assert_eq!(product.product.name, "Tea");
+}
+
+/// A `product.deleted` item that does not name a product is malformed,
+/// not "already satisfied": the producer always sends `sku`
+/// (`platform/startup` event handlers), so a missing, empty, or
+/// non-string sku means the payload drifted. Consuming it silently
+/// receipts the delivery and leaves the product sellable on this
+/// terminal with no dead-letter trace — the same fail-open shape the
+/// `product.created` arm refuses via its invalid sentinels. A sku that
+/// names a product this terminal never had stays a benign no-op (see
+/// `a_remote_product_deletion_removes_the_row_and_tolerates_an_absent_one`);
+/// a payload that names nothing must refuse.
+#[test]
+fn a_product_deletion_without_a_sku_refuses_instead_of_silent_success() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at,
+                                      product_type, version)
+                 VALUES ('prod-tea', 'TEA', 'Tea', 500, 'USD',
+                         '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 'retail', 1)",
+            [],
+        )
+        .unwrap();
+
+    for (id, payload) in [
+        ("delete-no-sku", "{}"),
+        ("delete-empty-sku", r#"{"sku":""}"#),
+        ("delete-numeric-sku", r#"{"sku":123}"#),
+    ] {
+        let mut remote = OfflineQueueItem::new("product.deleted", payload);
+        remote.id = id.into();
+        let result = queue.apply_remote_atomic(&store, &remote);
+        assert!(
+            matches!(
+                result,
+                Err(CoreError::Validation {
+                    field: "payload",
+                    ..
+                })
+            ),
+            "payload {payload} must refuse as malformed, got {result:?}"
+        );
+        assert!(
+            !store.is_remote_item_applied(id).unwrap(),
+            "a refused deletion must not be receipted as applied"
+        );
+    }
+    assert!(
+        store.get_product("TEA").unwrap().is_some(),
+        "no malformed deletion may remove a product"
+    );
+}
