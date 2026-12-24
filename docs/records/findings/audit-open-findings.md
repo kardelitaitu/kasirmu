@@ -16,6 +16,13 @@
 
 ---
 
+## `PO-RECEIVE-UNKNOWN-LINE-SILENTLY-DROPPED-01` — CLOSED round 219
+- Measured: `Store::receive_purchase_order_with_lines` indexed the input by `line_id` and then walked only the PO's own lines, so a `line_id` naming another order — or nothing — matched no line and was discarded without a word. The receive returned **Ok**, set the header to `received`, reported every quantity short, and never adjusted the stock the operator counted. A duplicate id was the same shape: the HashMap kept the last entry and dropped the rest.
+- Reachable from IPC: the bridge passes the DTO straight through, and qty/costs are untrusted.
+- Fix: an input line id must belong to this PO and appear at most once; both refusals name `line_id`. Nothing is written — the transaction rolls back.
+- Test: `receive_po_with_lines_refuses_an_unknown_line_id` (Red: `Ok` with the order `received` and the line at 0).
+- Note: PO-RECEIVE-SKIPS-LINE-COLUMNS-01 and PO-RECEIVE-IGNORES-LOCATION-01 are earlier closes in the same function; the receive path has now been swept end to end.
+
 ## `PAYMENT-IDEMPOTENCY-CROSS-SALE-01` — CLOSED round 218
 
 `Store::create_payments` deduplicated a split on its `idempotency_key` alone:

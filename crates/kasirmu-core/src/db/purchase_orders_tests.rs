@@ -1781,3 +1781,43 @@ fn creating_a_po_at_an_unknown_location_writes_nothing() {
         .unwrap();
     assert_eq!(pos, 0, "a refused creation writes no order");
 }
+
+/// `PO-RECEIVE-UNKNOWN-LINE-SILENTLY-DROPPED-01`: the input is indexed by line
+/// id and only the PO's own lines are then walked, so a `line_id` that belongs
+/// to another order — or to nothing — matched no line and was discarded without
+/// a word. The receive still returned Ok with the order marked received and the
+/// whole quantity reported short, so the operator saw success for stock that was
+/// never adjusted. Untrusted IPC input must be refused, not dropped.
+#[test]
+fn receive_po_with_lines_refuses_an_unknown_line_id() {
+    let conn = fresh();
+    let (po_id, _line_id) = seed_approved_po(&conn);
+
+    let err = store(&conn)
+        .receive_purchase_order_with_lines(
+            &po_id,
+            &[ReceivePoLineInput {
+                line_id: "not-a-line-of-this-po".into(),
+                received_qty: 5,
+                damaged_qty: 0,
+            }],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "line_id"),
+        "an unknown line id must be refused, got {err:?}"
+    );
+
+    // Nothing was received: the header still stands and stock is untouched.
+    let po = store(&conn).get_purchase_order(&po_id).unwrap().unwrap();
+    assert_eq!(po.order.status, "approved");
+    assert_eq!(po.lines[0].received_qty, 0);
+    let stock: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id='prod-po'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stock, 10, "no stock may be adjusted for a refused receive");
+}
