@@ -4386,3 +4386,48 @@ fn a_replayed_forward_event_cannot_move_a_served_ticket() {
     assert_eq!(after.item_status, "served");
     assert_eq!(after.served_at, before);
 }
+
+/// `KDS-LINE-BUMP-FAILURE-UNLOGGED-01`: both LAN receive arms applied a replicated
+/// line bump with `let _ = store.update_kds_line_item_status(...)`, so a refused
+/// stale replay and a genuine write failure were indistinguishable — neither left
+/// a trace. The classified form separates them.
+#[test]
+fn a_remote_line_bump_reports_refusal_separately_from_failure() {
+    let conn = fresh();
+    let s = store(&conn);
+    let mut served = replicated_order("kds-bump-classify", "served");
+    served.served_at = Some("2026-10-06T09:05:00Z".to_string());
+    let mut line = replicated_line("kds-bump-classify-line", "kds-bump-classify", "served");
+    line.served_at = Some("2026-10-06T09:06:00Z".to_string());
+    s.ingest_kds_order(&served, &[line], &[]).unwrap();
+
+    // A stale replay: the state machine refuses, and that is `Ok(false)`, not an error.
+    assert!(
+        !s.try_apply_remote_kds_line_bump("kds-bump-classify-line", "preparing")
+            .expect("a refusal is not a failure"),
+        "a backward bump on a served line must report refusal"
+    );
+    // A genuine failure stays an error.
+    let err = s
+        .try_apply_remote_kds_line_bump("kds-bump-classify-missing", "preparing")
+        .expect_err("a missing line is a real failure");
+    assert!(matches!(err, CoreError::NotFound { .. }), "{err:?}");
+
+    // And an accepted forward move reports true.
+    let mut pending = replicated_order("kds-bump-forward", "pending");
+    pending.served_at = None;
+    s.ingest_kds_order(
+        &pending,
+        &[replicated_line(
+            "kds-bump-forward-line",
+            "kds-bump-forward",
+            "pending",
+        )],
+        &[],
+    )
+    .unwrap();
+    assert!(
+        s.try_apply_remote_kds_line_bump("kds-bump-forward-line", "preparing")
+            .expect("a forward bump lands")
+    );
+}
