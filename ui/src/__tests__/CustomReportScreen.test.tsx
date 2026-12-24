@@ -343,3 +343,95 @@ describe('CustomReportScreen', () => {
     expect(screen.queryByText(/Server is down/)).toBeNull();
   });
 });
+
+describe('CustomReportScreen — the page cursor belongs to one query', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-a', name: 'Store A', timezone: null });
+  });
+
+  /**
+   * The pager only renders for a TRUNCATED response (`result.truncated`), which is
+   * the only way an operator reaches page 2 at all — so every case here answers
+   * truncated and the pager is genuinely on screen.
+   */
+  async function mockTruncatedReport() {
+    const { buildCustomReport } = await import('@/api/reports');
+    vi.mocked(buildCustomReport).mockResolvedValue({
+      columns: ['id', 'total_minor'],
+      rows: [['1', '500']],
+      truncated: true,
+    });
+    return vi.mocked(buildCustomReport);
+  }
+
+  function requestedOffsets(buildCustomReport: { mock: { calls: unknown[][] } }): (number | undefined)[] {
+    return buildCustomReport.mock.calls.map(
+      ([req]) => (req as { offset?: number }).offset,
+    );
+  }
+
+  it('advances the offset when the pager moves', async () => {
+    const buildCustomReport = await mockTruncatedReport();
+    render(<CustomReportScreen />);
+    fireEvent.click(screen.getByText('Run Report'));
+    await waitFor(() => {
+      expect(requestedOffsets(buildCustomReport)).toEqual([0]);
+    });
+
+    fireEvent.click(screen.getByText('Next'));
+    await waitFor(() => {
+      expect(requestedOffsets(buildCustomReport)).toEqual([0, 1000]);
+    });
+  });
+
+  it('returns to the first page when the dataset changes', async () => {
+    // CUSTOM-REPORT-PAGE-SURVIVES-QUERY-01. `page` fed runReport's offset and the
+    // paged re-run effect, but no query change ever reset it: paging to 2, then
+    // switching dataset, asked the NEW dataset for offset 1000 — a table with no
+    // rows on top of a dataset that has them. The pager is hidden whenever a
+    // response is not truncated, so Prev was not even reachable: the screen was
+    // stuck on an empty page for that dataset until a reload.
+    const buildCustomReport = await mockTruncatedReport();
+    render(<CustomReportScreen />);
+    fireEvent.click(screen.getByText('Run Report'));
+    await waitFor(() => {
+      expect(requestedOffsets(buildCustomReport)).toEqual([0]);
+    });
+
+    fireEvent.click(screen.getByText('Next'));
+    await waitFor(() => {
+      expect(requestedOffsets(buildCustomReport)).toEqual([0, 1000]);
+    });
+
+    fireEvent.change(screen.getByLabelText('Dataset'), { target: { value: 'staff' } });
+    fireEvent.click(screen.getByText('Run Report'));
+
+    await waitFor(() => {
+      const offsets = requestedOffsets(buildCustomReport);
+      expect(offsets[offsets.length - 1]).toBe(0);
+    });
+  });
+
+  it('returns to the first page when the date range changes', async () => {
+    const buildCustomReport = await mockTruncatedReport();
+    render(<CustomReportScreen />);
+    fireEvent.click(screen.getByText('Run Report'));
+    await waitFor(() => {
+      expect(requestedOffsets(buildCustomReport)).toEqual([0]);
+    });
+
+    fireEvent.click(screen.getByText('Next'));
+    await waitFor(() => {
+      expect(requestedOffsets(buildCustomReport)).toEqual([0, 1000]);
+    });
+
+    fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2026-01-05' } });
+    fireEvent.click(screen.getByText('Run Report'));
+
+    await waitFor(() => {
+      const offsets = requestedOffsets(buildCustomReport);
+      expect(offsets[offsets.length - 1]).toBe(0);
+    });
+  });
+});

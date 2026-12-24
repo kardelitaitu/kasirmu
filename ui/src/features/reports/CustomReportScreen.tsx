@@ -119,6 +119,9 @@ const { sessionToken: rawToken } = useWorkspace();
     setColumnOrder(cols);
     setSelectedCols(new Set(cols));
     setSearchTerm('');
+    // CUSTOM-REPORT-PAGE-SURVIVES-QUERY-01: the page cursor counted rows in the
+    // PREVIOUS dataset's result set.
+    setPage(1);
   }, []);
 
   /** Build the ordered column items respecting selected state and current order. */
@@ -237,12 +240,25 @@ const { sessionToken: rawToken } = useWorkspace();
   // the page before any run does nothing, and on the previous page so the first run is
   // not repeated.
   const lastPagedRef = useRef(page);
+  // Set only by the pager itself. A QUERY change also resets `page` to 1, and that
+  // reset must NOT fire a fetch: the operator has not pressed Run yet, and the
+  // report is still configured with the old dates until they do
+  // (CUSTOM-REPORT-PAGE-SURVIVES-QUERY-01).
+  const pageMovedByPagerRef = useRef(false);
   useEffect(() => {
     if (lastPagedRef.current === page) return;
     lastPagedRef.current = page;
     if (!result) return;
+    if (!pageMovedByPagerRef.current) return;
+    pageMovedByPagerRef.current = false;
     void runReport();
   }, [page, result, runReport]);
+
+  /** Page cursor moves. The flag is what tells the effect above this was paging. */
+  const gotoPage = useCallback((next: number) => {
+    pageMovedByPagerRef.current = true;
+    setPage(next);
+  }, []);
 
   const exportCsv = useCallback(() => {
     if (!result || result.rows.length === 0) return;
@@ -286,13 +302,13 @@ const { sessionToken: rawToken } = useWorkspace();
                 <label htmlFor="cr-start" className="custom-report-label">
                   <Localized id="custom-report-start">Start</Localized>
                 </label>
-                <input id="cr-start" type="date" value={startDate} onChange={(e) => { rangeTouched.current = true; setStartDate(e.target.value); }} className="custom-report-input" aria-label={requiredLocalized(l10n, 'custom-report-start-aria')} />
+                <input id="cr-start" type="date" value={startDate} onChange={(e) => { rangeTouched.current = true; setStartDate(e.target.value); setPage(1); }} className="custom-report-input" aria-label={requiredLocalized(l10n, 'custom-report-start-aria')} />
               </div>
               <div className="custom-report-field">
                 <label htmlFor="cr-end" className="custom-report-label">
                   <Localized id="custom-report-end">End</Localized>
                 </label>
-                <input id="cr-end" type="date" value={endDate} onChange={(e) => { rangeTouched.current = true; setEndDate(e.target.value); }} className="custom-report-input" aria-label={requiredLocalized(l10n, 'custom-report-end-aria')} />
+                <input id="cr-end" type="date" value={endDate} onChange={(e) => { rangeTouched.current = true; setEndDate(e.target.value); setPage(1); }} className="custom-report-input" aria-label={requiredLocalized(l10n, 'custom-report-end-aria')} />
               </div>
             </>
           )}
@@ -428,7 +444,7 @@ const { sessionToken: rawToken } = useWorkspace();
             <div className="custom-report-pagination" role="navigation" aria-label={requiredLocalized(l10n, 'custom-report-pagination-aria')}>
               <Button
                 variant="ghost"
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                onClick={() => gotoPage(Math.max(1, page - 1))}
                 disabled={page === 1 || loading}
                 aria-label={requiredLocalized(l10n, 'custom-report-prev-page-aria')}
               >
@@ -439,7 +455,7 @@ const { sessionToken: rawToken } = useWorkspace();
               </span>
               <Button
                 variant="ghost"
-                onClick={() => setPage((p) => p + 1)}
+                onClick={() => gotoPage(page + 1)}
                 disabled={loading || !result?.truncated}
                 aria-label={requiredLocalized(l10n, 'custom-report-next-page-aria')}
               >
