@@ -14022,3 +14022,15 @@ then `bash scripts/check.sh`.
 
 **Test counts.** The website checkers: budgets 4/4, sizes 3/3, parser 13/13; check-seo 27/27 unchanged;
 `verify-selftests-wired` 119/121 declared-and-invoked; the census self-test 140 cases OK.
+
+## 2026-12-25 — Applier coverage: void, kasbon, KDS
+
+**Problem:** Refund/void applier arms with money and kitchen side effects lacked direct pins: void of absent/pending sales, receivable shrink + credit settlement, KDS cancellation on full return.
+
+**Solution:** Four behaviour tests, each mutation-proven: void absent consumed without fabricating a sale; void pending conflicts; full remote refund zeroes the receivable, marks it paid, settles the credit payment (partial refund leaves it open at the reduced amount, unsettled); full-quantity refund cancels the KDS ticket, partial does not.
+
+**Commits:** 868bfa601, 5a01e9df5, c95d10953 (plus 6a8e6745c pull-tenant order).
+
+**Test counts:** scoped test-tdd.sh runs green; mutations (pending-void accepted, receivable not shrunk, KDS cancel disabled) each failed the new test before restore.
+
+**Remaining risks / follow-ups:** platform-sync unit total remains ~60% because pg_daemon/daemon_tick async paths dominate the denominator; the 90 critical tier needs integration-counted measurement plus daemon-level tests.
