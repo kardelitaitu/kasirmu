@@ -1249,10 +1249,10 @@ describe('PaymentModal — edge cases', () => {
 
   // ── QRIS upgrade button click ────────────────────────────────────────
 
-  it('shows QRIS upgrade prompt and handles upgrade button click', async () => {
+  it('shows QRIS unavailable prompt and handles view-plans button click', async () => {
     vi.mocked(useSubscription).mockReturnValue({
       caps: makeSubscriptionCaps({ tier: 'free', supportsQris: false }),
-      state: 'active',
+      state: 'unavailable',
       loading: false,
       refresh: vi.fn(),
     });
@@ -1278,8 +1278,8 @@ describe('PaymentModal — edge cases', () => {
     // Should show upgrade prompt
     await waitFor(() => {
       console.log('Looking for upgrade prompt...');
-      expect(screen.getByText(/QRIS payments are a Plus feature/)).toBeInTheDocument();
-      expect(screen.getByText('Upgrade to Plus')).toBeInTheDocument();
+      expect(screen.getByText(/QRIS payments are not available/)).toBeInTheDocument();
+      expect(screen.getByText('View plans')).toBeInTheDocument();
     });
 
     // Click upgrade button - this exercises line 1450

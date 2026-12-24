@@ -160,11 +160,10 @@ export const featureRows: FeatureRow[] = [
   // Free") and the docs' licensing matrix ("QRIS: ✓ (static + dynamic)" on the
   // Free column) already said. The pricing table was the outlier, not this row.
   //
-  // ⚠️ THE ENFORCEMENT LAYER HAS NOT MOVED. `supports_qris()` is still false for
-  // Free/OneTime and the POS still gates the QRIS tender behind an upgrade
-  // prompt, so until that lands this ✓ advertises a rail the app refuses at
-  // checkout. The change was ordered website-first; do not read it as proof the
-  // entitlement exists, and do not flip it back without the same ruling.
+  // The enforcement layer now agrees: `supports_qris()` is true on every
+  // tier, and pricing-tier-parity.test.ts parses that accessor and fails if
+  // this row drifts from it. Lifecycle/fail-closed states still withhold the
+  // rail in the app, which is a subscription-state answer, not a tier gate.
   // Static (printed) QRIS needs no entitlement and rides every plan, so it is
   // deliberately NOT a gated row — and no longer a card bullet either: the card
   // carries the dynamic-QRIS line, the table carries the gates, and a row spent

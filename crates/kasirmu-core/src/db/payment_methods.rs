@@ -304,9 +304,12 @@ impl crate::db::Store<'_> {
     /// and the same reason it is not enough: a hidden button is not an enforcement
     /// point.
     ///
-    /// Only `qris` (DYNAMIC, Midtrans) is tier-gated. `qris_manual` is the static
-    /// printed code a cashier eyeballs, it costs the tier nothing, and refusing it
-    /// on Free would break the counter workflow the plan calls Phase 1 value.
+    /// Only `qris` (DYNAMIC, Midtrans) is tier-gated, and every tier grants it
+    /// (dynamic QRIS is included on Free), so this currently withholds nothing.
+    /// The gate stays as the enforcement point if that ruling ever changes.
+    /// `qris_manual` is the static printed code a cashier eyeballs, it costs
+    /// the tier nothing, and refusing it on Free would break the counter
+    /// workflow the plan calls Phase 1 value.
     #[must_use]
     pub fn tier_withholds_tender(
         rail_code: &str,
@@ -366,8 +369,9 @@ impl TenderRefusal {
 }
 
 /// Rail codes that only exist when the TIER grants them. `qris` is DYNAMIC Midtrans
-/// processing (`supports_qris`, Plus+); `qris_manual` is the static printed code and
-/// needs no entitlement at all -- that is the whole distinction the plan's §1.3 draws,
+/// processing (`supports_qris`, included on every tier since the owner's
+/// 2026-09-29 ruling); `qris_manual` is the static printed code and needs no
+/// entitlement at all -- that is the whole distinction the plan's §1.3 draws,
 /// and conflating them is how a Free-tier store would lose its counter QRIS.
 /// A tier predicate for one rail: "does this tier include it?". Aliased because the
 /// inline fn-pointer type is unreadable in a slice of tuples.

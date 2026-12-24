@@ -144,7 +144,8 @@ export default function PaymentModal({
   // the operator locale, so both are threaded into buildCompletedSaleReceipt below.
   const storeTz = useStoreTimezone(sessionToken);
   const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
-  // C2.2: QRIS is a Plus+ feature — caps arrive from the subscription context.
+  // C2.2: QRIS caps arrive from the subscription context; dynamic QRIS is
+// included on every tier, so a false cap means lifecycle/server policy.
   const { caps } = useSubscription();
   // agents-5 R1: the regional slice-6 rail store is the real per-site
   // surface for "does this location offer QRIS" (the master doc's

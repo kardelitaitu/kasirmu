@@ -530,13 +530,11 @@ fn tier(name: &str) -> crate::subscription::SubscriptionTier {
 }
 
 #[test]
-fn dynamic_qris_is_withheld_from_a_free_tier() {
-    assert_eq!(
-        Store::tier_withholds_tender("qris", &tier("free")),
-        Some(TenderRefusal::TierWithheld {
-            rail_code: "qris".into()
-        })
-    );
+fn dynamic_qris_is_included_on_a_free_tier() {
+    // Owner ruling 2026-09-29: dynamic QRIS ships on Free, matching the
+    // published pricing matrix. The tier gate remains as the enforcement
+    // point, but no tier currently withholds the rail.
+    assert_eq!(Store::tier_withholds_tender("qris", &tier("free")), None);
 }
 
 #[test]
@@ -569,10 +567,7 @@ fn core_rails_are_not_tier_gated() {
 
 #[test]
 fn the_tier_match_ignores_case() {
-    assert_eq!(
-        Store::tier_withholds_tender("  QRIS ", &tier("free")),
-        Some(TenderRefusal::TierWithheld {
-            rail_code: "qris".into()
-        })
-    );
+    // Case/space-insensitive matching still applies; on Free the answer is
+    // now "granted", so the normalised code resolves to no refusal.
+    assert_eq!(Store::tier_withholds_tender("  QRIS ", &tier("free")), None);
 }

@@ -24,11 +24,12 @@
  *  - the wording of duration rows (`sales_history_days` returns 90, the table
  *    says "3 months"), which no accessor can supply.
  *
- * Out of scope on purpose: the payment-rail rows (Dynamic QRIS publishes ✓ on
- * Free while `supports_qris()` is still false — a recorded, deliberate
- * website-first decision documented in pricing-content-invariants.test.ts) and
- * the rows no accessor answers for at all (Memo, whitelabel branding, priority
- * support, scheduled emails).
+ * Dynamic QRIS is in scope: it publishes ✓ on every tier and
+ * `supports_qris()` now returns `true` on every tier, so the row is pinned
+ * to that accessor like the other bool rows. Out of scope on purpose: the
+ * rows no accessor answers for at all (Memo, whitelabel branding, priority
+ * support, scheduled emails) and the Midtrans/Stripe gateway rows, whose
+ * gates live outside `tier.rs`.
  */
 
 import { readFileSync } from 'node:fs';
@@ -160,12 +161,13 @@ const ARM_CACHE = new Map<string, Map<RustVariant, string>>();
 /**
  * Every arm of an accessor, keyed by variant.
  *
- * TWO shapes exist in tier.rs and both are handled, so a new accessor in either
- * style needs no change here: a `match self { … }` block, and a bare
+ * THREE shapes exist in tier.rs and all are handled, so a new accessor in any
+ * style needs no change here: a `match self { … }` block, a bare
  * `matches!(self, …)` with no `match` at all (`supports_loyalty`,
- * `supports_analytics`, `supports_daily_dashboard`). The bare form answers
- * `false` for every variant it does not list, so it is recorded under ALL
- * variants — including OneTime, which the bare arms never spell out.
+ * `supports_analytics`, `supports_daily_dashboard`), and a bare `true`/`false`
+ * (`supports_qris`, granted on every tier). The bare forms answer for every
+ * variant, so they are recorded under ALL variants — including OneTime,
+ * which the bare arms never spell out.
  */
 function armsOf(signature: string): Map<RustVariant, string> {
   const cached = ARM_CACHE.get(signature);
@@ -180,11 +182,15 @@ function armsOf(signature: string): Map<RustVariant, string> {
     }
   } else {
     const flat = body.replace(/\s+/g, ' ').trim();
-    const call = /matches!\((?:self\s*,\s*)?[^)]*\)/.exec(flat);
-    if (call === null) {
-      throw new Error(`${signature} is neither a match block nor a matches! call`);
+    if (flat === 'true' || flat === 'false') {
+      for (const variant of ALL_VARIANTS) arms.set(variant, flat);
+    } else {
+      const call = /matches!\((?:self\s*,\s*)?[^)]*\)/.exec(flat);
+      if (call === null) {
+        throw new Error(`${signature} is neither a match block, a matches! call, nor a bare bool`);
+      }
+      for (const variant of ALL_VARIANTS) arms.set(variant, call[0]);
     }
-    for (const variant of ALL_VARIANTS) arms.set(variant, call[0]);
   }
   ARM_CACHE.set(signature, arms);
   return arms;
@@ -370,6 +376,10 @@ const BARE_ROWS: Array<{
 ];
 
 const BOOL_ROWS: Array<{ label: Record<Locale, string>; signature: string }> = [
+  {
+    label: { en: 'Dynamic amount QRIS*', id: 'QRIS nominal dinamis*' },
+    signature: 'pub fn supports_qris(&self)',
+  },
   { label: { en: 'Cloud sync', id: 'Sinkron cloud' }, signature: 'pub fn supports_cloud_sync(&self)' },
   {
     label: { en: 'Daily Sales Dashboard', id: 'Dasbor Penjualan Harian' },

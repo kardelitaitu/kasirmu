@@ -37,7 +37,7 @@ var trialMilestones = []trialEmailMilestone{
 			"You've been using kasir.mu for a week now. Here's a quick summary of your activity:\n\n" +
 			"• Total sales: %s\n" +
 			"• Revenue: %s\n\n" +
-			"You're on a 14-day Plus trial, which includes the Daily Sales Dashboard, QRIS payments, and cloud sync.\n\n" +
+			"You're on a 14-day Plus trial, which includes the Daily Sales Dashboard and cloud sync. Dynamic QRIS is included on every plan, including Free.\n\n" +
 			"Keep using kasir.mu — your trial continues for %d more days.\n\n" +
 			"Questions? Reply to this email or visit https://kasir.mu/support\n\n" +
 			"— The kasir.mu Team",
@@ -45,7 +45,7 @@ var trialMilestones = []trialEmailMilestone{
 			"Anda sudah menggunakan kasir.mu selama seminggu. Berikut ringkasan aktivitas Anda:\n\n" +
 			"• Total penjualan: %s\n" +
 			"• Pendapatan: %s\n\n" +
-			"Anda berada di percobaan Plus 14 hari, yang mencakup Dasbor Penjualan Harian, pembayaran QRIS, dan sinkronisasi cloud.\n\n" +
+			"Anda berada di percobaan Plus 14 hari, yang mencakup Dasbor Penjualan Harian dan sinkronisasi cloud. QRIS dinamis termasuk di semua paket, termasuk Gratis.\n\n" +
 			"Terus gunakan kasir.mu — percobaan Anda berlanjut selama %d hari lagi.\n\n" +
 			"Pertanyaan? Balas email ini atau kunjungi https://kasir.mu/support\n\n" +
 			"— Tim kasir.mu",
@@ -58,7 +58,6 @@ var trialMilestones = []trialEmailMilestone{
 		BodyEN: "Hi there,\n\n" +
 			"Your 14-day kasir.mu Plus trial ends tomorrow. After that:\n\n" +
 			"• The Daily Sales Dashboard will be locked\n" +
-			"• QRIS payments will be disabled\n" +
 			"• Cloud sync will stop\n" +
 			"• Your sales history will be limited to 30 days\n\n" +
 			"To keep all these features, upgrade to Plus now:\n" +
@@ -68,7 +67,6 @@ var trialMilestones = []trialEmailMilestone{
 		BodyID: "Halo,\n\n" +
 			"Percobaan kasir.mu Plus 14 hari Anda berakhir besok. Setelah itu:\n\n" +
 			"• Dasbor Penjualan Harian akan dikunci\n" +
-			"• Pembayaran QRIS akan dinonaktifkan\n" +
 			"• Sinkronisasi cloud akan berhenti\n" +
 			"• Riwayat penjualan Anda dibatasi 30 hari\n\n" +
 			"Untuk mempertahankan semua fitur ini, upgrade ke Plus sekarang:\n" +

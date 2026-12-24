@@ -229,10 +229,16 @@ impl Entitlements {
         self.tier.offline_grace_days()
     }
 
-    /// Whether the tier processes QRIS payments.
+    /// Whether dynamic QRIS payments are available on this subscription.
+    ///
+    /// The tier answer is `true` on every tier (dynamic QRIS is included on
+    /// Free), so the loaded/lifecycle checks are what keep this fail-closed:
+    /// an unreadable row (`loaded == false`) or a state that no longer grants
+    /// entitlements (expired, canceled, revoked, paused, unavailable) must
+    /// not project a QRIS grant into the caps DTO.
     #[must_use]
     pub fn supports_qris(&self) -> bool {
-        self.tier.supports_qris()
+        self.loaded && self.state.grants_entitlements() && self.tier.supports_qris()
     }
 
     /// Whether analytics is available: the tier's static answer plus the

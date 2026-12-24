@@ -175,18 +175,14 @@ describe('tier shape invariants', () => {
     // crates/kasirmu-core/src/subscription/tier.rs (what the app enforces).
     // supports_stripe() is Pro+; the Midtrans wallet/card gateway is Plus+.
     //
-    // Dynamic amount QRIS is the recorded EXCEPTION. The owner ruled it
-    // available on Free on 2026-09-29, which is what the QRIS landing page
-    // ("Both ship on every plan, including Free") and the docs' licensing
-    // matrix ("QRIS: ✓ (static + dynamic)" on the Free column) already said —
-    // the pricing table was the outlier. THE ENTITLEMENT LAYER HAS NOT MOVED:
-    // `supports_qris()` is still false for Free/OneTime and the POS still gates
-    // the QRIS tender behind an upgrade prompt, so this row and the app disagree
-    // until that lands. The change was ordered website-first.
-    //
-    // That is why this asserts a DECISION rather than an enforcement: the two
-    // stop being the same thing here, and a silent revert in either direction is
-    // a product change, not a cleanup.
+    // Dynamic amount QRIS is the recorded EXCEPTION to the usual paid-rail
+    // pattern. The owner ruled it available on Free on 2026-09-29, which is
+    // what the QRIS landing page ("Both ship on every plan, including Free")
+    // and the docs' licensing matrix ("QRIS: ✓ (static + dynamic)" on the
+    // Free column) already said — the pricing table was the outlier. The
+    // entitlement layer now agrees (`supports_qris()` is true on every
+    // tier), and pricing-tier-parity.test.ts pins this row to that accessor.
+    // A silent revert in either direction is a product change, not a cleanup.
     const RAILS: Record<(typeof LOCALES)[number], { label: string; from: TierKey }[]> = {
       en: [
         { label: 'Dynamic amount QRIS*', from: 'free' },

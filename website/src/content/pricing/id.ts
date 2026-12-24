@@ -180,12 +180,11 @@ export const featureRows: FeatureRow[] = [
   // dokumen ("QRIS: ✓ (statis + dinamis)" di kolom Gratis). Tabel harga inilah
   // yang menyimpang, bukan baris ini.
   //
-  // ⚠️ LAPISAN PENEGAKAN BELUM BERUBAH. `supports_qris()` masih false untuk
-  // Free/OneTime dan POS masih menggerbangkan tender QRIS di balik prompt
-  // upgrade, jadi sampai itu mendarat, tanda ✓ ini mengiklankan rel yang ditolak
-  // aplikasi saat checkout. Perubahan diputuskan website-dulu; jangan dibaca
-  // sebagai bukti entitlement-nya ada, dan jangan dikembalikan tanpa keputusan
-  // yang sama. QRIS statis (tercetak) tidak butuh entitlement dan jalan di semua
+  // Lapisan penegakan sekarang sepakat: `supports_qris()` bernilai true di
+  // semua paket, dan pricing-tier-parity.test.ts membaca aksesor itu lalu
+  // gagal kalau baris ini menyimpang. Status langganan yang tidak lagi
+  // memberi entitlement tetap menahan rel ini di aplikasi; itu jawaban
+  // status, bukan gerbang paket. QRIS statis (tercetak) tidak butuh entitlement dan jalan di semua
   // paket, jadi ia sengaja bukan baris bergerbang — dan bukan lagi butir kartu:
   // kartu membawa baris QRIS dinamis, tabel membawa gerbangnya, dan satu baris
   // yang dipakai untuk hal yang ada di semua paket tidak memberi tahu apa pun.

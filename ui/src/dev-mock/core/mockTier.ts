@@ -67,7 +67,7 @@ export interface MockTierCaps {
   maxStaffUsers: number | null;
   /** `sales_history_days`: Free 90, Plus 365, Pro 1825, Premium+ unlimited. */
   salesHistoryDays: number | null;
-  /** `supports_qris`: Plus and above. */
+  /** `supports_qris`: every tier, including Free. */
   supportsQris: boolean;
   /** `supports_analytics`: Pro and above. */
   supportsAnalytics: boolean;
@@ -108,7 +108,7 @@ export const MOCK_TIER_CAPS: Record<MockTierKey, MockTierCaps> = {
     maxKdsScreens: 0,
     maxStaffUsers: 1,
     salesHistoryDays: 90,
-    supportsQris: false,
+    supportsQris: true,
     supportsAnalytics: false,
     supportsLoyalty: false,
     supportsDailyDashboard: false,

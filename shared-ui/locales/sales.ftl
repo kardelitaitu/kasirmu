@@ -1136,8 +1136,8 @@ gift-cards-txn-notes = Notes
 gift-cards-txn-date = Date
 
 # C2.2: QRIS is a Plus+ feature — upgrade prompt on the payment modal.
-payment-qris-upgrade-required = QRIS payments are a Plus feature. Upgrade to Plus to accept QRIS.
-payment-qris-upgrade-cta = Upgrade to Plus
+payment-qris-upgrade-required = QRIS payments are not available on your current subscription state. Check your plan to accept QRIS.
+payment-qris-upgrade-cta = View plans
 
 # ── Receipt Preview ──
 receipt-preview-aria = Receipt Preview

@@ -5983,11 +5983,11 @@ fn an_unconfigured_site_still_completes_a_cash_sale() {
 // ── tier gating at checkout (plan safety rule 4) ─────────────────────
 
 #[test]
-fn checkout_refuses_dynamic_qris_on_a_free_tier() {
+fn checkout_allows_dynamic_qris_on_a_free_tier() {
     let conn = fresh();
     let s = store(&conn);
     seed_product_with_stock(&conn, "COFFEE", 10);
-    // A site that DOES offer qris: only the tier can be the reason for refusal.
+    // A site that DOES offer qris, so the rail surface cannot refuse it either.
     s.conn
         .execute(
             "INSERT INTO legal_entities (id, tenant_id, name, legal_name, registration_number, \
@@ -6019,8 +6019,8 @@ fn checkout_refuses_dynamic_qris_on_a_free_tier() {
 
     let sale = make_single_line_sale("COFFEE", 1, 350);
     let free = crate::subscription::SubscriptionTier::Free;
-    // Tender QRIS itself, which the site DOES offer: the only remaining reason to
-    // refuse is the tier, so this grades rule 4 rather than rule 2.
+    // Tender QRIS itself, which the site DOES offer. Dynamic QRIS is included
+    // on Free (owner ruling 2026-09-29), so rule 4 must not refuse it.
     let qris_tender = vec![crate::PaymentSplitArg {
         method: "qris".into(),
         amount_minor: 350,
@@ -6029,30 +6029,19 @@ fn checkout_refuses_dynamic_qris_on_a_free_tier() {
         gateway_response: None,
         idempotency_key: None,
     }];
-    let err = s
-        .complete_sale_deduction_with_locations_and_tier(
-            &sale,
-            None,
-            &[],
-            &qris_tender,
-            "u",
-            None,
-            &[],
-            Some(&free),
-        )
-        .expect_err("a Free tier does not include dynamic QRIS");
-    match err {
-        crate::error::CoreError::Validation { field, message } => {
-            assert_eq!(field, "payment_method");
-            assert!(
-                message.contains("tier"),
-                "the refusal must name the TIER, not the site surface: {message}"
-            );
-        }
-        other => panic!("expected a validation refusal, got {other:?}"),
-    }
-    // The control: the same sale on a tier that DOES include QRIS completes, so the
-    // refusal above is the tier and not something else in the checkout.
+    s.complete_sale_deduction_with_locations_and_tier(
+        &sale,
+        None,
+        &[],
+        &qris_tender,
+        "u",
+        None,
+        &[],
+        Some(&free),
+    )
+    .expect("Free includes dynamic QRIS");
+    // The control: the same sale on Plus also completes, so the Free result
+    // above is the entitlement ruling and not a checkout that accepts anything.
     let plus = crate::subscription::SubscriptionTier::Plus;
     let sale2 = make_single_line_sale("COFFEE", 1, 350);
     s.complete_sale_deduction_with_locations_and_tier(

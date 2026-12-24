@@ -1050,8 +1050,8 @@ gift-cards-txn-notes = Catatan
 gift-cards-txn-date = Tanggal
 
 # C2.2: QRIS adalah fitur Plus+ — ajakan tingkatkan paket di modal pembayaran.
-payment-qris-upgrade-required = Pembayaran QRIS adalah fitur Plus. Tingkatkan ke Plus untuk menerima QRIS.
-payment-qris-upgrade-cta = Tingkatkan ke Plus
+payment-qris-upgrade-required = Pembayaran QRIS tidak tersedia pada status langganan Anda saat ini. Periksa paket Anda untuk menerima QRIS.
+payment-qris-upgrade-cta = Lihat paket
 
 # ── Receipt Preview ──
 receipt-preview-aria = Pratinjau Struk
