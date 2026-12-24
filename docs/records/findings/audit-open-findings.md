@@ -12798,3 +12798,23 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   `useTabLeases.broadcastEvent` through that command. **Pins to add:** hook test that a
   `tables:lock-acquired` Tauri event creates a `TabLease` visible to `getConflict`, and a Rust
   command test that the lease command reaches the LAN wire with the `table.lock_*` tag.
+
+## 2026-12-24 — sale get text detail printed a unit price with no currency
+
+- **`CLI-SALE-GET-LINE-CURRENCY-01` — FIXED (round 39).** The text body of
+  `sale get` printed each line's `Unit` column with `format_minor(...)` alone —
+  `4000`, `25000`, `8500` — while the `Total:` line on the same screen printed
+  `62500 IDR`, the `Currency:` row printed `IDR`, and `sale list` rows carry
+  their code (`CLI-LIST-CURRENCY-01`). Two amounts in one view, only one
+  naming its currency. `run_sale_get` now delegates to a new
+  `render_sale_get(sale: &Sale, format: &str) -> Result<String>` whose `Unit`
+  column uses `format_money_with_code(line.unit_price.minor_units,
+  sale.currency)`; the `Total:` line and the JSON shape are unchanged (JSON
+  still serializes `Sale` with its lines). Pins:
+  `sale_get_text_unit_column_names_its_currency` (asserts `3.50 USD` in the
+  line row and rejects a bare trailing ` 350`) and
+  `sale_get_json_renders_the_stored_sale_with_its_lines` in
+  `crates/kasirmu-cli/src/commands_tests.rs`. Binary probe on `/tmp/r37c/seed.db`:
+  `sale get 01a2a559-...` now prints `4000 IDR`, `25000 IDR`, `8500 IDR` under
+  `Unit`. CLI lib 263 passed; clippy clean (also dropped the now-unused
+  `format_minor` import in `commands/sale.rs`).

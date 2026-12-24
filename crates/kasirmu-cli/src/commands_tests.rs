@@ -130,6 +130,57 @@ fn sale_list_json_renders_the_stored_sale_as_an_array() {
     assert!(text.contains("completed"), "{text}");
 }
 
+/// CLI-SALE-GET-LINE-CURRENCY-01: the `Unit` column of `sale get`'s text
+/// detail used to print `format_minor` alone — `4000` — while the `Total:`
+/// line on the same screen printed `62500 IDR` and `sale list` rows name
+/// their currency. Every amount in the view must name its currency.
+#[test]
+fn sale_get_text_unit_column_names_its_currency() {
+    let conn = setup_in_memory_db();
+    seed_active_sale_for_void(&conn);
+    let store = make_store(&conn);
+    let sale = store.get_sale("sale-1").unwrap().unwrap();
+
+    let text = render_sale_get(&sale, "text").unwrap();
+    assert!(
+        text.contains("Total:        10.50 USD"),
+        "the total names its currency: {text}"
+    );
+    let unit_line = text
+        .lines()
+        .find(|l| l.contains("COFFEE"))
+        .unwrap_or_else(|| panic!("line row missing from:\n{text}"));
+    assert!(
+        unit_line.contains("3.50 USD"),
+        "the Unit column must carry the currency code, got: {unit_line:?}"
+    );
+    assert!(
+        !unit_line.ends_with(" 350"),
+        "the bare minor amount must no longer end the row: {unit_line:?}"
+    );
+}
+
+/// The JSON half of `sale get` keeps the serialized `Sale` shape; the text
+/// refinement changed nothing about it.
+#[test]
+fn sale_get_json_renders_the_stored_sale_with_its_lines() {
+    let conn = setup_in_memory_db();
+    seed_active_sale_for_void(&conn);
+    let store = make_store(&conn);
+    let sale = store.get_sale("sale-1").unwrap().unwrap();
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&render_sale_get(&sale, "json").unwrap()).unwrap();
+    assert_eq!(parsed["id"], "sale-1");
+    assert_eq!(parsed["total"]["minor_units"], 1050);
+    assert_eq!(parsed["currency"], "USD");
+    assert_eq!(parsed["lines"][0]["sku"], "COFFEE");
+    assert!(
+        render_sale_get(&sale, "yaml").is_err(),
+        "an unsupported format stays refused here too"
+    );
+}
+
 #[test]
 fn run_customer_list_empty() {
     let conn = setup_in_memory_db();

@@ -2,13 +2,13 @@
 //!
 //! `run_sale` dispatches the clap sale actions (list / get / update
 //! status) onto the `Store` facade. Money is formatted through
-//! `format_minor` — i64 minor units, never floats.
+//! `format_money_with_code` — i64 minor units, never floats.
 
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 
 use kasirmu_core::db::Store;
-use kasirmu_core::{CoreError, Sale, SaleStatus, format_minor};
+use kasirmu_core::{CoreError, Sale, SaleStatus};
 
 use crate::cli::{SaleAction, SaleArgs};
 use crate::commands::format_money_with_code;
@@ -137,40 +137,7 @@ pub(crate) fn run_sale_get(store: &Store<'_>, id: &str, format: &str) -> Result<
     check_sale_format(format, "get")?;
     match store.get_sale(id).context("looking up sale")? {
         Some(sale) => {
-            if format == "json" {
-                let json =
-                    serde_json::to_string_pretty(&sale).context("serializing sale to JSON")?;
-                println!("{json}");
-            } else {
-                let total_str = format!(
-                    "{} {}",
-                    format_minor(sale.total.minor_units, sale.currency),
-                    std::str::from_utf8(&sale.currency.0).unwrap_or("???"),
-                );
-                println!("ID:           {}", sale.id);
-                println!("Status:       {}", sale_status_word(sale.status));
-                println!("Total:        {total_str}");
-                println!("Line count:   {}", sale.line_count);
-                println!(
-                    "Currency:     {}",
-                    std::str::from_utf8(&sale.currency.0).unwrap_or("???")
-                );
-                println!("Created:      {}", sale.created_at);
-                println!("Updated:      {}", sale.updated_at);
-
-                if !sale.lines.is_empty() {
-                    println!();
-                    println!("{:<4} {:<24} {:>6} {:>10}", "#", "SKU", "Qty", "Unit");
-                    println!("{:-<4} {:-<24} {:->6} {:->10}", "", "", "", "");
-                    for line in &sale.lines {
-                        let unit_str = format_minor(line.unit_price.minor_units, sale.currency);
-                        println!(
-                            "{:<4} {:<24} {:>6} {:>10}",
-                            line.line_position, line.sku, line.qty, unit_str
-                        );
-                    }
-                }
-            }
+            println!("{}", render_sale_get(&sale, format)?);
         }
         None => {
             if format == "json" {
@@ -182,6 +149,57 @@ pub(crate) fn run_sale_get(store: &Store<'_>, id: &str, format: &str) -> Result<
     }
 
     Ok(())
+}
+
+/// Render one sale for `sale get` in `text` or `json`.
+///
+/// The text body is hand-assembled because the line table is a fixed-width
+/// summary, not the serialized `Sale`. Extracted from [`run_sale_get`] so the
+/// rendered text can be asserted directly — this crate cannot capture stdout
+/// in tests.
+///
+/// CLI-SALE-GET-LINE-CURRENCY-01: the `Unit` column printed
+/// `format_minor(...)` alone (`4000`) while the `Total:` line on the same
+/// screen printed `62500 IDR` and `sale list` rows carry their code — two
+/// amounts in one view, only one naming its currency. Every money column of
+/// the text view now carries the code (`format_money_with_code`).
+pub(crate) fn render_sale_get(sale: &Sale, format: &str) -> Result<String> {
+    check_sale_format(format, "get")?;
+    if format == "json" {
+        return serde_json::to_string_pretty(sale).context("serializing sale to JSON");
+    }
+    let mut out = String::new();
+    let total_str = format_money_with_code(sale.total.minor_units, sale.currency);
+    out.push_str(&format!("ID:           {}\n", sale.id));
+    out.push_str(&format!(
+        "Status:       {}\n",
+        sale_status_word(sale.status)
+    ));
+    out.push_str(&format!("Total:        {total_str}\n"));
+    out.push_str(&format!("Line count:   {}\n", sale.line_count));
+    out.push_str(&format!(
+        "Currency:     {}\n",
+        std::str::from_utf8(&sale.currency.0).unwrap_or("???")
+    ));
+    out.push_str(&format!("Created:      {}\n", sale.created_at));
+    out.push_str(&format!("Updated:      {}\n", sale.updated_at));
+
+    if !sale.lines.is_empty() {
+        out.push('\n');
+        out.push_str(&format!(
+            "{:<4} {:<24} {:>6} {:>10}\n",
+            "#", "SKU", "Qty", "Unit"
+        ));
+        out.push_str(&format!("{:-<4} {:-<24} {:->6} {:->10}\n", "", "", "", ""));
+        for line in &sale.lines {
+            let unit_str = format_money_with_code(line.unit_price.minor_units, sale.currency);
+            out.push_str(&format!(
+                "{:<4} {:<24} {:>6} {:>10}\n",
+                line.line_position, line.sku, line.qty, unit_str
+            ));
+        }
+    }
+    Ok(out.trim_end_matches('\n').to_string())
 }
 
 /// Update a sale's status.

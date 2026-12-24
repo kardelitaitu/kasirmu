@@ -8985,3 +8985,13 @@ register entry (no Rust listener, no lease command, no UI listener for `tables:l
 **Remaining risks / follow-ups:** the e2e conflict specs prove only the DOM-event seam; a real
 two-terminal test needs the LAN bridge first. `docs/plans/_done/done-todo-multi-terminal-sync-kds.md`
 Phase 2.3 claims the protocol is complete and should be corrected when the bridge lands.
+
+## 2026-12-24 — round 39: the unit price that forgot its currency
+
+`CLI-SALE-GET-LINE-CURRENCY-01`. `sale get`'s text detail printed `Total:
+62500 IDR` one line above a table whose `Unit` column read `4000`, `25000`,
+`8500` — `format_minor` without the code. The last round fixed exactly this
+class in `sale list`; the detail view had kept the older formatting. Extracted
+`render_sale_get(sale, format)` so the text is testable, switched the `Unit`
+column to `format_money_with_code`, and pinned both the text (`3.50 USD`) and
+the untouched JSON shape. CLI lib 263 passed; clippy clean.
