@@ -11914,3 +11914,25 @@ tendering, so the wrong unit can send a collection short by a factor of 100 per 
 **Left to the lane.** The fix is a one-line prop change (`currency={cartCurrency}`) plus a cross-currency
 test; registered in its shortlist. Chips/row amounts should be checked in the same pass — they format
 `amountMinor` from the same rows.
+
+## Round 196 — the pay-later credit warning vanishes when the receivables read fails (2026-12-24)
+
+**Confirmed at HEAD (UI lane's shortlist item 3).** `PaymentModal.tsx:411-432`: when
+`getCustomerReceivablesSummaryScoped` rejects, the effect logs a warn and clears `loadingReceivablesSummary`
+but never sets a summary — `customerReceivablesSummary` stays `null`. `PayLaterTenderPanel.tsx:67-69`
+then computes `isOverLimit` from `summary?.outstandingTotal.minor_units ?? 0`, i.e. an unreadable debt
+reads as ZERO, so the over-limit warning does not render at all. The "New Total Debt" row is inside
+`{summary && …}`, so it disappears too, leaving the cashier a pay-later panel with no debt context and
+no warning. `PaymentModal.tsx:1814` and `:2006` make the same substitution for the recorded
+`outstandingTotal`, so the failure is not confined to the visible panel.
+
+**Direction of the failure.** This fails OPEN in the one place the failure is dangerous: a customer at
+or over their limit looks clean, and the default pay-later path is still armed. The panel's own
+`loadingSummary` state proves the UI already distinguishes "not loaded" from "zero" — the error path
+throws that distinction away instead of surfacing it (and, unlike the tender panel's
+`tenderedUnparseable`, there is no "could not read" copy to say so).
+
+**Left to the lane.** Fix belongs with the customer-search/summary owner; the register entry and the
+red are theirs. The confirmation here names the two lines that must change: the `?? 0` in
+`isOverLimit` must be a tri-state (unknown → refuse or warn), and the receipt-side :1814/:2006 must not
+write 0 as if it were measured.
