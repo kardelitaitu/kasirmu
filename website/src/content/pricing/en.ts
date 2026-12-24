@@ -46,7 +46,7 @@ export const pricing: PricingTier[] = [
     cta: 'Subscribe',
     prices: {
       monthly: { price: '$4.99', period: '/month', priceId: 'pri_placeholder_plus_monthly', productId: 'pro_01m1amcb41qkbr7zzd1kxa3qnd' },
-      yearly: { price: '$49.99', period: '/year', priceId: 'pri_placeholder_plus_yearly', productId: 'pro_01m1amdj2swb3q21r2mwcy3krh' },
+      yearly: { price: '$49.90', period: '/year', priceId: 'pri_placeholder_plus_yearly', productId: 'pro_01m1amdj2swb3q21r2mwcy3krh' },
     },
     bundle: {
       id: 'restaurant_starter',
@@ -83,7 +83,7 @@ export const pricing: PricingTier[] = [
         variantPriceId: 'pri_placeholder_pro_monthly_usd_variant_799',
         variantPrice: '$7.99',
       },
-      yearly: { price: '$99.99', period: '/year', priceId: 'pri_placeholder_pro_yearly', productId: 'pro_01m1ame8ckw8vzjnf8y4q15mww' },
+      yearly: { price: '$99.90', period: '/year', priceId: 'pri_placeholder_pro_yearly', productId: 'pro_01m1ame8ckw8vzjnf8y4q15mww' },
     },
     features: [
       { label: '2 locations', included: true },
@@ -104,7 +104,7 @@ export const pricing: PricingTier[] = [
     cta: 'Subscribe',
     prices: {
       monthly: { price: '$39.99', period: '/month', priceId: 'pri_placeholder_premium_monthly', productId: 'pro_01m1amema8yj6w5mfm8wx8jwhm' },
-      yearly: { price: '$399.99', period: '/year', priceId: 'pri_placeholder_premium_yearly', productId: 'pro_01m1amf0vpbyfndg5rkvxvyqj4' },
+      yearly: { price: '$399.90', period: '/year', priceId: 'pri_placeholder_premium_yearly', productId: 'pro_01m1amf0vpbyfndg5rkvxvyqj4' },
     },
     features: [
       { label: '5 locations', included: true },

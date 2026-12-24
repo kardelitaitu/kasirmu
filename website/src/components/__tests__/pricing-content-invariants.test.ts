@@ -436,6 +436,18 @@ describe('yearly saving copy (subscription-tiers.md §2)', () => {
     }
   });
 
+  it('prices yearly at exactly 10x monthly, so 2 months free is arithmetic', () => {
+    const amount = (price: string) => Number(price.replace(/[^0-9.]/g, '').replace(/\.(?=\d{3}\b)/g, ''));
+    for (const [locale, tiers] of [['en', enPricing], ['id', idPricing]] as const) {
+      for (const tier of tiers) {
+        const monthly = amount(tier.prices.monthly.price);
+        const yearly = amount(tier.prices.yearly.price);
+        if (!monthly || !yearly) continue; // Free / Custom
+        expect(yearly, `${locale} ${tier.tierKey} yearly`).toBeCloseTo(monthly * 10, 2);
+      }
+    }
+  });
+
   it('quotes no percentage anywhere in the pricing copy', () => {
     for (const locale of LOCALES) {
       // Scoped to pricingPage: "100% offline" elsewhere on the site is a
