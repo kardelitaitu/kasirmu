@@ -10441,3 +10441,30 @@ invisible to every local gate and lands on main. If the pre-push hook gained
 `cargo clippy -p <staged crates> --all-targets -- -D warnings`, all three would have been caught at the
 desk. Not patched here — the hook is shared furniture and its step list is mirrored in AGENTS.md §2 and
 graded by `verify-agents-mirrors.py`.
+
+### 2026-12-24 — round 151: REP-04 parity audit, the only drift left is the one already filed
+
+Compared the two revenue engines clause by clause, looking for drift NOT already on the register.
+
+SAME (verified against source, not comments): sales CTE filters `status = 'completed'` on both
+(`crates/kasirmu-core/src/db/reports/revenue.rs:139` local, `apps/cloud-server/src/email_pg/analytics.rs:184`
+cloud); COGS is `SUM(COALESCE(line.cost_minor, product.cost_minor, 0) * qty)` on both, joined through
+sales so the currency group is closed; refund COGS joins `refund_lines -> sale_lines -> products` on
+both, with the NULL `sale_line_id` case falling to zero on both; refunds aggregate over `created_at`
+with no status filter on either — and that is correct, `refunds` has no status column at all
+(`migrations/20260813_init.sql:546` is immutable), so there is nothing to filter; both join
+sales/refunds on FULL OUTER keyed by (date, currency) so a refund-only day still produces a row; profit
+is `net - cogs` with `net = total - refund`, margin divided by net with a 0 floor, identical in
+`revenue_profit_fields` (`revenue.rs:300-323`) and `analytics.rs:148-153`.
+
+DIFFERENT, and already filed: the day bucket. Local passes the store's offset into
+`DATE(created_at, ?3)`; cloud uses `created_at::date`, i.e. the server's UTC day. Registered as
+`REPORT-DAY-BUCKET-DIVERGENCE-01` (OPEN, owner-gated: which zone a cloud report should use is a product
+decision), pinned by an INVERT-DO-NOT-DELETE test on the cloud side.
+
+Two differences that are NOT drift: cloud joins `products` with `tenant_id` because PG is multi-tenant
+(local is one file per tenant), and cloud pre-aggregates COGS into CTEs because PG rejects correlated
+subqueries over ungrouped outer columns (E42803) — both are engine constraints, not semantics.
+
+So the audit's honest answer: parity holds except the bucket, and the bucket cannot be fixed from an
+agent lane. No commit to src; the comparison table is in this entry.
