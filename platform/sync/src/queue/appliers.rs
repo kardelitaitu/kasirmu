@@ -595,6 +595,35 @@ pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
     }
 }
 
+/// Refuse a refund whose total is negative, on either apply path.
+///
+/// Neither bound downstream catches it. The cumulative money cap only
+/// asks whether SUM(total_minor) stays under the sale total, and a
+/// negative total lowers that sum. On the sale-present path the schema
+/// CHECK (`refunds.total_minor >= 0`) eventually stops the row, but as a
+/// Db error — transient under `CoreError::is_permanent`, so the poison
+/// item burns its retry budget instead of quarantining on first failure
+/// like every other malformed payload. On the absent-sale path there is
+/// no row to check at all: the lines credited stock and the delivery was
+/// receipted as applied, for a refund worth less than nothing
+/// (measured 2026-12-25, `applied: true` for total_minor = -500). No
+/// producer mints a negative refund total; the originator's own spend
+/// reversal already treats one as corrupt
+/// (`reverse_customer_spend_on_refund` clamps it rather than crediting
+/// the customer). Permanent Validation, before any row or stock moves.
+fn refuse_negative_refund_total(payload: &RefundPayload) -> Result<(), CoreError> {
+    if payload.total_minor < 0 {
+        return Err(CoreError::Validation {
+            field: "total",
+            message: format!(
+                "refund {} carries a negative total ({}); refusing to apply it",
+                payload.id, payload.total_minor
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Replicate a refund - its rows and its effects - where the sale EXISTS.
 ///
 /// Called only after the refunds.id probe said this refund is absent here,
@@ -616,6 +645,7 @@ pub(super) fn apply_refund_with_sale_in_tx(
     tx: &rusqlite::Transaction<'_>,
     payload: &RefundPayload,
 ) -> Result<(), CoreError> {
+    refuse_negative_refund_total(payload)?;
     // TENANT: read from the LOCAL SALE row this arm already required to exist
     // (the caller probes `sales` before dispatching here, and `refunds.sale_id`
     // is a real FK to it) — the same source the originator's create_refund
@@ -1156,18 +1186,34 @@ pub(super) fn insert_payment_in_tx(
 /// — the same fallback `credit_refund_to_default_location` takes for a legacy
 /// sale with no `deduction_locations`.
 ///
-/// A negative or zero quantity is skipped, not credited backwards: the
-/// `refund_lines.qty CHECK (qty > 0)` bound is unavailable on this path
-/// because there is no row to constrain.
+/// A negative or zero quantity REFUSES the whole refund, exactly as the
+/// sale-present path refuses it: the `refund_lines.qty CHECK (qty > 0)`
+/// bound is unavailable on this path because there is no row to
+/// constrain, and skipping the line instead credited the remaining
+/// lines, receipted the delivery as applied, and recorded the effect —
+/// so the lost line could never be re-delivered (the effect ledger
+/// suppresses the same refund id). Measured 2026-12-25: a two-line
+/// absent-sale refund with one qty-0 line returned `applied: true`.
+/// Validation runs over EVERY line before any credit, so a refusal
+/// leaves stock untouched rather than half-applied.
 pub(super) fn credit_refund_effect_without_sale(
     tx: &rusqlite::Transaction<'_>,
     payload: &RefundPayload,
 ) -> Result<(), CoreError> {
-    let store = Store::new(tx);
+    refuse_negative_refund_total(payload)?;
     for line in &payload.lines {
         if line.qty <= 0 {
-            continue;
+            return Err(CoreError::Validation {
+                field: "refund_line.qty",
+                message: format!(
+                    "refund line {} carries a non-positive qty ({})",
+                    line.id, line.qty
+                ),
+            });
         }
+    }
+    let store = Store::new(tx);
+    for line in &payload.lines {
         let location = line
             .location_id
             .as_deref()

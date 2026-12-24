@@ -3492,6 +3492,111 @@ fn a_remote_refund_above_the_sale_or_in_another_currency_is_refused() {
     assert!(matches!(err, CoreError::Validation { field, .. } if field == "total"));
 }
 
+/// A NEGATIVE refund total is refused by neither bound that should catch
+/// it. The cumulative cap only asks whether SUM(total_minor) stays under
+/// the sale total, and a negative total lowers that sum. On the
+/// sale-present path the only thing that stops it is the schema CHECK
+/// (`refunds.total_minor >= 0`), surfacing as a Db error — which
+/// `CoreError::is_permanent` classifies as TRANSIENT, so the poison item
+/// burns its retry budget instead of quarantining on first failure like
+/// every other malformed payload. On the absent-sale path there is no
+/// row to check at all: the lines credit stock and the delivery is
+/// receipted as applied, for a refund worth less than nothing. No
+/// producer mints a negative refund total; the originator's own spend
+/// reversal already treats one as corrupt
+/// (`reverse_customer_spend_on_refund` clamps it rather than crediting
+/// the customer). Refuse it as permanent Validation on BOTH paths,
+/// before any row or stock moves.
+#[test]
+fn a_remote_refund_with_a_negative_total_is_refused_on_both_paths() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-neg-1", 1);
+    deduct_one_coffee(&store);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+    let queue = SyncQueue::new();
+
+    // Absent-sale first: no refund row is written there, but the lines
+    // still credit stock, and nothing refuses a negative total.
+    let absent = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-neg-2", "sale-not-here", -500),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &absent)
+        .expect_err("a negative refund total must be refused without the sale too");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "total"),
+        "expected Validation on total, got {err:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused absent-sale refund must not credit stock"
+    );
+
+    // Then the sale-present path: refused as permanent Validation,
+    // not as a transient Db CHECK failure.
+    let negative = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-neg-1", "sale-neg-1", -500),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &negative)
+        .expect_err("a negative refund total must be refused, not applied");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "total"),
+        "expected Validation on total, got {err:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-neg-1"), 0);
+}
+
+/// The two refund paths disagreed about a non-positive line quantity.
+/// Sale-present refuses it (`refund_line.qty` Validation, and the schema
+/// CHECK `qty > 0` behind it). Absent-sale silently SKIPPED the line:
+/// a refund carrying one good line and one qty-0 line credited the good
+/// line, receipted the delivery as applied, and recorded the effect —
+/// so the lost line could never be re-delivered, because the effect
+/// ledger now suppresses the same refund id. A partial effect receipted
+/// as a whole one is the silent-loss shape every other arm refuses.
+/// No producer emits a non-positive refund qty (the originator's
+/// `create_refund` bounds it), so refuse it on the absent-sale path too,
+/// before any line credits.
+#[test]
+fn an_absent_sale_refund_with_a_non_positive_line_qty_is_refused_not_partially_applied() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    deduct_one_coffee(&store);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+    let queue = SyncQueue::new();
+
+    // One good line (qty 1) and one drifted line (qty 0), same sku.
+    let payload = refund_payload("refund-qty0-1", "sale-not-here").replace(
+        "\"created_at\":\"2026-01-02T00:00:00.000Z\"}]}",
+        "\"created_at\":\"2026-01-02T00:00:00.000Z\"},{\"id\":\"rl-2\",\"sale_line_id\":\"sl-2\",\"sku\":\"COFFEE\",\"qty\":0,\"unit_minor\":350,\"line_minor\":0,\"currency\":\"USD\",\"created_at\":\"2026-01-02T00:00:00.000Z\"}]}",
+    );
+    let item = OfflineQueueItem::new("refund_sale", payload);
+    let err = queue
+        .apply_remote_atomic_full(&store, &item)
+        .expect_err("a non-positive refund line qty must refuse, not partially apply");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "refund_line.qty"),
+        "expected Validation on refund_line.qty, got {err:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit even its good line"
+    );
+}
+
 /// The money cap never bounded UNITS. Two remote refunds of one unit each on
 /// a ONE-unit sale line each stayed under the sale total (400 + 400 < 1,000),
 /// so both applied and stock went 49 → 51 — one unit more than was ever sold
