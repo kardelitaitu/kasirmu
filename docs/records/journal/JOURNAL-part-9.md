@@ -13272,3 +13272,15 @@ certificate therefore needs one quiet tree, not more repairs — with this round
 **Test counts:** 53 in RestaurantReceiptsScreen.test.tsx, two red first (expected '80 mm Roll' to be ...); bundle parity 0 missing; copy gate 48/48; tsc/eslint/scoped-reads clean.
 
 **Remaining risks / follow-ups:** literals selected by a ternary inside JSX are still invisible to the copy gate; a census is needed before a walker for that shape can be added without false positives.
+
+## 2026-12-24 — job: the gift-card list that answered whichever read landed last
+
+**Problem:** the gift-card search fires one list read per keystroke and nothing ordered the answers. An abandoned query settling late replaced the newer search's rows, and a late failure raised its error banner over rows that had loaded. The screen shows stored value, so a stale row is a wrong balance.
+
+**Solution:** a load sequence (`loadSeqRef`) carried across the await; only the newest read may write cards, set the error, or clear the skeleton. Two tests hold two reads open and settle them out of order (card and error arms).
+
+**Commits:** `97a1218bc` fix(gift-cards).
+
+**Test counts:** 2 new cases in `GiftCardsSearchRace.test.tsx`, 28 across the two gift-card suites; both were red first (`expected <div …> to be null`, and the failure banner rendered over the loaded list); tsc/eslint/scoped-reads/parity clean.
+
+**Remaining risks / follow-ups:** census found five other screens with a search-driven list read and no sequence guard (inventory adjustment, topology, suppliers, sales history, feature toggles); each needs its own Red. The census is a heuristic and can miss other guard idioms.
