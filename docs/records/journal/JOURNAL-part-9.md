@@ -13635,3 +13635,15 @@ provable on CI (it parses the real registration list), which is where the number
 
 **Remaining risks / follow-ups:** the sales report still inherits the backend's cross-currency order (recorded; needs a layout decision), and an expanded multi-currency card is taller by one list per currency.
 **Commits (named):** 4b651603e fix(analytics) 'rank each currency on its own top-items list' (3 files, +109/-4) · 7a2ad4c8c style(ui) 'drop a CSS fallback that can never render' (MultiStoreDashboardScreen.css) · 2c415cb56 docs(findings) this record.
+## 2026-12-24 — job: the sales report that numbered rupiah rows against dollar rows
+
+**Problem:** The sales report's Top Products table numbered its rows in the backend's mixed-currency order. Values were formatted correctly per row, but '#1' was whichever product had the largest MINOR integer across denominations, so Rp 1.000.000 ranked above $5.000,00. The printed report had already been split per currency, so screen and paper disagreed. The follow-up had been recorded (TOP-PRODUCTS-MIXED-CURRENCY-01 addendum) as 'needs a layout decision'; the dashboard's round-103/104 pattern supplied one.
+
+**Solution:** Group the rows per currency (preserving the backend's order inside each group) and render one table per currency, numbered from 1, with an accessible name and a caption naming the code when more than one is present. Single-currency output is byte-identical to before. First attempt used useMemo and blew up 50+ tests with 'Rendered more hooks than during the previous render' because the component returns early on loading/error; the grouping is a plain IIFE now, with a comment recording why.
+
+**Commits:** (see the named-commits addendum below).
+
+**Test counts:** SalesReportScreen.test.tsx 53 passed + 1 todo (1 new, red first as `Unable to find an accessible element with the role "table" and name /Top Products \(IDR\)/`), themeTokenCompliance 53, typecheck clean, eslint clean, scoped-reads clean for desktop, bundle parity 0 missing, copy gate 48/48, full UI suite re-run.
+
+**Remaining risks / follow-ups:** a multi-currency period now shows two tables (taller, same trade the print sheets make); the screen's CSV exports revenue over time, not top products, so nothing there needed a currency column.
+**Commits (named):** 7af6a4334 fix(reports) 'number the sales report's top products inside one currency' (3 files, +97/-28) + this docs commit.
