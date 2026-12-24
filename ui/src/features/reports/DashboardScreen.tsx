@@ -337,6 +337,21 @@ function DashboardScreenContent() {
       .map(([code, rows]) => ({ currency: code, points: rows, dates: rows.map((r) => r.date) }));
   }, [revenueSeries, currency]);
 
+  // Top products are per product AND currency (REP-06). Ordering them by their
+  // own currency keeps each ranking meaningful; a shared ranking compared minor
+  // integers across denominations.
+  const topProductGroups = useMemo(() => {
+    const byCurrency = new Map<string, TopProductRow[]>();
+    for (const row of topProducts) {
+      const code = row.currency || currency;
+      const bucket = byCurrency.get(code);
+      if (bucket) bucket.push(row);
+      else byCurrency.set(code, [row]);
+    }
+    return Array.from(byCurrency.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([code, rows]) => ({ currency: code, rows }));
+  }, [topProducts, currency]);
   // ── KPI computed values with deltas ──────────────────────────────
 
   // KPI totals are sums over the WHOLE selected range (not "today") — the
@@ -356,6 +371,10 @@ function DashboardScreenContent() {
     const prevProfit = prevProfitTotals.reduce((s, t) => s + t.gross_profit_minor, 0);
     const prevOrders = prevDaily.reduce((s, r) => s + r.sale_count, 0);
     const top = topProducts[0];
+    // A 'top product' is only a ranking inside one denomination: the backend
+    // orders by minor value, so Rp 1.000.000 (about USD 62) outranks a real
+    // $5,000.00. Name a winner per currency instead of one across both.
+    const tops = topProductGroups.map((group) => group.rows[0]).filter((r): r is TopProductRow => !!r);
 
     // REP-02/BUG-238: a delta is a subtraction, so BOTH operands must be one
     // denomination. Only the current period was gated, so a USD-only today
@@ -376,7 +395,7 @@ function DashboardScreenContent() {
     const singleCurrency = multiCurrency ? undefined : revenueTotals[0]?.currency ?? currency;
 
     return {
-      rangeRev, rangeProfit, rangeOrders, top,
+      rangeRev, rangeProfit, rangeOrders, top, tops,
       prevRev, prevProfit, prevOrders,
       currency: singleCurrency,
       multiCurrency,
@@ -385,9 +404,10 @@ function DashboardScreenContent() {
       revenueTotals,
       profitTotals,
     };
-  }, [dailyRevenue, prevDaily, topProducts, currency]);
+  }, [dailyRevenue, prevDaily, topProducts, topProductGroups, currency]);
 
   // ── ECharts options (same as before, trimmed for space) ──────────
+
 
   const revenueChartOption = useMemo(() => {
     const multi = revenueGroups.length > 1;
@@ -522,21 +542,63 @@ function DashboardScreenContent() {
 
   const topProductsOption = useMemo(() => {
     if (topProducts.length === 0) return null;
+    const multi = topProductGroups.length > 1;
     // Reverse once (instead of mutating inside the axis/series config) so
     // the highest-revenue product renders at the top of the horizontal bar
     // chart — ECharts draws category-axis items bottom-up.
-    const names = topProducts.map((p) => p.name).reverse();
-    const values = topProducts.map((p) => p.total_minor).reverse();
+    const names = Array.from(new Set(topProducts.map((p) => p.name))).reverse();
+    const baseName = l10n.getString('dashboard-chart-top-products');
+    const palette = ['#5470c6', '#91cc75', '#fac858', '#ee6666', '#73c0de', '#fc8452'];
+    const currencyOfSeries = new Map<string, string>();
+    const series = topProductGroups.map((group, i) => {
+      const name = multi ? `${baseName} (${group.currency})` : baseName;
+      currencyOfSeries.set(name, group.currency);
+      const byName = new Map(group.rows.map((r) => [r.name, r.total_minor]));
+      const color = palette[i % palette.length] ?? '#5470c6';
+      return {
+        name, type: 'bar' as const, barMaxWidth: 28,
+        // A product with no sale in this currency gets null, not a zero bar.
+        data: names.map((n) => {
+          const value = byName.get(n);
+          return value === undefined ? null : { value, itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
+            { offset: 0, color }, { offset: 1, color: multi ? color : '#91cc75' },
+          ]) } };
+        }),
+      };
+    });
     return {
-      tooltip: { trigger: 'axis' as const, axisPointer: { type: 'shadow' as const }, valueFormatter: (val: unknown) => fmtCurrency(Number(val), currency, numLocale) },
+      // Each bar is priced in its own currency; one valueFormatter could only
+      // speak the workspace's.
+      tooltip: {
+        trigger: 'axis' as const,
+        axisPointer: { type: 'shadow' as const },
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? (params as Array<{ seriesName?: string; marker?: string; value?: unknown }>) : [];
+          return list
+            .filter((p) => p.value !== null && p.value !== undefined)
+            .map((p) => {
+              const code = currencyOfSeries.get(p.seriesName ?? '') ?? currency;
+              const value = typeof p.value === 'object' && p.value !== null ? (p.value as { value?: unknown }).value : p.value;
+              return `${p.marker ?? ''}${p.seriesName ?? ''}: ${fmtCurrency(Number(value), code, numLocale)}`;
+            })
+            .join('<br/>');
+        },
+      },
       grid: { left: '3%', right: '4%', bottom: '3%', top: 0, containLabel: true },
-      xAxis: { type: 'value' as const, axisLabel: { formatter: (v: number) => fmtShort(v, currency, numLocale) } },
+      // Two denominations cannot share a labelled axis; the tick stays unitless
+      // in that case and every tooltip carries its own code.
+      xAxis: {
+        type: 'value' as const,
+        axisLabel: {
+          formatter: multi
+            ? (v: number) => new Intl.NumberFormat(numLocale, { notation: 'compact', maximumFractionDigits: 1 }).format(v)
+            : (v: number) => fmtShort(v, topProductGroups[0]?.currency ?? currency, numLocale),
+        },
+      },
       yAxis: { type: 'category' as const, data: names, axisLabel: { width: 120, overflow: 'truncate', fontSize: 10 } },
-      series: [{ name: l10n.getString('dashboard-chart-top-products'), type: 'bar' as const, barMaxWidth: 28,
-        data: values.map((v) => ({ value: v, itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [{ offset: 0, color: '#5470c6' }, { offset: 1, color: '#91cc75' }]) } })),
-      }],
+      series,
     };
-  }, [topProducts, currency, l10n, numLocale]);
+  }, [topProducts, topProductGroups, currency, l10n, numLocale]);
 
   // Localized period-over-period delta label. A zero previous period has no
   // meaningful %, so a genuinely new metric shows a localized "New" badge
@@ -667,7 +729,11 @@ function DashboardScreenContent() {
         </Card>
         <Card shadow="sm" className="dashboard-kpi">
           <span className="dashboard-kpi-label"><Localized id="dashboard-top-product"><span>Top Product</span></Localized></span>
-          <span className="dashboard-kpi-value dashboard-kpi-value--name">{rangeKPIs.top?.name ?? '-'}</span>
+          <span className="dashboard-kpi-value dashboard-kpi-value--name">
+            {rangeKPIs.tops.length > 1
+              ? rangeKPIs.tops.map((t) => `${t.name} (${t.currency})`).join(' · ')
+              : rangeKPIs.top?.name ?? '-'}
+          </span>
         </Card>
       </div>
 

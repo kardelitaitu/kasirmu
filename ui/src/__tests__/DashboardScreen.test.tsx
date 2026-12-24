@@ -128,9 +128,10 @@ function buildRevenueRow(overrides: Partial<{ date: string; total_minor: number;
   };
 }
 
-function buildTopProductRow(overrides: Partial<{ product_id: string; sku: string; name: string; total_qty: number; total_minor: number; cogs_minor: number; gross_profit_minor: number; gross_margin_percent: number }> = {}) {
+function buildTopProductRow(overrides: Partial<{ product_id: string; sku: string; name: string; currency: string; total_qty: number; total_minor: number; cogs_minor: number; gross_profit_minor: number; gross_margin_percent: number }> = {}) {
   return {
     product_id: overrides.product_id ?? 'prod-1',
+    currency: overrides.currency ?? 'USD',
     sku: overrides.sku ?? 'SKU001',
     name: overrides.name ?? 'Espresso',
     total_qty: overrides.total_qty ?? 45,
@@ -669,6 +670,41 @@ describe('DashboardScreen', () => {
     for (const pie of pies) {
       const values = pie.series[0]!.data.map((d) => d.value);
       expect(values.includes(100000) && values.includes(5000)).toBe(false);
+    }
+  });
+
+  // The top-products rows are per product AND currency too (`TopProductRow`
+  // carries `currency`, REP-06), so the bar chart drew IDR and USD lengths on
+  // one scale and the 'Top Product' KPI picked whichever row had the larger
+  // MINOR integer — Rp 1.000.000 (about USD 62) beat a real $5,000.00.
+  it('never ranks two currencies as one top product', async () => {
+    resolveAllWithDefaults();
+    mockGetDailyRevenue.mockResolvedValue([
+      buildRevenueRow({ date: '2026-07-07', currency: 'USD', total_minor: 100000, cogs_minor: 0 }),
+    ]);
+    mockGetTopProducts.mockResolvedValue([
+      buildTopProductRow({ name: 'Kopi Susu', currency: 'IDR', total_minor: 1000000 }),
+      buildTopProductRow({ name: 'Beans', currency: 'USD', total_minor: 500000 }),
+    ]);
+
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Top Product')).toBeTruthy());
+
+    // The KPI must name a winner PER currency, not silently compare integers.
+    const kpiValue = document.querySelector('.dashboard-kpi-value--name')!;
+    expect(kpiValue.textContent).toContain('Kopi Susu (IDR)');
+    expect(kpiValue.textContent).toContain('Beans (USD)');
+
+    const barChart = capturedCharts.options.find((o) =>
+      Array.isArray(o['series']) && (o['series'] as Array<{ type?: string }>).some((s) => s.type === 'bar'),
+    ) as { series: Array<{ name?: string; data: Array<number | { value: number } | null> }> } | undefined;
+    expect(barChart).toBeTruthy();
+    expect(barChart!.series.length, 'one bar series per currency').toBe(2);
+    const valuesOf = (s: { data: Array<number | { value: number } | null> }) =>
+      s.data.map((d) => (typeof d === 'number' ? d : d?.value)).filter((v): v is number => typeof v === 'number');
+    for (const series of barChart!.series) {
+      const values = valuesOf(series);
+      expect(values.includes(1000000) && values.includes(500000)).toBe(false);
     }
   });
 });
