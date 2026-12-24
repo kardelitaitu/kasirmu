@@ -232,18 +232,51 @@ export const settingsWriteHandlers: Record<string, MockHandler> = {
 // not a fourth one.
 // ═══════════════════════════════════════════════════════════════
 
+// DEV-MOCK-BRAND-SET-SCOPED-NULL-01 (round 15, 2026-12-24). The three
+// `set_brand_*_scoped` writes had no handler and no unscoped base for
+// applyScopedAliases to mirror: AppearanceSettings.tsx / useSettingsSave.ts
+// awaited them, got null, toasted success, and the next read returned the old
+// constants — a brand change that never took effect in the preview. The state
+// now lives in one module-level row that both reads and the three writes share;
+// the shape mirrors `BrandSettings` in api/branding.ts (primary_colour,
+// logo_path, store_name) and the Rust door (empty logo path clears to None).
+const mockBrandSettings: {
+  primary_colour: string;
+  logo_path: string | null;
+  store_name: string;
+} = {
+  primary_colour: '#147EFB',
+  logo_path: null,
+  store_name: 'kasir.mu Demo',
+};
+
+function unwrapFlat<T = Record<string, unknown>>(payload: unknown): T {
+  const raw = (payload ?? {}) as { args?: T } & Partial<T>;
+  return (raw.args ?? raw) as T;
+}
+
 export const brandHandlers: Record<string, MockHandler> = {
-  'get_brand_settings': () => ({
-    primary_colour: '#147EFB',
-    logo_path: null,
-    store_name: 'kasir.mu Demo',
-    colour_hover: null,
-  }),
-  'get_brand_settings_scoped': () => ({
-    primary_colour: '#147EFB',
-    logo_path: null,
-    store_name: 'kasir.mu Demo',
-    colour_hover: null,
-  }),
+  'get_brand_settings': () => ({ ...mockBrandSettings }),
+  'get_brand_settings_scoped': () => ({ ...mockBrandSettings }),
+  // The three writes are flat-payload commands (`colour` / `path` / `name` at the
+  // top level, not under `args`) and resolve to null (void) like the Rust door.
+  'set_brand_primary_colour_scoped': (payload) => {
+    const input = unwrapFlat<{ colour?: string }>(payload);
+    if (typeof input.colour === 'string') mockBrandSettings.primary_colour = input.colour;
+    return null;
+  },
+  'set_brand_store_name_scoped': (payload) => {
+    const input = unwrapFlat<{ name?: string }>(payload);
+    if (typeof input.name === 'string') mockBrandSettings.store_name = input.name;
+    return null;
+  },
+  'set_brand_logo_path_scoped': (payload) => {
+    const input = unwrapFlat<{ path?: string }>(payload);
+    if (typeof input.path === 'string') {
+      // Rust stores the path; the empty string is the clear operation → None.
+      mockBrandSettings.logo_path = input.path === '' ? null : input.path;
+    }
+    return null;
+  },
 };
 
