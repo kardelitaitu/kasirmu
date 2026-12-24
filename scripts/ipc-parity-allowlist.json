@@ -196,20 +196,8 @@
       "reason": "Tablet-only by design: only the tablet shell registers it (the tablet writes via a cache path because Rust cannot open a content:// URI). The desktop keeps create_backup/create_backup_scoped and createBackupTo is never called there -- ui/src/api/data.ts:246."
     },
     {
-      "name": "delete_payment_gateway_scoped",
-      "reason": "The dev-mock has no payment_gateways handler, so all four of these reject. That is SAFE rather than owed, and the caller is written for it: RestaurantPaymentsScreen.tsx:477-484 wraps each read in `.catch(() => { setLoadFailed(true); return null; })`, so the screen renders its load-failed state instead of empty fields -- which is the F4 repair recorded at :470-474 (the earlier independent `.catch(() => null)` left the screen looking CLEAN while showing blanks, and a save then wrote those blanks over the stored credentials). The E2E consequence: a gateway-CREDENTIAL flow cannot be exercised against the mock; the restaurant payment specs cover the rail surface, not credential entry. Reasoned 2026-10-16 after verify-ipc-parity reported these as the only 4 reasonless entries of 23."
-    },
-    {
       "name": "delete_topology_template",
       "reason": "Deletes one per-branch diagram template from the store DB (crates/kasirmu-bridge/src/topology/commands.rs::delete_topology_template -> template_delete, behind authorize_topology_write / TOPOLOGY_WRITE). NOT hardware- or shell-bound: dev-mock already keeps a localStorage topology slice (ui/src/dev-mock/handlers/topology.ts, handlers/topology-state.ts) with graph, apply and revision handlers, so a parallel template map is writable. LIKELY OWED rather than accepted -- no rationale recorded beyond the dev-mock hot-file rule in _dev_mock_comment. NEEDS-OWNER-INPUT."
-    },
-    {
-      "name": "get_payment_gateway_config_scoped",
-      "reason": "The dev-mock has no payment_gateways handler, so all four of these reject. That is SAFE rather than owed, and the caller is written for it: RestaurantPaymentsScreen.tsx:477-484 wraps each read in `.catch(() => { setLoadFailed(true); return null; })`, so the screen renders its load-failed state instead of empty fields -- which is the F4 repair recorded at :470-474 (the earlier independent `.catch(() => null)` left the screen looking CLEAN while showing blanks, and a save then wrote those blanks over the stored credentials). The E2E consequence: a gateway-CREDENTIAL flow cannot be exercised against the mock; the restaurant payment specs cover the rail surface, not credential entry. Reasoned 2026-10-16 after verify-ipc-parity reported these as the only 4 reasonless entries of 23."
-    },
-    {
-      "name": "list_payment_gateways_scoped",
-      "reason": "The dev-mock has no payment_gateways handler, so all four of these reject. That is SAFE rather than owed, and the caller is written for it: RestaurantPaymentsScreen.tsx:477-484 wraps each read in `.catch(() => { setLoadFailed(true); return null; })`, so the screen renders its load-failed state instead of empty fields -- which is the F4 repair recorded at :470-474 (the earlier independent `.catch(() => null)` left the screen looking CLEAN while showing blanks, and a save then wrote those blanks over the stored credentials). The E2E consequence: a gateway-CREDENTIAL flow cannot be exercised against the mock; the restaurant payment specs cover the rail surface, not credential entry. Reasoned 2026-10-16 after verify-ipc-parity reported these as the only 4 reasonless entries of 23."
     },
     {
       "name": "list_restore_candidates",
@@ -222,30 +210,6 @@
     {
       "name": "load_topology_template",
       "reason": "Loads one template payload, None when absent or unreadable (crates/kasirmu-bridge/src/topology/commands.rs::load_topology_template -> template_load). NOT hardware- or shell-bound -- dev-mock already models the topology graph it returns. LIKELY OWED; see delete_topology_template. NEEDS-OWNER-INPUT."
-    },
-    {
-      "name": "local_api_mint_token_scoped",
-      "reason": "Signs a long-lived JWT with the per-install secret read or created on the global DB (apps/desktop-tauri/src/commands/local_api.rs::local_api_mint_token_scoped -> local_api::load_or_create_secret + local_api::mint_token). ACCEPTED as structurally unmockable: the secret is deny-listed and deliberately never crosses IPC, so a browser mock has no key to sign with and its token would validate against nothing."
-    },
-    {
-      "name": "local_api_rotate_secret_scoped",
-      "reason": "Replaces the per-install signing secret, immediately invalidating every minted token and changing the operator X-Admin-Key, restarting a running server on the same port (apps/desktop-tauri/src/commands/local_api.rs::local_api_rotate_secret_scoped -> run_rotate_secret). ACCEPTED: destructive device-secret mutation whose value the module doc states never crosses the IPC boundary -- nothing faithful for a mock to return."
-    },
-    {
-      "name": "local_api_set_enabled_scoped",
-      "reason": "Enable binds 127.0.0.1:<port> against the primary store's database and persists local_api.enabled across restarts; a port conflict errors and leaves the setting off (apps/desktop-tauri/src/commands/local_api.rs::local_api_set_enabled_scoped -> run_set_enabled). ACCEPTED: process-bound -- a browser preview owns no server process to start or stop."
-    },
-    {
-      "name": "local_api_set_port_scoped",
-      "reason": "Persists a new listen port and restarts the running handle on it, the failed restart leaving the new port persisted (apps/desktop-tauri/src/commands/local_api.rs::local_api_set_port_scoped -> run_set_port). ACCEPTED: process-bound -- the port means nothing without the loopback listener this preview does not run."
-    },
-    {
-      "name": "local_api_set_store_scoped",
-      "reason": "Chooses which store the local API serves (empty resets to locations.is_primary) and restarts a running server against that store's own connection via open_api_store_connection (apps/desktop-tauri/src/commands/local_api.rs::local_api_set_store_scoped -> run_set_store). ACCEPTED: process- and DB-bound -- the preview has neither the server nor a second store handle."
-    },
-    {
-      "name": "local_api_status_scoped",
-      "reason": "Reports enabled/running/port built by build_status over the live server handle plus the global DB (apps/desktop-tauri/src/commands/local_api.rs::local_api_status_scoped), so every field describes a process the preview is not running -- the accepted reading of this entry follows its five unmockable siblings. Weakest case in the family, though: dev-mock's get_pg_sync_settings shows a statically-off shape is possible, so whether an inert enabled:false handler is owed instead is undecided. NEEDS-OWNER-INPUT."
     },
     {
       "name": "preview_promoted_total_from_lines_scoped",
@@ -274,10 +238,6 @@
     {
       "name": "save_topology_template",
       "reason": "Saves one named diagram template for a branch, replacing any template of that name (crates/kasirmu-bridge/src/topology/commands.rs::save_topology_template -> template_save, behind authorize_topology_write; the payload skips Apply validation because a template is a starting point, not a claim). NOT hardware- or shell-bound -- see delete_topology_template. LIKELY OWED. NEEDS-OWNER-INPUT."
-    },
-    {
-      "name": "set_payment_gateway_config_scoped",
-      "reason": "The dev-mock has no payment_gateways handler, so all four of these reject. That is SAFE rather than owed, and the caller is written for it: RestaurantPaymentsScreen.tsx:477-484 wraps each read in `.catch(() => { setLoadFailed(true); return null; })`, so the screen renders its load-failed state instead of empty fields -- which is the F4 repair recorded at :470-474 (the earlier independent `.catch(() => null)` left the screen looking CLEAN while showing blanks, and a save then wrote those blanks over the stored credentials). The E2E consequence: a gateway-CREDENTIAL flow cannot be exercised against the mock; the restaurant payment specs cover the rail surface, not credential entry. Reasoned 2026-10-16 after verify-ipc-parity reported these as the only 4 reasonless entries of 23."
     }
   ],
   "shell_blind": [
