@@ -8995,3 +8995,16 @@ class in `sale list`; the detail view had kept the older formatting. Extracted
 `render_sale_get(sale, format)` so the text is testable, switched the `Unit`
 column to `format_money_with_code`, and pinned both the text (`3.50 USD`) and
 the untouched JSON shape. CLI lib 263 passed; clippy clean.
+
+## 2026-12-24 — the custom-report paginator gets a total order
+
+The last paginated read without an `ORDER BY` was the custom-report builder: it
+grew `LIMIT {fetch} OFFSET {offset}` with no sort at all, so its offset pages
+were not a partition of the result set. Every dataset table has a `TEXT PRIMARY
+KEY id`, so `DatasetDef` gained `sort_key` (always `"id"`, a column the caller
+need not select) and the query emits `ORDER BY {sort_key}` before the page.
+
+The Red forces the orders to differ — three customers renamed `c-zzz`, `c-mmm`,
+`c-aaa` after insertion — and pages two rows at a time. Pre-fix both pages came
+back in insertion order (`Zed, Mid, Alf`); the contract is the key order
+(`Alf, Mid, Zed`), which is what makes page 2 continue where page 1 stopped.

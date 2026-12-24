@@ -37,6 +37,11 @@ struct DatasetDef {
     /// Column name to use for date filtering (e.g. "created_at", "opened_at").
     /// Only meaningful when `has_date_filter` is true.
     date_column: &'static str,
+    /// Column that makes the row order TOTAL, so `LIMIT/OFFSET` pages are a
+    /// partition of the result set (REPORT-PAGINATOR-NO-ORDER-01). Every
+    /// dataset table has a `TEXT PRIMARY KEY id`, so this is always `id` —
+    /// a column the caller need not select.
+    sort_key: &'static str,
 }
 
 /// Request payload for the custom report builder.
@@ -785,6 +790,15 @@ impl Store<'_> {
         // Ask for one row past the page: with only `limit` rows fetched,
         // "everything was returned" and "there is more" are the same
         // observation, so `truncated` could not be decided from the result.
+        // REPORT-PAGINATOR-NO-ORDER-01: an OFFSET page is only a partition of
+        // the result set when the query has a TOTAL order. Without an ORDER BY
+        // the rows arrive in whatever order the planner emits, which is stable
+        // within one plan and not across a filter, an index or a rewrite — so
+        // page 2 can repeat a row page 1 already returned and skip another.
+        // The dataset key is the tiebreak; it is always a table column, and the
+        // caller need not select it.
+        sql.push_str(&format!(" ORDER BY {}", dataset.sort_key));
+
         let fetch = limit.saturating_add(1);
         sql.push_str(&format!(" LIMIT {fetch} OFFSET {offset}"));
 
@@ -841,6 +855,7 @@ impl Store<'_> {
                 ],
                 has_date_filter: true,
                 date_column: "created_at",
+                sort_key: "id",
             }),
             "inventory" => Ok(DatasetDef {
                 table: "products",
@@ -854,6 +869,7 @@ impl Store<'_> {
                 ],
                 has_date_filter: false,
                 date_column: "",
+                sort_key: "id",
             }),
             "customers" => Ok(DatasetDef {
                 table: "customers",
@@ -868,6 +884,7 @@ impl Store<'_> {
                 ],
                 has_date_filter: true,
                 date_column: "created_at",
+                sort_key: "id",
             }),
             "staff" => Ok(DatasetDef {
                 table: "users",
@@ -880,6 +897,7 @@ impl Store<'_> {
                 ],
                 has_date_filter: false,
                 date_column: "",
+                sort_key: "id",
             }),
             "tax_rates" => Ok(DatasetDef {
                 table: "tax_rates",
@@ -892,6 +910,7 @@ impl Store<'_> {
                 ],
                 has_date_filter: false,
                 date_column: "",
+                sort_key: "id",
             }),
             "shifts" => Ok(DatasetDef {
                 table: "shifts",
@@ -907,6 +926,7 @@ impl Store<'_> {
                 ],
                 has_date_filter: true,
                 date_column: "opened_at",
+                sort_key: "id",
             }),
             _ => Err(CoreError::Validation {
                 field: "dataset",

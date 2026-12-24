@@ -987,3 +987,51 @@ fn custom_report_with_no_columns_is_still_an_empty_response() {
     assert!(resp.rows.is_empty());
     assert!(!resp.truncated);
 }
+
+#[test]
+fn custom_report_pages_have_a_total_order() {
+    // REPORT-PAGINATOR-NO-ORDER-01: the custom-report query appended
+    // `LIMIT ? OFFSET ?` with NO `ORDER BY`, so a page was whatever order the
+    // planner happened to emit — insertion order here, index order if a filter
+    // makes the planner choose one. Offset paging over an unordered query is
+    // not a partition: two pages can overlap or skip rows once the underlying
+    // scan order differs from the previous call's.
+    //
+    // The ids are forced to sort OPPOSITE to insertion order so the two orders
+    // cannot coincide: insertion is z, m, a.
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    for name in ["Zed", "Mid", "Alf"] {
+        s.create_customer(name, None, None, None).unwrap();
+    }
+    conn.execute("UPDATE customers SET id = 'c-zzz' WHERE name = 'Zed'", [])
+        .unwrap();
+    conn.execute("UPDATE customers SET id = 'c-mmm' WHERE name = 'Mid'", [])
+        .unwrap();
+    conn.execute("UPDATE customers SET id = 'c-aaa' WHERE name = 'Alf'", [])
+        .unwrap();
+
+    let req = |offset: u32| CustomReportRequest {
+        dataset: "customers".to_string(),
+        columns: vec!["id".to_string(), "name".to_string()],
+        start_date: None,
+        end_date: None,
+        limit: Some(2),
+        offset: Some(offset),
+    };
+    let page1 = s.build_custom_report(req(0)).unwrap();
+    let page2 = s.build_custom_report(req(2)).unwrap();
+    assert_eq!(page1.rows.len(), 2);
+    assert_eq!(page2.rows.len(), 1);
+    let names: Vec<&str> = page1
+        .rows
+        .iter()
+        .chain(page2.rows.iter())
+        .map(|r| r[1].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["Alf", "Mid", "Zed"],
+        "pages must be ordered by the dataset key, so page 2 continues where page 1 stopped"
+    );
+}

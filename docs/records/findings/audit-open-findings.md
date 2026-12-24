@@ -12680,11 +12680,16 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   `created_at`), `list_customers` (`customers.rs:144`, paging by the non-unique
   `name`), and `list_stock_movements` (`products_stock_adjust/movements.rs:44`,
   movements written by one operation share a timestamp).
-- **Registered OPEN, same class, not repaired:** the custom-report export
-  paginator (`export/mod.rs:764`) appends `LIMIT {fetch} OFFSET {offset}` with NO
-  `ORDER BY` at all, so its pages are unordered by construction. A repair needs a
-  per-report sort key (the query is built over several report tables whose
-  natural key differs), so it wants its own round.
+- **`REPORT-PAGINATOR-NO-ORDER-01` — FIXED in the next round.** The
+  custom-report paginator (`export/mod.rs:764`) appended `LIMIT {fetch} OFFSET
+  {offset}` with NO `ORDER BY`, so its pages were unordered by construction.
+  Every dataset table has a `TEXT PRIMARY KEY id`, so `DatasetDef` gained a
+  `sort_key` field (always `"id"`) and the query now emits
+  `ORDER BY {sort_key}` before the page. The pin is
+  `custom_report_pages_have_a_total_order` (`export/mod_tests.rs`): ids forced to
+  sort opposite to insertion order (`c-zzz`, `c-mmm`, `c-aaa`), two pages of
+  two, expected `Alf, Mid, Zed`; pre-fix the two pages came back in insertion
+  order (`Zed, Mid, Alf`) and the test failed.
 
 ## 2026-12-24 — a zero-worth application refused the real discount at settlement
 
