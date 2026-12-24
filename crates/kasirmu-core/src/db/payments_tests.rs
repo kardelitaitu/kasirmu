@@ -821,3 +821,47 @@ fn find_sale_by_idempotency_key_never_matches_unkeyed_legacy_payments() {
         );
     }
 }
+
+/// `PAYMENT-IDEMPOTENCY-CROSS-SALE-01`: the dedup probe matched the key alone, so a
+/// key reused on a DIFFERENT sale returned that other sale's payment as this sale's
+/// payment — the caller was told sale B was paid, with a row naming sale A and A's
+/// amount. A key is per-sale; reuse across sales now fails closed.
+#[test]
+fn an_idempotency_key_from_another_sale_is_refused() {
+    let conn = fresh();
+    let s = store(&conn);
+    let currency = Currency(*b"USD");
+    let now = "2026-10-05T10:00:00.000Z";
+    let sale_a = uuid::Uuid::now_v7().to_string();
+    let sale_b = uuid::Uuid::now_v7().to_string();
+    insert_sale(&conn, &sale_a, 300, now);
+    insert_sale(&conn, &sale_b, 300, now);
+    let key = uuid::Uuid::now_v7().to_string();
+
+    let split = |amount: i64| {
+        vec![PaymentSplitArg {
+            method: "card".into(),
+            amount_minor: amount,
+            gateway_reference: Some("txn_a".into()),
+            gateway_status: Some("settled".into()),
+            gateway_response: None,
+            idempotency_key: Some(key.clone()),
+        }]
+    };
+    let first = s
+        .create_payments(&sale_a, &split(300), &currency, now)
+        .unwrap();
+    assert_eq!(first.len(), 1);
+
+    let err = s
+        .create_payments(&sale_b, &split(300), &currency, now)
+        .expect_err("a key already used by another sale must be refused");
+    assert!(
+        matches!(err, CoreError::Validation { .. }),
+        "expected a validation refusal, got {err:?}"
+    );
+
+    // B has no payments, and A's row is untouched.
+    assert!(s.list_payments_for_sale(&sale_b).unwrap().is_empty());
+    assert_eq!(s.list_payments_for_sale(&sale_a).unwrap().len(), 1);
+}
