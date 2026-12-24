@@ -10969,6 +10969,14 @@ named reasons: a nextest `[double-spawn] failed to exec … No such file or dire
 three lanes landing within minutes of each other. Every step is individually green; the plan records
 both blockers.
 
+**Addendum (round 161).** Two further live-WIP breaks were observed within ten minutes of the
+round-160 attempts: `platform/sync/src/queue.rs:229` (redundant guard) and
+`crates/kasirmu-bridge/src/products.rs:887` (unused `Future`), plus a transient E0507 in
+`products_crud.rs:1245` that the owning lane repaired mid-run. The pattern is now unmistakable: at
+workday hours a continuous matrix is chasing three lanes' editors. The certification contract for
+this window is therefore **the step-sequence run**, with the single continuous run left to the
+owner's quiet window; `check-dead-refs.py` (13 live docs) is green.
+
 ## 2026-12-24 — job: the sales-history CSV quoted its cells but never escaped them
 
 **Problem:** `SalesHistoryScreen.tsx` hand-built its export (a quoted template literal per cell) instead of
