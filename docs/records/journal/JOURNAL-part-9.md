@@ -11969,3 +11969,36 @@ remedy (`init-db`, or open the store once in the app). A seeded store keeps the
 plain refusal for an unknown id. Pin:
 `user_create_on_an_unseeded_store_names_the_init_db_remedy`; CLI `--lib` 282
 passed, clippy and rustfmt clean. README user row updated.
+
+## 2026-12-24 — job: the tab parked from the payment screen forgot its service charge
+
+**Problem:** The Open Bill tender in `PaymentModal` saves the cart as a running tab, but
+its `cart_data` carried only the lines, `discountPercent`, `discountLabel`, the table and
+the order type. `PosScreen`'s hold path writes `tipPercent`, `serviceChargeEnabled` and
+`serviceChargePercent` as well, and the resume path (`usePosHeldCarts.ts:512-517`) re-arms
+the charges from exactly those three keys. A 100 000 cart with a 10 % service charge and
+a 5 % tip was parked with `total_minor: 115000` — the number the tab list, the floor-plan
+badge and the printed bill all showed — and reopened charging 100 000: the percents it
+recomputes from had never been saved, and nothing said so.
+
+**Solution:** `PaymentModalProps` gained the three optional percents
+(ui/src/features/sales/payment/types.ts), documented as the cart's charge CONFIGURATION
+beside the amounts — an amount cannot be replayed because resume recomputes it. The
+open-bill payload now writes them in PosScreen's shape (`serviceChargeEnabled` always a
+Boolean, percents only when > 0), the `complete` dep array carries them, and PosScreen
+passes them from the cart state it already held. Retail, which has no service charge,
+passes nothing and keeps its record apart from `serviceChargeEnabled: false`.
+
+**Commits:** `ef6f14411` fix(sales): park an open bill with the charges it was quoting.
+
+**Test counts:** Red — `the tip percent must survive the park: expected undefined to be
+5` in PaymentModalSaleFlow.test.tsx; green — that case plus its no-charge sibling, and
+`re-arms the tip and service charge a parked tab recorded` in the usePosHeldCarts suite,
+268 passed across the 10 PaymentModal / PosScreenCoreFlow / hook suites; typecheck, eslint
+and `verify-scoped-reads.py` (clean for desktop) all clean.
+
+**Remaining risks / follow-ups:** The held-cart bill print still has no discount/service/tip
+rows (needs the breakdown on `HeldCartFull`, RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01's
+addendum). Merging two tabs keeps only the destination's percent configuration
+(TableManagementScreen.handleConfirmMergeTable), so a source tab that prices differently
+loses its discount or service charge silently — recorded as the next candidate, not fixed.
