@@ -55,9 +55,17 @@ private rustdoc link; four `.tsx` prose cites (ADR #53); the 511→512 registrat
 core-size raise to **43 381** (db 30 020, non-db 13 361) with per-file attribution; two UI citation
 re-anchors; seven comment citations; four write-door baseline keys; the `get_shift_expected_cash_scoped`
 API-reference entry; ADR-78's hand-table row; five launch-guide citation re-anchors. The only steps not
-green against the working tree are 10 (fmt) and 11 (clippy), and both fail on one lane's uncommitted
-`timezone.rs` — on HEAD they pass. The sequence certification remains the contract; a single continuous
-process only needs the quiet tree. Freeze invariants re-verified the same day: version
+green against the working tree were 10 (fmt) and 11 (clippy), both on one lane's uncommitted
+`timezone.rs`; that lane committed, and eleven further **committed** clippy errors in `kasirmu-core`
+were then repaired, so **HEAD is fmt- and clippy-clean**.
+
+**Status 2026-12-24 (third pass, 20:38):** `CHECK_FROM=116` → **all checks passed, exit 0 (488 s)** —
+steps 116–246 green in one process. Two more attempts at the single 1–246 process stopped on lane
+churn only: an untracked `dateFilterStoreDay.test.ts` mid-write (`EXEMPT is not defined`, defined
+90 s later, 5/5 green) and a fresh 29-path edit wave across the GitHub workflows, README and
+ARCHITECTURE.md. The certificate therefore reads: **each band has now passed inside a single
+process** (1–9, 12–69, 70–115, 116–246), and one continuous 1–246 process needs a tree no lane is
+writing to — a scheduling fact, not a gate result. Freeze invariants re-verified the same day: version
 `0.0.43` in `Cargo.toml:37`, `ui/package.json:4`, `apps/desktop-tauri/tauri.conf.json:4`; IPC parity
 **OK**; root policy **clean**; dead-refs **0 unresolved** over 13 live docs. The honest reading: **no gate is red.** The risk in this window is not an unfinished work
 item — it is that a certification artifact (a signed installer, a timed onboarding, a
