@@ -458,6 +458,29 @@ impl Store<'_> {
         self.load_kds_line_item(item_id)
     }
 
+    /// Apply a replicated line-status bump, reporting whether the state machine
+    /// accepted it.
+    ///
+    /// `Ok(false)` means the writer REFUSED the move because the local line has
+    /// already passed it (a stale offline replay, the case the forward-only
+    /// machine exists for) — the caller should log at debug and move on, not
+    /// treat it as a fault. `Err` is a real failure (missing line, database
+    /// error) the caller must surface. The two LAN receive arms previously called
+    /// the writer directly and discarded its `Result` with `let _ =`, so BOTH
+    /// cases vanished without a trace: a refused replay looked exactly like a
+    /// dropped write.
+    pub fn try_apply_remote_kds_line_bump(
+        &self,
+        item_id: &str,
+        to_status: &str,
+    ) -> Result<bool, CoreError> {
+        match self.update_kds_line_item_status(item_id, to_status) {
+            Ok(_) => Ok(true),
+            Err(CoreError::Validation { field, .. }) if field == "item_status" => Ok(false),
+            Err(other) => Err(other),
+        }
+    }
+
     /// Load one line item by id.
     fn load_kds_line_item(&self, item_id: &str) -> Result<KdsLineItem, CoreError> {
         let mut stmt = self.conn.prepare(

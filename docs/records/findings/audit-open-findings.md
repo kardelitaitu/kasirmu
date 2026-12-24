@@ -16,6 +16,24 @@
 
 ---
 
+## `KDS-LINE-BUMP-FAILURE-UNLOGGED-01` — CLOSED round 213 (`2f9d2b8ae`)
+
+Both LAN receive arms applied a replicated line bump as
+`let _ = store.update_kds_line_item_status(&bump.line_item_id, &bump.to_status)`.
+The writer refuses a backward move with `CoreError::Validation` — the intended
+outcome for a stale offline replay, and exactly what the forward-only machine
+exists for — and it fails for real on a missing line or a database error. The
+discarded `Result` made those two outcomes indistinguishable and left neither a
+trace: a refused replay and a dropped write were the same silence.
+
+Fix: `try_apply_remote_kds_line_bump` returns `Ok(false)` for the state-machine
+refusal and `Err` for a real failure; both apps log the `Err` at warn (naming the
+line) and ignore the refusal. Pinned by
+`a_remote_line_bump_reports_refusal_separately_from_failure` (refusal → `Ok(false)`,
+missing line → `NotFound`, forward move → `Ok(true)`). Severity: low —
+observability, not money; recorded because "expected refusal" and "lost write"
+must not share a code path that says nothing.
+
 ## `PLUGIN-HOOK-ZEROED-UNPRICEABLE-CART-01` — CLOSED round 212 (`16de2fa3b`)
 
 All four plugin-hook call sites in the two POS doors fed the hooks
