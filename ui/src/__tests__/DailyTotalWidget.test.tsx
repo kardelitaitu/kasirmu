@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import DailyTotalWidget from '@/features/sales/widgets/DailyTotalWidget';
 import salesFtl from '@/locales/sales.ftl?raw';
@@ -152,6 +152,31 @@ describe('DailyTotalWidget', () => {
       ).toContain('Gagal memuat');
     });
     expect(screen.getByRole('alert').textContent).not.toMatch(/Could not load/i);
+  });
+
+  // ── the day turns over while the screen is open ───────────────────
+  //
+  // This tile asks the backend for "today" (export_daily_summary_scoped takes no
+  // date) and fetches once per session token. A dashboard left open past the store's
+  // midnight therefore kept showing YESTERDAY'S takings under the label Daily Total —
+  // a 24-hour store reads the wrong day until it reloads the window. The fix keeps a
+  // live store day and refetches when it changes; pre-fix this measured ONE call.
+  it('refetches when the store day turns over instead of reporting yesterday as today', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-07-07T23:59:50Z'));
+    try {
+      mockExportDailySummary.mockResolvedValue([createRow({ date: '2026-07-07', total_minor: 100000 })]);
+      renderWithFluentSync(<DailyTotalWidget />, salesFtl);
+      await waitFor(() => expect(mockExportDailySummary).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        vi.advanceTimersByTime(20_000);
+      });
+
+      await waitFor(() => expect(mockExportDailySummary).toHaveBeenCalledTimes(2));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('sets aria-label on the widget', async () => {

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { requiredLocalized } from '@/components';
 import { Localized, useLocalization } from '@fluent/react';
 import { exportSalesByHourScoped, type SalesByHourRow } from '@/api/sales';
@@ -7,6 +7,8 @@ import { Skeleton } from '@/components/Skeleton';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalCurrency } from '@/contexts/CurrencyContext';
 import { l10nErrorMessage } from '@/utils/app-error';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { useStoreDay } from '@/hooks/useStoreDay';
 /**
  * Sales by Hour Widget — shows a bar chart of sales broken down
  * by hour of the day. Registered with the WidgetRegistry.
@@ -24,6 +26,11 @@ export default function SalesByHourWidget() {
   const { l10n } = useLocalization();
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
+  // export_sales_by_hour_scoped carries no date: the backend answers for ITS current
+  // store day, and the empty state below says "today". Keep the day live so the tile
+  // refetches at the store's midnight instead of reporting yesterday's bars as today's.
+  const storeTz = useStoreTimezone();
+  const storeDay = useStoreDay(storeTz);
   const [hourly, setHourly] = useState<SalesByHourRow[]>([]);
   const [loading, setLoading] = useState(true);
   // A failed read is NOT an empty day. The three sibling widgets this tile sits
@@ -48,6 +55,14 @@ export default function SalesByHourWidget() {
   }, [sessionToken, l10n]);
 
   useEffect(() => { load(); }, [load]);
+
+  // A NEW STORE DAY IS A REFETCH TRIGGER, not an input — the export takes no date.
+  const lastDayRef = useRef(storeDay);
+  useEffect(() => {
+    if (lastDayRef.current === storeDay) return;
+    lastDayRef.current = storeDay;
+    void load();
+  }, [storeDay, load]);
 
   const peakHour = Math.max(...hourly.map((h) => h.total_minor), 0);
   // ⚠️ The store's currency, NOT a literal. This read `'USD'` unconditionally, so on

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { requiredLocalized } from '@/components';
 import { Localized, useLocalization } from '@fluent/react';
 import { exportDailySummaryScoped, type DailySummaryRow } from '@/api/sales';
@@ -9,6 +9,8 @@ import TierLockedFeature from '@/components/TierLockedFeature';
 import { useSubscription } from '@/contexts/SubscriptionContext';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalCurrency } from '@/contexts/CurrencyContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { useStoreDay } from '@/hooks/useStoreDay';
 /**
  * Daily Total Widget — shows revenue, sales count, and item count
  * for the current day. Registered with the WidgetRegistry so it
@@ -37,6 +39,11 @@ export default function DailyTotalWidget() {
   // to be the same value, and this widget renders a money KPI — so a failed export
   // printed "… 0" as the day's revenue, the single most load-bearing number on the
   // dashboard. `failed` carries the third state to the render below.
+  // This read has NO date argument: the backend answers for ITS current store day.
+  // So the only way the tile can stop showing yesterday is to ask again when the
+  // store's day turns over — see useStoreDay.
+  const storeTz = useStoreTimezone();
+  const storeDay = useStoreDay(storeTz);
   const [summary, setSummary] = useState<DailySummaryRow[]>([]);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -56,6 +63,15 @@ export default function DailyTotalWidget() {
   }, [sessionToken]);
 
   useEffect(() => { load(); }, [load]);
+
+  // A NEW STORE DAY IS A REFETCH TRIGGER, not an input: the read above names no date,
+  // so the day cannot be passed to it — it can only invalidate the answer.
+  const lastDayRef = useRef(storeDay);
+  useEffect(() => {
+    if (lastDayRef.current === storeDay) return;
+    lastDayRef.current = storeDay;
+    void load();
+  }, [storeDay, load]);
 
   // One total per currency. `summary` holds one row per sale, each with its OWN
   // currency, so `reduce` into a single number and stamping it with the first

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import { CurrencyProvider } from '@/contexts/CurrencyContext';
 import SalesByHourWidget from '@/features/sales/widgets/SalesByHourWidget';
@@ -122,6 +122,26 @@ describe('SalesByHourWidget', () => {
       ).toBeNull();
     });
     expect(screen.getByRole('alert').textContent).toContain('Something went wrong');
+  });
+
+  // The rows are the backend's "today"; a tile left open past the store's midnight
+  // must ask again rather than keep yesterday's bars under today's chart.
+  it('refetches when the store day turns over', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-07-07T23:59:50Z'));
+    try {
+      mockExportSalesByHour.mockResolvedValue([createRow({ hour: 9, total_minor: 1000, sale_count: 1 })]);
+      renderWithFluentSync(<SalesByHourWidget />, salesFtl);
+      await waitFor(() => expect(mockExportSalesByHour).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        vi.advanceTimersByTime(20_000);
+      });
+
+      await waitFor(() => expect(mockExportSalesByHour).toHaveBeenCalledTimes(2));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('scales bar widths relative to peak', async () => {
