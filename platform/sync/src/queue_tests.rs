@@ -3829,9 +3829,7 @@ fn successive_remote_settings_updates_all_land() {
     ] {
         let mut item = OfflineQueueItem::new(
             "settings.update",
-            &format!(
-                r#"{{"key":"store.name","value":"{value}","terminal_id":"term-remote"}}"#
-            ),
+            &format!(r#"{{"key":"store.name","value":"{value}","terminal_id":"term-remote"}}"#),
         );
         item.id = id.into();
         assert!(
@@ -3862,7 +3860,11 @@ fn stock_envelope_skips_null_and_duplicate_deltas() {
         r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":3},"remote":null,"extra":[{"sku":"COFFEE","delta":3},{"sku":"BAGEL","delta":-2}]}"#,
     );
     assert!(queue.apply_remote_atomic(&store, &remote).unwrap());
-    assert_eq!(inventory_qty(&store, "COFFEE"), 53, "duplicate delta applied once");
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        53,
+        "duplicate delta applied once"
+    );
     assert_eq!(inventory_qty(&store, "BAGEL"), 28);
 }
 
@@ -3881,7 +3883,10 @@ fn remote_settings_hazard_key_is_refused_and_unreported() {
     );
     item.id = "remote-setting-hazard".into();
     let outcome = queue.apply_remote_atomic_full(&store, &item).unwrap();
-    assert!(outcome.settings_change.is_none(), "refused key must not be reported");
+    assert!(
+        outcome.settings_change.is_none(),
+        "refused key must not be reported"
+    );
     assert_ne!(
         kasirmu_core::settings::Settings::get(store.conn(), "sync_server_url")
             .unwrap()
