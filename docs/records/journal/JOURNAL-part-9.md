@@ -12312,3 +12312,21 @@ Profit use the verdict; Orders is currency-free and unchanged.
 against the old expression by temporarily restoring it, because a test added after a fix is otherwise
 only evidence that the test agrees with the fix. Suite 13,841 passed.
 
+## Round 211 — correction: the dashboard red was transient, not a lane's live edit (2026-12-24)
+
+**Correction to Round 208.** That entry said the 113-failure red in `DashboardScreen.test.tsx` was "a lane
+editing it right now". Two measurements say otherwise:
+- `git hash-object ui/src/__tests__/DashboardScreen.test.tsx` == `git rev-parse
+  HEAD:ui/src/__tests__/DashboardScreen.test.tsx` (`54a18c42…`): the working copy is byte-identical to
+  HEAD. The `M` was a stat/mtime artifact, not content — the case AGENTS.md §7.3 names.
+- A full re-run three minutes later: **881 files passed, 13841 passed / 3 skipped / 1 todo / 0 failed**.
+
+**What is still unexplained, stated as such.** The intermediate run failed 113 tests measured inside that
+one file. Whether that was contention (the config's documented starvation mode), a lane's write-then-
+revert between the two runs, or a genuine order-dependent test is NOT established; the evidence only
+rules out "the committed file is broken". The next occurrence should be captured with `--reporter=verbose`
+and the failing assertions, because a whole-file red under `fileParallelism` is a different animal from
+the timeout-shaped flakes the config describes.
+
+**Kept from Round 208.** The green-at-17:49 baseline and the fact that the five money fixes did not
+produce it both still hold. Number 209–210 are the file's own campaign entries, so this one takes 211.
