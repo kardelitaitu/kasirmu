@@ -458,6 +458,41 @@ pub type TableLeaseProvider = Arc<dyn Fn() -> Vec<crate::table_sync::TableLease>
 /// with `want_queue: true` / `want_tables: true`, a corresponding provider is configured,
 /// and the payload parses as a JSON object — so non-opting (legacy) peers can never
 /// observe a changed discovery response.
+/// May `subscription` see a ticket scoped to `stations`?
+///
+/// Empty `stations` is the producer's "visible to all" spelling (see
+/// [`KdsQueueTicket::stations`]). A scoped peer matches by station id OR by its own
+/// device id, the same two id spaces `should_deliver` reconciles — the snapshot path
+/// had no filter at all, so a reconnecting scoped peer was handed every ticket in the
+/// kitchen (`LAN-RECONNECT-SNAPSHOT-IGNORES-SCOPE-01`).
+pub(crate) fn ticket_visible(subscription: Option<&PeerSubscription>, stations: &[String]) -> bool {
+    let Some(sub) = subscription else {
+        return true;
+    };
+    if sub.receives_all() || stations.is_empty() {
+        return true;
+    }
+    stations.iter().any(|target| {
+        sub.station_ids.iter().any(|mine| mine == target)
+            || sub.device_id.as_deref() == Some(target.as_str())
+    })
+}
+
+/// Drop the tickets this peer may not see from a reconnect snapshot.
+pub(crate) fn filter_queue_snapshot(
+    mut snapshot: KdsQueueSnapshot,
+    subscription: Option<&PeerSubscription>,
+) -> KdsQueueSnapshot {
+    if subscription.is_some() {
+        snapshot
+            .tickets
+            .retain(|ticket| ticket_visible(subscription, &ticket.stations));
+    }
+    snapshot
+}
+
+/// [`build_discovery_response_scoped`] for a peer whose subscription is unknown
+/// (legacy callers); serves the snapshot unfiltered.
 pub(crate) fn build_discovery_response(
     payload: &str,
     want_queue: bool,
@@ -465,6 +500,27 @@ pub(crate) fn build_discovery_response(
     want_tables: bool,
     table_provider: Option<&TableStateProvider>,
     lease_provider: Option<&TableLeaseProvider>,
+) -> String {
+    build_discovery_response_scoped(
+        payload,
+        want_queue,
+        queue_provider,
+        want_tables,
+        table_provider,
+        lease_provider,
+        None,
+    )
+}
+
+/// Build the discovery response, filtering the queue snapshot to `subscription`.
+pub(crate) fn build_discovery_response_scoped(
+    payload: &str,
+    want_queue: bool,
+    queue_provider: Option<&KdsQueueProvider>,
+    want_tables: bool,
+    table_provider: Option<&TableStateProvider>,
+    lease_provider: Option<&TableLeaseProvider>,
+    subscription: Option<&PeerSubscription>,
 ) -> String {
     if !want_queue && !want_tables {
         return payload.to_string();
@@ -481,7 +537,7 @@ pub(crate) fn build_discovery_response(
         return payload.to_string();
     }
     if want_queue && let Some(provider) = queue_provider {
-        let snapshot = provider();
+        let snapshot = filter_queue_snapshot(provider(), subscription);
         match serde_json::to_value(&snapshot) {
             Ok(queue) => {
                 value["active_queue"] = queue;

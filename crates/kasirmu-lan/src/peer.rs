@@ -315,13 +315,14 @@ pub(crate) async fn handle_peer(
                                         Some(sub),
                                     );
                                 }
-                                let response = kds_sync::build_discovery_response(
+                                let response = kds_sync::build_discovery_response_scoped(
                                     payload,
                                     d.want_queue,
                                     kds_queue.as_ref(),
                                     d.want_tables,
                                     table_provider.as_ref(),
                                     lease_provider.as_ref(),
+                                    subscription.as_ref(),
                                 );
                                 let mut out = vec![0u8; response.len() + 32];
                                 if let Ok(en) = state.write_message(response.as_bytes(), &mut out) {
@@ -408,13 +409,14 @@ pub(crate) async fn handle_peer(
                                     Some(sub),
                                 );
                             }
-                            let response = kds_sync::build_discovery_response(
+                            let response = kds_sync::build_discovery_response_scoped(
                                 payload,
                                 d.want_queue,
                                 kds_queue.as_ref(),
                                 d.want_tables,
                                 table_provider.as_ref(),
                                 lease_provider.as_ref(),
+                                subscription.as_ref(),
                             );
                             let response = format!("{response}\n");
                             if let Err(e) = stream.get_mut().write_all(response.as_bytes()).await {
