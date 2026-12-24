@@ -11447,3 +11447,23 @@ clean, `verify-scoped-reads.py` clean for desktop (19 guarded sites).
 `discountLabel` is not carried either; `${...}`-free `readBackDiscountMinor` treats a
 discount larger than the subtotal as 0, which is right for a display but hides a corrupt
 read-back rather than reporting it.
+
+## Round 173 — the font artifact rebuilt, and the window moved 17 steps (2026-12-24)
+
+**Goal.** Unstick step 70 (font artifact STALE) without touching another lane's half-finished styles.
+
+**Measured first, then built.** The staleness came from *committed* CSS (purchasing lane's
+`5f9c9e879`/`49efb40f6`), not from dirty stylesheets — `git status` showed no `.css` modified. Rebuilding
+was therefore not "baking someone's WIP": `cd ui && npm run build` → built in 3.42 s, and
+`check-font-claims.mjs` flipped to `CURRENT; 0 stylesheets newer than the build`, exit 0. This is the
+nuance the ops handbook's foreign-WIP bullet needs: a rebuild is a chore when styles are IN FLIGHT and
+a repair when only committed styles are ahead of the artifact.
+
+**Matrix.** `CHECK_FROM=70` re-ran steps 70–86 green, then stopped at step 87 (`l10n test maps`): the
+promotions lane's **untracked** `ui/src/features/sales/PromotionsPickerMoney.test.tsx:17` declares
+`pos-promotions-title` / `-toggle-aria` / `-unavailable-aria` in a hand-maintained map with no values,
+so the stub would render raw keys. A new file mid-write — their fix, caught by the gate exactly as
+designed. Window progress: steps 1–69 (round 167) + 70–86 (this round) are individually green.
+
+**Lesson.** The stale-artifact red is not always a rebuild-avoidance case; the decision is "is the
+disagreeing surface committed or dirty", and the answer changes the action.
