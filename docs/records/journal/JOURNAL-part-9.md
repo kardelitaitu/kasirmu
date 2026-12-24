@@ -13949,3 +13949,15 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** test-tdd.sh -p platform/sync --test successive_remote_settings: 1 passed; mutation failed as required.
 
 **Remaining risks / follow-ups:** refund/void/payment applier arms in queue/appliers.rs remain the largest uncovered block; pg_transport.rs needs a Postgres-backed run.
+
+## 2026-12-25 — job: the history screen that stopped at five hundred sales
+
+**Problem:** Sales history and the void-orders list each asked the bridge for the newest 500 rows and then filtered, sorted, paged, counted and (history only) exported that array. The bridge caps with `LIMIT n` and reports only the tier's date window, so a count ceiling had no way to reach the screen: an over-ceiling store read a count, a filter result and a CSV that all described a truncated set while reading as complete, and the void trail silently lost the old rows an audit is bought for. The comment beside each constant claimed the list "still renders complete up to the ceiling", which is true only when nothing was dropped.
+
+**Solution:** Both screens now derive `truncated` from their own ceiling constant and render a role=status note naming the limit and what it means for filters and export. Added a walker that fails any production module declaring a `*_FETCH_LIMIT` without a rendered disclosure; its first draft was satisfied by a comment containing the word "truncated" (the pre-fix file had one) and was tightened to require a data-testid or Fluent id — prose is not a disclosure. Proven red against the pre-fix sources of both screens.
+
+**Commits:** 8704090dc fix(sales), 8fe2bcdee test(ui), plus this records commit.
+
+**Test counts:** 4 new cases across the two screen suites (500 shows, 499 silent); 2 in the new walker; 88 in the two files; full UI suite 867 files / 13502 passed; tsc, eslint, bundle parity, FTL attrs, FTL census, hardcoded-copy, theme-token, scoped-reads all clean.
+
+**Remaining risks / follow-ups:** the note says "most recent 500" whenever the page comes back full, because the exactness is not available — the bridge should fetch limit+1 and report a real flag; the date filter still runs client-side over the capped page, so an older range is still unreadable rather than merely unshown; VoidOrders has no export yet, and must inherit the caveat when it gets one.
