@@ -12516,3 +12516,14 @@ suite last green at 13 848.
 **Test counts:** 4 new modal cases, 8 new proration cases; 32 in the three refund suites, 536 across SalesHistory/nonMinimalUnits/i18n, 261 across refund+POS suites; typecheck, eslint, scoped-reads (desktop, 19 sites), bundle parity (0 missing) and FTL orphans all clean.
 
 **Remaining risks / follow-ups:** returning tax/tip/service requires an explicit total on the refund IPC — a design change, recorded on the register entry. `refundPendingRef` remains per-mount (the register's round-240 entry already asks for a request id). A refund of a deferred sale is bounded by the collected amount in the core, so the modal's paid-share figure is an upper bound there, not a guarantee.
+
+## 2026-12-24 — round 55: `sale get` Unit column names the line's own currency
+
+`CLI-SALE-GET-LINE-CURRENCY-MIXED-01`. `render_sale_get` in
+crates/kasirmu-cli/src/commands/sale.rs passed `sale.currency` to
+`format_money_with_code` for each line's `Unit` cell, so a mixed-currency line
+(sale USD, line EUR) printed `3.50 USD` while `--format json` and the stored
+`sale_lines.currency` both said EUR. The cell now uses
+`line.unit_price.currency`; `Total:`/`Currency:` stay the sale header's.
+Pin: `sale_get_text_unit_column_names_the_lines_own_currency`; CLI `--lib` 283
+passed, clippy and rustfmt clean, binary probe confirmed. README sale row updated.

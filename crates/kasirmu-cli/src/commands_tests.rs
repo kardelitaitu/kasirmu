@@ -160,6 +160,46 @@ fn sale_get_text_unit_column_names_its_currency() {
     );
 }
 
+/// CLI-SALE-GET-LINE-CURRENCY-MIXED-01: the `Unit` column names the
+/// currency of the LINE's own `unit_price`, not the sale's. A legacy or
+/// imported row whose line was priced in a different currency (sale USD,
+/// line EUR) printed `3.50 USD` — a converted amount that was never
+/// computed — while the stored line reads EUR. The `Total:` line stays the
+/// sale's currency.
+#[test]
+fn sale_get_text_unit_column_names_the_lines_own_currency() {
+    let conn = setup_in_memory_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES ('sale-mixed','u1','active',350,'cash','USD',1,350,0,
+                     '2026-12-22T11:00:00.000Z','2026-12-22T11:00:00.000Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+             VALUES ('l-mixed','sale-mixed','COFFEE',1,350,350,'EUR',0);",
+    )
+    .unwrap();
+    let store = make_store(&conn);
+    let sale = store.get_sale("sale-mixed").unwrap().unwrap();
+
+    let text = render_sale_get(&sale, "text").unwrap();
+    assert!(
+        text.contains("Total:        3.50 USD"),
+        "the sale total stays in the sale's currency: {text}"
+    );
+    let unit_line = text
+        .lines()
+        .find(|l| l.contains("COFFEE"))
+        .unwrap_or_else(|| panic!("line row missing from:\n{text}"));
+    assert!(
+        unit_line.contains("3.50 EUR"),
+        "the Unit column must name the line's own currency, got: {unit_line:?}"
+    );
+    assert!(
+        !unit_line.contains("USD"),
+        "the Unit column must not label a EUR line with the sale's USD: {unit_line:?}"
+    );
+}
+
 /// The JSON half of `sale get` keeps the serialized `Sale` shape; the text
 /// refinement changed nothing about it.
 #[test]

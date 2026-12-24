@@ -15938,3 +15938,26 @@ Both are the same mistake in different clothes: a placeholder that had the right
 **Tests.** `ui/src/__tests__/refundPaidShare.test.tsx` (4 cases; every case red first except the no-discount regression): a full line of a discounted sale claims 900; half of two discounted units claims 450; a flat sale keeps claiming 1000; a taxed sale claims its 500 line total and discloses the 50 before submit (the modal closes on success, so the assertion is made while the decision is still live). `ui/src/__tests__/refundProration.test.ts` (8 cases): paid == subtotal unchanged; discounted split; awkward remainders sum exactly (1/7/481/999 across 333+333+334); charges arm unchanged; a four-share sweep keeps the sum exact and every claim within its share; empty, all-zero and NaN inputs never throw. Green: 32 in the three refund suites, 536 across SalesHistory/nonMinimalUnits/i18n, 261 across the refund+POS suites; typecheck clean, eslint clean, `verify-scoped-reads.py` clean for desktop (19 sites), `verify-bundle-parity --include-getstring` 0 missing, `verify-ftl-orphans` clean.
 
 **Follow-ups.** The taxed/taxed+tipped arm is a DESIGN gap, not a UI one: returning tax, tip and service needs the refund IPC to carry an explicit total (or a charges block) instead of deriving it from line claims — until then the modal's total deliberately reads BELOW `sale.total` for a charged sale and says so. Distinct from `REFUND-CEILING-IS-THE-SALE-TOTAL-01` (round 240), which bounds cash OUT against the amount collected for deferred tenders: that fix governs how much may leave the drawer, this one governs what the operator ASKS for. Nothing pushed.
+
+
+## CLI-SALE-GET-LINE-CURRENCY-MIXED-01 — `sale get` labelled a line's Unit with the sale's currency (FIXED 2026-12-24 round 55)
+
+**Defect.** `render_sale_get` (`crates/kasirmu-cli/src/commands/sale.rs:198`) formatted the
+line's `Unit` column with `format_money_with_code(line.unit_price.minor_units,
+sale.currency)` — the SALE header's currency, not the line's own. `SaleLine.unit_price`
+is a `Money` with its own `Currency`, read from the `sale_lines.currency` column
+(`row_to_sale_line`), so a legacy/imported row whose line is priced in another currency
+(sale USD, line EUR) rendered `3.50 USD` — a converted amount that was never computed —
+while the stored line and `sale get --format json` both say EUR. Measured on a seeded
+pure SQL sale `sale-mixed` (USD 350, line EUR 350): text printed `3.50 USD`, JSON printed
+`"currency": "EUR"`.
+
+**Fix.** The `Unit` column now names `line.unit_price.currency`. The `Total:` and
+`Currency:` rows stay the sale's own currency (they describe the sale header). Same-currency
+rows are unchanged.
+
+**Tests.** `sale_get_text_unit_column_names_the_lines_own_currency`
+(`crates/kasirmu-cli/src/commands_tests.rs`): sale USD 350 with a EUR line asserts the
+line row is `3.50 EUR` and contains no `USD`, while `Total: 3.50 USD` stays. RED first
+(`3.50 USD`), GREEN after the fix. CLI `--lib` **283 passed**; clippy clean for the
+crate; rustfmt clean. Binary probe confirms the text output. README sale row updated.
