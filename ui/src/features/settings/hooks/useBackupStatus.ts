@@ -19,6 +19,8 @@ import {
   createBackupTo,
 } from '@/api/data';
 import { isTabletShell } from '@/utils/shellKind';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import { type BackupInfo } from '../dataManagementModel';
 
 /**
@@ -33,6 +35,10 @@ export function useBackupStatus({ sessionToken, triggerFlash }: {
 }): { backup: BackupInfo; handleBackup: () => Promise<void> } {
   const { l10n } = useLocalization();
   const { addToast } = useToast();
+  // The snapshot moment is a store event shown next to a compliance claim, so it is
+  // stamped on the store's clock rather than the machine that took it (round 96).
+  const storeTz = useStoreTimezone(sessionToken);
+  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   // Initial value stays null (renders 'Never'), deliberately: the in-flight window is NOT the
   // failed read, and the only existing en+id pair that fits the failure is a past-tense load
   // error. Calling a pending read 'failed' would be a second false claim; and this tab mounts
@@ -161,7 +167,7 @@ export function useBackupStatus({ sessionToken, triggerFlash }: {
           : await createBackup();
       }
       setBackup({
-        lastBackup: new Date().toLocaleString(),
+        lastBackup: formatStoreTimestamp(Date.now(), storeTz, numLocale),
         lastBackupSize: `${(result.size_bytes / 1024 / 1024).toFixed(1)} MB`,
         backingUp: false,
       });
@@ -171,7 +177,7 @@ export function useBackupStatus({ sessionToken, triggerFlash }: {
       setBackup((prev) => ({ ...prev, backingUp: false }));
       addToast({ message: l10n.getString('data-mgmt-toast-backup-fail'), type: 'error' });
     }
-  }, [addToast, l10n, triggerFlash, sessionToken]);
+  }, [addToast, l10n, triggerFlash, sessionToken, storeTz, numLocale]);
 
   return { backup, handleBackup };
 }

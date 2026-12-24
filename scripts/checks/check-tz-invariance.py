@@ -146,6 +146,14 @@ TESTS = [
     # not +07:00 rather than passing on this machine by coincidence.
     "src/__tests__/SalesHistoryScreen.test.tsx",
     "src/__tests__/TransactionLogScreen.test.tsx",
+    # Added 2026-12-24 with STORE-EVENT-STAMP-DEVICE-ZONE-01 (round 96). Four
+    # operator-facing surfaces printed a store EVENT with a bare toLocaleString(),
+    # which reads the device zone: the void-request queue, the close-shift dialog,
+    # the open-bills list and the backup stamp. Each case pins the instant and stubs
+    # the store zone, then asserts the store wall clock -- a regression to the device
+    # calendar reddens in every zone except +07:00, which is this machine.
+    "src/__tests__/VoidOrdersScreen.test.tsx",
+    "src/__tests__/shiftModalFocus.test.tsx",
 ]
 
 # Chosen to straddle the date line and both sides of UTC, and to include the

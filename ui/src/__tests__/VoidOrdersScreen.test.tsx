@@ -409,3 +409,26 @@ describe('VoidOrdersScreen', () => {
     });
   });
 });
+
+// ── Store-zone stamps ───────────────────────────────────────────────
+//
+// Round 96: this screen printed each request's createdAt with a bare
+// toLocaleString(), which reads the DEVICE's zone. A void request is matched
+// against a printed receipt and a shift, so the clock the manager reads here has
+// to be the store's own -- the same rule REP-03 pins for every report bucket.
+// The store is UTC and the host running this suite is +07:00 on purpose: a stamp
+// that goes back to the device calendar shows 5:00:00 PM here.
+vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => 'UTC' }));
+
+describe('VoidOrdersScreen — the stamp is the store clock', () => {
+  it('prints a request time in the store zone, not the device zone', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    await renderWithFluent(<VoidOrdersScreen />, salesFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText(/ORD-001/)).toBeInTheDocument();
+    });
+    // sampleSales[0].createdAt is 2026-07-05T10:00:00Z.
+    expect(screen.getByText('7/5/2026, 10:00:00 AM')).toBeInTheDocument();
+    expect(screen.queryByText('7/5/2026, 5:00:00 PM')).toBeNull();
+  });
+});

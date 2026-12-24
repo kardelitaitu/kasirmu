@@ -22,6 +22,8 @@
 // deliberately NO pos-open-shift-* rules - Open Shift borrows the
 // close-shift stylesheet. That is current behaviour, not a defect to fix.
 import { useLocalization } from '@fluent/react';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '../eodReportRows';
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { Localized } from '@/components/Localized';
 import { formatMoney, minorUnitExponent, parseBalanceInput } from '@/types/domain';
@@ -79,6 +81,10 @@ export function CloseShiftConfirm({
   sessionToken,
 }: CloseShiftConfirmProps) {
   const { l10n } = useLocalization();
+  // The shift OPENED at a store instant; the close dialog is reconciled against paper
+  // and the expected-cash figure, so its clock must be the store's (round 96).
+  const storeTz = useStoreTimezone(sessionToken);
+  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   const storeCurrency = currency ?? 'IDR';
   // POS-CLOSE-SHIFT-BLIND-01. The close stores an expected figure and diffs the
   // counted drawer against it (crates/kasirmu-core/src/db/shifts.rs:
@@ -164,7 +170,7 @@ export function CloseShiftConfirm({
                 <Localized id="pos-close-shift-opened">
                   <span>Opened</span>
                 </Localized>
-                <span>{new Date(activeShift.openedAt).toLocaleString()}</span>
+                <span>{formatStoreTimestamp(activeShift.openedAt, storeTz, numLocale)}</span>
               </div>
               <div className="pos-close-shift-info-row">
                 <Localized id="pos-close-shift-opening-balance">
