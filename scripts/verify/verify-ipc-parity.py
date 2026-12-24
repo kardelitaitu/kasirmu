@@ -3181,6 +3181,48 @@ def self_test() -> int:
          globals()["ALLOWLIST_PATH"] == saved_path
          and globals()["assert_allowlist_bytes"] is saved_guard)
 
+    # 9d (round 143): the SUBTRACTIVE writer added in round 142. --prune-dev-mock was proved by
+    # hand-appending a synthetic row to the live file; that proof has to outlive the session as a
+    # case, because the flag's whole value is that a lane can clear its own stale row in one
+    # command rather than editing a file another stream owns.
+    prune_sample = {
+        "_comment": "prune fixture",
+        "dev_mock": [
+            {"name": "b_scoped", "reason": "kept because the gap is real — em dash intact"},
+            {"name": "a_scoped", "reason": "must go: the mock answers it now"},
+        ],
+        "desktop": [],
+        "tablet": [],
+        "scoped_orphans": [],
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        saved_path = globals()["ALLOWLIST_PATH"]
+        probe = Path(tmp) / "allowlist.json"
+        try:
+            globals()["ALLOWLIST_PATH"] = probe
+            with redirect_stdout(io.StringIO()):
+                write_allowlist_payload(prune_sample)
+                findings = prune_dev_mock(["a_scoped"])
+                pruned = probe.read_bytes()
+                # A prune that removed nothing must be a byte-for-byte no-op, else every lane
+                # that runs it "just in case" would produce a diff it cannot explain.
+                prune_dev_mock(["not_listed_scoped"])
+                unchanged = probe.read_bytes()
+            kept = allowlist_section(json.loads(pruned.decode("utf-8")), "dev_mock")
+            case("case 9d prune removes exactly the measured row",
+                 [name for name, _ in kept] == ["b_scoped"])
+            case("case 9d prune keeps the surviving reason, unescaped",
+                 len(kept) == 1 and "em dash intact" in kept[0][1]
+                 and b"\\u" not in pruned)
+            case("case 9d prune reports no shape findings when the file is sound",
+                 findings == [])
+            case("case 9d pruning a name the section does not hold changes zero bytes",
+                 unchanged == pruned)
+        finally:
+            globals()["ALLOWLIST_PATH"] = saved_path
+    case("case 9d the prune self-test never touched the real allowlist path",
+         globals()["ALLOWLIST_PATH"] == saved_path)
+
     # 10: the three reads that used to hand a raw section straight to set(). Grouped as the
     # no-op claim: routing them through section_names had to change nothing on a tree where
     # every entry was a bare name, and had to stop the crash where one is not. Both shapes
