@@ -1855,11 +1855,11 @@ async fn daemon_publishes_settings_updated_for_remote_settings_change() {
 
 /// PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT. FLIP THIS ASSERTION, DO NOT DELETE IT.
 ///
-/// The three migration arms — push (transport.rs:355), pull (:428) and snapshot
-/// (:512) — sit inside `if !resp.status().is_success()`. That is the whole finding: ANY
+/// The three migration arms — push (transport.rs:455), pull (:525) and snapshot
+/// (:609) — sit inside `if !resp.status().is_success()`. That is the whole finding: ANY
 /// non-2xx whose body parses as {"error":"server_migrated","new_url":...} redirects, so
 /// a 500 from a crashing proxy, a 502 from an intermediary or a 503 maintenance page all
-/// repoint the sync target of a running install. `parse_server_migrated` (:563-:570)
+/// repoint the sync target of a running install. `parse_server_migrated` (:660-:675)
 /// reads exactly two JSON fields and never looks at the status. The 421 test above
 /// (`daemon_auto_updates_url_on_server_migration`) is this test's positive control — it
 /// varies nothing but the status code.
