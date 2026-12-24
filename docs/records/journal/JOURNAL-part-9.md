@@ -11210,3 +11210,16 @@ certify the Rust workspace.
 
 **Remaining risks / follow-ups:** The walker reads only the filename expression, so a day computed in a shared helper it cannot resolve by name (e.g. `buildFilename(...)`) escapes it. The purchasing money-display family (PurchaseOrdersScreen.tsx:23-28, PurchaseOrderForm.tsx:359/:374, VendorBillsScreen.tsx:24-25/:178-179) is still carried, as are PO-RECEIVE-PAYABLE-UNATOMIC-01, the ReceivePoModal tablet on-account payable, and the VendorBills double-submit refs.
 
+
+## 2026-12-24 — job: the coupon that read "500 off" on a five-dollar discount
+
+**Problem:** A fixed-amount promotion stores money in `value_minor` (minor units of the sale currency) and its minimum order in `min_order_minor`. Three places treated those as something else. The management list hardcoded `currency: 'IDR'` when formatting the value, so a USD store's $5.00 promotion rendered "Rp 5". The management form bound the value and minimum order straight to the integer fields in a number input labelled "Value" / "Min Order", so a USD operator entering 5 created $0.05 and could not type "7.50" at all. The cashier's picker printed both figures as raw integers ("500 off", "minimum order of 2000"). Each surface was wrong in a different direction, which is why no single test noticed: the management tests only ever exercised percentages and an IDR store, and the picker suite mocked the translation layer so the interpolated numbers never appeared in an assertion.
+
+**Solution:** The store currency comes from `useOptionalCurrency()`; display goes through `formatMoney`, entry through the typed-string contract (`formatMoneyInput` / `parseMoneyInput` / `parseBalanceInput`) with `type="text" inputMode="decimal"` and currency-named labels in both bundles. Type switching re-seeds the text because the same column is a percent for Percentage/BuyXGetY. The picker takes a `currency` prop from PosScreen's `activeCurrency` and formats both numbers there too.
+
+**Commits:** fix(promotions) — management screen, labels, its suite; fix(sales) — picker, PosScreen wiring, its new suite; docs(findings) — this entry and the register.
+
+**Test counts:** 25 promotion-management (was 22), 3 picker-money (new), 8 existing picker, 484 across the run including POS core flow and the no-minor-units compliance walker; tsc clean, eslint clean, verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** the value column has no header unit; a fixed amount is only capped against the cart base at checkout (promotion_engine.rs:152), not when authored; the picker's currency prop defaults to 'IDR' for a caller outside the shell.
+
