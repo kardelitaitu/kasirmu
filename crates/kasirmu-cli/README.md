@@ -85,7 +85,7 @@ the `Cli`-field `:33`→`:39` (+6 only — that field sits above the two doc lin
 **Re-pointed 2026-12-22.** `init-db` now seeds roles through the shared
 `Store::seed_default_roles` (`db.rs:168`) — six presets from `ROLE_PRESETS`, not
 a hand-written three-row table — and the whole init runs in one transaction
-(`db.rs:81`); `run_init_db` (`crates/kasirmu-cli/src/commands/db.rs:128`) seeds the ISO-4217
+(`db.rs:81`); `run_init_db` (`crates/kasirmu-cli/src/commands/db.rs:177`) seeds the ISO-4217
 currency table in the same transaction. The preset slugs are not four hand-written arms any more:
 `run_init_db` asks `preset_registry` for one of SIX (`simple-retail`, `restaurant`, `full-store`,
 `cafe`, `franchise`, `custom`) and refuses an unknown one before writing
