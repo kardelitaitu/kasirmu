@@ -24,6 +24,8 @@ import {
   CRITICAL_ACTIONS,
 } from './auditCatalog';
 import { l10nErrorMessage } from '@/utils/app-error';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { isoToday } from '@/features/analytics/analytics-data';
 import './AuditLogScreen.css';
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -120,6 +122,8 @@ function AuditLogScreenContent() {
   const canExportAudit = hasPermission('audit:export', isManager);
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
+  // The store's REP-03 calendar for the two export filenames (see them below).
+  const storeTz = useStoreTimezone(sessionToken);
 
   const [entries, setEntries] = useState<AuditEntryDto[]>([]);
   const [total, setTotal] = useState(0);
@@ -302,7 +306,9 @@ function AuditLogScreenContent() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `audit-log-${new Date().toISOString().slice(0, 10)}.csv`;
+      // AUDIT-EXPORT-NAME-UTC-01: the file is named for the store's day (REP-03), not the
+      // UTC one. Evidence filed a day off is the reason a compliance export is looked at.
+      a.download = `audit-log-${isoToday(storeTz)}.csv`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -314,7 +320,7 @@ function AuditLogScreenContent() {
       exportingRef.current = false;
       setExporting(false);
     }
-  }, [sessionToken, exporting, outcomeFilter, searchQuery, l10n]);
+  }, [sessionToken, exporting, outcomeFilter, searchQuery, l10n, storeTz]);
 
   // ── Security-event export (ruling D61-7 / design D84) ─────────
   //
@@ -349,7 +355,8 @@ function AuditLogScreenContent() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `security-events-${new Date().toISOString().slice(0, 10)}.csv`;
+      // Same store-day rule as the AUD-09 export above.
+      a.download = `security-events-${isoToday(storeTz)}.csv`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -360,7 +367,7 @@ function AuditLogScreenContent() {
       secExportingRef.current = false;
       setSecExporting(false);
     }
-  }, [sessionToken, secExporting, secActor, secFrom, secTo, l10n]);
+  }, [sessionToken, secExporting, secActor, secFrom, secTo, l10n, storeTz]);
 
   // ── Render ────────────────────────────────────────────────────────
 

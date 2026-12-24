@@ -907,3 +907,55 @@ describe('AuditLogScreen', () => {
     expect(screen.queryByText('Mark Reviewed')).toBeNull();
   });
 });
+
+
+// ── AUDIT-EXPORT-NAME-UTC-01 ─────────────────────────────────────────────────
+// Both audit exports named their file for the UTC day. An evidence file handed to an
+// auditor dated a day off is the defect: the rows carry their own timestamps, but the
+// filename is what a binder is assembled from. The store calendar (REP-03) decides the
+// day here, as it already does everywhere else on this screen's report surfaces.
+const mockAuditStoreTz = vi.hoisted(() => ({ tz: '+07:00' as string | null }));
+vi.mock('@/hooks/useStoreTimezone', () => ({
+  useStoreTimezone: () => mockAuditStoreTz.tz,
+}));
+
+describe('audit export filenames name the store day', () => {
+  it('names both exports for the store calendar, not the UTC one', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-07-07T17:30:00Z'));
+    try {
+      mockExportAuditLogScoped.mockResolvedValue({
+        csv: 'id,created_at\n', row_count: 0, generated_at: '', requested_by: 'user-1',
+      });
+      mockExportSecurityEventsScoped.mockResolvedValue({
+        csv: 'id,created_at\n', row_count: 0, generated_at: '', requested_by: 'user-1',
+      });
+      mockListAuditLogScoped.mockResolvedValue(makePage([makeEntry()]));
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fake');
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+      const downloads: string[] = [];
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+
+      await renderScreen();
+      await waitFor(() => expect(screen.getByText('Export CSV')).toBeDefined());
+      fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+      await waitFor(() => expect(downloads.length).toBe(1));
+
+      await waitFor(() => expect(screen.getByText('Export security CSV')).toBeDefined());
+      fireEvent.click(screen.getByRole('button', { name: 'Export security CSV' }));
+      await waitFor(() => expect(downloads.length).toBe(2));
+
+      expect(downloads).toEqual([
+        'audit-log-2026-07-08.csv',
+        'security-events-2026-07-08.csv',
+      ]);
+    } finally {
+      vi.useRealTimers();
+      mockAuditStoreTz.tz = '+07:00';
+      vi.restoreAllMocks();
+    }
+  });
+});
+
