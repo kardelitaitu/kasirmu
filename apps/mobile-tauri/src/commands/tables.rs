@@ -56,11 +56,9 @@ pub async fn get_table_scoped(
 // `{sessionToken, tableId, saleId}`, `release_table_scoped` `{sessionToken, tableId}`.
 // Tauri camelCase-converts outer argument names and passes nothing else, so the
 // missing key was a hard rejection (`tauri-2.11.3/src/ipc/command.rs:100`)
+// comment-citation: allow: vendored Tauri macro source, resolved in the cargo registry
 // before any body ran — the whole table-management write surface was dead on
 // this shell, the third occurrence after settings (T4-1) and terminals (T7-2).
-// comment-citation: allow: `tauri-2.11.3/src/ipc/command.rs` is the vendored
-// Tauri macro's source (resolved through the cargo registry, not this tree), so
-// the citation gate cannot grade it and must not count it as an unexamined gap.
 // The actor now comes from the session, matching `kasirmu_bridge::tables`, whose
 // twins never took a caller-named id (`crates/kasirmu-bridge/src/tables.rs:67` resolves
 // the session and calls `require_session_permission(&session, TABLES_CREATE)`),

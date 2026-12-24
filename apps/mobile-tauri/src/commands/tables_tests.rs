@@ -3,11 +3,8 @@
 //! This module had **no test file at all** before this pass: the six scoped
 //! table writes were unreachable on a real tablet (each demanded a
 //! `user_id: String` that `ui/src/api/tables.ts` never sends, so Tauri rejected
+//! comment-citation: allow: vendored Tauri macro source, not this tree
 //! the call at `tauri-2.11.3/src/ipc/command.rs:100` before any body ran) and
-//!
-//! comment-citation: allow: `tauri-2.11.3/src/ipc/command.rs` is the vendored
-//! Tauri macro's source (resolved through the cargo registry, not this tree), so
-//! the citation gate cannot grade it and must not count it as an unexamined gap.
 //! nothing in the repository noticed. Not from the Rust side — no test resolves
 //! command arguments (the `mock_ipc` / `handle_invoke` idioms match no file in
 //! either shell) — and not from the JS side either, where the suite that *does*
