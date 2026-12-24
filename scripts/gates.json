@@ -17,7 +17,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "ui-test",
-        "steps": ["UI lint"]
+        "steps": [
+          "UI lint"
+        ]
       }
     },
     {
@@ -35,7 +37,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "ui-test",
-        "steps": ["UI typecheck"]
+        "steps": [
+          "UI typecheck"
+        ]
       }
     },
     {
@@ -68,7 +72,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "ui-test",
-        "steps": ["Analytics timezone invariance"]
+        "steps": [
+          "Analytics timezone invariance"
+        ]
       }
     },
     {
@@ -88,7 +94,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "i18n",
-        "steps": ["i18n lint (parity + untranslated siblings + duplicate keys)", "i18n lint falsification"]
+        "steps": [
+          "i18n lint (parity + untranslated siblings + duplicate keys)",
+          "i18n lint falsification"
+        ]
       }
     },
     {
@@ -188,7 +197,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "website",
-        "steps": ["Website asset hygiene"]
+        "steps": [
+          "Website asset hygiene"
+        ]
       }
     },
     {
@@ -264,7 +275,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Architecture boundaries"]
+        "steps": [
+          "Architecture boundaries"
+        ]
       }
     },
     {
@@ -379,7 +392,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Dockerfile workspace parity"]
+        "steps": [
+          "Dockerfile workspace parity"
+        ]
       },
       "runners": {
         "check.sh": [
@@ -417,7 +432,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Query-plan regression probe", "Query-plan formatter self-test"]
+        "steps": [
+          "Query-plan regression probe",
+          "Query-plan formatter self-test"
+        ]
       },
       "runners": {
         "check.sh": [
@@ -476,7 +494,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["No raw query params", "No raw query params falsification"]
+        "steps": [
+          "No raw query params",
+          "No raw query params falsification"
+        ]
       },
       "runners": {
         "check.sh": [
@@ -495,7 +516,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Scoped command coverage"]
+        "steps": [
+          "Scoped command coverage"
+        ]
       },
       "runners": {
         "check.sh": [
@@ -528,7 +551,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "ipc-parity",
-        "steps": ["IPC command parity", "IPC command parity self-test"]
+        "steps": [
+          "IPC command parity",
+          "IPC command parity self-test"
+        ]
       },
       "runners": {
         "check.sh": [
@@ -544,7 +570,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "ipc-parity",
-        "steps": ["Shell registration divergence"]
+        "steps": [
+          "Shell registration divergence"
+        ]
       },
       "runners": {
         "check.sh": [
@@ -595,7 +623,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Scoped ambient reads self-test"]
+        "steps": [
+          "Scoped ambient reads self-test"
+        ]
       },
       "_note": "Self-test for verify-scoped-reads.py. Blocking, like verify-ftl-orphans --self-test: a gate whose parsers silently break checks nothing, and this one's classifier had two bugs found by its own fixtures on the day it was written."
     },
@@ -611,7 +641,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Unguarded ambient IPC call sites"]
+        "steps": [
+          "Unguarded ambient IPC call sites"
+        ]
       },
       "_note": "Reads ipc-parity-allowlist.json and fails when a command a shell does NOT register is called from production code outside an ADR #7 token check. Added after round 66 found get_cart_deduction_location sitting in that allowlist as accepted debt while PosScreen called it unconditionally, so every desktop sale with a stock-target item threw; round 67 found two more the same way (PaymentModal's shortfall-retry receipt read, and EodReportScreen)."
     },
@@ -638,7 +670,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Test shadow copies"]
+        "steps": [
+          "Test shadow copies"
+        ]
       },
       "runners": {
         "check.sh": [
@@ -667,12 +701,15 @@
           "migration idempotency"
         ]
       },
-            "ci": {
+      "ci": {
         "workflow": "dev-ci.yml",
         "job": "migration",
-        "steps": ["Migration smoke test", "Migration idempotency"]
+        "steps": [
+          "Migration smoke test",
+          "Migration idempotency"
+        ]
       },
-"_note": "HISTORY (until 2026-12-23 local-only): check.sh:98-99 ran `cargo run -p kasirmu-cli -- migrate` twice (smoke + idempotency). UPDATE 2026-12-23 (development-goal round 107): the sentence that follows the next marker is no longer true -- dev-ci.yml#migration now runs check.sh:98-99's exact two exercises against a scratch database under $RUNNER_TEMP on every Rust-touching PR, and it carries the name check.sh:97's comment claims. The paragraph is kept as the history of the gap, not deleted. ORIGINAL: No CI job does. ⚠ The section comment at check.sh:97 says 'mirrors CI `migration` job' and that is FALSE -- dev-ci.yml's ten jobs are changes, website, cargo-check, cargo-nextest, ui-test, i18n, ci-docs-drift, static-gates, release-readiness, northflank-deploy; none is named `migration`. Distinct from pg-schema-drift and migration-column-types, which ARE CI-backed in static-gates since 0.0.37; this entry is the SQLite migrate-up path, which never is."
+      "_note": "HISTORY (until 2026-12-23 local-only): check.sh:98-99 ran `cargo run -p kasirmu-cli -- migrate` twice (smoke + idempotency). UPDATE 2026-12-23 (development-goal round 107): the sentence that follows the next marker is no longer true -- dev-ci.yml#migration now runs check.sh:98-99's exact two exercises against a scratch database under $RUNNER_TEMP on every Rust-touching PR, and it carries the name check.sh:97's comment claims. The paragraph is kept as the history of the gap, not deleted. ORIGINAL: No CI job does. ⚠ The section comment at check.sh:97 says 'mirrors CI `migration` job' and that is FALSE -- dev-ci.yml's ten jobs are changes, website, cargo-check, cargo-nextest, ui-test, i18n, ci-docs-drift, static-gates, release-readiness, northflank-deploy; none is named `migration`. Distinct from pg-schema-drift and migration-column-types, which ARE CI-backed in static-gates since 0.0.37; this entry is the SQLite migrate-up path, which never is."
     },
     {
       "id": "script-tests",
@@ -747,7 +784,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Skill drift guard", "Skill drift guard self-tests"]
+        "steps": [
+          "Skill drift guard",
+          "Skill drift guard self-tests"
+        ]
       }
     },
     {
@@ -763,7 +803,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Skill drift guard self-tests"]
+        "steps": [
+          "Skill drift guard self-tests"
+        ]
       }
     },
     {
@@ -798,7 +840,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Panic inventory (ADR #33)"]
+        "steps": [
+          "Panic inventory (ADR #33)"
+        ]
       }
     },
     {
@@ -851,7 +895,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Plugin guide parity", "Plugin guide parity self-test"]
+        "steps": [
+          "Plugin guide parity",
+          "Plugin guide parity self-test"
+        ]
       },
       "runners": {
         "check.sh": [
@@ -892,7 +939,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "ci-docs-drift",
-        "steps": ["CI path router regression test"]
+        "steps": [
+          "CI path router regression test"
+        ]
       }
     },
     {
@@ -908,7 +957,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Windows config drift"]
+        "steps": [
+          "Windows config drift"
+        ]
       }
     },
     {
@@ -924,7 +975,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Unified healthcheck script test"]
+        "steps": [
+          "Unified healthcheck script test"
+        ]
       }
     },
     {
@@ -945,7 +998,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "ui-test",
-        "steps": ["Bundle budget (desktop)", "Bundle budget (mobile)"]
+        "steps": [
+          "Bundle budget (desktop)",
+          "Bundle budget (mobile)"
+        ]
       }
     },
     {
@@ -1080,7 +1136,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Unsafe safety comments"]
+        "steps": [
+          "Unsafe safety comments"
+        ]
       },
       "_note": "Added 2026-09-28 with P3-3. P2-6 raised `#![deny(unsafe_code)]` from 7 to 38 of 43 crate roots, so the crates holding NO unsafe cannot grow any — but five legitimately keep it (kasirmu-logging syslog/eventlog FFI, kasirmu-security CredWriteW/CredReadW, kasirmu-hal JNI + Bluetooth, kasirmu-lua's Send/Sync impls, and the Tauri shells' `#[unsafe(link_section)]`), and a deny cannot protect those. Nothing else did either: measured 2026-09-27, no script and no gates.json entry mentioned SAFETY at all, so the only thing standing between a new unsafe block in those five and an unreviewed justification was the reviewer's eye. Now it is mechanical — `scripts/verify/verify-unsafe-safety.py` fails any real construct without a `SAFETY:` comment, with a 18-case `--self-test`. WIRED INTO CI 2026-10-14: the `static-gates` step named above now runs it on every PR, because leaving it local-only cost exactly the thing it was built to prevent — it was found failing on THREE unjustified constructs (two `#[unsafe(no_mangle)]` JNI entry points and one `unsafe extern` block) that had sat unread since it was written, and a gate nobody runs cannot protect a crate the deny cannot reach. TWO MEASURED TRAPS the checker had to be taught, both recorded in its docstring: (a) grepping `unsafe` is nearly useless in this repo because the audit stamps are doc comments that say things like 'zero unsafe, no FFI/IO' and '8 unsafe blocks (not 6 — prior stamp miscount)' — an unanchored `unsafe impl` match flagged five sites in kasirmu-lua that were all PROSE about unsafe, two of them explaining that the crate deliberately does NOT implement it, and one a test assertion whose string literal starts with the phrase; (b) a strict same-or-adjacent-line rule for SAFETY produced 12 false positives because this repo documents a whole statement GROUP above the first of several calls (db_tests.rs:160-170 justifies four separate env calls in one block, windows.rs:66-73 justifies a block from six lines up). Hence the anchored arm, the comment-line filter, and the 12-line lookback."
     },
@@ -1228,7 +1286,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "release-readiness",
-        "steps": ["Release version gate self-test"]
+        "steps": [
+          "Release version gate self-test"
+        ]
       }
     },
     {
@@ -1280,14 +1340,16 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Release workflow validation"]
+        "steps": [
+          "Release workflow validation"
+        ]
       }
     },
     {
       "id": "release-readiness",
       "label": "Release readiness",
       "status": "required",
-      "_note": "Runs scripts/checks/check-updater-compat.mjs, which builds a Rust harness pinned to the minisign-verify version the real Tauri updater client uses and proves that signatures from generate-latest-json.mjs VERIFY, that a tampered installer is REJECTED, and that the pubkey committed in tauri.conf.json parses. Before this it ran ONLY inside release.yml.bak, i.e. nowhere at all -- so the signing chain could have rotted silently alongside the retired workflow and the first symptom would be customers unable to auto-update. Path-gated on the release toolchain and the updater pubkey because the harness needs a cold cargo build. No `runners` key: that field names LOCAL entry points, and this one needs a cargo build, so it is CI-only. DEPLOY COUPLING IS A DECISION, NOT AN OVERSIGHT (2026-09-14): `northflank-deploy` deliberately omits this gate from its `needs` -- that deploy POSTs the commit sha to Northflank, which builds ops/docker/Dockerfile.unified, a BACKEND container consuming no installer, no latest.json and no updater pubkey, while release.yml gates this chain where it binds (release-validate runs the same scripts/checks/check-updater-compat.mjs, release-build needs release-validate, release-publish needs release-build). Adding the edge here would bind 100% of deploys to a check unrelated to the artifact shipped, because the changes router forces release=true on every non-PR event while the release router paths held 140 of 7,841 commits over the last 90 days (1.79%), and because its own failure surface (an unstable rust-toolchain pin, node 24, a cold cargo build under the workflow-wide RUSTFLAGS) can stop a deploy it cannot affect; narrowing the route instead is a no-op on the deploy path. Read `status` as POLICY, not as a deploy graph: required-by-policy and not-a-deploy-prerequisite are both true at once, so the missing `needs` edge is this note, not a bug to file. Residual risk, stated: `main` is unprotected, so a red run of this gate is still mergeable.",
+      "_note": "Runs scripts/checks/check-updater-compat.mjs, which builds a Rust harness pinned to the minisign-verify version the real Tauri updater client uses and proves that signatures from generate-latest-json.mjs VERIFY, that a tampered installer is REJECTED, and that the pubkey committed in tauri.conf.json parses. Before this it ran ONLY inside release.yml.bak, i.e. nowhere at all -- so the signing chain could have rotted silently alongside the retired workflow and the first symptom would be customers unable to auto-update. Path-gated on the release toolchain and the updater pubkey because the harness needs a cold cargo build. No `runners` key: that field names LOCAL entry points, and this one needs a cargo build, so it is CI-only. DEPLOY COUPLING IS A DECISION, NOT AN OVERSIGHT (2026-09-14): `northflank-deploy` deliberately omits this gate from its `needs` -- that deploy POSTs the commit sha to Northflank, which builds ops/docker/Dockerfile.unified, a BACKEND container consuming no installer, no latest.json and no updater pubkey, while release.yml gates this chain where it binds (release-validate runs the same scripts/checks/check-updater-compat.mjs, release-build needs release-validate, release-publish needs release-build). Adding the edge here would bind 100% of deploys to a check unrelated to the artifact shipped, because the changes router forces release=true on every non-PR event while the release router paths held 140 of 7,841 commits over the last 90 days (1.79%), and because its own failure surface (an unstable rust-toolchain pin, the then-current Node 24 pin, a cold cargo build under the workflow-wide RUSTFLAGS) can stop a deploy it cannot affect; narrowing the route instead is a no-op on the deploy path. Read `status` as POLICY, not as a deploy graph: required-by-policy and not-a-deploy-prerequisite are both true at once, so the missing `needs` edge is this note, not a bug to file. Residual risk, stated: `main` is unprotected, so a red run of this gate is still mergeable.",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "release-readiness"
@@ -1300,7 +1362,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Doc uniqueness", "Doc uniqueness self-test"]
+        "steps": [
+          "Doc uniqueness",
+          "Doc uniqueness self-test"
+        ]
       },
       "_note": "Added in 0.0.36 after f3d9cca6 moved the repo-root subscription-tiers.md into docs/records/ without noticing docs/guides/ already had a copy from 28147fe4, leaving two tracked files both stamped 'single source of truth' for pricing with disagreeing entitlement rows. Carried a pair-specific baseline until the R36-14 product ruling (2026-09-07: docs/guides/ is the single authority; audit Premium+Enterprise, white-label Enterprise-only) removed the losing copy and emptied the baseline -- the promotion condition R36-10 set. Promoted to required with a ci block in the same ruling.",
       "runners": {
@@ -1317,7 +1382,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["EOL guard self-test"]
+        "steps": [
+          "EOL guard self-test"
+        ]
       },
       "runners": {
         "check.sh": [
@@ -1333,7 +1400,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["UI typecheck gate self-test"]
+        "steps": [
+          "UI typecheck gate self-test"
+        ]
       },
       "runners": {
         "check.sh": [
@@ -1454,12 +1523,16 @@
       "status": "required",
       "_note": "Added 2026-12-23. kasirmu-core enables clippy::pedantic, and a normal cached cargo run can hide a suppressed lint behind freshness, so this checker forces a fresh pedantic pass and ratchets the per-lint counts in scripts/verify/clippy-allow-budget-baseline.json. Only its --self-test is wired here: the measuring run needs a full clippy compile and belongs to the pre-push clippy lane, not to a 35-second static-gates job.",
       "runners": {
-        "check.sh": ["clippy allow budget self-test"]
+        "check.sh": [
+          "clippy allow budget self-test"
+        ]
       },
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Clippy allow budget self-test"]
+        "steps": [
+          "Clippy allow budget self-test"
+        ]
       }
     },
     {
@@ -1470,7 +1543,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "rls-cutover-acceptance",
-        "steps": ["Run the cutover acceptance harness"]
+        "steps": [
+          "Run the cutover acceptance harness"
+        ]
       }
     },
     {
@@ -1553,7 +1628,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "ui-test",
-        "steps": ["Exhaustive-deps ratchet", "Exhaustive-deps ratchet self-test"]
+        "steps": [
+          "Exhaustive-deps ratchet",
+          "Exhaustive-deps ratchet self-test"
+        ]
       },
       "_note": "Caps react-hooks/exhaustive-deps warnings at the value in scripts/exhaustive-deps-baseline.json (7, down from 12). `npm run lint` is `eslint .` with no --max-warnings 0, so it exits 0 while reporting 58 warnings, and this rule is the only automated check for a stale closure. Item 69 found five callbacks listing `userId` -- a prop no component body ever read, kept 'used' only by its presence in the deps array -- while two of those same arrays omitted `promotionIds`, which IS sent in the complete_sale payload. Neither was gated by anything. The ratchet does not clear the debt, it freezes the improvement. Runs in ui-test rather than static-gates because it needs ui/node_modules, which only ui-test and i18n install. Like the FTL orphan gate its CI value depends on the job actually running, and dev-ci.yml has no push trigger, so on a long-lived release branch check.sh remains the only thing enforcing it."
     },
@@ -1740,7 +1818,12 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Shell syntax", "Shell syntax self-test", "PowerShell syntax", "PowerShell syntax self-test"]
+        "steps": [
+          "Shell syntax",
+          "Shell syntax self-test",
+          "PowerShell syntax",
+          "PowerShell syntax self-test"
+        ]
       }
     },
     {
@@ -1757,7 +1840,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["PowerShell syntax", "PowerShell syntax self-test"]
+        "steps": [
+          "PowerShell syntax",
+          "PowerShell syntax self-test"
+        ]
       }
     },
     {
@@ -1774,7 +1860,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Workflow syntax", "Workflow syntax self-test"]
+        "steps": [
+          "Workflow syntax",
+          "Workflow syntax self-test"
+        ]
       }
     },
     {
@@ -1791,7 +1880,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Self-tests are wired", "Self-tests are wired self-test"]
+        "steps": [
+          "Self-tests are wired",
+          "Self-tests are wired self-test"
+        ]
       }
     },
     {
@@ -1808,7 +1900,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Settled-read copies", "Settled-read copies self-test"]
+        "steps": [
+          "Settled-read copies",
+          "Settled-read copies self-test"
+        ]
       }
     },
     {
@@ -2014,7 +2109,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Ownership map parity"]
+        "steps": [
+          "Ownership map parity"
+        ]
       },
       "_note": "Added 2026-09-30 (Round 4 of the modular-scaffolding plan, Immediate Next Action 3). ADR-62 named the module seams; docs/architecture/module-namespace-governance.md names the rules and this enforces the mechanical half of them SOFTLY. Rule 1 (no new cross-vertical raw SQL outside the reporting facade) fails only on a NEW edge -- the two edges that exist are frozen in scripts/namespace-governance-baseline.json: modules/reporting/src/repository.rs reads sales directly (known facade-bypass debt, plan 9.5) and modules/loyalty/src/repository.rs reads gift_cards while loyalty declares only [crm] (found by this inventory, not surfaced by the plan). Rule 2 (no new unclassified handler) fails a type absent from scripts/handler-classification.json, populated from the Phase 0 census (docs/records/superseded/handler-census-phase0.md) with the ADR-62 D4 vocabulary. Rule 3 (undeclared dependency) is informational, not blocking, because real edges exist today. Style is deliberately soft, not strict: every module shares one SQLite connection, so a namespace boundary is a convention rather than a mechanically expressible property, and strict enforcement is deferred to Phase 4. The checker reads table names OUT of Rust string literals (a mask-strings-first scanner finds nothing, which is how the first draft reported 0 of 2 known edges); it carries --self-test, and the pair is listed under checker-selftest-companions via verify-selftests-wired.py. | Updated 2026-10-03 (Phase 4 P4.5): the gate step now runs --strict (scripts/check.sh), so an undeclared dependency (Rule 3) blocks instead of being informational. Strictness is safe because the population was clean at flip time (0 undeclared edges; 1 frozen cross-vertical edge, baselined and grant-marked)."
     },
@@ -2030,7 +2127,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Ownership map parity"]
+        "steps": [
+          "Ownership map parity"
+        ]
       },
       "_note": "Added 2026-10-03 (Phase 4 P4.1 of the modular-scaffolding plan). A module manifest's `capabilities` array was free text, so a grant for a namespace the module does not own and does not declare as a dependency read exactly like a legitimate one. This gate makes the set mechanical: `read:<id>` + `write:<id>` when the module owns tables in modules/ownership.json, plus `read:<dep>` for every entry in its `dependencies`. verify-namespace-governance.py --check-capabilities derives the expected set for all 14 manifests (36 capabilities) and fails on any drift; --emit-capabilities rewrites them. It is the manifest half of the strict enforcement Phase 4 targets -- the runtime NamespacedStore check in crates/kasirmu-core is the other half, and the two must agree on the same ownership map."
     },
@@ -2047,7 +2146,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Ownership map parity"]
+        "steps": [
+          "Ownership map parity"
+        ]
       },
       "_note": "Added 2026-10-02 (Phase 2 of the modular-scaffolding plan, resolving the NamespacedStore draft section 7). The table->module ownership map had TWO hand-maintained copies (docs/architecture/module-namespace-governance.md section 3 prose and TABLE_OWNERS in scripts/verify/verify-namespace-governance.py); Phase 2 needs a third copy in Rust so the runtime NamespacedStore check can consult the same map, and a third hand-maintained list is exactly what drifts. So the map now has ONE source, modules/ownership.json: scripts/dev/generate-ownership-map.mjs generates crates/kasirmu-core/src/db/ownership.rs from it (--check fails on drift) and verify-namespace-governance.py --check-ownership fails when its TABLE_OWNERS disagrees. Three consumers, one source, pinned by a Rust unit test (crates/kasirmu-core/src/db/ownership_tests.rs) and a Python self-test (mutation fixtures for duplicate-table and empty-map). Enforced in scripts/check.sh and in dev-ci.yml#static-gates."
     },
@@ -2084,7 +2185,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Merged source lines", "Merged source lines self-test"]
+        "steps": [
+          "Merged source lines",
+          "Merged source lines self-test"
+        ]
       }
     },
     {
@@ -2118,7 +2222,9 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Audit record footers"]
+        "steps": [
+          "Audit record footers"
+        ]
       }
     },
     {
@@ -2472,12 +2578,14 @@
           "test workspace flake receipt (junit)"
         ]
       },
-            "ci": {
+      "ci": {
         "workflow": "dev-ci.yml",
         "job": "cargo-nextest",
-        "steps": ["Check Nextest flake receipt"]
+        "steps": [
+          "Check Nextest flake receipt"
+        ]
       },
-"_note": "Added 2026-11-08: the step grades the nextest JUnit report for bought-back flakes (verify-pg-tests-ran.py --nextest-junit) and had no row -- invisible to verify. UPDATE 2026-12-23 (development-goal round 108): the ci block was MISSING, not the coverage -- dev-ci.yml#cargo-nextest has run the step named Check Nextest flake receipt on every Rust-touching PR since the row was written, so the manifest understated enforcement for six weeks. Same defect class as local-matrix-unlisted-gates: a live CI step with no ci block reads as local-only coverage.-gate-completeness.py because STEP_RE anchored at column 0 while the step sits inside the nextest branch, and prefix-hidden in verify-ci-docs-drift.py behind the 'test workspace' needle: the exact omission shape these checks exist to close. Local-runner-only by design: the cargo-test fallback emits no JUnit report, so the step cannot run there; the checker's own proof is the pg-receipt-selftest row."
+      "_note": "Added 2026-11-08: the step grades the nextest JUnit report for bought-back flakes (verify-pg-tests-ran.py --nextest-junit) and had no row -- invisible to verify. UPDATE 2026-12-23 (development-goal round 108): the ci block was MISSING, not the coverage -- dev-ci.yml#cargo-nextest has run the step named Check Nextest flake receipt on every Rust-touching PR since the row was written, so the manifest understated enforcement for six weeks. Same defect class as local-matrix-unlisted-gates: a live CI step with no ci block reads as local-only coverage.-gate-completeness.py because STEP_RE anchored at column 0 while the step sits inside the nextest branch, and prefix-hidden in verify-ci-docs-drift.py behind the 'test workspace' needle: the exact omission shape these checks exist to close. Local-runner-only by design: the cargo-test fallback emits no JUnit report, so the step cannot run there; the checker's own proof is the pg-receipt-selftest row."
     },
     {
       "id": "entry-point-guard",
@@ -2492,7 +2600,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Entry-point guard", "Entry-point guard self-test"]
+        "steps": [
+          "Entry-point guard",
+          "Entry-point guard self-test"
+        ]
       },
       "_note": "No .mjs file may compare its own module URL with its invocation path as raw strings. The sanctioned spelling is invokedAsMain(process.argv[1], import.meta.url) from scripts/lib/entry-point.mjs, which realpaths BOTH sides. 9d953008d fixed six raw copies that answered false under a symlinked invocation and so exited 0 having run NOTHING (TOOLING-SYMLINKGUARD-01); 7c485f41c folded them into one shared module; this gate keeps a SEVENTH copy from being written from memory, because memory still holds the raw-string version that answered CLEAN without running. The checker masks comments, strings and template-literal text first -- so prose about the idiom and its own fixtures cannot trip it -- then fails when a line's equality operator joins an argv-derived operand to a module-derived one, in either order, directly or through a const assignment. Both historical spellings, the const-split spelling, a compare inside a template hole, a regex literal holding // and the pragma are pinned by the 17-case ladder; the flag-parsing shape (arg === '--check' beside an unrelated fileURLToPath(import.meta.url)) is pinned NOT to fire. Known limitation, recorded in the file header: a compare routed through a helper call is invisible to a line-local census, which is why the answer to a finding is the shared module rather than a smarter regex. ADVISORY while nothing ran it in CI, per the C25 ruling data-testid-compliance follows: a required label with no runner claims an enforcement nothing performs. Promoted ADVISORY -> REQUIRED 2026-12-10, when the two steps were added to dev-ci.yml#static-gates ('Entry-point guard', 'Entry-point guard self-test'); the C25 objection was about the LABEL, not about the gate, and static-gates carries no continue-on-error, so a red here now blocks a PR exactly as the local runner does."
     },
@@ -2509,7 +2620,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Citation drift", "Citation drift self-test"]
+        "steps": [
+          "Citation drift",
+          "Citation drift self-test"
+        ]
       },
       "_note": "A source comment naming a line in another file is a claim about that file, and before this gate nothing graded it outside ui/src/features|api|hooks|components|utils|app: featureCommentPaths.test.ts roots its walk there and records in its own header that widening it to ui/src/__tests__ found 249 citations, 104 of them blank or past-EOF - a backlog, not a one-line scope change. So every crates/, apps/, platform/, modules/, foundation/, scripts/ and website/ comment carried an ungraded coordinate, and ~70 were repaired by hand across rounds 23-31 without anything that notices the next one. The checker reads HEAD (git ls-tree + cat-file --batch), never the working tree: a dirty file is not graded yet, and a working-tree gate echoes another lane's tree forever. It grades ONE class - a citation whose start line is past the end of its target, or a range that overruns it - because a line number carries no symbol, so a coordinate on a line that exists but holds something else needs the meaning the comment MEANS and has a real false-positive rate (crates/kasirmu-core/src/db/regional_tests.rs:176 points at the literal empty string inside the org-layer COALESCE array and is correct). SCOPE IS COMPLEMENTARY: every prefix that gate roots its walk in is EXCLUDED here, so two gates never grade the same line. Exemptions are that gate's own vocabulary, not a new one: a HIST verb on the cite line or the line above, an AS OF <sha> stamp within two lines, and the pragma 'citation-drift: allow'. An unresolvable target is prose, not a finding. Found two real ones on its first bare run: scripts/check.sh:405 pointed at the pre-split 2203-line audit stub, and verify-debt-markers.py:165 pointed at the 58-line journal INDEX rather than the JOURNAL-part-1 entry that quotes (TODO 3f). ADVISORY per the C25 ruling data-testid-compliance follows - no workflow runs it yet, so a required label would claim an enforcement nothing performs. Promoted ADVISORY -> REQUIRED 2026-12-11, when the two steps were added to dev-ci.yml#static-gates, the same arc entry-point-guard took in round 18: the CI steps first, then the status, so a required label always names an enforcement CI performs."
     },
@@ -2526,7 +2640,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Comment citations", "Comment citations self-test"]
+        "steps": [
+          "Comment citations",
+          "Comment citations self-test"
+        ]
       },
       "_note": "The blank-target class the two citation gates could not see between them, because they are blind in opposite directions: check-citation-drift.mjs grades only past-EOF and range-overrun, and featureCommentPaths.test.ts grades blank and punct but roots its walk in the eight UI feature prefixes. A path:line in a comment under crates/, apps/, platform/, modules/, foundation/, scripts/, website/ or ui/e2e that drifted onto a blank or punctuation-only line was therefore graded by nothing, and the whole-repo census measured 18 of them (15 blank, 2 past-EOF, 1 range-overrun) before 53def216a re-anchored them. This checker walks LEADING comment lines only - block-comment depth threaded in one pass, a Rust attribute is not a comment opener - and it grades the range, not just its first line. Reads HEAD like its sibling (git ls-tree plus one cat-file --batch round trip) so a dirty file is not graded yet, and excludes the same eight UI prefixes so two gates never grade one line. Exemptions are the round-37 census vocabulary rather than a new one: a HIST verb on the cite line or the line above, an AS OF <sha> stamp within two lines or anywhere in the comment block above, and the pragma comment-citation: allow. NOT GRADED: a citation to a line that exists but holds the wrong thing - a coordinate carries no symbol, so that class needs the meaning the comment MEANS (the documented false positive of the sibling note: regional_tests.rs:176 points at the literal empty string of the org-layer COALESCE array and is correct). First bare run: 1342 citations, 14 findings (all of them the drift 53def216a was landing at that moment), 129 historical, 138 unresolvable, and 0 false positives. ADVISORY while nothing ran it in CI, per the C25 ruling data-testid-compliance follows: a required label with no runner claims an enforcement nothing performs. Promoted ADVISORY -> REQUIRED 2026-12-11, when the two steps were added to dev-ci.yml#static-gates, the same arc entry-point-guard took in round 18 and citation-drift in round 35 - the CI steps first, then the status, so a required label always names an enforcement CI performs."
     },
@@ -2544,7 +2661,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["CI python pin", "CI python pin self-test"]
+        "steps": [
+          "CI python pin",
+          "CI python pin self-test"
+        ]
       }
     },
     {
@@ -2575,7 +2695,10 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Write transactions", "Write transactions self-test"]
+        "steps": [
+          "Write transactions",
+          "Write transactions self-test"
+        ]
       }
     },
     {
@@ -2591,10 +2714,58 @@
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
-        "steps": ["Money exponent parity", "Money exponent parity self-test"]
+        "steps": [
+          "Money exponent parity",
+          "Money exponent parity self-test"
+        ]
       },
       "_note": "Added 2026-12-22. foundation::money::Currency::minor_unit_exponent documents that ui/src/types/domain.ts and the SQL seeds must stay in sync; verify-no-hardcoded-money-format.py polices formatting call sites, not the exponent value, so nothing graded the copies against each other until this gate. ci block added 2026-12-23 (development-goal round 106): the row had been check.sh-only on the reasoning that its three copies span Rust, the bridge and the UI and no single job builds all three -- but the checker READS those sources and builds none of them, so dev-ci.yml#static-gates grades it in ~0s beside the other static scans. That is the difference between cannot-run-there and nobody-measured-the-cost.",
       "self_test": "python3 scripts/verify/verify-money-exponent-parity.py --self-test"
+    },
+    {
+      "id": "website-budget-selftest",
+      "label": "Website budget checker self-test",
+      "status": "required",
+      "runners": {
+        "check.sh": [
+          "website budget checker self-test"
+        ]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website"
+      },
+      "_note": "The budgets checker is warning-only over dist/, so its verdict function needs a graded case; CI runs it in the website job's 'Website checker self-tests' step."
+    },
+    {
+      "id": "website-size-selftest",
+      "label": "Website file-size checker self-test",
+      "status": "required",
+      "runners": {
+        "check.sh": [
+          "website size checker self-test"
+        ]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website"
+      },
+      "_note": "Same shape as the budget checker: pure classify() graded, CI runs it beside the budget self-test."
+    },
+    {
+      "id": "website-seo-parse-selftest",
+      "label": "Website SEO parser self-test",
+      "status": "required",
+      "runners": {
+        "check.sh": [
+          "website seo parser self-test"
+        ]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website"
+      },
+      "_note": "The parser split out of check-seo.mjs; its cases need no build. CI runs it in 'Website checker self-tests'."
     }
   ],
   "classified_check_sh_steps": {
