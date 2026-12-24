@@ -17,6 +17,25 @@ pub const CRDT_EVENT_TAG_PREFIX: &str = r#"{"type":"crdt."#;
 pub const EVENT_CRDT_DELTA_BROADCAST: &str = "crdt.delta_broadcast";
 
 /// Payload for a batch of offline mutation deltas.
+/// Whether a replicated delta batch belongs to a store.
+///
+/// The LAN apply path used to write every batch into every open store, taking the
+/// batch's `tenant_id` from the wire verbatim. That is harmless on a single-store
+/// install and wrong on a multi-store one: a delta for store A was applied to
+/// store B, and its attacker-chosen tenant then reached B's outbox and the cloud.
+///
+/// Both sides are optional because neither is always known: a batch queued before
+/// tenant stamping has no tenant, and a store whose settings predate the licence
+/// row has none either. In those cases the batch is applied (the legacy
+/// behaviour), because refusing would silently stop replication for every install
+/// that has not been stamped yet. When both are known they must match.
+pub fn delta_belongs_to_store(store_tenant: Option<&str>, batch_tenant: Option<&str>) -> bool {
+    match (store_tenant, batch_tenant) {
+        (Some(store), Some(batch)) => store == batch,
+        _ => true,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CrdtDeltaBroadcast {
     /// The batch of queued mutations to replicate across peers.

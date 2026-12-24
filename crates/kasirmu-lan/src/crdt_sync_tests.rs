@@ -65,3 +65,25 @@ async fn crdt_sync_handler_broadcasts_json() {
     assert!(received.starts_with(CRDT_EVENT_TAG_PREFIX));
     assert!(received.contains("TEA"));
 }
+
+/// A delta batch belongs to exactly one store. Applying it to every open store
+/// let store A's mutations land in store B and carried the wire's tenant into
+/// B's outbox — the `LAN-DELTA-APPLIED-TO-EVERY-STORE-01` defect.
+#[test]
+fn a_delta_belongs_only_to_a_store_with_the_same_tenant() {
+    use crate::crdt_sync::delta_belongs_to_store;
+
+    assert!(
+        delta_belongs_to_store(Some("tenant-a"), Some("tenant-a")),
+        "the owning store must receive its own delta"
+    );
+    assert!(
+        !delta_belongs_to_store(Some("tenant-b"), Some("tenant-a")),
+        "another tenant's store must not receive it"
+    );
+    // Legacy shapes keep replicating: an unstamped store, an unstamped batch, and
+    // an empty string read as "unknown" rather than as a tenant called "".
+    assert!(delta_belongs_to_store(None, Some("tenant-a")));
+    assert!(delta_belongs_to_store(Some("tenant-a"), None));
+    assert!(delta_belongs_to_store(None, None));
+}
