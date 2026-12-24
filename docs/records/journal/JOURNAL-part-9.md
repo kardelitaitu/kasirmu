@@ -11807,3 +11807,15 @@ expectation submitted with the count, not a UI fix. `ShiftDto` still has no rece
 field, so a closed shift's breakdown cannot be redisplayed. **For the lanes that were waiting on this file
 being dirty:** `getShiftExpectedCashScoped` has landed, and `createShiftsApiMock` now mocks it, so
 `mockFactorySurface.test.ts` no longer reports `ui/src/api/shifts.ts` as a gap.
+
+## Round 190 — the UI suite is all green again (2026-12-24)
+
+**Measured.** `cd ui && npm run test` → **13798 passed / 3 skipped / 1 todo / 0 failed** (13802 tests,
+78 s). The two reds at the previous measurement are both closed: mine was the ShiftBar citation
+(Round 188), and the shifts lane's `getShiftExpectedCashScoped` now has a mock in
+`ui/src/__tests__/test-utils/mocks/api.ts:302-313`, so `mockFactorySurface.test.ts`'s gap set matches
+again (28 passed in isolation). `lint` and `typecheck` remain clean.
+
+**Significance.** This is the first UI-suite run today with no failures. The shell-side walks had been
+green while this suite was red, so the suite is the surface that grades feature comments and mock
+surfaces — the two things the static walks do not see.
