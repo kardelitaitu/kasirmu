@@ -14642,3 +14642,54 @@ re-renders it (same for the analytics tiles — not introduced here). (2) Fluent
 counts in bidi-isolation marks (U+2068/U+2069), so any matcher over these badges must
 span them (`/2.*due soon/`); a literal `/2 due soon/` fails against a correct DOM.
 
+## EOD-REPORT-DAY-THREE-CALENDARS-01 — the end-of-day report dated itself three different ways (FIXED 2026-12-24 round 54, UI lane)
+
+**Defect.** One report, speaking about one trading day, named that day through three
+different calendars:
+
+- **Screen header** (`ui/src/features/sales/EodReportScreen.tsx:591-595`) and the
+  **printed sheet** (`:318`) formatted `lastRefresh` with
+  `toLocaleDateString(numLocale, …)` — the DEVICE's zone.
+- **CSV "Date" row** (`:436`) and **filename** (`:482`) took
+  `lastRefresh.toISOString().slice(0, 10)` — the UTC day.
+- The **cash-reconciliation section of that same CSV** (`:471`) already used
+  `closedShiftsOnStoreDay(shiftsRef.current, storeTz)` — the STORE's day (REP-03).
+
+Measured consequences: a `+07:00` store exporting at 01:00 local (2026-12-24T18:00Z)
+produced `end-of-day-2026-12-24.csv` whose date row read 2026-12-24 while the drawer
+totals inside it belonged to 2026-12-25. A tablet in a `-05:00` store set to UTC
+(2026-12-25T02:00Z, store day 2026-12-24) showed and printed "Friday, December 25, 2026"
+over the 24th's takings. On the paper sheet and in the file a merchant hands an
+accountant, the date is how the document is filed — and the two halves of one sheet
+disagreed about which day they described.
+
+**Fix.** One definition, in `ui/src/features/sales/eodReportRows.ts`:
+`storeDayOf(instant, storeTz)` (the store's calendar day for an instant — the same
+arithmetic `closedShiftsOnStoreDay` already used) and `formatStoreDay(isoDay, locale)`,
+which renders a day with `timeZone: 'UTC'` so the weekday and month belong to the store
+day rather than shifting a day anywhere west of UTC. Header, print header, CSV date row
+and filename all go through them, so the file cannot date itself differently from the
+section that reconciles its drawers.
+
+**Tests.** Three cases in `ui/src/__tests__/EodReportScreen.test.tsx` under
+`vi.useFakeTimers({ shouldAdvanceTime: true })` + `vi.setSystemTime`, each with the store
+zone pinned via `get_primary_location_scoped`:
+`stamps the CSV date row and filename with the STORE day, not the UTC day` (asserts
+`Date,2026-12-25`, `end-of-day-2026-12-25.csv`, and that `2026-12-24` appears nowhere in
+the file), `shows the STORE day in the header when the device is not on that day`, and
+`prints the STORE day, not the device day` (asserts the printed body carries
+`Thursday, December 24, 2026` and not `December 25`). All three failed before the fix;
+45 passed after. `npm run typecheck` clean, eslint clean,
+`verify-scoped-reads.py` clean for desktop, and
+`scripts/checks/check-tz-invariance.py` 448 passed identical under five host zones — the
+new assertions are literals, so a regression to host-local formatting reddens in the
+zones that are not `+07:00`. Commit eb7e866a4.
+
+**Follow-ups.** The same device/UTC-day stamping is still present in two sibling exports,
+not fixed here: `ui/src/features/reports/InventoryReportScreen.tsx:109` (filename) and
+`:114` (the printed report's `date`), and
+`ui/src/features/reports/SalesReportScreen.tsx:326` (`printedAt` on every printed sales
+report sheet). Each needs the store zone threaded the way the EOD screen already had it;
+the helpers now exist, so those are mechanical. `AuditLogScreen.tsx:305,352` stamp CSV
+FILENAMES only, which is cosmetic by comparison.
+

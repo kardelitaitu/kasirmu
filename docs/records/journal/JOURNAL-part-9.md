@@ -10782,3 +10782,41 @@ not introduced here. (2) The tablet panel's `View Vendor Bills` button is still
 redundant behind round 51's withdrawal notice. (3) The CSS walker checks parenthesis
 balance only.
 
+## 2026-12-24 — job: the end-of-day report dated itself on three different calendars
+
+**Problem:** `EOD-REPORT-DAY-THREE-CALENDARS-01`. The EOD screen names one trading day
+and named it three ways at once: the on-screen header (`EodReportScreen.tsx:591-595`) and
+the printed sheet (`:318`) used `toLocaleDateString(numLocale, …)` — the DEVICE's zone;
+the CSV's `Date` row (`:436`) and filename (`:482`) used
+`lastRefresh.toISOString().slice(0, 10)` — the UTC day; and the cash-reconciliation
+section inside that same CSV (`:471`) was already on `closedShiftsOnStoreDay(…, storeTz)`
+— the STORE's day. Measured: a `+07:00` store exporting at 01:00 local produced
+`end-of-day-2026-12-24.csv` whose date row said the 24th while its drawer totals belonged
+to the 25th; a tablet in a `-05:00` store set to UTC printed "Friday, December 25, 2026"
+over the 24th's takings. The date is how a merchant files the sheet he hands his
+accountant, so this is the C5 failure the screen's own comment cites — "the header and the
+body of one sheet describing two days" — still live in the export path.
+
+**Solution:** Two pure helpers in `eodReportRows.ts`, where `closedShiftsOnStoreDay`
+already owned this arithmetic: `storeDayOf(instant, storeTz)` and
+`formatStoreDay(isoDay, locale)`, the latter formatting a UTC-midnight instant with
+`timeZone: 'UTC'` so the weekday/month belong to the store day and do not slip a day in
+any western zone. Header, print header, CSV row and filename all route through them.
+
+**Commits:** eb7e866a4 — `fix(sales): date the end-of-day sheet by the store's day, not
+the device's or UTC's` (screen + rows module + test, +126/-8).
+
+**Test counts:** red first, 3 failed / 42 skipped of 45 with the store zone pinned and the
+clock faked at 2026-12-24T18:00Z (`+07:00`) and 2026-12-25T02:00Z (`-05:00`); after the
+fix 45 passed. `npm run typecheck` clean, eslint clean, `verify-scoped-reads.py` clean for
+desktop, `check-tz-invariance.py` 448 passed identical under five host zones (up from 445
+— the three new assertions are literals, so a host-zone regression reddens outside
+`+07:00`).
+
+**Remaining risks / follow-ups:** the same stamping survives in
+`InventoryReportScreen.tsx:109` (filename) and `:114` (printed `date`) and
+`SalesReportScreen.tsx:326` (`printedAt` on printed sales sheets); the helpers now exist,
+so those are mechanical and are recorded in the register entry. `AuditLogScreen.tsx:305,352`
+stamp filenames only. Also worth noting for the next unit: both remaining screens would
+need `useStoreTimezone` threaded in, which is a slightly larger change than this one was.
+
