@@ -522,8 +522,9 @@ impl Store<'_> {
     /// uniform: this crate's own writers stamp milliseconds + `Z`, the tablet shell
     /// stamps nanoseconds + `+00:00` (`to_rfc3339()`), and a row this method applied
     /// keeps whatever the peer sent. The comparison therefore parses both instants
-    /// ([`Self::remote_is_newer`]); text order would refuse a later sub-second
-    /// transition against a whole-second row and accept an earlier `+07:00` one.
+    /// (`remote_is_newer`, private below); text order would refuse a later
+    /// sub-second transition against a whole-second row and accept an earlier
+    /// `+07:00` one.
     /// The transition is applied only when it is strictly newer than the local
     /// `updated_at`, so a replayed or delayed LAN line cannot roll the floor plan
     /// backwards; `Ok(None)` means "nothing to apply". A table this terminal has never seen
