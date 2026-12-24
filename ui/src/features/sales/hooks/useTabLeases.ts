@@ -49,6 +49,12 @@ function wireLeaseKey(wire: { table_id: string; held_cart_id?: string | null }):
 
 // Local in-memory registry shared across components in the same window
 let memoryLeases: Record<string, TabLease> = {};
+// Lease keys this window claimed itself. The LAN bridge echoes our own claim
+// back as `tables:lock-acquired` carrying the registered terminal row id (or
+// the "local-terminal" fallback) — not the hostname the hook calls
+// `currentTerminalId` — so the id comparison alone would flag our own echo as
+// a foreign conflict.
+let ownHeldKeys = new Set<string>();
 // Remembers which lease key a table id maps to so a release (which carries
 // only `table_id` when no held cart is published) removes the right entry.
 let tableLeaseKeys: Record<string, string> = {};
@@ -62,6 +68,7 @@ function notifyListeners() {
 export function resetMemoryLeasesForTest() {
   memoryLeases = {};
   tableLeaseKeys = {};
+  ownHeldKeys = new Set();
   notifyListeners();
 }
 
@@ -159,7 +166,8 @@ export function useTabLeases() {
       const wire = event.payload;
       if (!wire || !wire.table_id) return;
       // Our own claim echoes back over the LAN bridge; remember it locally but
-      // never surface it as a conflict (`getConflict` ignores our terminal).
+      // never surface it as a conflict (`getConflict` ignores keys this window
+      // holds and our terminal id).
       const key = wireLeaseKey(wire);
       const acquiredMs = wire.acquired_at ? Date.parse(wire.acquired_at) : Date.now();
       const ttl = wire.lease_ttl_ms ?? TAB_LEASE_DURATION_MS;
@@ -191,10 +199,14 @@ export function useTabLeases() {
       const mapped = tableLeaseKeys[wire.table_id];
       if (mapped) {
         delete memoryLeases[mapped];
+        ownHeldKeys.delete(mapped);
         delete tableLeaseKeys[wire.table_id];
       }
-      delete memoryLeases[wireLeaseKey(wire)];
-      delete memoryLeases[wire.table_id];
+      const keys = [wireLeaseKey(wire), wire.table_id];
+      for (const k of keys) {
+        delete memoryLeases[k];
+        ownHeldKeys.delete(k);
+      }
       notifyListeners();
     })
       .then((fn) => {
@@ -249,6 +261,7 @@ export function useTabLeases() {
         expiresAt: now + TAB_LEASE_DURATION_MS,
       };
       memoryLeases[tabId] = lease;
+      ownHeldKeys.add(tabId);
       notifyListeners();
       // The Rust bridge is the cross-terminal transport: it records the lease
       // and publishes `table.lock_acquired` to every LAN peer. The in-window
@@ -269,6 +282,7 @@ export function useTabLeases() {
     async (tabId: string) => {
       if (!tabId) return;
       delete memoryLeases[tabId];
+      ownHeldKeys.delete(tabId);
       notifyListeners();
       if (isTauriWebview()) {
         try {
@@ -295,6 +309,7 @@ export function useTabLeases() {
       const lease = leases[tabId];
       if (!lease) return null;
       if (lease.expiresAt <= Date.now()) return null;
+      if (ownHeldKeys.has(tabId)) return null;
       if (lease.terminalId === currentTerminalId) return null;
       return lease;
     },
