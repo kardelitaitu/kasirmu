@@ -23,6 +23,7 @@ import { listStaffScoped, type StaffMemberDto } from '@/api/staff';
 import { getSaleLineMarginsScoped, type SaleLineMarginDto } from '@/api/reports';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { formatMoney } from '@/types/domain';
+import { buildCsv } from '@/features/reports/csv';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import { Badge } from '@/components/Badge';
@@ -1049,9 +1050,13 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
           ]);
         }
       }
-      const bom = '\uFEFF';
-      const csv = [headers.join(','), ...rows.map((r) => r.map((c) => `"${c}"`).join(','))].join('\n');
-      const blob = new Blob([bom + csv], { type: 'text/csv;charset=utf-8;' });
+      // Delegate to the shared RFC 4180 escaper. The private copy wrapped each cell in
+      // quotes but never DOUBLED a quote inside it, so a product named 'Monitor 24" FHD'
+      // closed its cell early and shifted every later column of that row; it also let a
+      // leading '=' through to be evaluated as a formula (OWASP CSV injection). buildCsv
+      // owns the UTF-8 BOM too, which this screen used to prepend by hand.
+      const csv = buildCsv(headers, rows);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;

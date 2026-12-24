@@ -142,6 +142,33 @@ const sampleDetail = {
   ],
 };
 
+/** Minimal RFC 4180 reader: honours quoted fields and doubled quotes. */
+function parseCsvRows(csv: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < csv.length; i++) {
+    const ch = csv[i]!;
+    if (quoted) {
+      if (ch === '"') {
+        if (csv[i + 1] === '"') { cell += '"'; i++; } else { quoted = false; }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+    if (ch === '"') { quoted = true; continue; }
+    if (ch === ',') { row.push(cell); cell = ''; continue; }
+    if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; continue; }
+    if (ch === '\r') continue;
+    cell += ch;
+  }
+  row.push(cell);
+  rows.push(row);
+  return rows;
+}
+
 describe('SalesHistoryScreen', () => {
   beforeEach(() => {
     mockListStaff.mockResolvedValue(sampleStaff);
@@ -357,15 +384,69 @@ describe('SalesHistoryScreen', () => {
       reader.onerror = () => reject(reader.error);
       reader.readAsText(blob);
     });
-    // New per-line headers (header line is unquoted, data cells are quoted)
+    // Per-line headers, escaped by the shared RFC 4180 rules: a cell with nothing to
+    // escape is NOT quoted, so the header line stays plain.
     expect(text).toContain('Cashier,SKU,Product,Qty,Unit Price,Unit Cost,Line Margin,Margin %');
-    // Per-line row: sale context + cost/margin (HPP 15000 IDR, margin 40%)
-    expect(text).toContain('"SKU-001"');
-    expect(text).toContain('"Widget"');
-    expect(text).toContain('"Rp 25.000"');
-    expect(text).toContain('"Rp 15.000"');
-    expect(text).toContain('"Rp 20.000"');
-    expect(text).toContain('"40.0%"');
+    // Per-line row: sale context + cost/margin (HPP 15000 IDR, margin 40%). None of
+    // these contain a comma or a quote, so none of them is quoted either — the only
+    // quoted cell is the locale-formatted date.
+    expect(text).toContain(',Alice,SKU-001,Widget,2,Rp 25.000,Rp 15.000,Rp 20.000,40.0%');
+    expect(text).toContain('"7/7/2026, 5:00:00 PM"');
+    createUrl.mockRestore();
+    revokeUrl.mockRestore();
+    clickSpy.mockRestore();
+  });
+
+// ── CSV escaping ──────────────────────────────────────────────
+  // The export used to quote every cell by hand (\`\`\`"${c}"\`\`\`) without doubling the
+  // quotes inside it. A product name carrying an inch mark ("Monitor 24\" FHD") and a
+  // cashier whose display name starts with "=" both reached the file verbatim, so one
+  // closed the cell early and shifted every later column of that row, and the other was
+  // evaluated as a formula by Excel / Sheets (OWASP CSV injection). The repo already
+  // has the correct escaper — ui/src/features/reports/csv.ts escapeCsvField, used by
+  // SalesReportScreen with a comment naming exactly this class.
+  it('escapes quotes and formula characters so one name cannot shift a CSV row', async () => {
+    const user = userEvent.setup();
+    mockListStaff.mockResolvedValue([
+      { id: 'user-1', display_name: '=HYPERLINK("http://x","click")' },
+    ]);
+    mockListSalesScoped.mockResolvedValue({ sales: [sampleSales[0]!], salesHistoryCapped: false });
+    mockGetSaleLineMargins.mockResolvedValue([
+      {
+        sale_line_id: 'line-1', sku: 'MON-24', name: 'Monitor 24" FHD', qty: 1,
+        unit_price_minor: 50000, line_total_minor: 50000,
+        unit_cost_minor: 40000, margin_minor: 10000, margin_percent: 20,
+      },
+    ]);
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fake');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('Export CSV')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Export CSV' }));
+    await waitFor(() => expect(clickSpy).toHaveBeenCalled());
+    const blob = createUrl.mock.calls[0]![0] as Blob;
+    const text = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+
+    // The inch mark is DOUBLED inside the quoted cell, not left to close it.
+    expect(text).toContain('"Monitor 24"" FHD"');
+    expect(text).not.toContain('"Monitor 24" FHD"');
+    // The cashier's leading "=" is neutralised so a spreadsheet treats it as text.
+    expect(text).toContain("'=HYPERLINK(");
+    // And the row still has exactly as many cells as the header line: parse it the
+    // way a reader does, honouring quoted fields.
+    const rows = parseCsvRows(text.replace(/^\uFEFF/, ''));
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toHaveLength(rows[0]!.length);
+    expect(rows[1]![rows[0]!.indexOf('Product')]).toBe('Monitor 24" FHD');
+    // The parser sees the neutralising single quote, i.e. the spreadsheet will read
+    // this cell as text rather than as a formula.
+    expect(rows[1]![rows[0]!.indexOf('Cashier')]).toBe('\'=HYPERLINK("http://x","click")');
     createUrl.mockRestore();
     revokeUrl.mockRestore();
     clickSpy.mockRestore();
