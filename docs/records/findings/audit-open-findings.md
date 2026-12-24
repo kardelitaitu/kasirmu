@@ -12856,12 +12856,22 @@ with NO currency predicate — a customer holding a USD receivable is reported a
 added, off by ~16,000x per USD row. The DTO carries a single `MoneyDto`, so the fix is a shape change
 (per-currency totals) like the AR ageing bucket fix.
 
-### `CURRENCY-DOORS-WITHOUT-A-SESSION-01` — OPEN (medium)
+### `CURRENCY-DOORS-WITHOUT-A-SESSION-01` — FIXED `6ec8b8d38` (stale heading corrected 2026-12-24)
 
 `currency.rs:96-101` (`set_default_currency`), `:206-226` and `:229-234` (`create/delete_exchange_rate`)
 validate arguments but take no session token and check no permission, unlike their `_scoped` twins which
 require `SETTINGS_EDIT` — and both globals are registered in `apps/desktop-tauri/src/app_builder.rs:132,136-137`,
-so the unprotected door is live. Exchange rates feed every `base_total_minor` conversion.
+so the unprotected door was live. Exchange rates feed every `base_total_minor` conversion.
+
+**Corrected 2026-12-24.** The door was retired by `6ec8b8d38` (`fix(security): retire the unscoped currency
+setter and require a session`): `apps/desktop-tauri/src/app_builder.rs:124-140` and
+`apps/mobile-tauri/src/app_builder.rs:129-140` register only the `_scoped` pair for each of the three
+writes, and `apps/desktop-tauri/src/commands/currencies.rs:8-13` carries the retirement note citing this
+finding. Two residuals, neither a live door: the unscoped `create_exchange_rate` / `delete_exchange_rate`
+fns still exist in `apps/desktop-tauri/src/commands/exchange_rates.rs` but are registered nowhere, and
+`verify-ipc-parity.py` already names `exchange_rates::create_exchange_rate` as an "unreachable and uncalled
+deletion candidate"; the old `currency.rs` path in this heading no longer exists (the file is
+`commands/currencies.rs`).
 
 
 ## `CLI-SALE-STATUS-SPELLINGS-01` — one sale state had three spellings, and the printed one was refused back (FIXED)

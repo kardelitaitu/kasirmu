@@ -12622,3 +12622,23 @@ the scoped suite above is this round's narrower proof).
 **Test counts:** 2 new cases in `PosScreen.integration.test.tsx` (exclusive tax included, inclusive tax not double-charged); 87 in that file, 161 across the six PosScreen suites; `tsc`, `eslint`, scoped-reads (desktop and tablet) and bundle parity clean.
 
 **Remaining risks / follow-ups:** a cart restored from the draft on mount can leave the display blank because display detection resolves after the restore and the show effect's deps do not change again (measured: zero pushes); retail POS never mounts the display hook; the second display line remains an item count.
+
+## Round 221 — a stale OPEN heading hid a door that was already retired (2026-12-24)
+
+**`CURRENCY-DOORS-WITHOUT-A-SESSION-01` was still headed OPEN** while its fix had landed on
+2026-12-24 in `6ec8b8d38` (`fix(security): retire the unscoped currency setter and require a session`).
+Checked the tree, not the heading: both shells register only the `_scoped` writes
+(`apps/desktop-tauri/src/app_builder.rs:124-140`, `apps/mobile-tauri/src/app_builder.rs:129-140`), and
+`apps/desktop-tauri/src/commands/currencies.rs:8-13` already explains the retirement and cites this
+finding. Heading rewritten to FIXED with the commit and a dated correction.
+
+**Residuals recorded, not repaired.** The unscoped `create_exchange_rate` / `delete_exchange_rate`
+fns survive in `apps/desktop-tauri/src/commands/exchange_rates.rs` but are registered nowhere —
+`verify-ipc-parity.py` already lists `exchange_rates::create_exchange_rate` as "unreachable and
+uncalled (deletion candidate)". Deleting them is a separate, safe cleanup; the door is shut either
+way because Tauri exposes only `generate_handler!` entries.
+
+**Lesson.** A register entry is a claim with a date, and this one decayed silently: the fix commit's
+own retirement comment cites the finding, so both halves were in the tree while the ledger said OPEN.
+Sweeping the OPEN headings against the code is cheap; trusting the heading is how a closed item keeps
+consuming attention.
