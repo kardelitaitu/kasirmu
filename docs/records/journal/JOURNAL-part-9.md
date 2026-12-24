@@ -10176,3 +10176,27 @@ and the failure names the extra command.
 Six more HAL findings from the same audit are recorded in the register with their file:line
 and impact, deliberately unfixed in this round — the USB short-write and the TCP
 partial-retry-duplicates are the next two in value.
+
+### 2026-12-24 — round 145: main was clippy-red, and nobody's local gate says so
+
+THE PROBE. `cargo check -p kasirmu-app --all-targets` was clean (the desktop shell builds), which is the
+one thing no test covers — the nextest run excludes `kasirmu-app`. So I graded it the way CI does and
+`kasirmu-lan` answered with THREE lints: an unused `AsyncBufReadExt` import (`lib.rs:142`), a
+`handle_peer` that had grown a tenth argument (`peer.rs:144`), and an undocumented
+`CrdtDeltaBroadcast` (`crdt_sync.rs:40`). All three were committed state — the crate was clean in
+`git status`.
+
+WHY IT MATTERS. `dev-ci.yml#cargo-clippy` runs `--workspace --all-targets -- -D warnings`, so main's
+clippy job was failing. Nothing local would have said so: `.githooks/pre-push` runs
+`cargo check --workspace` and a diff-scoped rustfmt, and neither lints. The lane that added the tenth
+parameter needed one `-- -D warnings` run of its own crate.
+
+THE FIX (`ae436f591`). Dropped the import; documented the struct; allowed `too_many_arguments` on
+`handle_peer` with the reason in its doc comment rather than a bare `#[allow]` — ten parameters, and
+every one of them is a value the accept loop already holds, so a struct would relocate the same data
+behind a name nobody reuses. The bridge crate already carries that allow in five places.
+
+VERIFIED: `-p kasirmu-lan -- -D warnings` clean; then the CI-shaped run
+`cargo clippy --workspace --all-targets -- -D warnings` → exit 0 with ZERO errors (that run is the
+evidence the gate is green now); `cargo test -p kasirmu-lan` → 2 passed; fmt clean; comment-citations 0
+findings; cite-lines no graded drift.
