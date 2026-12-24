@@ -11783,6 +11783,19 @@ untouched by this repair; the gate's current `+90` overrun predates it and belon
 sessions' commits. Core lib **3877** passing, including the new
 `top_products_does_not_multiply_a_line_whose_sku_exists_in_two_tenants` (units **4** before, 2 after).
 
+**Pin 2026-12-24 (round 177):** the reports family's two functions were pinned by tests when they
+were repaired; the SHIFT sites were not, so nothing would have noticed the deterministic subquery
+being simplified back to `p.sku = sl.sku`. `get_shift_report_does_not_double_count_a_line_whose_sku_exists_twice`
+(`crates/kasirmu-core/src/db/shifts_tests.rs`) is that pin: two product rows share SKU `DUP` under two
+tenants (cost 400 and 900), the sale line predates `sale_lines.product_id`, and the close must count
+ONE row's cost (800 for qty 2). Mutation check: restoring the bare `p.sku = sl.sku` join turns COGS
+**2600** and the pin fails, which is the size of the double count it guards.
+
+**Attribution limit, not a defect:** the fallback cannot pick the *correct* tenant's row because
+`sales` has no `tenant_id` column — `MIN(p2.id)` is the most a repair can do without a schema change,
+and it is what the seven sites use. A store database spanning tenants would need that column before
+attribution could be per-tenant; recorded as schema-gated rather than open.
+
 ## Menu-engineering residuals from the round-123 audit — three OPEN, each needing a display decision
 
 Found by subagent `reporting-auditor` and confirmed against source. None is a local math bug; each

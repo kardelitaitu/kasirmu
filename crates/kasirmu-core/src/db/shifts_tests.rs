@@ -1248,3 +1248,39 @@ fn close_shift_records_count_and_variance_in_the_audit_chain() {
     );
     assert!(details.contains("till 2"), "got {details}");
 }
+
+/// A store database can hold products of two tenants, and `products` is unique
+/// on `(tenant_id, sku)` -- so one SKU can have two rows. A legacy sale line
+/// (written before `sale_lines.product_id` existed) has no product id to join
+/// on, and the COGS fallback must therefore pick ONE deterministic row. Before
+/// the deterministic `MIN(p2.id)` subquery the join matched BOTH rows and the
+/// shift's COGS was counted twice (the same defect shape the reports family
+/// fixed, pinned here for the shift report).
+#[test]
+fn get_shift_report_does_not_double_count_a_line_whose_sku_exists_twice() {
+    let conn = fresh();
+    seed_user(&conn);
+    let s = store(&conn);
+
+    let shift = s.open_shift("user-1", None, 200).unwrap();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    conn.execute_batch(&format!(
+        "INSERT INTO products (id, sku, name, price_minor, currency, cost_minor, tenant_id, created_at, updated_at) VALUES
+         ('a-dup', 'DUP', 'Dup A', 500, 'USD', 400, 'tenant-a', '{now}', '{now}'),
+         ('z-dup', 'DUP', 'Dup B', 500, 'USD', 900, 'tenant-b', '{now}', '{now}');
+         INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency, line_count, created_at, updated_at) VALUES
+         ('sale-dup', 'user-1', 'completed', 1000, 'cash', 'USD', 1, '{now}', '{now}');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES
+         ('sl-dup', 'sale-dup', 'DUP', 2, 500, 1000, 'USD', 1);"
+    ))
+    .unwrap();
+
+    s.close_shift(&shift.id, 800, None).unwrap();
+    let report = s.get_shift_report(&shift.id).unwrap();
+
+    // ONE row's cost, never both: 400 x 2 = 800 (the a-dup row wins by id).
+    // A double-matching join would have summed 400 + 900 = 1300 per unit.
+    assert_eq!(report.cogs_minor, 800);
+    assert_eq!(report.gross_profit_minor, 200);
+}
