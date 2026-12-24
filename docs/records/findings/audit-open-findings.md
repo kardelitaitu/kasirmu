@@ -16521,6 +16521,31 @@ asserted the store's `5:00:00 PM` at a pinned 10:00Z and got `10:00:00 AM`, and 
 registered in scripts/checks/check-tz-invariance.py, and the census is **PASS: identical result under 5
 host zones -> 667 passed, 0 failed**.
 
+## HEAD-BUILT-UNBUILDABLE-KDS-TESTS-01 — HEAD declared a tests module whose file was only staged (FIXED 2026-12-24 round 242, this session)
+
+**Defect.** A lane committed `crates/kasirmu-core/src/db/kds_lines.rs` with the wired sibling module
+(`#[cfg(test)] #[path = "kds_lines_tests.rs"] mod tests;`) while `kds_lines_tests.rs` was **in the shared
+index but not in the commit** (its `git status` read `AM`). At HEAD, anything that builds core tests
+therefore died with `couldn't read …/kds_lines_tests.rs: No such file or directory`, and the pre-commit
+step 9 compiles only the crates a commit STAGES — so the staging that produced this red had the file in
+its own set and still left it out of the commit.
+
+**How it was found.** A **pristine detached worktree** at HEAD (`git worktree add --detach /tmp/kasirmu-verify
+HEAD`) was run through `bash scripts/check.sh` to certify the sequence away from lane churn. It stopped at
+step 10 with, among the rustfmt diffs, `error: couldn't read … kds_lines_tests.rs`. That is the one signal
+the shared checkout's dirty tree cannot show: the file existed on disk, so every local build passed.
+
+**Fix.** Landed the already-staged file in a one-line new-file chain:
+`git add -- crates/kasirmu-core/src/db/kds_lines_tests.rs && git commit -m "test(core): land the kds-line
+tests HEAD already declares" -- …`. `cargo check -p kasirmu-core --tests` then finished clean in the
+worktree.
+
+**Residual, lane-owned, still red at this HEAD's step 10/11** (all four files dirty in the lane's working
+copy, so not swept into a commit by this session): `apps/desktop-tauri/src/setup_lan.rs` (committed
+unformatted); `kds_orders.rs:707` and `kds_lines.rs:479` (`redundant_guards` — a `Validation { field, .. }
+if field == "status"` that is just a literal pattern); `sales_tax_tests.rs:47/:60` (`Currency` clone,
+`"".to_string()`). The worktree build proved each has a one-token fix; they wait on the lane's own commit.
+
 ## TERMINAL-HEARTBEAT-DEVICE-CLOCK-01 — the terminals table read heartbeats on the host clock (FIXED 2026-12-24 round 99, this session)
 
 **Defect.** `TerminalManagementScreen.formatDate` rendered `lastSeenAt` and `createdAt` with a bare
