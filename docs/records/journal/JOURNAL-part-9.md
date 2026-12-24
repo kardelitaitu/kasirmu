@@ -9334,3 +9334,31 @@ write-transaction baseline renamed the two `locations.rs` doors the currency par
 State at the end of the round: steps 1-114 PASS in a full run; 115 is red on foreign WIP; 153, 156,
 208 and 219-246 were each re-run green after their repairs. The acceptance cannot close while ~3
 commits per 5 minutes land with dirty buffers — the churn is the blocker, not a defect.
+
+## 2026-12-24 — the sales screen's own preview had both gaps
+
+The two earlier preview fixes covered the stored-cart door. The one the sales
+screen calls before a cart exists (`preview_promoted_total_from_lines_scoped`,
+wired at ui/src/api/sales.ts:372) builds an in-memory cart and skipped the plugin
+the same way: an 800 basket with a 10% plugin discount previewed at 800, and a
+1000 basket the plugin's own limit refuses previewed happily.
+
+Both doors now call one `apply_plugin_gates_to_cart`. The plugin percent replaces
+the caller's discount_percent, matching cart.set_discount on the persisted cart.
+
+### 2026-12-24 — misattribution: one foreign test rode into a lint commit (kept, not reverted)
+
+`08c4d5aeb chore(lint): drop the copy clone on the cart id in the pos tests` was meant to be one
+line of my edit in `crates/kasirmu-bridge/src/pos_tests.rs`. It is `1 file changed, 69 insertions(+),
+1 deletion(-)`, because the file's owner was mid-write: a `git status --porcelain -- <path>` issued
+between their save and their commit returned empty, and the pathspec commit then took the working
+tree copy — which included their new
+`lines_preview_charges_the_plugin_discount_and_honours_validation` (the from-lines twin of
+PREVIEW-SKIPS-PLUGIN-DISCOUNT-01, with a Lua `validate_order` house-limit plugin).
+
+The test is not damaged: it passes (`1 passed, 1669 filtered`). It is not reverted: `--amend` and
+`git revert` both rewrite an object the other lane may already be building on, and the shared-index
+rule forbids the first outright. Their work is preserved in that commit; this record is the
+attribution correction. The guard for next time is cheap and I should have used it: after every
+pathspec commit, read the `insertions(+)/deletions(-)` line — a diff far larger than my own edit is
+someone else's buffer, and the fix is to stop, not to explain it afterwards.
