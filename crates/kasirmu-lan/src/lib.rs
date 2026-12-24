@@ -139,7 +139,7 @@ use std::sync::Arc;
 use foundation::contracts::{EventHandler, HandlerType, ModuleResult};
 use kasirmu_core::events::{CourseFired, SaleCompleted};
 use serde::Deserialize;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 

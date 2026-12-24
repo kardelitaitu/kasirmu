@@ -141,6 +141,11 @@ pub(crate) fn is_uplink_line(line: &str) -> bool {
         || line.starts_with(crate::crdt_sync::CRDT_EVENT_TAG_PREFIX)
 }
 
+/// One accepted peer, from handshake through teardown.
+///
+/// Ten parameters, all of them values the accept loop already holds: bundling them into a
+/// struct would move the same data behind a name nobody reuses, so the lint is allowed here.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_peer(
     stream: TcpStream,
     peer_addr: String,

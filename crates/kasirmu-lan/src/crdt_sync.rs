@@ -36,6 +36,11 @@ pub fn delta_belongs_to_store(store_tenant: Option<&str>, batch_tenant: Option<&
     }
 }
 
+/// A batch of queued CRDT mutations broadcast to every peer on the LAN.
+///
+/// The receiving terminal replays `batch` through its own queue; `origin_terminal_id` and
+/// `occurred_at` exist so a peer can recognise a broadcast it authored and order
+/// concurrent batches, not for storage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CrdtDeltaBroadcast {
     /// The batch of queued mutations to replicate across peers.
