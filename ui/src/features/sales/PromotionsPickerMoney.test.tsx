@@ -14,6 +14,9 @@ import PromotionsModal from '@/features/sales/PromotionsModal';
 import type { Promotion } from '@/api/promotions';
 
 const SHAPES: Record<string, string> = {
+  'pos-promotions-title': 'Promotions',
+  'pos-promotions-toggle-aria': 'Toggle promotion { $name }',
+  'pos-promotions-unavailable-aria': 'Promotion { $name } is not applicable',
   'pos-promotions-value-percent': '{ $value }% off',
   'pos-promotions-value-fixed': '{ $value } off',
   'pos-promotions-value-bxgy': 'Buy X get Y',
