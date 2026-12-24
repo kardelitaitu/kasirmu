@@ -13530,3 +13530,27 @@ updated.
 **Test counts:** 3 new cases (red first, each failing with the missing Receive button or the missing Received (Partial) filter); 52 across the stock-transfer and API contract suites; 353 across the warehouse console, warehouseShellSplit, screenExtraction and i18nBundle suites; typecheck, eslint, bundle parity, hardcoded-copy budget and verify-scoped-reads all clean.
 
 **Remaining risks / follow-ups:** the warehouse console still lists only in_transit and its scan session sends the full line quantity, so widening that list needs a remaining-quantity field first; a fully received line inside a partial transfer still shows an editable 0 rather than a read-only row.
+
+## Round 242 — a pristine worktree proved HEAD unbuildable, and one commit fixed it (2026-12-24)
+
+The single continuous run kept tripping on lane churn, so this round tried the other honest route: a
+**detached worktree at HEAD** (`git worktree add --detach /tmp/kasirmu-verify HEAD`) — a tree no lane
+writes to, exactly what "the quiet tree" was supposed to be. It found, at once, what the shared checkout
+can never show:
+
+- **HEAD was unbuildable.** `kds_lines.rs` was committed with the wired sibling module
+  (`#[path = "kds_lines_tests.rs"] mod tests;`) while `kds_lines_tests.rs` sat in the shared INDEX but not
+  in the commit (`AM`). Every local build passed because the file existed on disk; the worktree's step 10
+  died on `couldn't read …/kds_lines_tests.rs: No such file or directory`. Fixed by landing the already
+  staged file in the §7.3 one-line new-file chain; `cargo check -p kasirmu-core --tests` then clean.
+- **Four committed clippy/format reds**, all in files the lane still has dirty (so not swept by me):
+  `setup_lan.rs` unformatted; `kds_orders.rs:707` and `kds_lines.rs:479` `redundant_guards`
+  (`Validation { field, .. } if field == "status"` is just a literal pattern); `sales_tax_tests.rs:47/:60`
+  (`Currency` clone, `"".to_string()`). The worktree build proved each fix is one token.
+
+The worktree is now parked at HEAD and kept for the next attempt: refresh with `git checkout --detach
+$(git -C … rev-parse HEAD)` and re-run `check.sh` — when the lane's files land formatted, this is the
+tree that can certify 1–246 without waiting on anyone's write.
+
+**Also**: the seed guard's new lines (`seed_demo.rs` +27 in the `pilot-merchant-onboarding.md` cites)
+were re-anchored :500/:502 → :527/:529; the citation walk is back to 0 drifted / 0 symbol-gone.
