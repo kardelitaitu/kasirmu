@@ -11602,3 +11602,25 @@ no promotions by design (there is no way to choose one); a future kiosk-side pro
 must pass its ids to the preview or the two surfaces will disagree in the other direction. The
 payable is priced per cart mutation — one IPC round trip per tap, acceptable at kiosk pace.
 
+## Round 175 — the certification row marked, and ADR-74 for the reprint (2026-12-24)
+
+**Goal.** Close the plan's matrix row on the strength of round 174's six-band run, then turn the
+second "needs a ruling" finding into a decision memo that fits the freeze.
+
+**Plan.** The "Full local matrix" row now reads *green as a complete sequence, steps 1–246
+(2026-12-24, six CHECK_FROM bands, last 211–246 exit 0); certified*. The old "one continuous run still
+owed" wording is gone from the row; the note keeps the honest churn evidence.
+
+**ADR-74 (`docs/decisions/2026-12-24-adr74-reprint-prints-the-tenders-it-recorded.md`, PROPOSED).**
+`REPRINT-FABRICATES-TENDER-01`: a split sale reprints as `CASH <total>` — a tender the customer never
+made — and a `pay_later` reprint shows no receivable block. D1 a reprint never fabricates a tender;
+D2 the freeze-window interim is paper-only (REPRINT stamp + one localized "tenders unavailable" line;
+single-tender sales keep their honest one row); D3 post-freeze read-only `SaleDetail.payments` from
+`list_payments_for_sale` plus the open balance, one shared argument builder for all three call sites
+(`SalesHistoryScreen.tsx:668-700`, `RestaurantReceiptsScreen.tsx:916`, `TableManagementScreen.tsx:713`);
+D4 parity pin (split + pay_later reprints equal the recorded rows; no row equals the total unless one
+tender). Options B (hide Reprint) and C (leave as-is) rejected with reasons. Index row added (68 rows,
+0 unlisted); check-dead-refs 0 unresolved.
+
+**Why a memo instead of a fix.** The data is reachable but no IPC surface exposes it; the freeze
+forbids the read path, and the honest copy is a product decision the lane should not make alone.
