@@ -188,6 +188,21 @@ the memo beside it was written so the call costs one reading, not an archaeology
 > than against eleven documents. The three that block nothing else (ratchet pause, cloud day, corrupt
 > row) can be ruled in one sentence each.
 
+### 3.6a Confirmed UI-money defects handed to the UI lane (verified at HEAD 2026-12-24)
+
+These are not decisions — each is a defect an independent read confirmed against the tree, and the UI
+lane owns the fix. Listed here so the window's ledger does not depend on one journal entry.
+
+| Defect | Evidence at HEAD | Why it matters |
+|---|---|---|
+| Charge currency with no configured rate converts as identity | `useMultiCurrency.ts:186-196` (no row → `latestRate=null`, `rateUnknown=false`), `:212-233` (falls back to the in-memory list, then returns the input unchanged), gate only on `rateUnknown` at `PaymentModal.tsx:1428` | "absent" is not "unknown": a USD charge on an IDR store records the rupiah amount as dollars |
+| Split "Remaining" formats charge minor units with the base currency | `useTenderMath.ts:206-223` computes it from `effectiveTotalInCartCurrency`; `PaymentModal.tsx:2685` passes `currency={total.currency}` and `SplitTenderRows.tsx:268-271` formats with it | a $0.01 remainder reads "Rp 100"; the cashier's keep-tendering cue is off by the exponent |
+| Pay-later warning vanishes when the receivables read fails | `PaymentModal.tsx:411-432` leaves the summary null on rejection; `PayLaterTenderPanel.tsx:67-69` reads `?? 0` | fails OPEN: an over-limit customer looks clean and pay-later stays armed |
+| Printed pay-later outstanding is a base sum labelled with the charge currency | `PaymentModal.tsx:1825-1830` adds `outstandingTotal + total` (both base) and stamps `currency: cartCurrency` | the one debt figure a customer keeps can be 100× off per exponent step |
+
+The first is the highest severity of the four; the last shares the `?? 0` with the third, so the two
+should land together.
+
 ## 4. Explicitly out of scope
 
 Stated so it cannot be smuggled in later:
