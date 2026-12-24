@@ -1604,6 +1604,51 @@ fn product_update_with_omitted_optional_flags_keeps_category_and_barcode() {
     assert_eq!(p.product.barcode, None, "explicit empty clears barcode");
 }
 
+// ── CLI-PRODUCT-UPDATE-CONFLICT-CASE-01: a duplicate barcode on `update`
+//    must fail with the same `Conflict:` wording as `create`.
+
+/// `product create` renders a duplicate as `Conflict: product already exists
+/// (…)`; `update` fell through to the core Display (`conflict: …`). Both verbs
+/// surface the same CoreError::Conflict and a script matching on the message
+/// must see one casing.
+#[test]
+fn product_update_conflict_uses_the_same_casing_as_create() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let usd = Currency::from_str("USD").unwrap();
+    let money = Money {
+        minor_units: 1000,
+        currency: usd,
+    };
+    store
+        .create_product("SKU-1", "Widget", money, None, Some("BC-1"), 0, None)
+        .unwrap();
+    store
+        .create_product("SKU-2", "Gadget", money, None, Some("BC-2"), 0, None)
+        .unwrap();
+
+    let err = run_product_update(
+        &store,
+        "SKU-2",
+        "Gadget",
+        1000,
+        Some("USD"),
+        None,
+        Some("BC-1"),
+        None,
+    )
+    .expect_err("a duplicate barcode must be refused");
+    let msg = err.to_string();
+    assert!(
+        msg.starts_with("Conflict: product already exists"),
+        "update must use the capitalised Conflict wording, got: {msg}"
+    );
+    assert!(
+        !msg.starts_with("conflict:"),
+        "the raw core Display spelling must not leak through update, got: {msg}"
+    );
+}
+
 // ── CLI-PRODUCT-UPDATE-CURRENCY-01: an omitted --currency must not rewrite
 //    the money unit. The category/barcode fix above taught the command layer
 //    that omitted ≠ empty; `--currency` kept a clap `default_value = "USD"`,

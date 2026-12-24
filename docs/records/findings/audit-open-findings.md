@@ -13139,3 +13139,21 @@ are registered OPEN with their lines.
   lib clippy clean; bridge data tests 115 passed. (Bridge all-targets clippy
   still fails on pre-existing `topology_stress_tests.rs` needless_range_loop,
   untouched by this change.)
+
+## 2026-12-24 — product update conflict printed a different casing than create
+
+- **`CLI-PRODUCT-UPDATE-CONFLICT-CASE-01` — FIXED (round 43).** A duplicate
+  barcode (or SKU) on `product update` printed the raw core Display spelling
+  `conflict: product already exists (sku or barcode)`, while `product create`
+  and the other CLI lanes (`category create`, `user create`) print
+  `Conflict: …`. Measured on the binary: `product create SKU1 …` duplicate →
+  `Error: Conflict: product already exists (sku or barcode)`; `product update
+  SKU2 Two 2000 --barcode BC3` where BC3 belongs to another product →
+  `Error: conflict: product already exists (sku or barcode)`. `run_product_update`
+  (`crates/kasirmu-cli/src/commands/product.rs`) mapped only `NotFound` and
+  `Validation` and let `Conflict` fall through to `{e}`; the arm now renders
+  `Conflict: {entity} already exists ({field})`, matching `run_product_create`
+  at the same file's earlier mapping. Pin:
+  `product_update_conflict_uses_the_same_casing_as_create` in
+  `crates/kasirmu-cli/src/commands_tests.rs`. CLI lib 269 passed; clippy clean;
+  binary probe now prints the capitalised wording.

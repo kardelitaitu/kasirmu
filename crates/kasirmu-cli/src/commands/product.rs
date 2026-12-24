@@ -305,6 +305,15 @@ pub(crate) fn run_product_update(
         .map_err(|e| match &e {
             CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
             CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
+            // CLI-PRODUCT-UPDATE-CONFLICT-CASE-01: a duplicate barcode (or SKU)
+            // on `update` fell through to `{e}` and printed the core Display
+            // spelling `conflict: product already exists (…)`, while
+            // `product create` and the other CLI lanes print `Conflict: …`.
+            // Same condition, two casings, depending on which verb a
+            // script happened to call.
+            CoreError::Conflict { entity, field } => {
+                anyhow::anyhow!("Conflict: {entity} already exists ({field})")
+            }
             _ => anyhow::anyhow!("{e}"),
         })?;
 

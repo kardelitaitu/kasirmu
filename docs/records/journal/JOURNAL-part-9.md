@@ -9088,6 +9088,17 @@ of zero. The empty path now counts movement-history pairs; with none it says
 there is nothing to compare, and with some it names how many pairs it checked.
 Two pins in `stock_variance_tests.rs`; CLI lib 267 passed; clippy clean.
 
+## 2026-12-24 — round 43: the same conflict, two casings
+
+`CLI-PRODUCT-UPDATE-CONFLICT-CASE-01`. A duplicate barcode on `kasir product
+update` printed the core Display `conflict: product already exists (…)` while
+`product create` printed `Conflict: …`. Same CoreError::Conflict, two
+casings depending on the verb, so a script matching the message saw only one
+of them. The update mapping in `crates/kasirmu-cli/src/commands/product.rs`
+gained the Conflict arm its create sibling already had. Measured before and
+after on the binary; pin `product_update_conflict_uses_the_same_casing_as_create`
+in `commands_tests.rs`; CLI lib 269 passed; clippy clean.
+
 ### 2026-12-24 — the ratchet, the receipt and a matrix that cannot stay green in a moving tree
 
 Round 135-136 result, measured rather than asserted. The whole workspace nextest suite is GREEN:
