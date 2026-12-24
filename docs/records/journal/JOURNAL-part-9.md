@@ -13877,3 +13877,16 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** 2 new cases (mixed + single), 55 in the file, full suite 865 files / 13485 passed; tz matrix 758 x 5 zones identical; eslint/tsc clean.
 
 **Remaining risks / follow-ups:** the revenue chart's multi-currency semantics remain a tracked follow-up (guarded, not merged); payment-method rows were already per-currency.
+
+
+## 2026-12-25 — job: init-db re-denominating a store that already held data
+
+**Problem:** `init-db`'s already-initialised guard checked only the two markers init-db itself writes (`setup_complete`, `store.name`). A `seed-demo` store with 65 products and 64 IDR sales but no store name passed the guard, printed success, and silently reset `currency.default` to USD and `store.name` to `My Store` — leaving new products priced 100x off the existing IDR catalogue. A migrated-only store with one product was likewise re-seeded.
+
+**Solution:** Before the seeding transaction, `run_init_db` now counts rows in the tables init-db does not own (products, categories, customers, sales, sale_lines, payments, inventory, stock ledgers, tax_rates, tables, suppliers, shifts) and refuses a non-empty store, naming the occupied tables and row counts. Its own four provisioning tables plus migration seed tables are excluded, so a migrated-only or fresh store still seeds.
+
+**Commits:** fix(cli) `refuse init-db on a store that already holds data`.
+
+**Test counts:** CLI --lib 295 passed; clippy and rustfmt clean. Binary probe: seed-demo store exit 1 with currency=IDR and no store name; migrate-only and fresh exit 0; migrate + product create exit 1 naming occupied tables.
+
+**Remaining risks / follow-ups:** the occupied-table list is a fixed list; a future business table would need adding to it. A migrated-only store whose only rows are in settings (e.g. audit rate-limit keys from a product create that was rolled back) still counts as occupied only via the other tables.

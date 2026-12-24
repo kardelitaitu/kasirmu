@@ -23,6 +23,7 @@ import { ClientRouter } from 'astro:transitions';
 import { getAbsoluteLocaleUrl } from 'astro:i18n';
 import { locales } from '../i18n';
 import { fitDocumentTitle } from '../lib/seo';
+import interLatin from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url';
 
 interface Props {
   /** Page title: <title> (unless titleTag overrides), og:title, twitter:title and both image alts. */
@@ -102,6 +103,7 @@ const path = !rawPath || rawPath.replace(/^\/+/, '').startsWith('404') ? '/' : r
   <script is:inline src="/__oz/runtime-config.js" defer></script>
   </>
 )}
+<link rel="preload" href={interLatin} as="font" type="font/woff2" crossorigin />
 <!-- Inter + JetBrains Mono are self-hosted (fontsource, bundled into
      global.css as the 'Inter Variable' / 'JetBrains Mono Variable'
      families) — no third-party font origin, no blocking font CSS. -->

@@ -154,6 +154,7 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
     <div className="space-y-2">
       <button
         type="button"
+        aria-label={`${tier.cta} — ${tier.name}`}
         onClick={() => void handleClick()}
         disabled={loading}
         className={

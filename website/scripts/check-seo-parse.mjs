@@ -6,6 +6,9 @@
  * reading and classification arrive as injected dependencies.
  */
 
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+
 // ── Head parsing ────────────────────────────────────────────────────────────
 export const attr = (tag, name) => tag.match(new RegExp(`${name}="([^"]*)"`))?.[1];
 export const all = (html, re) => [...html.matchAll(re)].map((m) => m[0]);
@@ -128,3 +131,45 @@ export function headerValue(rules, url, name) {
   return rules.filter((rule) => pathMatches(rule.path, url)).flatMap((rule) => rule.headers.filter(([n]) => n === name)).map(([, v]) => v).at(-1);
 }
 
+
+// ── self-test ───────────────────────────────────────────────────────────────
+function selfTest() {
+  const rows = [];
+  const want = (name, got, expected) =>
+    rows.push({ name, ok: JSON.stringify(got) === JSON.stringify(expected), detail: JSON.stringify(got) });
+
+  want('attr reads a quoted value', attr('<meta property="og:title" content="A &amp; B">', 'content'), 'A &amp; B');
+  want('attr on a missing name is undefined', attr('<meta name="x">', 'property'), undefined);
+  want('all keeps whole matches', all('<a id="1"></a><a id="2"></a>', /<a\b[^>]*>/g), ['<a id="1">', '<a id="2">']);
+  want('decode unescapes the four entities', decode('&amp;&lt;&gt;&quot;'), '&<>"');
+  want('collapse flattens runs of whitespace', collapse('  a \n  b\t c '), 'a b c');
+
+  const headers = parseHeadersText(
+    '# a comment\n/\n  X-Frame-Options: DENY\n\n/guide/*\n  Cache-Control: max-age=60',
+  );
+  want('two header rules parsed', headers.map((r) => r.path), ['/', '/guide/*']);
+  want('rule headers lowered', headers[0].headers, [['x-frame-options', 'DENY']]);
+  want('pathMatches honours the star', pathMatches('/guide/*', '/guide/deep/page'), true);
+  want('pathMatches is anchored', pathMatches('/guide/*', '/other/guide/x'), false);
+  want('headerValue takes the last matching rule', headerValue(headers, '/guide/a', 'cache-control'), 'max-age=60');
+  want('headerValue names nothing on a miss', headerValue(headers, '/nope', 'cache-control'), undefined);
+
+  const page = createParsePage({
+    builtUrl: (file) => '/index.html',
+    dirUrl: (url) => url,
+    classify: () => ({ kind: 'home' }),
+    renderedHeadings: () => [],
+    readFileSync: () =>
+      '<html><head><link rel="canonical" href="/"><meta name="description" content="d"></head><body><h1>Hi</h1></body></html>',
+  })('/tmp/fake.html');
+  want('parsePage carries the classified kind', page.rec && page.rec.kind, 'home');
+  want('parsePage exposes the body text', page.body, 'Hi');
+
+  for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
+  const failed = rows.filter((r) => !r.ok).length;
+  console.log(`\ncheck-seo-parse self-test: ${rows.length - failed}/${rows.length} passed`);
+  return failed === 0;
+}
+
+const invokedDirectly = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (invokedDirectly && process.argv.includes('--self-test')) process.exitCode = selfTest() ? 0 : 1;

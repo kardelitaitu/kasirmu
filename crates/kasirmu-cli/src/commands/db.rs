@@ -50,6 +50,55 @@ pub(crate) fn migrate_outcome_line(applied_before: i64, applied_after: i64) -> S
     }
 }
 
+/// Tables that hold merchant/operational data and are NOT written by
+/// `init-db` itself. A store with rows in any of these has been used: it is
+/// past first-run provisioning and `init-db` must not touch it.
+///
+/// Deliberately excludes the four tables init-db owns (`settings`, `roles`,
+/// `currencies`, `users`) — a fresh `init-db` run fills those, and a
+/// pre-existing migrated-only store (all zero rows) must still be seedable.
+/// Also excludes schema/seed tables every migrated store carries populated
+/// (schema_migrations, workspace_*, loyalty_tiers, inventory_locations).
+const INIT_DB_OCCUPIED_TABLES: &[&str] = &[
+    "products",
+    "categories",
+    "customers",
+    "sales",
+    "sale_lines",
+    "payments",
+    "inventory",
+    "stock_movements",
+    "stock_summary",
+    "tax_rates",
+    "tables",
+    "suppliers",
+    "shifts",
+];
+
+/// Tables from [`INIT_DB_OCCUPIED_TABLES`] that hold at least one row.
+///
+/// CLI-INITDB-RESEEDS-DATA-STORE-01. A table absent from this build's schema
+/// is skipped rather than failing the count (older stores may predate some).
+pub(crate) fn init_db_occupied_tables(conn: &Connection) -> Result<Vec<(&'static str, i64)>> {
+    let mut stmt =
+        conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?;
+    let mut occupied = Vec::new();
+    for table in INIT_DB_OCCUPIED_TABLES {
+        let present: i64 = stmt.query_row([table], |row| row.get(0))?;
+        if present == 0 {
+            continue;
+        }
+        let rows: i64 =
+            conn.query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |row| {
+                row.get(0)
+            })?;
+        if rows > 0 {
+            occupied.push((*table, rows));
+        }
+    }
+    Ok(occupied)
+}
+
 /// Apply pending database migrations.
 pub(crate) fn run_migrate(mut conn: Connection) -> Result<()> {
     // CLI-MIGRATE-FOREIGN-FILE-01: `migrate` was the last provisioning lane
@@ -184,6 +233,35 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
             "kasir init-db refuses to re-seed an already initialised store (setup complete = {:?}, store name = {:?}). Re-running would reset store.name to 'My Store', currency.default to 'USD' and the feature preset to the one requested, overwriting the live configuration. Nothing was changed. If you really want a fresh store, point --db at a new path.",
             setup_complete.as_deref().unwrap_or("<unset>"),
             store_name.as_deref()
+        );
+    }
+
+    // CLI-INITDB-RESEEDS-DATA-STORE-01: the guard above only looks at the two
+    // markers init-db itself sets. A store already carrying business data but
+    // neither marker — e.g. a `seed-demo` store (65 products, 184 IDR sales,
+    // currency.default=IDR, no store name, setup_complete unset) — passed the
+    // guard, and `init-db` printed "database initialised successfully" after
+    // silently re-denominating it: currency.default IDR -> USD and
+    // store.name -> 'My Store'. Later CLI-created products and customers read
+    // currency.default, so existing IDR stock was priced 100x off. init-db is a
+    // FIRST-RUN provisioner: refuse any store that already holds rows in the
+    // tables it does not own (it owns settings, currencies, roles and the admin
+    // user only), before the transaction starts.
+    let occupied = init_db_occupied_tables(conn)?;
+    if !occupied.is_empty() {
+        let shown = occupied
+            .iter()
+            .take(6)
+            .map(|(table, rows)| format!("{table}: {rows} row(s)"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = if occupied.len() > 6 {
+            format!(" and {} more table(s)", occupied.len() - 6)
+        } else {
+            String::new()
+        };
+        anyhow::bail!(
+            "kasir init-db refuses to provision a store that already holds data ({shown}{more}). Re-running would reset store.name to 'My Store', currency.default to 'USD' and the feature preset to the one requested, overwriting the live configuration. Nothing was changed. If you really want a fresh store, point --db at a new path."
         );
     }
 

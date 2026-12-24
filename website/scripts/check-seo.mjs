@@ -185,7 +185,7 @@ import {
   headerValue,
   parseHeadersFile,
 } from './check-seo-parse.mjs';
-import { runSeoSelfTest } from './check-seo-self-test.mjs';
+import { runSeoSelfTest } from './seo-self-test.mjs';
 
 // Script-relative, not cwd-relative. It used to be the bare string 'dist', which
 // made every read in this file depend on the working directory: `npm run check:seo`

@@ -47,12 +47,12 @@
     "about": "Kenapa kasir.mu dibangun sebagai aplikasi native: offline sejak awal, akses langsung ke perangkat, dan tetap ringan di perangkat yang sudah Anda miliki.",
     "mediaKit": "Aset merek kasir.mu: cara menulis namanya, logo dan kartu sosial untuk diunduh, warna merek, dan tipografi.",
     "contact": "Hubungi kasir.mu — dukungan, penjualan, dan kanal komunitas, lengkap dengan alamat email masing-masing.",
-    "login": "Masuk ke akun kasir.mu Anda hanya dengan email.",
+    "login": "Masuk ke akun kasir.mu Anda hanya dengan email — tanpa kata sandi. Kelola lisensi, langganan, dan penagihan kasir Anda.",
     "account": "Lisensi, langganan, dan informasi penagihan kasir.mu Anda.",
-    "privacy": "Bagaimana kasir.mu mengumpulkan, menggunakan, dan melindungi data Anda.",
-    "terms": "Ketentuan yang mengatur penggunaan kasir.mu Anda.",
+    "privacy": "Cara kasir.mu mengumpulkan, menggunakan, dan melindungi data Anda: detail akun, penyedia pembayaran, retensi, dan hak Anda sebagai pelanggan.",
+    "terms": "Ketentuan yang mengatur penggunaan kasir.mu Anda: paket, penyedia pembayaran, pengembalian dana, aktivasi lisensi, dan penggunaan layanan kasir.",
     "signup": "Buat akun kasir.mu Anda — buat kata sandi dan verifikasi email.",
-    "pair": "Hubungkan terminal POS tablet ke akun kasir.mu Anda."
+    "pair": "Hubungkan terminal POS tablet ke akun kasir.mu Anda agar bisa bergabung ke toko, menyinkronkan penjualan, dan bekerja offline di kasir."
   },
   "support": {
     "title": "Dukungan",
@@ -171,7 +171,8 @@
     "hubHeading": "Panduan",
     "hubIntro": "Jawaban singkat dan praktis untuk pertanyaan yang biasanya muncul sebelum memilih aplikasi kasir. Tanpa istilah teknis, tanpa promosi — mulai dari masalah yang sedang Anda hadapi.",
     "updated": "Diperbarui",
-    "readGuide": "Baca panduannya"
+    "readGuide": "Baca panduannya",
+    "related": "Panduan terkait"
   },
   "hero": {
     "badge": "Tidak didanai Y Combinator",
@@ -180,7 +181,7 @@
     "ctaPrimary": "Unduh Gratis",
     "ctaSecondary": "Lihat Harga",
     "carousel": {
-    "label": "Tangkapan layar aplikasi kasir.mu",
+      "label": "Tangkapan layar aplikasi kasir.mu",
       "restaurant": "Restoran",
       "retail": "Ritel",
       "kitchen": "Dapur",
@@ -275,7 +276,7 @@
         "highlight": true
       },
       {
-        "feature": "Audit Trail & Fraud Prevention",
+        "feature": "Jejak Audit & Pencegahan Kecurangan",
         "kasirMu": "Full audit logging tamper-evident untuk tiap aksi kasir",
         "others": "Laporan dasar tanpa log aksi sensitif",
         "highlight": false
@@ -349,8 +350,8 @@
         "body": "Unduh paket instalasi sesuai sistem operasi komputer kasir Anda."
       },
       {
-        "title": "Masukkan Kunci Lisensi",
-        "body": "Buka aplikasi dan tempelkan kunci lisensi dari dashboard akun Anda."
+        "title": "Mulai gratis, tanpa pendaftaran",
+        "body": "Paket Gratis tidak butuh akun atau kunci lisensi. Paket berbayar menempelkan kunci lisensi dari dashboard akun."
       },
       {
         "title": "Siap Digunakan Offline",
@@ -358,7 +359,8 @@
       }
     ],
     "trialCallout": "Anda datang dari halaman kafe/restoran — kunci trial Anda membuka trial Pro 14 hari.",
-    "trialCalloutEnterprise": "Referensi — kunci trial Anda membuka trial Pro 30 hari."
+    "trialCalloutEnterprise": "Referensi — kunci trial Anda membuka trial Pro 30 hari.",
+    "notifyMe": "kabari saya"
   },
   "login": {
     "title": "Masuk ke akun Anda",
@@ -446,7 +448,6 @@
     "statusGracePeriod": "Dalam masa tenggang",
     "statusExpired": "Kedaluwarsa",
     "statusRevoked": "Dicabut",
-    "statusPaused": "Ditangguhkan",
     "statusPaused": "Ditangguhkan",
     "renewHint": "Langganan Anda tidak lagi aktif.",
     "renewLink": "Perpanjang di halaman harga",
@@ -903,7 +904,7 @@
         },
         {
           "q": "Bagaimana pembayarannya?",
-          "a": "Pelanggan Indonesia membayar dalam rupiah lewat Midtrans (QRIS, transfer bank, atau e-wallet); negara lain membayar dengan kartu dalam dolar AS lewat Paddle."
+          "a": "Pelanggan Indonesia membayar dalam rupiah lewat Midtrans (QRIS, transfer bank, atau e-wallet). Pembayaran kartu internasional dalam dolar AS segera hadir."
         }
       ],
       "howTitle": "Cara naik paket",

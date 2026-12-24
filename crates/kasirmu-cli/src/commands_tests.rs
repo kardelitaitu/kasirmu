@@ -2511,6 +2511,96 @@ fn init_db_refuses_to_reseed_an_already_initialised_store() {
     );
 }
 
+/// CLI-INITDB-RESEEDS-DATA-STORE-01: the "already initialised" guard only
+/// looked at `setup_complete` and `store.name` — the two markers init-db
+/// itself sets. A store carrying business data but neither marker (measured:
+/// a `seed-demo` store with 65 products, 64 IDR sales, currency.default IDR,
+/// no store name, setup_complete unset) passed the guard and `init-db`
+/// printed "database initialised successfully" after silently re-denominating
+/// it: currency.default IDR -> USD, store.name -> "My Store". Later product
+/// and customer creates read currency.default, pricing new stock 100x off.
+#[test]
+fn init_db_refuses_a_seed_demo_store_and_keeps_its_currency() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-initdb-data-store");
+    let path = dir.path().join("demo.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let seed_args = crate::cli::SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    crate::seed_demo::run_seed_demo(&conn, &seed_args).expect("seed-demo must seed the store");
+    let before_currency = kasirmu_core::Settings::get_default_currency(&conn).unwrap();
+    assert_eq!(
+        before_currency.as_deref(),
+        Some("IDR"),
+        "precondition: the demo store is in IDR"
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get_store_name(&conn).unwrap(),
+        None,
+        "precondition: no store name set (the marker guard alone does not catch it)"
+    );
+
+    let args = InitDbArgs {
+        preset: "simple-retail".into(),
+    };
+    let err = run_init_db(&mut conn, &args).expect_err("init-db must refuse a store holding data");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("already holds data") && rendered.contains("products:"),
+        "the refusal must say the store holds data and name a table: {rendered}"
+    );
+    assert!(
+        rendered.contains("currency.default") && rendered.contains("My Store"),
+        "the refusal must say what would have been overwritten: {rendered}"
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get_default_currency(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("IDR"),
+        "a refused init-db must leave the live currency untouched"
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get_store_name(&conn).unwrap(),
+        None,
+        "a refused init-db must not rename the store"
+    );
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert!(sales > 0, "the demo data must still be there");
+}
+
+/// A migrated-only store (every business table empty) is exactly what
+/// `init-db` is for; the data guard must let it through and seed it.
+#[test]
+fn init_db_still_seeds_a_migrated_only_store() {
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    let before = init_db_occupied_tables(&conn).unwrap();
+    assert!(
+        before.is_empty(),
+        "precondition: a migrated-only store holds no data"
+    );
+    let args = InitDbArgs {
+        preset: "simple-retail".into(),
+    };
+    run_init_db(&mut conn, &args).expect("a migrated-only store must still be seedable");
+    assert_eq!(
+        kasirmu_core::Settings::get_store_name(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("My Store")
+    );
+    let roles: i64 = conn
+        .query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0))
+        .unwrap();
+    assert!(roles > 0, "the roles must be seeded");
+}
+
 /// CLI-INITDB-FOREIGN-FILE-01: `init-db` treated any file with a `settings`
 /// table as already migrated, so an unrelated application's SQLite file with
 /// a table of that name was skipped past migration and died on a raw

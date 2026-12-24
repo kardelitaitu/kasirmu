@@ -16,7 +16,7 @@ const locale = Astro.props.locale ?? Astro.currentLocale ?? 'en';
 <button
   type="button"
   data-theme-toggle
-  class="theme-toggle flex h-9 w-9 items-center justify-center rounded-md text-muted transition hover:text-ink"
+  class="theme-toggle relative flex h-11 w-11 items-center justify-center rounded-md text-muted transition hover:text-ink"
   aria-label={t(locale, 'nav.theme')}
   title={t(locale, 'nav.theme')}
 >

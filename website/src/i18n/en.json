@@ -47,12 +47,12 @@
     "about": "Why kasir.mu is a native app: offline by design, direct hardware access, and a footprint that keeps working on the hardware you already own.",
     "mediaKit": "kasir.mu brand assets: how to write the name, logos and social cards to download, brand colours, and typography.",
     "contact": "Contact kasir.mu — support, sales, and the community chat, with the email address for each.",
-    "login": "Sign in to your kasir.mu account with just your email.",
+    "login": "Sign in to your kasir.mu account with just your email — no password needed. Manage licences, subscriptions, and billing for your POS.",
     "account": "Your kasir.mu license, subscription, and billing information.",
-    "privacy": "How kasir.mu collects, uses, and protects your data.",
-    "terms": "The terms that govern your use of kasir.mu.",
+    "privacy": "How kasir.mu collects, uses, and protects your data: account details, payment processors, retention, and your rights as a kasir.mu customer.",
+    "terms": "The terms that govern your use of kasir.mu: plans, payment processors, refunds, licence activation, and acceptable use of the POS service.",
     "signup": "Create your kasir.mu account — set a password and verify your email.",
-    "pair": "Pair a tablet POS terminal to your kasir.mu account."
+    "pair": "Pair a tablet POS terminal to your kasir.mu account so it can join your store, sync sales, and work offline at the register."
   },
   "support": {
     "title": "Support",
@@ -89,7 +89,7 @@
       },
       {
         "q": "Is kasir.mu cheap? How much does it cost?",
-        "a": "The Free plan is Rp0 forever for one store and one register. Plus starts at Rp49k per month — no hidden per-feature fees."
+        "a": "In Indonesia, the Free plan is Rp0 forever for one store and one register. Plus starts at Rp49k per month — no hidden per-feature fees."
       },
       {
         "q": "Does kasir.mu run on cheap Android tablets or phones?",
@@ -167,7 +167,8 @@
     "hubHeading": "Guides",
     "hubIntro": "Short, practical answers to the questions small shop owners ask before they choose a point-of-sale system. No jargon, no pitch — start with the problem you actually have.",
     "updated": "Updated",
-    "readGuide": "Read the guide"
+    "readGuide": "Read the guide",
+    "related": "Related guides"
   },
   "hero": {
     "badge": "Not backed by Y Combinator",
@@ -176,7 +177,7 @@
     "ctaPrimary": "Download free",
     "ctaSecondary": "See Pricing",
     "carousel": {
-    "label": "kasir.mu app screenshots",
+      "label": "kasir.mu app screenshots",
       "restaurant": "Restaurant",
       "retail": "Retail",
       "kitchen": "Kitchen",
@@ -345,8 +346,8 @@
         "body": "Download the installer tailored for your store or cashier terminal OS."
       },
       {
-        "title": "Enter License Key",
-        "body": "Launch the client and paste your license key from your account dashboard."
+        "title": "Start free, no registration",
+        "body": "The Free plan needs no account or licence key. Paid plans paste their licence key from the account dashboard."
       },
       {
         "title": "Ready to Sell Offline",
@@ -354,7 +355,8 @@
       }
     ],
     "trialCallout": "You came from a restaurant/cafe page — your trial key unlocks a 14-day Pro trial.",
-    "trialCalloutEnterprise": "Referral — your trial key unlocks a 30-day Pro trial."
+    "trialCalloutEnterprise": "Referral — your trial key unlocks a 30-day Pro trial.",
+    "notifyMe": "notify me"
   },
   "login": {
     "title": "Sign in to your account",
@@ -442,7 +444,6 @@
     "statusGracePeriod": "In grace period",
     "statusExpired": "Expired",
     "statusRevoked": "Revoked",
-    "statusPaused": "Paused",
     "statusPaused": "Paused",
     "renewHint": "Your subscription is no longer active.",
     "renewLink": "Renew on the pricing page",
@@ -899,7 +900,7 @@
         },
         {
           "q": "How am I billed?",
-          "a": "Indonesian customers pay in rupiah through Midtrans (QRIS, bank transfer or e-wallet); other countries pay by card in US dollars through Paddle."
+          "a": "Indonesian customers pay in rupiah through Midtrans (QRIS, bank transfer or e-wallet). International card billing in US dollars is coming soon."
         }
       ],
       "howTitle": "How upgrading works",

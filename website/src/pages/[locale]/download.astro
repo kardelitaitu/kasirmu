@@ -90,12 +90,12 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
                   {t(locale, 'download.title')} — {p.name}
                 </a>
               ) : (
-                <span
-                  class="flex h-11 w-full items-center justify-center rounded-md border border-ink/10 px-4 text-sm font-semibold text-muted"
-                  aria-hidden="true"
+                <a
+                  href={`/${locale}/contact/?platform=${p.platform}`}
+                  class="flex h-11 w-full items-center justify-center rounded-md border border-ink/15 px-4 text-sm font-semibold text-ink transition hover:border-ink/30"
                 >
-                  {t(locale, 'download.comingSoon')}
-                </span>
+                  {t(locale, 'download.comingSoon')} — {t(locale, 'download.notifyMe')}
+                </a>
               )}
             </div>
           </div>

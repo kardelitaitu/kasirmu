@@ -342,11 +342,11 @@ function withStrictCSP(resp: Response): Response {
  *   - Everything else: must-revalidate (default) — HTML pages and
  *     unfingerprinted assets must reflect deploys immediately.
  *
- * HTML is passed through untouched: stylesheets are inlined at build
- * time (astro.config.mjs `inlineStylesheets: 'always'`), so there is
- * no render-blocking external CSS and no need for the media="print"
- * deferral hack — which caused a flash of unstyled content on mobile
- * reloads and was removed (see git history, 3b505842).
+ * HTML is passed through untouched. The global stylesheet is an
+ * external content-hashed file under /_astro/ (immutable-cached above),
+ * linked render-blocking from <head> — no media="print" deferral hack,
+ * which caused a flash of unstyled content on mobile reloads and was
+ * removed (see git history, 3b505842).
  */
 async function serveStatic(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);

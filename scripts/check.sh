@@ -1242,6 +1242,15 @@ step "website assets self-test" "$PYTHON scripts/verify/verify-website-assets.py
 # exact sentence in its own header. Found 2026-10-23 by widening verify-selftests-wired.py
 # to the website checker directory. Needs no build: the cases are source-shape assertions.
 step "website link checker self-test" "node website/scripts/check-links.mjs --self-test" node website/scripts/check-links.mjs --self-test
+# The three website helpers split out on 2026-12-24 landed in website/scripts with the
+# `check-` prefix, which is the census convention, so the pre-flag enumeration saw them
+# carry no --self-test and reddened its self-test (step 177). They now declare real
+# ones: budgets and sizes grade their pure verdicts, and check-seo-parse grades the
+# parser the SEO gate depends on. The SEO suite itself is a module, not a checker, and
+# was renamed to seo-self-test.mjs so the convention no longer reads it as one.
+step "website budget checker self-test" "node website/scripts/check-budgets.mjs --self-test" node website/scripts/check-budgets.mjs --self-test
+step "website size checker self-test" "node website/scripts/check-file-sizes.mjs --self-test" node website/scripts/check-file-sizes.mjs --self-test
+step "website seo parser self-test" "node website/scripts/check-seo-parse.mjs --self-test" node website/scripts/check-seo-parse.mjs --self-test
 
 # ── Plugin guide / API parity (PLG-10 tail; Rust-side, always runs) ─────
 step "plugin-guide parity" "$PYTHON scripts/verify/verify-plugin-guide-parity.py" "$PYTHON" scripts/verify/verify-plugin-guide-parity.py

@@ -11,7 +11,7 @@
     "build:fast": "astro build",
     "build:clean": "node scripts/clean-build-cache.mjs && astro build",
     "check": "astro check",
-    "precheck": "node scripts/audit-i18n.mjs && node --experimental-strip-types scripts/check-password-policy.mjs --self-test && node --experimental-strip-types scripts/check-password-policy.mjs && vitest run",
+    "precheck": "node scripts/audit-i18n.mjs && node --experimental-strip-types scripts/check-password-policy.mjs --self-test && node --experimental-strip-types scripts/check-password-policy.mjs",
     "check:password-policy": "node --experimental-strip-types scripts/check-password-policy.mjs",
     "check:password-policy:self-test": "node --experimental-strip-types scripts/check-password-policy.mjs --self-test",
     "check:i18n": "node scripts/audit-i18n.mjs",
@@ -26,6 +26,7 @@
     "deploy": "bash ../scripts/release/wrangler-deploy.sh",
     "preview": "astro preview",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "test:fast": "vitest run --pool threads --reporter verbose"
   },
   "dependencies": {
@@ -45,6 +46,7 @@
     "@astrojs/check": "^0.9.10",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@vitest/coverage-v8": "^4.1.10",
     "jsdom": "^24.1.0",
     "playwright": "^1.66.1",
     "rehype-mermaid": "^3.0.0",
