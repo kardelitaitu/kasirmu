@@ -12251,3 +12251,16 @@ check their arithmetic was in the wrong unit.
 and the test still failed, which is how the `part="section"` instance (a second call site, far down the
 file) announced itself. One grep for the prop would have found both; the test did instead.
 
+## Round 206 — the bundle editor now asks in the unit it shows (2026-12-24)
+
+**Verified.** `ce2207e87 fix(products): ask the bundle editor for the amount its row shows` — the new
+`BundleManagementCurrencyEntry.test.tsx` runs **4 passed**. The defect is the money-input class in its
+editor form: the bundle list formats a price with `formatMoney` ("$ 12,50") while the editor asked for
+INTEGER MINOR UNITS behind a label that named no currency, so "12.50" was rejected ("must be a whole,
+non-negative number") and "12" was saved as $0.12. The fix prefills the formatted amount, parses at the
+boundary through `parseMoneyInput`, and the label/aria carry the currency (`bundles-price-field`,
+`bundles-item-price-field`), which is what `ui/src/types/domain.ts` documents for every money input.
+
+**Why this belongs in this session's ledger.** It is the same rule the §3.6a rows apply — a widget that
+shows one unit and writes another is the cash-tender defect (MONEY-24) in a different panel — and the
+fix is verified by re-running its reds rather than by reading the diff.
