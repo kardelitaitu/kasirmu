@@ -493,6 +493,8 @@ pub(crate) fn build_app() -> Result<(), AppError> {
             commands::tables::list_sections_scoped,
             commands::tables::list_tables_scoped,
             commands::tables::release_table_scoped,
+            commands::tables::claim_table_lease_scoped,
+            commands::tables::release_table_lease_scoped,
             commands::tables::update_table_scoped,
             commands::tables::update_table_status_scoped,
             commands::terminals::delete_terminal_override_scoped,

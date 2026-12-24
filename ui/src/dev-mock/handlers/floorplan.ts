@@ -209,6 +209,9 @@ export const floorplanHandlers: Record<string, MockHandler> = {
   'assign_table_order_scoped': (args) => assignMockTableOrder(args),
   'release_table': (args) => releaseMockTable(args),
   'release_table_scoped': (args) => releaseMockTable(args),
+  // Cross-terminal edit leases (ADR #7): advisory in the browser mock.
+  'claim_table_lease_scoped': () => undefined,
+  'release_table_lease_scoped': () => undefined,
   'list_sections': () => mockSections.slice(),
   'list_sections_scoped': () => mockSections.slice(),
 };

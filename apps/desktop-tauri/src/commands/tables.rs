@@ -16,6 +16,7 @@ use tauri::State;
 
 use crate::error::AppError;
 use crate::state::AppState;
+use kasirmu_bridge::error::BridgeError;
 
 // ── Read Commands ────────────────────────────────────────────────────
 
@@ -167,3 +168,142 @@ pub async fn release_table_scoped(
     publish_table_sync(&state, &res).await;
     Ok(res)
 }
+
+// ── Cross-terminal edit leases ───────────────────────────────────────
+
+/// Resolve the human label for this terminal (falling back to `"terminal"`).
+async fn local_terminal_label(state: &AppState) -> String {
+    state
+        .terminal_id
+        .lock()
+        .await
+        .clone()
+        .unwrap_or_else(|| "terminal".to_string())
+}
+
+async fn local_terminal_id(state: &AppState) -> String {
+    state
+        .terminal_id
+        .lock()
+        .await
+        .clone()
+        .unwrap_or_else(|| "local-terminal".to_string())
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// Publish one table-sync event on the kernel bus, best-effort.
+async fn publish_table_lease_event(state: &AppState, event: &kasirmu_lan::TableSyncEvent) {
+    let kernel = state.kernel.lock().await;
+    if let Err(e) = kernel.event_bus().publish(event) {
+        tracing::warn!(error = %e, "table lease publish failed");
+    }
+}
+
+/// Claim the cross-terminal edit lease for an open bill / tab. ADR #7.
+///
+/// The LAN bridge forwards the `LockAcquired` event to every peer terminal,
+/// which raises its tab-conflict warning before it can overwrite the same tab.
+/// A lease already held by another terminal and still valid is a conflict and
+/// the claim is refused without publishing a competing lease.
+#[tauri::command]
+pub async fn claim_table_lease_scoped(
+    session_token: String,
+    tab_id: String,
+    table_number: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    // Session + store gate first; then record and publish.
+    let ctx = state.bridge_ctx();
+    // Reuse the read path to validate the session and resolve the store —
+    // a lease claim never writes the table row itself.
+    let _ = kasirmu_bridge::tables::list_tables_scoped(&ctx, &session_token, None)
+        .await
+        .map_err(AppError::from)?;
+
+    let terminal_id = local_terminal_id(&state).await;
+    let terminal_label = local_terminal_label(&state).await;
+    // `table_number` carries the human table name (or id) the UI passes as
+    // `selected.name`; the lease is keyed on the table while the held cart id
+    // (`tab_id`) lets peer terminals match it against `activeBill.id`
+    // (see useTabLeases wireLeaseKey).
+    let table_id = table_number.clone().unwrap_or_else(|| tab_id.clone());
+    let lock = kasirmu_lan::TableLockAcquired {
+        table_id,
+        terminal_id: terminal_id.clone(),
+        terminal_label: Some(terminal_label),
+        held_cart_id: Some(tab_id.clone()),
+        lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
+        acquired_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    };
+    let now_ms = now_epoch_ms();
+    let granted = match state.table_lease_tracker.write() {
+        Ok(mut tracker) => tracker.try_acquire(lock.clone(), now_ms),
+        Err(_) => {
+            return Err(AppError::from(BridgeError::Internal(
+                "table lease tracker lock poisoned".into(),
+            )));
+        }
+    };
+    if let Err(current) = granted {
+        return Err(AppError::from(BridgeError::Invalid(format!(
+            "tab is being edited by {}",
+            current.terminal_id
+        ))));
+    }
+    let event = kasirmu_lan::TableSyncEvent::LockAcquired(lock);
+    publish_table_lease_event(&state, &event).await;
+    Ok(())
+}
+
+/// Release the cross-terminal edit lease for an open bill / tab. ADR #7.
+#[tauri::command]
+pub async fn release_table_lease_scoped(
+    session_token: String,
+    tab_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let ctx = state.bridge_ctx();
+    let _ = kasirmu_bridge::tables::list_tables_scoped(&ctx, &session_token, None)
+        .await
+        .map_err(AppError::from)?;
+
+    let terminal_id = local_terminal_id(&state).await;
+    // A claim is keyed by the table id while release only carries the cart id
+    // (`tab_id`), so resolve the lease by either key before removing it —
+    // otherwise a release leaves a phantom conflict behind until TTL expiry.
+    let held_table_id = state
+        .table_lease_tracker
+        .read()
+        .ok()
+        .and_then(|tracker| {
+            tracker
+                .active_leases(now_epoch_ms())
+                .into_iter()
+                .find(|l| {
+                    l.table_id == tab_id || l.held_cart_id.as_deref() == Some(tab_id.as_str())
+                })
+                .map(|l| l.table_id)
+        })
+        .unwrap_or_else(|| tab_id.clone());
+    let released = kasirmu_lan::TableLockReleased {
+        table_id: held_table_id,
+        terminal_id: terminal_id.clone(),
+        released_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    };
+    if let Ok(mut tracker) = state.table_lease_tracker.write() {
+        tracker.release(&released);
+    }
+    let event = kasirmu_lan::TableSyncEvent::LockReleased(released);
+    publish_table_lease_event(&state, &event).await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "tables_tests.rs"]
+mod tests;

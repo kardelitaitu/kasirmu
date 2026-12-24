@@ -27,7 +27,7 @@ const releaseTableLeaseScoped = vi.hoisted(() => {
 });
 
 vi.mock('@/api/tauri', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/api/tauri')>();
+  const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
     invoke: vi.fn(() => Promise.resolve(null)),
