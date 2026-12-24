@@ -12048,3 +12048,10 @@ SAME code — the rule the helper already encodes.
 
 **Cross-reference.** Same class as ADR-77 (a total names one currency) and the printed pay-later
 outstanding; this one is a percentage instead of a printed sum.
+
+## Round 200 — the five confirmed UI-money defects are one table (2026-12-24)
+
+Added the AOV cross-period row to the plan's §3.6a, so the five confirmations (identity conversion,
+split Remaining, vanishing pay-later warning, printed outstanding, AOV delta) read as one ledger with
+file:line evidence, and rewrote the closing sentence to name which pair must land together (`?? 0`) and
+which row is the ADR-77 percentage variant. check-dead-refs 0 unresolved.
