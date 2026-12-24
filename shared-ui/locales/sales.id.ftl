@@ -499,6 +499,7 @@ sales-history-staff-unknown = Nama kasir tidak dapat dimuat
 
 # Item Modifier Modal
 modifier-no-options = Tidak ada opsi tersedia
+modifier-group-impossible = { $group } meminta { $min } pilihan, tetapi hanya { $available } yang tersedia — minta manajer memperbaiki grup opsi ini.
 modifier-free = Gratis
 modifier-base-price = Harga dasar
 modifier-addons = Tambahan

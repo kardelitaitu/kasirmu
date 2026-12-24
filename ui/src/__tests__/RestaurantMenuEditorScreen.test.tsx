@@ -833,3 +833,55 @@ describe('RestaurantMenuEditorScreen', () => {
     });
   });
 });
+
+describe('RestaurantMenuEditorScreen — a modifier group must stay orderable', () => {
+  // The editor and the POS disagree about who owns the invariant. `ItemModifierModal`
+  // lets the dish be added only when EVERY group satisfies min <= count <= max, while the
+  // editor let min and max drift independently (`handleUpdateModifierGroup` applied any
+  // patch, and removing an option shrank the pool without touching either bound). A group
+  // with min 3 / max 1, or min 3 over two options, is a dish no cashier can ever add:
+  // the Add button is disabled with no explanation.
+  const openNewItem = async () => {
+    const user = userEvent.setup();
+    await renderWithProviders(<RestaurantMenuEditorScreen />, productsFtl);
+    await waitFor(() => {
+      expect(screen.getByTestId('restaurant-menu-editor-new-item')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('restaurant-menu-editor-new-item'));
+    await user.click(screen.getByTestId('restaurant-menu-editor-add-group-btn'));
+    return user;
+  };
+
+  it('never lets the minimum exceed the maximum', async () => {
+    const user = await openNewItem();
+    const min = screen.getByLabelText('Min choices');
+
+    await user.clear(min);
+    await user.type(min, '3');
+
+    // A fresh group is max 1 (the 'Required (1)' shape), so 3 is unreachable; the
+    // editor keeps the pair satisfiable instead of rendering 'between 3 and 1'.
+    expect(screen.getByLabelText('Min choices')).toHaveValue(1);
+    expect(screen.queryByText(/between 3 and 1/i)).not.toBeInTheDocument();
+  });
+
+  it('never lets the minimum exceed the options on offer', async () => {
+    const user = await openNewItem();
+
+    // Three options, all selectable (max 3), min 3 is reachable at this instant.
+    await user.click(screen.getByTestId('modifier-option-add-0'));
+    await user.click(screen.getByTestId('modifier-option-add-0'));
+    await user.click(screen.getByTestId('modifier-preset-opt-multi-0'));
+    const min = screen.getByLabelText('Min choices');
+    await user.clear(min);
+    await user.type(min, '3');
+    expect(screen.getByLabelText('Min choices')).toHaveValue(3);
+
+    // Drop back to one option: three choices are no longer possible.
+    await user.click(screen.getByTestId('modifier-option-remove-0-0'));
+    await user.click(screen.getByTestId('modifier-option-remove-0-0'));
+
+    expect(screen.getByLabelText('Min choices')).toHaveValue(1);
+    expect(screen.getByLabelText('Max choices')).toHaveValue(1);
+  });
+});
