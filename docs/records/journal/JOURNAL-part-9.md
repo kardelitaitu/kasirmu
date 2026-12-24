@@ -12970,3 +12970,23 @@ not re-swept this round (its own row model is the one C-rows above).
 `done-todo-refactor-oz-pos-app-agents-3.md` (previous journal). No active plan asserts a path that is
 absent today. The checker's own note is the honest caveat: "rows that cite no backticked path contribute
 nothing here, so a clean run is not a clean ledger."
+
+## Round 235 — two continuous-run attempts: my own fmt debt first, then a committed clippy red (2026-12-24)
+
+**Attempt 1** (`bash scripts/check.sh`, full): stopped at step 10 — **cargo fmt failed on my own**
+`crates/kasirmu-core/src/db/sales_checkout.rs:472`, the split-marker guard from the fix commit, which I had
+never rustfmt'd. Fixed in place (`style(sales): rustfmt the split-marker guard`), pin re-run green.
+
+**Attempt 2** (full again): step 10 now fails on `crates/kasirmu-core/src/timezone.rs:107` — a **lane's
+uncommitted WIP** whose match arm exceeds the width. Formatting a foreign WIP is a chore, not a repair;
+recorded, not touched.
+
+**Attempt 3** (`CHECK_FROM=11`): step 11 clippy fails with eleven errors in `timezone.rs` (same WIP) and
+**one committed one**: `crates/kasirmu-core/src/db/refunds_tests.rs:3110` used `"0"` where a char pattern is
+required (`clippy::single-char-pattern`, `-D warnings`) — committed, not WIP, so it is a HEAD break of
+exactly the class round 166 fixed. Repaired to `'0'` (behaviour identical), `cargo check -p kasirmu-core`
+green, committed `style(test): use a char literal in the refund refusal assertion`.
+
+**What this round actually certified:** the matrix is not yet continuously runnable in this checkout, and
+the reason is a queue of small, real debts rather than one blocker — my own formatting, one lane's WIP, one
+committed lint. Each attempt retired one item; the remaining known stopper is the `timezone.rs` WIP.
