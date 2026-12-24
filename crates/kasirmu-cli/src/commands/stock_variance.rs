@@ -96,7 +96,13 @@ pub(crate) fn open_store_for_stock_variance(path: &str) -> Result<Connection> {
             "kasir stock-variance reads an existing store and never creates one: no database exists at {path}. --db defaults to var/kasir.db relative to the working directory, so a mistyped or relative path lands here as a file that is not there, and a variance report over an empty file would read as a clean ledger rather than as a missing database. Take a copy of a live store and run against the copy: kasir backup --output <copy.db>, then kasir stock-variance --db <copy.db>. Nothing was created, read, or written."
         );
     }
-    crate::commands::open_db(path)
+    let conn = crate::commands::open_db(path)?;
+    // CLI-READ-UNMIGRATED-LANE-SCHEMA-01: an existing SQLite file without the
+    // kasir schema passed the path guard and then died on `no such table:
+    // stock_movements` — a report over a foreign file must be refused as a
+    // foreign file, not as a missing-table SQL chain.
+    crate::commands::require_migrated_schema(&conn, "stock-variance", path)?;
+    Ok(conn)
 }
 
 /// Render the report as fixed-width text lines, header first.

@@ -1568,7 +1568,169 @@ fn command_label(command: &Command) -> &'static str {
         Command::ExportCsv { .. } => "export-csv",
         Command::Backup { .. } => "backup",
         Command::Export { .. } => "export",
+        Command::StockVariance(_) => "stock-variance",
         _ => "other",
+    }
+}
+
+/// CLI-READ-UNMIGRATED-LANE-SCHEMA-01: an EXISTING SQLite file that is not a
+/// kasir.mu store passes the missing-path guard and used to fail on the first
+/// table it touched with a raw `no such table: ...` chain (product list,
+/// customer get, export-csv, stock-variance, sale get). Every read/lane must
+/// name the real problem and the remedy instead — and still write nothing.
+#[test]
+fn read_lanes_refuse_an_existing_unmigrated_sqlite_file_and_write_nothing() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-unmigrated-lane");
+    let path = dir.path().join("foreign.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (7);")
+            .unwrap();
+    }
+
+    let commands: Vec<Command> = vec![
+        Command::Product(ProductArgs {
+            action: ProductAction::List,
+        }),
+        Command::Category(CategoryArgs {
+            action: CategoryAction::List,
+        }),
+        Command::Inventory(InventoryArgs {
+            action: InventoryAction::Get {
+                sku: "SKU-1".to_string(),
+            },
+        }),
+        Command::Sale(SaleArgs {
+            action: SaleAction::Get {
+                id: "sale-1".to_string(),
+                format: "text".to_string(),
+            },
+        }),
+        Command::Customer(CustomerArgs {
+            action: CustomerAction::List,
+        }),
+        Command::User(UserArgs {
+            action: UserAction::List,
+        }),
+        Command::ExportCsv {
+            kind: "daily-summary".to_string(),
+        },
+        Command::Backup {
+            output: dir.path().join("b.db").to_string_lossy().into_owned(),
+        },
+        Command::Export {
+            output: dir
+                .path()
+                .join("pkg.kasirpkg")
+                .to_string_lossy()
+                .into_owned(),
+            types: "all".to_string(),
+            password: "secret".to_string(),
+        },
+        Command::StockVariance(StockVarianceArgs {
+            min_difference: 1,
+            limit: 100,
+        }),
+    ];
+
+    for command in &commands {
+        let err = match super::open_for_command(command, path.to_str().unwrap()) {
+            Ok(_) => panic!(
+                "{} must refuse a foreign SQLite file",
+                command_label(command)
+            ),
+            Err(e) => e,
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("not a migrated kasir.mu store") && msg.contains("no settings table"),
+            "{}: refusal must name the missing schema: {msg}",
+            command_label(command)
+        );
+        assert!(
+            msg.contains(&format!("kasir migrate --db {path:?}"))
+                || msg.contains(&format!("kasir migrate --db {}", path.display())),
+            "{}: refusal must name the migrate remedy for this path: {msg}",
+            command_label(command)
+        );
+    }
+
+    // The file is still a foreign SQLite file: no kasir table was created and
+    // the one row that was there is untouched.
+    let conn = Connection::open(&path).unwrap();
+    let kasir_tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('settings','products','sales','stock_summary')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kasir_tables, 0);
+    let value: i64 = conn.query_row("SELECT x FROM t", [], |r| r.get(0)).unwrap();
+    assert_eq!(value, 7);
+}
+
+/// The refusal above must not close the README's `import --dry-run` promise:
+/// dry-run reads the package, not the target schema, so it still opens an
+/// existing unmigrated file.
+#[test]
+fn import_dry_run_still_opens_an_existing_unmigrated_file() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-unmigrated-dryrun");
+    let path = dir.path().join("foreign.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE t(x INTEGER);").unwrap();
+    }
+    let command = Command::Import {
+        input: dir
+            .path()
+            .join("pkg.kasirpkg")
+            .to_string_lossy()
+            .into_owned(),
+        password: "pw".into(),
+        dry_run: true,
+    };
+    super::open_for_command(&command, path.to_str().unwrap())
+        .expect("import --dry-run must still open an existing file; the schema guard is for non-dry-run import");
+}
+
+/// CLI-READ-UNMIGRATED-LANE-SCHEMA-01 (second half): a file that is not a
+/// SQLite database at all used to die at `enabling WAL` with the raw rusqlite
+/// chain "file is not a database / Error code 26". Name the file and the real
+/// problem — on every lane, provisioning included (migrate cannot migrate a
+/// text file either).
+#[test]
+fn a_non_sqlite_file_is_refused_with_a_named_error_not_a_wal_chain() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-not-sqlite");
+    let path = dir.path().join("text.db");
+    std::fs::write(&path, b"hello, not a database\n").unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    for command in [
+        Command::Product(ProductArgs {
+            action: ProductAction::List,
+        }),
+        Command::Migrate,
+    ] {
+        let err = match super::open_for_command(&command, path.to_str().unwrap()) {
+            Ok(_) => panic!("{command:?} must refuse a non-SQLite file"),
+            Err(e) => e,
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("is not a SQLite database") && msg.contains("text.db"),
+            "the refusal must name the file and the real problem: {msg}"
+        );
+        assert!(
+            !msg.contains("enabling WAL"),
+            "the raw WAL chain must not be what the operator sees: {msg}"
+        );
+    }
+
+    // The file is untouched: same bytes, no sidecars.
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    for sidecar in ["text.db-wal", "text.db-shm"] {
+        assert!(!dir.path().join(sidecar).exists());
     }
 }
 

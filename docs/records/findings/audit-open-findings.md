@@ -14321,3 +14321,35 @@ the router in `kasirmu-core/src/kds.rs`.
 8. `apps/desktop-tauri/src/setup_lan.rs:170,183` — `let _ =` on remote apply, event emitted anyway.
 9. `crates/kasirmu-hal/src/drivers/kds_chit.rs:87-90` — `received_at` printed raw UTC (7 h off
    in Asia/Jakarta).
+
+## CLI-READ-UNMIGRATED-LANE-SCHEMA-01 — every read lane died on `no such table` against an existing foreign SQLite file (FIXED 2026-12-24 round 49)
+
+**Defect.** The missing-path guard (`CLI-READ-GHOST-01`) only checks that `--db`
+names a file. An existing SQLite file that is not a kasir.mu store passed it, and
+every read lane then failed on the first table it touched with a raw SQL chain:
+`product list` → `error: listing products / no such table: products`; `customer
+get` → `no such table: customers`; `export-csv` → `no such table: sales`; `sale
+get` → `no such table: sales`; `stock-variance` → `no such table:
+stock_movements`. A non-SQLite file died even earlier, at `enabling WAL: file is
+not a database / Error code 26`. Neither message named the file or the remedy,
+while import had already been giving the explicit `init-db` refusal and the
+README promised `kasir migrate` as the way to bring a file forward.
+
+**Fix.** `open_store_existing` (and `open_store_for_stock_variance`) now call
+the shared `require_migrated_schema` after opening: a database with no
+`settings` table is refused before the lane runs, naming the path, the missing
+schema, `kasir migrate --db <path>` / `kasir init-db --db <path>` as the remedy,
+and that nothing was read or written. `open_db` probes `sqlite_master` before
+enabling WAL and names a non-SQLite file as such. `import` keeps its own
+preflight (`require_migrated_store`) and `--dry-run` still opens an existing
+unmigrated file (path guard only), preserving the README promise. Measured on
+the rebuilt binary: `product list`, `customer list`, `sale get`, `export-csv`,
+`stock-variance`, `backup` all exit 1 against a foreign SQLite file with the new
+message; `kasir migrate --db foreign.db` then succeeds (84 migrations) and
+`product list` prints `No products found.`
+
+**Tests.** `read_lanes_refuse_an_existing_unmigrated_sqlite_file_and_write_nothing`,
+`import_dry_run_still_opens_an_existing_unmigrated_file`,
+`a_non_sqlite_file_is_refused_with_a_named_error_not_a_wal_chain` in
+`crates/kasirmu-cli/src/commands_tests.rs`; CLI `--lib` 276 passed; clippy
+`-p kasirmu-cli --lib` clean; changed files rustfmt clean.

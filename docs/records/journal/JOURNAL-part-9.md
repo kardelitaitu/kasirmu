@@ -10538,3 +10538,23 @@ multi-byte prefix cannot panic the slice). Pin
 Worth stating plainly: the round-153 commit shipped a comment that promised more than the code did,
 and no gate catches that — rustdoc checks links and code blocks, not prose claims. The only thing
 that caught it was reading the comment again next to the implementation.
+
+## 2026-12-24 — round 49: an existing non-store SQLite file no longer reads as `no such table`
+
+`CLI-READ-UNMIGRATED-LANE-SCHEMA-01`. The missing-path guard only checks the
+path is a file. Pointed at an existing SQLite file that is not a kasir.mu store
+(`product list`, `customer list`, `sale get`, `export-csv`, `stock-variance`,
+`backup`), every read lane failed on its first table with a raw `no such
+table: ...` chain; a non-SQLite file failed at `enabling WAL: file is not a
+database`. Import already gave an explicit refusal with the `init-db` remedy,
+and the README's own migration story promises `kasir migrate` brings a file
+forward. `open_store_existing` and `open_store_for_stock_variance` now run the
+shared `require_migrated_schema` (no `settings` table → refuse, naming the path
+and the `kasir migrate --db <path>` / `init-db` remedy, nothing read or
+written); `open_db` probes `sqlite_master` before WAL so a non-SQLite file is
+named as such. `import` keeps its own preflight and `--dry-run` still opens an
+existing unmigrated file. Pins: `read_lanes_refuse_an_existing_unmigrated_sqlite_file_and_write_nothing`,
+`import_dry_run_still_opens_an_existing_unmigrated_file`,
+`a_non_sqlite_file_is_refused_with_a_named_error_not_a_wal_chain`. CLI `--lib`
+276 passed; clippy clean; binary probes confirm the message and the
+`migrate` → `product list` repair path. README notes updated.
