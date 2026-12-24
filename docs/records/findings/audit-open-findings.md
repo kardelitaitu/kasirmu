@@ -5716,8 +5716,10 @@ the tree — `compute_line_tax` (`crates/kasirmu-core/src/db/sales.rs:786-816`),
 refuses a negative one: `validate_sale_money` (`crates/kasirmu-core/src/db/sales_crud.rs:29-70`)
 rejects `line_total < 0`, `tax_amount < 0`, `total < 0` and `subtotal < 0`, and both legacy write
 doors call it (`:393` `create_sale_for_tenant`, `:433` `create_sale_in_tx`, the one the CLI import
-and the bridge import use); the cloud API door answers 400 for the same class
-(`SALE-LINE-NEGATIVE-TOTAL`); round 29's `validate_sale_charges` covers tip/service/discount. No
+and the bridge import use); the cloud API door answers its own 400 for the
+same class (`crates/kasirmu-api/src/pg/sales.rs:41-66`, where line total, line tax and the sale
+totals must be non-negative — the guard mirrored from `sales_crud.rs`); round 29's
+`validate_sale_charges` covers tip/service/discount. No
 refund, credit-note or netting path calls `divide` at all — refunds book `refunds.total_minor` and
 net it at report level, they never re-divide a tax base. So a negative dividend cannot be produced
 by any code path today; if one is ever introduced, the fix belongs with that caller (the entry's own
