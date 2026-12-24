@@ -3890,3 +3890,35 @@ fn remote_settings_hazard_key_is_refused_and_unreported() {
         "the hazard value must not land"
     );
 }
+
+/// mark_failed is the retry-budget input: each failure increments
+/// retry_count and records the newest error, so dead-lettering and the
+/// status summary see the real attempt history.
+#[test]
+fn mark_failed_increments_retry_and_records_latest_error() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let item = queue.enqueue(&store, "test", "{}").unwrap();
+    queue.mark_failed(&store, &item.id, "first").unwrap();
+    queue.mark_failed(&store, &item.id, "second").unwrap();
+    let all = queue.list_all(&store).unwrap();
+    assert_eq!(all[0].retry_count, 2);
+    assert_eq!(all[0].last_error.as_deref(), Some("second"));
+    assert_eq!(all[0].status, OfflineQueueStatus::Failed);
+}
+
+/// An empty synced-batch is a no-op, not an error or a blanket update:
+/// the push-outcome applier calls it whenever any item synced, and an
+/// all-rejected batch must leave every row untouched.
+#[test]
+fn mark_synced_batch_empty_is_a_noop() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let item = queue.enqueue(&store, "test", "{}").unwrap();
+    queue.mark_synced_batch(&store, &[]).unwrap();
+    let pending = queue.list_pending(&store).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, item.id);
+}
