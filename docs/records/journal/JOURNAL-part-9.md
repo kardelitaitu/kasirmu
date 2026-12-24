@@ -14090,3 +14090,49 @@ hardcoded-copy and the theme/CSS walkers all green.
 **Remaining risks / follow-ups:** the bounds still ride in free-text notes (a typed column is the structural fix);
 `ItemModifierModal` sorts the caller's `group.modifiers` array in place; and a legacy record whose maximum exceeds the
 options on offer is clamped in the editor but still renders `0/5` in the modal header.
+
+## 2026-12-25 — job: the import said it had added the sales it skipped
+
+**Problem:** The Data Management completion card read "500 sales imported, 0 updated, 0 skipped" for a package re-imported into a store that already held all 500. Both halves were wrong in different ways: the bridge incremented `sales_imported` outside its `if !exists` branch, so a skipped sale was reported as written (the desktop twin of the CLI lane's CLI-IMPORT-SKIPPED-SALES-COUNT-01, fixed there on 2026-12-23 and not mirrored); and the screen hardcoded `updated: 0, skipped: 0` on top of that counter in both the analyse and the confirm step, then printed the invented breakdown as fact. The products arm does `UPDATE products SET ... price_minor = ?2 ...` for an existing SKU, so the same re-import silently repriced the catalogue while the card said nothing had been updated.
+
+**Solution:** A `sales_skipped` counter in the bridge (with `sales_imported` moved inside the create branch) and the matching `sales_skipped` wire field; the UI state now holds only answers — `packageRows` from `import_preview`, `imported: { written, salesSkipped }` from `import_data` — and the screen states them: the package row count plus what the import replaces before it runs, rows written and sales left untouched after, and no "All data has been imported successfully." when anything was skipped. The in-flight counter grid (two thirds invented) is deleted with its CSS.
+
+**Commits:** `cda85f075` fix(settings) 'report the import the command actually ran, not an invented split' (13 files, +327/-114: bridge sales-skip counter + DTO, ImportState packageRows/imported, ImportSection preview + completion cards, both locales) and this records commit.
+
+**Test counts:** bridge data 77 (new case red first, `left: 1 right: 0`); UI data-management suites 52 (both new cases red against HEAD of the hook/section/model, `Unable to find an element by: [data-testid="import-done-written"]`); full UI suite 869 files / 13524 passed; tsc + eslint clean; parity 0 missing; hardcoded copy 48/48.
+
+**Remaining risks / follow-ups:** the command still cannot report how many rows it REPLACED (needs a bridge updated-counter); `import_preview` cannot know what this store already holds, so the preview states the package total only; the sales arm remains a skip-or-create, not an update, and a package's sale money is written verbatim. Also learned: the UI fixture used camelCase where the DTO is snake_case, so the summary had been summing NaN since extraction — a fixture that never matches the wire can hide a screen for years.
+## Round 245 — the UI E2E suite certified at HEAD, and a threshold that read its own feature as a bug (2026-12-25)
+
+The full Playwright suite needs Docker images built from the checkout, which the shared tree cannot
+offer while lanes write. The **UI-only** half (`npm run e2e:ui` — Vite dev server + IPC mock, no Docker)
+could be certified in the quiet worktree, and it was: **`590 passed / 0 failed / 48 skipped`, 19.0 min**,
+on the same snapshot (`f124e2198` + the spec fix below) that passed the 246-step matrix twenty minutes
+earlier.
+
+It found one red, and it was a test that had outlived its measurement. `segmented-tabs-geometry.spec.ts`
+asserted `boxWidth < containerWidth - 100` to mean "the strip hugs its segments instead of stretching".
+That slack was measured when the control had **six** status segments; the in-transit audit work added
+`received_partial`, the seven-segment strip now measures 1011.9px inside a 1090px container — still
+hugging (its track is 1007.9), but only 78px of slack, so the threshold called a correct layout a
+regression on both projects. The repair grades the property the sentence names: `|boxWidth -
+segmentsWidth| < 8` (the halo) plus `boxWidth < containerWidth`; a strip stretched to `width: 100%`
+fails the first by ~78px. Full spec: 8 passed, both projects.
+
+**Commits:** `test(e2e): grade the segmented strip's hug instead of a slack threshold` (775759c3f);
+the fix reached the worktree as snapshot `chore(verify): snapshot the segmented-strip e2e repair`.
+**Numbers:** first run 590 passed / 2 failed, both the same case in desktop and tablet; after the
+repair 590 passed / 0 failed / 48 skipped. The failing measurement in CI terms: expected `< 990`,
+received `1011.890625`.
+
+## 2026-12-25 — job: the third and fourth copies of a device-zone date
+
+**Problem:** Rounds 95/96/97 and 114 fixed device-zone stamps one surface at a time -- sales history, void queue, open bills, shift rows, the EOD sheet, the refund dialog, the three receipt builders. Each fix searched for the call shape it already knew, so a surface that BUILT ITS OWN receipt payload (the stock-shortfall retry in PaymentModal) and a surface that was a SEPARATE COPY of an already-fixed dialog (RetailModals, the retail twin of ShiftModals) both survived. Measured at 2026-07-07T17:30Z with a UTC store on this +07:00 host: the shortfall receipt printed Jul 8, 2026, the retail close-shift Opened row printed 7/8/2026, 12:30:00 AM, and a kasbon row dated 7 July read 7/8/2026.
+
+**Solution:** exported paperDateLine from completedSale.ts so the fourth receipt site can share the one store-calendar formatter, and gave RetailModals useStoreTimezone plus formatStoreTimestamp for both of its stamps. Both files' cases pin a 17:30Z instant, so the host zone (+07:00 here) disagrees with the store day and the regression cannot pass vacuously on this machine -- and both files are now replayed under five host zones by check-tz-invariance.py.
+
+**Commits:** 24f0fff97 fix(sales) 'print the shortfall receipt on the store day'; e8395b713 fix(retail) 'date the retail modals on the store clock'.
+
+**Test counts:** PaymentModalSaleFlow 82; RetailModals 18; six neighbour suites 242; timezone harness 29 files x 5 zones = 862 passed each; typecheck clean apart from two foreign-WIP files; eslint clean; verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** six direct device-zone stamps remain in the inventory lane (StockCountDetail.tsx:289, ShiftBar.tsx:327, StockCountHistory.tsx:182, TransactionLogScreen.tsx:257 and :267, StockCountsScreen.tsx:150) and TransactionLogScreen already holds a storeTz it does not use at those two sites; the inventory screens' cases must pin instants the same way or they will be vacuous. The retail close-shift panel still shows no expected-cash figure. Deliberate non-fixes: RetailPosScreen.tsx:1874 is the till's live WALL CLOCK (the current date, not a stored event) and RestaurantReceiptsScreen.tsx:935 is a test-print SAMPLE date.

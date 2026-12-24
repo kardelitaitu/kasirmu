@@ -639,6 +639,7 @@ fn import_data_result_debug() {
         products_imported: 10,
         categories_imported: 3,
         sales_imported: 50,
+        sales_skipped: 2,
         customers_imported: 5,
         users_imported: 2,
         settings_imported: 1,
@@ -653,6 +654,7 @@ fn import_data_result_serialize() {
         products_imported: 0,
         categories_imported: 0,
         sales_imported: 0,
+        sales_skipped: 0,
         customers_imported: 0,
         users_imported: 0,
         settings_imported: 0,
@@ -3502,4 +3504,118 @@ async fn import_preview_refuses_a_package_the_import_would_refuse() {
         err.to_string().contains("negative cost"),
         "the preview must name the refusal the import would hit, got: {err}"
     );
+}
+
+// ── A re-import must not report the sales it left untouched ──────────
+//
+// `CLI-IMPORT-SKIPPED-SALES-COUNT-01` (f2bc4d924) fixed the CLI lane: its sales
+// arm never updates an existing sale, so counting every package row as written
+// printed "62 records written" for a package that wrote none. The desktop arm
+// has the same shape -- `let exists = existing_sales.contains(&sale.id); if
+// !exists { store.create_sale_in_tx(&tx, &sale)?; }` followed by
+// `sales_imported += 1` -- and the GUI hands that counter to the operator as
+// items it added. This pins the desktop twin of the CLI fix.
+#[tokio::test]
+async fn import_counts_an_existing_sale_as_skipped_not_imported() {
+    use crate::testing::TestBridge;
+    use kasirmu_core::kasirpkg::{export_kasirpkg, KasirpkgPayload};
+    use kasirmu_core::{Currency, Money, Sale, SaleLine};
+
+    let usd: Currency = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = Sale {
+        id: "sale-already-here".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        line_count: 1,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(100),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![SaleLine {
+            id: "line-already-here".to_owned(),
+            sale_id: "sale-already-here".to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 1,
+            unit_price: money(100),
+            line_total: money(100),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: None,
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).expect("the sale serializes")]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bytes = export_kasirpkg(
+        "pw",
+        "Store",
+        "0.0.1",
+        vec!["sales".to_owned()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the package encrypts");
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-import-sale-skip");
+    let path = dir.path().join("sales.kasirpkg");
+    std::fs::write(&path, &bytes).expect("write the package");
+
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+    let args = || super::ImportDataArgs {
+        file_path: path.to_string_lossy().into_owned(),
+        password: "pw".to_owned(),
+    };
+
+    let first = super::import_data(&ctx, &token, args())
+        .await
+        .expect("the first import lands the sale");
+    assert_eq!(
+        first.sales_imported, 1,
+        "a fresh import writes the sale and says so"
+    );
+
+    let second = super::import_data(&ctx, &token, args())
+        .await
+        .expect("the re-import succeeds");
+    assert_eq!(
+        second.sales_imported, 0,
+        "a sale that was already present is not a sale this import wrote"
+    );
+    assert_eq!(
+        second.sales_skipped, 1,
+        "the re-import must report the sale it left untouched, so the screen can say so"
+    );
+
+    let conn = ctx.db.lock().await;
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .expect("count the sale rows");
+    assert_eq!(count, 1, "an existing sale is never duplicated");
 }

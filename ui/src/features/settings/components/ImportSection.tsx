@@ -172,6 +172,24 @@ export function ImportSection({ importState, flashRows, showImportPw, onFileSele
                   </div>
                 </div>
 
+                <div className="data-mgmt-import-intent">
+                  <Localized id="data-mgmt-import-dry-run-title">
+                    <h3 className="data-mgmt-dry-run-title">What this package carries</h3>
+                  </Localized>
+                  {importState.packageRows !== null && (
+                    <p className="data-mgmt-import-package-rows" data-testid="import-package-rows">
+                      {l10n.getString('data-mgmt-import-package-rows', { count: importState.packageRows })}
+                    </p>
+                  )}
+                  <Localized id="data-mgmt-import-overwrite-note">
+                    <p className="data-mgmt-import-note" data-testid="import-overwrite-note">
+                      Products, categories, customers, users and settings from the package replace
+                      the ones already here — a product with the same SKU takes the package&apos;s price
+                      and cost. Sales already in this store are left untouched.
+                    </p>
+                  </Localized>
+                </div>
+
                 <div className="data-mgmt-actions">
                   <Button variant="ghost" onClick={onReset}>
                     <Localized id="data-mgmt-import-cancel">Cancel</Localized>
@@ -187,15 +205,12 @@ export function ImportSection({ importState, flashRows, showImportPw, onFileSele
           {importState.step === 'importing' && (
             <Card shadow="sm">
               <div className="data-mgmt-section">
-                {importState.dryRun ? (
-                  <Localized id="data-mgmt-import-dry-run-complete">
-                    <h2 className="data-mgmt-section-title">Dry-run complete — importing…</h2>
-                  </Localized>
-                ) : (
-                  <Localized id="data-mgmt-import-analysing">
-                    <h2 className="data-mgmt-section-title">Analysing file…</h2>
-                  </Localized>
-                )}
+                {/* This step is only reachable from the preview, which requires the
+                    package to have answered — so there is no "still analysing" arm to
+                    render, and the old ternary was reading `dryRun` as that switch. */}
+                <Localized id="data-mgmt-import-dry-run-complete">
+                  <h2 className="data-mgmt-section-title">Importing…</h2>
+                </Localized>
 
                 <div className="data-mgmt-progress">
                   {importState.step === 'importing' ? (
@@ -205,33 +220,12 @@ export function ImportSection({ importState, flashRows, showImportPw, onFileSele
                   )}
                 </div>
 
-                {importState.dryRun && (
-                  <div className={`data-mgmt-dry-run${flashRows.has('import-preview') ? ' data-mgmt-dry-run--flash' : ''}`}>
-                    <Localized id="data-mgmt-import-dry-run-title">
-                      <h3 className="data-mgmt-dry-run-title">Changes to be applied</h3>
-                    </Localized>
-                    <div className="data-mgmt-dry-run-grid">
-                      <div className="data-mgmt-dry-run-item">
-                        <span className="data-mgmt-dry-run-count">{importState.dryRun.added}</span>
-                        <Localized id="data-mgmt-import-dry-run-added">
-                          <span className="data-mgmt-dry-run-label">New items</span>
-                        </Localized>
-                      </div>
-                      <div className="data-mgmt-dry-run-item">
-                        <span className="data-mgmt-dry-run-count">{importState.dryRun.updated}</span>
-                        <Localized id="data-mgmt-import-dry-run-updated">
-                          <span className="data-mgmt-dry-run-label">Updated</span>
-                        </Localized>
-                      </div>
-                      <div className="data-mgmt-dry-run-item">
-                        <span className="data-mgmt-dry-run-count">{importState.dryRun.skipped}</span>
-                        <Localized id="data-mgmt-import-dry-run-skipped">
-                          <span className="data-mgmt-dry-run-label">Skipped</span>
-                        </Localized>
-                      </div>
-                    </div>
-                  </div>
-                )}
+                {/* The three-counter grid that stood here reported "New items /
+                    Updated / Skipped" for the import in flight. Nothing knows that
+                    split: `import_preview` counts the rows the package CARRIES and
+                    `import_data` reports rows written plus the sales it skipped, so
+                    `updated` and `skipped` were hardcoded zeros printed as facts. The
+                    real per-arm answer is on the completion card below. */}
               </div>
             </Card>
           )}
@@ -242,17 +236,27 @@ export function ImportSection({ importState, flashRows, showImportPw, onFileSele
                 <Localized id="data-mgmt-import-complete">
                   <h2 className="data-mgmt-section-title">Import complete</h2>
                 </Localized>
-                <Localized id="data-mgmt-import-done-text">
-                  <p className="data-mgmt-done-text">
-                    All data has been imported successfully.
+                {/* Only when the command reported nothing left behind: "All data was
+                    imported" is false the moment it skipped a sale, and a re-import
+                    into a populated store skips every sale it finds. */}
+                {(importState.imported === null || importState.imported.salesSkipped === 0) && (
+                  <Localized id="data-mgmt-import-done-text">
+                    <p className="data-mgmt-done-text">
+                      All data has been imported successfully.
+                    </p>
+                  </Localized>
+                )}
+                {importState.imported && (
+                  <p className="data-mgmt-done-text" data-testid="import-done-written">
+                    {l10n.getString('data-mgmt-import-done-written', {
+                      count: importState.imported.written,
+                    })}
                   </p>
-                </Localized>
-                {importState.dryRun && (
-                  <p className="data-mgmt-done-text">
-                    {l10n.getString('data-mgmt-import-done-summary', {
-                      added: importState.dryRun.added,
-                      updated: importState.dryRun.updated,
-                      skipped: importState.dryRun.skipped,
+                )}
+                {importState.imported !== null && importState.imported.salesSkipped > 0 && (
+                  <p className="data-mgmt-done-text" data-testid="import-done-sales-skipped">
+                    {l10n.getString('data-mgmt-import-done-sales-skipped', {
+                      count: importState.imported.salesSkipped,
                     })}
                   </p>
                 )}

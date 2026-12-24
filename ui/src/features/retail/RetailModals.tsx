@@ -8,6 +8,8 @@ import type { ShiftDto } from '@/api/shifts';
 import type { StoreSettingsDto, CreditSaleDto } from '@/api/settings';
 import type { ProductDto, CategoryDto } from '@/api/products';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import { RETAIL_HELP_SHORTCUTS } from './retailShortcuts';
 import PriceOverrideModal from '@/features/sales/PriceOverrideModal';
 import { EditProductModal } from './EditProductModal';
@@ -174,6 +176,11 @@ export default function RetailModals(props: RetailModalsProps) {
   const { l10n } = useLocalization();
   // Dates follow the active Fluent locale (not the browser default).
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
+  // RETAIL-MODAL-STAMPS-DEVICE-ZONE-01: store events are dated on the STORE
+  // calendar, not this machine's. Rounds 95/96 fixed the sales-history, void-queue,
+  // open-bill and shift stamps and round 114 the EOD copies — but the RETAIL modal
+  // file is a separate copy of two of them and kept reading the device zone. Unknown
+  // zone means UTC (never the device), the rule every other stamp follows.
   const {
     shift,
     discount,
@@ -196,6 +203,8 @@ export default function RetailModals(props: RetailModalsProps) {
     scanFlash,
     sessionToken,
   } = props;
+
+  const storeTz = useStoreTimezone(sessionToken);
 
   // ── Panel refs for focus trapping ────────────────────────────
   const openShiftPanelRef = useRef<HTMLDivElement>(null);
@@ -281,7 +290,7 @@ export default function RetailModals(props: RetailModalsProps) {
             <h3>{l10n.getString('pos-close-shift-title')}</h3>
             {shift.closeShiftError && <div className="retail-shift-error">{shift.closeShiftError}</div>}
             <div className="retail-shift-opened-info">
-              {l10n.getString('pos-close-shift-opened')}: {shift.activeShift ? new Date(shift.activeShift.openedAt).toLocaleString(numLocale) : ''}
+              {l10n.getString('pos-close-shift-opened')}: {shift.activeShift ? formatStoreTimestamp(shift.activeShift.openedAt, storeTz, numLocale) : ''}
             </div>
             <label htmlFor="retail-closing">{l10n.getString('pos-close-shift-counted-label')}</label>
             <input
@@ -392,7 +401,9 @@ export default function RetailModals(props: RetailModalsProps) {
                         {formatMoney({ minor_units: c.totalMinor, currency: c.currency })}
                       </td>
                       <td className="retail-credit-td--center">
-                        {new Date(c.createdAt).toLocaleDateString(numLocale)}
+                        {formatStoreTimestamp(c.createdAt, storeTz, numLocale, {
+                          year: 'numeric', month: 'short', day: 'numeric',
+                        })}
                       </td>
                       <td>
                         <button
