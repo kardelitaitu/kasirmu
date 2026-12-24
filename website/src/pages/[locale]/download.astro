@@ -20,8 +20,8 @@ const platforms: { name: string; label: string; platform: Platform; ready: boole
   { name: 'Windows', label: 'Windows 10/11', platform: 'windows', ready: true },
   { name: 'macOS', label: 'macOS 12+', platform: 'macos', ready: false },
   { name: 'Linux', label: 'Linux (glibc 2.31+)', platform: 'linux', ready: false },
-  { name: 'Android', label: 'Android (Tablets & phones)', platform: 'android', ready: false },
-  { name: 'iOS', label: 'iOS (Tablets & phones)', platform: 'ios', ready: false },
+  { name: 'Android', label: t(locale, 'download.platformAndroid'), platform: 'android', ready: false },
+  { name: 'iOS', label: t(locale, 'download.platformIos'), platform: 'ios', ready: false },
 ];
 const reqList = (dict(locale).download as { requirements: string[] }).requirements;
 // The three-step stepper was the last block on this page carrying inline
@@ -106,7 +106,7 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
     <div class="mt-14 grid gap-8 md:grid-cols-2">
       <section data-reveal aria-label={t(locale, 'download.version')}>
         <h2 class="text-lg font-semibold">{t(locale, 'download.version')}</h2>
-        <p class="mt-3 font-mono text-2xl">{t(locale, 'download.versionValue')}</p>
+        <p class="mt-3 text-2xl font-semibold">{t(locale, 'download.versionValue')}</p>
         <p class="mt-4 text-sm text-muted">{t(locale, 'download.note')}</p>
         <a
           href={releaseUrl}

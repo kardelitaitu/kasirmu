@@ -174,7 +174,8 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
                 </span>
                 <span class="mt-1 block text-xs text-muted">
                   {c.currency}
-                  {BILLED_TIERS.has(c.tierKey) && ` · ${t(locale, 'pricingPage.twoMonthsFree')}`}
+                  {BILLED_TIERS.has(c.tierKey) &&
+                    ` · ${c.prices.yearly.price}${c.prices.yearly.period} · ${t(locale, 'pricingPage.twoMonthsFree')}`}
                 </span>
               </td>
             ))

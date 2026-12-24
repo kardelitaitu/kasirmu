@@ -336,6 +336,8 @@
     "note": "Release downloads are published on GitHub Releases.",
     "releaseLink": "View GitHub Releases",
     "comingSoon": "Coming soon",
+    "platformAndroid": "Android (tablets & phones)",
+    "platformIos": "iOS (tablets & phones)",
     "stepsTitle": "Start Selling in 3 Simple Steps",
     "steps": [
       {
