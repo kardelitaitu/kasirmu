@@ -2638,6 +2638,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         open={showPromotions}
         sessionToken={sessionToken}
         subtotalMinor={subtotal?.minor_units ?? 0}
+        currency={activeCurrency}
         initiallySelectedIds={appliedPromotions.map((p) => p.id)}
         onApply={handleSelectPromotions}
         onClose={() => setShowPromotions(false)}
