@@ -11669,3 +11669,28 @@ Index row added (70 rows, 0 unlisted); dead-refs 0.
 **Measured context for the memo.** `loyalty_accounts` has no currency column
 (`20260813_init.sql:300-308`); the only guard compares `discount_minor > sale_total_minor`
 (`loyalty.rs:529-533`); 1,000,000 points from an IDR 1,000,000 sale redeem as USD 10,000.
+
+## Round 178 — ADR-77: two mixed-currency totals, one principle (2026-12-24)
+
+**Goal.** Bind `SHIFT-DRAWER-CURRENCY-MIX-01` and `ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01` into a
+single ruling, and re-prove the core suite at HEAD while the doc work landed.
+
+**Measured.** `cargo nextest run -p kasirmu-core --lib --all-features` → **4039 passed, 1 skipped,
+45.4 s**. The two defects stand as measured 2026-12-23: the drawer's `payment_breakdown` returns
+`[("cash", 505000)]` for one USD cash sale + one IDR cash sale, and staff analytics returns 512 000
+for a cashier whose three sales were USD 7 000 + USD 5 000 + IDR 500 000, while the same shift reads
+505 000.
+
+**ADR-77 (`docs/decisions/2026-12-24-adr77-a-total-names-one-currency.md`, PROPOSED).**
+D1 a total names one currency (group or convert through a stored rate; silent addition is a defect);
+D2 the drawer groups by `(method, currency)` — NO migration, `payments.currency` already exists
+(`20260813_init.sql:364-371`), the DTO gains the field and `close_shift` gets a per-currency set;
+D3 staff analytics carries per-currency totals and the card renders one line per currency; D4
+mixed-currency shifts are allowed and visible, because filtering to a guessed currency hides real
+money (the register's own rejection); D5 pins for the drawer rows, their sum-of-rows property, and
+the staff totals never equalling 505000/512000. Option B (convert for the dashboard) is left as a
+presentation choice on top of A; C (single-currency-per-shift) is a checkout decision, not a filter.
+
+**Why post-freeze.** DTO shape changes ripple through bridge commands, IPC parity maps, both shells
+and both locales — a feature-shaped change, not a bug fix inside the freeze.
+Index row added (71 rows, 0 unlisted); dead-refs 0.
