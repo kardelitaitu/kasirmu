@@ -290,3 +290,38 @@ async fn a_non_idr_charge_is_refused_before_any_request() {
         "the refusal must name the supported currency: {err}"
     );
 }
+
+#[test]
+fn a_status_body_that_reports_an_error_is_not_treated_as_pending() {
+    let error_body = TransactionStatusResponse {
+        transaction_id: String::new(),
+        order_id: String::new(),
+        gross_amount: String::new(),
+        transaction_status: String::new(),
+        status_code: "404".to_string(),
+        status_message: "Transaction doesn't exist.".to_string(),
+        currency: String::new(),
+        payment_type: String::new(),
+    };
+    let verdict = QrisPaymentProcessor::body_status_error(&error_body)
+        .expect("a 404 body must fail the poll, not look pending");
+    assert!(
+        verdict.to_string().contains("404"),
+        "the error must carry the gateway code: {verdict}"
+    );
+
+    let ok_body = TransactionStatusResponse {
+        transaction_id: String::new(),
+        order_id: String::new(),
+        gross_amount: String::new(),
+        transaction_status: "pending".to_string(),
+        status_code: "200".to_string(),
+        status_message: String::new(),
+        currency: String::new(),
+        payment_type: String::new(),
+    };
+    assert!(
+        QrisPaymentProcessor::body_status_error(&ok_body).is_none(),
+        "a 200 body is not an error"
+    );
+}
