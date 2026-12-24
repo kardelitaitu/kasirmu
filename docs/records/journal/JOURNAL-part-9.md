@@ -10274,3 +10274,14 @@ writes the report to the repo ROOT. `verify-root-policy.py` flagged it as a stra
 gitignored, so nothing would have been committed — but it sat there as a stale artifact exactly like
 `drift.log` did. Deleted rather than allowlisted; the checker's own message says why (a runner-scoped
 output belongs to the runner's workspace, not to a checkout).
+
+## 202 — the USB write said "sent" after the device took part of it
+
+`write_bulk` returns how many bytes actually moved; the driver dropped the number. A short
+transfer therefore returned `Ok(())` while the rest of the receipt — often the cut — was
+still in the caller's buffer, which is a printed page that looks complete and is not.
+
+The loop advances by the acknowledged count, and a transfer that acknowledges zero bytes is a
+stall rather than a spin: the task holds the device lock, so an infinite `while` on a wedged
+endpoint would freeze printing entirely. Three tests, and the mutation from `while` to `if`
+fails the two that matter.

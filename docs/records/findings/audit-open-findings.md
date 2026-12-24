@@ -14131,3 +14131,22 @@ phase-2 write-failure path re-queues without loss.
   `InvalidAmount`.
 - **Proof:** `a_fractional_amount_is_refused_not_truncated` and `the_canonical_forms_still_parse`;
   removing the check fails with `fractional rupiah is invalid`. qris-core 50 + 9 + 14 green.
+
+## `USB-SHORT-WRITE-REPORTED-OK-01`
+
+- **Found:** 2026-12-24, print/HAL audit (subagent). **Status:** FIXED (`0d4516d72`).
+- **Defect:** `write_to_endpoint` called `handle.write_bulk(ep_out, &data_owned, timeout)`
+  and discarded the returned `usize`. USB bulk transfers can move fewer bytes than
+  requested, so a short completion returned `Ok(())` with the tail of the receipt — the
+  cut included — never sent to the printer.
+- **Fix:** `write_bulk_all` advances by the acknowledged byte count until the payload is
+  complete, and returns a named stall when the device acknowledges nothing (an infinite
+  `while` over a zero-progress transfer would hang the task that holds the device lock).
+- **Proof:** `a_short_bulk_transfer_is_continued_until_the_payload_is_sent` (9 bytes in
+  4-byte transfers must arrive whole), `a_transfer_that_acknowledges_nothing_is_a_stall_not_a_success`,
+  and `a_vanished_device_mid_transfer_maps_to_disconnected`; mutating the loop to a single
+  `if` fails the first two. kasirmu-hal 447 green.
+- **Residual (registered, not fixed):** `tcp_printer.rs:101` still retries the WHOLE payload
+  after a partial write (partial receipt plus a full duplicate, and the first error is
+  lost); the default `get_status` (`traits/printer.rs:84`) still reports every USB/serial/TCP
+  printer as healthy, so the paper-empty guard can only fire against a mock.
