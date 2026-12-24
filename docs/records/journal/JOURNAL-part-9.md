@@ -13865,3 +13865,15 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** 11 new pure cases, 2 new screen cases, 51 in the two files, 865 files / 13483 passed full suite; tsc/eslint/scoped-reads clean.
 
 **Remaining risks / follow-ups:** the reporting crate still publishes one global median (a per-currency contract there would let the UI stop mirroring the rule); the quadrant legend is shared below the stacked charts.
+
+## 2026-12-24 — job: the category pie that drew two currencies onto one disc
+
+**Problem:** The sales report's category breakdown is per category AND currency, and the API normalises each row's percentage inside its own currency. The screen ignored that: one pie over every row, slice labels printing each row's own percentage. A dollar category holding 100% of a tiny dollar total labelled its slice '100%' while the geometry was a hairline beside the rupiah slices.
+
+**Solution:** Group the rows by currency and draw one pie per code, labelled with the code when more than one currency is present, mirroring the dashboard donut fix. A single-currency report is byte-for-byte the old layout. The test fixture had omitted the `currency` field its row type requires, so it is now populated and the mixed case is pinned.
+
+**Commits:** 6c839e4a4 fix(reports) `draw one category pie per currency` (3 files, +101/-23).
+
+**Test counts:** 2 new cases (mixed + single), 55 in the file, full suite 865 files / 13485 passed; tz matrix 758 x 5 zones identical; eslint/tsc clean.
+
+**Remaining risks / follow-ups:** the revenue chart's multi-currency semantics remain a tracked follow-up (guarded, not merged); payment-method rows were already per-currency.
