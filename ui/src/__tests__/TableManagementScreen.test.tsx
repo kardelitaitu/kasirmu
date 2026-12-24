@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import TableManagementScreen from '@/features/tables/TableManagementScreen';
+import { ToastProvider } from '@/components/Toast';
 import tablesFtl from '@/locales/tables.ftl?raw';
 import type { Table } from '@/api/tables';
 import type * as SalesApi from '@/api/sales';
@@ -90,6 +91,22 @@ function renderScreen(hideTitle?: boolean) {
   return renderWithWorkspace(
     <LocalizationProvider l10n={l10n}>
       <TableManagementScreen {...(hideTitle !== undefined ? { hideTitle } : {})} />
+    </LocalizationProvider>,
+  );
+}
+
+/**
+ * `renderScreen` mounts the screen without a ToastProvider, so this screen's
+ * `addToast` resolves to the no-op default and a refusal looks like nothing
+ * happened. A case that asserts WHY an action was refused needs the real provider
+ * — the same one the app mounts, which is what renders the message into the DOM.
+ */
+function renderScreenWithToasts() {
+  return renderWithWorkspace(
+    <LocalizationProvider l10n={l10n}>
+      <ToastProvider>
+        <TableManagementScreen />
+      </ToastProvider>
     </LocalizationProvider>,
   );
 }
@@ -1349,6 +1366,65 @@ describe('TableManagementScreen', () => {
     expect(mockHoldCart.mock.invocationCallOrder[0]!).toBeLessThan(
       mockDeleteHeldCart.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it('refuses to merge two tabs that price differently', async () => {
+    // ⚠️ A merge CONCATENATES the source tab's lines into the destination's
+    // `cart_data` and keeps only the DESTINATION's percentage configuration
+    // (discountPercent, tipPercent, serviceChargeEnabled/Percent, handleConfirmMergeTable
+    // ~:919-931). A tab saved with a 10 % discount therefore loses it the moment
+    // it is merged into a full-price tab: the lines survive, the discount does not,
+    // and the toast says 'Merged …' as though nothing was left behind.
+    //
+    // There is no representation for two percentages in one tab, so the honest
+    // answer is to refuse and say which charge differs — the same rule the tablet
+    // vendor-bill and PO-receive fixes apply: withdraw the action that cannot be
+    // honoured rather than perform half of it silently.
+    const table1 = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    const table2 = makeTable({ id: 't-2', name: 'Table 2', status: 'occupied' });
+    mockListTables.mockResolvedValue([table1, table2]);
+    mockListOpenBills.mockResolvedValue([
+      { id: 'bill-1', label: 'Table 1', item_count: 1, total_minor: 25000, currency: 'IDR', created_at: '2026-10-12T00:00:00Z', bill_type: 'open_bill', customer_name: null },
+      { id: 'bill-2', label: 'Table 2', item_count: 2, total_minor: 50000, currency: 'IDR', created_at: '2026-10-12T00:10:00Z', bill_type: 'open_bill', customer_name: null },
+    ]);
+    mockGetHeldCart.mockImplementation((id: string) => {
+      if (id === 'bill-1') {
+        return Promise.resolve({
+          id: 'bill-1', label: 'Table 1', item_count: 1, total_minor: 25000, currency: 'IDR',
+          created_at: '2026-10-12T00:00:00Z', bill_type: 'open_bill', customer_name: null, deduction_location_id: null,
+          cart_data: JSON.stringify({
+            lines: [{ sku: 'SKU-1', name: 'Mie Goreng', qty: 1, unit_price: { minor_units: 25000, currency: 'IDR' } }],
+            discountPercent: 10,
+            discountLabel: 'Staff',
+          }),
+        });
+      }
+      return Promise.resolve({
+        id: 'bill-2', label: 'Table 2', item_count: 2, total_minor: 50000, currency: 'IDR',
+        created_at: '2026-10-12T00:10:00Z', bill_type: 'open_bill', customer_name: null, deduction_location_id: null,
+        cart_data: JSON.stringify({
+          lines: [
+            { sku: 'SKU-2', name: 'Es Teh', qty: 2, unit_price: { minor_units: 10000, currency: 'IDR' } },
+            { sku: 'SKU-3', name: 'Nasi Goreng', qty: 1, unit_price: { minor_units: 30000, currency: 'IDR' } },
+          ],
+          discountPercent: 0,
+        }),
+      });
+    });
+
+    renderScreenWithToasts();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-merge-table-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-merge-table-btn'));
+    await waitFor(() => expect(screen.getByTestId('tables-merge-confirm-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-merge-confirm-btn'));
+
+    // The refusal names the setting that differs, and nothing may be written: the
+    // source tab is intact and still owns its own price.
+    await screen.findByText(/different discount/i);
+    expect(mockHoldCart, 'a refused merge must not create the combined tab').not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart, 'a refused merge must not delete either tab').not.toHaveBeenCalled();
   });
 
   it('preserves deduction_location_id and combines guestCount when merging tables', async () => {

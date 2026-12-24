@@ -1,0 +1,93 @@
+//! Which of a tab's price settings a table merge cannot carry.
+//!
+//! A held cart stores its money configuration INSIDE `cart_data`
+//! (`discountPercent`, `discountLabel`, `tipPercent`, `serviceChargeEnabled`,
+//! `serviceChargePercent`), and the resume path re-arms those percentages
+//! (`usePosHeldCarts.ts:512-517`). `TableManagementScreen.handleConfirmMergeTable`
+//! concatenates the source tab's LINES into the destination's record and keeps the
+//! destination's settings, which is the only thing one record can express — but done
+//! silently it changes what the source's items cost: a 10 % staff discount on one tab
+//! simply disappears, and a service charge the destination does not run is added to
+//! the source's lines.
+//!
+//! There is no representation for two configurations in one tab, so the merge must be
+//! REFUSED and the reason named. This module owns that decision so it can be tested
+//! without driving the floor plan.
+
+/** The money settings a held cart carries, with a tab's defaults applied. */
+export interface HeldCartPriceSettings {
+  discountPercent: number;
+  tipPercent: number;
+  serviceChargeEnabled: boolean;
+  serviceChargePercent: number;
+}
+
+/** The setting that makes two tabs unmergeable, in the order they are reported. */
+export type MergePriceConflict = 'currency' | 'discount' | 'service' | 'tip';
+
+/** One side of a proposed merge: the tab's currency plus its stored cart record. */
+export interface HeldCartPriceInput {
+  currency: string;
+  cartData: string;
+}
+
+/**
+ * Read a held cart's price settings.
+ *
+ * Tolerant on purpose: `cart_data` is a JSON string written by more than one
+ * screen over several releases, so an unparsable or partial record is treated as
+ * 'no charges configured' rather than throwing inside a merge. That matches what
+ * the resume path does with the same record.
+ */
+export function readHeldCartPriceSettings(cartData: string): HeldCartPriceSettings {
+  let parsed: Record<string, unknown> = {};
+  try {
+    const value: unknown = JSON.parse(cartData);
+    if (value !== null && typeof value === 'object') parsed = value as Record<string, unknown>;
+  } catch {
+    parsed = {};
+  }
+  const num = (key: string): number => {
+    const v = parsed[key];
+    return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+  };
+  return {
+    discountPercent: num('discountPercent'),
+    tipPercent: num('tipPercent'),
+    serviceChargeEnabled: parsed['serviceChargeEnabled'] === true,
+    serviceChargePercent: num('serviceChargePercent'),
+  };
+}
+
+/**
+ * The setting that stops these two tabs from becoming one, or `null` when they
+ * price identically and a merge preserves both bills.
+ *
+ * Currency is checked first: adding minor units across two currencies produces a
+ * total that is true in neither.
+ */
+export function mergePriceConflict(
+  dest: HeldCartPriceInput,
+  src: HeldCartPriceInput,
+): MergePriceConflict | null {
+  if (dest.currency !== src.currency) return 'currency';
+  const d = readHeldCartPriceSettings(dest.cartData);
+  const s = readHeldCartPriceSettings(src.cartData);
+  if (d.discountPercent !== s.discountPercent) return 'discount';
+  if (
+    d.serviceChargeEnabled !== s.serviceChargeEnabled
+    || d.serviceChargePercent !== s.serviceChargePercent
+  ) {
+    return 'service';
+  }
+  if (d.tipPercent !== s.tipPercent) return 'tip';
+  return null;
+}
+
+/** Fluent id for each refusal, so the screen cannot ship a reason with no message. */
+export const MERGE_PRICE_CONFLICT_IDS: Record<MergePriceConflict, string> = {
+  currency: 'tables-toast-merge-refused-currency',
+  discount: 'tables-toast-merge-refused-discount',
+  service: 'tables-toast-merge-refused-service',
+  tip: 'tables-toast-merge-refused-tip',
+};
