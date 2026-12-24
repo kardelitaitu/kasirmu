@@ -12021,3 +12021,30 @@ behaviour, not a new feature, and the door had simply not been walked.
 **Note on the register.** `c8421ab6e` records the sibling parked-tab finding (the tab that forgot its
 service charge) in the register; this entry only confirms the fix landed and the two test files are
 green at HEAD.
+
+## Round 199 — AOV compares the two periods without checking they share a currency (2026-12-24)
+
+**Confirmed at HEAD (UI lane's shortlist item 5).** `AovCard.tsx:58-72`: `multiCurrency` is computed
+from the CURRENT range's `data.totalsByCurrency.length > 1` only. `avg = avgIn(data, primaryCode)` and
+`prevAvg = avgIn(prev, primaryCode)` then feed `periodDelta(avg, prevAvg)` whenever that flag is false.
+
+**The two ways it goes wrong, both of them silent.**
+1. Current range single-currency, previous range single-currency but a DIFFERENT code (a store that
+   switched denomination mid-window): `multiCurrency` false, delta compares IDR minor units against USD
+   minor units and renders a percentage of two different things.
+2. `primaryCode` absent from the previous range's `totalsByCurrency`: `prevAvg` reads 0, and a delta
+   against a zero baseline is either `null` or a meaningless "—"; the code path cannot distinguish
+   "was zero" from "was in another currency".
+
+The consolidated guard for exactly this sits next door — `periodDeltaByCurrency(rows, prevRows, cur,
+prev)` in `analytics-data.ts:360-375`, written in round 224 because four cards had checked one operand
+and summed the other blindly. AOV was not migrated: it duplicates the guard inline, and the inline copy
+checks only the current side.
+
+**Fix direction (lane's).** Either migrate AOV to `periodDeltaByCurrency` with both ranges' per-currency
+totals (`buckets` carry `currency` at `:344`), or split the KPI per currency like RevenueCard does when
+either side is multi-currency. Either way the delta must be `null` unless both sides name ONE and the
+SAME code — the rule the helper already encodes.
+
+**Cross-reference.** Same class as ADR-77 (a total names one currency) and the printed pay-later
+outstanding; this one is a percentage instead of a printed sum.
