@@ -9879,3 +9879,48 @@ The second half of the round closed the tenant chain: the HTTP lane read only th
 cache, so an install without a licence row compared against nothing. It now falls back to
 the tenant its own queue was stamped with — the same chain the PG lane uses — extracted
 into a testable helper so the fallback is pinned rather than assumed.
+
+## Round 186 — a lock nobody can release
+
+The LAN channel lets a terminal claim a table with a lease. The lease's duration came from
+the message, unchecked. `u64::MAX` there does not mean "a long time" — it means
+`now.saturating_add(MAX)` is `MAX`, `prune_expired` never removes the row, and every other
+terminal is refused on that table until the database is replaced. The phantom lock is
+re-broadcast and shows up in discovery, so the whole shop believes it.
+
+The clamp is ten minutes, not a token ceiling: a real lease is heartbeat-renewed every few
+minutes, so a peer asking for longer is describing a lock it cannot keep alive, and the
+table must stay reclaimable. Mutation with the clamp removed: `left:
+18446744073709551615, right: 1600000` — the saturated expiry, exactly the permanent lock.
+
+The audit's other findings are registered rather than fixed, and they are the serious kind:
+no peer identity at all (any prefix line from anyone is applied), deltas applied to every
+open store with a wire-supplied tenant, an unbounded `read_line` before authentication,
+forgeable timestamp freshness, and a Noise static key derived from the shared PSK so the
+handshake proves "knows the passphrase", not "is the POS". Those need design, not a guard,
+and the register says so with file:line for each.
+
+## 187 — the plain transport now bounds a line the way the Noise path does
+
+`LAN-LINE-UNBOUNDED-01` was the cheapest of the nine LAN findings to close and the one
+with the widest reach: `BufReader::read_line` grows a `String` until it meets a newline,
+and the plain path used it both for the pre-auth legacy hello (inside a 5 s timeout that
+bounds *time*, not *bytes*) and for every message afterwards. Any host on the LAN could
+make the POS process allocate without limit — before it had authenticated anything.
+
+`noise::read_bounded_line` replaces both sites. It walks `fill_buf`/`consume` so the cap
+is enforced while reading rather than after, returns `InvalidData` past `PLAIN_MAX_LINE`
+(65535 — deliberately the same number as `NOISE_MAX_FRAME`, so an operator only has to
+remember one bound), and keeps the old return contract (`Ok(None)` on clean EOF, trailing
+newline preserved), which is why the two call sites stayed small. The legacy hello needed
+a small reshape: its selector byte *was* the `{` it seeded the buffer with, so the read
+now returns the remainder and the caller re-prefixes it.
+
+The pin uses a real socket pair and a writer that never sends a newline; the mutation
+(`if false && bytes.len() + used > PLAIN_MAX_LINE`) makes the function return the 64 KiB
+line and the assertion fails with the line itself in the message — loud enough that a
+future reader cannot mistake the guard for decoration.
+
+Left OPEN deliberately: the same audit reported `LAN-PEER-NOT-AUTHENTICATED-01`, which is
+the reason this cap matters at all (a rogue peer is authenticated by nothing but the PSK).
+Capping the line makes the DoS cheap to stop; it does not make the peer trustworthy.

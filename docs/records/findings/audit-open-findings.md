@@ -16,6 +16,90 @@
 
 ---
 
+## LAN lane (`crates/kasirmu-lan` — AUDITED 2026-12-24)
+
+Read-only audit of the shop-local terminal channel. Replay protections held (CRDT batch is
+`INSERT OR IGNORE` in one tx, KDS is forward-only, an old table event is rejected by the
+monotonic check, Noise frames are capped at 65 535), the PSK is never transmitted and its
+compare is constant-time, and an unauthenticated external bind is refused in both the
+crate and the shell. What follows is what did not hold.
+
+### `LANTBL-LEASE-TTL-UNBOUNDED-01` — FIXED: a peer cannot mint a permanent table lock
+
+`lease_ttl_ms` is wire-supplied (`crates/kasirmu-lan/src/table_sync.rs:55`) and was used
+as-is when computing the expiry (`now_epoch_ms.saturating_add(lock.lease_ttl_ms)`,
+`:151`). `u64::MAX` saturates the expiry to `u64::MAX`: `prune_expired` never removes the
+lease, `try_acquire` refuses every other terminal on that table for the life of the
+install, and the phantom lock is re-broadcast and served in discovery
+(`apps/desktop-tauri/src/setup_lan.rs:134-137`). **Fixed**: the TTL is clamped to
+`MAX_REMOTE_LEASE_TTL_MS` (600 000 ms — twice the 5-minute default, because a real lease is
+heartbeat-renewed) before it becomes an expiry, and the clamped value is what the lease
+reports. Pins `an_over_long_lease_ttl_is_clamped_and_still_expires` and
+`a_normal_lease_ttl_is_kept_as_requested`; mutation: `left: 18446744073709551615, right:
+1600000`.
+
+### `LAN-PEER-NOT-AUTHENTICATED-01` — OPEN
+
+Any line starting with `kds.` / `table.` / `crdt.` is dispatched verbatim
+(`crates/kasirmu-lan/src/peer.rs:501-505`) and re-broadcast
+(`apps/desktop-tauri/src/setup_lan.rs:157`); nothing checks WHO sent it, and
+`terminal_id` is self-declared, so a peer can release another terminal's lease
+(`table_sync.rs:159-161`) or drive KDS line state. On the default loopback bind `psk` is
+`None` and `peer.rs:247-249` accepts any local connection as `PeerTx::Plain`.
+
+### `LAN-DELTA-APPLIED-TO-EVERY-STORE-01` — OPEN
+
+Every remote delta is applied to every OPEN store
+(`apps/desktop-tauri/src/setup_lan.rs:263-270`) and the batch's `tenant_id` is written
+verbatim (`crates/kasirmu-core/src/db/offline/crdt.rs:47`), so a delta for one store lands
+in all of them and its tenant is whatever the wire says. `apps/mobile-tauri/src/setup_lan.rs:200`
+carries a `store_id` it never compares.
+
+### `LAN-LINE-UNBOUNDED-01` — FIXED (`2319f8482`)
+
+`reader.read_line` had no cap on the plain transport — pre-auth at
+`crates/kasirmu-lan/src/peer.rs:207-209` and per-read afterwards (`noise.rs:306`). Only
+the Noise path capped frames (`NOISE_MAX_FRAME`).
+
+FIXED: `noise::read_bounded_line` walks `fill_buf`/`consume` and returns `InvalidData`
+once a line would pass `PLAIN_MAX_LINE` (65535 — the same number as the Noise frame cap,
+so both transports now bound a line the same way). The legacy hello and every plain
+`PeerTx::read_line` use it. Pin
+`an_over_long_plain_line_is_refused_rather_than_buffered` (real socket pair; mutation
+`if false && bytes.len() + used > PLAIN_MAX_LINE` returns the 64 KiB line and the pin
+fails).
+
+### `LAN-TABLE-FRESHNESS-FORGEABLE-01` — OPEN
+
+`crates/kasirmu-core/src/db/tables.rs:559` accepts a transition when
+`occurred_at > local.updated_at`, with `occurred_at` passed straight from the wire
+(`setup_lan.rs:332`). A far-future timestamp freezes that table on every terminal.
+
+### `LAN-STATIC-KEY-DERIVED-FROM-PSK-01` — OPEN (design)
+
+The Noise static key is `Sha256("oz-pos-lan-static|{psk}")` (`crates/kasirmu-lan/src/noise.rs:49-51`),
+so every PSK holder shares one identity: the handshake proves "knows the PSK", not "is the
+POS responder", and the client accepts any responder that completes it (`client.rs:186-188`).
+Per-device keypairs are the fix and are a provisioning change.
+
+### `LAN-CLEARTEXT-HELLO-STILL-ACCEPTED-01` — OPEN
+
+A legacy cleartext hello is still accepted alongside noise-psk-v1
+(`crates/kasirmu-lan/src/peer.rs:202-221`), so one sniffed connection yields the PSK that
+enables the findings above.
+
+### `LAN-ACCEPT-LOOP-UNBOUNDED-01` — OPEN
+
+`crates/kasirmu-lan/src/lib.rs:434` spawns a task per connection with no semaphore or
+per-host cap.
+
+### `LAN-BROADCAST-LAG-DROPS-EVENTS-01` — OPEN
+
+`crates/kasirmu-lan/src/peer.rs:487-489` logs `Lagged` and the skipped events are gone, so
+a slow peer can silently miss `sale.completed`; only write failures reach the replay buffer.
+
+---
+
 ## Sync lane (`platform/sync` — AUDITED 2026-12-24)
 
 Read-only audit of the SQLite↔Postgres lane. The envelope applier is transaction-per-item
