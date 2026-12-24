@@ -124,9 +124,23 @@ struct DiscoverMsg {
 ///
 /// The handshake runs inside the spawned task so a slow/malicious peer
 /// cannot block the accept loop (DoS protection).
-#[allow(clippy::too_many_arguments)] // the accept loop's wiring point: each provider is an
+#[allow(clippy::too_many_arguments)]
+// the accept loop's wiring point: each provider is an
 // independently-optional collaborator, and grouping them would add a struct whose
 // only purpose is to satisfy this lint
+/// Is this line one of the uplink namespaces a peer may push to the handler?
+///
+/// Phase 3 has always answered that with three `starts_with` checks; phase 1 now
+/// needs the same answer, so both ask this one function. A peer whose FIRST line
+/// is an uplink event used to be silently dropped there (`LAN-FIRST-UPLINK-LINE-
+/// DISCARDED-01`): the line was read to look for `discover`, found not to be one,
+/// and thrown away before phase 3 could dispatch it.
+pub(crate) fn is_uplink_line(line: &str) -> bool {
+    line.starts_with(crate::kds_sync::KDS_EVENT_TAG_PREFIX)
+        || line.starts_with(crate::table_sync::TABLE_EVENT_TAG_PREFIX)
+        || line.starts_with(crate::crdt_sync::CRDT_EVENT_TAG_PREFIX)
+}
+
 pub(crate) async fn handle_peer(
     stream: TcpStream,
     peer_addr: String,
@@ -319,10 +333,24 @@ pub(crate) async fn handle_peer(
                             }
                         }
                         if !answered {
-                            tracing::debug!(
-                                peer = %peer_addr,
-                                "noise discovery request invalid — proceeding to event stream"
-                            );
+                            // A first frame that is not a discovery request may still
+                            // be an uplink event; dropping it loses the peer's first
+                            // mutation (LAN-FIRST-UPLINK-LINE-DISCARDED-01).
+                            let text = std::str::from_utf8(
+                                &pt[..pt.iter().position(|&b| b == 0).unwrap_or(pt.len())],
+                            )
+                            .unwrap_or("")
+                            .trim();
+                            if let Some(handler) = &uplink_handler
+                                && is_uplink_line(text)
+                            {
+                                handler(text.to_string());
+                            } else {
+                                tracing::debug!(
+                                    peer = %peer_addr,
+                                    "noise discovery request invalid — proceeding to event stream"
+                                );
+                            }
                         }
                     }
                     Ok(Err(e)) => {
@@ -387,6 +415,13 @@ pub(crate) async fn handle_peer(
                                 return;
                             }
                             tracing::debug!(peer = %peer_addr, "KDS discovery response sent");
+                        } else if let Some(handler) = &uplink_handler
+                            && is_uplink_line(line.trim())
+                        {
+                            // The peer's first line was an uplink event, not a
+                            // discovery request: hand it to the same handler phase 3
+                            // uses instead of consuming it here.
+                            handler(line.trim().to_string());
                         }
                     }
                     Ok(Err(e)) => {
@@ -560,10 +595,7 @@ pub(crate) async fn handle_peer(
                     match incoming_res {
                         Ok(Some(line)) => {
                             let trimmed = line.trim();
-                            if trimmed.starts_with(crate::kds_sync::KDS_EVENT_TAG_PREFIX)
-                                || trimmed.starts_with(crate::table_sync::TABLE_EVENT_TAG_PREFIX)
-                                || trimmed.starts_with(crate::crdt_sync::CRDT_EVENT_TAG_PREFIX)
-                            {
+                            if is_uplink_line(trimmed) {
                                 handler(trimmed.to_string());
                             }
                         }
