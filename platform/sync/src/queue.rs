@@ -226,7 +226,9 @@ impl SyncQueue {
                 tx.commit()?;
                 Ok(())
             }
-            Err(CoreError::Validation { field, .. }) if field == "action" => {
+            Err(CoreError::Validation {
+                field: "action", ..
+            }) => {
                 drop(tx);
                 tracing::warn!(
                     action = %item.action,

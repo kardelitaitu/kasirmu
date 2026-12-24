@@ -886,7 +886,8 @@ pub async fn delete_scoped(
     // re-create it).
     ctx.publish_event(&ProductDeleted {
         sku: args.sku.clone(),
-    });
+    })
+    .await;
 
     tracing::info!(sku = %args.sku, "product deleted (scoped)");
     Ok(())
