@@ -585,6 +585,40 @@ fn apply_remote_table_status_records_a_newer_transition() {
     assert_eq!(reread.updated_at, occurred_at);
 }
 
+/// A peer with a broken clock — or a hostile one — must not be able to park a
+/// table's freshness in the far future. The wire timestamp is otherwise stored
+/// verbatim, and every later local or remote transition then loses the
+/// `occurred_at > updated_at` comparison, freezing that table forever.
+#[test]
+fn apply_remote_table_status_does_not_let_a_future_stamp_freeze_the_table() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_table(&dummy_table("t1")).unwrap();
+    let mut remote = dummy_table("t1");
+    remote.status = "occupied".into();
+
+    let forged = "9999-01-01T00:00:00.000Z";
+    let applied = s.apply_remote_table_status(&remote, forged).unwrap();
+    assert!(
+        applied.is_some(),
+        "the transition itself is legitimate and must not be dropped"
+    );
+    let stored = s.get_table("t1").unwrap().unwrap();
+    assert!(
+        stored.updated_at.as_str() < "9999-01-01T00:00:00.000Z",
+        "a wire timestamp must not be stored a century ahead, got {}",
+        stored.updated_at
+    );
+
+    let mut later = stored.clone();
+    later.status = "reserved".into();
+    let follow_up = s
+        .apply_remote_table_status(&later, &stamp(1))
+        .unwrap()
+        .expect("a legitimate later transition must still apply");
+    assert_eq!(follow_up.status, "reserved");
+}
+
 #[test]
 fn apply_remote_table_status_ignores_a_stale_or_replayed_transition() {
     let conn = fresh();

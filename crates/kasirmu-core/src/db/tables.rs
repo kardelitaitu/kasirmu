@@ -540,6 +540,33 @@ impl Store<'_> {
         }
     }
 
+    /// How far ahead of this device's clock a remote timestamp may sit before it
+    /// is treated as untrustworthy and clamped to "now".
+    ///
+    /// Five minutes absorbs ordinary clock drift between terminals without
+    /// letting a peer park a table's freshness in the far future, where every
+    /// later transition would lose the `occurred_at > updated_at` comparison.
+    const MAX_REMOTE_TABLE_SKEW_SECS: i64 = 300;
+
+    /// Clamp a wire timestamp that lies further than `MAX_REMOTE_TABLE_SKEW_SECS`
+    /// ahead of this device's clock; leave everything else untouched so a
+    /// legitimate remote stamp is still stored verbatim (and remains comparable
+    /// with the strings this crate writes).
+    fn bounded_remote_timestamp(occurred_at: &str) -> String {
+        let Ok(remote) = chrono::DateTime::parse_from_rfc3339(occurred_at) else {
+            // Not parseable: the freshness comparison is string-based anyway, so
+            // keep the legacy behaviour rather than inventing a value.
+            return occurred_at.to_string();
+        };
+        let now = chrono::Utc::now();
+        let horizon = now + chrono::Duration::seconds(Self::MAX_REMOTE_TABLE_SKEW_SECS);
+        if remote > horizon {
+            now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        } else {
+            occurred_at.to_string()
+        }
+    }
+
     /// The freshness check plus its UPDATE and read-back, on a connection OR a
     /// caller-owned transaction (`Transaction` derefs to `Connection`).
     fn apply_remote_table_status_on(
@@ -556,7 +583,8 @@ impl Store<'_> {
         let Some(local) = read_table(conn, &table.id)? else {
             return Ok(None);
         };
-        if occurred_at <= local.updated_at.as_str() {
+        let occurred_at = Self::bounded_remote_timestamp(occurred_at);
+        if occurred_at.as_str() <= local.updated_at.as_str() {
             return Ok(None);
         }
         let rows = conn.execute(
