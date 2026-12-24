@@ -103,13 +103,25 @@ describe('SalesByHourWidget', () => {
     });
   });
 
-  it('handles API error gracefully', async () => {
+  // ── a failed read is not a quiet day ──────────────────────────────
+  //
+  // This case used to assert 'No data for today' after a REJECTED read, i.e. it
+  // pinned the defect: the widget caught the failure and set the rows to [] so the
+  // dashboard's Busiest Hours tile reported an empty day beside three sibling
+  // widgets (CategoryPieChart, HourlyHeatmap, RevenueLineChart) that each carry an
+  // error state. A manager reading a failed query as "no sales" is the same
+  // false all-clear as DASHBOARD-PAYABLES-TABLET-ALL-CLEAR-01.
+  it('shows the failure instead of a quiet day when the read fails', async () => {
     mockExportSalesByHour.mockRejectedValue(new Error('API error'));
     renderWithFluentSync(<SalesByHourWidget />, salesFtl);
 
     await waitFor(() => {
-      expect(screen.getByText('No data for today')).toBeTruthy();
+      expect(
+        screen.queryByText('No data for today'),
+        'a failed read was reported as a quiet day',
+      ).toBeNull();
     });
+    expect(screen.getByRole('alert').textContent).toContain('Something went wrong');
   });
 
   it('scales bar widths relative to peak', async () => {

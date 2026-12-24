@@ -6,6 +6,7 @@ import { formatMoney, type Money } from '@/types/domain';
 import { Skeleton } from '@/components/Skeleton';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalCurrency } from '@/contexts/CurrencyContext';
+import { l10nErrorMessage } from '@/utils/app-error';
 /**
  * Sales by Hour Widget — shows a bar chart of sales broken down
  * by hour of the day. Registered with the WidgetRegistry.
@@ -25,18 +26,26 @@ export default function SalesByHourWidget() {
   const sessionToken = rawToken || '';
   const [hourly, setHourly] = useState<SalesByHourRow[]>([]);
   const [loading, setLoading] = useState(true);
+  // A failed read is NOT an empty day. The three sibling widgets this tile sits
+  // beside on the dashboard (CategoryPieChart, HourlyHeatmap, RevenueLineChart)
+  // each keep an error state and render the localized failure copy; this one used
+  // to swallow the rejection into `setHourly([])` and print the empty-state sentence
+  // instead, so an IPC failure read as "no sales happened today".
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const h = await exportSalesByHourScoped(sessionToken);
       setHourly(h);
-    } catch {
-      setHourly([]);
+    } catch (e) {
+      // ERR-05: never render raw backend messages — map to user-safe copy.
+      setError(l10nErrorMessage(e, l10n, 'app-error-generic'));
     } finally {
       setLoading(false);
     }
-  }, [sessionToken]);
+  }, [sessionToken, l10n]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -72,6 +81,23 @@ export default function SalesByHourWidget() {
             </div>
           ))}
         </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="reporting-widget">
+        <div className="reporting-widget-header">
+          <Localized id="sales-dashboard-hourly-title">
+            <h3 className="reporting-widget-title">Sales by Hour</h3>
+          </Localized>
+        </div>
+        {/* role="alert": the tile's own sentence is a failure, and the host's
+            refresh action is the way out. Unlike the sibling widgets this carries
+            the role because a money KPI that reported a quiet day as a fact is
+            exactly what the round-52 all-clear finding was filed for. */}
+        <p className="reporting-widget-no-data" role="alert">{error}</p>
       </div>
     );
   }

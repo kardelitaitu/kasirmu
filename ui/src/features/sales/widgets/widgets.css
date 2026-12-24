@@ -107,6 +107,17 @@
   font-size: var(--text-sm);
 }
 
+/* A failed read on a money tile — the sibling of .reporting-widget-no-data. It had
+   NO rule at all, so the failure sentence rendered as default body text at full
+   contrast beside the muted empty state it is meant to be distinguishable from. */
+.reporting-widget-error {
+  color: var(--color-danger, var(--color-fg-secondary));
+  text-align: center;
+  padding: var(--space-4) 0;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium, 500);
+}
+
 /* ── Reporting Dashboard Grid ─────────────────────────────────────── */
 
 /* ⚠ FOUR NAMES IN THIS BLOCK ARE ALSO DEFINED IN SalesDashboardScreen.css.

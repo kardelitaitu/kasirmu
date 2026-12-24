@@ -441,6 +441,8 @@ sales-dashboard-total-sales = Total Sales
 sales-dashboard-total-items = Total Items
 sales-dashboard-hourly-title = Sales by Hour
 sales-dashboard-no-data = No data for today
+# An UNANSWERED read is not a zero day; this is the dashboard tile's failure sentence.
+sales-dashboard-daily-failed = Could not load today's figures.
 sales-dashboard-revenue-title = Revenue (14d)
 sales-dashboard-category-title = By Category
 sales-dashboard-heatmap-title = Busiest Hours

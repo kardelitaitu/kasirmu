@@ -343,6 +343,7 @@ sales-dashboard-total-sales = Total Penjualan
 sales-dashboard-total-items = Total Item
 sales-dashboard-hourly-title = Penjualan Per Jam
 sales-dashboard-no-data = Tidak ada data hari ini
+sales-dashboard-daily-failed = Gagal memuat angka hari ini.
 sales-dashboard-revenue-title = Pendapatan (14h)
 sales-dashboard-category-title = Berdasarkan Kategori
 sales-dashboard-heatmap-title = Jam Tersibuk

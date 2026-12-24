@@ -3,6 +3,7 @@ import { screen, waitFor } from '@testing-library/react';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import DailyTotalWidget from '@/features/sales/widgets/DailyTotalWidget';
 import salesFtl from '@/locales/sales.ftl?raw';
+import salesIdFtl from '@/locales/sales.id.ftl?raw';
 import type { DailySummaryRow } from '@/api/sales';
 import { useSubscription } from '@/contexts/SubscriptionContext';
 import { makeSubscriptionCaps } from '@/__tests__/test-utils/mocks/subscriptionCaps';
@@ -131,6 +132,26 @@ describe('DailyTotalWidget', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(/Could not load/i);
     });
     expect(screen.queryByText((t) => /^\$/.test(t))).toBeNull();
+  });
+
+  // ── the failure sentence is localized, not a literal ─────────────
+  //
+  // The alert above is correct to exist; the copy inside it was hardcoded English
+  // ('Could not load today's figures.'), so an Indonesian store read its dashboard
+  // money tile's failure in a language it does not use — and the copy gate could not
+  // see it, because check-hardcoded-copy.py's TEXT_RE only matches JSX text that
+  // starts on the same line as the opening tag, while this text sits on its own line.
+  it('says the failure in the locale the operator reads', async () => {
+    mockExportDailySummary.mockRejectedValue(new Error('API error'));
+    renderWithFluentSync(<DailyTotalWidget />, salesIdFtl);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('alert').textContent,
+        'the failure sentence was not localized',
+      ).toContain('Gagal memuat');
+    });
+    expect(screen.getByRole('alert').textContent).not.toMatch(/Could not load/i);
   });
 
   it('sets aria-label on the widget', async () => {

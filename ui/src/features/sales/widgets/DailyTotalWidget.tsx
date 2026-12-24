@@ -133,9 +133,14 @@ export default function DailyTotalWidget() {
             <h3 className="reporting-widget-title">Daily Summary</h3>
           </Localized>
         </div>
-        <p className="reporting-widget-error" role="alert">
-          Could not load today&apos;s figures.
-        </p>
+        {/* Keyed, like every other failure sentence in the app: this one shipped as
+            hardcoded English and check-hardcoded-copy.py could not see it, since its
+            TEXT_RE only matches copy that starts on the same line as the opening tag. */}
+        <Localized id="sales-dashboard-daily-failed">
+          <p className="reporting-widget-error" role="alert">
+            Could not load today&apos;s figures.
+          </p>
+        </Localized>
       </div>
     );
   }
