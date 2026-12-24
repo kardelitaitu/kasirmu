@@ -12559,3 +12559,22 @@ that works.
 
 **Verified.** `split_` filter 27 passed; `payment_methods` 22 passed; `sales_checkout` 25 passed.
 Register entry amended with the dated half-fix and the remaining ruling; ADR-73's premise note corrected.
+
+## Round 199 — a kasbon sale could commit with no debt anywhere (2026-12-24)
+
+**Found.** The receivable was raised by a second IPC after the sale committed, and its failure became a
+warning toast. A revoked permission or a busy DB left a completed pay_later sale with a `pending` payment
+row and no receivable at all — invisible to the Kasbon screen, uncollectable, and still counted by the
+credit ceiling.
+
+**Fix.** The debt is written in the settlement transaction, at the same seat as the outbox and audit rows.
+The POS's own create still runs, so `create_receivable_in_tx` now returns the existing row for a sale
+instead of inserting a duplicate (that was the same bug from the other side: the customer owing twice).
+Because the transaction uses the sale's currency, the refund path's currency predicate also matches again
+for charge-currency sales.
+
+**Evidence.** Three new cases (one red first), core lib 4,035 green, bridge receivables 19.
+
+**Residue.** Tenant is still the hardcoded `'default'` this lane already uses for the sales row; plumbing a
+real tenant through checkout is a separate change.
+
