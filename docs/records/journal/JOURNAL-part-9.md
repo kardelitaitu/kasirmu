@@ -13623,3 +13623,14 @@ provable on CI (it parses the real registration list), which is where the number
 **Test counts:** DashboardScreen.test.tsx 32 (1 new, red first as `expected 'Top Product' to contain 'Kopi Susu (IDR)'`); typecheck, eslint, scoped-reads (desktop), bundle parity, copy gate 48/48.
 
 **Remaining risks / follow-ups:** A product sold in both currencies carries one bar per currency on a shared category axis, by design. The KPI joins per-currency winners with ' · ', which can wrap on a narrow card (the existing value class ellipsises). The round-102 follow-up that called this widget single-currency is corrected by an addendum on that register entry — the lesson repeated here is that a follow-up line is still a claim and needs the same evidence as a defect.
+## 2026-12-24 — job: the analytics card that ranked rupiah against dollars
+
+**Problem:** The analytics Top Items card builds its list from rows that are per (product, currency). Round 108 fixed the FORMATTING of each row (fmtIn with the row's own code), and round 224 fixed the cross-currency percentage, but the ORDERING was never in scope: the list, its proportional bars and the 'Top Product' KPI all inherited the backend's mixed order by total_minor, so Rp 1.000.000 ranked above $5.000,00 with a bar twice as long, and the KPI named the rupiah product without saying which currency had won. The dashboard had already been fixed for exactly this shape (round 103).
+
+**Solution:** Group the rows per currency before ranking, compute row deltas inside each group, render one RankedList per currency with the code in its accessible name plus a visible code label, and have the KPI name every currency's winner with its code. Single-currency stores see exactly what they saw before. While re-running the whole UI suite I also caught and repaired a CSS fallback the theme-token walker refuses (round 101's MultiStoreDashboardScreen.css:59) that the round-101 per-suite runs had not graded.
+
+**Commits:** (see docs commit that follows this entry) fix(analytics) 'rank each currency on its own top-items list' + style(ui) dead-fallback repair + this docs commit.
+
+**Test counts:** analyticsTopItemsRanking 2 (red first: `one ranking per currency: expected 1 to be 2`, `expected 'Kopi Susu' to contain 'Kopi Susu (IDR)'`), 5 with the two existing top-items currency suites, themeTokenCompliance 53, full UI suite re-run for the CSS and the card.
+
+**Remaining risks / follow-ups:** the sales report still inherits the backend's cross-currency order (recorded; needs a layout decision), and an expanded multi-currency card is taller by one list per currency.
