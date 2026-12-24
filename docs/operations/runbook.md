@@ -721,7 +721,7 @@ guard that keeps this table honest.
 > >     artifact shipped — and the router forces `release=true` on every non-PR event,
 > > so the cost is total, not occasional.
 > >   * Its own failure surface argues the same way: an unstable rust-toolchain pin,
-> >     node 24 and a cold cargo build under the workflow-wide `RUSTFLAGS` could stop a
+> >     the then-current Node 24 pin and a cold cargo build under the workflow-wide `RUSTFLAGS` could stop a
 > >     deploy of an artifact they cannot affect. Measured by the workflow's own
 > >     argument: the release router paths held 140 of 7,841 commits over 90 days
 > >     (1.79%), so the check would be paid on nearly every deploy to guard nearly
@@ -1716,7 +1716,7 @@ A `Refused` reason always carries the verdict name and the validator's own sente
 
 ### 11.4 The verdict enum — never a bare bool
 
-`CandidateVerdict` (`crates/kasirmu-core/src/db/recovery.rs:50-64`) has exactly four values,
+`CandidateVerdict` (`crates/kasirmu-core/src/db/recovery.rs:59-68`) has exactly four values,
 each carrying a human-readable `reason`. The wire names are spelled out rather than derived
 from `Debug`, so a refactor cannot silently change what the file and the IPC surface say
 (`crates/kasirmu-bridge/src/data/restore.rs:75-86`).
@@ -1773,7 +1773,7 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` deletes the `-wal`/`-shm` sidecars,
   stages a copy beside the live file and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:479-616`). Those are plain filesystem operations with
+  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:517-665`). Those are plain filesystem operations with
   **no retry and no wait**: any failure — an open handle, a read-only directory, a permissions
   problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:492-549`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other

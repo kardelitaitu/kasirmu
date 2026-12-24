@@ -24,7 +24,7 @@ import { dismissRestaurantCartSheet, openRestaurantPosWithItem, seedCourseFiring
 // ('Unassigned: the chip reads the placeholder'), and three of its four cases failed on
 // that premise: the chip rendered "🥤 Beverage⏸" with `--set --hold` from the first paint.
 //
-// `handleRestaurantAddProduct` (PosScreen.tsx:2072) runs
+// `handleRestaurantAddProduct` (`PosScreen.tsx:2150`) runs
 // `inferCourseForProduct(product)` and passes the result as the line's meta, so an item
 // added to the till is pre-coursed from its category or name
 // (`resolveCourseFromCategory`, types/domain.ts:60). Measured 2026-10-17 on the desktop

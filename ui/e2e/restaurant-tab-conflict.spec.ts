@@ -56,7 +56,8 @@ test('a lease from another terminal warns before the tab is taken over', async (
   await expect(table).toBeVisible({ timeout: TIMEOUT });
   await table.fill('7');
 
-  // STAGE 2: send to kitchen, which holds the cart and sets `activeOpenBillId` (`PosScreen.tsx:1160`).
+  // STAGE 2: send to kitchen (`handleSendToKitchen`, `PosScreen.tsx:1357`), which holds the cart
+  // and sets `activeOpenBillId` through `usePosHeldCarts`.
   const send = page.locator('[data-testid="pos-cart-send-kitchen-btn"]').first();
   await expect(
     send,
