@@ -13236,3 +13236,15 @@ certificate therefore needs one quiet tree, not more repairs — with this round
 **Test counts:** 10 in `SalesByHourWidget.test.tsx`, 14 in `DailyTotalWidget.test.tsx`, 484 across the four-suite sweep; bundle parity 0 missing; copy gate OK; `tsc`/eslint/`verify-scoped-reads` clean.
 
 **Remaining risks / follow-ups:** the by-hour tile blanks to a skeleton on a locale switch (`loading` without `hasLoaded`); the copy gate's multi-line blind spot is tree-wide and needs a census before `TEXT_RE` can be widened; the register carries an OPEN note to that effect.
+
+## 2026-12-24 — job: the copy gate that only read the first line of a tag
+
+**Problem:** round 89's hardcoded-English failure sentence exposed a blind spot rather than a one-off: the hardcoded-copy gate's text regex demands copy to start immediately after an opening tag, so any label written on its own line under the tag was ungraded. A tree census found 7 such strings in 4 files — receipt labels (Table / Invoice No / Tax), the e-Faktur NSFP hint and its transaction-code label, the menu editor's SKU tag and the receipts HUD's printable-area line — all shipping English on an Indonesian build while the gate said OK.
+
+**Solution:** a `TEXT_MULTILINE_RE` arm that requires a newline before the copy (so TypeScript generics stay out) and accepts an interpolated value after it; a `REGRESSION_CATCH` shape so the arm cannot silently revert; and all seven strings keyed in both bundles with `<Localized vars>` around the element that carries each label.
+
+**Commits:** `ab5162383` fix(i18n).
+
+**Test counts:** 28 in `ReceiptPreview.test.tsx` (new Indonesian case), 223 across the seven affected suites; gate 48/48 after a measured red of 55/48 naming four files; bundle parity 0 missing; `--self-test` 15 cases; `tsc`/eslint clean.
+
+**Remaining risks / follow-ups:** the same HUD keeps two ternary literals (`58 mm Roll` / `80 mm Roll`) that this arm does not see; a tree-wide re-run of the census after the merge is cheap and worth doing whenever a new JSX shape is suspected.

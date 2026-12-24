@@ -16383,3 +16383,22 @@ and then rendered `hourly.length === 0` as `sales-dashboard-no-data` — "No dat
 **Tests.** New case *says the failure in the locale the operator reads* renders the widget against the Indonesian bundle and demands `Gagal memuat`; RED was `AssertionError: the failure sentence was not localized: expected 'Could not load today's figures.' to contain 'Gagal memuat'`. 14/14 in the file; `verify-bundle-parity --include-getstring` 0 missing; `check-hardcoded-copy.py` still OK (48 budgeted, 725 files read); `tsc --noEmit` and eslint clean; `verify-scoped-reads.py` clean for desktop.
 
 **Follow-ups.** The gate's multi-line blind spot is tree-wide, not specific to this file: it was measured here on a synthetic snippet plus this file's own count, and the other production `.tsx` files that carry JSX text on its own line were NOT enumerated this round — widening `TEXT_RE` would need that census first (and a budget re-baseline accepted by the lanes that own those files).
+
+## COPY-GATE-MISSES-MULTILINE-01 — the copy gate could not see a label that opens its own line (FIXED 2026-12-24 round 90, UI lane)
+
+**Defect.** `scripts/checks/check-hardcoded-copy.py` graded JSX text with one arm, `TEXT_RE = r"<[a-zA-Z][^<>]*>([A-Z][A-Za-z][^<>{}]{2,})\s*<"`, which allows NO whitespace between the opening `>` and the captured text (deliberate: that is what keeps TypeScript generics out). Any copy written on the line AFTER its tag was therefore invisible to the gate. Round 89 found one instance (the dashboard money tile's failure sentence) by accident; this round measured the class: **7 user-visible strings across 4 files**, all rendering English on an Indonesian build while the gate printed `OK: no file exceeds its hardcoded-copy budget`:
+
+* `ui/src/features/sales/ReceiptPreview.tsx` — `Table: {table}`, `Invoice No: {number}`, `Tax: {amount}` (three receipt labels)
+* `ui/src/features/sales/SalesHistoryScreen.tsx` — the 13-digit NSFP hint paragraph and the `Kode Transaksi (PER-11/PJ/2025)` label
+* `ui/src/features/restaurant/screens/RestaurantMenuEditorScreen.tsx` — `SKU: {sku}`
+* `ui/src/features/restaurant/screens/RestaurantReceiptsScreen.tsx` — `Area: {mm} mm (~{cols} cols)`
+
+**Proof the gap was real.** A census over every production `.tsx` under `ui/src` (Localized bodies, doc examples and fixtures blanked, `_is_copy` applied) returned *files: 4, strings: 7* — and the gate scored those same files at budget. After the arm was added the gate went red naming exactly those four files (`50 → 55 hardcoded strings across 10 → 13 files`).
+
+**Fix.** A second arm, `TEXT_MULTILINE_RE = r"<[a-zA-Z][^<>]*>[ \t]*\n[ \t]+([A-Z][A-Za-z][^<>{}]{2,})\s*(?:\{|<)"`, added to `count_copy_in_text`. The leading newline is REQUIRED, which is what no TypeScript generic does, and the trailing `(?:\{|<)` lets the arm see a label whose value is interpolated (`Table: {table}`), the shape that was silently skipped even by the census's first draft. A `REGRESSION_CATCH` case pins the new arm (`'<p className="reporting-widget-error" role="alert">\n  Could not load today figures.\n</p>'` must count), so `--self-test` now runs 13 graded shapes and the gate cannot go deaf silently.
+
+**Seven strings, both bundles.** `receipt-preview-table-number` / `-invoice-number` / `-item-tax`, `sales-history-stamp-nsfp-desc`, `sales-history-stamp-kode-label` in `shared-ui/locales/sales.ftl` + `sales.id.ftl`; `restaurant-menu-editor-sku-tag` and `restaurant-preview-print-area` in `products.ftl` + `products.id.ftl`. Each site wrapped in `<Localized id=… vars={{…}}>` around the element that carries the label, so Fluent owns the whole sentence including the interpolated value.
+
+**Tests.** New case in `ui/src/__tests__/ReceiptPreview.test.tsx` renders the receipt against `salesIdFtl` and demands `Meja: …` with no `Table:` — the wiring, not just a quiet gate. 28/28 in that file; 223 across the seven receipt/history/menu/receipts suites (all label assertions still pass because the EN messages reproduce the previous wording); `--self-test` OK (15 cases); gate back to `48 across 9 files, budgeted 48`; `verify-bundle-parity --include-getstring` 0 missing; `tsc --noEmit` and eslint clean.
+
+**Follow-ups.** The census was taken with the arm as merged; a wider tag window (attributes containing `{…}` expressions) was deliberately not restored after it produced no additional real hits. `58 mm Roll` / `80 mm Roll` in the same receipts HUD remain a ternary of literals — the same class, not measured by this arm because the text follows `>` and `{`.
