@@ -1848,3 +1848,46 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
     expect(screen.getByText(/change/i)).toBeInTheDocument();
   });
 });
+
+// ── SALES-HISTORY-EXPORT-NAME-UTC-01 ─────────────────────────────────────────
+// The export filename used to be `new Date().toISOString().split('T')[0]` — the UTC
+// day. For a +07:00 store the file therefore lands dated YESTERDAY until the operator's
+// local clock passes the offset, so a shift exported at 00:30 files itself under the day
+// before the shift ended. Every other day-shaped value on the report surfaces already
+// comes from the store calendar (REP-03); the filename was the last UTC reading.
+const mockStoreTz = vi.hoisted(() => ({ tz: '+07:00' as string | null }));
+vi.mock('@/hooks/useStoreTimezone', () => ({
+  useStoreTimezone: () => mockStoreTz.tz,
+}));
+
+describe('sales history export filename names the store day', () => {
+  it('names the file for the store calendar, not the UTC one', async () => {
+    // 2026-07-07T17:30Z is 2026-07-08 00:30 in the store's +07:00 zone: the two
+    // calendars disagree, which is exactly the window the old code got wrong.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-07-07T17:30:00Z'));
+    try {
+      mockListSalesScoped.mockResolvedValue({ sales: [sampleSales[0]!], salesHistoryCapped: false });
+      mockGetSaleLineMargins.mockResolvedValue([]);
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fake');
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+      const downloads: string[] = [];
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+
+      renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+      await waitFor(() => expect(screen.getByText('Export CSV')).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+      await waitFor(() => expect(downloads.length).toBeGreaterThan(0));
+
+      expect(downloads).toContain('sales-export-2026-07-08.csv');
+      expect(downloads).not.toContain('sales-export-2026-07-07.csv');
+    } finally {
+      vi.useRealTimers();
+      mockStoreTz.tz = '+07:00';
+      vi.restoreAllMocks();
+    }
+  });
+});
+
