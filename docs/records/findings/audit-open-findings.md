@@ -64,9 +64,16 @@ start refusing valid pages. Pins
 `apply_pulled_page_without_a_licensed_tenant_keeps_applying`; mutation with the guard
 disabled: `left: 60, right: 50`.
 
-**Residual**: the local tenant is still unauthenticated — `pg_daemon.rs:363-367` falls
-back through `license.tenant_id` → first pending item → `"default"`, so an install with no
-licence row compares against whatever its queue says. Both lanes now refuse a
+**Chain completed (round 185)**: the HTTP lane now uses the SAME chain as the PG lane
+rather than only the licence cache — `expected_tenant_for_pull`
+(`platform/sync/src/daemon_tick.rs`) falls back to the tenant stamped on the install's own
+queued work, so an install with no licence row compares against its real tenant instead of
+nothing. Pin `the_pull_tenant_falls_back_to_the_installs_own_queued_work` (none → queue
+`tenant-a` → licence `tenant-b` wins → an empty licence value falls back again).
+
+**Residual**: the local tenant is still unauthenticated — both chains end at `"default"`
+when neither a licence row nor a queued item exists, and nothing proves the licence row is
+this install's. Both lanes now refuse a
 disagreeing row, which is the data-safety property; authenticating the tenant itself is
 the remaining design question.
 
@@ -80,13 +87,24 @@ the terminal keeps the losing value indefinitely, and only a status string says 
 `platform/sync/tests/integration_test.rs:1421-1540` pins the status and the string, never
 the stored value.
 
-### `SYNC-DELTA-NO-EFFECT-KEY-01` — OPEN
+### `SYNC-DELTA-NO-EFFECT-KEY-01` — OPEN, and the obvious fix is REFUTED by a pin
 
 `remote_effect_key` returns `None` for `stock.adjusted` (`platform/sync/src/queue/appliers.rs:592`)
 and the arm applies sub-deltas relatively (`queue.rs:431`). A replay under the same item
 id is caught by the receipt, but `resolve_stock_crdt` mints a fresh id
 (`platform/sync/src/conflict.rs:291`) for the union of local+remote deltas, so the
 originating peer receives its own deltas back under an unknown id and adds them again.
+
+**Attempted 2026-12-24 (round 185) and reverted**: making the merge id deterministic
+(hash of both origins + the merged payload) is the intuitive repair, and it fails an
+existing deliberate pin — `crdt_merge_mints_a_fresh_winner_id_each_call`
+(`platform/sync/src/conflict_proptests.rs:355-361`) asserts the two ids differ and says
+why: "*if these ever match, the merge became idempotent and callers deduping on the
+winner id would silently drop a delta*". The fresh id is the contract; the missing half is
+on the RECEIVING side — there is no mutation-id ledger for relative deltas, so a peer
+cannot recognise a redelivered merge at all. That is the design work this entry stands
+for, not an id change. (The payload-inclusive variant would also have suppressed a genuine
+re-merge of the same pair after both sides moved again.)
 
 ### `SYNC-DELETE-NEVER-PROPAGATES-01` — OPEN
 

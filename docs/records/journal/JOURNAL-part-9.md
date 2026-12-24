@@ -9860,3 +9860,22 @@ What remains is not a guard but a question: the local tenant is still derived fr
 `license.tenant_id` → first pending item → `"default"`. Both lanes now refuse rows that
 DISAGREE with that value; the value itself is only as trustworthy as the install's licence
 row.
+
+## Round 185 — the obvious fix, refused by a test that was already right
+
+The sync audit left three findings. One of them looked trivially fixable: a CRDT merge
+mints a fresh uuid, so the same pair resolved twice becomes two identities. Making the id
+a hash of the two origins seemed obvious — and an existing proptest refused it, quoting
+its own reason back at me: *if these ever match, the merge became idempotent and callers
+deduping on the winner id would silently drop a delta*.
+
+That pin was written by someone who had already walked into the trap. The fresh id is the
+contract; the gap is on the receiving side, which has no mutation-id ledger for relative
+deltas. I reverted the change, including the manifest line, and recorded the refutation in
+the finding so the next person does not spend the same hour on it. A test that stops an
+"obvious" fix is worth more than one that confirms a suspected bug.
+
+The second half of the round closed the tenant chain: the HTTP lane read only the licence
+cache, so an install without a licence row compared against nothing. It now falls back to
+the tenant its own queue was stamped with — the same chain the PG lane uses — extracted
+into a testable helper so the fallback is pinned rather than assumed.
