@@ -8388,6 +8388,35 @@ making the door refuse turns `an_unlisted_iana_zone_resolves_as_utc_while_the_st
 
 ---
 
+## LAN-CRATE-CLIPPY-RED-AT-HEAD-01 — CI's clippy gate would have failed on main (FIXED 2026-12-24)
+
+**Found by:** verifying the desktop shell compiles (`cargo check -p kasirmu-app --all-targets`, clean),
+then grading the same crates the way CI does. `kasirmu-lan` failed **three** lints at HEAD:
+
+```
+error: unused import: `AsyncBufReadExt`                        crates/kasirmu-lan/src/lib.rs:142
+error: this function has too many arguments (10/7)             crates/kasirmu-lan/src/peer.rs:144
+error: missing documentation for a struct                      crates/kasirmu-lan/src/crdt_sync.rs:40
+```
+
+`crates/kasirmu-lan` was clean in `git status`, so all three are committed state. CI's
+`dev-ci.yml#cargo-clippy` runs `cargo clippy --workspace --all-targets -- -D warnings`, which turns
+each of them into a red job — the lane that added `handle_peer`'s 10th parameter had no local gate
+that would have said so (`.githooks/pre-push` runs `cargo check --workspace`, not clippy).
+
+**Fix (`ae436f591`):** dropped the unused import; documented `CrdtDeltaBroadcast`; allowed
+`too_many_arguments` on `handle_peer` WITH the reason in the doc comment (ten parameters, all of them
+values the accept loop already holds — a struct would move the same data behind a name nobody reuses;
+the bridge crate already uses the same allow in five places).
+
+**Verified:** `cargo clippy -p kasirmu-lan --all-targets -- -D warnings` → clean; then
+`cargo clippy --workspace --all-targets -- -D warnings` → **exit 0, zero errors**, which is what the CI
+job does (without `--all-features`). `cargo test -p kasirmu-lan` → 2 passed (the crate's whole set).
+
+**Why it slipped:** the pre-push hook compiles but does not lint, so a lint-only regression reaches
+`main` unchallenged until the next PR's clippy job runs. That is a CI-latency property, not a hook bug —
+recorded so the next person does not assume `cargo check` covers it.
+
 ## TABLE-SNAPSHOT-UNSTAMPED-OVERWRITES-LOCAL-01 — VERIFIED (fixed 2026-12-24)
 
 **Found by:** following the round-143 residual ("a `now`-derived value compared with a stored `now`")
