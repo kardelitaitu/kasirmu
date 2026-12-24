@@ -5708,6 +5708,17 @@ pre-existing ones, bounded in the round-16 entry above.
 
 **Why this is recorded rather than fixed.** The mode's contract is "round half away from zero" and its implementation meets that contract on its stated domain and quietly does not on the other one. Two options were considered and both rejected as out of a round's remit: (a) `debug_assert!(numerator >= 0)`, which converts a documented bound into a panic on a future negative caller without answering what that caller should get; (b) a sign-symmetric implementation, which is a behaviour change to a money-rounding function for a domain the code does not produce. The observation is filed so the next lane to hit `divide` with a negative amount — a refund reversal, a credit-note netting, any future negative tax base — finds the analysis already written and decides once.
 
+**RESOLVED BY DOCUMENTATION 2026-12-24 (round 157).** The contradiction the entry describes is in
+the PROSE, not the arithmetic: the enum doc said "half away from zero", while
+`foundation/src/tax_tests.rs::halfup_negative_rounds_correctly` has always asserted the other rule —
+`divide(-5,2) == -2`, `divide(-3,2) == -1`, i.e. half toward POSITIVE INFINITY, which is what
+`HalfUp` says literally. The two readings agree on the non-negative domain tax math produces, which is
+why nothing observably diverged. Fixed by correcting the doc (the outlier) rather than the code (pinned
+by tests since before this audit): `foundation/src/tax.rs` now states "halves toward positive
+infinity: 2.5 → 3, -2.5 → -2" and records why. An attempt to add `debug_assert!(numerator >= 0)` was
+made and reverted — it would panic on behaviour the suite deliberately pins. Foundation tax tests
+31 passed, clippy 0.
+
 **REACHABILITY MEASURED 2026-12-24 (round 156): no producer exists, so this stays a documented
 domain bound rather than an open defect.** `RoundingMode::divide` has exactly ONE non-test caller in
 the tree — `compute_line_tax` (`crates/kasirmu-core/src/db/sales.rs:786-816`), reached from
