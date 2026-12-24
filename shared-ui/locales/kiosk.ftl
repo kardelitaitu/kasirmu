@@ -37,3 +37,5 @@ kiosk-auto-reset = Returning to start in { $seconds }s
 kiosk-done = Done
 kiosk-customizing = Customizable
 kiosk-checkout-error = Order processing failed
+kiosk-total-before-tax = Total (before tax)
+kiosk-payable-unavailable = This order's amount is not available yet. Please ask a staff member.
