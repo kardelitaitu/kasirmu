@@ -12530,6 +12530,12 @@ variance" line. `cargo test -p kasirmu-cli --lib` → **241 passed**; fmt + clip
 
 **Commit:** `fix(cli): stop calling consistent stock pairs divergent in the variance header`.
 
+## `GIFT-CARD-TENDER-AFTER-COMMIT-01` — CLOSED round 245 (2026-12-24): the sale is voided when the card cannot be debited
+- `redeemGiftCard` runs as a second IPC AFTER `completeSale` returned (`ui/src/features/sales/PaymentModal.tsx`), so a frozen or drained card left a COMPLETED sale whose tender was never taken off the card: paper said paid, the card never moved, and the failure surfaced as a warning toast asking the cashier to "deduct the card balance manually".
+- Fix: the failure now triggers the only compensation available once a sale is committed — a VOID (`voidSaleScoped`), with the toast naming what happened. `ui/src/features/sales/payment/giftCardFailure.ts::voidSaleAfterGiftCardFailure` makes that decision testable and returns the Fluent id to show: `payment-toast-gift-card-sale-voided` when the void lands, the manual-deduct warning when the void ALSO fails (that state is exactly what the old message described, so the old wording stays the honest one).
+- Evidence: `ui/src/__tests__/giftCardFailure.test.ts` (2 cases: void called with the sale id and a reason, and the fallback wording when the void throws); PaymentModal suite 230 passed / 1 skipped; `tsc` and ESLint clean; FTL dedupe + bundle parity clean.
+- Residue, unchanged and structural: a card debit inside the settlement transaction would prevent the situation entirely (the sale and the debit would commit together). That needs a `redeem_gift_card_in_tx` helper plus a gift-card tender in `CompleteSaleArgs` — a design change, recorded here rather than half-built.
+
 ## `STOCK-TRANSFER-SAME-LOCATION-01` — CLOSED round 244 (2026-12-24)
 - A transfer whose source and destination pickers resolve to the SAME location moved nothing — the send
   deducted that shelf and the receive credited it back — but it still minted a numbered document and two

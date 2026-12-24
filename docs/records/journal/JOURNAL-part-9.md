@@ -13088,3 +13088,22 @@ twice — and leaves the legacy default alone.
 `inventory_locations` rows — the FK refuses a bogus pair before the guard runs, which is how the first
 attempt failed.
 
+## Round 203 — a gift card that never paid, on a sale that said it did (2026-12-24)
+
+**Found.** Redemption runs after the sale commits, and its failure became a warning toast: "deduct the card
+balance manually". A frozen card therefore left a completed sale, printed paper, and a card nobody had
+touched — reconciled by hand, or not at all.
+
+**Fix.** The only compensation left after a commit is a void, so that is what happens now: `voidSaleScoped`
+reverses the sale, and the toast says it. The decision lives in a tiny module
+(`payment/giftCardFailure.ts`) so it is testable without driving the whole modal, and it returns the Fluent id
+of the message to show — including the case where the void ALSO fails, where the old manual-deduct wording
+remains the honest one.
+
+**Evidence.** Two helper tests (void invoked with sale id + reason; fallback wording on a throwing void),
+PaymentModal 230 green, tsc + ESLint clean, FTL dedupe and bundle parity clean.
+
+**Not done, deliberately.** The structural fix is a debit inside the settlement transaction. That is a design
+change (`redeem_gift_card_in_tx` + a gift-card tender in `CompleteSaleArgs`), recorded in the finding, not
+half-built here.
+

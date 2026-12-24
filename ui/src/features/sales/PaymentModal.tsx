@@ -50,6 +50,7 @@ import { redeemGiftCard } from '@/api/giftCards';
 import PaymentModalCustomerBadge from './components/PaymentModalCustomerBadge';
 import { distributeEvenly } from './payment/splitDistribution';
 import { buildCompletedSaleReceipt } from './payment/completedSale';
+import { voidSaleAfterGiftCardFailure } from './payment/giftCardFailure';
 import type { PaymentModalProps } from './payment/types';
 import { classifyRetry, plainErrorMessage, rejectionText } from '@/utils/app-error';
 import { getCustomerReceivablesSummaryScoped, createReceivableScoped, type CustomerReceivablesSummary } from '@/api/receivables';
@@ -1982,10 +1983,19 @@ retryCurrencyLoad,
           }
         } catch (redeemErr) {
           console.error('redeemGiftCard failed', redeemErr);
-          addToast({
-            message: requiredLocalized(l10n, 'payment-toast-gift-card-redeem-failed'),
-            type: 'warning',
-          });
+          // GIFT-CARD-TENDER-AFTER-COMMIT-01: the sale is already committed, so
+          // the only compensation left is a VOID. Leaving it completed printed
+          // paper that said paid while the card was never debited; voiding
+          // reverses stock and the sale instead of asking the cashier to
+          // reconcile it by hand.
+          const toast = sessionToken
+            ? await voidSaleAfterGiftCardFailure(
+                sessionToken,
+                saleResult.saleId,
+                requiredLocalized(l10n, 'payment-toast-gift-card-void-reason'),
+              )
+            : 'payment-toast-gift-card-redeem-failed';
+          addToast({ message: requiredLocalized(l10n, toast), type: 'warning' });
         }
       }
 
