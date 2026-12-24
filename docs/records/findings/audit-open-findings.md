@@ -411,6 +411,15 @@ transaction via the new `Store::delete_product_in_tx` (the body of
 absent SKU as already satisfied rather than a pull failure. Effect key
 `product:<sku>:delete` dedupes a redelivery.
 
+**Dated correction (2026-12-24, round 166).** The sentence above said `delete_scoped` publishes
+the event; the landed code called `ctx.publish_event(&ProductDeleted { … })` **without `.await`**
+on an async fn whose siblings both await — so the future was dropped, nothing published, and the
+workspace clippy gate (`-D warnings`, unused-Future) went red at HEAD. Fixed in `ee0b7d192`:
+`.await` added; `cargo test -p kasirmu-bridge —lib products` → 63 passed; workspace clippy back to
+0 errors. The same round fixed the other committed HEAD break in the lane's own commit —
+`platform/sync/src/queue.rs:229`'s redundant guard, pinned to the pattern. Lesson: the claim was
+written from the intent again; the compile is the only proof that a publish path runs.
+
 Pin: `a_remote_product_deletion_removes_the_row_and_tolerates_an_absent_one`
 (row gone; an absent SKU applies without error). Mutation: disabling the arm fails
 it on "the product must be gone on this terminal too". Residual (unchanged and
