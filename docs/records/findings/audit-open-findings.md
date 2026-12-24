@@ -16,6 +16,19 @@
 
 ---
 
+## `KDS-READY-FAILURE-UNLOGGED-01` — CLOSED round 214
+
+The same shape as `KDS-LINE-BUMP-FAILURE-UNLOGGED-01`, two arms below it: the
+`OrderReady` arm called `let _ = store.update_kds_status(&ready.kds_order_id, "ready")`.
+The writer refuses a late/replayed move with `CoreError::Validation` and fails for
+real on a missing order or a database error; the discarded `Result` made them the
+same silence.
+
+Fix: `try_apply_remote_kds_status` returns `Ok(false)` for the state-machine
+refusal, `Err` for a real failure; both apps log the `Err` at warn. Pinned by
+`a_remote_order_status_move_reports_refusal_separately_from_failure`.
+Severity: low — observability.
+
 ## `KDS-LINE-BUMP-FAILURE-UNLOGGED-01` — CLOSED round 213 (`2f9d2b8ae`)
 
 Both LAN receive arms applied a replicated line bump as
