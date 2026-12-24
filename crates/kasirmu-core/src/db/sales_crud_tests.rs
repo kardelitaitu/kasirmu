@@ -610,7 +610,7 @@ fn customer_history_pages_are_stable_when_created_at_ties() {
         .collect();
     let mut sorted_seen = seen.clone();
     sorted_seen.sort_unstable();
-    let mut expected: Vec<&str> = ids.iter().map(|s| s.as_str()).collect();
+    let mut expected: Vec<&str> = ids.iter().map(std::string::String::as_str).collect();
     expected.sort_unstable();
     assert_eq!(
         sorted_seen, expected,
@@ -622,7 +622,10 @@ fn customer_history_pages_are_stable_when_created_at_ties() {
     id_desc.reverse();
     assert_eq!(
         seen,
-        id_desc.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+        id_desc
+            .iter()
+            .map(std::string::String::as_str)
+            .collect::<Vec<_>>(),
         "ties must be broken by id descending, so the order is a total one"
     );
 }
