@@ -216,11 +216,6 @@
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/mobile-tauri/src/commands/tables.rs:140, crates/kasirmu-bridge/src/tables.rs:132), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "DELETE FROM tables WHERE id = ?1"
     },
-    "crates/kasirmu-core/src/db/tables.rs:295:.execute": {
-      "fn": "fn update_table_status",
-      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/mobile-tauri/src/commands/tables.rs:163, crates/kasirmu-bridge/src/tables.rs:159), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
-      "sql": "UPDATE tables SET status = ?1, updated_at = ?2 WHERE id = ?3"
-    },
     "crates/kasirmu-core/src/db/terminal_overrides.rs:77:.execute": {
       "fn": "fn set_terminal_override",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/mobile-tauri/src/commands/terminals.rs:637, crates/kasirmu-bridge/src/terminals.rs:621), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
@@ -546,7 +541,12 @@
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/locations.rs:399, crates/kasirmu-core/src/db/locations.rs:431), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE locations SET name = ?1, address = ?2, tax_id = ?3, currency = "
     },
-    "crates/kasirmu-core/src/db/locations.rs:463:.execute": {
+    "crates/kasirmu-core/src/db/tables.rs:303:.execute": {
+      "fn": "fn update_table_status",
+      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/mobile-tauri/src/commands/tables.rs:163, crates/kasirmu-bridge/src/tables.rs:159), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
+      "sql": "UPDATE tables SET status = ?1, updated_at = ?2 WHERE id = ?3"
+    },
+    "crates/kasirmu-core/src/db/locations.rs:473:.execute": {
       "fn": "fn delete_location_profile",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/locations.rs:474, crates/kasirmu-core/src/db/locations.rs:443), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "DELETE FROM locations WHERE id = ?1"
