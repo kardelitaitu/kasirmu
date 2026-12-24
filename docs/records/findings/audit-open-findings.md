@@ -16,6 +16,15 @@
 
 ---
 
+## `CASH-TENDER-BASE-CURRENCY-01` — CLOSED round 234 (2026-12-24)
+- The cash tender panel is a currency-*literal* widget: it renders money as the decimal text a cashier could retype, so its exponent must be the exponent of the field it writes into. It was handed `total` — the BASE-currency Money — while `useTenderMath` parses the same field at `cartCurrency` (the CHARGE currency). With a base-IDR / charge-USD sale:
+  - `Exact` wrote `"162500"` (base minor units) into a USD field → `$162,500.00` on a `$10.00` payable;
+  - each quick-tender button rounded the IDR payable to an Rp note and wrote that integer → `"200000"` → 20,000,000 charge minor units;
+  - `tenderedMinor` is what `completeSaleScoped` persists (`PaymentModal.tsx:1640`), so the completed sale recorded 200,000× the cash collected.
+- Fix at `ui/src/features/sales/PaymentModal.tsx` (call site, not the panel): `tenderPayable = { minor_units: effectiveTotalInCartCurrency, currency: cartCurrency }`, and `tenderPresets` is passed only when `cartCurrency === total.currency` — an explicit preset list is denominated in the base currency, so the panel must fall back to `defaultTenderPresets(cartCurrency)`.
+- Red: `ui/src/__tests__/PaymentModalCashTenderCurrency.test.tsx` (mock at the `useMultiCurrency` boundary; rate 1 USD = 16,250 IDR). Before the fix both cases failed with `Rp 165.000` / `"162500"`; after it, Exact writes `"10.00"`, every quick label is `$`, and change reads `$ 10,00`. 3 tests. Full UI suite: 875 files / 13,801 passed / 3 skipped / 1 todo. `tsc` and `eslint` clean.
+- Still open from the same audit shortlist, in priority order: no-rate-at-all charges (identity conversion while `canComplete` only refuses on `rateUnknown`), printed pay-later outstanding cross-currency add, Pay Later "New Total Debt" add + vanishing credit-limit warning, split-row chip/Remaining formatted in the base currency, dashboard previous-period cross-currency comparison.
+
 ## `TERMINAL-OVERRIDE-RAW-FK-01` — CLOSED round 233 (2026-12-24) — plus a UI money shortlist handed to the next round
 - `set_terminal_override` (`crates/kasirmu-core/src/db/terminal_overrides.rs`) wrote the override straight into `terminal_feature_overrides`, whose `terminal_id` references `terminals(id)`. A terminal deleted in another session — the exact scenario rows 228/229 built the class around — surfaced as `Db(SqliteFailure(ConstraintViolation, 787, "FOREIGN KEY constraint failed"))` from a registered IPC command.
 - Red: `set_override_on_a_missing_terminal_is_a_named_refusal` panicked with that error; fix adds the up-front `EXISTS` check and refuses with `Validation { field: "terminal_id" }` naming the id. 19 `db::terminal_overrides` tests green. This is the fourth named door (customers, locations, inventory shifts, bundles).

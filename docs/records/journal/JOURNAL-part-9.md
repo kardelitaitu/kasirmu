@@ -11836,3 +11836,26 @@ this round measured — refusing to run is correct, and a green spec on fresh im
 
 **Left open.** The three flakes are unnamed; only the failure symptom (receipt printing) was recorded.
 Naming them needs a full `npm run e2e -- --build` run (672 tests) at a quiet moment.
+
+## Round 192 — the cash tender panel spelled money in the base currency (2026-12-24)
+
+**Found.** A read-only UI money audit returned six candidates; the first was reachable, unguarded, and
+wrote the wrong number into the sale. `CashTenderPanel` builds its quick-tender buttons and its `Exact`
+literal from the `total` it is handed (`minorUnitExponent(total.currency)`,
+`minorUnitsToInputString(Number(total.minor_units), exp)`), while the field it writes into is parsed by
+`useTenderMath` at `cartCurrency`. Handed `total` — the BASE-currency Money — a base-IDR / charge-USD
+sale showed `Rp` notes and wrote `"162500"` into a USD field: `$162,500.00` for a `$10.00` payable, and
+`tenderedMinor = 20,000,000` persisted on completion.
+
+**Why no existing test saw it.** `PaymentModalSplitBalance.test.tsx` disables MULTI_CURRENCY on purpose
+so `cartCurrency === total.currency`; `useMultiCurrencyRate.test.ts` tests the converter, which was
+correct. The defect lived exactly in the hand-off between them, so the new file mocks `useMultiCurrency`
+at its boundary and asserts the panel's output.
+
+**Fix.** At the call site: `total={{ minor_units: effectiveTotalInCartCurrency, currency: cartCurrency }}`,
+and presets only when the currencies match (an explicit list is base-denominated; the panel falls back
+to `defaultTenderPresets(cartCurrency)`). 3 new tests; full UI suite 13,801 passed; `tsc`/`eslint` clean.
+
+**Next.** Five more from the same shortlist, highest first: no-rate-at-all charges convert as identity
+while the settle gate only refuses on `rateUnknown` — that one turns an IDR cart into "USD 1,500,000.00".
+

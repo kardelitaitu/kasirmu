@@ -637,6 +637,21 @@ retryCurrencyLoad,
     splits,
   });
 
+  // MONEY-24: the CASH TENDER PANEL is a currency-literal widget — it turns money
+  // into the decimal text a cashier could retype, so its exponent must be the
+  // exponent of the field it writes into. `tendered` is parsed at `cartCurrency`
+  // (useTenderMath), while `total` is the BASE-currency Money. Handing `total` to
+  // the panel meant a base-IDR / charge-USD sale showed Rp notes and wrote "162500"
+  // into a USD field: parsed as $162,500.00, and `tenderedMinor` (persisted on
+  // complete at :1640) was 200,000x the cash collected. The panel now gets the
+  // payable in the charge currency, and no preset list (presets are denominated in
+  // the base currency, so they cannot be reused across currencies — the panel falls
+  // back to `defaultTenderPresets(cartCurrency)`).
+  const tenderPayable = useMemo<Money>(
+    () => ({ minor_units: effectiveTotalInCartCurrency, currency: cartCurrency }),
+    [effectiveTotalInCartCurrency, cartCurrency],
+  );
+
   // TWO values, because the two consumers below need different things and a single
   // variable cannot be both.
   //
@@ -2897,8 +2912,8 @@ retryCurrencyLoad,
                   <CashTenderPanel
                     tendered={tendered}
                     onTenderedChange={setTendered}
-                    total={total}
-                    tenderPresets={tenderPresets}
+                    total={tenderPayable}
+                    tenderPresets={cartCurrency === total.currency ? tenderPresets : undefined}
                     sufficient={sufficient}
                     change={change}
                     tenderedUnparseable={tenderedUnparseable}
