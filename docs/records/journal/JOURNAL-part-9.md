@@ -14246,3 +14246,16 @@ lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of f
 **Test counts:** 2 new tests in `queue_tests.rs`; platform-sync full crate 619 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync --no-fail-fast`). Coverage, per-crate diagnostic (`cargo llvm-cov -p platform-sync --all-features --json --summary-only`, run twice, identical): appliers.rs covered lines 500 → 522, platform-sync 3893 → 3915; but the appliers denominator read 1071 (crate 6102, 64.16%) against the audit round's 691 (crate 5722, 68.04%) at the same HEAD plus this round's ~56 added lines — the denominator movement is unexplained metric instability (comment/derive span counting), so percentages across the two rounds are not comparable and no coverage drop is claimed.
 
 **Remaining risks / follow-ups:** `envelope_deltas`/`flatten_stock_deltas` still silently drop a present non-array `extra`. Refund line money fields (`unit_minor`/`line_minor`) are CHECK-guarded on the sale-present path (Db error, transient) and unchecked on the absent-sale path, where they move no stock — same classification question as the negative total, lower impact. The llvm-cov denominator instability above joins the comment-lines caveat for the coverage-floor definition: covered-line deltas are the honest per-round signal until the metric is pinned.
+
+
+## 2026-12-25 — crdt envelope extra: non-array refused, not dropped
+
+**Problem:** The audit round's remaining follow-up. A `crdt_delta` envelope whose `extra` is present but not an array was read as "no surplus" in both places that walk the envelope: `envelope_deltas` (the four stock arms) applied the local/remote sides and receipted the delivery, silently dropping whatever fact `extra` carried; `flatten_stock_deltas` (conflict re-merge) dropped it before any authority saw it. The only producer, `resolve_stock_crdt`, writes `extra` as an array, so a non-array value is payload drift — the same fail-open shape as the sku-less deletion and the plausible defaults.
+
+**Solution:** Red first on both paths: the atomic apply returned `Ok(true)` with the extra delta lost, and a re-merge winner came back missing delta C. `envelope_deltas` now returns `Result` and refuses a present non-array `extra` as permanent Validation (field `payload`) before any side lands, so the item quarantines visibly; all four callers propagate. `flatten_stock_deltas` preserves a non-array `extra` as a side instead of dropping it — the resolver's job is to lose no fact, and the applier remains the authority on malformed shapes (its deserialiser refuses a preserved side that is not a delta).
+
+**Commits:** b2e2f3196.
+
+**Test counts:** 2 new tests (`queue_tests.rs`, `conflict_tests.rs`); scoped `test-tdd.sh -p platform/sync --test non_array_extra` 2 passed, `--test crdt` 80 passed. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** Refund line money fields (`unit_minor`/`line_minor`) remain CHECK-guarded/transient sale-present and unchecked absent-sale. A present `extra: null` now refuses like any other non-array shape; no producer writes it, so that is drift by the same reasoning.
