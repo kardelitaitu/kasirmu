@@ -10,6 +10,7 @@
 
 use platform_sync::SyncError;
 use platform_sync::pg_transport::PgTransport;
+use platform_sync::transport::PushOutcome;
 use tokio::sync::{Mutex, OnceCell};
 use tokio_postgres::{Client, NoTls};
 
@@ -63,10 +64,12 @@ async fn reset_schema(client: &Client) -> Result<(), tokio_postgres::Error> {
                  action TEXT NOT NULL,
                  payload TEXT NOT NULL,
                  status TEXT NOT NULL DEFAULT 'pending',
-                 retry_count INTEGER NOT NULL DEFAULT 0,
+                 retry_count BIGINT NOT NULL DEFAULT 0,
                  last_error TEXT,
-                 created_at TIMESTAMPTZ NOT NULL,
-                 synced_at TIMESTAMPTZ
+                 created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                 synced_at TIMESTAMPTZ,
+                 origin_terminal_id TEXT,
+                 sale_id TEXT
              );
              CREATE TABLE products (
                  id TEXT PRIMARY KEY,
@@ -81,7 +84,12 @@ async fn reset_schema(client: &Client) -> Result<(), tokio_postgres::Error> {
                  updated_at TIMESTAMPTZ,
                  price_updated_at TIMESTAMPTZ,
                  track_serial BOOLEAN NOT NULL DEFAULT FALSE,
-                 store_id TEXT
+                 store_id TEXT,
+                 brand TEXT,
+                 rack_location TEXT,
+                 notes TEXT,
+                 unit TEXT,
+                 is_active BOOLEAN NOT NULL DEFAULT TRUE
              );
              CREATE TABLE tax_rates (
                  id TEXT PRIMARY KEY,
@@ -91,7 +99,12 @@ async fn reset_schema(client: &Client) -> Result<(), tokio_postgres::Error> {
                  is_default BOOLEAN NOT NULL DEFAULT FALSE,
                  is_inclusive BOOLEAN NOT NULL DEFAULT FALSE,
                  created_at TIMESTAMPTZ,
-                 updated_at TIMESTAMPTZ
+                 updated_at TIMESTAMPTZ,
+                 legal_entity_id TEXT,
+                 location_id TEXT,
+                 effective_from TEXT,
+                 effective_to TEXT,
+                 rounding_mode TEXT
              );
              CREATE TABLE users (
                  id TEXT PRIMARY KEY,
@@ -184,4 +197,57 @@ async fn fetch_snapshot_decodes_postgres_types_without_credentials() {
     let serialized = serde_json::to_string(&snapshot).expect("serialize typed snapshot");
     assert!(!serialized.contains("must-not-leak"));
     assert!(!serialized.contains("pin_hash"));
+}
+
+/// Push then pull against real Postgres: accepted items round-trip in
+/// order, a duplicate id is accepted without overwriting, and an item
+/// for another tenant is rejected per-item without failing the batch.
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn push_pull_roundtrip_and_tenant_rejection() {
+    let _lock = test_lock().await;
+    let client = connect().await.expect("connect to PG_SYNC_TEST_URL");
+    reset_schema(&client)
+        .await
+        .expect("create isolated test schema");
+    let transport = test_transport();
+
+    let mut item = kasirmu_core::offline::OfflineQueueItem::new(
+        "settings.update",
+        r#"{"key":"store.name","value":"Roundtrip"}"#,
+    );
+    item.id = "roundtrip-1".into();
+    item.tenant_id = "test-tenant".into();
+    item.created_at = "2026-02-01T00:00:00.000Z".into();
+
+    let mut foreign = item.clone();
+    foreign.id = "roundtrip-foreign".into();
+    foreign.tenant_id = "other-tenant".into();
+
+    let outcomes = transport
+        .push_items(&[item.clone(), foreign])
+        .await
+        .expect("push batch");
+    assert!(matches!(outcomes[0], PushOutcome::Accepted), "{:?}", outcomes[0]);
+    assert!(
+        matches!(outcomes[1], PushOutcome::Rejected { .. }),
+        "foreign tenant item must be rejected per-item"
+    );
+
+    // Duplicate id: accepted, existing row not overwritten.
+    let mut dupe = item.clone();
+    dupe.payload = r#"{"key":"store.name","value":"Overwrite attempt"}"#.into();
+    let outcomes = transport.push_items(&[dupe]).await.expect("push dupe");
+    assert!(matches!(outcomes[0], PushOutcome::Accepted), "{:?}", outcomes[0]);
+
+    let pulled = transport
+        .pull_updates(None, None)
+        .await
+        .expect("pull updates");
+    assert_eq!(pulled.items.len(), 1, "only the tenant item is visible");
+    assert_eq!(pulled.items[0].id, "roundtrip-1");
+    assert!(
+        pulled.items[0].payload.contains("Roundtrip"),
+        "duplicate push must not overwrite the original payload"
+    );
 }

@@ -12,8 +12,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kasirmu_core::Store;
 use kasirmu_core::sync_client::SyncConfig;
+use kasirmu_core::Store;
 use tokio::sync::Mutex;
 
 /// ── Configuration (tunable — tweak at the top) ─────────────────────────
@@ -281,10 +281,11 @@ impl ImagePushScheduler {
         let store = Store::new(&db);
         for hash in &batch_hashes {
             let success = outcome_is_success(&outcomes, hash);
-            if !success {
-                if let Some(status) = outcomes.get(hash) {
-                    tracing::warn!(hash, status = %status, "image push: rejected");
-                }
+            // One `if let`, not `if !success { if let … }`: clippy's
+            // `collapsible_if` only offers a let-chain, and this crate is
+            // edition 2021, which does not have them.
+            if let Some(status) = outcomes.get(hash).filter(|_| !success) {
+                tracing::warn!(hash, status = %status, "image push: rejected");
             }
             if let Err(e) = store.mark_push_attempt(hash, success) {
                 tracing::error!(hash, error = %e, "image push: mark_push_attempt failed");

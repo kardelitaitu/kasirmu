@@ -283,6 +283,10 @@ sales-history-count = { $count } sale{ $count ->
   *[other] s
 }
 sales-history-page-info = Page { $current } of { $total }
+# The screen asks the bridge for the newest {$limit} sales only (SALES_FETCH_LIMIT). When
+# the list comes back full, older sales are absent from the count, the filters and the CSV
+# export alike — say so rather than letting them read as complete.
+sales-history-truncated-note = Only the most recent { $limit } sales are loaded. Older sales are not shown, so the filters and the CSV export cover these rows only.
 sales-history-col-receipt = Receipt
 sales-history-col-date = Date
 sales-history-col-total = Total
@@ -481,6 +485,9 @@ void-orders-status-unknown = Unknown status
 void-orders-retry = Retry
 void-orders-empty-filtered = No orders match the current filters.
 void-orders-empty-none = No orders recorded yet.
+# The read is capped at VOID_ORDERS_FETCH_LIMIT (500) and every chip, the search and the
+# empty state run over that array; the void trail loses anything older than the 500th sale.
+void-orders-truncated-note = Only the most recent { $limit } orders are loaded. Older orders, including older voids, are not shown, so the filters cover these rows only.
 void-orders-table-aria =
     .aria-label = Orders
 void-orders-col-order-id = Order ID

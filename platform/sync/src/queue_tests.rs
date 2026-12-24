@@ -3829,9 +3829,7 @@ fn successive_remote_settings_updates_all_land() {
     ] {
         let mut item = OfflineQueueItem::new(
             "settings.update",
-            &format!(
-                r#"{{"key":"store.name","value":"{value}","terminal_id":"term-remote"}}"#
-            ),
+            &format!(r#"{{"key":"store.name","value":"{value}","terminal_id":"term-remote"}}"#),
         );
         item.id = id.into();
         assert!(
@@ -3846,4 +3844,127 @@ fn successive_remote_settings_updates_all_land() {
             "the newest value must be the one that landed"
         );
     }
+}
+
+/// A CRDT envelope with a null side and a duplicated delta applies each
+/// real delta once: the null must not abort the envelope and the repeat
+/// must not double-count.
+#[test]
+fn stock_envelope_skips_null_and_duplicate_deltas() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":3},"remote":null,"extra":[{"sku":"COFFEE","delta":3},{"sku":"BAGEL","delta":-2}]}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &remote).unwrap());
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        53,
+        "duplicate delta applied once"
+    );
+    assert_eq!(inventory_qty(&store, "BAGEL"), 28);
+}
+
+/// A remote settings update naming a peer-named hazard key
+/// (sync_server_url) is refused on arrival and must not be reported as
+/// a change: reporting it would make the UI refetch a value the ingest
+/// gate deliberately did not write.
+#[test]
+fn remote_settings_hazard_key_is_refused_and_unreported() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let mut item = OfflineQueueItem::new(
+        "settings.update",
+        r#"{"key":"sync_server_url","value":"https://evil.example","terminal_id":"term-remote"}"#,
+    );
+    item.id = "remote-setting-hazard".into();
+    let outcome = queue.apply_remote_atomic_full(&store, &item).unwrap();
+    assert!(
+        outcome.settings_change.is_none(),
+        "refused key must not be reported"
+    );
+    assert_ne!(
+        kasirmu_core::settings::Settings::get(store.conn(), "sync_server_url")
+            .unwrap()
+            .as_deref(),
+        Some("https://evil.example"),
+        "the hazard value must not land"
+    );
+}
+
+/// mark_failed is the retry-budget input: each failure increments
+/// retry_count and records the newest error, so dead-lettering and the
+/// status summary see the real attempt history.
+#[test]
+fn mark_failed_increments_retry_and_records_latest_error() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let item = queue.enqueue(&store, "test", "{}").unwrap();
+    queue.mark_failed(&store, &item.id, "first").unwrap();
+    queue.mark_failed(&store, &item.id, "second").unwrap();
+    let all = queue.list_all(&store).unwrap();
+    assert_eq!(all[0].retry_count, 2);
+    assert_eq!(all[0].last_error.as_deref(), Some("second"));
+    assert_eq!(all[0].status, OfflineQueueStatus::Failed);
+}
+
+/// An empty synced-batch is a no-op, not an error or a blanket update:
+/// the push-outcome applier calls it whenever any item synced, and an
+/// all-rejected batch must leave every row untouched.
+#[test]
+fn mark_synced_batch_empty_is_a_noop() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let item = queue.enqueue(&store, "test", "{}").unwrap();
+    queue.mark_synced_batch(&store, &[]).unwrap();
+    let pending = queue.list_pending(&store).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, item.id);
+}
+
+/// A product.created payload with an unparseable currency refuses and
+/// creates nothing: defaulting the currency would misprice the product
+/// on every terminal that pulls it.
+#[test]
+fn product_created_with_bad_currency_refuses_and_creates_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"NEW-1","name":"New","price_minor":100,"currency":"US"}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &remote).is_err());
+    assert!(
+        store.product_id_by_sku("NEW-1").unwrap().is_none(),
+        "no product may be created from a refused payload"
+    );
+}
+
+/// An unknown action refuses as a validation error on the action field
+/// (dead-letter for an operator), never a silent skip that receipts the
+/// item as applied.
+#[test]
+fn unknown_remote_action_refuses_instead_of_silent_skip() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new("mystery.action", "{}");
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("unknown action must refuse");
+    assert!(
+        format!("{err:?}").contains("action"),
+        "the refusal must name the action field, got: {err:?}"
+    );
+    assert!(
+        !store.is_remote_item_applied(&remote.id).unwrap(),
+        "a refused item must not carry an applied receipt"
+    );
 }

@@ -41,9 +41,14 @@ fn extract_status(payload: &str) -> Option<String> {
 const SALE_STATUS_ORDER: &[&str] = &["active", "pending", "completed", "voided", "refunded"];
 
 fn sale_status_rank(status: &str) -> usize {
+    // Known statuses rank 1..=5; unknown ranks 0, BELOW active. Ranking
+    // unknown at active's old position tied them, so the version
+    // fallback let a garbled status with a higher version override a
+    // real active sale.
     SALE_STATUS_ORDER
         .iter()
         .position(|&s| s == status)
+        .map(|pos| pos + 1)
         .unwrap_or(0)
 }
 

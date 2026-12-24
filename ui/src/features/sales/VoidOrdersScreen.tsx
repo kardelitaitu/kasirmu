@@ -375,6 +375,21 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
           </Localized>
         </div>
 
+        {/* The read is capped at VOID_ORDERS_FETCH_LIMIT and every chip, the search,
+            the pager and the empty state run over that array. A supervisor's void trail
+            loses every void older than the 500th sale, and "No orders recorded yet" then
+            reads as an empty database rather than an unloaded one. */}
+        {!loading && !error && sales.length >= VOID_ORDERS_FETCH_LIMIT && (
+          <p className="void-orders-truncated" data-testid="void-orders-truncated" role="status">
+            <Localized id="void-orders-truncated-note" vars={{ limit: VOID_ORDERS_FETCH_LIMIT }}>
+              <span>
+                Only the most recent {VOID_ORDERS_FETCH_LIMIT} orders are loaded. Older orders
+                — including older voids — are not shown, so the filters cover these rows only.
+              </span>
+            </Localized>
+          </p>
+        )}
+
         {/* Content */}
         {loading ? (
           <div className="void-orders-loading-skeleton" aria-hidden="true">

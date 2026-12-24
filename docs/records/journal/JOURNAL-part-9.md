@@ -13949,3 +13949,39 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** test-tdd.sh -p platform/sync --test successive_remote_settings: 1 passed; mutation failed as required.
 
 **Remaining risks / follow-ups:** refund/void/payment applier arms in queue/appliers.rs remain the largest uncovered block; pg_transport.rs needs a Postgres-backed run.
+
+## 2026-12-25 — job: the history screen that stopped at five hundred sales
+
+**Problem:** Sales history and the void-orders list each asked the bridge for the newest 500 rows and then filtered, sorted, paged, counted and (history only) exported that array. The bridge caps with `LIMIT n` and reports only the tier's date window, so a count ceiling had no way to reach the screen: an over-ceiling store read a count, a filter result and a CSV that all described a truncated set while reading as complete, and the void trail silently lost the old rows an audit is bought for. The comment beside each constant claimed the list "still renders complete up to the ceiling", which is true only when nothing was dropped.
+
+**Solution:** Both screens now derive `truncated` from their own ceiling constant and render a role=status note naming the limit and what it means for filters and export. Added a walker that fails any production module declaring a `*_FETCH_LIMIT` without a rendered disclosure; its first draft was satisfied by a comment containing the word "truncated" (the pre-fix file had one) and was tightened to require a data-testid or Fluent id — prose is not a disclosure. Proven red against the pre-fix sources of both screens.
+
+**Commits:** 8704090dc fix(sales), 8fe2bcdee test(ui), plus this records commit.
+
+**Test counts:** 4 new cases across the two screen suites (500 shows, 499 silent); 2 in the new walker; 88 in the two files; full UI suite 867 files / 13502 passed; tsc, eslint, bundle parity, FTL attrs, FTL census, hardcoded-copy, theme-token, scoped-reads all clean.
+
+**Remaining risks / follow-ups:** the note says "most recent 500" whenever the page comes back full, because the exactness is not available — the bridge should fetch limit+1 and report a real flag; the date filter still runs client-side over the capped page, so an older range is still unreadable rather than merely unshown; VoidOrders has no export yet, and must inherit the caveat when it gets one.
+
+## 2026-12-25 — Ten TDD rounds on platform-sync (one real bug)
+
+**Problem:** Coverage-driven slices kept finding unpinned refusal paths; round 7 found a real bug — `sale_status_rank` ranked unknown status at 0, tying with active, so a garbled status with a higher version won the version fallback and overrode a real active sale. The existing unknown-status test passed for the wrong reason (version tie, remote-authoritative).
+
+**Solution:** Ten rounds, each mutation-proven or red-first: (1) CRDT envelope null/duplicate deltas, (2) settings hazard key refused and unreported, (3) 401 classification matrix, (4) CRL poll timing + anchor monotonicity, (5) mark_failed retry increment, (6) empty synced-batch no-op, (7) unknown sale status ranks below active (fix: known ranks 1..=5, unknown 0; proptest expectation updated), (8) Lamport saturation at Counter::MAX, (9) product.created bad currency refuses creating nothing, (10) unknown remote action refuses without an applied receipt.
+
+**Commits:** c79d674f4, 1a3c45042, d00ca7d67, 59f50a507, plus the rounds 9-10 test commit.
+
+**Test counts:** each round verified scoped via test-tdd.sh -p platform/sync; conflict filter 98/98 after the rank fix.
+
+**Remaining risks / follow-ups:** pg_transport.rs (34.8%) still needs a Postgres-backed coverage run; refund/void/payment applier arms remain the largest uncovered block in queue/appliers.rs.
+
+## 2026-12-25 — pg_transport TDD against OrbStack Postgres
+
+**Problem:** The ignored pg_integration suite had drifted from the transport: its disposable schema lacked columns the snapshot/pull queries now select (products brand/rack_location/notes/unit/is_active, tax_rates scope/window/rounding columns, offline_queue origin_terminal_id/sale_id, BIGINT retry_count, created_at default), so fetch_snapshot failed against real Postgres and push/pull had no round-trip coverage at all. The running OrbStack container (oz-pg-test-15432) uses postgres/postgres, not the ozsync credentials in the README.
+
+**Solution:** Brought the test schema up to the query surface and added a push/pull round-trip test: accepted items round-trip, foreign-tenant items reject per-item, duplicate ids accept without overwriting.
+
+**Commits:** `test(sync): pg integration schema drift and push/pull roundtrip`.
+
+**Test counts:** PG_SYNC_TEST_URL=postgresql://postgres:postgres@127.0.0.1:15432/postgres cargo test -p platform-sync --test pg_integration -- --ignored: 3 passed. pg_transport alone measured 43.7% from the integration binary before the round-trip test.
+
+**Remaining risks / follow-ups:** README still documents ozsync credentials and a throwaway container; the suite is ignored by default so schema drift recurs silently — a CI job with a Postgres service would close it.
