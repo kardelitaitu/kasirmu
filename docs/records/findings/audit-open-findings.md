@@ -8388,6 +8388,34 @@ making the door refuse turns `an_unlisted_iana_zone_resolves_as_utc_while_the_st
 
 ---
 
+## TABLE-FRESHNESS-COMPARES-TEXT-01 — the LAN freshness guard ordered timestamps as strings (FIXED 2026-12-24)
+
+**Defect:** `apply_remote_table_status_on` and `apply_discovered_tables_on` (`crates/kasirmu-core/src/db/tables.rs`)
+decided freshness with `occurred_at.as_str() <= local.updated_at.as_str()`. The stamps are RFC-3339 strings from
+three producers in three SHAPES — this crate writes milliseconds + `Z`, the tablet shell writes NANOSECONDS +
+`+00:00` (`apps/mobile-tauri/src/commands/tables.rs:169` uses `to_rfc3339()`), and rows older than either carry
+whole seconds — and an applied remote stamp is stored VERBATIM, so mixed shapes share one table. Lexicographic
+order agrees with time only within one shape:
+
+- `2026-12-24T06:00:00.500000000+00:00` sorts BEFORE `2026-12-24T06:00:00Z` (`'.' < 'Z'`), so a transition 500 ms
+  into a whole-second row was refused;
+- `2026-12-24T13:00:00+07:00` (= `06:00:00Z`, one second EARLIER than a stored `06:00:01Z`) sorts AFTER it
+  (`'1' > '0'`), so an older peer stamp rolled the row back.
+
+The doc comment asserted the premise that made text order look safe — "millisecond precision, the shape every
+writer in this crate stamps" — which is false for the tablet shell.
+
+**Fix (`02f081637`):** `remote_is_newer(incoming, stored)` parses both sides and compares instants, falling back to
+text only when a value does not parse (the only rule an opaque stamp admits). Both appliers route through it. Three
+pins, each MEASURED red against the text rule (`a_whole_second_stored_stamp_does_not_swallow_a_later_sub_second_transition`,
+`a_stale_stamp_in_a_non_utc_offset_does_not_roll_the_row_back`, `apply_discovered_tables_compares_instants_not_text`);
+core lib 4005 passed; clippy + fmt clean; ratchet raised to 42905 (+9, attributable to the helper).
+
+**Residual:** the CLOUD queue's `stamp_after` (`apps/cloud-server/src/sync_store.rs:220-236`) already documents this
+exact hazard for its own second-vs-millisecond floor and loops until the TEXT order clears it; that is correct for
+a queue read by text and is not changed here. Any future comparison that mixes shapes should call this helper or
+parse, never compare strings.
+
 ## LAN-CRATE-CLIPPY-RED-AT-HEAD-01 — CI's clippy gate would have failed on main (FIXED 2026-12-24)
 
 **Found by:** verifying the desktop shell compiles (`cargo check -p kasirmu-app --all-targets`, clean),
