@@ -10678,3 +10678,60 @@ unchanged at its ceiling — the edits kept every line count, so the size gate n
 The generalisable error is the same one this session keeps meeting: a claim written in a register
 entry ("there is no column") gets read as a measurement, and the one grep that would refute it —
 `grep tenant_id migrations/*.sql` — was never run. A schema claim is falsifiable in one command.
+## 2026-12-24 — job: the tablet dashboard vouched for vendor bills it never read (and two dead CSS declarations)
+
+**Problem:** Two findings, one crash-free and one silent.
+
+`DASHBOARD-PAYABLES-TABLET-ALL-CLEAR-01`. The dashboard is a tablet-reachable route
+(`reports:view`), and `DashboardScreen.tsx:641` mounts `DebtRemindersCard` there.
+Payables is desktop-only, so `loadDebts` skips `listPayablesScoped` under
+`if (!isTabletShell())` (`DebtRemindersCard.tsx:56-58`) and leaves the array at `[]` —
+on purpose, so a rejected read is not misreported as a failure. The render then spoke
+for that unasked read: `Outstanding: <currency> 0.00` (`:341-345`) and the affirmative
+`Up to date` badge (`:362-372`), with the header adding `All credit & bills are up to
+date.` (`:246-250`). Same class as the `recsFailed` fix — which refused the claim from
+a FAILED read — one step worse: the arm was never attempted.
+
+`CSS-VOIDED-DECLARATION-01`. `KasbonSettlementModal.css:4` and
+`DashboardScreen.css:420` each ended a `background` value with one parenthesis too
+many. CSS error recovery drops the declaration and keeps parsing, so nothing reddened
+anywhere: the kasbon modal's overlay had no dimming background, and the debt card's
+warning badges had no warning tint. No linter in this repo reads `.css`.
+
+**Solution:** For the card, a render-only `canReadPayables = !isTabletShell()` gates the
+payables panel body: the figure and badges only where the read exists, otherwise a
+notice (`data-testid="payables-tablet-unavailable"`, new key
+`dashboard-payables-tablet-unavailable`, EN + ID) naming where the bills are managed.
+The header badge narrows to `dashboard-debt-ok-credit-only` on that shell, since the
+bills half is unknown and the receivables panel states its own answer. `loadDebts` keeps
+the literal brace guard because `verify-scoped-reads.py` cannot see a hoisted boolean —
+the checker's own error text lists that shape.
+
+For the CSS, both declarations lost the stray paren, and a new walker
+(`ui/src/__tests__/cssDeclarationBalance.test.ts`) reads all 157 `.css` files under
+`ui/src`, strips comments, and asserts every declaration value balances its
+parentheses — with a >100-file assertion so an empty walk cannot pass it. The one string
+in the tree that contains parens (`theme/components.css:335`, an SVG data URI with
+`url(%23n)`) balances, so the count is sound.
+
+**Commits:** ffe47794d — `fix(reports): stop the tablet dashboard vouching for vendor
+bills it never read` (5 files, +123: card, CSS block, EN/ID bundles, test file).
+4379e7332 — `fix(css): drop a stray paren that voided a modal overlay and a warning
+badge` (3 files, +80: walker + the two stylesheets).
+
+**Test counts:** Card: red first, 2 failed / 13 passed of 15 — the panel printed
+`Up to date` while `listPayablesScoped` had zero calls, and the header printed the full
+claim; after, 15 passed. With `DashboardScreen.test.tsx` (27) 42 passed. Walker: red
+named exactly the two files; after, 2 passed (17 together with the card). `npm run
+typecheck` clean, eslint clean, `verify-scoped-reads.py` clean for desktop and for
+`--shell tablet`.
+
+**Remaining risks / follow-ups:** (1) `DebtRemindersCard.tsx:95-96` still derives the
+due-soon window from raw UTC days — the exact class `ui/src/hooks/useStoreTimezone.ts:11-17`
+documents; for a +07:00 store before 07:00 local the window ends a day early, so a bill
+due on the third day is not counted. Deterministic to pin with the existing
+`isoToday`/`storeOffsetMs` helpers, not proven user-visible yet. (2) The tablet panel
+keeps its `View Vendor Bills` button; the destination renders round 51's withdrawal
+notice, so it is honest but redundant. (3) The walker checks balance only — a declaration
+with balanced-but-wrong nesting (e.g. `var(--a, )`) still passes.
+

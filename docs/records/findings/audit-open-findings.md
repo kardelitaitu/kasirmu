@@ -14521,3 +14521,75 @@ tablet and still reports the receipt as succeeded — the debt record is lost wi
 notice; unproven this round, same class. (2) The withdrawal makes the three
 `isTabletShell()` branches in the content dead on that shell; they are left as
 defence in depth.
+## DASHBOARD-PAYABLES-TABLET-ALL-CLEAR-01 — the tablet dashboard affirmed "Up to date" over vendor bills it never read (FIXED 2026-12-24 round 52, UI lane)
+
+**Defect.** `ui/src/features/reports/DebtRemindersCard.tsx` is mounted by
+`DashboardScreen.tsx:641` on every shell — the dashboard is tablet-reachable
+(`requiredPermission` `reports:view`, and `TabletAppShell` resolves it through the same
+page registry). Payables is a desktop-only command module (the five names listed under
+`tablet` in `scripts/ipc-parity-allowlist.json`), so `loadDebts` skips
+`listPayablesScoped` under `if (!isTabletShell())` (`:56-58`) and leaves `payables` at
+its `[]` initial value — deliberately, so `allSettled` does not blame a door the tablet
+was never given. The render then spoke for that unasked read anyway: the panel printed
+`Outstanding: <currency> 0.00` (`:341-345`) and, because `payOverdue`/`payDueSoon` are
+both empty, the affirmative badge `Up to date` (`:362-372`) — while the header badge
+could add `All credit & bills are up to date.` (`:246-250`). A merchant checking the
+dashboard on a tablet was told their vendor bills were settled. This is the same
+false-affirmation class the card already refuses for a FAILED read (`recsFailed`,
+2026-10-19 register entry: "A REJECTED ARM IS NOT 'NOTHING OWED'"), one step worse: that
+arm was never attempted at all.
+
+**Fix.** A render-only `const canReadPayables = !isTabletShell()` gates the payables
+panel body. Where the read exists the panel is unchanged; where it does not, the
+outstanding figure and the badges are replaced by a notice
+(`<p className="dashboard-debt-panel-notice" data-testid="payables-tablet-unavailable">`,
+new bundle key `dashboard-payables-tablet-unavailable`, EN + ID) that says where the
+bills are managed. The header badge narrows to a new key
+`dashboard-debt-ok-credit-only` ("All customer credit is up to date.") on that shell,
+because the bills half of the claim is unknown there and the receivables panel states
+its own answer. `loadDebts` keeps the literal `if (!isTabletShell())` brace guard:
+`verify-scoped-reads.py` reads that form, and a hoisted boolean is one of the shapes
+its own error text names as invisible to it.
+
+**Tests.** Red first in `ui/src/__tests__/DebtRemindersCard.test.tsx`:
+`withholds the vendor-bill all-clear on the tablet, where the payables read never runs`
+(asserts `mockListPayablesScoped` not called, no `Up to date`, no `Outstanding`, notice
+present) and `does not tell a tablet merchant that bills are up to date in the header
+badge`. Before the fix: 2 failed / 13 passed — the panel printed `Up to date` over an
+emptied array while the header printed the full claim. After: 15 passed.
+`npm run typecheck` clean, eslint clean on both files,
+`python3.12 scripts/verify/verify-scoped-reads.py` clean for desktop **and**
+`--shell tablet`; `DashboardScreen.test.tsx` (27) + card suite = 42 passed together.
+Commit ffe47794d.
+
+**Follow-ups.** (1) `DebtRemindersCard.tsx:95-96` still computes the due-soon window
+from raw UTC days (`new Date().toISOString().slice(0, 10)`), the exact defect class
+`ui/src/hooks/useStoreTimezone.ts:11-17` documents — for a +07:00 store before 07:00
+local the window ends a day early, so a bill due on the third day is not counted as
+due soon. Unproven as user-visible this round; the store-anchored helpers already exist.
+(2) The tablet panel keeps its `View Vendor Bills` button; the destination now renders
+the withdrawal notice added in round 51, so it is honest but redundant.
+
+## CSS-VOIDED-DECLARATION-01 — two stylesheets shipped a declaration the browser silently drops (FIXED 2026-12-24 round 52, UI lane)
+
+**Defect.** Two declarations carried one parenthesis too many:
+`ui/src/features/customers/KasbonSettlementModal.css:4`
+(`background: var(--color-bg-overlay))`) and `ui/src/features/reports/DashboardScreen.css:420`
+(`background: var(--color-warning-subtle))`). CSS error recovery drops a malformed
+declaration and keeps parsing, so neither file reports anything anywhere: the Kasbon
+settlement modal's `.kasbon-modal-overlay` rendered with NO dimming background (the page
+shows through behind the modal), and every `.dashboard-debt-badge--warning` — the debt
+card's "due soon" and "could not load" badges — rendered as bare coloured text with no
+warning tint. No linter in this repo sees a `.css` file.
+
+**Fix.** Both pasted values lost the stray paren. A new walker,
+`ui/src/__tests__/cssDeclarationBalance.test.ts`, reads every `.css` under `ui/src`
+(157 files at the time), strips comments, and checks parenthesis balance for each
+declaration value; it asserts it found >100 files so it cannot pass vacuously. The one
+string in the tree that contains parentheses (`ui/src/theme/components.css:335`, an
+inline SVG data URI with `url(%23n)` inside it) balances, so the count is sound.
+
+**Tests.** Red first: `has no declaration the browser would drop for an unbalanced
+parenthesis` failed naming exactly those two files and no others. After the fix 2 passed
+(17 with the debt-card suite). Commit 4379e7332.
+
