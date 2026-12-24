@@ -46,6 +46,10 @@ export default function KasbonSettlementModal({
   const [payingTarget, setPayingTarget] = useState<Receivable | null>(null);
   const [paymentAmountMajor, setPaymentAmountMajor] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('cash');
+  // KASBON-OVERPAY-SILENT-REFUSAL-01: a refused repayment used to return from the
+  // handler with no message at all. Both refusals below name themselves through this
+  // line, and the input it is attached to is marked aria-invalid while it holds.
+  const [payError, setPayError] = useState<string | null>(null);
   const [paymentNote, setPaymentNote] = useState('');
   const [printReceipt, setPrintReceipt] = useState(true);
   /** The row awaiting write-off confirmation; null closes the dialog. */
@@ -108,6 +112,7 @@ export default function KasbonSettlementModal({
     setPaymentAmountMajor(String(majorVal));
     setPaymentMethod('cash');
     setPaymentNote('');
+    setPayError(null);
     setPrintReceipt(true);
   };
 
@@ -120,8 +125,30 @@ export default function KasbonSettlementModal({
     // decimal parser also refuses over-precision and non-numeric input, and it is what
     // the retail screen already uses for the same operator input.
     const minorUnits = parseMoneyInput(paymentAmountMajor, payingTarget.amount.currency);
-    if (minorUnits === null || minorUnits <= 0) return;
-    if (minorUnits > payingTarget.balance.minor_units) return;
+    if (minorUnits === null || minorUnits <= 0) {
+      // A dead Confirm button told the operator nothing: an unreadable amount and an
+      // over-payment both returned here, so the refusal looked like a hung screen.
+      setPayError(l10n.getString(
+        'kasbon-payment-error-amount',
+        null,
+        'Enter the amount as a number, e.g. 50000 or 500.00.',
+      ));
+      return;
+    }
+    if (minorUnits > payingTarget.balance.minor_units) {
+      setPayError(l10n.getString(
+        'kasbon-payment-error-over-balance',
+        {
+          max: formatMoney(
+            { minor_units: payingTarget.balance.minor_units, currency: payingTarget.balance.currency } as Money,
+            numLocale,
+          ),
+        },
+        'The payment cannot be more than the balance.',
+      ));
+      return;
+    }
+    setPayError(null);
     // Taken AFTER the refusals above, which return before the `finally` that clears it.
     if (paymentPendingRef.current) return;
     paymentPendingRef.current = true;
@@ -425,8 +452,20 @@ export default function KasbonSettlementModal({
                     required
                     className="kasbon-input"
                     value={paymentAmountMajor}
-                    onChange={(e) => setPaymentAmountMajor(e.target.value)}
+                    onChange={(e) => {
+                      setPaymentAmountMajor(e.target.value);
+                      // Editing is the answer to the message, so it clears with the
+                      // input rather than waiting for the next submit.
+                      setPayError(null);
+                    }}
+                    aria-invalid={payError ? true : undefined}
+                    aria-describedby={payError ? 'kasbon-pay-error' : undefined}
                   />
+                  {payError && (
+                    <p id="kasbon-pay-error" role="alert" className="kasbon-pay-error">
+                      {payError}
+                    </p>
+                  )}
                 </div>
 
                 <div className="kasbon-form-field">

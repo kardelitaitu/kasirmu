@@ -100,3 +100,7 @@ kasbon-toast-writeoff-failed = Failed to write off receivable
 kasbon-modal-print-receipt = Print Receipt
 kasbon-toast-print-success = Settlement receipt printed successfully
 kasbon-toast-print-failed = Could not print receipt (check printer connection)
+
+# A refused repayment says why (KASBON-OVERPAY-SILENT-REFUSAL-01).
+kasbon-payment-error-amount = Enter the amount as a number, e.g. 50000 or 500.00.
+kasbon-payment-error-over-balance = The payment cannot be more than the { $max } balance.

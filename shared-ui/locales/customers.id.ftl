@@ -110,3 +110,7 @@ customer-mgmt-empty = Belum ada pelanggan.
 customer-mgmt-empty-cta = Tambah pelanggan pertama
 
 # ── Category (remaining) ──
+
+# A refused repayment says why (KASBON-OVERPAY-SILENT-REFUSAL-01).
+kasbon-payment-error-amount = Masukkan jumlah dengan angka, misalnya 50000 atau 500,00.
+kasbon-payment-error-over-balance = Pembayaran tidak bisa lebih dari saldo { $max }.
