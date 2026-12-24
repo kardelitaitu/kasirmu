@@ -87,7 +87,7 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
           role="group"
           aria-label={t(labels, 'pricingPage.billing.label')}
           ref={trackRef}
-          className="billing-toggle relative inline-flex items-center rounded-lg bg-ghost-bg p-[3px] text-sm"
+          className="billing-toggle relative flex w-full max-w-md items-center rounded-lg bg-ghost-bg p-[3px] text-sm"
         >
           {/* Sliding pill indicator — design-language.md: ms-indicator */}
           <div
@@ -205,19 +205,19 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
                 {isFree ? (
                   <a
                     href={downloadHref}
-                    className="block w-full rounded-md bg-accent px-4 py-2.5 text-center text-sm font-semibold text-on-primary whitespace-nowrap transition hover:opacity-90"
+                    className="block w-full rounded-md border border-ink/15 px-4 py-2.5 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30"
                   >
                     {tier.cta}
                   </a>
                 ) : isEnterprise ? (
                   <a
                     href={contactHref}
-                    className="block w-full rounded-md bg-accent px-4 py-2.5 text-center text-sm font-semibold text-on-primary whitespace-nowrap transition hover:opacity-90"
+                    className="block w-full rounded-md border border-ink/15 px-4 py-2.5 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30"
                   >
                     {tier.cta}
                   </a>
                 ) : (
-                  <CheckoutButton tier={checkoutTier} locale={locale} labels={labels} />
+                  <CheckoutButton tier={checkoutTier} locale={locale} labels={labels} variant={tier.highlight ? 'primary' : 'outline'} />
                 )}
               </div>
             </article>
