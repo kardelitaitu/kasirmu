@@ -11467,3 +11467,45 @@ designed. Window progress: steps 1–69 (round 167) + 70–86 (this round) are i
 
 **Lesson.** The stale-artifact red is not always a rebuild-avoidance case; the decision is "is the
 disagreeing surface committed or dirty", and the answer changes the action.
+
+## 2026-12-24 — job: the two documents whose totals grew without a row to explain it
+
+**Problem:** round 66 fixed the receipt whose TOTAL was smaller than SUBTOTAL. Reading the
+arithmetic instead of stopping there showed the mirror case and a second surface:
+`compute_sale_tax_for_location` adds `total + tip + service`
+(`crates/kasirmu-core/src/db/sales_crud.rs:92`), so `Sale.total` carries both charges while
+`Sale.subtotal` carries neither — the receipt printed neither row, and
+`readBackDiscountMinor` could not help because a positive difference is not a discount. The
+pre-checkout BILL had the same hole in both directions: `PosScreen.handlePrintBill` hands the
+builder a `total` derived as `discounted + service + tip` (`usePosState.ts:300-311`) but the
+builder accepted only subtotal / tax / total. Measured shapes: `SUBTOTAL 100 000` directly
+above `TOTAL 115 000` on a tipped, service-charged receipt; `SUBTOTAL 100 000` above
+`TOTAL 110 000` on a 10 % service-charged table bill.
+
+**Solution:** `PrintSalesReceiptArgs` and `PreCheckoutBillReceiptInput` gained optional
+`tip`, `serviceCharge` and (bill only) `discount`; every amount is printed from a STORED
+figure — the read-back's `tip_minor` / `service_charge_minor` for receipts, the cart's own
+`discountAmount` / `serviceChargeAmount` / `tipAmount` for bills — never by re-rounding a
+percentage (round 59). `ReceiptPreview` renders TIP and SERVICE CHARGE between the tax line and
+TOTAL, so both documents now reach their total by reading. The held-cart bill path
+(`TableManagementScreen`) has no breakdown on `HeldCartFull.total_minor`, so it passes none
+and says so in a comment — printing from the POS screen is the reconciling path. The paper arm
+is unchanged and recorded: the HAL `SalesReceipt` needs all three fields, and the existing
+open entry gained an addendum naming the two new ones.
+
+**Commits:** `(this round)` fix(sales) + docs(findings); branch 0.0.43, nothing pushed.
+
+**Test counts:** `receiptChargesRows.test.tsx` 7 (Red: `expected undefined to deeply equal
+{ minorUnits: 5000, currency: 'IDR' }` plus the preview row-list mismatch);
+`SalesHistoryScreen.test.tsx` +1 reprint case (Red with the spread disabled);
+`completedSale.test.ts` +2 bill cases (Red: `expected undefined to deeply equal
+{ minorUnits: 10000 … }`); `billChargeRows.test.ts` 3 source-level call-site guards. 175
+green across the receipt / reprint / preview / parity suites, 874 across the POS / table /
+retail / restaurant / minor-unit suites, `npm run typecheck` clean, eslint clean,
+`verify-scoped-reads.py` clean for desktop.
+
+**Remaining risks / follow-ups:** paper receipts and bills still cannot print any of the three
+rows until the HAL `SalesReceipt` change lands (open entry, now with the tip/service
+addendum); the held-cart bill path needs the breakdown persisted on `HeldCartFull` before it
+can reconcile; no discount LABEL is carried, so a named promotion still prints an anonymous
+DISCOUNT row.
