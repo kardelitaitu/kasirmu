@@ -71,10 +71,10 @@ test.describe('E2E: Subscription Upgrade Trigger Flow', () => {
     //
     // WHY THIS RE-ENTERS THE SCREEN INSTEAD OF RE-CLICKING A FILTER CHIP.
     // The status/cashier/date filters run CLIENT-SIDE over the array that was
-    // already fetched (SalesHistoryScreen.tsx:50-59), and `load` is memoized on
-    // [sessionToken, l10n] only -- so a chip click re-derives `filteredSales`
-    // from memory and never refetches. `salesHistoryCapped` is set ONLY by
-    // `load` (SalesHistoryScreen.tsx:423). The previous form of this step
+    // already fetched (SalesHistoryScreen.tsx:528-586), and `load` is memoized on
+    // [sessionToken, l10n] only (the callback ends at :458) -- so a chip click
+    // re-derives `filteredSales` from memory and never refetches. `salesHistoryCapped`
+    // is set ONLY by `load` (SalesHistoryScreen.tsx:448). The previous form of this step
     // clicked a chip and waited for the teaser to vanish, which could not
     // happen: the mock still reported the cap because no request was made.
     // Leaving the sub-view and re-entering it remounts the screen, so
