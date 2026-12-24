@@ -13994,3 +13994,26 @@ transitions are forward-only, lease expiry uses one `> now` boundary everywhere 
 TTL), replay caps drop the true oldest and `assert_invariants` pins the accounting, and the
 phase-2 write-failure path re-queues without loss.
 
+## `RECEIPT-USER-TEXT-INJECTS-ESC-POS-01`
+
+- **Found:** 2026-12-24, print/HAL audit (review round). **Status:** FIXED (`112831960`).
+- **Defect:** every user-supplied string on a receipt (`store.name`, `store.address`,
+  `items[].name`, `customer_name`, footer text) was copied into the ESC/POS buffer
+  verbatim: `self.buf.extend_from_slice(s.as_bytes())`. Control bytes are legal inside a
+  UTF-8 `String`, and every ESC/POS command this crate emits begins with `0x1B` or `0x1D`.
+  A product named `Tea\x1d\x56\x00` therefore cut the paper mid-receipt; `\x1b\x70\x00\x19\x32`
+  opened the cash drawer; `\n` broke the column layout — reachable through the product
+  catalogue and through any imported package's product names.
+- **Fix:** `write_text` filters control characters at the one place printable text enters
+  the buffer (`text`/`center`/`bold`/`bold_center`); commands reach the buffer through their
+  own `extend_from_slice` calls, so formatting is unaffected.
+- **Proof:** `receipt_neutralises_control_bytes_in_user_text` (`receipt_tests.rs`) counts
+  `GS V` pairs — 1 (the receipt's own cut) after the fix, 2 before (mutation `if true`).
+- **Residual (registered, not fixed):** `usb_printer.rs:107` drops `write_bulk`'s byte count
+  (a short transfer reports `Ok`); `tcp_printer.rs:101` retries the whole payload after a
+  partial write (duplicate receipt / double drawer kick, first error lost);
+  `traits/printer.rs:84` default `get_status` always returns healthy, so the paper-empty /
+  cover-open refusal can only fire against a mock; `receipt.rs:388`
+  `DecimalSeparator::None` truncates each field while the total is unrounded (printed lines
+  stop summing to the printed total); no `ESC t` codepage means the column separator is 3x
+  wide and non-ASCII is mojibake; per-field currency with no cross-check.

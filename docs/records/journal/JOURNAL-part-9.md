@@ -10160,3 +10160,19 @@ the fix, and both were caught only by reverting the fix.
 VERIFICATION: tables slice 50 passed; full core lib 4002 passed / 1 ignored; comment-citations 0
 findings; cite-lines no graded drift (10 structural ungraded, unchanged); clippy + fmt clean; ratchet
 sixth raise to 42896 (+1, mine).
+
+## 196 — the receipt was a command channel
+
+The print audit ended on the simplest possible shape: every path that writes a human-facing
+string called `extend_from_slice(s.as_bytes())`, and every ESC/POS command in the crate is
+also bytes in that same buffer. A catalogue product name is caller data. A name containing
+`GS V 0` cuts the paper; `ESC p 0 25 50` opens the drawer; a newline breaks the columns.
+
+The fix filters control characters at the single place printable text enters the buffer, so
+formatting cannot be affected (commands keep their own `extend_from_slice` calls). The pin
+counts `GS V` pairs: exactly one, the receipt's own cut. Mutation (`if true`) makes it two
+and the failure names the extra command.
+
+Six more HAL findings from the same audit are recorded in the register with their file:line
+and impact, deliberately unfixed in this round — the USB short-write and the TCP
+partial-retry-duplicates are the next two in value.
