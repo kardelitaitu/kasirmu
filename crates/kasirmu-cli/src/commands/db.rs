@@ -52,12 +52,59 @@ pub(crate) fn migrate_outcome_line(applied_before: i64, applied_after: i64) -> S
 
 /// Apply pending database migrations.
 pub(crate) fn run_migrate(mut conn: Connection) -> Result<()> {
+    // CLI-MIGRATE-FOREIGN-FILE-01: `migrate` was the last provisioning lane
+    // that ran the whole chain into whatever SQLite file `--db` named. On an
+    // unrelated application's database that happened to have a `settings`
+    // table, the init migration's `CREATE TABLE IF NOT EXISTS` skipped the
+    // foreign table and the remaining statements/triggers failed on missing
+    // columns — after partially creating kasir tables, leaving the foreign
+    // file damaged and the error naming no file. A file that already holds
+    // tables but is not a kasir.mu store (and carries no migration ledger
+    // that would mark it as a store mid-upgrade) is refused before anything
+    // is applied. A fresh/empty file and a real store (ledger present, or
+    // all core tables present) still migrate.
+    require_migratable_target(&conn)?;
     eprintln!("applying migrations...");
     let before = applied_migration_count(&conn)?;
     kasirmu_core::migrations::run(&mut conn).context("applying migrations")?;
     let after = applied_migration_count(&conn)?;
     eprintln!("{}", migrate_outcome_line(before, after));
     Ok(())
+}
+
+/// Refuse `migrate` on a non-empty SQLite file that is not a kasir.mu store.
+///
+/// A store mid-upgrade (the ledger has rows, or every core table is already
+/// present) is allowed through so a previously interrupted real migration can
+/// resume; only a file with tables, no ledger rows and missing core tables —
+/// another application's database — is refused.
+fn require_migratable_target(conn: &Connection) -> Result<()> {
+    // `schema_migrations` is the runner's own bookkeeping table; a database
+    // holding ONLY that (an interrupted first migration) has no user tables
+    // and must stay resumable.
+    let table_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name <> 'schema_migrations'",
+            [],
+            |row| row.get(0),
+        )
+        .with_context(|| format!("inspecting the schema of the database at {}", path_label(conn)))?;
+    if table_count == 0 {
+        return Ok(());
+    }
+    let path = path_label(conn);
+    let missing = crate::commands::missing_core_store_tables(conn, &path)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let ledger_rows = applied_migration_count(conn)?;
+    if ledger_rows > 0 {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "kasir migrate refuses to migrate the database at {path}: it already contains tables but is not a kasir.mu store ({}) and carries no schema_migrations ledger. Running this build's migrations here would modify another application's database. Nothing was migrated or written by this command. Point --db at a new path for a fresh store, or at a real kasir.mu store.",
+        crate::commands::missing_core_tables_note(&missing)
+    );
 }
 
 /// Human-readable path of the opened database for messages.

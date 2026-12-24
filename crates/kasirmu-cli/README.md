@@ -35,11 +35,12 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
   and this line was stale until now.
 - `kasir --db` must name a real file: an empty path, `:memory:`, `file::memory:` or a bare `file:` URI all name a private temporary/in-memory SQLite database that vanishes when the process exits, so `open_db` refuses them before any lane runs (previously `--db '' migrate` printed "migrations up to date" and `--db '' init-db` printed "database initialised successfully" while creating no file). The same guard covers a `file:` URI whose path is empty or `:memory:` or whose query carries `mode=memory` (percent-encoded values decoded), and after opening, `PRAGMA database_list` must report a main database file (CLI-DB-URI-MEMORY-01); a missing parent of a `file:` URI database is created at its real path, not under a literal `file:` directory in the cwd (CLI-DB-URI-PARENT-01).
 - `kasir seed-demo` requires a positive history window: `--days 0` is refused before the database is opened (it used to exit 0 with 35 products and zero sales), and a bare run without `--retail`/`--restaurant`/`--all` is refused before anything is created. It also refuses any non-empty SQLite file that is not a kasir.mu store before migrating or seeding it (CLI-SEED-DEMO-FOREIGN-FILE-01) — a foreign file with a `settings` table used to get 131 kasir.mu tables migrated into it and die on `no such column: updated_at`.
+- `kasir migrate` is the same: a SQLite file that already holds tables but is not a kasir.mu store, and carries no `schema_migrations` ledger, is refused before anything is applied (CLI-MIGRATE-FOREIGN-FILE-01) — it used to apply all 84 migrations into a foreign `settings`-table file and fail half-way with `no such column: category_id in CREATE INDEX …` on a foreign `products` table, leaving partial tables behind. A fresh or empty file, a real store, and a store with a ledger (interrupted migration resume) still migrate.
 - Only `migrate`, `init-db`, `restore` and `seed-demo` provision a database. Every other lane —
   including `backup` and the read-only reports — refuses a `--db` path that does not exist instead
   of creating a ghost store; a bare `kasir` prints help without opening a database.
-- A `--db` path that EXISTS but holds no kasir.mu schema is refused before any lane runs: an empty
-  or foreign SQLite file is told to run `kasir migrate --db <path>` (or
+- A `--db` path that EXISTS but holds no kasir.mu schema is refused before any lane runs: an
+  empty or foreign SQLite file is told to run `kasir migrate --db <path>` (or
   `init-db`, which also seeds the built-in roles and admin user) instead of dying with a raw
   `no such table: ...` chain, and a non-SQLite file is named as such instead of failing at
   `enabling WAL` with `file is not a database` (CLI-READ-UNMIGRATED-LANE-SCHEMA-01). The schema

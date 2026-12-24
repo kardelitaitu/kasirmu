@@ -1241,6 +1241,98 @@ fn applied_migration_count_tracks_the_registry_from_zero() {
     );
 }
 
+/// CLI-MIGRATE-FOREIGN-FILE-01: `migrate` was the last provisioning lane
+/// that ran the whole migration chain into whatever SQLite file `--db`
+/// named. A foreign file with a `settings` table got 84 migrations applied
+/// (safe only by luck), and one with a `products(id, name)` table failed
+/// half-way with `no such column: category_id in CREATE INDEX …` after
+/// leaving partial kasir tables behind. A non-empty file with no ledger and
+/// missing core tables is now refused before anything is applied.
+#[test]
+fn migrate_refuses_a_foreign_sqlite_file_and_writes_nothing() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-migrate-foreign");
+    let path = dir.path().join("foreign.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE products(id TEXT PRIMARY KEY, name TEXT);
+             INSERT INTO products VALUES ('x', 'Foreign');
+             CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO settings VALUES ('store.name', 'Other App');",
+        )
+        .unwrap();
+    }
+
+    let conn = super::open_db(path.to_str().unwrap()).unwrap();
+    let err = run_migrate(conn).expect_err("migrate must refuse a foreign SQLite file");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("not a kasir.mu store") && rendered.contains("missing core table(s)"),
+        "the refusal must name the real problem: {rendered}"
+    );
+    assert!(
+        rendered.contains("foreign.db"),
+        "the refusal must name the file: {rendered}"
+    );
+    assert!(
+        !rendered.contains("category_id") && !rendered.contains("no such column"),
+        "the raw SQL chain must not be what the operator sees: {rendered}"
+    );
+
+    // No migration ran: no schema_migrations ledger was created, the foreign
+    // tables and rows are intact, and no pre-migration snapshot was written.
+    let check = Connection::open(&path).unwrap();
+    let ledger: i64 = check
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ledger, 0, "the refused migrate must create no ledger");
+    let tables: i64 = check
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 2, "the refused migrate must create no table");
+    let name: String = check
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Other App");
+    let product: String = check
+        .query_row("SELECT name FROM products WHERE id = 'x'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(product, "Foreign");
+    assert!(
+        !path.with_file_name("foreign.pre-migration.bak").exists(),
+        "the refused migrate must take no pre-migration snapshot"
+    );
+}
+
+/// A real store mid-upgrade (the ledger has rows, even though core tables may
+/// be incomplete after an interrupted run) must still be resumable by
+/// `migrate`; the foreign-file refusal is only for files with no ledger.
+#[test]
+fn migrate_still_runs_on_a_store_with_a_ledger() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-migrate-resume");
+    let path = dir.path().join("store.db");
+    let conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut Connection::open(&path).unwrap()).unwrap();
+    drop(conn);
+    let before = applied_migration_count(&Connection::open(&path).unwrap()).unwrap();
+    let conn = super::open_db(path.to_str().unwrap()).unwrap();
+    run_migrate(conn).expect("a migrated store must still run migrate (no-op)");
+    let after = applied_migration_count(&Connection::open(&path).unwrap()).unwrap();
+    assert_eq!(after, before, "a rerun applies nothing new");
+}
+
 // ── CLI-3: PHC pin-hash validation ────────────────────────────────
 
 #[test]
