@@ -9731,3 +9731,22 @@ The same audit's more serious findings are structural and stay open: three mutat
 routes on the shared `kasirmu_api` router carry no permission at all, and the local API's
 minted tokens carry none to check. Registered with file:line, awaiting a ruling on the
 legacy-token policy (`permissions: None` means full for reads today).
+
+## Round 181 — a void that voids nothing
+
+The shared HTTP router carries a status route, and its name reads like a void: PATCH
+`/api/v1/sales/{id}/status` with `{"status": "voided"}`. It writes one column. The in-app
+void — the one every cashier actually uses — restores the stock the sale deducted,
+reverses the loyalty it awarded, and records who voided it and why, all inside one
+transaction. The two are not the same operation, and nothing said so.
+
+The repair refuses the transition rather than half-applying it: a route that can flip a
+sale to `voided` without the reversals is worse than a route that cannot void at all,
+because the second failure is loud and the first is a shop that refunded cash and kept
+the stock deducted. `active` and `completed` stay allowed — they are markers.
+
+This is the second finding from the same route in two rounds (the first was the missing
+`SALES_VOID` gate). Worth stating plainly: the HTTP surface was written before the
+bridge, and it has been drifting from it ever since. Each round now adds one pin that
+makes the drift visible; a proper fix is one reconciliation pass, and that needs a
+ruling on the legacy-token policy first.

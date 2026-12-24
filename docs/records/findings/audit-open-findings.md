@@ -48,6 +48,21 @@ loopback) any valid token books sales at arbitrary prices. Needs a ruling on the
 legacy-token policy (`permissions: None` means "full" for reads at
 `crates/kasirmu-api/src/read_tiers.rs:272`).
 
+### `API-SALE-VOID-SKIPS-REVERSALS-01` — FIXED: the status route refuses to void
+
+Separate from the missing permission: `PATCH /api/v1/sales/{id}/status` only writes
+`UPDATE sales SET status = …` (SQLite `crates/kasirmu-core/src/db/sales_crud.rs:872`;
+Postgres `crates/kasirmu-api/src/pg/sales.rs:651-700`, same transition check then the same
+single column). It restores no stock, reverses no loyalty, and records no `voided_by` or
+reason — while the in-app void does all three in one transaction
+(`crates/kasirmu-bridge/src/void.rs:5`, `:56`). A sale voided through this route therefore
+leaves the stock it deducted still deducted and the points it awarded still awarded.
+**Fixed** in `crates/kasirmu-api/src/routes/sales.rs`: a transition to `voided` is refused
+with 422 naming the audited path; `active`/`completed` remain allowed because they are
+markers, not reversals. Pin `a_status_flip_to_voided_is_refused_with_the_audited_path_named`
+(`crates/kasirmu-api/src/lib_tests.rs`). The missing `SALES_VOID` permission on the route
+stays open as `API-SALE-VOID-NO-PERMISSION-01`.
+
 ### `API-SALE-VOID-NO-PERMISSION-01` — OPEN
 
 `update_sale_status` (`crates/kasirmu-api/src/routes/sales.rs:449`) calls no gate and
