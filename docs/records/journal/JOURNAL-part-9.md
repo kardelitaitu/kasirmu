@@ -9428,6 +9428,34 @@ persisted across reload and no stock level is changed by the adjustments.
 Remaining unmocked families: reports, sync settings, hardware, backup/restore,
 topology templates, shift.
 
+## 2026-12-24 — the revenue charts had no data in the browser preview
+
+**Problem:** the dashboard and the sales report charts
+(`ui/src/features/analytics/analytics-data.ts:647,821`,
+`ui/src/features/reports/SalesReportScreen.tsx:185,261`,
+`ui/src/features/reports/DashboardScreen.tsx:219,224`) read revenue through
+`get_daily_revenue_scoped`, `get_weekly_revenue_scoped` and
+`get_monthly_revenue_scoped` (`ui/src/api/reports.ts:169-193`).
+`ui/src/dev-mock/handlers/analytics.ts` registered the BASE names only
+(`get_daily_revenue` :111, `get_weekly_revenue` :121, `get_monthly_revenue` :143)
+and the alias rule mirrors only a base that exists — the scoped twins were never
+created, so each call warned "Unhandled command" and resolved null: no revenue
+chart could draw in the browser preview. (DEV-MOCK-REVENUE-REPORT-SCOPED-NULL-01)
+
+**Solution:** every revenue row now carries the full REP-04 shape (`cogs_minor`,
+`gross_profit_minor`, `gross_margin_percent`, `refund_minor`, `net_revenue_minor`)
+from `mockRevenueCosts(totalMinor, i)` — cogs ~40%, refunds ~2% every third day,
+net = total − refund — and explicit `_scoped` twins for all three commands.
+Tests: `REVENUE_REPORT_SCOPED` it.each with a date range, array non-empty and all
+eight row keys defined (pre-fix: `AssertionError: expected undefined to be
+defined`); 82/82 pass, tsc and eslint clean.
+
+**Remaining risks / follow-ups:** revenue rows are deterministic fixtures (not
+derived from sales); the other scoped report commands (top products, category
+breakdown, low stock alerts, menu engineering, custom report, sale-line margins)
+are still base-only or unhandled. Remaining unmocked families: sync settings,
+hardware, backup/restore, topology templates, shift.
+
 ## 2026-12-24 — the preview promised a sale the checkout would refuse
 
 The checkout runs the plugin's `validate_order` and refuses when it reports an

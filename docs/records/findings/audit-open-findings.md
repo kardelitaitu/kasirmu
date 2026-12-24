@@ -13182,6 +13182,23 @@ are registered OPEN with their lines.
   update status on completed rejects), uncounted-line case spawns no adjustment; 79/79 pass,
   tsc and eslint clean.
 
+- **`DEV-MOCK-REVENUE-REPORT-SCOPED-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 19;
+  test `cef79b662`, fix `e36d0f180`). The dashboard and the sales report charts
+  (`ui/src/features/analytics/analytics-data.ts:647,821`, `ui/src/features/reports/SalesReportScreen.tsx:185,261`,
+  `ui/src/features/reports/DashboardScreen.tsx:219,224`) read revenue through
+  `get_daily_revenue_scoped`, `get_weekly_revenue_scoped` and `get_monthly_revenue_scoped`
+  (`ui/src/api/reports.ts:169-193`). `ui/src/dev-mock/handlers/analytics.ts` registered the
+  BASE names only (`get_daily_revenue` :111, `get_weekly_revenue` :121, `get_monthly_revenue`
+  :143) and the alias rule mirrors only a base that exists — the scoped twins were never
+  created, so each call warned "Unhandled command" and resolved `null`: no revenue chart could
+  draw in the browser preview. **Fixed:** every revenue row now carries the full REP-04 shape
+  (`cogs_minor`, `gross_profit_minor`, `gross_margin_percent`, `refund_minor`,
+  `net_revenue_minor`) from `mockRevenueCosts(totalMinor, i)` — cogs ~40%, refunds ~2% every
+  third day, net = total − refund — and explicit `_scoped` twins for all three commands.
+  **Tests:** `REVENUE_REPORT_SCOPED` it.each with a date range, array non-empty and all eight
+  row keys defined (pre-fix: `AssertionError: expected undefined to be defined`); 82/82 pass,
+  tsc and eslint clean.
+
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 
 - **`TAB-LEASE-CROSS-TERMINAL-DEAD-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 7; fixed in
