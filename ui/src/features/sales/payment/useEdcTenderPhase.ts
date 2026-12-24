@@ -49,7 +49,7 @@
  * `Number(...)` conversion above, moved unchanged. No float was introduced,
  * removed or reordered, and no amount is parsed or summed in this file.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { requiredLocalized } from '@/components';
 import type { useToast } from '@/components/Toast';
@@ -134,6 +134,15 @@ export function useEdcTenderPhase({
   // (PaymentModalSaleFlow.test.tsx:2668 "keeps manual card"). So the gate keys on
   // the EVIDENCE of a failed attempt, not on the method.
   const [terminalFailed, setTerminalFailed] = useState(false);
+
+  // EDC-DOUBLE-CHARGE-01. CardTenderPanel wires `handleTerminalPay` straight to
+  // onClick under `disabled={processing || terminalPending}`, and both of those are
+  // React state: the attributes are only correct on the NEXT render, so two taps
+  // dispatched before it reached `edcSale` twice — and `edcSale` is a real charge
+  // on a physical terminal, i.e. the customer's card debited twice for one sale.
+  // A latch has to be synchronous, so it is a ref (the same pattern as
+  // `reissuingRef` below and KasbonSettlementModal's paymentPendingRef).
+  const payPendingRef = useRef(false);
   const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(
     defaultTerminalId ?? null,
   );
@@ -166,6 +175,8 @@ export function useEdcTenderPhase({
   }, [sessionToken, defaultTerminalId]);
 
   const handleTerminalPay = useCallback(async (targetTerminalId?: string | null) => {
+    if (payPendingRef.current) return;
+    payPendingRef.current = true;
     setProcessing(true);
     // A new attempt clears the previous failure: the cashier is retrying, so the
     // gate must not block the retry it is asking for.
@@ -258,6 +269,8 @@ export function useEdcTenderPhase({
         type: 'error',
       });
     } finally {
+      // Released however the attempt settled, so a declined card can be retried.
+      payPendingRef.current = false;
       setProcessing(false);
     }
   // l10nRef and setProcessing are appended for the reason in the module doc:

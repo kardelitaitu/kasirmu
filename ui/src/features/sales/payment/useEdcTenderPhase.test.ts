@@ -268,3 +268,51 @@ describe('useEdcTenderPhase', () => {
     expect(result.current.edc).toBeNull();
   });
 });
+
+describe('useEdcTenderPhase — one tap on Charge is one terminal charge', () => {
+  const props = {
+    sessionToken: 'test-session-token',
+    effectiveTotalInCartCurrency: 50000,
+    cartCurrency: 'IDR',
+    buildGatewaySale: vi.fn().mockResolvedValue({ sale_id: 'sale-1' }),
+    settleGatewaySale: vi.fn().mockResolvedValue(undefined),
+    l10nRef: { current: { getString: (k: string) => k } },
+    addToast: vi.fn(),
+    setProcessing: vi.fn(),
+  } as unknown as Parameters<typeof useEdcTenderPhase>[0];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(edcApi.listEdcTerminalsScoped).mockResolvedValue([]);
+    vi.mocked(edcApi.edcTerminalStatusScoped).mockResolvedValue({ status: 'ready' });
+  });
+
+  it('sends the card charge once when Charge to Terminal is dispatched twice', async () => {
+    // EDC-DOUBLE-CHARGE-01. CardTenderPanel wires `handleTerminalPay` straight to
+    // onClick and guards it with `disabled={processing || terminalPending}`, both
+    // React state: the attribute is only correct on the NEXT render, so two taps
+    // dispatched before it reach `edcSale` twice. `edcSale` is a REAL charge on a
+    // physical terminal — the customer's card is debited twice for one sale.
+    let release: (v: unknown) => void = () => {};
+    const held = new Promise((resolve) => { release = resolve; });
+    vi.mocked(edcApi.edcSale).mockImplementation(() => held as never);
+
+    const { result } = renderHook(() => useEdcTenderPhase(props));
+
+    await act(async () => {
+      void result.current.handleTerminalPay();
+      void result.current.handleTerminalPay();
+    });
+
+    await waitFor(() => {
+      expect(vi.mocked(edcApi.edcSale).mock.calls.length).toBeGreaterThan(0);
+    });
+
+    expect(
+      vi.mocked(edcApi.edcSale).mock.calls.length,
+      'a second tap asked the terminal to charge the card a second time',
+    ).toBe(1);
+
+    release({ success: false, message: 'declined' });
+  });
+});
