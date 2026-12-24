@@ -110,6 +110,9 @@ const DECLARED: string[] = [
   'features/locations/topologyBranchLocationFields.tsx',
   'features/loyalty/LoyaltyManagementScreen.tsx',
   'features/memo/MemosScreen.tsx',
+  // LOAD: the close-shift dialog's drawer read (getShiftExpectedCashScoped)
+  // returns early while closed or tokenless; it renders an empty state, not a silent action.
+  'features/sales/components/ShiftModals.tsx',
   'features/memo/useMemos.ts',
   'features/products/RecipeEditorModal.tsx',
   'features/reports/DebtRemindersCard.tsx',
