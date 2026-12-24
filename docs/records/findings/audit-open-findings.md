@@ -16537,3 +16537,52 @@ Measured on the void queue with the store at UTC and this host at +07:00, a requ
 **Tests.** New case in VoidOrdersScreen.test.tsx (`prints a request time in the store zone, not the device zone`) and in shiftModalFocus.test.tsx (`prints the shift open time in the store zone, not the device zone`); both were red against the pre-fix bodies (the shift-modal red proven by swapping `git show HEAD:`'s file in, restoring, and confirming the tree). 19 in the void suite, 50 across the five surfaces, 617 identical under 5 host zones, typecheck/eslint/verify-scoped-reads clean.
 
 **Follow-ups.** Deliberate non-fixes, each a different question from the one above: ui/src/features/restaurant/screens/RestaurantReceiptsScreen.tsx:935 and ui/src/features/settings/workspace-cards/WorkspaceStorePosSettings.tsx:146 build the DATE of a TEST PRINT sample (a preview, not a document of record); ui/src/features/settings/components/ImportSection.tsx:165 shows a backup FILE's own creation instant; ui/src/features/kds/KdsScreenFooter.tsx:19 is the current wall clock, where device time is the honest one; ui/src/features/reports/MenuEngineeringScreen.tsx:94 `n.toLocaleString()` formats a NUMBER, not a date. The transaction log's per-row stamp also remains display-only device-zoned (recorded on SALE-ROW-STAMP-DEVICE-ZONE-01).
+
+
+## CLI-FOREIGN-SETTINGS-TABLE-01 — a foreign SQLite file with a `settings` table passed the migrated-schema guard and every lane died on raw `no such table` chains (FIXED 2026-12-24 round 57)
+
+**Defect.** `require_migrated_schema` (crates/kasirmu-cli/src/commands/mod.rs:370) and
+`require_migrated_store` (crates/kasirmu-cli/src/commands/kasirpkg.rs:461) probed only for a
+table named `settings`. A common table name in other applications, so an unrelated SQLite
+database with `settings` passed and the lane then failed on the first table it touched:
+`product list` → `listing products / database error: no such table: products`; `sale list` →
+`no such table: sales`; `customer list`/`user list`/`category list` likewise; `export-csv` →
+`database error: no such table: sales`; `stock-variance` → `no such table: stock_movements`;
+`import` → refused only at the role lookup with `no such table: roles` inside the
+preflight chain. That is CLI-READ-UNMIGRATED-LANE-SCHEMA-01 one table deeper.
+
+**Fix.** `CORE_STORE_TABLES` (settings, products, categories, sales, customers, users, roles,
+stock_movements, setting_updated — all created by the initial migration) with
+`missing_core_store_tables(conn, path)` and `missing_core_tables_note(missing)`;
+`require_migrated_schema` and `require_migrated_store` now require all of them and name the
+missing ones (message keeps the long-standing `no settings table` wording when `settings` is
+absent, followed by `missing core table(s): …`). Measured on the rebuilt binary: product/sale/
+customer/export-csv/stock-variance all exit 1 with the named schema refusal, foreign file
+untouched.
+
+**Tests.** `foreign_settings_table_does_not_pass_the_migrated_schema_guard` (five lanes:
+product, sale, customer, export-csv, stock-variance; foreign settings row intact, no kasir
+table), `kasirpkg_import_refuses_a_foreign_settings_table_store` (import refuses before the
+transaction; no `no such table: roles`), `init_db_refuses_a_foreign_settings_table_store`.
+CLI `--lib` **288 passed**; clippy clean; rustfmt clean.
+
+## CLI-INITDB-FOREIGN-FILE-01 — `init-db` treated any file with a `settings` table as already migrated and died on `no such column: updated_at` (FIXED 2026-12-24 round 57)
+
+**Defect.** `run_init_db` (crates/kasirmu-cli/src/commands/db.rs) decided whether to migrate
+by probing only for `settings`. An unrelated SQLite file with a `settings` table (e.g.
+`(key, value)` with no `updated_at`) skipped `migrations::run` and then failed on the next
+`Settings` read: `Error: setting store name / Caused by: 0: platform error: database error:
+no such column: updated_at` — and with a `settings(z)` table, `no such column: value in SELECT
+value FROM settings WHERE key = ?1`. The refusal named neither the file nor that it was not a
+kasir.mu store. On a plain foreign file with no `settings` table, `init-db` migrated and
+seeded it (132 tables) — acceptable as provisioning, but a foreign file WITH settings was the
+worst case (died half-way, raw SQL chain).
+
+**Fix.** `run_init_db` now checks `missing_core_store_tables`: any non-empty database that is
+not a kasir.mu store is refused before migrating or seeding, naming the path, the missing core
+tables and that nothing was created/migrated/written. A brand-new/empty file still migrates
+and seeds; an existing migrated-only store still seeds its roles/admin.
+
+**Tests.** `init_db_refuses_a_foreign_settings_table_store` (refusal names the real problem and
+the file, no `no such column`, file keeps its two tables and foreign row). Binary probe: foreign
+settings file → exit 1 named refusal with 1 table still; fresh path `init-db` → exit 0.

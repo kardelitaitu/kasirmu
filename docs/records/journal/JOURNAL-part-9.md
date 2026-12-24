@@ -13398,3 +13398,20 @@ turns a formatter into a gate: a suite outside it can pass on this +07:00 machin
 now 550/570 within minutes) were re-anchored symbolically — “no line: the dispatch grows with every
 command” — and `cli/README.md`'s `run_init_db` cite moved to the function head (`:82`). check-cite-lines
 back to **0 drifted / 0 symbol-gone**.
+
+## 2026-12-24 — round 57: foreign `settings`-table SQLite files no longer slip through the schema guard
+
+`CLI-FOREIGN-SETTINGS-TABLE-01`: `require_migrated_schema`/`require_migrated_store` probed
+only for a `settings` table, so an unrelated SQLite file with a table of that common name
+passed and lanes failed with raw `no such table: products` / `sales` / `stock_movements`
+chains (or `roles` at import). Added `CORE_STORE_TABLES` +
+`missing_core_store_tables`/`missing_core_tables_note` in commands/mod.rs; both guards and
+`init-db` now require every core store table from the initial migration and name the missing
+ones. `CLI-INITDB-FOREIGN-FILE-01`: `run_init_db` also treated any file with `settings` as
+already migrated and died on `no such column: updated_at`; it now refuses any non-empty
+non-kasir file before migrating/seeding. Tests:
+`foreign_settings_table_does_not_pass_the_migrated_schema_guard` (5 lanes),
+`kasirpkg_import_refuses_a_foreign_settings_table_store`,
+`init_db_refuses_a_foreign_settings_table_store`; CLI `--lib` 288 passed, clippy/rustfmt
+clean; binary probes confirmed the refusals and that fresh `init-db` still works. README
+guard bullet updated.

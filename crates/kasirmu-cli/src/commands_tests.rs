@@ -1878,6 +1878,91 @@ fn import_dry_run_still_opens_an_existing_unmigrated_file() {
         .expect("import --dry-run must still open an existing file; the schema guard is for non-dry-run import");
 }
 
+/// CLI-FOREIGN-SETTINGS-TABLE-01: a foreign SQLite file that happens to carry
+/// a table named `settings` (a common name in other apps) passed the old
+/// `settings`-only schema probe, and every read lane then died with a raw
+/// `no such table: products` / `no such table: sales` /
+/// `no such table: stock_movements` chain — the exact CLI-READ-UNMIGRATED-LANE-
+/// SCHEMA-01 symptom, narrowed to files that happen to have that one table.
+/// The guard now requires every core store table from the initial migration.
+#[test]
+fn foreign_settings_table_does_not_pass_the_migrated_schema_guard() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-foreign-settings");
+    let path = dir.path().join("foreign.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
+             INSERT INTO settings VALUES ('store.name', 'Other App', '2020-01-01');
+             CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (7);",
+        )
+        .unwrap();
+    }
+
+    let commands: Vec<Command> = vec![
+        Command::Product(ProductArgs {
+            action: ProductAction::List,
+        }),
+        Command::Sale(SaleArgs {
+            action: SaleAction::List {
+                format: "text".to_string(),
+            },
+        }),
+        Command::Customer(CustomerArgs {
+            action: CustomerAction::List,
+        }),
+        Command::ExportCsv {
+            kind: "daily-summary".to_string(),
+        },
+        Command::StockVariance(StockVarianceArgs {
+            min_difference: 1,
+            limit: 100,
+        }),
+    ];
+
+    for command in &commands {
+        let err = match super::open_for_command(command, path.to_str().unwrap()) {
+            Ok(_) => panic!(
+                "{} must refuse a foreign SQLite file with a settings table",
+                command_label(command)
+            ),
+            Err(e) => e,
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("not a migrated kasir.mu store")
+                && msg.contains("missing core table(s)")
+                && msg.contains("products"),
+            "{}: refusal must name the missing core schema: {msg}",
+            command_label(command)
+        );
+        assert!(
+            !msg.contains("database error: no such table") && !msg.contains("Error code 1"),
+            "{}: the raw SQL chain must not be what the operator sees: {msg}",
+            command_label(command)
+        );
+    }
+
+    // The foreign database is untouched apart from the WAL pragma.
+    let conn = Connection::open(&path).unwrap();
+    let value: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(value, "Other App");
+    let kasir_tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('products','sales','stock_movements')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kasir_tables, 0, "the refusal must create no kasir table");
+}
+
 /// CLI-READ-UNMIGRATED-LANE-SCHEMA-01 (second half): a file that is not a
 /// SQLite database at all used to die at `enabling WAL` with the raw rusqlite
 /// chain "file is not a database / Error code 26". Name the file and the real
@@ -2332,6 +2417,65 @@ fn init_db_refuses_to_reseed_an_already_initialised_store() {
         Some("IDR"),
         "a refused init-db must leave the default currency untouched"
     );
+}
+
+/// CLI-INITDB-FOREIGN-FILE-01: `init-db` treated any file with a `settings`
+/// table as already migrated, so an unrelated application's SQLite file with
+/// a table of that name was skipped past migration and died on a raw
+/// `no such column: updated_at` (or `no such column: value`) chain. It now
+/// refuses a non-empty file that is not a kasir.mu store before touching it.
+#[test]
+fn init_db_refuses_a_foreign_settings_table_store() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-initdb-foreign");
+    let path = dir.path().join("foreign.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO settings VALUES ('store.name', 'Other App');
+             CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (7);",
+        )
+        .unwrap();
+    }
+
+    let mut conn = Connection::open(&path).unwrap();
+    let args = InitDbArgs {
+        preset: "simple-retail".into(),
+    };
+    let err = run_init_db(&mut conn, &args)
+        .expect_err("init-db must refuse a foreign SQLite file with a settings table");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("not a kasir.mu store") && rendered.contains("missing core table(s)"),
+        "the refusal must name the real problem: {rendered}"
+    );
+    assert!(
+        !rendered.contains("no such column"),
+        "the raw settings-column chain must not be what the operator sees: {rendered}"
+    );
+    assert!(
+        rendered.contains("foreign.db"),
+        "the refusal must name the file: {rendered}"
+    );
+
+    // The file is untouched: only the two foreign tables exist, no migrations
+    // were applied, and the foreign row is intact.
+    let tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 2, "the refused init-db must create no table");
+    let name: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Other App");
 }
 
 /// CLI-RESTORE-GHOST-DB-01: restore provisions the destination database, so

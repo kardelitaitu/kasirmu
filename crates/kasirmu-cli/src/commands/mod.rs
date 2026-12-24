@@ -358,29 +358,78 @@ fn open_existing_path(path: &str, lane: &str) -> Result<Connection> {
     open_db(path)
 }
 
+/// Core tables every migrated kasir.mu store carries (all created by the
+/// initial migration `20260813_init.sql`). A SQLite file that lacks any of
+/// them is not a kasir.mu store, whatever else it contains — notably an
+/// unrelated application's `settings` table passes a settings-only check.
+const CORE_STORE_TABLES: &[&str] = &[
+    "settings",
+    "products",
+    "categories",
+    "sales",
+    "customers",
+    "users",
+    "roles",
+    "stock_movements",
+    "setting_updated",
+];
+
+/// The core store tables absent from `conn`, in declaration order.
+pub(crate) fn missing_core_store_tables(
+    conn: &Connection,
+    path: &str,
+) -> Result<Vec<&'static str>> {
+    let mut stmt = conn
+        .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1")
+        .with_context(|| format!("inspecting the schema of the database at {path}"))?;
+    let mut missing = Vec::new();
+    for table in CORE_STORE_TABLES {
+        let present: i64 = stmt
+            .query_row([table], |row| row.get(0))
+            .with_context(|| format!("inspecting the schema of the database at {path}"))?;
+        if present == 0 {
+            missing.push(*table);
+        }
+    }
+    Ok(missing)
+}
+
+/// The parenthetical describing what a non-kasir file is missing. Keeps the
+/// long-standing `no settings table` wording whenever `settings` is absent.
+pub(crate) fn missing_core_tables_note(missing: &[&str]) -> String {
+    if missing.contains(&"settings") {
+        format!(
+            "no settings table; missing core table(s): {}",
+            missing.join(", ")
+        )
+    } else {
+        format!("missing core table(s): {}", missing.join(", "))
+    }
+}
+
 /// Refuse an existing SQLite file that carries no kasir.mu schema at all.
 ///
-/// `settings` is present in every migrated store and absent from an empty or
-/// foreign SQLite file. Checked BEFORE a lane runs so the operator gets the
-/// real problem and its remedy instead of a raw `no such table: ...` chain
-/// (CLI-READ-UNMIGRATED-LANE-SCHEMA-01). `credential-deltas` and `rekey` carry
-/// their own, stricter contents checks (`require_store_database` /
-/// `require_rekey_database`); the stock-variance report and every lane routed
-/// through [`open_store_existing`] land here.
+/// CLI-FOREIGN-SETTINGS-TABLE-01: this used to check only for a `settings`
+/// table. Any other application's SQLite file with a table named `settings`
+/// (a common name) passed, and the lane then died with a raw `no such table:
+/// products` (or `sales`, `stock_movements`, `roles` …) chain — the exact
+/// defect CLI-READ-UNMIGRATED-LANE-SCHEMA-01 set out to remove, reduced to
+/// one table by the narrow probe. The check now requires every core store
+/// table created by the initial migration, so a foreign file is refused
+/// whatever tables it happens to carry.
+///
+/// `credential-deltas` and `rekey` carry their own, stricter contents checks
+/// (`require_store_database` / `require_rekey_database`); the stock-variance
+/// report and every lane routed through [`open_store_existing`] land here.
 pub(crate) fn require_migrated_schema(conn: &Connection, lane: &str, path: &str) -> Result<()> {
-    let has_settings: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
-            [],
-            |row| row.get(0),
-        )
-        .with_context(|| format!("inspecting the schema of the database at {path}"))?;
-    if has_settings == 0 {
-        anyhow::bail!(
-            "kasir {lane} reads an existing kasir.mu store, but the database at {path} is not a migrated kasir.mu store (no settings table); the lane would fail on the first table it touches with `no such table: ...`. Run `kasir migrate --db {path}` to apply this build's schema (or `kasir init-db --db {path}` to apply it and also seed the built-in roles and admin user), or point --db at a real store. Nothing was read or written. Note that --db defaults to var/kasir.db relative to the working directory and opening a MISSING path CREATES one, so this file may have been made by the very command meant to read it."
-        );
+    let missing = missing_core_store_tables(conn, path)?;
+    if missing.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let note = missing_core_tables_note(&missing);
+    anyhow::bail!(
+        "kasir {lane} reads an existing kasir.mu store, but the database at {path} is not a migrated kasir.mu store ({note}); the lane would fail on the first table it touches with `no such table: ...`. Run `kasir migrate --db {path}` to apply this build's schema (or `kasir init-db --db {path}` to apply it and also seed the built-in roles and admin user), or point --db at a real store. Nothing was read or written. Note that --db defaults to var/kasir.db relative to the working directory and opening a MISSING path CREATES one, so this file may have been made by the very command meant to read it."
+    );
 }
 
 /// The lane name used in the refusal message of [`open_store_existing`].

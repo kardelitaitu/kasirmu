@@ -39,10 +39,16 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
   including `backup` and the read-only reports — refuses a `--db` path that does not exist instead
   of creating a ghost store; a bare `kasir` prints help without opening a database.
 - A `--db` path that EXISTS but holds no kasir.mu schema is refused before any lane runs: an empty
-  or foreign SQLite file (`no settings table`) is told to run `kasir migrate --db <path>` (or
+  or foreign SQLite file is told to run `kasir migrate --db <path>` (or
   `init-db`, which also seeds the built-in roles and admin user) instead of dying with a raw
   `no such table: ...` chain, and a non-SQLite file is named as such instead of failing at
-  `enabling WAL` with `file is not a database` (CLI-READ-UNMIGRATED-LANE-SCHEMA-01).
+  `enabling WAL` with `file is not a database` (CLI-READ-UNMIGRATED-LANE-SCHEMA-01). The schema
+  probe requires every core store table from the initial migration (settings, products,
+  categories, sales, customers, users, roles, stock_movements, setting_updated), so an unrelated
+  application's SQLite file that merely has a table named `settings` is refused too
+  (CLI-FOREIGN-SETTINGS-TABLE-01); `import` and `init-db` use the same check. `init-db` now also
+  refuses any non-empty SQLite file that is not a kasir.mu store before migrating or seeding it
+  (CLI-INITDB-FOREIGN-FILE-01).
   `import --dry-run` still opens an existing unmigrated file because it reads the package, not the
   target schema.
 - `kasir backup --output` and `kasir export --output` create a missing parent directory for the

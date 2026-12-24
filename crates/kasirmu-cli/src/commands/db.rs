@@ -60,6 +60,13 @@ pub(crate) fn run_migrate(mut conn: Connection) -> Result<()> {
     Ok(())
 }
 
+/// Human-readable path of the opened database for messages.
+fn path_label(conn: &Connection) -> String {
+    conn.path()
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| "<unknown path>".to_string())
+}
+
 /// Seed the database with default settings and a feature preset.
 ///
 /// Every write lands in ONE transaction (started below and committed at the
@@ -84,12 +91,32 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
     // migrations here makes the promise true and removes the ordering trap
     // (`kasir migrate` then `kasir init-db`) that the message never named. An
     // already-migrated store pays one sqlite_master lookup.
-    let has_schema: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
+    // CLI-INITDB-FOREIGN-FILE-01: the probe above is `settings`-only, so an
+    // unrelated SQLite file with a table named `settings` (a common name)
+    // skipped the migration — it was treated as already migrated — and the
+    // next Settings read died on a raw `no such column: updated_at` (or
+    // `no such column: value`), naming neither the file nor the real problem.
+    // When the file is not empty (any table at all) and is NOT a kasir.mu
+    // store (missing core tables), refuse it before touching anything, so
+    // `init-db` never "provisions" another application's database and never
+    // reports success against a store that is not one. An empty / brand-new
+    // file still migrates and seeds; an existing migrated-only store still
+    // seeds.
+    let table_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
         [],
         |row| row.get(0),
     )?;
-    if has_schema == 0 {
+    let missing = crate::commands::missing_core_store_tables(conn, &path_label(conn))?;
+    let has_schema = table_count > 0 && missing.is_empty();
+    if table_count > 0 && !missing.is_empty() {
+        anyhow::bail!(
+            "kasir init-db refuses to provision the database at {}: it already contains tables but is not a kasir.mu store ({}); running migrations and seeding here would modify another application's database. Nothing was created, migrated or written. Point --db at a new path for a fresh store, or at a real kasir.mu store.",
+            path_label(conn),
+            crate::commands::missing_core_tables_note(&missing)
+        );
+    }
+    if !has_schema {
         eprintln!("applying migrations before seeding (fresh database)");
         kasirmu_core::migrations::run(conn).context("applying migrations before seeding")?;
     }
