@@ -8905,3 +8905,28 @@ is removed and the line says `none`. A live destination keeps its snapshot and
 its printed path unchanged. Pins: `restore_into_a_fresh_destination_leaves_no_empty_pre_restore_snapshot`
 and `restore_over_a_live_destination_keeps_its_pre_restore_snapshot`. CLI lib
 261 passed; clippy clean.
+
+## 2026-12-24 — a paginated read whose sort key ties is not a partition
+
+Round 169 started from the refund ceiling and walked nine other candidates off
+the table before one held: `record_payable_payment`'s guards mirror the
+receivables pair exactly, `variant_price_columns` is shared by both variant
+doors, the four `shape=multi` doors in the write-transaction census are all
+`*_in_tx`, and promotions have no stacking concept to mis-order. The lead came
+from a flat `grep` for `LIMIT ?2 OFFSET ?3`: five paginated reads order by a
+key that is not unique — `created_at` (sales, audit, movements) and `name`
+(customers).
+
+`list_sales_for_customer` is the visible one. Three sales for one customer
+written in the same millisecond tie on `created_at`; SQLite may return them in
+any physical order, so a page boundary crossing the tie can show the same sale
+twice and never show another. The Red forces the divergence — identical
+timestamps, ids renamed to sort opposite to insertion order, `foreign_keys` off
+for the rename — and fails with `["s-aaa", "s-mmm", "s-zzz"]` where the contract
+is `["s-zzz", "s-mmm", "s-aaa"]`. `ORDER BY created_at DESC, id DESC` is the
+whole fix; the same tiebreak went into the other four in the same commit, and
+one Red covers the class.
+
+The custom-report export paginator (`export/mod.rs:764`) appends `LIMIT/OFFSET`
+with no `ORDER BY` at all. That one needs a per-report sort key and is registered
+OPEN rather than guessed at.
