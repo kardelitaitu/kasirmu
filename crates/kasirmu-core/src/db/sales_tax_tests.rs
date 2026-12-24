@@ -44,7 +44,7 @@ fn make_test_sale_with_line(
         status: SaleStatus::Pending,
         total: money(line_total_minor, currency),
         line_count: 1,
-        currency: currency.clone(),
+        currency,
         payment_method: None,
         tendered_minor: None,
         user_id: None,
@@ -57,13 +57,13 @@ fn make_test_sale_with_line(
         customer_id: None,
         lines: vec![SaleLine {
             id: line_id.to_string(),
-            sale_id: "".to_string(), // will be set by create_sale
+            sale_id: String::new(), // will be set by create_sale
             sku: sku.to_string(),
             qty: 1,
-            unit_price: money(line_total_minor, currency.clone()),
-            line_total: money(line_total_minor, currency.clone()),
+            unit_price: money(line_total_minor, currency),
+            line_total: money(line_total_minor, currency),
             line_position: 1,
-            tax_amount: money(0, currency.clone()),
+            tax_amount: money(0, currency),
             tax_rate_id: None,
             tax_breakdown_json: None,
             serial_number: None,
