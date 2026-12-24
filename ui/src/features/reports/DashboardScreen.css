@@ -417,7 +417,7 @@
 }
 
 .dashboard-debt-badge--warning {
-  background: var(--color-warning-subtle));
+  background: var(--color-warning-subtle);
   color: var(--color-warning);
 }
 
