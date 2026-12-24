@@ -144,10 +144,11 @@ pub use cart::{
     AddLineArgs, AddLineResult, DeductionLocationInfo, OverrideLinePriceArgs,
     OverrideLinePriceScopedArgs, PublishCourseFiredArgs, PublishCourseFiredItem,
     SetCartDiscountArgs, SetCartDiscountScopedArgs, SetLineCourseArgs, StartSaleArgs,
-    StartSaleResult, add_line_scoped, compute_cart_tax_scoped, get_cart_deduction_location_scoped,
-    line_unit_price, override_cart_deduction_location_scoped, override_line_price_scoped,
-    publish_course_fired_scoped, run_override_line_price_unchecked, run_set_line_course_unchecked,
-    set_cart_discount_scoped, set_line_course_scoped, start_sale_scoped,
+    StartSaleResult, add_line_scoped, catalog_unit_price, compute_cart_tax_scoped,
+    get_cart_deduction_location_scoped, line_unit_price, override_cart_deduction_location_scoped,
+    override_line_price_scoped, publish_course_fired_scoped, run_override_line_price_unchecked,
+    run_set_line_course_unchecked, set_cart_discount_scoped, set_line_course_scoped,
+    start_sale_scoped,
 };
 
 // ── Hold Orders ──────────────────────────────────────────────────────
