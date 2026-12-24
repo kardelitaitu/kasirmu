@@ -380,7 +380,7 @@ impl Store<'_> {
     /// it computes the figure from FIVE terms — opening float + cash tenders +
     /// cash collected against customer receivables (piutang / kasbon) minus cash
     /// refunds minus cash payouts. Every other surface used to guess at it: the
-    /// close screen in `ui/src/features/shifts/ShiftManagementScreen.tsx` printed
+    /// close screen (the shift-management screen) printed
     /// `opening + total_cash − total_payouts`, which is short by the kasbon
     /// collections and long by the cash refunds, so a cashier counted the drawer
     /// against a figure that was wrong in BOTH directions and reported a phantom
@@ -388,7 +388,7 @@ impl Store<'_> {
     ///
     /// This is a READ: it never opens a transaction and never writes, so a screen
     /// can show the operator what the close is about to record. It is
-    /// deliberately the same code path — [`expected_cash_from`] and the five
+    /// deliberately the same code path — `expected_cash_from` and the five
     /// aggregate helpers are what `close_shift_with_actor` itself calls — so the
     /// preview and the stored number cannot drift apart.
     ///

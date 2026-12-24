@@ -487,7 +487,7 @@ impl Store<'_> {
         )?;
         if !location_exists {
             return Err(CoreError::Validation {
-                field: "location_id".into(),
+                field: "location_id",
                 message: format!(
                     "no inventory location {location_id}; reload the locations list before starting a shift"
                 ),

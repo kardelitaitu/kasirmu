@@ -291,11 +291,15 @@ fn delete_terminal_override_removes_row() {
 fn set_terminal_override_nonexistent_terminal_fails() {
     let conn = fresh_conn();
     let store = Store::new(&conn);
-    // No terminal created — FK constraint should reject.
+    // No terminal created — the door refuses by name rather than letting the FK
+    // constraint surface as a raw Db error (the COR-23 shape).
     let err = store
         .set_terminal_override("no-such-terminal", "card-payment", true)
         .unwrap_err();
-    assert!(matches!(err, kasirmu_core::CoreError::Db(_)));
+    assert!(
+        matches!(&err, kasirmu_core::CoreError::Validation { field: "terminal_id", .. }),
+        "expected a named refusal, got {err:?}",
+    );
 }
 
 #[test]

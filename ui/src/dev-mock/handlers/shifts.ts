@@ -174,6 +174,36 @@ export const shiftHandlers: Record<string, MockHandler> = {
     saveMockShiftHistory();
     return closed;
   },
+  // The PREVIEW of `close_shift_with_actor`: the same five terms (opening float +
+  // cash tenders + cash collected against receivables − cash refunds − cash payouts),
+  // without closing anything (SHIFT-EXPECTED-CASH-MISSING-TERMS-01). The mock's
+  // active shift carries the seeded totals, so the preview derives from them; a
+  // shift that is not the open one has no preview, which is the real refusal too.
+  'get_shift_expected_cash_scoped': (payload) => {
+    const raw = (payload ?? {}) as Record<string, unknown> & { args?: Record<string, unknown> };
+    const id = ((raw.args ?? raw) as { id?: string }).id;
+    const shift = mockActiveShift;
+    if (shift === null || (id !== undefined && shift.id !== id)) {
+      throw new Error('shift is already closed');
+    }
+    const num = (key: string, fallback = 0): number => {
+      const value = shift[key];
+      return typeof value === 'number' ? value : fallback;
+    };
+    const opening = num('openingBalanceMinor', 100000);
+    const cash = num('totalCashMinor');
+    const receivable = num('receivableCashMinor');
+    const refunds = num('totalRefundsMinor');
+    const payouts = num('totalPayoutsMinor');
+    return {
+      openingBalanceMinor: opening,
+      totalCashMinor: cash,
+      receivableCashMinor: receivable,
+      cashRefundsMinor: refunds,
+      totalPayoutsMinor: payouts,
+      expectedCashMinor: opening + cash + receivable - refunds - payouts,
+    };
+  },
   'list_shifts': () => mockShiftHistory,
   'list_shifts_scoped': () => mockShiftHistory,
   'get_shift': () => null,

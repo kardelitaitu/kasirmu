@@ -12123,3 +12123,36 @@ A screen-level case is cheap: two seeded bills with different `discountPercent`,
 
 **Not a defect.** The helper's tolerant read treats an unparsable `cart_data` as "no charges", matching
 resume, so a legacy tab cannot be *refused* by accident; it can only be merged with defaults.
+
+## 2026-12-24 — Repair: the branch head's registration floor, and the shift preview that needed documenting
+
+**Problem.** The release branch could not be green on GitHub. Five checks were red, and none of
+them was a defect in behaviour: `get_shift_expected_cash_scoped` had been registered on both
+shells (its bridge, shell commands and UI caller all landed) without the three surfaces that
+police a new command — `docs/guides/developer/api-reference.md` (CI Docs Drift:
+`check-api-surface` reported `undocumented get_shift_expected_cash_scoped`), the dev-mock
+handler map (IPC Parity: `dev-mock: UI invokes 'get_shift_expected_cash_scoped' but no handler
+anywhere under ui/src/dev-mock registers it`), and `REGISTERED_FLOOR` (Cargo Nextest (2):
+`the handler list registers 512 commands and this floor says 511`).
+
+**Also repaired in the same pass, each its own small break.**
+
+- `crates/kasirmu-core/src/db/shifts.rs` was documented with a `.tsx` filename and a
+  `[`expected_cash_from`]` intra-doc link to a private item — the first is the ADR #53
+  app-layer rule (`verify-architecture-boundaries --strict`, two findings, the second in
+  `shifts_tests.rs`), the second fails `rustdoc -D warnings`.
+- `inventory.rs:490` and `terminal_overrides.rs:90` still called `.into()` on a `&str` field
+  built for a named refusal (clippy::useless_conversion), the same shape already fixed at three
+  other doors.
+- `apps/mobile-tauri/src/commands/terminals_tests.rs` pinned `CoreError::Db` for a door that now
+  refuses by name — a test asserting the old leak, which is worse than no test.
+
+**The change.** `REGISTERED_FLOOR` 511 → 512 with the enumeration above it extended to name the
+command and why nothing else moved; the dev-mock handler derives the preview from the seeded
+active shift with the same five terms the real close uses; the API reference gains the row in its
+`commands::shifts` section (7 → 8).
+
+**Verification.** `check-api-surface` CLEAN (registered, not listed: 0);
+`verify-architecture-boundaries --strict` 0 blocking findings; the dev-mock and api-reference
+edits are what remove the IPC-parity and Docs Drift failures. The floor leg itself is only
+provable on CI (it parses the real registration list), which is where the number was measured.

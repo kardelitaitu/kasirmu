@@ -806,11 +806,12 @@ compiled cold-boot market profile.
 - **`get_preset_features`** [D+T] — Return the feature keys a store-type preset enables.
 - **`provision_device`** [D+T] — Provision this terminal in one idempotent transaction (ADR #56 §2.2).
 
-### `commands::shifts` (7)
+### `commands::shifts` (8)
 
 - **`close_shift_scoped`** [D+T] — Close a shift in the store resolved from a session token. ADR #7.
 - **`create_cash_payout_scoped`** [D+T] — Scoped variant of `create_cash_payout` (ADR #7).
 - **`get_active_shift_scoped`** [D+T] — Get the active shift for the session user from the store-scoped DB. ADR #7.
+- **`get_shift_expected_cash_scoped`** [D+T] — The drawer expectation a close would store, without closing anything; the same five terms `close_shift_with_actor` uses. Refuses a closed shift.
 - **`get_shift_report_scoped`** [D+T] — Scoped variant of `get_shift_report` (ADR #7).
 - **`get_shift_scoped`** [D+T] — Scoped variant of `get_shift` (ADR #7).
 - **`list_shifts_scoped`** [D+T] — List shifts for the store resolved from a session token. ADR #7.
