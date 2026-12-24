@@ -2031,6 +2031,40 @@ def write_dev_mock_gaps(gaps: list[str], validated: dict | None = None, root=Non
     return update_allowlist(mutate, validated, "--write-dev-mock-gaps", root)
 
 
+def prune_dev_mock(stale: list[str], validated: dict | None = None, root=None) -> list[str]:
+    """Remove "dev_mock" rows the mock can now answer -- the subtractive twin of
+    --write-dev-mock-gaps.
+
+    Added 2026-12-24 (round 142) because the additive half was the only writer: a lane that
+    adds a mock handler leaves its row behind, and the ONLY documented remedy was a manual
+    edit -- so the same stale-row failure landed three times in one day, twice under another
+    lane's name. Removing exactly the names this run measured as answerable makes the repair
+    one command and keeps the file's own rule (a row exists only while the gap exists).
+    """
+    def mutate(payload: dict) -> str:
+        before = allowlist_section(payload, "dev_mock")
+        keep = [
+            raw for raw in (payload.get("dev_mock") or [])
+            if _entry_name(raw) not in stale
+        ]
+        payload["dev_mock"] = keep
+        after = allowlist_section(payload, "dev_mock")
+        dropped = len(before) - len(after)
+        return (
+            f"dev_mock pruned: {len(before)} -> {len(after)} entries (-{dropped}); "
+            f"{dropped} of {len(stale)} measured stale row(s) removed"
+        )
+
+    return update_allowlist(mutate, validated, "--prune-dev-mock", root)
+
+
+def _entry_name(raw) -> str:
+    """The command name of one allowlist member, bare or object form (see allowlist_section)."""
+    if isinstance(raw, dict):
+        return str(raw.get("name", "")).strip()
+    return str(raw).strip()
+
+
 def write_allowlist(missing: dict[str, set[str]], validated: dict | None = None, root=None) -> list[str]:
     """Seed/extend the two shell sections, additively, preserving every other section.
 
@@ -4825,8 +4859,14 @@ def main(argv=None, root=None) -> int:
         action="store_true",
         help="add current UI-invoked commands the dev-mock cannot answer to "
              "\"dev_mock\" in the allowlist, preserving other sections and any \"reason\" "
-             "an operator hand-wrote, and exit (additive only -- it never removes an entry, "
-             "so shrinking the list is a manual edit)",
+             "an operator hand-wrote, and exit (additive only -- it never removes an entry; "
+             "use --prune-dev-mock for the subtractive half)",
+    )
+    parser.add_argument(
+        "--prune-dev-mock",
+        action="store_true",
+        help="remove the \"dev_mock\" rows this run measured as answerable (the mock has a "
+             "handler now), preserving every other section and every remaining reason, and exit",
     )
     args = parser.parse_args(argv)
 
@@ -4986,6 +5026,12 @@ def main(argv=None, root=None) -> int:
 
     mock_entries = allowlist_section(allowlist, "dev_mock")
     mock_allow = {name for name, _ in mock_entries}
+    if args.prune_dev_mock:
+        stale_rows = sorted(mock_allow - set(mock_gaps))
+        if not stale_rows:
+            print("dev_mock: nothing stale to prune -- every row still describes a real gap")
+            return 0
+        return write_or_refuse(lambda: prune_dev_mock(stale_rows, validated, root))
     # A second read of the mock tree in this run. Ten small files, and the note below has to
     # describe the same bytes the answerable set was parsed from, which a shared variable
     # threaded across this function would buy at the cost of a longer reach.
