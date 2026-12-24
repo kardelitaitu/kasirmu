@@ -106,4 +106,9 @@ soal letak fungsinya; paling sedikit satu di antaranya diwarisi, bukan diukur. I
 layak disimpan, dan itulah sebabnya daftar koordinat di atas ditulis satu kali, di sini, sebagai
 pembacaan terkini: ikuti yang ini.
 
+**Pembaruan 2026-12-24:** QRIS dinamis kini termasuk di semua tier, termasuk
+Gratis (`supports_qris()` bernilai true untuk semua tier; status langganan
+tetap mengatur entitlement). Pembacaan 2026-12-08 di atas dipertahankan
+sebagai catatan historis gerbang lama.
+
 > last audited 08-12-26 by docs-auditor

@@ -103,4 +103,9 @@ the same day and disagree about where its functions live; at least one was inher
 measured. That is the point worth keeping, and it is why the coordinate list above is written once,
 here, as the current reading: follow this one.
 
+**Update 2026-12-24:** dynamic QRIS is now included on every tier, including
+Free (`supports_qris()` returns true for all tiers; lifecycle state still
+gates entitlements). The 2026-12-08 reading above is preserved as the
+historical record of the old gate.
+
 > last audited 08-12-26 by docs-auditor

@@ -59,16 +59,15 @@ var trialMilestones = []trialEmailMilestone{
 			"Your 14-day kasir.mu Plus trial ends tomorrow. After that:\n\n" +
 			"• The Daily Sales Dashboard will be locked\n" +
 			"• Cloud sync will stop\n" +
-			"• Your sales history will be limited to 30 days\n\n" +
+			"• Your sales history will be limited to 90 days (3 months) on Free\n\n" +
 			"To keep all these features, upgrade to Plus now:\n" +
 			"https://kasir.mu/pricing\n\n" +
-			"Upgrade ke Plus untuk tetap melihat riwayat penjualan Anda.\n\n" +
 			"— The kasir.mu Team",
 		BodyID: "Halo,\n\n" +
 			"Percobaan kasir.mu Plus 14 hari Anda berakhir besok. Setelah itu:\n\n" +
 			"• Dasbor Penjualan Harian akan dikunci\n" +
 			"• Sinkronisasi cloud akan berhenti\n" +
-			"• Riwayat penjualan Anda dibatasi 30 hari\n\n" +
+			"• Riwayat penjualan Anda dibatasi 90 hari (3 bulan) pada paket Gratis\n\n" +
 			"Untuk mempertahankan semua fitur ini, upgrade ke Plus sekarang:\n" +
 			"https://kasir.mu/pricing\n\n" +
 			"Upgrade ke Plus untuk tetap melihat riwayat penjualan Anda.\n\n" +
