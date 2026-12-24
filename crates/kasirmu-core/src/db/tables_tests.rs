@@ -176,17 +176,21 @@ fn delete_reserved_table_rejected() {
 fn delete_table_with_active_sale_link_rejected() {
     let conn = fresh();
     let s = store(&conn);
-    // Build the state the production way: assign a real sale, then reset
-    // the status to `available` — `update_table_status` changes only the
-    // status and leaves the sale link intact, yielding "not occupied or
-    // reserved, but still linked to an active sale". Constructing this
-    // directly with a fake sale id would trip the FK constraint at insert.
+    // Build "not occupied or reserved, but still linked to an active sale" —
+    // the state `delete_table` must refuse. This used to be reached by
+    // assigning a sale and then resetting the status to `available`, because
+    // `update_table_status` cleared the status and left the link; that
+    // constructor is now refused (TBL-STATUS-LEAVES-STALE-SALE-LINK-01), so the
+    // torn row is written directly. It is still a shape a legacy or imported
+    // database can hold, which is what the delete guard is for.
     s.create_table(&dummy_table("t1")).unwrap();
     let cart = crate::Cart::new("USD".parse().unwrap());
     let sale = crate::Sale::from_cart(&cart).unwrap();
     s.create_sale(&sale).unwrap();
     s.assign_table_order("t1", &sale.id).unwrap();
-    let linked = s.update_table_status("t1", "available").unwrap();
+    conn.execute("UPDATE tables SET status = 'available' WHERE id = 't1'", [])
+        .unwrap();
+    let linked = s.get_table("t1").unwrap().unwrap();
     assert_eq!(linked.status, "available");
     assert_eq!(linked.active_sale_id, Some(sale.id.clone()));
     let err = s.delete_table("t1").unwrap_err();
@@ -939,4 +943,40 @@ fn assign_table_order_refuses_a_table_another_sale_holds() {
     s.release_table("t1").unwrap();
     let table = s.assign_table_order("t1", &second.id).unwrap();
     assert_eq!(table.active_sale_id.as_deref(), Some(second.id.as_str()));
+}
+
+/// `TBL-STATUS-LEAVES-STALE-SALE-LINK-01`: TBL-01 forbids reaching `occupied`
+/// without a sale, but nothing forbade LEAVING it. `update_table_status(id,
+/// "available")` on a table an open sale holds cleared the status and kept
+/// `active_sale_id`, producing a row that is simultaneously free and owned:
+/// the floor plan showed it available, `delete_table` refused it as linked,
+/// `assign_table_order` refused every other sale as held, and only
+/// `release_table` could untangle it. Leaving `occupied` is what release
+/// exists for, so the status verb must refuse it.
+#[test]
+fn update_table_status_refuses_to_free_a_table_an_open_sale_holds() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_table(&dummy_table("t1")).unwrap();
+    let cart = crate::Cart::new("USD".parse().unwrap());
+    let sale = crate::Sale::from_cart(&cart).unwrap();
+    s.create_sale(&sale).unwrap();
+    s.assign_table_order("t1", &sale.id).unwrap();
+
+    for status in ["available", "cleaning", "reserved"] {
+        let err = s.update_table_status("t1", status).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "status"),
+            "moving an occupied table to {status} must be refused, got {err:?}"
+        );
+    }
+
+    let table = s.get_table("t1").unwrap().unwrap();
+    assert_eq!(table.status, "occupied", "a refused change must not write");
+    assert_eq!(table.active_sale_id.as_deref(), Some(sale.id.as_str()));
+
+    // release_table is the door that clears both together.
+    let released = s.release_table("t1").unwrap();
+    assert_eq!(released.status, "cleaning");
+    assert!(released.active_sale_id.is_none());
 }

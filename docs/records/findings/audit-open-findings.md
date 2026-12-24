@@ -16,6 +16,12 @@
 
 ---
 
+## `TBL-STATUS-LEAVES-STALE-SALE-LINK-01` — CLOSED round 221
+- Measured: TBL-01 forbade *reaching* `occupied` without an active sale but nothing forbade *leaving* it. `update_table_status(id, "available")` on a table an open sale held cleared the status and kept `active_sale_id`, yielding a row that was free and owned at once — `status: "available", active_sale_id: Some(...)` in the same read. The floor plan showed the table as available, `delete_table` refused it as linked, `assign_table_order` refused every other sale as held, and only `release_table` could untangle it.
+- Reachable from IPC directly (`update_table_status_scoped`); the desktop UI's own status action routes occupied tables through `releaseTableScoped`, so the torn row came from any other client — the sweep exists for exactly that.
+- Fix: leaving `occupied` with a sale link is refused with `Validation { field: "status" }` naming `release_table`; freeing a table is release's job, and the two columns move together there.
+- Test: `update_table_status_refuses_to_free_a_table_an_open_sale_holds` (Red: `Ok` with the torn row), covering available/cleaning/reserved plus the release path. The existing `delete_table_with_active_sale_link_rejected` was rebased onto a direct SQL write, since the status verb no longer manufactures that state (a legacy/imported row still can, which is what the delete guard is for).
+
 ## `TBL-ASSIGN-STEALS-OCCUPIED-TABLE-01` — CLOSED round 220
 - Measured: `Store::assign_table_order` set `status='occupied'` and `active_sale_id` unconditionally, so seating sale B at a table sale A already held silently re-pointed the link. A stayed open and unattached, B owned a table it never took, and releasing it cleared B — no error anywhere. `release_table` has no owning-sale parameter, so nothing downstream could recover the linkage.
 - Reachable from IPC: `assign_table_order_scoped` (`crates/kasirmu-bridge/src/tables.rs:166-185`) passes the ids straight to the core method; the UI assigns a freshly created sale on a table match (`ui/src/features/sales/PaymentModal.tsx:1136`) and already handles a rejection there (it warns and continues).

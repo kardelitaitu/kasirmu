@@ -268,28 +268,36 @@ impl Store<'_> {
                 message: "invalid table status".into(),
             });
         }
+        let Some(current) = self.get_table(id)? else {
+            return Err(CoreError::NotFound {
+                entity: "table",
+                id: id.to_owned(),
+            });
+        };
         if status == "occupied" {
-            match self.get_table(id)? {
-                Some(t) if t.active_sale_id.is_some() => {}
-                Some(_) => {
-                    return Err(CoreError::Validation {
-                        field: "status",
-                        // The command name here is advice a cashier's device acts on, so it
-                        // has to be one a shell actually registers. `assign_table_order` never
-                        // was: absent from both `generate_handler!` lists, and its tablet
-                        // definition was deleted on 2026-09-16 (T19). The scoped form is
-                        // registered in both shells.
-                        message: "occupied requires an active sale — use assign_table_order_scoped"
-                            .into(),
-                    });
-                }
-                None => {
-                    return Err(CoreError::NotFound {
-                        entity: "table",
-                        id: id.to_owned(),
-                    });
-                }
+            if current.active_sale_id.is_none() {
+                return Err(CoreError::Validation {
+                    field: "status",
+                    // The command name here is advice a cashier's device acts on, so it
+                    // has to be one a shell actually registers. `assign_table_order` never
+                    // was: absent from both `generate_handler!` lists, and its tablet
+                    // definition was deleted on 2026-09-16 (T19). The scoped form is
+                    // registered in both shells.
+                    message: "occupied requires an active sale — use assign_table_order_scoped"
+                        .into(),
+                });
             }
+        } else if current.active_sale_id.is_some() {
+            // TBL-STATUS-LEAVES-STALE-SALE-LINK-01: TBL-01 forbids reaching
+            // `occupied` without a sale but nothing forbade leaving it, so this
+            // verb cleared the status and KEPT the link — a row that was free and
+            // owned at once: shown available, refused by `delete_table` as linked,
+            // refused by `assign_table_order` as held, and untanglable only by
+            // `release_table`. Freeing a table is release's job; refuse instead.
+            return Err(CoreError::Validation {
+                field: "status",
+                message: "table is held by an open sale — use release_table to free it".into(),
+            });
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let rows = self.conn.execute(
