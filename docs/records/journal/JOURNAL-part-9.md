@@ -10232,3 +10232,16 @@ status carried in `message` — the caller polls, the ledger does not guess.
 
 The refactor is what made the test possible: the old inline `||` inside `refund()` could not
 be reached without an HTTP mock, which is why the PENDING arm had never been pinned.
+
+## 200 — a 200 HTTP response with a 404 verdict inside
+
+Midtrans answers a status query with HTTP 200 and puts its own verdict in the body's
+`status_code`. Every field of the parsing struct is `#[serde(default)]`, so ANY JSON object
+parsed successfully, and an error body looked like a transaction with an empty
+`transaction_status` — which the match sent to "still pending". Thirty polls, then a timeout,
+while the QR stayed payable.
+
+The guard is a small function so it can be tested without a mocked endpoint, and it routes
+through the same classifier the HTTP error path already used — the body code and the HTTP
+code now mean the same thing in one place. The wiring into `poll_status` is not pinned by an
+integration test, and the register says so.

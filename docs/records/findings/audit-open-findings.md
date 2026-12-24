@@ -14101,3 +14101,20 @@ phase-2 write-failure path re-queues without loss.
 - **Proof:** `a_pending_square_refund_is_not_reported_as_success` and
   `a_completed_or_approved_square_refund_is_success`; re-adding `"PENDING"` to the success
   set fails with `a pending refund is not money returned`.
+
+## `QRIS-STATUS-BODY-CODE-IGNORED-01`
+
+- **Found:** 2026-12-24, payment audit (subagent). **Status:** FIXED (`9bd624373`).
+- **Defect:** `poll_status` parsed any JSON object into `TransactionStatusResponse` (every
+  field `#[serde(default)]`) and never read the body's `status_code`. A status query that
+  returned HTTP 200 carrying `status_code: "404"` with an empty `transaction_status` fell into
+  the `_` arm — "still pending, keep polling" — for all 30 attempts, then `Timeout`, with no
+  reconciliation handle and a live QR the cashier had already shown the customer.
+- **Fix:** `body_status_error` reads the body's verdict (`200`/`201` are success) and routes
+  non-success codes through the same `classify_midtrans_status` the HTTP error path uses, so
+  one place decides what a Midtrans code means.
+- **Proof:** `a_status_body_that_reports_an_error_is_not_treated_as_pending` (404 body →
+  error; 200 body → pending); mutation returning `None` fails with
+  `a 404 body must fail the poll, not look pending`.
+- **Not pinned:** the wiring inside `poll_status` has no integration test (the poll loop needs
+  a mocked status endpoint). Stated, not implied.
