@@ -12105,3 +12105,21 @@ refusal is the ceiling until pricing is per line. `discountLabel` is not compare
 equal-rate tabs with different labels merge and the destination's label covers the
 source's lines (cosmetic). `combinedTotalMinor` still adds two pre-discount line sums, but
 it is display-only on the merged record.
+
+## Round 201 — the merge price guard is wired, and its last hop is untested (2026-12-24)
+
+**Verified.** `heldCartMergePricing.test.ts` 12 passed. The guard is placed before the parse/write block
+(`TableManagementScreen.tsx:884-904`) — `mergePriceConflict(dest, src)` returns a named conflict
+(`currency`/`discount`/`service`/`tip`) and the handler toasts `MERGE_PRICE_CONFLICT_IDS[conflict]` and
+returns before any `holdCartScoped`, so a refused merge leaves both tabs untouched. That closes the
+lane's own follow-up from the parked-tab entry.
+
+**Gap found.** Only the pure helper is graded. `TableManagementScreen.test.tsx` exercises the merge
+happy path (`:1345-1350`) but no test asserts that a priced-differently merge refuses and shows the
+toast. The wiring at `:891` is one call and three lines of branch — exactly the shape that drifts when
+someone refactors the handler (the toast id table and the early return are the parts a refactor drops).
+A screen-level case is cheap: two seeded bills with different `discountPercent`, click merge, assert
+`hold_cart_scoped` was never invoked and the conflict toast rendered.
+
+**Not a defect.** The helper's tolerant read treats an unparsable `cart_data` as "no charges", matching
+resume, so a legacy tab cannot be *refused* by accident; it can only be merged with defaults.
