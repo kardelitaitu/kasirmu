@@ -641,3 +641,63 @@ async fn cashier_denied_delete_stock_threshold() {
     let result = delete_stock_threshold(&bridge.ctx(), "cashier-token", "any-id".into()).await;
     assert!(matches!(result, Err(BridgeError::PermissionDenied(_))));
 }
+
+#[tokio::test]
+async fn retyping_a_store_to_warehouse_is_refused_by_the_tier_gate() {
+    // INVENTORY-LOCATION-TYPE-SWITCH-BYPASSES-QUOTA-01: `create_inventory_location`
+    // gates `enforce_warehouse_quota(&effective_tier, &location_type)` before the
+    // write, and `update_inventory_location` gated nothing. Since the 2026-09-29
+    // ruling warehouses are Premium+ only, i.e. every gated tier's cap is ZERO —
+    // so "create as a store, then retype to warehouse" was the whole of the gate
+    // on those tiers.
+    let conn = crate::testing::temp_conn();
+    seed_owner_user(&conn);
+    let bridge = scoped_bridge(
+        conn,
+        "owner-token",
+        "user-owner",
+        "role-owner",
+        "store-owner",
+    );
+
+    let created = create_inventory_location(
+        &bridge.ctx(),
+        "owner-token",
+        "Future Warehouse".into(),
+        "store".into(),
+        String::new(),
+    )
+    .await;
+    if !seeded_row_loads() {
+        assert_refused_by_the_seeded_row(&bridge, created, "free").await;
+        return;
+    }
+    let id = created.unwrap();
+
+    let result = update_inventory_location(
+        &bridge.ctx(),
+        "owner-token",
+        id.clone(),
+        "Future Warehouse".into(),
+        "warehouse".into(),
+        String::new(),
+    )
+    .await;
+    assert!(
+        matches!(
+            &result,
+            Err(BridgeError::Core { sub_kind, .. })
+                if matches!(sub_kind, kasirmu_core::CoreErrorKind::SubscriptionLimitExceeded)
+        ),
+        "a Free-tier store must not be retyped into a warehouse: {result:?}"
+    );
+
+    let listed = list_inventory_locations(&bridge.ctx(), "owner-token")
+        .await
+        .unwrap();
+    assert_eq!(
+        listed.iter().find(|l| l.id == id).unwrap().location_type,
+        "store",
+        "the refused promotion must not have been written"
+    );
+}

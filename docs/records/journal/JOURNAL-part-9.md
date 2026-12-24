@@ -9118,3 +9118,15 @@ Test repairs this round were all the same species, worth naming once: a pin that
 count, a line or a variant that other writers move. The rehearsal's `4`, the pilot's `100`, the
 census's `108`, the doors' line numbers, the test citing `customers.rs:228`. When the pin encodes
 someone else's code, the pin is what should change.
+
+## 2026-12-24 — a gate on the create door is not a gate on the type
+
+The create door checked the warehouse quota and the update door checked nothing,
+so on every tier that can never create a warehouse (Free, OneTime, Plus and Pro
+all cap at zero) the way in was to create a "store" and change its type. The
+update door now gates a promotion — only a promotion, because an existing
+warehouse is not growing the count and a legacy tenant over a lowered cap must
+still be able to rename one.
+
+There is no finite warehouse cap to race: `max_warehouses()` is zero or
+unlimited, so the create path's in-tx armed re-check has no analogue here.

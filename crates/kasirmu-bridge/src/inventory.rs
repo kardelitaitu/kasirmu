@@ -198,6 +198,41 @@ pub async fn update_inventory_location(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
 
+    // INVENTORY-LOCATION-TYPE-SWITCH-BYPASSES-QUOTA-01: the create door gates
+    // `enforce_warehouse_quota` by TYPE and this one gated nothing, so "create a
+    // store, then retype it" was the whole of the warehouse cap. Since the
+    // 2026-09-29 ruling warehouses are Premium+ only, i.e. every gated tier's
+    // cap is ZERO — so on those tiers the bypass was the only way in.
+    //
+    // Only a PROMOTION is gated. A location that is already a warehouse is not
+    // growing the count, and a legacy tenant sitting over a lowered cap must
+    // still be able to rename its warehouse; the tier here is the same
+    // ledger-aware read the create door uses.
+    if location_type == "warehouse" {
+        let current = store
+            .list_inventory_locations()?
+            .into_iter()
+            .find(|l| l.id == id);
+        if current.is_some_and(|l| l.location_type != "warehouse" && l.is_active) {
+            let effective_tier = {
+                let identity = ctx.lock_global().await;
+                let sub =
+                    kasirmu_core::subscription::TenantSubscription::load(&identity, "default")?
+                        .ok_or_else(|| {
+                            BridgeError::Internal("default tenant subscription not found".into())
+                        })?;
+                sub.verify_signature()?;
+                Entitlements::from_subscription_for_connection(
+                    &sub,
+                    &identity,
+                    UsageCounts::default(),
+                )
+                .tier
+            };
+            store.enforce_warehouse_quota(&effective_tier, "warehouse")?;
+        }
+    }
+
     store.update_inventory_location(&id, &name, &location_type, &description)?;
     Ok(())
 }

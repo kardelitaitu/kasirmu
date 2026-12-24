@@ -12630,6 +12630,27 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — a gate on the create door is not a gate on the type
+
+- **`INVENTORY-LOCATION-TYPE-SWITCH-BYPASSES-QUOTA-01` — FIXED.**
+  `create_inventory_location` gates
+  `enforce_warehouse_quota(&effective_tier, &location_type)`
+  (`crates/kasirmu-bridge/src/inventory.rs:130`); the update door gated nothing
+  (`:177-201`), and core `update_inventory_location`
+  (`crates/kasirmu-core/src/db/inventory.rs:248-251`) validated only the
+  vocabulary before writing `type`. Since the 2026-09-29 ruling warehouses are
+  Premium+ only — `max_warehouses()` is `Some(0)` for Free/OneTime/Plus/Pro and
+  `None` for Premium/Enterprise — so EVERY gated tier's cap is zero and
+  "create as a store, then retype to warehouse" was the whole of the gate there.
+  **Reproduced:** `retyping_a_store_to_warehouse_is_refused_by_the_tier_gate`
+  (bridge) returned `Ok(())` pre-fix on a Free fixture; it now answers the tier's
+  `SubscriptionLimitExceeded`, and the row is still `store`.
+  **Scope of the gate:** only a PROMOTION is gated (the row currently is not a
+  warehouse). A location that already is one is not growing the count, and a
+  legacy tenant sitting over a lowered cap must still be able to rename it.
+  **A finite-cap race does not exist to close:** no tier has a warehouse cap
+  between 0 and unlimited, so the create path's in-tx armed re-check has no
+  analogue to add here.
 ## 2026-12-24 — three writers of one column, two of them gated
 
 A read-only door-parity audit of `crates/kasirmu-bridge/src` (subagent
@@ -12656,18 +12677,15 @@ are registered OPEN with their lines.
   its currency from") but `update_bundle` passes the wire struct straight
   through (`:96`) and core's loop (`db/product_bundles.rs:358-360`) deletes
   every row for an empty list, leaving a priced bundle with no components.
-- **Registered OPEN — `INVENTORY-LOCATION-TYPE-SWITCH-BYPASSES-QUOTA-01`:**
-  create gates `enforce_warehouse_quota` (`bridge/src/inventory.rs:130`), which
-  counts `type = 'warehouse'` rows only; update
-  (`bridge/src/inventory.rs:177-201`) writes an arbitrary `location_type` via
-  `core db/inventory.rs:248-251` with no re-check, so a Free tier (1 warehouse)
-  can create-as-`store` then retype — unlimited warehouses.
+- **`INVENTORY-LOCATION-TYPE-SWITCH-BYPASSES-QUOTA-01`** — registered OPEN in this round's audit and repaired in the same round; the FIXED entry (evidence, reproduction and the promotion-only scope) is at the top of this file.
+
 - **Registered OPEN — `IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01`:** `import_data`
   runs `gate_import_product_batch` (`bridge/src/data.rs:619`),
   `gate_import_user_batch` (`:626`) and per-row
   `check_imported_product_money` (`:740`); `import_preview` (`:521-547`)
   runs none, so a package with a negative cost or an over-quota catalog
   previews as clean and fails on import.
+
 ## 2026-12-24 — a save that persists nothing and says it worked
 
 - **`BUNDLE-UPDATE-MISSING-ID-01` — FIXED.** `update_bundle` ran
