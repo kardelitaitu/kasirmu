@@ -12456,3 +12456,28 @@ state. No new defect surfaced.
 **State.** Lane has not reached AOV yet (`AovCard.tsx` still the raw `periodDelta` in the plan's
 bookkeeping, though the card itself was closed earlier — row 5 status kept as closed with the commit
 recorded). Plan §3.6's 11 decisions still pending; continuous matrix still owed a quiet window.
+
+## Round 216 — the AOV row was not a defect, and the test proved it by passing without the fix (2026-12-24)
+
+**Retraction.** §3.6a row 5 ("AOV's period delta compares two ranges without checking they share a
+currency") does not describe executable code. The read behind it stopped at `AovCard.tsx:72`
+(`periodDelta(avg, prevAvg)`); the operands come from `avgIn` (`:61`), which looks up the *primary
+code's own* `totalsByCurrency` row in each trend. A previous range in another denomination has no row
+for that code, so `prevAvg` is 0 — and `periodDelta` refuses a zero baseline
+(`ui/src/features/analytics/analytics-data.ts:337`, `if (previous === 0 …) return null`). The card
+renders **no chip**; it never divides one currency by another.
+
+**How the retraction was proven.** I patched the guard the row asked for (require one code across both
+ranges) and wrote `aovCardPrevCurrency.test.tsx`. Then I ran the test against the OLD expression — and it
+**passed**. A pin that is green before and after the "fix" pins nothing; per this session's own standard
+(the Red must reproduce), the patch and the test were reverted and the plan row rewritten as NOT A
+DEFECT with the executed-path evidence. `AovCard.tsx` is back to HEAD.
+
+**Lesson, worth the line.** "The code computes X at line N" is a claim about a line; "the value can be
+X" is a claim about a path. The row was written from the table's intent — two ranges, one currency —
+not from running the path, which is the same failure mode as the register's earlier plan-vs-reader
+correction. A guard added for a non-defect is not harmless: it is a test that can never go red, and
+those are the ones that rot last.
+
+**State.** §3.6a: four defects closed by the lane, row 5 retracted → no open rows. §3.6's eleven
+decisions still pending; money UI set (34 files / 246 tests) green; full UI suite green at 13848.
