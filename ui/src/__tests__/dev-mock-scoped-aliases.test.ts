@@ -238,6 +238,37 @@ const REVENUE_REPORT_SCOPED = [
   'get_monthly_revenue_scoped',
 ];
 
+// DEV-MOCK-PREVIEW-LINES-NULL-01 (round 20, 2026-12-24). The payment modal
+// (PaymentModal.tsx:800) previews the promoted payable from raw cart lines through
+// `preview_promoted_total_from_lines_scoped` on every cart/promo change. The
+// dev-mock has neither a handler nor a base of that name, so the alias rule cannot
+// mirror it: the call warns "Unhandled command", resolves null, and the modal's
+// `.catch` falls back to the un-promoted total — the promotion preview row and the
+// discounted Total Due never appear in the browser preview. The result is camelCase
+// (PreviewPromotedTotalResult), unlike the snake_case list rows.
+const PREVIEW_LINES_CMD: [string, Record<string, unknown>] = [
+  'preview_promoted_total_from_lines_scoped',
+  {
+    args: {
+      lines: [{ sku: 'LATTE', qty: 2, unitPriceMinor: 20000, unitPriceCurrency: 'IDR' }],
+      discountPercent: 0,
+      promotionIds: ['promo-2'],
+      tipMinor: 1000,
+      serviceChargeMinor: 0,
+    },
+  },
+];
+
+// The three product-image commands (EditProductModal.tsx:72,114,144 via
+// api/products.ts:250-275). No base exists either; in the preview the list call
+// warns and resolves null, the modal's `asArray(null)` hides that as "no images",
+// and Set/Clear warn and resolve null — a save that never happened.
+const PRODUCT_IMAGE_CMDS: Array<[string, Record<string, unknown>]> = [
+  ['products_list_images_scoped', { productId: 'P-001' }],
+  ['products_set_image_scoped', { productId: 'P-001', slot: 1, sourcePath: '/tmp/logo.png' }],
+  ['products_clear_image_scoped', { productId: 'P-001', slot: 1 }],
+];
+
 // The pins run in file order; the line/status ones need a real count (and for the
 // count guard a draft one), so the workflow case below leaves `count-1` and a line.
 async function stockCountPinArgs(cmd: string): Promise<Record<string, unknown>> {
@@ -342,6 +373,48 @@ describe('dev-mock scoped command aliasing', () => {
         expect(row[key]).toBeDefined();
       }
     }
+  });
+
+  it('promoted-total preview resolves the discounted total and discount lines', async () => {
+    const value = await invoke<{
+      baseTotalMinor: number;
+      totalMinor: number;
+      discounts: { promotionId: string; discountMinor: number; description: string }[];
+    }>(PREVIEW_LINES_CMD[0], { sessionToken: 'tok', ...PREVIEW_LINES_CMD[1] });
+    expect(value).not.toBeNull();
+    expect(typeof value.baseTotalMinor).toBe('number');
+    expect(typeof value.totalMinor).toBe('number');
+    expect(Array.isArray(value.discounts)).toBe(true);
+    // 2 × 20,000 = 40,000 base, promo-2 is 15% → 6,000 off, tip 1,000 added.
+    expect(value.baseTotalMinor).toBe(40000);
+    expect(value.discounts[0]?.discountMinor).toBe(6000);
+    expect(value.totalMinor).toBe(40000 - 6000 + 1000);
+  });
+
+  it('patch preview with no promotions leaves the total at the base', async () => {
+    const value = await invoke<{ totalMinor: number; discounts: unknown[] }>(
+      'preview_promoted_total_from_lines_scoped',
+      { sessionToken: 'tok', args: { lines: [{ sku: 'LATTE', qty: 1, unitPriceMinor: 20000, unitPriceCurrency: 'IDR' }], discountPercent: 0, promotionIds: [], tipMinor: 0, serviceChargeMinor: 0 } },
+    );
+    expect(value).not.toBeNull();
+    expect(value.totalMinor).toBe(20000);
+    expect(value.discounts).toEqual([]);
+  });
+
+  it.each(PRODUCT_IMAGE_CMDS)('product image %s has an explicit handler, not a fall-through null', async (cmd, args) => {
+    const { unhandled } = await resolvesToData(cmd, args);
+    expect(unhandled).toBe(false);
+  });
+
+  it('product image set/list/clear round-trips through the slot state', async () => {
+    const hash = await invoke<string>('products_set_image_scoped', { sessionToken: 'tok', productId: 'P-IMG', slot: 1, sourcePath: '/tmp/a.png' });
+    expect(typeof hash).toBe('string');
+    expect(hash.length).toBeGreaterThan(0);
+    const listed = await invoke<{ slot: number; hash: string; position: number }[]>('products_list_images_scoped', { sessionToken: 'tok', productId: 'P-IMG' });
+    expect(listed).toEqual([{ slot: 1, hash, position: 0 }]);
+    await invoke('products_clear_image_scoped', { sessionToken: 'tok', productId: 'P-IMG', slot: 1 });
+    const after = await invoke<{ slot: number; hash: string; position: number }[]>('products_list_images_scoped', { sessionToken: 'tok', productId: 'P-IMG' });
+    expect(after).toEqual([]);
   });
 
   it.each(FORMERLY_CURATED.filter((c) => !STOCK_COUNT_SCOPED.includes(c as never)))(
