@@ -659,3 +659,25 @@ describe('isBeverageItem', () => {
   });
 });
 
+
+describe('a kitchen chit names the document kind the printer keys on', () => {
+  // KITCHEN-CHIT-PRINTS-ZERO-PRICES-01 (round 98): the HAL now decides "no money
+  // lines" from `document_kind`, so the field is a CONTRACT between this builder and
+  // the formatter, not decoration. A chit that forgot it would print `2x @ Rp 0` and
+  // close with `SUBTOTAL: Rp 0` / `TOTAL: Rp 0` on kitchen paper.
+  it('defaults to kitchen and carries a bar override', () => {
+    const kitchen = buildKitchenChitReceipt({ cartLines: [], cartCurrency: 'IDR' });
+    expect(kitchen.documentKind).toBe('kitchen');
+    // The priced fields stay zero on purpose: the ticket is a work order.
+    expect(kitchen.subtotal.minorUnits).toBe(0);
+    expect(kitchen.total.minorUnits).toBe(0);
+
+    const bar = buildKitchenChitReceipt({
+      cartLines: [],
+      cartCurrency: 'IDR',
+      documentKind: 'bar',
+    });
+    expect(bar.documentKind).toBe('bar');
+  });
+});
+
