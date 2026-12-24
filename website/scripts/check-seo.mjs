@@ -184,7 +184,6 @@ import {
   decode,
   headerValue,
   parseHeadersFile,
-  parseHeadersText,
 } from './check-seo-parse.mjs';
 import { runSeoSelfTest } from './check-seo-self-test.mjs';
 
