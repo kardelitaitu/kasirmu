@@ -169,11 +169,18 @@ describe('DailyTotalWidget', () => {
       renderWithFluentSync(<DailyTotalWidget />, salesFtl);
       await waitFor(() => expect(mockExportDailySummary).toHaveBeenCalledTimes(1));
 
+      // `advanceTimersByTimeAsync` flushes the timer's microtasks before the next
+      // assertion; the sync form let the second call land after `waitFor` had already
+      // read once, which failed as "expected 2, got 1" only under the full suite's
+      // parallel load (this test passed 15/15 isolated either way -- measured
+      // 2026-12-24 during the matrix certification).
       await act(async () => {
-        vi.advanceTimersByTime(20_000);
+        await vi.advanceTimersByTimeAsync(20_000);
       });
 
-      await waitFor(() => expect(mockExportDailySummary).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(mockExportDailySummary).toHaveBeenCalledTimes(2), {
+        timeout: 5_000,
+      });
     } finally {
       vi.useRealTimers();
     }
