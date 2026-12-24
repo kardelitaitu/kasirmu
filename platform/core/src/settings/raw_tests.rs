@@ -3,7 +3,7 @@
 //! These prove the CONTRACT, not any lane's behaviour. Two of the three
 //! funnelled accessors do have production callers now — `set_with_policy` from
 //! sync ingest (`platform/sync/src/queue.rs:531` and `:702`, RemoteSync) and
-//! from the bridge restore door (`crates/kasirmu-bridge/src/data.rs:1046`,
+//! from the bridge restore door (`crates/kasirmu-bridge/src/data.rs:1089`,
 //! PortablePackage), and `load_exportable` from the bridge export door
 //! (`data.rs:455`) — while `set_batch_with_policy` still has none, because the
 //! CLI `.kasirpkg` lane asks the policy directly and has no platform-core
