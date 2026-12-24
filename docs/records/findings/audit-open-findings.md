@@ -12644,3 +12644,29 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   Validation "promotion already applied"; green: 150 recorded) and `a_real_row_is_still_single_use_at_checkout`
   (a second real application is still refused). Promotions suite 44 green.
 
+
+## 2026-12-24 — `sale list --format json` was documented but clap refused it
+
+- **`CLI-SALE-LIST-FORMAT-01` — FIXED (round 37).** The CLI README documented
+  `kasir sale list|get [--format text|json]`, but `SaleAction::List` was a unit
+  variant with no `--format` flag: `kasir --db store.db sale list --format json`
+  exited 2 with `error: unexpected argument '--format' found`, so a script had no
+  machine-readable listing even though `sale get --format json` existed. `sale list`
+  now takes `--format` (default `text`, table output unchanged; `json` prints one
+  pretty JSON array, `[]` on an empty store; any other value is refused before the
+  store is read, as `sale get` does). `render_sale_list(sales, format)` in
+  `crates/kasirmu-cli/src/commands/sale.rs` is the testable renderer, and
+  `check_sale_format` is shared with `sale get`.
+- **`CLI-SALE-LIST-JSON-LINES-01` — FIXED (round 37, same commit).** The list query
+  (`Store::list_sales`, `crates/kasirmu-core/src/db/sales_crud.rs:445`) loads sale
+  headers only and leaves `lines: []`, while the serialized `Sale` always carries
+  `lines`. Emitting it verbatim claimed a sale with `line_count: 3` had zero line
+  items. Each JSON list entry now drops the `lines` key (the remaining header
+  fields, including `line_count`, are complete); `sale get --format json` is the
+  surface that includes lines. Pins: `sale_list_json_on_an_empty_store_is_an_empty_array`,
+  `sale_list_json_renders_the_stored_sale_as_an_array` (in `commands_tests.rs`),
+  `cli_parse_sale_list`, `cli_parse_sale_list_accepts_json_and_refuses_unknown_formats_at_runtime`
+  (in `cli_tests.rs`). Binary re-probe: `sale list --format json` on a 33-sale seeded
+  store prints an array whose entries lack `lines` and keep `line_count: 3`;
+  `sale get <id> --format json` still has 3 lines; `sale list` text unchanged (182-row
+  store: 182 lines); `sale list --format yaml` exit 1 with the unknown-format message.

@@ -73,8 +73,61 @@ fn run_category_list_empty() {
 fn run_sale_list_empty() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
-    let result = run_sale_list(&store);
+    let result = run_sale_list(&store, "text");
     assert!(result.is_ok());
+}
+
+/// CLI-SALE-LIST-FORMAT-01: `--format json` on an empty store prints `[]`, not
+/// the text sentence; text output is unchanged.
+#[test]
+fn sale_list_json_on_an_empty_store_is_an_empty_array() {
+    let sales: Vec<kasirmu_core::Sale> = Vec::new();
+    assert_eq!(render_sale_list(&sales, "json").unwrap(), "[]");
+    assert_eq!(render_sale_list(&sales, "text").unwrap(), "No sales found.");
+    assert!(render_sale_list(&sales, "yaml").is_err());
+}
+
+/// CLI-SALE-LIST-FORMAT-01: JSON listing carries the same serialized `Sale`
+/// shape `sale get --format json` does — one array for the whole listing, and
+/// text listing still renders its table with the currency code.
+#[test]
+fn sale_list_json_renders_the_stored_sale_as_an_array() {
+    let conn = setup_in_memory_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES ('sale-j', 'u1', 'completed', 1150, 'cash', 'USD', 1, 1150, 0,
+                     '2026-12-24T10:00:00.000Z', '2026-12-24T10:00:00.000Z');",
+    )
+    .unwrap();
+    let store = make_store(&conn);
+    let sales = store.list_sales().unwrap();
+    assert_eq!(sales.len(), 1);
+
+    let json = render_sale_list(&sales, "json").unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let arr = parsed.as_array().expect("a JSON array");
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], "sale-j");
+    assert_eq!(arr[0]["status"], "completed");
+    assert_eq!(arr[0]["total"]["minor_units"], 1150);
+    assert_eq!(arr[0]["currency"], "USD");
+    assert!(
+        arr[0].get("lines").is_none(),
+        "the list query never loads line items, so the JSON must not claim `lines: []`"
+    );
+    assert_eq!(
+        arr[0]["line_count"], 1,
+        "the header still carries the count"
+    );
+
+    let text = render_sale_list(&sales, "text").unwrap();
+    assert!(text.contains("sale-j"), "{text}");
+    assert!(
+        text.contains("11.50 USD"),
+        "the total names its currency: {text}"
+    );
+    assert!(text.contains("completed"), "{text}");
 }
 
 #[test]
@@ -1229,7 +1282,9 @@ fn read_lanes_refuse_a_missing_database_and_create_nothing() {
             },
         }),
         Command::Sale(SaleArgs {
-            action: SaleAction::List,
+            action: SaleAction::List {
+                format: "text".to_string(),
+            },
         }),
         Command::Customer(CustomerArgs {
             action: CustomerAction::List,

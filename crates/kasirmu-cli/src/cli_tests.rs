@@ -75,13 +75,40 @@ fn cli_parse_inventory_get() {
 #[test]
 fn cli_parse_sale_list() {
     let cli = Cli::try_parse_from(["oz", "sale", "list"]).unwrap();
-    assert!(matches!(
-        cli.command,
+    match cli.command {
         Some(Command::Sale(SaleArgs {
-            action: SaleAction::List,
+            action: SaleAction::List { format },
             ..
-        }))
-    ));
+        })) => assert_eq!(format, "text", "list defaults to the text table"),
+        other => panic!("expected sale list, got {other:?}"),
+    }
+}
+
+/// CLI-SALE-LIST-FORMAT-01: the README documented `sale list --format json`,
+/// but the flag was rejected by clap with exit 2 — no machine-readable
+/// listing existed. Both documented formats must parse now.
+#[test]
+fn cli_parse_sale_list_accepts_json_and_refuses_unknown_formats_at_runtime() {
+    let cli = Cli::try_parse_from(["oz", "sale", "list", "--format", "json"]).unwrap();
+    match cli.command {
+        Some(Command::Sale(SaleArgs {
+            action: SaleAction::List { format },
+            ..
+        })) => assert_eq!(format, "json"),
+        other => panic!("expected sale list --format json, got {other:?}"),
+    }
+
+    let cli = Cli::try_parse_from(["oz", "sale", "list", "--format", "yaml"]).unwrap();
+    match cli.command {
+        Some(Command::Sale(SaleArgs {
+            action: SaleAction::List { format },
+            ..
+        })) => assert_eq!(
+            format, "yaml",
+            "clap takes the value; the command refuses it"
+        ),
+        other => panic!("expected sale list --format yaml to parse, got {other:?}"),
+    }
 }
 
 #[test]

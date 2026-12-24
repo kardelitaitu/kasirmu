@@ -338,7 +338,11 @@ pub struct SaleArgs {
 #[derive(Debug, Subcommand)]
 pub enum SaleAction {
     /// List all sales (most recent first).
-    List,
+    List {
+        /// Output format (default: text, or "json").
+        #[arg(long, default_value = "text")]
+        format: String,
+    },
     /// Show a sale by id.
     Get {
         /// Sale UUID.

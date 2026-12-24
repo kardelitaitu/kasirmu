@@ -8868,3 +8868,16 @@ still counted every row. Checking the expiry race first was worth doing — it t
 engine prices at settlement with a passed-in `now` — but the race question led straight to the door
 that reads `promotion_applications`.
 
+
+## 2026-12-24 — round 37: the flag the README promised and clap rejected
+
+`CLI-SALE-LIST-FORMAT-01`. The README documented `sale list|get [--format text|json]`
+while `SaleAction::List` was a unit variant — `sale list --format json` was a clap
+error (exit 2), so no script could read the listing as data even though `sale get
+--format json` existed. Added `--format` to `SaleAction::List` (default `text`, table
+unchanged), `render_sale_list` for the testable table/JSON rendering, and a shared
+`check_sale_format` refusal. While verifying against a seeded store, the list JSON
+showed the second half: `list_sales` loads headers only and serializes `lines: []`,
+so a sale with `line_count: 3` read as zero line items — the list entries now drop
+the `lines` key (`CLI-SALE-LIST-JSON-LINES-01`), while `sale get --format json`
+remains the full detail view. CLI lib 259 passed.

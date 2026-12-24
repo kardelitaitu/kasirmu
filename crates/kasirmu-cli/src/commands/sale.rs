@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 
 use kasirmu_core::db::Store;
-use kasirmu_core::{CoreError, SaleStatus, format_minor};
+use kasirmu_core::{CoreError, Sale, SaleStatus, format_minor};
 
 use crate::cli::{SaleAction, SaleArgs};
 use crate::commands::format_money_with_code;
@@ -18,41 +18,86 @@ pub(crate) fn run_sale(conn: &Connection, args: SaleArgs) -> Result<()> {
     let store = Store::new(conn);
 
     match args.action {
-        SaleAction::List => run_sale_list(&store),
+        SaleAction::List { format } => run_sale_list(&store, &format),
         SaleAction::Get { id, format } => run_sale_get(&store, &id, &format),
         SaleAction::UpdateStatus { id, status } => run_sale_update_status(&store, &id, &status),
     }
 }
 
 /// List sales.
-pub(crate) fn run_sale_list(store: &Store<'_>) -> Result<()> {
+///
+/// CLI-SALE-LIST-FORMAT-01: the README documented `kasir sale list|get
+/// [--format text|json]`, but `sale list` had no `--format` flag at all: the
+/// flag was rejected by clap with exit 2, so scripts had no machine-readable
+/// listing even though `sale get --format json` existed. Add the same flag —
+/// `text` stays the default and its output is unchanged; `json` prints the
+/// sale headers as one JSON array (empty store: `[]`, never `No sales
+/// found.`), and any other value is refused before touching the store, as
+/// `sale get` does.
+pub(crate) fn run_sale_list(store: &Store<'_>, format: &str) -> Result<()> {
+    check_sale_format(format, "list")?;
     let sales = store.list_sales().context("listing sales")?;
+    println!("{}", render_sale_list(&sales, format)?);
+    Ok(())
+}
 
-    if sales.is_empty() {
-        println!("No sales found.");
-        return Ok(());
+/// Refuse a format `sale list`/`sale get` cannot emit before any store read.
+fn check_sale_format(format: &str, verb: &str) -> Result<()> {
+    if format != "text" && format != "json" {
+        anyhow::bail!("unknown format '{format}' for sale {verb}; expected one of: text, json");
     }
+    Ok(())
+}
 
-    println!(
-        "{:<40} {:>14} {:>6}  {:>10}  Date",
+/// Render the sale list as the text table or the JSON array.
+///
+/// `text` is the exact table `run_sale_list` printed before `--format`
+/// existed; `json` mirrors `sale get --format json` (same serialized `Sale`
+/// fields, one array for the whole listing).
+///
+/// CLI-SALE-LIST-JSON-LINES-01: the list query loads sale HEADERS only and
+/// leaves `lines` empty, while the JSON shape of `Sale` always carries
+/// `lines: []`. Emitting that verbatim said a sale with `line_count: 3` had
+/// zero line items — data the CLI never read. Each list entry therefore
+/// drops the `lines` key (the header fields, including `line_count`, are
+/// complete); `sale get --format json` is the surface that includes lines.
+pub(crate) fn render_sale_list(sales: &[Sale], format: &str) -> Result<String> {
+    check_sale_format(format, "list")?;
+    if format == "json" {
+        let mut value = serde_json::to_value(sales).context("serializing sales to JSON")?;
+        if let Some(entries) = value.as_array_mut() {
+            for entry in entries {
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.remove("lines");
+                }
+            }
+        }
+        return serde_json::to_string_pretty(&value).context("serializing sales to JSON");
+    }
+    if sales.is_empty() {
+        return Ok("No sales found.".to_string());
+    }
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{:<40} {:>14} {:>6}  {:>10}  Date\n",
         "ID", "Total", "Items", "Status"
-    );
-    println!(
-        "{:-<40} {:->14} {:->6}  {:->10}  {:-<4}",
+    ));
+    out.push_str(&format!(
+        "{:-<40} {:->14} {:->6}  {:->10}  {:-<4}\n",
         "", "", "", "", ""
-    );
-
-    for s in &sales {
+    ));
+    for s in sales {
         let total_str = format_money_with_code(s.total.minor_units, s.total.currency);
         let status_str = sale_status_word(s.status);
         let date_str = sale_date_prefix(s.created_at.as_str());
-        println!(
-            "{:<40} {:>14} {:>6}  {:>10}  {}",
+        out.push_str(&format!(
+            "{:<40} {:>14} {:>6}  {:>10}  {}\n",
             s.id, total_str, s.line_count, status_str, date_str
-        );
+        ));
     }
-
-    Ok(())
+    // The table's last line already ends in '\n'; trim it so the caller's
+    // `println!` adds the single final newline.
+    Ok(out.trim_end_matches('\n').to_string())
 }
 
 /// The display prefix of a sale's `created_at` for the list view.
@@ -89,9 +134,7 @@ pub(crate) fn run_sale_get(store: &Store<'_>, id: &str, format: &str) -> Result<
     // "json"` check to the text renderer and exited 0, so a script asking for
     // an unsupported format silently got text. Refuse before touching the
     // store; the two documented formats are the whole vocabulary.
-    if format != "text" && format != "json" {
-        anyhow::bail!("unknown format '{format}' for sale get; expected one of: text, json");
-    }
+    check_sale_format(format, "get")?;
     match store.get_sale(id).context("looking up sale")? {
         Some(sale) => {
             if format == "json" {
