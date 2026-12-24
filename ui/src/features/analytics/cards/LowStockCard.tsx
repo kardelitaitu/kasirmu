@@ -19,7 +19,7 @@ export function LowStockCard({ q, title, expanded }: { q: AnalyticsQuery; title:
   // `fmtIn` — each alert carries its product's own currency, so a restock
   // figure must be priced in that code; the workspace `fmt` summed minor units
   // across denominations and then labelled the total with one of them.
-  const { fmtIn } = useMoney();
+  const { fmt, fmtIn } = useMoney();
   // Low-stock alerts are a live inventory snapshot with no time-bounded
   // history, so a period-over-period baseline would diff the snapshot
   // against itself (a spurious 0.0% chip). Load through the plain
@@ -28,10 +28,18 @@ export function LowStockCard({ q, title, expanded }: { q: AnalyticsQuery; title:
   if (error) return <CardError error={error} />;
   if (!alerts) return <CardLoading />;
   if (alerts.length === 0) return <CardEmpty message={l10n.getString('analytics-empty-low-stock')} />;
+  // A partial payload (an alert without a threshold or currency) must not
+  // blank the card, so unreadable figures count as zero and an absent code
+  // falls back to the workspace currency rather than throwing out of Intl.
+  const reorderOf = (a: LowStockAlert) => {
+    const threshold = Number.isFinite(a.threshold) ? a.threshold : 0;
+    const stock = Number.isFinite(a.current_qty) ? a.current_qty : 0;
+    return Math.max(0, threshold - stock);
+  };
   const rows = alerts.map((a) => ({
     name: a.name,
     stock: a.current_qty,
-    reorder: Math.max(0, a.threshold - a.current_qty),
+    reorder: reorderOf(a),
   }));
   // One restock figure per currency, joined for display. Summing the products'
   // minor units across codes produced a number that exists in no denomination
@@ -39,12 +47,13 @@ export function LowStockCard({ q, title, expanded }: { q: AnalyticsQuery; title:
   const restockByCurrency = (() => {
     const byCurrency = new Map<string, number>();
     for (const a of alerts) {
-      const reorder = Math.max(0, a.threshold - a.current_qty);
-      byCurrency.set(a.currency, (byCurrency.get(a.currency) ?? 0) + reorder * a.cost_minor);
+      const cost = Number.isFinite(a.cost_minor) ? a.cost_minor : 0;
+      const code = a.currency ?? '';
+      byCurrency.set(code, (byCurrency.get(code) ?? 0) + reorderOf(a) * cost);
     }
     return Array.from(byCurrency.entries())
       .sort(([left], [right]) => left.localeCompare(right))
-      .map(([code, minor]) => fmtIn(minor, code));
+      .map(([code, minor]) => (code ? fmtIn(minor, code) : fmt(minor)));
   })();
   const criticalCount = rows.filter((r) => r.stock <= CRITICAL_STOCK_LEVEL).length;
   // Collapsed cards cap the alert list; expanding reveals every alert.
