@@ -16931,3 +16931,73 @@ pattern cannot tell prose from an invocation, so the doc line is what must chang
 
 **Fix.** "131 kasir tables" → "131 kasir.mu tables"; parity 0 drift. Commit
 `docs(cli): disambiguate two words that read as a phantom subcommand` (`68c8acb84`).
+
+## OPEN-BILL-TOTAL-PRE-DISCOUNT-01 — a parked tab was stamped with the pre-discount line sum (FIXED 2026-12-24 round 110, UI lane)
+
+**Defect.** A held cart (open bill / tab) is a single record whose `total_minor` is read by four
+surfaces: the tab badge on the floor plan, the Open Bills list row, the printed pre-checkout bill and
+the merge arithmetic. Three of the four writers stamped the PRE-discount line sum into that field:
+
+- `ui/src/features/sales/hooks/usePosHeldCarts.ts` handleOpenBill wrote `subtotal.minor_units` and
+  `subtotal.currency`;
+- `ui/src/features/sales/PosScreen.tsx` handleDispatchKitchenDelta's own hold wrote
+  `subtotal?.minor_units ?? 0`;
+- `ui/src/features/retail/RetailPosScreen.tsx` handleHold wrote `subtotal.minor_units`.
+
+`PaymentModal`'s open_bill arm had always written the PAYABLE total (the round-20 measurement of a
+100 000 cart with 10% service and 5% tip parked at 115 000), so the same cart quoted two different
+figures depending on which control parked it, and the POS path was the wrong one: the cart footer
+shows `total` (discount applied, service charge and tip added) plus the exclusive tax while the
+estimate is fresh, and resuming the tab charges exactly that. A 10% staff discount therefore made
+the badge, the list row and the printed bill all promise 400,00 for a cart the till would charge
+360,00 — the operator quoted the customer more than the sale would take — while a service charge or
+an exclusive tax made the parked figure too small instead.
+
+**Fix.** One definition of the arithmetic, in a new pure module
+`ui/src/features/sales/cartTotals.ts`: `discountedTotal(subtotal, discountPercent)`,
+`cartTotal(discounted, { serviceChargeEnabled, serviceChargePercent, tipPercent })` and
+`payableTotalMinor(subtotal, discountPercent, config, exclusiveTaxMinor)`. The rounding rules are the
+footer's own, copied unchanged (floor on integer minor units; the discount is the subtraction
+`subtotal - discounted`, the round-9 rule). `ui/src/features/sales/usePosState.ts` now builds its
+`discounted` and `total` memos ON these two functions instead of duplicating them, so a change cannot
+reach one surface and miss the other.
+
+Writers:
+
+- `usePosHeldCarts` gained an optional `payableTotalRef: MutableRefObject<Money | null>` and parks
+  `payableTotalRef.current ?? subtotal`. It is a REF because the POS tax estimate is its own hook
+  called later in the same render than `usePosHeldCarts` — the writers read it inside event
+  callbacks, which run after that render committed, and both hooks would have to be reordered to pass
+  a value. Omitted (no screen figure yet) keeps the subtotal, which is the best available answer.
+- `PosScreen` declares `payableTotalRef`, fills it with an effect on the already-derived
+  `payableTotal` (the figure the footer, the bill, the payment modal and the pole display use),
+  passes it to the hook, and its dispatch-hold path uses it too.
+- `RetailPosScreen.handleHold` computes
+  `payableTotalMinor(subtotal, discountPercent, {}, cartTaxExclusive && cartTax > 0 && cartTaxFresh ? cartTax : 0)`
+  — the same freshness gate the retail footer applies, because a stale tax is not a figure to park a
+  tab at.
+
+**Tests.** New `ui/src/__tests__/cartTotals.test.ts` (7 cases) pins the floors, the percentage sweep
+case 1005 at 33% = 673, the service-charge and tip base, the disabled-service arm and the tax
+gate. Red captured first, both writers measured against their shipped code:
+
+- `ui/src/__tests__/hooks/usePosHeldCarts.test.tsx` (25 in file, 2 new): `the tab recorded the
+  pre-discount subtotal: expected 370, received 400` — a 400,00 cart with 10% discount and the
+  screen's payable figure of 370,00; the second case pins the fallback to 400,00 when no ref is
+  supplied.
+- `ui/src/__tests__/RetailPosScreenInteractions.test.tsx` (63 in file, 1 new): `the hold recorded the
+  pre-discount subtotal: expected 90000, received 100000` — 100 000 discounted 10%.
+- 463 passed across PosScreenCoreFlow, PosScreen.integration, RetailPosScreen,
+  RetailPosScreenInteractions, TableManagementScreen, PaymentModalSaleFlow, usePosHeldCarts and
+  usePosState.
+
+**Follow-ups.** (1) `TableManagementScreen.handlePrintBillForTable` still prints
+SUBTotal = TOTAL = the stored total with no discount / service / tip / tax rows. It can now derive
+the first three from `cart_data`'s percents, but the exclusive tax cannot be separated from a legacy
+pre-discount record — that needs the writers to stamp the tax they included (a new `cart_data` field)
+and is the next round's work. (2) `handleConfirmMergeTable` sums two stored totals instead of
+deriving over the combined lines, so the merged badge can differ by one minor unit from the resume
+figure (display only; the resume recomputes). (3) The partial-payment split hold (PosScreen, the
+`remainingLines` branch) still stores the remaining SUBTOTAL: splitting must PRORATE charges across
+the two halves, which is a different problem from copying one quoted figure. (4) Tabs parked by an
+older build still carry the pre-discount total until they are re-saved from the POS.

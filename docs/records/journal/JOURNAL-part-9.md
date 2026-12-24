@@ -13763,3 +13763,32 @@ reusing; the snapshot is a detached commit, not HEAD.
 (13 938 passed in the run before), and the docs batteries; the run log is
 `/tmp/matrix-verify-full.log` on this host. Journal numbers: 238 kasbon slip, 239 gift-card day,
 240 terminal heartbeats, 241 citation sweep, 242 kds tests, 243 this run.
+
+## 2026-12-24 — job: the tab quoted more than the till would charge
+
+**Problem:** A parked tab stores one money field, `total_minor`, and it is what the floor-plan badge,
+the Open Bills row and the printed pre-checkout bill show. Three of the four writers stamped the
+pre-discount line sum into it (`usePosHeldCarts.handleOpenBill`, PosScreen's dispatch hold,
+RetailPosScreen.handleHold) while `PaymentModal`'s open-bill arm stamped the payable total — so the
+same cart quoted 400,00 from the POS and 360,00 from the payment modal, and a service charge or an
+exclusive tax inverted the error (the parked figure too small). The cart footer had the right
+arithmetic all along; the writers just did not use it.
+
+**Solution:** Extracted the footer's arithmetic into `ui/src/features/sales/cartTotals.ts`
+(`discountedTotal`, `cartTotal`, `payableTotalMinor`) and made `usePosState` build its `discounted`
+and `total` memos on the first two, so there is one definition. The tab writers now stamp the figure
+the footer quotes: the POS hook through a new `payableTotalRef` (a ref because the tax estimate hook
+is called later in the same render), PosScreen's dispatch hold through the same ref, and the retail
+hold by computing `payableTotalMinor` with the same freshness gate the retail footer applies to the
+tax.
+
+**Commits:** ea2c3b713 fix(sales) — the shared arithmetic, the three writers and their red-first cases in one commit; this docs commit.
+
+**Test counts:** 7 in the new cartTotals contract; 25 in the held-cart hook suite; 63 in the retail
+interaction suite; 463 across the eight affected suites; full UI suite re-run after the change.
+
+**Remaining risks / follow-ups:** the floor-plan bill still prints no charge rows (needs the writers
+to stamp the inclusive tax in `cart_data` before a bill can separate tax from a legacy record); the
+merge sums two stored totals instead of deriving over combined lines (one minor unit, display only);
+the partial-payment split still stores the remaining subtotal because charges must be prorated
+there; tabs parked by older builds keep the pre-discount figure until re-saved.
