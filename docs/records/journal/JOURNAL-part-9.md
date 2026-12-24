@@ -13107,3 +13107,15 @@ PaymentModal 230 green, tsc + ESLint clean, FTL dedupe and bundle parity clean.
 change (`redeem_gift_card_in_tx` + a gift-card tender in `CompleteSaleArgs`), recorded in the finding, not
 half-built here.
 
+
+## 2026-12-24 — job: the vendor bill that was paid twice by a double tap
+
+**Problem:** `VendorBillsScreen`'s three money writers (disburse payment, save bill, confirm write-off) each began with a React state flag, which is only visible to the *next* render. Two taps dispatched inside one act reached each IPC twice: two supplier payments, two payable rows, or a write-off plus a failure toast for a success.
+
+**Solution:** synchronous `payPendingRef` / `addPendingRef` / `writeOffPendingRef` guards taken before the first await and released in `finally`. Tests hold each API on a deferred promise and tap twice, asserting one dispatch; red proven against the pre-fix file from `git show HEAD:`.
+
+**Commits:** `4077be7b4` fix(purchasing).
+
+**Test counts:** 12 in `VendorBillsScreen.test.tsx`, 481 across the purchasing sweep plus the UX-compliance walker; tsc/eslint clean; `verify-scoped-reads` clean for desktop and tablet.
+
+**Remaining risks / follow-ups:** the round-51 note that judged this unreachable because 'the Button disables' is superseded — the disabled attribute lands on the next render, so it never saw the second tap. The rest of the additive money writers (PaymentModal complete, ReceivePoModal receive, PurchaseOrderForm save, retail tenders) still need the same measurement.
