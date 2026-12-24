@@ -16,6 +16,11 @@
 
 ---
 
+## `SUITE-FLAKE-UNDER-LOAD-01` — RESOLVED AS SHARED-TREE CHURN — round 239 (2026-12-24)
+- The rounds-235/236 notebook called the intermittent full-suite failures a load-sensitive log-capture flake because two different tests failed on two different runs and each passed in isolation. Three back-to-back full runs measured instead of guessed: run 1 green (13,841 passed); run 2 `KasbonSettlementModal > names the store currency on an empty total…`; run 3 `featureCommentPaths > no cross-file line citation points at a blank or past-EOF line`. Each failing file was, at that moment, DIRTY in this shared checkout from another lane's in-flight work — and the KasbonSettlementModal pair was committed minutes later (`d0a75da99`, `8a96829ca`).
+- Conclusion: not a flake in this code and not load. A full-suite run here grades whatever is in the ONE working tree, so a pass/fail on an unrelated file is evidence about that lane's state, not about the fix being verified. Per-file + targeted-suite runs are the right evidence for a scoped change; a full-suite run is a coincidence unless the tree is quiet.
+- Practical rule adopted: before quoting a full-suite figure, check `git status --porcelain -- ui` for foreign dirt; if present, say the suite was run against a moving tree and rely on the scoped run.
+
 ## `TENDER-UNREADABLE-VERDICT-BASE-CURRENCY-01` — CLOSED round 239 (2026-12-24)
 - `tenderedUnparseable` in `ui/src/features/sales/payment/useTenderMath.ts` asked `isUnparseable(tendered, total.currency)` — the BASE currency — while the tender itself is parsed at `cartCurrency`. In a USD store charging in IDR, `"5.000"` is a readable IDR 5,000 (and simply insufficient against IDR 162,500), but the USD exponent-2 parser reads it as over-precision and refuses: the cashier got "Check the amount — use the store's usual thousands and decimal separators" about a number that parsed perfectly, and never saw the true "Insufficient amount".
 - The same file's own module doc states the rule this broke — one predicate, in one place, judged in the field's currency (a previous round fixed the split rows for exactly this reason).
