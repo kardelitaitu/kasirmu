@@ -13829,3 +13829,15 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** CLI --lib 293 passed (seed_demo slice 35); clippy and rustfmt clean; binary probe: foreign per-store file exit 1 with 2 tables untouched and main DB unmigrated, clean dir exits 0.
 
 **Remaining risks / follow-ups:** a `store-*.sqlite` with all nine core tables is treated as a real store even if its other tables are foreign; the per-store loop still migrates an empty 0-byte file (intended, a store to populate).
+
+## 2026-12-24 — job: the restore panel that blamed the store name for everything
+
+**Problem:** The restore request's single catch toasted 'That store name does not match the backup' for every failure of `restore_prepare`, including a full disk, an unusable candidate and a lost permission. The comment above it described a mismatch/generic split that the code never implemented. An operator with the correct name in the field had no way to learn the real cause.
+
+**Solution:** Branch on the refusal: the confirmation barrier's own sentence keeps the store-name copy, everything else gets a new neutral refusal copy with the diagnostic detail attached to the toast. The old mismatch copy stays reachable and is pinned by its own case.
+
+**Commits:** 5a0b279c6 fix(settings) `stop blaming the store name for every restore refusal` (4 files, +76/-9).
+
+**Test counts:** 3 useRestore (2 new), 44 across the four restore/data-management suites, 860 files / 13430 passed full suite; typecheck/eslint/scoped-reads/parity/copy/FTL-attrs clean.
+
+**Remaining risks / follow-ups:** the neutral copy covers corrupt-candidate and permission refusals alike (detail carries the cause); the read-failure copy stays separate.
