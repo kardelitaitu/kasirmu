@@ -13600,3 +13600,15 @@ provable on CI (it parses the real registration list), which is where the number
 **Test counts:** 43 across the three touched suites (DebtRemindersCard 19, MultiStoreDashboardScreen 20, withdrawnRouteDoor 4); 496 across five neighbouring suites; typecheck, eslint, verify-scoped-reads (desktop), bundle parity, FTL attrs, fixture FTL keys and the hardcoded-copy budget (48/48) all clean. Both Red states were captured before each fix, and the walker was proven against the two pre-fix blobs.
 
 **Remaining risks / follow-ups:** the sidebar entry is a registry capability, not a screen fix — NavItemRegistration has no shell field, so the tablet still lists Vendor Bills and opens the notice from there; the walker only catches modules that never read the shell; and a future withdrawn screen has to be added to the walker's list by hand, which is the ratchet to remember when another desktop-only screen ships.
+
+## 2026-12-24 — job: the dashboard that put two currencies on one axis
+
+**Problem:** The dashboard's revenue trend and category pie both treated the workspace currency as the only denomination. Every revenue aggregate returns one row per (period, currency) and every category row per (category, currency) with percentages normalised within a currency, but the screen flattened them: one line chart formatted all points with the workspace code (a USD $50.00 point printed as Rp 5.000 beside IDR points on the same axis, two points per date label), one pie mixed IDR and USD slices into a 'whole' that no total existed for, and the CSV exported Revenue/Profit columns over two scales with no currency column. The KPI row on the same screen had already been hardened this way (REP-02), and RevenueLineChartWidget splits per currency — the two charts were the remaining holdouts.
+
+**Solution:** Carry `currency` through revenueSeries, split it into per-currency groups, emit one revenue+profit pair per currency on the union of period labels (missing periods are null so the line breaks instead of reading as a zero day), format the tooltip per point and leave the compact y-axis unitless when it holds two currencies. The donut became one pie per currency (slices, tooltip and centre all in that currency) with a currency label above each. The CSV gained a Currency column and a new FTL key in both bundles.
+
+**Commits:** 18f3ec296 fix(reports) 'plot and price each currency on its own dashboard axis' (5 files, +234/-44) + this docs commit.
+
+**Test counts:** DashboardScreen.test.tsx 31 (2 new, red first as `one line plotted IDR and USD minor units together` and `one pie per currency: expected 1 to be 2`); 37 across DashboardScreen + SalesDashboardScreen; typecheck, eslint, scoped-reads (desktop), bundle parity, copy gate 48/48.
+
+**Remaining risks / follow-ups:** Nothing else on the dashboard mixes denominations. The chart's per-currency naming only appears when more than one currency is present, so single-currency stores see the same legend as before. The tooltip formatter returns HTML joined with <br/>; a renderer without HTML support would need an array form. The CSV column is an output-format change with no other consumer.
