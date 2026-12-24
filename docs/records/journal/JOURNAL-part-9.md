@@ -11179,3 +11179,21 @@ booked the sale, and the desktop marker can be refused by `refuse_unoffered_tend
 configures a rail surface while the tablet completes the same sale.
 
 **Gates.** `check-adr-status.py` 0 drift / 0 unlisted; `check-dead-refs.py` 0 unresolved; `check-nav-paths.py` clean.
+
+## Round 165 — the checker battery re-run at HEAD (2026-12-24)
+
+**Goal.** While the matrix stayed owed to the owner's quiet window, re-prove the checker family
+itself — the part of the tree a foreign lane cannot borrow.
+
+**Measured.** Every `scripts/verify/*.py` that exposes `--self-test` (46 files) ran its own self-test:
+all OK (spot-verified: `verify-ipc-parity.py --self-test` = 30 cases + 72 extra guards, 204
+assertions, 41.7 s). The repo's own gates agree: `verify-selftest-sweep.py` → "OK — 17 self-test(s)
+across 17 checker(s); 0 declare none", `verify-selftests-wired.py` → "116 of 118 checker(s) declare a
+self-test and every one is invoked by a runner" (the two exceptions are named and deliberate).
+
+**Why this is worth a round.** Rounds 161–164 kept dying on *foreign* reds; the checkers are the one
+surface whose greens are attributable to a single checkout state. Recording their battery result is
+the cheapest way to say "the verification layer at HEAD is healthy" while the matrix waits.
+
+**Remaining risks / follow-ups:** the continuous matrix run; the checker battery's greens still do not
+certify the Rust workspace.
