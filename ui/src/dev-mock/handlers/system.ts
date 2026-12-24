@@ -578,6 +578,129 @@ function paymentGatewayArgs<T extends Record<string, unknown>>(args: unknown): T
   return mockHandlerPayload<T>(args);
 }
 
+// ═══════════════════════════════════════════════════════════════
+// RESTORE (Settings → Data Management → Restore, round 21)
+// ═══════════════════════════════════════════════════════════════
+
+// DEV-MOCK-RESTORE-NULL-01 (round 21). useRestore.ts:156-181 reads
+// `list_restore_candidates` and `restore_status`; submit calls `restore_prepare`.
+// None had a handler or a base, so every request resolved null and the Restore tab
+// could never list a generation or show a pending request. Mirror the bridge
+// (crates/kasirmu-bridge/src/data/restore.rs): verdict wire names Acceptable /
+// OlderButAcceptable / NewerThanThisBuild / Corrupt, a candidate list newest
+// generation first, and a prepare that refuses an unknown candidate or a wrong
+// store-name confirmation and otherwise writes a pending request that
+// restore_status reports back.
+interface MockRestoreCandidate {
+  generation: number;
+  path: string;
+  size_bytes: number;
+  modified: string | null;
+  verdict: string;
+  restorable: boolean;
+  reason: string;
+  candidate_schema: string | null;
+  build_schema: string | null;
+}
+
+const MOCK_RESTORE_CANDIDATES: MockRestoreCandidate[] = [
+  {
+    generation: 1,
+    path: '/data/kasirmu.backup.1.db',
+    size_bytes: 2_048_000,
+    modified: '2026-12-23 18:00:00',
+    verdict: 'OlderButAcceptable',
+    restorable: true,
+    reason: 'Older schema, but all migrations are present',
+    candidate_schema: '20261220_add_variants',
+    build_schema: '20261224_current',
+  },
+  {
+    generation: 0,
+    path: '/data/kasirmu.backup.db',
+    size_bytes: 2_113_536,
+    modified: '2026-12-24 09:30:00',
+    verdict: 'Acceptable',
+    restorable: true,
+    reason: 'Candidate validates and matches this build',
+    candidate_schema: '20261224_current',
+    build_schema: '20261224_current',
+  },
+];
+
+// The store name a candidate carries. Only one candidate is tied to a known
+// name; the operator must type it (the typed confirmation is the store name the
+// CANDIDATE carries — never the live store's, and never echoed by the backend).
+const MOCK_RESTORE_STORE_NAMES: Record<string, string> = {
+  '/data/kasirmu.backup.db': 'Kasir Demo',
+};
+
+interface MockRestoreRequest {
+  candidate_path: string;
+  requested_at: string;
+  verdict: string;
+  candidate_schema: string | null;
+}
+
+let mockRestoreRequest: MockRestoreRequest | null = null;
+
+export const restoreHandlers: Record<string, MockHandler> = {
+  'list_restore_candidates': () => ({
+    candidates: MOCK_RESTORE_CANDIDATES.map((c) => ({ ...c })),
+    generations_examined: MOCK_RESTORE_CANDIDATES.length,
+  }),
+  'restore_status': () =>
+    mockRestoreRequest
+      ? {
+          pending: true,
+          candidate_path: mockRestoreRequest.candidate_path,
+          requested_at: mockRestoreRequest.requested_at,
+          verdict: mockRestoreRequest.verdict,
+          error: null,
+        }
+      : {
+          pending: false,
+          candidate_path: null,
+          requested_at: null,
+          verdict: null,
+          error: null,
+        },
+  'restore_prepare': (args) => {
+    const { candidate_path, confirm_store_name } = mockHandlerPayload<{
+      candidate_path?: string;
+      confirm_store_name?: string;
+    }>(args);
+    const candidate = MOCK_RESTORE_CANDIDATES.find((c) => c.path === candidate_path);
+    if (!candidate) {
+      throw new Error(`unknown restore candidate: ${candidate_path ?? ''}`);
+    }
+    if (!candidate.restorable) {
+      throw new Error(`candidate is not restorable: ${candidate.reason}`);
+    }
+    const expected = MOCK_RESTORE_STORE_NAMES[candidate.path];
+    if (!expected) {
+      throw new Error('the candidate carries no store name to confirm against');
+    }
+    if ((confirm_store_name ?? '').trim() !== expected) {
+      throw new Error("the confirmed store name does not match the candidate's store name");
+    }
+    const requested_at = new Date().toISOString();
+    mockRestoreRequest = {
+      candidate_path: candidate.path,
+      requested_at,
+      verdict: candidate.verdict,
+      candidate_schema: candidate.candidate_schema,
+    };
+    return {
+      candidate_path: candidate.path,
+      request_path: `${candidate.path}.restore-request.json`,
+      requested_at,
+      verdict: candidate.verdict,
+      candidate_schema: candidate.candidate_schema,
+    };
+  },
+};
+
 export const paymentGatewayHandlers: Record<string, MockHandler> = {
   'get_payment_gateway_config_scoped': (args) => {
     const { gatewayName } = paymentGatewayArgs<{ gatewayName?: string }>(args);
@@ -987,6 +1110,11 @@ export const systemHandlers: Record<string, MockHandler> = {
 
   'get_backup_status': () => ({ last_backup: null, last_backup_size: null }),
   'create_backup': () => ({ path: '/backups/backup.db', size_bytes: 1024 }),
+  // Tablet-only door (apps/mobile-tauri registers it; desktop uses create_backup*).
+  'create_backup_to': (args) => {
+    const { targetPath } = mockHandlerPayload<{ targetPath?: string }>(args);
+    return { path: targetPath ?? '/backups/backup.db', size_bytes: 1024 };
+  },
   'export_data': () => ({ path: '/exports/data.kasirpkg', size_bytes: 512, types: ['products'] }),
   'export_data_without_session': () => ({ path: '/exports/data.kasirpkg', size_bytes: 512, types: ['products'] }),
   'import_preview': () => ({ store_name: 'Test Store', app_version: pkg.version, exportedAt: new Date().toISOString(), types: ['products'], product_count: 10, category_count: 2, sale_count: null, customer_count: null, user_count: null, setting_count: null }),
@@ -1236,6 +1364,9 @@ export const systemHandlers: Record<string, MockHandler> = {
 
   // Payment gateway configurations (Settings → Restaurant payments).
   ...paymentGatewayHandlers,
+
+  // Restore tab (Settings → Data Management → Restore).
+  ...restoreHandlers,
 };
 
 export { MOCK_ROLE_PERMISSIONS, mockHandlerPayload };
