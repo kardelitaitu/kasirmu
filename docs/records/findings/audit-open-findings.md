@@ -69,11 +69,20 @@ so both transports now bound a line the same way). The legacy hello and every pl
 `if false && bytes.len() + used > PLAIN_MAX_LINE` returns the 64 KiB line and the pin
 fails).
 
-### `LAN-TABLE-FRESHNESS-FORGEABLE-01` — OPEN
+### `LAN-TABLE-FRESHNESS-FORGEABLE-01` — FIXED (`c7a499c84`)
 
-`crates/kasirmu-core/src/db/tables.rs:559` accepts a transition when
+`crates/kasirmu-core/src/db/tables.rs:559` accepted a transition when
 `occurred_at > local.updated_at`, with `occurred_at` passed straight from the wire
-(`setup_lan.rs:332`). A far-future timestamp freezes that table on every terminal.
+(`setup_lan.rs:332`). A far-future timestamp was stored verbatim and every later
+transition lost that comparison, freezing the table on every terminal.
+
+FIXED: `TableStore::bounded_remote_timestamp` clamps a stamp more than
+`MAX_REMOTE_TABLE_SKEW_SECS` (300 s — ordinary drift between terminals) ahead of this
+device's clock to "now"; an unparseable stamp keeps the legacy string comparison.
+Pin `apply_remote_table_status_does_not_let_a_future_stamp_freeze_the_table` (the
+transition still applies, `updated_at` is not a century ahead, and a legitimate later
+transition still wins; mutation `if false && remote > horizon` fails with
+`got 9999-01-01T00:00:00.000Z`).
 
 ### `LAN-STATIC-KEY-DERIVED-FROM-PSK-01` — OPEN (design)
 

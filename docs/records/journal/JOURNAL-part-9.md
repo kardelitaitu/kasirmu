@@ -9944,3 +9944,25 @@ and `CHECK_FROM=21 bash scripts/check.sh` → exit 0, 226 steps, 0 failures.
 
 Still owed, and recorded as such: the self-test has no case for the new flag. The sabotage above is
 the evidence today; a temp-dir case modelled on the byte-preservation case would make it permanent.
+
+## 188 — a table's freshness could be parked in the year 9999
+
+`LAN-TABLE-FRESHNESS-FORGEABLE-01` asked a question the schema could not answer: the
+floor-plan table keeps `updated_at` as a millisecond RFC3339 string and decides freshness
+by string comparison, and the LAN path passed a peer's `occurred_at` into that column
+untouched. A peer with a wrong clock — or a hostile one — could therefore write
+`9999-01-01T00:00:00.000Z` and from then on every local and remote transition lost the
+`occurred_at > local.updated_at` comparison for that table on every terminal. The floor
+plan froze, permanently, one table at a time.
+
+The fix is a clamp, not a rejection: a stamp more than five minutes ahead of this
+device's clock is replaced with "now" before the comparison and the write, while every
+legitimate stamp is still stored verbatim (the existing `applied.updated_at ==
+occurred_at` pin kept that honest, and it was a useful constraint — clamping everything
+would have silently rewritten good data). An unparseable stamp keeps the legacy path,
+because inventing a value for it would be worse than the string comparison this table
+already relies on.
+
+The pin walks the failure end to end: the forged transition still applies, the stored
+`updated_at` is not a century ahead, and a normal transition one second later still wins.
+Mutation `if false && remote > horizon` reproduces `got 9999-01-01T00:00:00.000Z`.
