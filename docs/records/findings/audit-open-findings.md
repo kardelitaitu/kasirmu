@@ -15169,3 +15169,43 @@ safety check — has no walker yet; the surviving `.catch(() => null)` sites
 each documents why unknown is rendered as unknown rather than as zero. Also carried:
 the UTC-day export filenames in `ui/src/features/sales/SalesHistoryScreen.tsx:1063` and
 `ui/src/features/audit/AuditLogScreen.tsx:305,352`.
+
+## MIXED-CURRENCY-TOTALS-01 — two headlines added different currencies into one number (FIXED 2026-12-24 round 62, UI lane)
+
+**Defect.** Two screens derive a headline total by summing `balance.minor_units` over
+rows that each carry their OWN currency, then stamp the result with one code:
+
+- `ui/src/features/customers/KasbonSettlementModal.tsx:68-72,242` — the "Total Owed"
+  pill reduced every open/partial receivable and rendered it with
+  `receivables[0]?.amount.currency ?? 'IDR'`.
+- `ui/src/features/purchasing/VendorBillsScreen.tsx:158-174,299` — "Total Outstanding
+  Debt" accumulated `+= p.balance.minor_units` and rendered
+  `{currency} {formatMinor(total, currency)}` with the STORE's code.
+
+Measured with one USD row beside IDR ones: the kasbon pill printed `$ 40.050,00` for a
+customer who owed USD 50.00 plus IDR 4.000.000, and the vendor stat printed
+`IDR 2,005,000` for IDR 2.000.000 plus USD 50.00. Both are figures that exist in no
+currency — the class `ui/src/utils/moneyByCurrency.ts` was written for, and the one the
+dashboard's category totals already avoid (`sumRowsByCurrency` / `joinPerCurrency`).
+The table rows under both headlines were always correct (each uses its own row's code);
+only the totals were not, and a total is the number a cashier or buyer quotes out loud.
+
+**Fix.** Both screens group against each row's own code and print one amount per
+currency: `sumRowsByCurrency` over `{ total_minor: balance.minor_units, currency:
+balance.currency }`, then `joinPerCurrency` (kasbon via `formatMoney`, vendor bills via
+its existing `formatMinor`). The empty case keeps the old single-code zero so the card
+never renders blank.
+
+**Tests.** `ui/src/__tests__/KasbonSettlementModal.test.tsx` (8) and
+`ui/src/__tests__/VendorBillsScreen.test.tsx` (9) each gained a mixed-currency case
+pinning both per-currency amounts and asserting the mixed sum is absent. RED on the old
+code: `expected '$ 40.050,00' to contain 'Rp 4.000.000'` and `expected 'IDR 2,005,000'
+to contain 'IDR 2.000.000'`. 17 passed across the two files, 61 across the customers /
+purchasing / reports family; tsc and eslint clean; verify-scoped-reads clean for desktop.
+
+**Follow-ups.** `VendorBillsScreen.formatMinor` still groups with `toLocaleString(undefined, …)`
+— the host locale rather than the active Fluent locale — so a test must accept either
+grouping; that is a display-consistency item, not this money defect. The carried UI-lane
+list is otherwise unchanged (UTC-day export filenames, purchasing money-display family,
+PO-RECEIVE-PAYABLE-UNATOMIC-01, ReceivePoModal's tablet on-account payable, the debt
+panel's redundant button, the parens-only CSS walker).

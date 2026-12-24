@@ -11136,3 +11136,26 @@ seven foreign clippy errors (two files, both other lanes'). The matrix was not r
 **Lesson.** When an operation keeps failing for a reason that is not its own, the durable output is
 the rule that tells the next reader how to read the failure — the matrix already had the answer, it
 just lived in three journals and nobody's handbook.
+
+## 2026-12-24 — job: two headlines added rupiah to dollars
+
+**Problem:** The kasbon "Total Owed" pill and the vendor-bills "Total Outstanding Debt"
+card each reduced a list of balances into one number and labelled it with a single
+currency — the first row's in one case, the store's in the other. With a USD tab beside
+IDR ones the operator read a figure that exists in no currency, and it is the figure
+they quote to a customer or a supplier.
+
+**Solution:** Both now group by the row's own currency (`sumRowsByCurrency`) and join one
+amount per currency (`joinPerCurrency`), the helper the repo already had for exactly
+this. Empty lists keep the old single-code zero.
+
+**Commits:** fix(customers): report the kasbon total per currency; fix(purchasing): report
+outstanding vendor debt per currency; plus this record. Nothing pushed.
+
+**Test counts:** 17 across the two files (one new mixed-currency case each, both red
+first), 61 across the customers/purchasing/reports family, tsc and eslint clean,
+verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** the class now has two more instances fixed but still no
+detector — a walker over `+= … .minor_units` feeding a single-code render would have
+caught both. `formatMinor` in the vendor screen still formats in the host locale.
