@@ -43,7 +43,7 @@ const supportHref = getRelativeLocaleUrl(locale, 'support');
 
     <div data-reveal class="mx-auto mt-10 max-w-2xl">
       <h2 class="mb-4 text-center text-xl font-bold">{t(locale, 'contact.formTitle')}</h2>
-      <ContactForm client:load labels={formLabels} />
+      <ContactForm client:idle labels={formLabels} />
     </div>
 
     <div class="mt-14">

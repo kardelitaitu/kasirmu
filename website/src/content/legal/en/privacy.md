@@ -37,14 +37,14 @@ We collect only the data needed to operate the Service. We do not collect paymen
 
 **2.4 Support and communications.** If you contact us, we keep the content of your message and your contact details to answer you and to improve the Service.
 
-**2.5 What we do NOT collect.** We do not see or store your payment card number, CVV, or bank details. All payments are processed by our payment provider, Paddle, on their own systems. We also do not sell personal data, and we do not use advertising trackers, cookies for advertising, or third-party analytics on the website (see section 9).
+**2.5 What we do NOT collect.** We do not see or store your payment card number, CVV, or bank details. All payments are processed by our payment providers — Midtrans for Indonesian rupiah payments, and Paddle for international card payments when enabled — on their own systems. We also do not sell personal data, and we do not use advertising trackers, cookies for advertising, or third-party analytics on the website (see section 9).
 
 ## 3. How we use your data
 
 We use personal data for these purposes:
 
 1. **To provide the Service** — creating and securing your account, verifying your email, issuing license keys, activating your subscription, and delivering cloud sync and reports;
-2. **To process payments** — sending Paddle the information needed to create a checkout and to match a completed payment to your account (Paddle processes the actual payment; see section 5);
+2. **To process payments** — sending the applicable payment processor (Midtrans or Paddle) the information needed to create a checkout and to match a completed payment to your account (the processor processes the actual payment; see section 5);
 3. **To send service messages** — verification codes, password-reset codes, payment receipts, and important notices about your account or the Service. We do not send marketing email unless you have separately consented;
 4. **To secure and operate** — detecting fraud, abuse, or violations of our Terms of Service, and keeping the Service available;
 5. **To comply with law** — keeping records we are legally required to keep and responding to lawful requests from authorities, as permitted by law.
@@ -64,7 +64,8 @@ We share personal data only with service providers that are necessary to run the
 
 | Provider | What they do | What data they see |
 |---|---|---|
-| **Paddle** (paddle.com) | Payment processing, subscriptions, and billing | Your email and billing details needed for checkout; the amount and plan purchased. **Never your card number.** |
+| **Midtrans** (midtrans.com) | Payment processing for Indonesian rupiah payments (QRIS, virtual account, e-wallet, card) | Your email and billing details needed for checkout; the amount and plan purchased. **Never your card number.** |
+| **Paddle** (paddle.com) | Payment processing for international card payments, when enabled | Your email and billing details needed for checkout; the amount and plan purchased. **Never your card number.** |
 | **Brevo** (brevo.com) | Sending verification and reset emails | Your email address. |
 | **Northflank** (northflank.com) | Hosting the backend (database and API) | Account and synced business data at rest. |
 | **Cloudflare** (cloudflare.com) | Website hosting, CDN, and security | Standard web request data (IP, headers) for delivery and protection. |

@@ -320,7 +320,7 @@ const login = getRelativeLocaleUrl(locale, 'login');
     <div class="flex items-center gap-2.5">
       {
         searchDocs ? (
-          <SearchTrigger client:load locale={locale} labels={searchLabels} docs={searchDocs} />
+          <SearchTrigger client:idle locale={locale} labels={searchLabels} docs={searchDocs} />
         ) : (
           <span class="h-9 w-9" aria-hidden="true" />
         )

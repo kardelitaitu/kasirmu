@@ -538,7 +538,7 @@
       },
       {
         "label": "Berjalan di",
-        "value": "Windows, Linux, macOS, dan Android"
+        "value": "Windows hari ini; Android, macOS, dan Linux segera hadir"
       },
       {
         "label": "Harga",
@@ -659,7 +659,7 @@
     "boilerplateShortTitle": "Satu baris",
     "boilerplateShort": "kasir.mu adalah aplikasi kasir ringan untuk kafe, restoran, dan ritel di Indonesia yang tetap bisa berjualan tanpa koneksi internet.",
     "boilerplateLongTitle": "Satu paragraf singkat",
-    "boilerplateLong": "kasir.mu adalah aplikasi kasir dan inventaris native untuk ritel dan kuliner di Indonesia. Aplikasinya berjalan di mesin kasir itu sendiri, sehingga penjualan, shift, dan stok tetap bisa dipakai saat internet mati, lalu tersinkron ke register lain, cabang lain, dan cloud begitu koneksi kembali. Berjalan di Windows, Linux, macOS, dan Android, termasuk perangkat spesifikasi rendah.",
+    "boilerplateLong": "kasir.mu adalah aplikasi kasir dan inventaris native untuk ritel dan kuliner di Indonesia. Aplikasinya berjalan di mesin kasir itu sendiri, sehingga penjualan, shift, dan stok tetap bisa dipakai saat internet mati, lalu tersinkron ke register lain, cabang lain, dan cloud begitu koneksi kembali. Berjalan di Windows hari ini, termasuk PC spesifikasi rendah, dengan Android segera hadir.",
     "assetsTitle": "Logo dan gambar",
     "assetsIntro": "Unduh aset yang memang disajikan situs ini. Untuk set logo vektor lengkap dan ekspor ikon aplikasi, minta langsung ke kami.",
     "assetMark": "Logo mark (SVG)",

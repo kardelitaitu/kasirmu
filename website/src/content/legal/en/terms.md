@@ -33,11 +33,11 @@ We may add, change, or remove features over time. We will try to give reasonable
 
 ## 4. Subscriptions, billing, and payments
 
-1. **Payment processor.** All payments are processed by Paddle (paddle.com), our payment provider. When you pay, you are entering into a separate agreement with Paddle for the payment itself (including Paddle's terms and privacy policy). We never receive or store your payment card details.
+1. **Payment processors.** Payments in Indonesian rupiah are processed by Midtrans (midtrans.com); international card payments, when enabled, are processed by Paddle (paddle.com). When you pay, you are entering into a separate agreement with the applicable processor for the payment itself (including that processor's terms and privacy policy). We never receive or store your payment card details.
 2. **Currency and price.** Prices are displayed on the pricing page and at checkout. International customers are billed in US Dollars (USD); customers in Indonesia may be billed in Indonesian Rupiah (IDR). Prices may change over time; changes apply to future billing periods, and we will give notice where required.
-3. **Auto-renewal.** Paid subscriptions renew automatically at the end of each billing period until canceled. You can cancel at any time through your Paddle checkout/account or by contacting support@kasir.mu; access continues until the end of the period you have paid for.
-4. **Taxes.** Applicable taxes (for example VAT/GST/PPN) are added at checkout where required by law, and are collected and remitted by Paddle or by us as applicable.
-5. **Refunds.** If you are not satisfied, you may request a refund within 14 days of your first payment for a plan. Refunds are processed through Paddle's refund mechanism and are subject to Paddle's processes. Beyond the initial 14-day window, refunds are at our sole discretion unless local law requires otherwise.
+3. **Auto-renewal.** Paid subscriptions renew automatically at the end of each billing period until canceled. You can cancel at any time through your account or by contacting support@kasir.mu; access continues until the end of the period you have paid for.
+4. **Taxes.** Applicable taxes (for example VAT/GST/PPN) are added at checkout where required by law, and are collected and remitted by the payment processor or by us as applicable.
+5. **Refunds.** If you are not satisfied, you may request a refund within 14 days of your first payment for a plan. Refunds are processed through the original payment processor's refund mechanism and are subject to that processor's processes. Beyond the initial 14-day window, refunds are at our sole discretion unless local law requires otherwise.
 6. **Failed or disputed payments.** If a payment fails, is reversed, or is disputed, we may suspend or downgrade access to paid features until the matter is resolved, and unpaid amounts remain due.
 
 ## 5. Cloud sync and your data
@@ -65,7 +65,7 @@ We may suspend or terminate access for violations of this section, as described 
 
 ## 7. Third-party services
 
-The Service depends on third-party providers, including payment processing (Paddle), transactional email (Brevo), hosting (Northflank), and content delivery (Cloudflare). These providers operate under their own terms and policies. We are not responsible for the acts or omissions of these providers, and your use of their services (for example, Paddle's checkout) is subject to their terms. QRIS and other payment methods you accept from your own customers are between you and those payment networks.
+The Service depends on third-party providers, including payment processing (Midtrans for Indonesian rupiah payments; Paddle for international card payments when enabled), transactional email (Brevo), hosting (Northflank), and content delivery (Cloudflare). These providers operate under their own terms and policies. We are not responsible for the acts or omissions of these providers, and your use of their services (for example, a processor's checkout) is subject to their terms. QRIS and other payment methods you accept from your own customers are between you and those payment networks.
 
 ## 8. Intellectual property
 
