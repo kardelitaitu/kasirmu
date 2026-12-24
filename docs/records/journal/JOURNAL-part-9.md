@@ -12695,3 +12695,29 @@ all hold their claim.
 
 **Method lesson.** A citation sweep needs three outcomes, not two: current / drifted / deliberately
 historical. The third is invisible to a file-exists check and is the one an eager sweep breaks.
+
+## Round 224 — the ADR-74 sweep: two stale anchors and one claim that was simply wrong (2026-12-24)
+
+**Swept the five ADRs written this session** for citations that no longer resolve. ADR-73/75/76/77
+flagged only shorthand (`lib.rs:418` is `crates/kasirmu-local-api/src/lib.rs:417-425`; `routes/sales.rs:275`
+is `create_sale`; `loyalty.rs:529` is the `POINTS_TO_MINOR_RATIO` multiply) — real cites, resolvable
+with their file prefix. ADR-74 was different, and reading each anchor found three problems:
+
+- `PaymentModal.tsx:1730-1760` no longer builds the receipt tenders; that line is a stock-warning
+  toast. The tender mapping is `:1807-1815` (`payments: paymentSplits ? paymentSplits.map(...)`).
+- `SalesHistoryScreen.tsx:668-700` — `handleReprint` starts at `:674` and the fabricated tender array
+  (`method: detail.paymentMethod ?? …`, `amount: detail.total`) is at `:716-724`.
+- **A claim, not an anchor:** "Two other screens build reprint arguments from the same detail shape and
+  inherit the fabrication" is false at HEAD. `TableManagementScreen` prints a pre-checkout bill
+  (`buildPreCheckoutBillReceipt`, no tenders); `RestaurantReceiptsScreen` prints a hardcoded sample
+  receipt from settings. `handleReprint` is the only fabricating reprint. Corrected in place with a
+  dated note rather than deleted, since the ADR's decision does not depend on the count of screens.
+
+**Why this matters more than a line number.** ADR-74 argues a decision; an inflated consequence list
+is the kind of claim a reviewer cannot check quickly and a future implementer would chase. The anchors
+were fixed, the false sentence replaced, and the decision itself (reprint reads `payments`, the
+adjudication stays the owner's) is unchanged.
+
+**Method.** For a doc I authored, the sweep's right outcome is still "read the cited line" — shorthand
+paths are fine when the prefix is in the same clause, but a path that resolves to a *different kind of
+code* is a false claim wearing a citation's clothes.
