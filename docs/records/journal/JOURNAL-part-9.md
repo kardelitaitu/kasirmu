@@ -13669,3 +13669,14 @@ provable on CI (it parses the real registration list), which is where the number
 **Test counts:** 861 files / 13438 passed / 3 skipped / 1 todo.
 
 **Remaining risks / follow-ups:** the fallback means a partial payload is priced in the workspace code rather than flagged; the register entry carries the honest limit.
+## 2026-12-24 — job: the two analytics exports that were the last to hide their currency
+
+**Problem:** After round 106 split the top-items and low-stock exports per code, an audit of the same file found the payments and staff exports still priced their money with the workspace formatter. `PaymentMethodRow` is one row per method AND currency, but the payments CSV had no currency column at all; the staff CSV had one and contradicted it, printing a rupiah amount beside a USD cell.
+
+**Solution:** both exporters take a code-aware formatter and name the row's code — payments gained a `currency` column, staff's `sale_total` is now priced in its row's currency while `shift_sales` stays documented as the store-currency aggregate. The two cards pass the `fmtIn` they already had.
+
+**Commits:** one `fix(analytics)` commit for the exporters, call sites and tests, one `docs(findings)` commit for the two register entries and this journal.
+
+**Test counts:** 2 new cases in the exporter suite (red first), 4 in that file; the pinned AnalyticsScreen payments case updated; full-suite result recorded on the commit.
+
+**Remaining risks / follow-ups:** no walker ties an exporter's per-currency rows to a currency column — with four instances fixed by reading, the gate is overdue. `shift_sales` on a split row is still a store-currency figure.

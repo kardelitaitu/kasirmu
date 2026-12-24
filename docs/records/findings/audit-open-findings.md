@@ -16837,3 +16837,22 @@ Recorded after the fix and its records were committed: the per-suite runs were g
 **Lesson:** a money-display change must be verified against the full suite, and any formatter that takes a currency code must handle a missing one — the pre-fix code only looked safe because a NaN sum formatted without throwing.
 
 **Extra commit:** `2e553245c fix(analytics): keep the low-stock card up when an alert is incomplete` (3 files, +54/-19). Full suite afterwards: 861 files, 13438 passed, 3 skipped, 1 todo.
+## PAYMENTS-CSV-UNLABELLED-CURRENCY-01 — the payments export merged two currencies into one unlabelled column (FIXED 2026-12-24 round 107, UI lane)
+
+**Defect.** `exportPaymentsCsv` (`ui/src/features/analytics/utils/analyticsCardCsv.ts:115`) wrote columns `['method','sales','orders']` and formatted each amount with the workspace formatter, while `PaymentMethodRow` (`ui/src/api/reports.ts:299-305`) is documented "one row per method AND currency (REP-06)" — and the payments card itself groups and compares per currency (round 102). An IDR workspace exporting a USD cash row therefore printed a rupiah-formatted amount in a file with no way to tell the two rows apart; the export asked for exactly the cross-currency sum the card refuses.
+
+**Fix.** The exporter takes `fmtIn: (minor, currency) => string`, adds the `currency` column (`analytics-export-col-currency`) and prices each row with `fmtIn(r.total_minor, r.currency)`. `ui/src/features/analytics/cards/PaymentsCard.tsx` passes the `fmtIn` it already had; the now-unused `fmt` left its destructure.
+
+**Tests.** New case in `ui/src/__tests__/analyticsCsvCurrencyColumns.test.ts` ('prices a payments row in the currency that row is denominated in', red first: `expected [ 'method', 'sales', 'orders' ] to deeply equal [ 'method', 'currency', 'sales', …(1) ]`) using a recording formatter, so a missing code shows as `undefined 500000` rather than an Intl throw. The pinned case in `ui/src/__tests__/AnalyticsScreen.test.tsx` was updated to the corrected columns and rows.
+
+**Follow-ups.** Same honest limit as round 106: nothing walks the exporters, so the next unlabelled export will be found by reading, not by a gate.
+
+## STAFF-CSV-SALE-TOTAL-IN-WORKSPACE-CODE-01 — the staff export printed a rupiah amount beside a USD cell (FIXED 2026-12-24 round 107, UI lane)
+
+**Defect.** `exportStaffCsv` already emitted a `currency` column, one row per (staff, currency), and its own column comment said the amount columns "need the code that denominates them" — yet both amounts were formatted with the single-argument workspace `fmt`. `sale_total: fmt(t.sale_total_minor)` beside `currency: t.currency` made the column decorative: a USD 5,000.00 row left an IDR workspace as a rupiah figure next to the word USD. Measured by handing the exporter a recording formatter: the row rendered `undefined 2000000`, proving the row's currency was never passed.
+
+**Fix.** The exporter takes `fmtIn` beside `fmt`; `sale_total` is priced with `fmtIn(t.sale_total_minor, t.currency)`. `shift_sales` keeps the workspace formatter deliberately, with a comment: it is the whole shift total in the STORE currency and repeats identically on each of that staff member's currency rows. `StaffCard.tsx` and `WaitstaffCard.tsx` pass the `fmtIn` from `useMoney()`; the no-sale row keeps a blank currency and the workspace zero.
+
+**Tests.** New case in `ui/src/__tests__/analyticsCsvCurrencyColumns.test.ts` ('prices a staff sale total in the code its row names', red first: `expected 'undefined 2000000' to be 'IDR 2000000'`), asserting both currency rows carry their own code and their own amount.
+
+**Follow-ups.** `shift_sales` still shows a store-currency figure on a per-currency row — documented in the exporter, but a reader of the file can still misread it; dropping the column on split rows or naming the store currency in its header would settle it.
