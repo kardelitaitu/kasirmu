@@ -10496,3 +10496,29 @@ mine, and one line from a let-else-style `unwrap_or_else` away.
 what is verified is that the path still compiles, still resolves every readable zone, and still
 falls back to UTC — the trace is the change, and calling it "tested" would be a claim without a
 gate.
+
+### 2026-12-24 — round 153: `UTC+7` dated the receipt in UTC
+
+Round 152 added the warning; this round removed the silent drift it was warning about.
+`parse_fixed_offset` accepts exactly six bytes (`±HH:MM`) or a known IANA zone, so `UTC+7` —
+the spelling an operator types into a settings field — resolved to nothing and the receipt
+number was dated in UTC. A store on `UTC+7` printing a 06:30 receipt on the 19th printed
+`260918`.
+
+Now `offset_seconds` normalises `UTC±N` / `GMT±N` (minutes optional, any letter case) into
+`±HH:MM` before delegating (`87c19a738`). Deliberately scoped to the RECEIPT resolver: widening
+`parse_utc_offset` would change what a report date boundary accepts, and MSL-29's contract is
+that the report path stays strict. A value that still resolves neither way keeps the UTC
+fallback and the round-152 warning.
+
+Measured and pinned: `resolve_receipt_date("2026-09-18T23:30:00Z", "UTC+7")` is `260919`,
+`"GMT-5:30"` on `02:30Z` is the previous day, and `UTC+25` / bare `UTC` stay resolvable-as-UTC.
+Sabotaged twice (before and after a refactor) — both times the pin reddened with
+`left "260918" right "260919"`. Receipt rule tests 42 passed, `clippy -p kasirmu-core
+--all-targets -- -D warnings` 0.
+
+Three clippy round-trips this round, all cosmetic and all mine: a `match` that should be
+`unwrap_or_else`, a doc comment orphaned from its function by an inserted helper, and the
+`empty line after doc comment` that rustdoc denies under `-D warnings`. The pattern from the
+day's other lanes holds in this direction too: the lint is one edit away, and nothing local
+names it until the matrix reaches the lint step.
