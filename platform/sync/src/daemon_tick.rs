@@ -611,12 +611,24 @@ pub(super) async fn run_tick(
                                 let anchor_err = {
                                     let conn = db_clone.blocking_lock();
                                     let store = Store::new(&conn);
+                                    // The tenant this install is licensed for, read from
+                                    // the cache the licence ride-along writes. Absent (an
+                                    // unpaired install, or a read failure) means no filter —
+                                    // the same "nothing to compare against" arm the PG lane
+                                    // uses, so a read failure cannot start refusing valid
+                                    // pages.
+                                    let expected_tenant =
+                                        kasirmu_core::Settings::get(&conn, "license.tenant_id")
+                                            .ok()
+                                            .flatten()
+                                            .filter(|t| !t.is_empty());
                                     apply_pulled_page(
                                         &store,
                                         &items,
                                         prev_since.as_deref(),
                                         prev_cursor.as_deref(),
                                         next_cursor.as_deref(),
+                                        expected_tenant.as_deref(),
                                         &mut settings_events,
                                     )
                                 };
@@ -1000,6 +1012,7 @@ fn apply_pulled_page(
     prev_since: Option<&str>,
     prev_cursor: Option<&str>,
     next_cursor: Option<&str>,
+    expected_tenant: Option<&str>,
     settings_events: &mut Vec<SettingsUpdated>,
 ) -> Option<String> {
     let queue = SyncQueue::new();
@@ -1012,6 +1025,41 @@ fn apply_pulled_page(
     // swallowed by tracing only.
     let mut anchor_error: Option<String> = None;
     for item in page {
+        // SYNC-APPLY-IGNORES-ITEM-TENANT-01 (HTTP lane): the pull is scoped to the
+        // tenant this install is licensed for, so a row claiming a DIFFERENT tenant is
+        // not what this terminal asked for — a server-side scoping bug or a tampered
+        // page. It must not reach the applier: that path resolves products by bare SKU
+        // and writes with the LOCAL tenant, so a foreign `stock.adjusted` would move
+        // another tenant's stock in this catalog. Quarantined on the first attempt with
+        // the mismatch named, because retrying cannot change what the row claims; the
+        // page anchor still advances so the queue is not stalled behind it. `None` is an
+        // install with no cached licence tenant — nothing to compare against.
+        if let Some(expected) = expected_tenant
+            && item.tenant_id != expected
+        {
+            let error = format!(
+                "tenant mismatch: the pull is scoped to {expected:?} but this item claims {:?}",
+                item.tenant_id
+            );
+            match store.record_remote_failure(&item.id, &item.action, &item.payload, &error, 1) {
+                Ok(_) => {
+                    quarantined_item = true;
+                    tracing::error!(
+                        item_id = %item.id,
+                        action = %item.action,
+                        claimed_tenant = %item.tenant_id,
+                        expected_tenant = %expected,
+                        "refused a remote item from another tenant; quarantined, page anchor advancing"
+                    );
+                }
+                Err(e) => {
+                    all_applied = false;
+                    retryable_failure = true;
+                    tracing::error!(item_id = %item.id, error = %e, "could not record a tenant-mismatched remote item");
+                }
+            }
+            continue;
+        }
         if item.action == "stock.movement" {
             has_stock_movements = true;
         }

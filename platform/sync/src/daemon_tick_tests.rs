@@ -214,3 +214,74 @@ async fn a_negative_clock_degrades_to_unstamped() {
     });
     assert_eq!(read_stamping_seed(&db).await, None);
 }
+
+// ── SYNC-APPLY-IGNORES-ITEM-TENANT-01, HTTP lane ──────────────────
+
+fn seeded_store() -> rusqlite::Connection {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+            ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO inventory (product_id, qty, updated_at) VALUES
+            ('prod-coffee', 50, '2025-01-01T00:00:00.000Z');",
+    )
+    .expect("fixture");
+    conn
+}
+
+fn stock_adjustment(id: &str, delta: i64, tenant: &str) -> OfflineQueueItem {
+    let mut item = OfflineQueueItem::new(
+        "stock.adjusted",
+        format!(r#"{{"sku":"COFFEE","delta":{delta}}}"#),
+    );
+    item.id = id.into();
+    item.created_at = "2026-01-03T00:00:00.000Z".into();
+    item.tenant_id = tenant.into();
+    item
+}
+
+/// A page scoped to this install's licensed tenant must not apply a row claiming
+/// another one: the applier resolves by bare SKU and stamps the LOCAL tenant, so the
+/// foreign delta would move this catalog's stock. Quarantined on the first attempt,
+/// anchor still advanced.
+#[test]
+fn apply_pulled_page_refuses_an_item_from_another_tenant() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+    let mut events = Vec::new();
+
+    let page = [stock_adjustment("foreign", 10, "tenant-b")];
+    apply_pulled_page(
+        &store,
+        &page,
+        None,
+        None,
+        None,
+        Some("tenant-a"),
+        &mut events,
+    );
+
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        50,
+        "another tenant's delta must not move this terminal's stock"
+    );
+    assert!(
+        store.is_remote_failure_dead_lettered("foreign").unwrap(),
+        "the mismatch is recorded and quarantined, not retried"
+    );
+}
+
+/// An install with no cached licence tenant has nothing to compare against, so the
+/// page applies exactly as it did before the guard existed.
+#[test]
+fn apply_pulled_page_without_a_licensed_tenant_keeps_applying() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+    let mut events = Vec::new();
+
+    let page = [stock_adjustment("unpaired", 10, "any-tenant")];
+    apply_pulled_page(&store, &page, None, None, None, None, &mut events);
+
+    assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
+}
