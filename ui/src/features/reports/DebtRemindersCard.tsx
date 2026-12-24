@@ -7,6 +7,8 @@ import { joinPerCurrency, sumRowsByCurrency } from '@/utils/moneyByCurrency';
 import { formatMoney } from '@/types/domain';
 import { buildCsv, downloadCsv } from './csv';
 import { isTabletShell } from '@/utils/shellKind';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { isoDaysAgo, isoToday } from '@/features/analytics/analytics-data';
 
 interface DebtRemindersCardProps {
   sessionToken: string;
@@ -44,6 +46,10 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
   // clicked Export on a tablet -- where the aging report command is not registered --
   // got NO feedback and no file, which reads as a broken button. Surface it per side.
   const [exportFailed, setExportFailed] = useState<'ar' | 'ap' | null>(null);
+  // The due-soon window is a calendar question, and the calendar is the STORE's
+  // (REP-03), never UTC. The hook is in-flight-deduped across siblings, so the
+  // dashboard's analytics tiles and this card share one store read.
+  const storeTz = useStoreTimezone(sessionToken);
 
   const loadDebts = useCallback(async () => {
     if (!sessionToken) return;
@@ -92,8 +98,14 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
     return null;
   }
 
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const threeDaysFromNow = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+  // Both bounds used to be read from `new Date().toISOString().slice(0, 10)` — the UTC
+  // day. ui/src/hooks/useStoreTimezone.ts:11-17 documents that defect: for a store that
+  // has crossed midnight the window ends YESTERDAY and a bill due on the third day is
+  // never counted; for a store behind UTC it starts tomorrow, so a bill due TODAY is in
+  // neither the overdue nor the due-soon set. Anchor to the store's day instead, the
+  // same way the analytics tiles do. `isoDaysAgo` takes a signed offset: -3 is ahead.
+  const todayStr = isoToday(storeTz);
+  const threeDaysFromNow = isoDaysAgo(-3, storeTz);
 
   const activeRecs = receivables.filter((r) => r.status === 'open' || r.status === 'partial');
   const recOverdue = activeRecs.filter((r) => r.isOverdue);
