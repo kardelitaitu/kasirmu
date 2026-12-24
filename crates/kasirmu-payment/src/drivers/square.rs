@@ -317,6 +317,32 @@ impl SquarePaymentProcessor {
         Ok(resp.payment)
     }
 
+    /// Map a Square refund body to a [`PaymentResult`].
+    ///
+    /// Square refunds start `PENDING` and may end `FAILED`, so a PENDING body is not
+    /// a completed refund (`SQUARE-PENDING-REFUND-IS-SUCCESS-01`): reporting it as
+    /// `success: true` booked money the gateway could still fail to return, with no
+    /// reconciliation path. Only `COMPLETED`/`APPROVED` are success; anything else is
+    /// an issued-but-unconfirmed result the caller must poll, and the raw status is
+    /// carried in `message`.
+    fn refund_result(refund: &RefundData) -> Result<PaymentResult, PaymentError> {
+        let confirmed = matches!(refund.status.as_str(), "COMPLETED" | "APPROVED");
+        let refund_amount =
+            Self::to_money(refund.amount_money.amount, &refund.amount_money.currency)?;
+        Ok(PaymentResult {
+            success: confirmed,
+            phase: if confirmed {
+                PaymentPhase::Confirmed
+            } else {
+                PaymentPhase::Issued
+            },
+            transaction_id: Some(refund.id.clone()),
+            auth_code: None,
+            amount_charged: refund_amount,
+            message: Some(refund.status.clone()),
+        })
+    }
+
     /// Parse a successful Square response body into a [`RefundData`].
     fn parse_refund(body: &str) -> Result<RefundData, PaymentError> {
         let resp: RefundResponse = serde_json::from_str(body).map_err(|e| {
@@ -456,19 +482,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let refund = Self::parse_refund(&body_text)?;
-        let refund_amount =
-            Self::to_money(refund.amount_money.amount, &refund.amount_money.currency)?;
-
-        Ok(PaymentResult {
-            success: refund.status == "COMPLETED"
-                || refund.status == "APPROVED"
-                || refund.status == "PENDING",
-            phase: PaymentPhase::Confirmed,
-            transaction_id: Some(refund.id),
-            auth_code: None,
-            amount_charged: refund_amount,
-            message: Some(refund.status),
-        })
+        Self::refund_result(&refund)
     }
 
     async fn void(&self, transaction_id: &str) -> Result<PaymentResult, PaymentError> {

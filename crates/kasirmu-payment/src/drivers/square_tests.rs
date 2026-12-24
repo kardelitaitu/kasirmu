@@ -250,3 +250,39 @@ fn a_blank_key_is_treated_as_no_key_at_all() {
         "both blank forms must fall back to fresh keys, not share one"
     );
 }
+
+fn square_refund(status: &str) -> RefundData {
+    RefundData {
+        id: format!("refund-{status}"),
+        status: status.to_string(),
+        amount_money: MoneyAmountResponse {
+            amount: 1_250,
+            currency: "usd".to_string(),
+        },
+    }
+}
+
+#[test]
+fn a_pending_square_refund_is_not_reported_as_success() {
+    // PENDING refunds can still end FAILED; the caller must not book them as returned.
+    let result = SquarePaymentProcessor::refund_result(&square_refund("PENDING")).unwrap();
+    assert!(!result.success, "a pending refund is not money returned");
+    assert_eq!(
+        result.phase,
+        PaymentPhase::Issued,
+        "it is issued, not confirmed"
+    );
+    assert_eq!(result.message.as_deref(), Some("PENDING"));
+    assert_eq!(result.amount_charged.minor_units, 1_250);
+}
+
+#[test]
+fn a_completed_or_approved_square_refund_is_success() {
+    for status in ["COMPLETED", "APPROVED"] {
+        let result = SquarePaymentProcessor::refund_result(&square_refund(status)).unwrap();
+        assert!(result.success, "{status} is a completed refund");
+        assert_eq!(result.phase, PaymentPhase::Confirmed);
+    }
+    let failed = SquarePaymentProcessor::refund_result(&square_refund("FAILED")).unwrap();
+    assert!(!failed.success, "a FAILED refund is not success");
+}
