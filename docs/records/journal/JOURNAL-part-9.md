@@ -12784,3 +12784,21 @@ guard would refuse, and forcing a build over three lanes' in-flight edits would 
 **Test counts:** 2 cases in `PriceOverridePriceStep.test.tsx` (typed amount reaches the manager step, untouched zero still disables Next); 52 across the six override suites, 489 across POS/compliance; typecheck, eslint and scoped-reads clean.
 
 **Remaining risks / follow-ups:** the mount alert for a zero-priced line still says "Price must be greater than 0" (about the prefilled field); the 10x ceiling remains a typo guard, not a policy.
+
+## Round 227 — the gate census and the three step counts that are all true (2026-12-24)
+
+`python3.12 scripts/verify/verify-gate-completeness.py` → **OK**, exit 0: 12 classified steps (decision
+rows or branch alternates), 131 CI-block gates checked against the workflows, 14 `self_test` commands,
+10 gate fields / 2 `runners.*` / 4 `ci.*` vocabulary — "every check.sh step is named by a gates.json
+runner label, or classified without one".
+
+**Three numbers, all correct in their own tense** — this is the 3-state rule again, applied to a count:
+`agents`-era records and `todo-optimize-crates-part-6.md` say **218** (the matrix as measured then);
+`docs/operations/freeze-declaration-0.0.42.md:5,44` says **230**, explicitly "the live census reports"
+at its dated stamp; the plan says **246** measured 2026-12-24 and its runs (CHECK_FROM chains) agree.
+None is a stale claim that should be rewritten: the declaration is a frozen record of 2026-12-21, and
+overwriting it with 246 would destroy the record the freeze rests on. What would be wrong is a *current*
+doc asserting 230 — a grep for "230 steps" finds only the declaration and the audit that quotes it.
+
+**State.** E2E still deferred (tree dirty); §3.6 rulings pending; core 4037 + bridge pin green;
+matrix certified as a step-sequence at 246 earlier today.
