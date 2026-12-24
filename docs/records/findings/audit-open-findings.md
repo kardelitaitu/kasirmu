@@ -8770,11 +8770,10 @@ month/week keys and both fallback spellings.
 now the single resolver: it accepts `±HH:MM`, `UTC±N`/`GMT±N`, `UTC`/`GMT`/empty and a known IANA
 name, and returns `None` for anything it cannot resolve so the caller can warn instead of reading a
 typo as UTC. The scheduler (`crates/kasirmu-core/src/export/email_sender.rs::resolve_time_in_timezone`)
-delegtates to it, and `offset_for_zone`'s table was widened to the union of what both engines knew —
-including `Asia/Bangkok`, `Asia/Ho_Chi_Minh`, `Asia/Kolkata` (+05:30) and `Pacific/Auckland` shape
-(`Australia/Auckland` was never a real name; the table lists `australia/auckland` at +12:00 as the
-same fixed-offset approximation the scheduler always used). DST is still approximated at standard
-offset — option (c), `chrono-tz`, remains an owner decision and the table says so.
+delegates to it, and `offset_for_zone`'s table was widened to the union of what both engines knew —
+including `Asia/Bangkok` and `Asia/Ho_Chi_Minh` (+07:00), `Asia/Kolkata` (+05:30), `Australia/Auckland`
+(+12:00) and the European and American zones the scheduler already listed. DST is still approximated at
+standard offset — option (c), `chrono-tz`, remains an owner decision and the table says so.
 Evidence: `the_resolver_accepts_every_spelling_either_engine_writes`,
 `an_unrecognised_zone_is_none_rather_than_a_silent_utc`,
 `every_known_zone_resolves_through_the_shared_table` (core 4,040 green); the two cloud pins were
