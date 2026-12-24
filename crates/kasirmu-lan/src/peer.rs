@@ -326,11 +326,17 @@ pub(crate) async fn handle_peer(
                         }
                     }
                     Ok(Err(e)) => {
+                        // A failed read here is not "no discovery request": the
+                        // capped reader errors when the peer sends a line past the
+                        // bound, and a peer that did that is dropped rather than
+                        // streamed to (proceeding would keep a reader whose framing
+                        // is now unknown).
                         tracing::debug!(
                             peer = %peer_addr,
                             error = %e,
-                            "discovery read failed"
+                            "discovery read failed — dropping the peer"
                         );
+                        return;
                     }
                     Err(_elapsed) => {
                         // No discovery request — proceed to normal event streaming.
@@ -343,11 +349,15 @@ pub(crate) async fn handle_peer(
                 // already sitting in its buffer. Writes bypass the
                 // reader via `get_mut()` — it never buffers writes, so
                 // the socket sees the response byte-identically.
-                let mut line = String::new();
+                // The same cap the handshake and every later plain read use:
+                // `read_line` grows until a newline, so an unbounded first line
+                // here made the "no plain line grows without bound" claim false
+                // for exactly the read that happens before streaming starts.
                 let read_result =
-                    tokio::time::timeout(timeout_dur, stream.read_line(&mut line)).await;
+                    tokio::time::timeout(timeout_dur, crate::noise::read_bounded_line(stream))
+                        .await;
                 match read_result {
-                    Ok(Ok(_)) => {
+                    Ok(Ok(Some(line))) => {
                         if let Ok(d) = serde_json::from_str::<DiscoverMsg>(line.trim())
                             && d.op == "discover"
                         {
@@ -380,11 +390,19 @@ pub(crate) async fn handle_peer(
                         }
                     }
                     Ok(Err(e)) => {
+                        // A failed read is not "no discovery request": the capped
+                        // reader errors when the peer sends a line past the bound,
+                        // and a peer that did that must be dropped rather than
+                        // streamed to (its framing is no longer known).
                         tracing::debug!(
                             peer = %peer_addr,
                             error = %e,
-                            "discovery read failed"
+                            "discovery read failed — dropping the peer"
                         );
+                        return;
+                    }
+                    Ok(Ok(None)) => {
+                        // Clean EOF before a discovery request: nothing to say.
                     }
                     Err(_elapsed) => {
                         // No discovery request — proceed to normal event streaming.
@@ -561,13 +579,31 @@ pub(crate) async fn handle_peer(
                 }
 
                 _ = heartbeat.tick() => {
-                    if let Err(e) = conn.send_line("{\"type\":\"ping\"}").await {
-                        tracing::debug!(
-                            peer = %peer_addr,
-                            error = %e,
-                            "LAN peer disconnected (heartbeat)"
-                        );
-                        return;
+                    // The heartbeat is a write like any other: a peer that stopped
+                    // reading must not pin this task on an otherwise idle link.
+                    match tokio::time::timeout(
+                        PEER_SEND_TIMEOUT,
+                        conn.send_line("{\"type\":\"ping\"}"),
+                    )
+                    .await
+                    {
+                        Ok(Err(e)) => {
+                            tracing::debug!(
+                                peer = %peer_addr,
+                                error = %e,
+                                "LAN peer disconnected (heartbeat)"
+                            );
+                            return;
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                peer = %peer_addr,
+                                timeout_secs = PEER_SEND_TIMEOUT.as_secs(),
+                                "LAN peer stopped reading (heartbeat) — disconnecting"
+                            );
+                            return;
+                        }
+                        Ok(Ok(())) => {}
                     }
                 }
             }
@@ -594,7 +630,14 @@ pub(crate) async fn handle_peer(
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(count)) => {
-                            tracing::warn!(peer = %peer_addr, skipped = count, "LAN peer lagged");
+                            // Same rule as the uplink loop above: a lagged receiver
+                            // cannot be brought back in line, so close and re-snapshot.
+                            tracing::warn!(
+                                peer = %peer_addr,
+                                skipped = count,
+                                "LAN peer lagged — closing so it reconnects and re-snapshots"
+                            );
+                            return;
                         }
                         Err(broadcast::error::RecvError::Closed) => {
                             tracing::debug!(peer = %peer_addr, "LAN forwarder shutting down");
