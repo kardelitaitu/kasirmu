@@ -8438,10 +8438,15 @@ different name → `applied=1`, stored name `"Unstamped wins"`, `updated_at` rew
 (measured: the first version was vacuous, sabotage-green). With the aging, the sabotage reddens at
 `tables_tests.rs:788`. The stale doc comment was corrected.
 
-**Residual:** `apply_discovered_tables` has exactly one caller (`apps/mobile-tauri/src/setup_lan.rs:318`),
-so the LAN discovery path is the whole surface. The snapshot appliers that copy a server stamp verbatim
-(`tables.rs:477`, `sync_pull` tax rates) are correct: a tie there means "first stamp wins", which is the
-documented intent, and they never synthesize `now`.
+**Residual:** the applier has exactly one caller (`apps/mobile-tauri/src/setup_lan.rs:318`), and the
+tree holds exactly TWO table appliers — this one and `apply_remote_table_status` (whose clamp floor was
+round 143's fix). A first version of this paragraph also named an `apply_remote_table_snapshot` "at
+`tables.rs:477`"; there is no such function, and `:477` is the `snapshot_updated <= local.updated_at`
+comparison INSIDE this one. Corrected 2026-12-24 after `grep -rn apply_remote_table --include=*.rs`
+returned only these two; the false name was written from the doc comment's phrase "applies each snapshot
+row", not from the code (the same defect class as this entry's own subject). The doc comment above
+`apply_discovered_tables` was still claiming the old "cannot win over a stamped local row" behaviour and
+is corrected to match the guard.
 
 ## TABLE-FUTURE-STAMP-CLAMP-TIES-STORED-MILLISECOND-01 — VERIFIED (fixed 2026-12-24)
 
@@ -14150,3 +14155,23 @@ phase-2 write-failure path re-queues without loss.
   after a partial write (partial receipt plus a full duplicate, and the first error is
   lost); the default `get_status` (`traits/printer.rs:84`) still reports every USB/serial/TCP
   printer as healthy, so the paper-empty guard can only fire against a mock.
+
+## `TCP-PARTIAL-WRITE-REPLAYS-PAYLOAD-01`
+
+- **Found:** 2026-12-24, print/HAL audit (subagent). **Status:** FIXED (`2eebee7c8`).
+- **Defect:** `write_to_stream` retried with `tcp::write_all(&mut stream, data)` — from byte
+  zero — after a failed attempt, and discarded the first error (`Err(_e) => *guard = None`).
+  A receipt whose first chunk had already reached the printer was therefore reprinted from the
+  top against a device that had advanced its paper, and the reported error was the retry's
+  consequence, not the cause.
+- **Fix:** `write_chunks` reports WHICH chunk failed; the retry resumes at that chunk
+  (`resume_chunk`), so at most one chunk's bytes can repeat, and `report_cause` returns the
+  first error when the retry also fails.
+- **Proof:** `a_retry_resumes_at_the_chunk_that_failed` and
+  `a_failed_retry_reports_the_first_error_not_the_last`; mutating `resume_chunk` to `0` fails
+  with `replaying the payload from byte zero duplicates the receipt the printer already got`.
+  kasirmu-hal 449 green.
+- **Not pinned:** a socket-level test was attempted and abandoned — a 12 KB payload fits in the
+  loopback buffers, so the write never fails mid-payload and the resume path is unreachable
+  deterministically without a shrunken socket buffer. The decision helpers are pinned; the
+  async wiring is not. Stated, not implied.

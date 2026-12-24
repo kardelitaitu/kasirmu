@@ -10309,3 +10309,14 @@ per-store ledger fix covers the separate-store flow, not this one.
 
 No defect found in either. Both are now dated evidence rather than assumptions, and the freeze plan
 carries them.
+
+## 203 — two receipts from one failure
+
+A TCP print that failed partway retried from byte zero and dropped the first error. The printer
+had already advanced; the resent payload printed the header again. The resume point is now the
+chunk that failed, and the cause reported is the first failure.
+
+I tried to pin it over a real socket and could not: 12 KB of payload fits entirely in loopback
+buffers, so the write never fails mid-payload and the path cannot be reached without shrinking
+the socket buffer. The decision helpers are tested; the register says the async wiring is not.
+A test that cannot go red for the bug would have been worse than none.
