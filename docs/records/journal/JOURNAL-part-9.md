@@ -9625,3 +9625,25 @@ falls back to USD, matching the CLI); the UPDATE arm is unchanged and still
 leaves a live customer's balance alone. Pin
 `import_data_fresh_customer_carries_the_package_balance`; bridge `data::` tests
 76 passed; clippy `-p kasirmu-bridge --lib` clean.
+
+### 2026-12-24 — the census residual explained, and the last 10 citations that cannot be graded
+
+Round 140 closed the one name the IPC census kept reporting without a record: `get_over_quota_report`.
+It is not a dead door and it is not owed a dev-mock handler — it is the AMBIENT half of a deliberately
+divergent pair, and the mobile module doc (`apps/mobile-tauri/src/commands/subscription.rs`, grounds
+1-2) names its retirement as an OWNER decision: the shell locks `state.db` and calls
+`load_over_quota_report(&db)` while the `_scoped` twin calls async `compute_over_quota_report(ctx)`,
+so neither may delegate. The only shipped caller uses the scoped twin (`ui/src/api/subscription.ts:288`).
+The reason is now in `_desktop_comment` and `_tablet_comment` of `scripts/ipc-parity-allowlist.json`
+(a non-`_scoped` name cannot live in `scoped_orphans`; self-test case 10 refuses it). Contrast
+`set_default_currency`, retired in round 129 — that one had no divergent twin, so no owner was needed.
+
+Citation corpus: 519 graded, 519 OK, 0 DRIFTED, 10 ungraded. The 10 are now ALL structural, and this
+round verified them by hand: four cite `scripts/check.sh` wiring lines (`check-replay-fork` companion
+test at :861 with self-test at :866; `verify-shell-syntax --self-test` at :1259), one cites
+`verify-scoped-authorization.sh:135` (Authorization's 150 floor), three cite `.github/workflows/release.yml:24`
+(the in-app browser preview gate). A shell call site has no `fn` for the checker to resolve — the
+grader greps `\b<symbol>\b` in the target file, so a citation pointing at a call line either drifts
+forever or gets fake-anchored to a function's first line (which would be a different claim). Marking
+them `dead-ref: ok:` would be a lie too: they are LIVE, just ungradable. The honest answer is the
+number 10 and this note.
