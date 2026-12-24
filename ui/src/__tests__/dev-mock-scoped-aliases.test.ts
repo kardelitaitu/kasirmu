@@ -485,7 +485,15 @@ describe('dev-mock scoped command aliasing', () => {
     await api('update_pg_sync_settings_scoped', {
       args: { enabled: true, host: 'db.example', port: '5433', dbname: 'kasirmu', user: 'u', password: 'pw' },
     });
-    const settings = await api<Record<string, unknown>>('get_pg_sync_settings_scoped');
+    type PgSettings = {
+      enabled: boolean;
+      host: string;
+      port: string;
+      dbname: string;
+      user: string;
+      password?: string;
+    };
+    const settings = await api<PgSettings>('get_pg_sync_settings_scoped');
     expect(settings.enabled).toBe(true);
     expect(settings.host).toBe('db.example');
     expect(settings.port).toBe('5433');
@@ -500,7 +508,7 @@ describe('dev-mock scoped command aliasing', () => {
 
     // Restore the baseline so no later case reads the written config.
     await api('update_pg_sync_settings_scoped', { args: { enabled: false } });
-    const restored = await api<Record<string, unknown>>('get_pg_sync_settings_scoped');
+    const restored = await api<PgSettings>('get_pg_sync_settings_scoped');
     expect(restored.enabled).toBe(false);
   });
 
@@ -683,9 +691,9 @@ describe("dev-mock registry alias integrity (real registry, not a fixture)", () 
   });
 
   it("the explicitly registered settings twins were NOT overwritten", () => {
-    // Re-measured, not copied: handlers/settings.ts carries 12 explicit _scoped
-    // twins (the three brand writes joined in round 15), reaching the registry
-    // through the ...settingsHandlers spread, the
+    // Re-measured, not copied: handlers/settings.ts carries 17 explicit _scoped
+    // twins (the three brand writes joined in round 15, the five PG sync
+    // commands in round 16), reaching the registry through the ...settingsHandlers spread, the
     // settingsWriteHandlers registration, and — since the router consolidation's
     // Phase 5.1 conversion (2026-09-16) — the brandHandlers map: get_brand_settings
     // and its explicit _scoped twin moved here from the router's entryHandlers
@@ -693,12 +701,13 @@ describe("dev-mock registry alias integrity (real registry, not a fixture)", () 
     const settingsTwins = SITES.filter((s) => s.file === "handlers/settings.ts" && s.name.endsWith("_scoped"))
       .map((s) => s.name).sort();
     expect(settingsTwins).toEqual([
-      "get_brand_settings_scoped",
-      "get_receipt_settings_scoped", "get_store_settings_scoped", "set_brand_logo_path_scoped",
+      "get_brand_settings_scoped", "get_pg_sync_settings_scoped",
+      "get_receipt_settings_scoped", "get_store_settings_scoped", "pg_sync_start_scoped",
+      "pg_sync_status_scoped", "pg_sync_stop_scoped", "set_brand_logo_path_scoped",
       "set_brand_primary_colour_scoped", "set_brand_store_name_scoped",
       "set_credit_settings_scoped",
       "set_hardware_settings_scoped", "set_receipt_settings_scoped", "set_setting_scoped",
-      "set_settings_scoped", "set_store_settings_scoped",
+      "set_settings_scoped", "set_store_settings_scoped", "update_pg_sync_settings_scoped",
     ]);
 
     // An overwritten twin would BE the base function object — the exact failure the
