@@ -15556,3 +15556,53 @@ its declaration), because no render test covers that callback. 874 tests green a
 **Follow-ups.** The held-cart bill path cannot print the rows without persisting the cart's
 breakdown on `HeldCartFull`; the paper arm needs the HAL fields named in
 `RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01`.
+
+## KIOSK-PRE-TAX-TOTAL-01 — the kiosk named a total the sale never records, and asked the customer to transfer it (FIXED 2026-12-24 round 68, UI lane)
+
+**Defect.** `ui/src/features/kiosk/KioskScreen.tsx` totalled its own cart lines —
+`const totalMinor = cart.reduce((s, c) => s + c.product.price.minor_units * c.qty, 0)` — and
+used that one number for three different claims: the "Total" row in the cart, the "Total" row
+at checkout, and `amount` on the `QrisQrDisplay` prompt. The sale it then completes is priced
+by the backend, which folds in the store's tax: `complete_sale_scoped` runs
+`compute_sale_tax_for_location` (`crates/kasirmu-bridge/src/pos/checkout.rs:667`), the same
+step the lines-based preview runs (`crates/kasirmu-bridge/src/pos/preview.rs:350`). On a taxed
+store (10 % here) a 15 000 cart read `Total Rp 15.000` while the sale recorded Rp 16.500, and
+the QRIS prompt asked for Rp 15.000 — so the customer transferred the pre-tax figure, the sale
+was written 10 % above the money that arrived, and the zero-MDR notification matcher
+(`ui/src/components/QrisQrDisplay.tsx:109`, `receivedAmount === amount`) refused the real
+Rp 16.500 notification as a mismatch. The POS never has this shape: its cart footer prints tax
+as its OWN row (`ui/src/features/sales/components/CartFooterTotals.tsx:342`), so the total
+under it cannot be the pre-tax sum. The kiosk was the only customer-facing money surface that
+both hid the tax and put its own sum where the payable belongs.
+
+**Fix.** The kiosk PRICES its cart instead of summing it: an effect keyed on
+`[cart, sessionToken, currency]` calls `previewPromotedTotalFromLinesScoped` with the same
+lines `addLineScoped` will send (0 discount, no promotions) and stores
+`payable: Money | null` from `totalMinor`. Both totals render through one `PayableTotal`
+helper that says `Total` only when `payable` is set and `Total (before tax)` when it is not,
+so the word "Total" is never put on a figure the screen merely summed. `QrisQrDisplay` now
+receives `payable.minor_units`, and the `Pay with QRIS` button refuses to open when the cart
+could not be priced — it toasts `kiosk-payable-unavailable` instead of asking for an amount it
+cannot verify (the dialog is additionally keyed on `payable`, so a cart change mid-prompt
+withdraws it). New FTL keys `kiosk-total-before-tax` and `kiosk-payable-unavailable` in
+`shared-ui/locales/kiosk.ftl` and `kiosk.id.ftl`.
+
+**Tests.** New `ui/src/__tests__/KioskPayableTotal.test.tsx` (4 cases, all red first):
+the Total row shows the priced payable and not the line sum (Red:
+`expected 'TotalRp 15.000' to contain 'Rp 16.500'`), the QRIS prompt asks for exactly that
+payable (Red: `Unable to find an element with the text: /16500 IDR/`), an unpriced cart is
+labelled before-tax (Red: unable to find "Total (before tax)"), and an unpriced cart cannot
+open QRIS at all (Red: the manual-confirm button was found, i.e. the dialog had opened on an
+unverified amount). `KioskScreen.test.tsx` and `KioskScreen.idleRace.test.tsx` gained the
+preview to their `@/api/sales` mock (echoing the line sum, the fixtures have no tax) —
+without it the new effect threw `No "previewPromotedTotalFromLinesScoped" export is defined`.
+382 tests green across the kiosk / a11y / route-gate / screen-extraction / compliance suites;
+`npm run typecheck` clean, eslint clean, `verify-bundle-parity --include-getstring` 0 missing,
+`verify-ftl-orphans.py` clean, `verify-scoped-reads.py` clean for desktop.
+
+**Follow-ups.** `OrderSuccessData.totalMinor` is still the local sum, but the success screen
+never renders it — dead data, not a displayed figure; a follow-up should drop the field or feed
+it `saleResult.total`. The kiosk still applies no promotions (it offers no way to enter one),
+so `promotionIds` is deliberately empty; if kiosk-side promotion selection ever lands, the
+preview must be given the chosen ids or the two surfaces will disagree in the other direction.
+

@@ -11572,3 +11572,33 @@ process — is the certification contract.
 **Commit trail for the day's repairs:** `389a9d16c`, `5e42be276`, `74d76ae06`, `3922817b3`,
 `51c3f8ddb`, `456906eda`, plus the earlier `274e4ab10`, `7b026ac0d`, `5c9beea1a`, `9d31f41c3`,
 `ee0b7d192`, `ad9992dc3`.
+
+## 2026-12-24 — job: the kiosk priced its own cart and asked the customer to transfer that
+
+**Problem:** The self-service kiosk derived one number from its cart lines and used it for
+three different claims — the cart's "Total", the checkout's "Total", and the amount on the
+QRIS prompt. The sale the kiosk completes is priced by the backend, which adds the store's
+tax (`compute_sale_tax_for_location`, the same step the lines-based preview runs), so a
+taxed store was shown a figure the sale never records and the QRIS prompt asked the customer
+to transfer the pre-tax amount. The sale then stored 10 % more than arrived, and the
+notification matcher (`receivedAmount === amount`) rejected the real payment as a mismatch.
+The POS cannot have this shape — it itemises tax on its own row.
+**Solution:** The kiosk now prices the cart through `previewPromotedTotalFromLinesScoped`
+and keeps it as `payable: Money | null`. One `PayableTotal` helper renders both totals and
+only says "Total" when the payable is known; otherwise it says "Total (before tax)". The QRIS
+dialog is given `payable.minor_units` and will not open at all without it — the button toasts
+`kiosk-payable-unavailable` rather than asking for an unverifiable amount. Two FTL keys added
+to both bundles; the other kiosk suites' `@/api/sales` mocks gained the new preview.
+**Commits:** `fix(kiosk)` — KioskScreen + the new/updated suites + both bundles; `docs(findings)`
+— this entry and the register row.
+**Test counts:** 4 new cases (`KioskPayableTotal.test.tsx`) all red first — the total row read
+'Rp 15.000' where it owed 'Rp 16.500', the QRIS prompt read 15000 IDR instead of 16500, the
+before-tax label did not exist, and the QRIS dialog opened on an unverified amount. 382 green
+across kiosk / a11y / route-gate / screen-extraction / compliance; typecheck, eslint,
+bundle-parity, FTL orphans and scoped-reads all clean.
+**Remaining risks / follow-ups:** `OrderSuccessData.totalMinor` still carries the local sum but
+is never rendered — dead data to drop or feed from `saleResult.total`. Kiosk orders still apply
+no promotions by design (there is no way to choose one); a future kiosk-side promotion picker
+must pass its ids to the preview or the two surfaces will disagree in the other direction. The
+payable is priced per cart mutation — one IPC round trip per tap, acceptable at kiosk pace.
+
