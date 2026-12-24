@@ -13913,3 +13913,15 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** test-tdd.sh -p platform/sync --test crdt_remerge: 2 passed; both mutations failed as required.
 
 **Remaining risks / follow-ups:** queue.rs (44.2%), queue/appliers.rs (55.1%), pg_transport.rs (34.8%, needs Postgres) and image_push.rs (48.9%, async loop) remain the large uncovered surfaces; modules-inventory measured 93.6% the same night after refusal-path tests (460beccab).
+
+## 2026-12-25 — TDD slice: image-push pure decisions extracted and pinned
+
+**Problem:** image_push.rs measured 48.9% line coverage; the missing-set reorder and the fail-closed batch-outcome parsing were inline in the async drain loop, so neither decision could be tested without HTTP — the exact "untestable because infrastructure" pitfall.
+
+**Solution:** Extracted `reorder_missing_first`, `parse_batch_outcomes`, and `outcome_is_success` as pure functions (behaviour unchanged, comments carried over), with tests written first (red: unresolved functions) pinning missing-first ordering without loss and fail-closed outcomes on garbled responses. Mutation-proven: accepting a "mystery" status as success reddened the outcome test.
+
+**Commits:** `refactor(sync): extract image-push reorder and outcome decisions`.
+
+**Test counts:** test-tdd.sh -p platform/sync --test image_push: 10 passed.
+
+**Remaining risks / follow-ups:** drain_once HTTP phases and fetch_missing_set remain uncovered; queue.rs/appliers.rs and pg_transport.rs are the next large surfaces.
