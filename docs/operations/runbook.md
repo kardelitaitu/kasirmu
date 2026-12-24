@@ -1703,8 +1703,9 @@ caller logs, and the app starts on the existing database either way.
 
 > **Where these lines live:** in a log file on the device. Both shells
 > initialise logging in their `setup` closure via
-> `kasirmu_logging::try_init_with_file_or_stdout(...)` (desktop `configure` at
-> `apps/desktop-tauri/src/app_setup.rs:17`, tablet `apps/mobile-tauri/src/app_setup.rs:16`), which writes hourly rolling files into the platform log
+> `kasirmu_logging::try_init_with_file_or_stdout(...)` — desktop
+> `configure` at `apps/desktop-tauri/src/app_setup.rs:17`, and
+> `configure` at `apps/mobile-tauri/src/app_setup.rs:16`, which writes hourly rolling files into the platform log
 > directory — §8.6 has the per-platform table — and falls back to stdout only
 > when that directory cannot be prepared. `apps/cloud-server` stays on
 > `try_init_json()` (stdout) because the container already collects it.
