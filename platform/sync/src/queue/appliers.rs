@@ -62,7 +62,12 @@ pub(super) fn remote_sync_admits(key: &str) -> bool {
 pub(super) struct SalePayload {
     #[serde(default)]
     pub(super) sale_id: Option<String>,
-    #[serde(default)]
+    /// REQUIRED, deliberately without `#[serde(default)]` — same reasoning
+    /// as `SaleLinePayload::qty` below. Both producers (the settlement
+    /// outbox and `SaleSyncEnqueuer`) always send `line_items`; with a
+    /// default, a payload that lost the key deserialized to an empty vec,
+    /// deducted NOTHING, and was receipted as applied. An explicitly empty
+    /// array is still a legitimate zero-line sale.
     pub(super) line_items: Vec<SaleLinePayload>,
 }
 
@@ -284,22 +289,21 @@ pub(super) struct RefundPayload {
     /// (`refunds.sale_id REFERENCES sales(id)`), so a refund can only be
     /// replicated where the sale already exists.
     pub(super) sale_id: String,
-    /// Refund total in minor units.
-    #[serde(default)]
+    /// Refund total in minor units. REQUIRED, deliberately without
+    /// `#[serde(default)]`: `enqueue_refund_outbox_in_tx` always sends it,
+    /// and a defaulted 0 passes the money cap trivially while the lines
+    /// still credit stock — a refund row worth nothing that restocks the
+    /// goods, receipted as applied. The fields below are required for the
+    /// same reason: the producer sends every one of them, so absence is
+    /// drift that must dead-letter visibly, not a plausible empty value.
     pub(super) total_minor: i64,
     /// Refund currency (ISO-4217).
-    #[serde(default)]
     pub(super) currency: String,
-    #[serde(default)]
     pub(super) reason: String,
-    #[serde(default)]
     pub(super) note: String,
     /// Staff member who processed the refund on the originator.
-    #[serde(default)]
     pub(super) processed_by: String,
-    #[serde(default)]
     pub(super) created_at: String,
-    #[serde(default)]
     pub(super) lines: Vec<RefundLinePayload>,
 }
 
@@ -308,19 +312,12 @@ pub(super) struct RefundPayload {
 pub(super) struct RefundLinePayload {
     /// The refund line's own primary key, minted on the originator.
     pub(super) id: String,
-    #[serde(default)]
     pub(super) sale_line_id: String,
-    #[serde(default)]
     pub(super) sku: String,
-    #[serde(default)]
     pub(super) qty: i64,
-    #[serde(default)]
     pub(super) unit_minor: i64,
-    #[serde(default)]
     pub(super) line_minor: i64,
-    #[serde(default)]
     pub(super) currency: String,
-    #[serde(default)]
     pub(super) created_at: String,
     /// The location the originator deducted these units from. Absent on older
     /// senders and on legacy sales; the credit then lands at the canonical
@@ -354,13 +351,15 @@ pub(super) struct PaymentPayload {
     /// FK to the sale. Also a real foreign key, so a payment can only be
     /// replicated where the sale already exists.
     pub(super) sale_id: String,
-    #[serde(default)]
+    /// REQUIRED fields, deliberately without `#[serde(default)]`:
+    /// `enqueue_payment_recorded_outbox_in_tx` always sends all four, and a
+    /// defaulted `amount_minor` of 0 passes the `>= 0` guard in
+    /// `insert_payment_in_tx`, inserting a zero tender the shift close
+    /// reads back as money received. The gateway/idempotency options below
+    /// keep their defaults — a cash tender legitimately carries none.
     pub(super) method: String,
-    #[serde(default)]
     pub(super) amount_minor: i64,
-    #[serde(default)]
     pub(super) currency: String,
-    #[serde(default)]
     pub(super) created_at: String,
     #[serde(default)]
     pub(super) gateway_reference: Option<String>,

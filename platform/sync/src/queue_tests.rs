@@ -1245,8 +1245,10 @@ fn apply_push_conflict_routes_sale_status_dag() {
             r#"{"status":"pending","version":2}"#,
         )
         .unwrap();
-    let server_item =
-        OfflineQueueItem::new("complete_sale", r#"{"status":"completed","version":1}"#);
+    let server_item = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"status":"completed","version":1,"line_items":[]}"#,
+    );
 
     queue
         .apply_push_conflict(&store, &local, &server_item)
@@ -3642,14 +3644,14 @@ fn apply_remote_atomic_refund_refuses_a_sku_that_disagrees_with_the_sale_line() 
     );
 }
 
-/// SYNC-SNAPSHOT-SERDE-DEFAULTS-01 (refutation pin): `RefundLinePayload.qty`
-/// carries `#[serde(default)]`, the exact "a key omitted becomes zero" shape the
-/// sale-line fix removed (`SaleLinePayload.qty` is now required — see
-/// `a_complete_sale_line_that_omits_qty_is_refused`). For a REFUND line the
-/// default is caught downstream instead: the arm refuses any line whose qty is
-/// not positive before it writes either the refund or the stock credit. This pin
-/// makes that dependency explicit, so removing the `qty` guard cannot silently
-/// turn an omitted key into a zero-unit refund.
+/// SYNC-SNAPSHOT-SERDE-DEFAULTS-01: `RefundLinePayload.qty` used to carry
+/// `#[serde(default)]`, the exact "a key omitted becomes zero" shape the
+/// sale-line fix removed (`SaleLinePayload.qty` is required — see
+/// `a_complete_sale_line_that_omits_qty_is_refused`), and this pin relied on
+/// the arm's downstream non-positive-qty guard to catch it. The 2026-12-25
+/// plausible-default audit removed the default itself, so the refusal now
+/// happens at deserialization, before any guard has to see a fabricated 0;
+/// the downstream guard still refuses an explicitly non-positive qty.
 #[test]
 fn a_refund_line_that_omits_qty_is_refused_not_applied_as_zero_units() {
     let store_conn = migrations::fresh_db();
@@ -3674,8 +3676,8 @@ fn a_refund_line_that_omits_qty_is_refused_not_applied_as_zero_units() {
         .apply_remote_atomic_full(&store, &remote)
         .expect_err("a refund line without qty must be refused");
     assert!(
-        err.to_string().contains("non-positive qty"),
-        "the refusal must name the zero qty, got: {err}"
+        err.to_string().contains("missing field `qty`"),
+        "the refusal must name the missing qty, got: {err}"
     );
     assert_eq!(
         refunds_row_count(&store, "refund-noqty-1"),
