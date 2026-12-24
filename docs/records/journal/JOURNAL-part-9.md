@@ -13496,3 +13496,14 @@ time today the same suite has paid for itself.
 **Test counts:** `cargo test -p kasirmu-hal --lib` 454 passed (two new cases at EOF of `receipt_tests.rs`); `cargo test -p kasirmu-bridge --lib hardware` 49 passed; `cargo check --all-targets` clean for the three affected crates; UI 32 passed across `completedSale.test.ts` and `PosScreenKitchenChitTable.test.ts`, `tsc` clean. Red proven by disabling the new branch and capturing the pre-fix ticket, which printed the prices and both totals.
 
 **Remaining risks / follow-ups:** the table line still depends on `config.show_table_number`, so a store with it off prints kitchen tickets without a table; the inventory-report wrapper still passes zero money through the same formatter and could take a kind of its own; an unknown `document_kind` falls back to the receipt layout, which is the safe direction.
+## 2026-12-24 — job: the kitchen ticket that never said which table
+
+**Problem:** round 98's kitchen-ticket case failed on the table assertion, and I wrote `show_table_number: true` into the fixture to get past it. That was the bug announcing itself. The table line in `format_sales_receipt` honoured the RECEIPT layout flag for every document, and that flag defaults to false — so on shipped defaults every kitchen and bar ticket listed the food and nothing about where it goes, while the POS had been attaching the table number all along.
+
+**Solution:** a production ticket prints its table unconditionally (`if (ticket || config.show_table_number)`), with the flag left intact on customer paper, where hiding the table number is a privacy choice the store is entitled to make.
+
+**Commits:** fix(printing) — the condition, its comment and the two new HAL cases; docs(findings) — this entry and the register.
+
+**Test counts:** `cargo test -p kasirmu-hal --lib` 456 passed (two new cases); `cargo test -p kasirmu-bridge --lib hardware` 49 and `--lib receipt_format` 6 passed. The Red output is quoted in the register: a ticket with `QTY   ITEM` and three lines and no table.
+
+**Remaining risks / follow-ups:** `customer_name` still prints on a production ticket whenever the POS has one — a policy question, recorded rather than changed; and the flag's own copy ("Show table number" under Receipt format) is now accurate for what it does, so no FTL change was needed.
