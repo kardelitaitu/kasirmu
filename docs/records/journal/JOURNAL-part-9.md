@@ -14272,3 +14272,16 @@ lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of f
 **Test counts:** 1 new test in `queue_tests.rs` (both fields × both paths); scoped `--test negative_line_money` 1 passed, `--test refund` 33 passed. Full-crate nextest deferred to the end of this batch.
 
 **Remaining risks / follow-ups:** The negative-money family in the refund arm is now closed at total and line level. Other arms' money fields (payment amount already refuses missing; a negative payment amount is bounded by its `>= 0` guard) were not re-audited this round.
+
+
+## 2026-12-25 — stock.movement empty identity: refused, not receipt-shared
+
+**Problem:** A `stock.movement` payload with empty `id`/`item_id`/`store_id` applied cleanly. The producer always mints all three, so empty is drift — and an empty `id` is worse than malformed: `remote_effect_key` keys the C3 receipt on it, so every empty-id movement shares the effect key `stock_movement:` and the second distinct movement is suppressed as an already-applied redelivery, its delta silently lost.
+
+**Solution:** Red first (empty-id movement returned `Ok(true)`). A shared `refuse_empty_stock_movement_identity` validator in both stock.movement arms (atomic and legacy) refuses empty/whitespace identity fields as permanent Validation before any ledger row or receipt. Defence in depth: `remote_effect_key` now treats an empty identity field as naming no effect, so no arm can mint a shared `refund:`/`payment:`/`stock_movement:` receipt key even if it forgets to refuse the payload itself.
+
+**Commits:** b97412a71.
+
+**Test counts:** 1 new test in `queue_tests.rs` (all three identity fields); scoped `--test empty_identity_fields` 1 passed, `--test stock_movement` 7 passed; full crate 623 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync --no-fail-fast`) — the batch's four new tests over the previous 619.
+
+**Remaining risks / follow-ups:** Empty identity fields in other arms (refund/payment `id`, sale `sale_id`) are now receipt-safe via the effect-key guard but not yet refused at the arm; their durable-row probes still key on the empty id. Same-id-different-content stock movements still surface as a transient Db UNIQUE error on the atomic path (and silent keep-first on the legacy path) rather than a permanent conflict.
