@@ -149,6 +149,19 @@ const CUSTOMER_SCOPED = [
 // six take a required scalar the Rust command demands (enabled / port / storeId /
 // label); `local_api_set_port_scoped` throws on a bare call exactly as the Rust
 // door does, so the presence pin hands each command a valid payload.
+// Payment gateway configurations (ui/src/api/payment-gateways.ts,
+// RestaurantPaymentsScreen.tsx:503-531). Four scoped commands with no base
+// names anywhere in the mock — the alias rule could not mirror them, so each
+// warned "Unhandled command" and resolved null; the screen's get calls are
+// `.catch(() => { setLoadFailed(true); return null; })`, so the preview opened
+// in its load-failed state instead of a clean form.
+const PAYMENT_GATEWAY_CMDS: Array<[string, Record<string, unknown>]> = [
+  ['get_payment_gateway_config_scoped', { gatewayName: 'midtrans' }],
+  ['list_payment_gateways_scoped', {}],
+  ['set_payment_gateway_config_scoped', { args: { gatewayName: 'midtrans', isActive: false, configJson: '{}' } }],
+  ['delete_payment_gateway_scoped', { gatewayName: 'midtrans' }],
+];
+
 const LOCAL_API_CMDS: Array<[string, Record<string, unknown>]> = [
   ['local_api_status_scoped', {}],
   ['local_api_set_enabled_scoped', { enabled: false }],
@@ -338,6 +351,69 @@ describe('dev-mock scoped command aliasing', () => {
     expect(stopped.enabled).toBe(false);
     expect(stopped.running).toBe(false);
     expect(stopped.baseUrl).toBeNull();
+  });
+
+  it.each(PAYMENT_GATEWAY_CMDS)('payment gateway %s has an explicit handler, not a fall-through null', async (cmd, args) => {
+    const { unhandled } = await resolvesToData(cmd, args);
+    expect(unhandled).toBe(false);
+  });
+
+  it('payment gateway config follows the Rust row shape and lifecycle', async () => {
+    // Seed a row through the save path; the screen's load reads it back in
+    // camelCase `{id, tenantId, name, isActive, configJson, createdAt, updatedAt}`
+    // because RestaurantPaymentsScreen parses `configJson` and toggles `isActive`.
+    const saved = await invoke<{
+      id: string;
+      tenantId: string;
+      name: string;
+      isActive: boolean;
+      configJson: string;
+      createdAt: string;
+      updatedAt: string;
+    }>('set_payment_gateway_config_scoped', {
+      sessionToken: 'tok',
+      args: { gatewayName: 'stripe', isActive: true, configJson: '{"mode":"test"}' },
+    });
+    expect(saved.name).toBe('stripe');
+    expect(saved.tenantId).toBe('default');
+    expect(saved.isActive).toBe(true);
+    expect(saved.configJson).toBe('{"mode":"test"}');
+    expect(typeof saved.id).toBe('string');
+    expect(saved.id.length).toBeGreaterThan(0);
+
+    const loaded = await invoke<typeof saved | null>('get_payment_gateway_config_scoped', {
+      sessionToken: 'tok',
+      gatewayName: 'stripe',
+    });
+    expect(loaded?.isActive).toBe(true);
+    expect(loaded?.configJson).toBe('{"mode":"test"}');
+
+    // Upsert keeps the row id and updates the fields.
+    const updated = await invoke<typeof saved>('set_payment_gateway_config_scoped', {
+      sessionToken: 'tok',
+      args: { gatewayName: 'stripe', isActive: false, configJson: '{"mode":"live"}' },
+    });
+    expect(updated.id).toBe(saved.id);
+    expect(updated.isActive).toBe(false);
+
+    const list = await invoke<Array<{ name: string }>>('list_payment_gateways_scoped', {
+      sessionToken: 'tok',
+    });
+    expect(list.some((g) => g.name === 'stripe')).toBe(true);
+
+    // Delete reports true and removes it from both read paths.
+    const deleted = await invoke<boolean>('delete_payment_gateway_scoped', {
+      sessionToken: 'tok',
+      gatewayName: 'stripe',
+    });
+    expect(deleted).toBe(true);
+    expect(
+      await invoke('get_payment_gateway_config_scoped', { sessionToken: 'tok', gatewayName: 'stripe' }),
+    ).toBeNull();
+    // Deleting an unknown gateway is a harmless false, not a throw.
+    expect(
+      await invoke<boolean>('delete_payment_gateway_scoped', { sessionToken: 'tok', gatewayName: 'nope' }),
+    ).toBe(false);
   });
 
   it('scoped customer commands mutate the customer list the screen reads', async () => {
