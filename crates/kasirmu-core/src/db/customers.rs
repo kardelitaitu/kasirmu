@@ -141,7 +141,10 @@ impl Store<'_> {
 
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {CUSTOMER_COLUMNS}
-             FROM customers WHERE {filter} ORDER BY name LIMIT ?2 OFFSET ?3"
+             -- CUSTOMER-PAGE-ORDER-01: `name` is not unique, and ties have no
+             -- guaranteed physical order, so paging by OFFSET can repeat a customer
+             -- on one page and skip another. `id` makes the order total.
+             FROM customers WHERE {filter} ORDER BY name, id LIMIT ?2 OFFSET ?3"
         ))?;
         let rows = stmt.query_map(params![pattern, bounded, offset], row_to_customer)?;
         let items = rows

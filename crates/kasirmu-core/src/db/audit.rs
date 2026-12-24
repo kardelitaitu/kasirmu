@@ -90,7 +90,11 @@ pub const AUDIT_ROW_PROBE_SQL: &str =
 #[rustfmt::skip]
 pub const LIST_AUDIT_ENTRIES_SQL: &str =
     "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at
-             FROM audit_log ORDER BY created_at DESC LIMIT ?1 OFFSET ?2";
+             -- AUDIT-PAGE-ORDER-01: a tie on `created_at` (many entries land in one
+             -- millisecond during a bulk operation) has no guaranteed physical order,
+             -- so an OFFSET page can repeat one row and skip another. The id tiebreak
+             -- makes the page order total, the same fix as SALES-HISTORY-PAGE-ORDER-01.
+             FROM audit_log ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2";
 
 /// `Store::verify_audit_chain`: every hashed entry, in chain order.
 ///

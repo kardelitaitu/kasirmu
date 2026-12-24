@@ -473,7 +473,10 @@ impl Store<'_> {
         if let Some(d) = days {
             clause.push_str(&format!(" WHERE created_at >= date('now', '-{d} days')"));
         }
-        clause.push_str(" ORDER BY created_at DESC");
+        // SALES-HISTORY-PAGE-ORDER-01: the same total-order tiebreak the
+        // customer history uses; without it a bounded page over tied
+        // timestamps is not a partition of the result set.
+        clause.push_str(" ORDER BY created_at DESC, id DESC");
         if let Some(lim) = limit {
             let clamped = lim.clamp(1, 1000);
             clause.push_str(&format!(" LIMIT {clamped}"));
@@ -611,7 +614,13 @@ impl Store<'_> {
                     base_currency, base_total_minor, tender_rate_millionths,
                     tip_minor, service_charge_minor
              FROM sales WHERE customer_id = ?1
-             ORDER BY created_at DESC LIMIT ?2 OFFSET ?3",
+             -- SALES-HISTORY-PAGE-ORDER-01: `created_at DESC` alone is not a
+             -- total order. Bulk imports and seeded tenants write many sales in
+             -- the same millisecond, and SQLite may then return the tied rows
+             -- in any physical order, so a page boundary can hand back the same
+             -- sale twice and never show another. `id DESC` is the tiebreak that
+             -- makes the order total and every page stable.
+             ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3",
         )?;
         let rows = stmt.query_map(
             params![customer_id, bounded, offset],

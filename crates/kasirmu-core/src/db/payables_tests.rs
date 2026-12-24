@@ -374,7 +374,7 @@ fn create_payable_in_tx_joins_the_callers_transaction() {
 /// the same COR-29 failure the purchase-order receive path already fixed with
 /// `checked_add` (purchase_orders.rs:508).
 ///
-/// SUPERSEDED IN PART, 2026-10-05: payables.rs:250 now uses `checked_add`, so
+/// SUPERSEDED IN PART, 2026-10-05: payables.rs:269 now uses `checked_add`, so
 /// the production arithmetic no longer wraps and the refusal is a field-named
 /// Validation rather than a driver error from the constraint. The arithmetic half of
 /// this test still holds and is still worth pinning -- it shows the SCHEMA would stop a

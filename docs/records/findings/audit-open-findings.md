@@ -12630,6 +12630,38 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — a paginated read whose sort key ties is not a partition
+
+- **`SALES-HISTORY-PAGE-ORDER-01` — FIXED.** `list_sales_for_customer`
+  (`sales_crud.rs:593-620`) ordered `created_at DESC` and paged with
+  `LIMIT ?2 OFFSET ?3`. `created_at` is not unique: a bulk import, a seeded demo
+  tenant or a retried checkout writes several sales in the same millisecond, and
+  SQLite may return tied rows in any physical order. A page boundary crossing
+  that tie can then hand back the same sale on page 1 and page 2 while another
+  never appears — the customer's history silently skips rows.
+  **Reproduced:** three sales for one customer, one identical `created_at`, ids
+  forced to sort OPPOSITE to insertion order (`s-zzz`, `s-mmm`, `s-aaa`, with
+  `foreign_keys` off for the rename). Before the fix the page came back
+  `["s-aaa", "s-mmm", "s-zzz"]` — physical order — and the test failed on the
+  order assertion. After `ORDER BY created_at DESC, id DESC` it returns
+  `["s-zzz", "s-mmm", "s-aaa"]`.
+  The pin is `customer_history_pages_are_stable_when_created_at_ties`
+  (`sales_crud_tests.rs`): it walks BOTH pages and asserts (a) every sale appears
+  exactly once across them — the row-skipping this fixes — and (b) the order is
+  `id DESC`, which is what makes (a) hold when the tie is crossed.
+- **Same class, repaired in the same commit** (a tiebreak added to each, and the
+  one Red above covers the class):
+  `list_sales_with_history_cap_bounded` (`sales_crud.rs:476`, the bounded
+  history page), `list_audit_entries` (`audit.rs:93`, audit paging by
+  `created_at`), `list_customers` (`customers.rs:144`, paging by the non-unique
+  `name`), and `list_stock_movements` (`products_stock_adjust/movements.rs:44`,
+  movements written by one operation share a timestamp).
+- **Registered OPEN, same class, not repaired:** the custom-report export
+  paginator (`export/mod.rs:764`) appends `LIMIT {fetch} OFFSET {offset}` with NO
+  `ORDER BY` at all, so its pages are unordered by construction. A repair needs a
+  per-report sort key (the query is built over several report tables whose
+  natural key differs), so it wants its own round.
+
 ## 2026-12-24 — a zero-worth application refused the real discount at settlement
 
 - **`PROMO-ZERO-ROW-BLOCKS-CHECKOUT-01`** — **closed**. The apply door learned that a 0-worth
