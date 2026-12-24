@@ -66,6 +66,64 @@ pub struct PreviewPromotedTotalResult {
     pub discounts: Vec<PreviewPromotionDiscount>,
 }
 
+/// Apply the plugin's order validation and cart discount to a cart the way
+/// `complete_sale_scoped` does, on a cart that is NOT persisted.
+///
+/// PREVIEW-SKIPS-PLUGIN-DISCOUNT-01 / PREVIEW-SKIPS-ORDER-VALIDATION-01: both
+/// preview doors used to skip the plugin entirely — one built its cart from the
+/// stored cart and the other from raw lines — so each showed the undiscounted
+/// payable and previewed orders the checkout refuses. One function keeps the
+/// two doors in step with the checkout, and the queue is SNAPSHOTTED rather than
+/// drained: draining from a read-only door would leave the checkout nothing to
+/// apply.
+async fn apply_plugin_gates_to_cart(
+    ctx: &BridgeCtx<'_>,
+    session: &kasirmu_core::session::SessionContext,
+    cart: &mut kasirmu_core::Cart,
+) -> Result<(), BridgeError> {
+    let plugin_discount = {
+        let plugins = ctx.plugins.lock().await;
+        match *plugins {
+            Some(ref plugins) => {
+                let lines: Vec<kasirmu_lua::CartLineData> = cart
+                    .lines()
+                    .iter()
+                    .map(|cl| kasirmu_lua::CartLineData {
+                        sku: cl.sku.as_str().to_owned(),
+                        qty: cl.qty,
+                        unit_price_minor: cl.unit_price.minor_units,
+                        currency: String::from_utf8_lossy(&cl.unit_price.currency.0).into_owned(),
+                    })
+                    .collect();
+                // The checkout refuses an order the plugin's `validate_order`
+                // rejects; a preview of a sale that will be refused is a promise
+                // the checkout does not keep.
+                validate_plugin_order(
+                    plugins,
+                    &lines,
+                    cart.total().map(|m| m.minor_units).unwrap_or(0),
+                    &String::from_utf8_lossy(&cart.currency().0),
+                )?;
+                let hook = plugins
+                    .apply_discount(&lines)
+                    .map_err(|e| BridgeError::Internal(e.to_string()))?;
+                resolve_plugin_discount(hook, plugins.pending_discounts_snapshot())?
+            }
+            None => None,
+        }
+    };
+    if let Some((percent, label)) = plugin_discount {
+        // The checkout refuses to APPLY a plugin discount without SALES_DISCOUNT,
+        // so a preview that showed one to a caller lacking it would be predicting
+        // a sale the checkout will refuse.
+        ctx.require_session_permission(session, kasirmu_core::permissions::SALES_DISCOUNT)
+            .await?;
+        // SAFETY: `resolve_plugin_discount` validates 0..=100 on both doors.
+        cart.set_discount(foundation::Percentage::new(percent).unwrap(), Some(label));
+    }
+    Ok(())
+}
+
 /// Preview the promotion-reduced payable for a cart without mutating it.
 ///
 /// PROMO-3 checkout integration: the client needs the promoted total
@@ -101,54 +159,8 @@ pub async fn preview_promoted_total_scoped(
             .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?
     };
 
-    // ── Plugin cart discount (no DB lock held) ───────────────────
-    // PREVIEW-SKIPS-PLUGIN-DISCOUNT-01: `complete_sale_scoped` resolves the
-    // plugin's cart discount and applies it to the cart BEFORE pricing the sale.
-    // The preview used to skip the plugin entirely, so it showed the pre-discount
-    // payable and the checkout then charged a different number than the operator
-    // confirmed. The same resolver runs here; the queue is SNAPSHOTTED rather than
-    // drained, because draining from a read-only preview would leave the checkout
-    // with nothing to apply (and the customer with a silent discount).
-    let plugin_discount = {
-        let plugins = ctx.plugins.lock().await;
-        match *plugins {
-            Some(ref plugins) => {
-                let lines: Vec<kasirmu_lua::CartLineData> = cart
-                    .lines()
-                    .iter()
-                    .map(|cl| kasirmu_lua::CartLineData {
-                        sku: cl.sku.as_str().to_owned(),
-                        qty: cl.qty,
-                        unit_price_minor: cl.unit_price.minor_units,
-                        currency: String::from_utf8_lossy(&cl.unit_price.currency.0).into_owned(),
-                    })
-                    .collect();
-                // The checkout refuses an order the plugin's `validate_order`
-                // rejects; a preview of a sale that will be refused is a promise
-                // the checkout does not keep (PREVIEW-SKIPS-ORDER-VALIDATION-01).
-                validate_plugin_order(
-                    plugins,
-                    &lines,
-                    cart.total().map(|m| m.minor_units).unwrap_or(0),
-                    &String::from_utf8_lossy(&cart.currency().0),
-                )?;
-                let hook = plugins
-                    .apply_discount(&lines)
-                    .map_err(|e| BridgeError::Internal(e.to_string()))?;
-                resolve_plugin_discount(hook, plugins.pending_discounts_snapshot())?
-            }
-            None => None,
-        }
-    };
-    if let Some((percent, label)) = plugin_discount {
-        // The checkout refuses to APPLY a plugin discount without SALES_DISCOUNT,
-        // so a preview that showed one to a caller lacking it would be predicting
-        // a sale the checkout will refuse.
-        ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_DISCOUNT)
-            .await?;
-        // SAFETY: `resolve_plugin_discount` validates 0..=100 on both doors.
-        cart.set_discount(foundation::Percentage::new(percent).unwrap(), Some(label));
-    }
+    // Same plugin validation + cart discount the checkout applies.
+    apply_plugin_gates_to_cart(ctx, &session, &mut cart).await?;
 
     let mut sale = kasirmu_core::Sale::from_cart(&cart)
         .ok_or_else(|| BridgeError::Invalid("cart total overflowed i64".into()))?;
@@ -312,7 +324,12 @@ pub async fn preview_promoted_total_from_lines_scoped(
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
 
-    let cart = build_preview_cart(&args.lines, args.discount_percent)?;
+    let mut cart = build_preview_cart(&args.lines, args.discount_percent)?;
+    // Same plugin validation + cart discount the checkout applies — and the
+    // plugin's percent REPLACES the caller's `discount_percent` here exactly as
+    // `cart.set_discount` replaces it on the checkout's persisted cart.
+    apply_plugin_gates_to_cart(ctx, &session, &mut cart).await?;
+
     let mut sale = kasirmu_core::Sale::from_cart(&cart)
         .ok_or_else(|| BridgeError::Invalid("cart total overflowed i64".into()))?;
     // PREVIEW-OMITS-TIP-AND-SERVICE-01: the checkout door sets the charges and the tax
