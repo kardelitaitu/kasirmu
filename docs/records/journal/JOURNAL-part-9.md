@@ -9966,3 +9966,20 @@ already relies on.
 The pin walks the failure end to end: the forged transition still applies, the stored
 `updated_at` is not a century ahead, and a normal transition one second later still wins.
 Mutation `if false && remote > horizon` reproduces `got 9999-01-01T00:00:00.000Z`.
+
+## 189 — the accept loop had no ceiling
+
+`LAN-ACCEPT-LOOP-UNBOUNDED-01`: `listener.accept()` spawned a task per connection with
+no semaphore, so any host on the LAN could open sockets and never send a hello, growing
+this process's task table and memory until it died. The same audit's line cap (round 187)
+bounds how much ONE peer can make us allocate; this bounds how many peers there can be.
+
+`PeerSlots` wraps a semaphore of `MAX_CONCURRENT_PEERS` (64) and hands out an owned
+permit taken at accept. The permit lives inside the spawned task, so a peer that
+disconnects, panics or is dropped by the server releases its slot with the task — there
+is no path that leaks capacity. A peer arriving over the cap is refused with a warning
+naming the limit rather than silently dropped.
+
+The pin exercises the accounting primitive directly (two holds, third refused, release
+reuses). That is deliberately the part with the arithmetic in it; the wiring is one
+`let Some(slot) = ... else { continue }` at the accept site and reads as what it does.

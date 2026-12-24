@@ -97,10 +97,15 @@ A legacy cleartext hello is still accepted alongside noise-psk-v1
 (`crates/kasirmu-lan/src/peer.rs:202-221`), so one sniffed connection yields the PSK that
 enables the findings above.
 
-### `LAN-ACCEPT-LOOP-UNBOUNDED-01` — OPEN
+### `LAN-ACCEPT-LOOP-UNBOUNDED-01` — FIXED (`d8c82c0fb`)
 
 `crates/kasirmu-lan/src/lib.rs:434` spawns a task per connection with no semaphore or
 per-host cap.
+
+FIXED: `PeerSlots` (a semaphore, `MAX_CONCURRENT_PEERS = 64`) is held by each
+peer task and taken at accept; a peer beyond the cap is refused with a warning instead
+of spawning. Pin `the_accept_loop_hands_out_no_more_slots_than_the_cap`; mutation that
+returns a fresh one-slot semaphore per call fails with "a third peer must be refused".
 
 ### `LAN-BROADCAST-LAG-DROPS-EVENTS-01` — OPEN
 
