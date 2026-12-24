@@ -4,6 +4,7 @@ import { Button } from '@/components/Button';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useToast } from '@/components/Toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useOptionalCurrency } from '@/contexts/CurrencyContext';
 import { formatMoney, minorUnitExponent, parseMoneyInput, type Money } from '@/types/domain';
 import { joinPerCurrency, sumRowsByCurrency } from '@/utils/moneyByCurrency';
 import {
@@ -33,6 +34,12 @@ export default function KasbonSettlementModal({
   const { addToast } = useToast();
   const modalRef = useRef<HTMLDivElement>(null);
   useFocusTrap(modalRef, true, onClose);
+  // The code to name when there is no money row to take one from. Every POPULATED
+  // figure in this modal is per-currency (the pill joins one total per currency, and
+  // each row keeps its own); only the empty tab has nothing to read, and it used to
+  // invent a code -- 'IDR' -- so a USD store's customer with no receivables read
+  // 'Total Owed: Rp 0'. A zero still has a currency: the store's.
+  const storeCurrency = useOptionalCurrency()?.currency ?? 'IDR';
 
   const [receivables, setReceivables] = useState<Receivable[]>([]);
   const [loading, setLoading] = useState(true);
@@ -251,7 +258,7 @@ export default function KasbonSettlementModal({
               </Localized>
               <span className="kasbon-modal-total-val">
                 {owedPerCurrency.length === 0
-                  ? formatMoney({ minor_units: 0, currency: 'IDR' } as Money)
+                  ? formatMoney({ minor_units: 0, currency: storeCurrency } as Money)
                   : joinPerCurrency(owedPerCurrency, (minor, code) =>
                       formatMoney({ minor_units: minor, currency: code } as Money),
                     )}

@@ -11,6 +11,16 @@ import { formatMoney } from '@/types/domain';
 import * as receivablesApi from '@/api/receivables';
 import * as hardwareApi from '@/api/hardware';
 
+// The store's configured currency, as <CurrencyProvider> would publish it. A cashier
+// screen must never name a currency of its own: this module is read for the ONE case
+// where the screen has no money row to take a code from.
+const currencyState = vi.hoisted(() => ({ code: 'IDR' }));
+vi.mock('@/contexts/CurrencyContext', () => ({
+  useOptionalCurrency: () => ({ currency: currencyState.code, setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
+  useCurrency: () => ({ currency: currencyState.code, setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
+}));
+
+
 const dummyCustomer: CustomerDto = {
   id: 'cust-123',
   name: 'Ibu Siti',
@@ -62,6 +72,7 @@ const dummyReceivables: Receivable[] = [dummy1, dummy2];
 describe('KasbonSettlementModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    currencyState.code = 'IDR';
     vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue(dummyReceivables);
     vi.spyOn(receivablesApi, 'recordReceivablePaymentScoped').mockResolvedValue(dummy1);
     vi.spyOn(receivablesApi, 'writeOffReceivableScoped').mockResolvedValue(dummy2);
@@ -356,5 +367,34 @@ describe('KasbonSettlementModal', () => {
         }),
       );
     });
+  });
+
+  // ── An empty tab names the STORE's currency, not a hardcoded one ─────────
+  //
+  // The header's empty branch was `formatMoney({ minor_units: 0, currency: 'IDR' })`,
+  // so a USD store's customer with no open receivables read 'Total Owed: Rp 0' while
+  // every other branch of the same pill was per-currency (and the rows below it were
+  // priced in the store's money). A zero still has a currency, and it is the store's.
+  it('names the store currency on an empty total instead of a hardcoded rupiah', async () => {
+    currencyState.code = 'USD';
+    vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue([]);
+    const wrapped = withFluent(
+      <ToastProvider>
+        <KasbonSettlementModal
+          customer={dummyCustomer}
+          sessionToken="mock-token"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      customersFtl,
+    );
+    await renderInAct(wrapped);
+
+    const pill = document.querySelector('.kasbon-modal-total-val');
+    expect(pill, 'the total pill moved — re-point this test at it').not.toBeNull();
+    await waitFor(() => {
+      expect(pill?.textContent).toBe(formatMoney({ minor_units: 0, currency: 'USD' }));
+    });
+    expect(pill?.textContent).not.toContain(formatMoney({ minor_units: 0, currency: 'IDR' }));
   });
 });
