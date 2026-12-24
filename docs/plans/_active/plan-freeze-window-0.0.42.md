@@ -558,3 +558,12 @@ UTC. Both are recorded in `RECEIPT-DATE-UNRESOLVABLE-ZONE-SILENT-UTC-01`; the re
 **Window-close status: NOT met.** The one item that cannot be certified by component runs is the full
 `check.sh` at a quiet tree, and no quiet tree existed. Everything else in the table is green as of
 these rounds.
+
+**Round 158 addendum — the E2E acceptance item is met.** `cd ui && npm run e2e -- --build` on a UI
+tree with no uncommitted files: **612 passed / 48 skipped, exit 0, 17.7 min**, images rebuilt from the
+current sources (`--build`) rather than reused, and the run cleaned up its own stack. Prefixed by
+committing the three stale UI test edits the currency-door round had left dirty
+(`test(ui): finish the stale-token currency mock surface`), so the run was not measuring a half-applied
+change. This is the item round 154 recorded as "NOT met"; it is met now, on today's tree, and the only
+item still uncertified is the full `scripts/check.sh` at a quiet tree (other lanes were dirty again
+when this run started).
