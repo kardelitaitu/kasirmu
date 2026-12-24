@@ -8388,6 +8388,32 @@ making the door refuse turns `an_unlisted_iana_zone_resolves_as_utc_while_the_st
 
 ---
 
+## TABLE-SNAPSHOT-UNSTAMPED-OVERWRITES-LOCAL-01 — VERIFIED (fixed 2026-12-24)
+
+**Found by:** following the round-143 residual ("a `now`-derived value compared with a stored `now`")
+into the neighbouring applier — the same file, one function away.
+
+**Defect:** `apply_discovered_tables_on` (`crates/kasirmu-core/src/db/tables.rs`) substituted `now` for
+an empty `updated_at` and then compared it with the local row's stamp, so an UNSTAMPED LAN peer
+snapshot beat every local edit in existence. The test file's own doc comment claimed the opposite
+("a snapshot with an empty `updated_at` is treated as 'now', so it cannot beat a stamped local row") —
+the comment described the intent and the code did the reverse, which is why the claim had never failed.
+
+**Measured:** a local `t1` created at T, then `apply_discovered_tables` with `updated_at: ""` and a
+different name → `applied=1`, stored name `"Unstamped wins"`, `updated_at` rewritten to `now`.
+
+**Fix (`3a4f64b40`):** a `stamped` flag; an unstamped row may INSERT a table the store has never seen
+(that is the discovery case that matters) and may never UPDATE an existing one. Pin
+`an_unstamped_snapshot_creates_but_never_overwrites` AGES the local row by 60 s first — without that,
+"now" can tie the local stamp in the same millisecond and the test would pass with the guard removed
+(measured: the first version was vacuous, sabotage-green). With the aging, the sabotage reddens at
+`tables_tests.rs:788`. The stale doc comment was corrected.
+
+**Residual:** `apply_discovered_tables` has exactly one caller (`apps/mobile-tauri/src/setup_lan.rs:318`),
+so the LAN discovery path is the whole surface. The snapshot appliers that copy a server stamp verbatim
+(`tables.rs:477`, `sync_pull` tax rates) are correct: a tie there means "first stamp wins", which is the
+documented intent, and they never synthesize `now`.
+
 ## TABLE-FUTURE-STAMP-CLAMP-TIES-STORED-MILLISECOND-01 — VERIFIED (fixed 2026-12-24)
 
 **Found by:** a nextest `flaky` — the same test failed twice and passed on a retry inside a
