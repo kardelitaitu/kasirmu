@@ -13634,3 +13634,4 @@ provable on CI (it parses the real registration list), which is where the number
 **Test counts:** analyticsTopItemsRanking 2 (red first: `one ranking per currency: expected 1 to be 2`, `expected 'Kopi Susu' to contain 'Kopi Susu (IDR)'`), 5 with the two existing top-items currency suites, themeTokenCompliance 53, full UI suite re-run for the CSS and the card.
 
 **Remaining risks / follow-ups:** the sales report still inherits the backend's cross-currency order (recorded; needs a layout decision), and an expanded multi-currency card is taller by one list per currency.
+**Commits (named):** 4b651603e fix(analytics) 'rank each currency on its own top-items list' (3 files, +109/-4) · 7a2ad4c8c style(ui) 'drop a CSS fallback that can never render' (MultiStoreDashboardScreen.css) · 2c415cb56 docs(findings) this record.
