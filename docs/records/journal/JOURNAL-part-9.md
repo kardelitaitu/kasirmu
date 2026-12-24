@@ -12341,7 +12341,7 @@ produce it both still hold. Number 209–210 are the file's own campaign entries
 
 **Test counts:** `KasbonSettlementModal` 9, `InventoryReportScreen` 23, `zeroMoneyCurrencyLiteral` 3 → 571 across the six-suite neighbour sweep (SalesReportScreen 53, EodReportScreen, CustomersScreen, noMinorUnitsInUxCompliance). eslint exit 0 on all five touched files; `verify-scoped-reads.py` clean for desktop (19 sites); typecheck clean except a foreign untracked `PaymentModalTenderParseCurrency.test.tsx` (TS6133, another lane).
 
-**Remaining risks / follow-ups:** The inventory print is still a sales-receipt wrapper, so its `SUBTOTAL:`/`TOTAL:` zero lines stay on the paper (arithmetically consistent, semantically wrong) until a non-receipt print shape exists. The kasbon settlement SLIP prints the receivable row's own currencies while the modal summary is per-currency — consistent, but worth a look if a mixed-currency repayment ever prints. Red evidence kept: `expected '$ 0,00' to be 'Rp 0'` (well: `Expected: "$ 0,00" / Received: "Rp 0"`) and `expected 'USD' to be 'IDR'`.
+**Remaining risks / follow-ups:** The inventory print is still a sales-receipt wrapper, so its `SUBTOTAL:`/`TOTAL:` zero lines stay on the paper (arithmetically consistent, semantically wrong) until a non-receipt print shape exists. The kasbon settlement SLIP prints the receivable row's own currencies while the modal summary is per-currency — consistent, but worth a look if a mixed-currency repayment ever prints. Red evidence kept verbatim: `Expected: "$ 0,00" / Received: "Rp 0"` and `expected 'USD' to be 'IDR'`.
 
 ## Round 197 — the unreadable-amount verdict was taken in the wrong currency (2026-12-24)
 
