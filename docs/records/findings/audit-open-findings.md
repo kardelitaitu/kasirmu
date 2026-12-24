@@ -14121,7 +14121,7 @@ phase-2 write-failure path re-queues without loss.
 
 ## `QRIS-AMOUNT-FRACTION-TRUNCATED-01`
 
-- **Found:** 2026-12-24, payment/QRIS audit (subagent). **Status:** FIXED (`c33c70a41`).
+- **Found:** 2026-12-24, payment/QRIS audit (subagent). **Status:** FIXED (`eaaf960d6`).
 - **Defect:** `parse_amount` cut the string at the dot and parsed the integer part, so
   `"50000.99"` parsed as `50000` and `"5.1"` as `5` — its own doc said the fraction "must be
   .00". `builder.amount` only checks parseability, so `540850000.99` was written into tag 54
