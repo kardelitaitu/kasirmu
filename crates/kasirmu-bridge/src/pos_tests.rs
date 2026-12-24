@@ -3775,7 +3775,7 @@ async fn preview_refuses_an_order_the_plugin_validation_rejects() {
         &ctx,
         "plugin-tok",
         AddLineArgs {
-            cart_id: started.cart_id.clone(),
+            cart_id: started.cart_id,
             sku: Sku::new("PLUGIN-COFFEE"),
             qty: 1,
             unit_price_minor: 1000,
@@ -3803,5 +3803,73 @@ async fn preview_refuses_an_order_the_plugin_validation_rejects() {
     assert!(
         err.to_string().contains("no alcohol before 10:00"),
         "the preview must repeat the plugin's own refusal, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn lines_preview_charges_the_plugin_discount_and_honours_validation() {
+    // PREVIEW-SKIPS-PLUGIN-DISCOUNT-01 / PREVIEW-SKIPS-ORDER-VALIDATION-01, the
+    // from-lines twin: `preview_promoted_total_from_lines_scoped` is what the
+    // sales screen calls (ui/src/api/sales.ts:372) before the cart exists, and it
+    // built its in-memory cart without consulting the plugin at all — so it
+    // showed the undiscounted payable, and previewed orders the checkout refuses.
+    let dir = plugin_dir(
+        "lines-preview-plugin",
+        "function validate_order(lines, total_minor, currency)\n    if total_minor > 900 then\n        return {\"basket over the house limit\"}\n    end\n    return {}\nend\n\nfunction apply_discount(lines, total_minor, currency)\n    return { percent = 10, label = \"House rule\" }\nend\n",
+        &["cart:read"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-lines-preview",
+        "user-plugin-lines-preview",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+
+    let line = |unit_price_minor: i64| PreviewLineArgs {
+        sku: "PLUGIN-COFFEE".into(),
+        qty: 1,
+        unit_price_minor,
+        unit_price_currency: "USD".into(),
+    };
+
+    // 800 is under the plugin's 900 limit: the preview must price it with the 10%.
+    let preview = preview_promoted_total_from_lines_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalFromLinesArgs {
+            lines: vec![line(800)],
+            discount_percent: 0,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect("800 is under the plugin's limit");
+    assert_eq!(
+        preview.total_minor, 720,
+        "the plugin's 10% cart discount is what the checkout will charge"
+    );
+
+    // 1000 trips the plugin's own limit: the checkout refuses it, so must the preview.
+    let err = preview_promoted_total_from_lines_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalFromLinesArgs {
+            lines: vec![line(1000)],
+            discount_percent: 0,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("the checkout refuses a 1000 basket, so the preview must too");
+    assert!(
+        err.to_string().contains("basket over the house limit"),
+        "the preview must repeat the plugin's refusal, got: {err}"
     );
 }
