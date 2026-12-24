@@ -21,6 +21,7 @@
     "check:seo": "node --experimental-strip-types scripts/check-seo.mjs",
     "check:seo:self-test": "node --experimental-strip-types scripts/check-seo.mjs --self-test",
     "check:sizes": "node scripts/check-file-sizes.mjs",
+    "check:budgets": "node scripts/check-budgets.mjs",
     "astro": "astro",
     "deploy": "bash ../scripts/release/wrangler-deploy.sh",
     "preview": "astro preview",
