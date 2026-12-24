@@ -10820,3 +10820,37 @@ so those are mechanical and are recorded in the register entry. `AuditLogScreen.
 stamp filenames only. Also worth noting for the next unit: both remaining screens would
 need `useStoreTimezone` threaded in, which is a slightly larger change than this one was.
 
+## 2026-12-24 — job: two report exports dated themselves by the UTC day, and one contradicted its own window
+
+**Problem:** `PRINTED-REPORT-DATE-UTC-01`. The two remaining follow-ups from
+round 54's EOD finding, both `new Date().toISOString().slice(0, 10)`:
+`SalesReportScreen.tsx:326` stamped the printed sales sheet's `date` line, while the
+window in that sheet's body was already store-anchored by R36-06 — so a `+07:00` store
+printing at 06:00 local put `2026-12-18` above rows it claimed covered the 19th.
+`InventoryReportScreen.tsx:109,114` stamped the CSV filename and the printed report's
+date, and that screen had no store anchor at all: the same store's morning stock take was
+filed as `inventory-report-2026-12-18.csv` while the dashboard and EOD exports beside it
+already used the store's day.
+
+**Solution:** SalesReportScreen now uses `const printedAt = isoToday(storeTz);` — the
+same expression as its window, so body and date line cannot diverge. InventoryReportScreen
+pulls `useStoreTimezone(sessionToken)` and routes both stamps through `isoToday(storeTz)`;
+neither screen calls `get_primary_location_scoped` directly, so the scoped-reads gate still
+grades both shells clean. Registered the inventory suite in `check-tz-invariance.py` so the
+literal store-day assertions are replayed under five host zones.
+
+**Commits:** 520720314 — `fix(reports): stamp printed and exported report dates with the
+store's day` (2 screens, 2 test files, the tz gate; +120/-3).
+
+**Test counts:** three new cases, all red first (inventory failures printed the UTC day
+`2026-12-24` where the store's day was `2026-12-23`), 119 passed across the three report
+suites after; 356 in the neighbouring suites; `check-tz-invariance.py` 471 passed
+identically under five zones; typecheck, eslint, and `verify-scoped-reads.py` (desktop and
+tablet) clean.
+
+**Remaining risks / follow-ups:** `AuditLogScreen.tsx:305,352` still stamp CSV filenames
+from the UTC day, which is cosmetic because the rows carry their own timestamps. The
+register entry for EOD-REPORT-DAY-THREE-CALENDARS-01 keeps its now-historical follow-up
+paragraph; this entry discharges it. The tablet debt panel's redundant "View Vendor Bills"
+button and the paren-balance-only CSS walker remain open from round 2.
+

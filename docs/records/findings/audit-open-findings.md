@@ -14693,3 +14693,60 @@ report sheet). Each needs the store zone threaded the way the EOD screen already
 the helpers now exist, so those are mechanical. `AuditLogScreen.tsx:305,352` stamp CSV
 FILENAMES only, which is cosmetic by comparison.
 
+## PRINTED-REPORT-DATE-UTC-01 — the printed sales sheet and the inventory export dated themselves by the UTC day (FIXED 2026-12-24 round 55, UI lane)
+
+**Defect.** Two report surfaces stamped the day they were produced from the UTC
+calendar, while the numbers beside them were anchored to the STORE's day (REP-03).
+Both used `new Date().toISOString().slice(0, 10)`, and both are the two places a
+document gets filed by:
+
+- **Printed sales report** — `ui/src/features/reports/SalesReportScreen.tsx:326`
+  (`const printedAt = new Date().toISOString().slice(0, 10)`) fed the `date` line of
+  every printed sheet. The window in the sheet's body had already been anchored to
+  the store by R36-06 (`isoToday(storeTz)` / `isoDaysAgo(30, storeTz)` at
+  `:133-142`), so the sheet contradicted itself: a `+07:00` store printing at 06:00
+  local on 2026-12-19 printed `2026-12-18` above a window that said it covered up to
+  the 19th. Measured red in the new test as `expected '2026-12-24' to be '2026-12-23'`
+  for a `-10:00` store — the printed date was the UTC day in every zone.
+- **Inventory export** — `ui/src/features/reports/InventoryReportScreen.tsx:109`
+  (CSV filename) and `:114` (the printed report's `date`). This screen had no store
+  anchor at all: same `+07:00` store, a stock take exported at 06:00 local was filed as
+  `inventory-report-2026-12-18.csv` and printed with 2026-12-18 as its date, while the
+  dashboard and end-of-day exports beside it were already store-anchored.
+
+Both are the same failure the EOD screen had (EOD-REPORT-DAY-THREE-CALENDARS-01): the
+date line of a document is how a merchant files it, and it named a day the document's
+own contents did not belong to.
+
+**Fix.** SalesReportScreen reuses the anchor it already had:
+`const printedAt = isoToday(storeTz);` — the exact expression its window uses, so the
+two halves of the sheet cannot diverge again. InventoryReportScreen gained
+`const storeTz = useStoreTimezone(sessionToken);` (the REP-03 hook, in-flight deduped
+against the analytics tiles) and stamps both sites with `isoToday(storeTz)`. Neither
+calls `get_primary_location_scoped` directly, so `verify-scoped-reads.py` still grades
+both shells clean.
+
+**Tests.** `stamps the printed sheet with the STORE day its window is anchored to` in
+`ui/src/__tests__/SalesReportScreen.test.tsx` asserts the printed `date` equals the
+End-date input the body prints against, using `discriminatingStoreZone()` +
+`assertCaseDiscriminates()` (so the case cannot go vacuous for part of the day).
+`stamps the CSV filename with the STORE day, not the UTC day` and `prints the STORE day
+on the report, not the UTC day` in `ui/src/__tests__/InventoryReportScreen.test.tsx`
+read the anchor's `download` attribute and the print payload's `date`; each also asserts
+`getPrimaryLocationScoped` was actually called, so a rejected profile read (UTC fallback)
+cannot satisfy the literal by coincidence. All three red first — the two inventory
+failures printed `inventory-report-2026-12-24.csv` / `2026-12-24` where the store's day
+was `2026-12-23` — and all pass after. Registered
+`src/__tests__/InventoryReportScreen.test.tsx` in
+`scripts/checks/check-tz-invariance.py` (14 files now), which reports 471 passed
+identically under five host zones. `npm run typecheck` clean, eslint clean,
+`verify-scoped-reads.py` clean for desktop and for tablet, and the neighbouring
+suites (`csv`, `screenExtraction`, `focusVisibleCompliance`,
+`popupBackgroundCompliance`, `salesReportPrintSheets`) 356 passed. Commit 520720314.
+
+**Follow-ups.** The follow-up paragraph in EOD-REPORT-DAY-THREE-CALENDARS-01 is now
+DISCHARGED for both screens it named; what remains of it is `AuditLogScreen.tsx:305,352`,
+which stamp CSV filenames only (cosmetic — the audit export's rows carry their own
+timestamps). Still open from round 2: the tablet debt panel's redundant "View Vendor
+Bills" button, and the CSS walker still checks paren balance only.
+
