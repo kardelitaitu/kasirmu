@@ -12002,3 +12002,22 @@ rows (needs the breakdown on `HeldCartFull`, RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT
 addendum). Merging two tabs keeps only the destination's percent configuration
 (TableManagementScreen.handleConfirmMergeTable), so a source tab that prices differently
 loses its discount or service charge silently — recorded as the next candidate, not fixed.
+
+## Round 198 — the parked bill now carries its charges, and the pattern behind it (2026-12-24)
+
+**Verified.** `ef6f14411 fix(sales): park an open bill with the charges it was quoting` passes an
+independent read and re-run: `PaymentModalSaleFlow.test.tsx` + `usePosHeldCarts.test.tsx` → **101
+passed, 2 files**, and the fix is structural rather than cosmetic — `PaymentModal`'s open-bill payload
+now serialises `tipPercent`, `serviceChargeEnabled` and `serviceChargePercent`, which are exactly the
+three keys `usePosHeldCarts.ts:512-517` reads back, matching what `PosScreen.tsx:1519-1541` already
+wrote.
+
+**The pattern, stated once.** A tab has two write paths (the screen's hold and the payment screen's
+open-bill) and one read path (resume). The amounts cannot be replayed — resume recomputes from the
+percents — so every writer must carry the same percent keys or a tab silently re-prices itself on
+resume. This is the same class as round 166's publish-without-await: a second door to an existing
+behaviour, not a new feature, and the door had simply not been walked.
+
+**Note on the register.** `c8421ab6e` records the sibling parked-tab finding (the tab that forgot its
+service charge) in the register; this entry only confirms the fix landed and the two test files are
+green at HEAD.
