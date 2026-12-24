@@ -13260,3 +13260,15 @@ certificate therefore needs one quiet tree, not more repairs — with this round
 **Test counts:** 5 hook cases, 31 across the three widget/hook suites, 37 with the dashboard and timezone suites; both widget cases red first (`expected 2, got 1`); `tsc`/eslint/scoped-reads/copy gate clean.
 
 **Remaining risks / follow-ups:** the period-labelled tiles (31 d / 14 d / heatmap) still hold a one-day-old window after midnight; a store timezone that arrives after mount with the day already crossed is not re-asked.
+
+## 2026-12-24 — job: the receipt HUD that answered in a different language than its own selector
+
+**Problem:** the restaurant receipts screen showed the chosen paper width twice — a localized selector and a HUD whose label was its own English literal. On an Indonesian build the operator chose 58 mm (Ringkas) and read 58 mm Roll immediately above it; the wording also disagreed with the keyed copy the app already had. The existing test asserted the literals, so the defect read as intended behaviour.
+
+**Solution:** the HUD now resolves the same two Fluent ids the selector uses, so one fact has one message. Tests target the HUD by class (the texts now match by design) and a new Indonesian case pins Ringkas/Standar.
+
+**Commits:** 0c379785d fix(restaurant).
+
+**Test counts:** 53 in RestaurantReceiptsScreen.test.tsx, two red first (expected '80 mm Roll' to be ...); bundle parity 0 missing; copy gate 48/48; tsc/eslint/scoped-reads clean.
+
+**Remaining risks / follow-ups:** literals selected by a ternary inside JSX are still invisible to the copy gate; a census is needed before a walker for that shape can be added without false positives.
