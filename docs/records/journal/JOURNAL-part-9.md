@@ -9548,12 +9548,12 @@ Getting here cost six repairs, and only one of them was a defect in my area:
 
 * `scripts/ipc-parity-allowlist.json` twice — the dev-mock lane's new handlers made 1 then 10
   `dev_mock` entries stale ("the mock can now answer it"). Removed those rows, parity OK both times
-  (`a8a3b21e…`, `f0d2…`).
+  (`65a8a61ec`, `40ef672fb`).
 * `docs/operations/runbook.md` — the CLI backup split moved `run_restore` to `:258` and its CLI-4
-  comment to `:241-247`; both citations retargeted, `check-cite-lines` 0 DRIFTED (`6d35e3aa…`).
+  comment to `:241-247`; both citations retargeted, `check-cite-lines` 0 DRIFTED (`575391589`).
 * `crates/kasirmu-cli/src/commands_tests.rs` — a lane COMMITTED an over-long CSV assert that was
   fmt-red at HEAD; reflowed the single file (not `cargo fmt --all`, which would rewrite other
-  lanes' dirty files) (`…`).
+  lanes' dirty files) (`e4ceed907`).
 * `crates/kasirmu-bridge/src/pos_tests.rs` — one more `started.cart_id.clone()` after the same
   lane's next save, removed.
 * `ui/…/crm.ts` and `pos_tests.rs` buffered saves forced two waits of ~5 min each before a run
