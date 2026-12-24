@@ -588,3 +588,23 @@ fn test_recipe_bottleneck_stock_and_automated_86() {
     assert_eq!(burger.stock_qty, Some(0));
     assert!(!burger.is_in_stock());
 }
+
+#[test]
+fn a_recipe_read_fault_is_not_reported_as_a_missing_product() {
+    // Same class, second door (LOYALTY-READ-FAULT-AS-NOTFOUND-01): `set_recipe`
+    // probed the parent product with `.unwrap_or(false)`, so a read failure was
+    // reported as `NotFound { entity: "product" }` — and the caller's next move
+    // after "product missing" is to create it, which is exactly the wrong
+    // response to a broken store.
+    let conn = fresh();
+    seed_products(&conn);
+    let store = Store::new(&conn);
+    conn.execute_batch("ALTER TABLE products RENAME TO products_moved;")
+        .unwrap();
+
+    match store.set_recipe("burger", &[]) {
+        Err(CoreError::Db(_)) => {}
+        Err(other) => panic!("a read fault must stay a storage error, got {other:?}"),
+        Ok(items) => panic!("a read fault must not succeed: {items:?}"),
+    }
+}

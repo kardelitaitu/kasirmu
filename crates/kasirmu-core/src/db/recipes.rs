@@ -10,6 +10,7 @@ next: none | perf: N/A
 //! raw ingredients to deduct from inventory rather than (or in addition
 //! to) deducting the composite item's own stock level.
 
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 
 use crate::error::CoreError;
@@ -101,12 +102,17 @@ impl Store<'_> {
         let tx = self.conn.unchecked_transaction()?;
 
         // 1. Verify parent product exists
+        // LOYALTY-READ-FAULT-AS-NOTFOUND-01, second door: a read failure here
+        // became `NotFound { entity: "product" }`, and the caller's next move
+        // after "product missing" is to CREATE it — the worst possible response
+        // to a broken store. Only `QueryReturnedNoRows` means absence.
         let parent_exists: bool = tx
             .query_row(
                 "SELECT 1 FROM products WHERE id = ?1",
                 params![parent_product_id],
                 |_| Ok(true),
             )
+            .optional()?
             .unwrap_or(false);
 
         if !parent_exists {

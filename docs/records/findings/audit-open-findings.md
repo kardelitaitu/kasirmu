@@ -16,6 +16,16 @@
 
 ---
 
+## `LOYALTY-READ-FAULT-AS-NOTFOUND-01` — CLOSED round 231 (2026-12-24)
+- Two probes turned a STORAGE fault into "the row is gone": `.unwrap_or(false)` on the raw `query_row` result.
+  - `Store::update_tier` (`crates/kasirmu-core/src/db/loyalty/tier.rs`) — a missing table, renamed column or corrupt file reported `NotFound { entity: "loyalty_tier" }`.
+  - `Store::set_recipe` (`crates/kasirmu-core/src/db/recipes.rs`) — the parent-product probe reported `NotFound { entity: "product" }`.
+- Why it matters more than the message: `NotFound` is `CoreErrorKind::NotFound` on the wire, and the sanctioned response to "missing" is CREATE. A client that re-creates what a broken store could not read hides the breakage behind a successful-looking repair — and the recipe door's caller creates a PRODUCT.
+- Red: `a_tier_read_fault_is_not_reported_as_a_missing_tier` (rename `loyalty_tiers`) failed with `got NotFound { entity: "loyalty_tier", id: "tier-bronze" }`; `a_recipe_read_fault_is_not_reported_as_a_missing_product` (rename `products`) failed with `got NotFound { entity: "product", id: "burger" }`.
+- Fix: `.optional()?` then `.unwrap_or(false)` on both — only `QueryReturnedNoRows` means absence. That is the line `db/loyalty.rs:136` and `:697` already drew, so this was one module failing its own rule twice.
+- Proof: 55 `db::loyalty` tests, 27 `db::recipes` tests green.
+- Swept but left alone, with reasons: `cart.rs:158` (`unwrap_or(false)` on a location-lock probe, documented fail-CLOSED — it denies the mutation), `sales.rs:549` (`sqlite_master` probe; absent table is a legitimate "empty report", though a read failure there still degrades to an empty EOD collection list — recorded as a narrower residue), `provisioning.rs:647` and `receipt_formats.rs:479` (not row-existence probes).
+
 ## `BUNDLE-UNIQUE-MISLABELED-NOTFOUND-01` — CLOSED round 230 (2026-12-24)
 - `map_sku_constraint` (`crates/kasirmu-core/src/db/product_bundles.rs:111`) answered EVERY `ErrorCode::ConstraintViolation` with `NotFound { entity: "product", id: sku }`. The two facts it conflated are different: a FOREIGN KEY failure on `bundle_items.sku`/`product_bundles.bundle_sku` really does mean "no such product", but a UNIQUE failure on `product_bundles.bundle_sku` means the bundle sku is TAKEN and both rows exist.
 - Impact: `NotFound` maps to `CoreErrorKind::NotFound` on the wire, so re-using a bundle SKU told the client the product was missing — a picker drops the row / a UI shows "not found" for a conflict the operator can fix by choosing another name. The round-229 triage had already flagged this precedent as the one not to copy; this closes it at the source.
