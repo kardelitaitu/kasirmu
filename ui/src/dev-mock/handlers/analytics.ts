@@ -65,6 +65,22 @@ function mockRevenue(i: number): number {
   return 2_500_000 + ((i * 7919) % 4_500_000);
 }
 
+// REP-04 revenue columns every revenue row carries (ui/src/api/reports.ts:4-60):
+// the base stubs returned only date/total/sale_count, which left every chart
+// reading cogs/gross/margin/net as undefined. Derived from the day's total —
+// cogs ~40%, refunds ~2% on every third day, net = total - refund.
+function mockRevenueCosts(totalMinor: number, i: number) {
+  const cogsMinor = Math.round(totalMinor * 0.4);
+  const grossProfitMinor = totalMinor - cogsMinor;
+  return {
+    cogs_minor: cogsMinor,
+    gross_profit_minor: grossProfitMinor,
+    gross_margin_percent: totalMinor > 0 ? (grossProfitMinor / totalMinor) * 100 : 0,
+    refund_minor: i % 3 === 2 ? Math.round(totalMinor * 0.02) : 0,
+    net_revenue_minor: totalMinor - (i % 3 === 2 ? Math.round(totalMinor * 0.02) : 0),
+  };
+}
+
 // ── User preferences (stateful mock) ─────────────────────────────
 
 export const analyticsHandlers: Record<string, MockHandler> = {
@@ -111,12 +127,16 @@ export const analyticsHandlers: Record<string, MockHandler> = {
   'get_daily_revenue': (args) => {
     const { startDate, endDate } = (args ?? {}) as { startDate?: string; endDate?: string };
     const days = isoDays(startDate ?? '2026-01-01', endDate ?? '2026-01-07');
-    return days.map((date, i) => ({
-      date,
-      total_minor: mockRevenue(i),
-      currency: 'IDR',
-      sale_count: 6 + (i % 12),
-    }));
+    return days.map((date, i) => {
+      const totalMinor = mockRevenue(i);
+      return {
+        date,
+        total_minor: totalMinor,
+        currency: 'IDR',
+        sale_count: 6 + (i % 12),
+        ...mockRevenueCosts(totalMinor, i),
+      };
+    });
   },
   'get_weekly_revenue': (args) => {
     const { startDate, endDate } = (args ?? {}) as { startDate?: string; endDate?: string };
@@ -138,7 +158,11 @@ export const analyticsHandlers: Record<string, MockHandler> = {
         weeks.set(key, { week_start: key, total_minor: total, sale_count: 1 });
       }
     });
-    return [...weeks.values()].map((w) => ({ ...w, currency: 'IDR' }));
+    return [...weeks.values()].map((w, i) => ({
+      ...w,
+      currency: 'IDR',
+      ...mockRevenueCosts(w.total_minor, i),
+    }));
   },
   'get_monthly_revenue': (args) => {
     const { startDate, endDate } = (args ?? {}) as { startDate?: string; endDate?: string };
@@ -155,7 +179,11 @@ export const analyticsHandlers: Record<string, MockHandler> = {
         months.set(key, { month: key, total_minor: total, sale_count: 1 });
       }
     });
-    return [...months.values()].map((m) => ({ ...m, currency: 'IDR' }));
+    return [...months.values()].map((m, i) => ({
+      ...m,
+      currency: 'IDR',
+      ...mockRevenueCosts(m.total_minor, i),
+    }));
   },
   'get_top_products': (args) => {
     const { orderBy } = (args ?? {}) as { orderBy?: 'revenue' | 'profit' };
@@ -476,4 +504,8 @@ export const analyticsHandlers: Record<string, MockHandler> = {
     { name: 'Avocado Toast', qty: 4 },
     { name: 'Smoothie', qty: 3 },
   ],
+  // Round 19 — explicit scoped twins of the revenue bases above (REP-04 rows).
+  'get_daily_revenue_scoped': (args) => analyticsHandlers['get_daily_revenue']!(args),
+  'get_weekly_revenue_scoped': (args) => analyticsHandlers['get_weekly_revenue']!(args),
+  'get_monthly_revenue_scoped': (args) => analyticsHandlers['get_monthly_revenue']!(args),
 };
