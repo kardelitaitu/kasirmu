@@ -17,6 +17,14 @@ vi.mock('@/api/sales', () => ({
   exportSalesByHourScoped: (...args: unknown[]) => mockExportSalesByHour(...args),
 }));
 
+// The tile turns its day over at the STORE's midnight, and the store's zone comes from
+// `get_primary_location_scoped` — whose dev-mock answer is `+07:00` (mockSeedData.ts:158).
+// Pin it here: with the zone still null at mount the hook seeds a UTC day and the fetch
+// then moves it, so the refetch could fire for a ZONE CHANGE instead of the midnight the
+// test is about. '+07:00' also means the boundary is 17:00:00Z, not 00:00:00Z.
+const STORE_TZ = '+07:00';
+vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => STORE_TZ }));
+
 // ── access ─────────────────────────────────────────────────────────
 // The tile no longer decides its own access; what its own suite pins is the
 // DECLARATION that arms the host gate. Delete `requiredPermission` from the
@@ -128,7 +136,11 @@ describe('SalesByHourWidget', () => {
   // must ask again rather than keep yesterday's bars under today's chart.
   it('refetches when the store day turns over', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.setSystemTime(new Date('2026-07-07T23:59:50Z'));
+    // 23:59:50 in the store's zone (+07:00) — ten seconds before ITS midnight. Written as
+    // the UTC instant, 16:59:50Z, because that is what the fake clock takes: using 23:59:50Z
+    // here would be 06:59 the NEXT store day, ten hours from the boundary, and the only
+    // refetch the widget could make would be the zone change at mount.
+    vi.setSystemTime(new Date('2026-07-07T16:59:50Z'));
     try {
       mockExportSalesByHour.mockResolvedValue([createRow({ hour: 9, total_minor: 1000, sale_count: 1 })]);
       renderWithFluentSync(<SalesByHourWidget />, salesFtl);
