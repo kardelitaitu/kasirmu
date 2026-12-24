@@ -70,7 +70,18 @@ export default function GiftCardsScreen() {
   // on a screen whose whole purpose is showing balances the store owes customers.
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  // GIFT-CARD-SEARCH-ANSWER-RACE-01. The search box starts one read per change, so
+  // several are in flight at once and they settle in whatever order the network
+  // delivers them — the handler had no idea which query it was answering. A late
+  // answer for an abandoned query overwrote the newer list with another search's
+  // cards (wrong stored-value balance on screen), and a late FAILURE for one raised
+  // 'Failed to load gift cards' over rows that had loaded fine. Only the newest read
+  // may speak: the sequence travels with the await and is compared before any state
+  // is written. Same shape as the live-flag guards in usePosShifts/useStoreTimezone.
+  const loadSeqRef = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
@@ -78,14 +89,18 @@ export default function GiftCardsScreen() {
       if (search.trim()) filter.search = search.trim();
       if (statusFilter) filter.status = statusFilter;
       const result = await listGiftCards(sessionToken, filter);
+      if (seq !== loadSeqRef.current) return;
       setCards(asArray<typeof result[number]>(result));
     } catch {
+      if (seq !== loadSeqRef.current) return;
       addToast({ message: requiredLocalized(l10n, 'gift-cards-error-load'), type: 'error' });
       // Keep the cards already on screen: a failed refresh must not delete the
       // balances the operator was reading.
       setLoadError(requiredLocalized(l10n, 'gift-cards-error-load'));
     } finally {
-      setLoading(false);
+      // The skeleton is the newest read's to clear; an abandoned read ending must not
+      // hide the spinner a later read is still owed.
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [search, statusFilter, addToast, l10n, sessionToken]);
 
