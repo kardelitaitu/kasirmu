@@ -20,6 +20,172 @@
 import type { MockHandler } from '../core/mockDispatcher';
 import { MOCK_INVENTORY_LOCATIONS } from '../core/mockSeedData';
 
+interface MockStockCount {
+  id: string;
+  count_number: string;
+  status: 'draft' | 'in_progress' | 'completed' | 'cancelled';
+  count_type: 'full' | 'cyclic' | 'spot';
+  notes: string;
+  counted_by: string | null;
+  created_at: string;
+  completed_at: string | null;
+  updated_at: string;
+}
+
+interface MockCountLine {
+  id: string;
+  count_id: string;
+  sku: string;
+  product_name: string;
+  expected_qty: number;
+  counted_qty: number | null;
+  difference: number;
+  notes: string;
+}
+
+interface MockStockAdjustment {
+  id: string;
+  count_id: string | null;
+  sku: string;
+  product_name: string;
+  previous_qty: number;
+  adjusted_qty: number;
+  reason: string;
+  created_by: string | null;
+  created_at: string;
+}
+
+const mockStockCounts: MockStockCount[] = [];
+let mockCountLines: MockCountLine[] = [];
+const mockStockAdjustments: MockStockAdjustment[] = [
+  {
+    id: 'adj-1',
+    count_id: null,
+    sku: 'CPU-R7-7800X3D',
+    product_name: 'AMD Ryzen 7 7800X3D',
+    previous_qty: 3,
+    adjusted_qty: 8,
+    reason: 'restock',
+    created_by: null,
+    created_at: new Date().toISOString(),
+  },
+];
+
+let mockCountSeq = 1;
+
+const mockNow = () => new Date().toISOString();
+
+function mockEditableCount(countId: string | undefined): MockStockCount {
+  const count = mockStockCounts.find((c) => c.id === countId);
+  if (!count) throw new Error('stock count not found');
+  if (count.status !== 'draft' && count.status !== 'in_progress') {
+    throw new Error('stock count is no longer editable');
+  }
+  return count;
+}
+
+interface MockCreateCountArgs { countType?: string; notes?: string }
+interface MockAddLineArgs { countId?: string; sku?: string; productName?: string; expectedQty?: number }
+interface MockUpdateLineArgs { lineId?: string; countedQty?: number | null; notes?: string }
+
+function mockCreateStockCount(args: MockCreateCountArgs): MockStockCount {
+  const seq = mockCountSeq++;
+  const now = mockNow();
+  const countType = args.countType;
+  const count: MockStockCount = {
+    id: `count-${seq}`,
+    count_number: `CNT-${now.slice(0, 10).replace(/-/g, '')}-${String(seq).padStart(3, '0')}`,
+    status: 'draft',
+    count_type: countType === 'cyclic' || countType === 'spot' ? countType : 'full',
+    notes: typeof args.notes === 'string' ? args.notes : '',
+    counted_by: null,
+    created_at: now,
+    completed_at: null,
+    updated_at: now,
+  };
+  mockStockCounts.push(count);
+  return { ...count };
+}
+
+function mockAddCountLine(args: MockAddLineArgs): MockCountLine {
+  const countId = typeof args.countId === 'string' ? args.countId : '';
+  const count = mockEditableCount(countId);
+  const line: MockCountLine = {
+    id: `line-${Date.now()}-${mockCountLines.length}`,
+    count_id: count.id,
+    sku: typeof args.sku === 'string' ? args.sku : '',
+    product_name: typeof args.productName === 'string' ? args.productName : '',
+    expected_qty: Number(args.expectedQty ?? 0),
+    counted_qty: null,
+    difference: 0,
+    notes: '',
+  };
+  mockCountLines.push(line);
+  count.updated_at = mockNow();
+  return { ...line };
+}
+
+function mockUpdateCountLine(args: MockUpdateLineArgs): void {
+  const line = mockCountLines.find((l) => l.id === args.lineId);
+  if (!line) throw new Error('stock count line not found');
+  mockEditableCount(line.count_id);
+  const counted = args.countedQty === null || args.countedQty === undefined ? null : Number(args.countedQty);
+  line.counted_qty = counted;
+  line.difference = counted === null ? 0 : counted - line.expected_qty;
+  line.notes = typeof args.notes === 'string' ? args.notes : line.notes;
+}
+
+function mockRemoveCountLine(lineId: string | undefined): void {
+  const line = mockCountLines.find((l) => l.id === lineId);
+  if (!line) return; // idempotent delete contract, as the Rust store
+  mockEditableCount(line.count_id);
+  mockCountLines = mockCountLines.filter((l) => l.id !== lineId);
+}
+
+function mockUpdateStockCountStatus(id: string | undefined, status: string | undefined): void {
+  const count = mockEditableCount(id);
+  const allowed: Array<[MockStockCount['status'], MockStockCount['status']]> = [
+    ['draft', 'draft'],
+    ['draft', 'in_progress'],
+    ['draft', 'cancelled'],
+    ['in_progress', 'in_progress'],
+    ['in_progress', 'cancelled'],
+  ];
+  const next = status as MockStockCount['status'] | undefined;
+  if (!next || !allowed.some(([from, to]) => from === count.status && to === next)) {
+    throw new Error('invalid stock count status transition');
+  }
+  count.status = next;
+  count.updated_at = mockNow();
+}
+
+function mockCompleteStockCount(countId: string | undefined): MockStockAdjustment[] {
+  const count = mockEditableCount(countId);
+  const now = mockNow();
+  const adjustments: MockStockAdjustment[] = [];
+  for (const line of mockCountLines.filter((l) => l.count_id === count.id)) {
+    // An uncounted line produces no adjustment (STOCK-COUNT-UNCOUNTED-LINE-01).
+    if (line.counted_qty === null) continue;
+    const adjustment: MockStockAdjustment = {
+      id: `adj-${Date.now()}-${mockStockAdjustments.length}`,
+      count_id: count.id,
+      sku: line.sku,
+      product_name: line.product_name,
+      previous_qty: line.expected_qty,
+      adjusted_qty: line.counted_qty,
+      reason: `stock count ${count.count_number} (${line.notes})`,
+      created_by: null,
+      created_at: now,
+    };
+    mockStockAdjustments.push(adjustment);
+    adjustments.push({ ...adjustment });
+  }
+  count.status = 'completed';
+  count.completed_at = now;
+  count.updated_at = now;
+  return adjustments;
+}
+
 export const inventoryHandlers: Record<string, MockHandler> = {
   'adjust_stock': () => 50,
   'adjust_stock_scoped': () => 50,
@@ -64,21 +230,54 @@ export const inventoryHandlers: Record<string, MockHandler> = {
   // INVENTORY COUNTS
   // ═══════════════════════════════════════════════════════════════
 
-  'create_stock_count': () => ({ id: 'count-1', count_number: 'SC-001', status: 'draft', count_type: 'full', notes: '', counted_by: null, created_at: new Date().toISOString(), completed_at: null, updated_at: new Date().toISOString() }),
-  'get_stock_count': () => null,
-  'list_stock_counts': () => [],
-  'get_count_lines': () => [],
-  'add_count_line': () => null,
-  'update_count_line': () => null,
-  'remove_count_line': () => null,
-  'complete_stock_count': () => [],
-  'update_stock_count_status': () => null,
-  'list_stock_adjustments': () => [
-    { id: 'adj-1', sku: 'CPU-R7-7800X3D', product_name: 'AMD Ryzen 7 7800X3D', qty_change: 5, reason: 'restock', created_at: new Date().toISOString() },
-  ],
-  'list_stock_adjustments_scoped': () => [
-    { id: 'adj-1', sku: 'CPU-R7-7800X3D', product_name: 'AMD Ryzen 7 7800X3D', qty_change: 5, reason: 'restock', created_at: new Date().toISOString() },
-  ],
+  // DEV-MOCK-STOCK-COUNT-NULL-01 (round 18). StockCountsScreen / StockCountDetail /
+  // StockCountForm / StockCountHistory drive the whole physical-count workflow
+  // through the `_scoped` commands (`ui/src/api/inventoryCounts.ts`) and none had a
+  // dev-mock handler or an unscoped base for applyScopedAliases() to mirror, so
+  // every call warned "Unhandled command" and resolved null. State lives in the
+  // module-level mockStockCounts / mockCountLines / mockStockAdjustments arrays read
+  // by these handlers; the semantics mirror crates/kasirmu-core/src/db/stock_counts.rs
+  // (editable statuses draft|in_progress, line guards with the same messages,
+  // uncounted lines produce no adjustment, adjustments record count_id).
+  'create_stock_count': (payload) => {
+    const raw = (payload ?? {}) as { args?: Record<string, unknown> } & Record<string, unknown>;
+    return mockCreateStockCount((raw?.args ?? raw) as MockCreateCountArgs);
+  },
+  'get_stock_count': (payload) => {
+    const raw = (payload ?? {}) as { id?: string; args?: { id?: string } };
+    const found = mockStockCounts.find((c) => c.id === (raw.id ?? raw.args?.id));
+    return found ? { ...found } : null;
+  },
+  'list_stock_counts': () => mockStockCounts.map((c) => ({ ...c })),
+  'get_count_lines': (payload) => {
+    const raw = (payload ?? {}) as { countId?: string; args?: { countId?: string } };
+    return mockCountLines.filter((l) => l.count_id === (raw.countId ?? raw.args?.countId)).map((l) => ({ ...l }));
+  },
+  'add_count_line': (payload) => {
+    const raw = (payload ?? {}) as { args?: Record<string, unknown> } & Record<string, unknown>;
+    return mockAddCountLine((raw?.args ?? raw) as MockAddLineArgs);
+  },
+  'update_count_line': (payload) => {
+    const raw = (payload ?? {}) as { args?: Record<string, unknown> } & Record<string, unknown>;
+    mockUpdateCountLine((raw?.args ?? raw) as MockUpdateLineArgs);
+    return null;
+  },
+  'remove_count_line': (payload) => {
+    const raw = (payload ?? {}) as { lineId?: string; args?: { lineId?: string } };
+    mockRemoveCountLine(raw.lineId ?? raw.args?.lineId);
+    return null;
+  },
+  'complete_stock_count': (payload) => {
+    const raw = (payload ?? {}) as { countId?: string; args?: { countId?: string } };
+    return mockCompleteStockCount(raw.countId ?? raw.args?.countId);
+  },
+  'update_stock_count_status': (payload) => {
+    const raw = (payload ?? {}) as { id?: string; status?: string; args?: { id?: string; status?: string } };
+    mockUpdateStockCountStatus(raw.id ?? raw.args?.id, raw.status ?? raw.args?.status);
+    return null;
+  },
+  'list_stock_adjustments': () => mockStockAdjustments.filter((a) => a.count_id === null).map((a) => ({ ...a })),
+  'list_stock_adjustments_scoped': () => mockStockAdjustments.filter((a) => a.count_id === null).map((a) => ({ ...a })),
 
   // ═══════════════════════════════════════════════════════════════
   // STOCK TRANSFERS
