@@ -13143,3 +13143,17 @@ half-built here.
 **Test counts:** 22 in `KioskScreen.test.tsx` (28 with the two kiosk siblings), 16 across the auto-QR suites, 95 with `PaymentModalSaleFlow` and `PaymentModalSplitTenderCurrency`; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop.
 
 **Remaining risks / follow-ups:** the kiosk still sends no `attemptId`, so a retried-after-timeout order is a new sale; QRIS auto's confirm/cancel paths stay unlatched by design (idempotent downstream). This closes the measured additive-starter class: every remaining `await *Scoped(` handler either holds a ref or is refused/ideduped by the core.
+
+## 2026-12-24 — job: give the kiosk the retry id the backend has always understood
+
+**Problem:** round 85 latched the kiosk's double TAP, and its comment listed the remaining hole: the kiosk sent no `attemptId`, so a retry after a lost response — the flow where the cart stays on screen and the customer taps again — committed a second sale. `complete_sale_scoped` has carried `attemptId` since COR-7 precisely so that retry answers with the original receipt; the kiosk was the last additive call site not using it.
+
+**Solution:** one lazy UUID per order attempt, rotated on commit and at the session boundary, sent as `attemptId`. Pinned by three kiosk cases (id present, retry reuses it, next customer does not).
+
+**Detector:** new `moneyWriteReentryGuard.test.ts` walker — every file that calls a curated list of value-crediting commands must take a synchronous latch, proven against the real pre-round-83 VendorBillsScreen shape.
+
+**Commits:** `e8ff50ed0` fix(kiosk), `012b4e612` test(ui).
+
+**Test counts:** 25 in `KioskScreen.test.tsx` (31 with `KioskPayableTotal` + `KioskScreen.idleRace`), 5 in the walker; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop.
+
+**Remaining risks / follow-ups:** the replay contract itself is verified by reading `crates/kasirmu-bridge/src/pos/checkout.rs` + `db/sales.rs`, not by an end-to-end retry; the walker's command list is curated, so a new crediting command is only graded once it is added there.
