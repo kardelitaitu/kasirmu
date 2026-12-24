@@ -16,6 +16,27 @@
 
 ---
 
+## `PLUGIN-HOOK-ZEROED-UNPRICEABLE-CART-01` — CLOSED round 212 (`16de2fa3b`)
+
+All four plugin-hook call sites in the two POS doors fed the hooks
+`cart.total().map(|m| m.minor_units).unwrap_or(0)`. `Cart::total()` is `Option`
+ON PURPOSE — `None` when a persisted line has `qty <= 0`, when `unit_price * qty`
+overflows, or when the lines disagree on currency — and `unwrap_or(0)` converted
+every one of those fail-closed answers into a sale of **0.00**. A plugin's
+`validate_order` (age gates, house rules keyed on the amount) and
+`before_complete` then approved an order the till cannot price.
+
+Reachable shape: `CartLine::new` asserts `qty > 0`, but `Deserialize` does not run
+the constructor, so a persisted/corrupt cart carries `qty: 0` and `total()` returns
+`None`.
+
+Fix: one helper, `cart_total_minor_for_plugins`, refuses with
+`BridgeError::Invalid` naming the reason; both doors and both hooks use it.
+Pinned by `an_unpriceable_cart_is_refused_instead_of_handed_a_zero_total`: a
+deserialized qty-0 cart is refused, while a priceable cart still answers its real
+total (so the guard is not a blanket refusal). Mutation: restoring `unwrap_or(0)`
+makes the helper answer `0` and the test fails on the refusal assertion.
+
 ## `PAY-SALE-RETRY-UNKEYED-CAPTURE-01` — CLOSED round 211 (`d1b39e6b9`)
 
 `ResilientProcessor::sale` took `policy_for_key(request.idempotency_key)` — the
