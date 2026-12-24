@@ -23,6 +23,13 @@ export default function ReceivePoModal({ po, sessionToken, onClose, onReceived }
   const { l10n } = useLocalization();
   const { currency } = useCurrency();
   const exp = minorUnitExponent(currency);
+  // The tablet build has no payables command (`create_payable_scoped` lives only in
+  // apps/desktop-tauri and is listed under the tablet section of
+  // scripts/ipc-parity-allowlist.json), so an On-Account receipt there recorded the stock
+  // and dropped the supplier debt while the modal closed on a success the operator read as
+  // 'both done'. VENDOR-BILLS-TABLET-WRITE-01 was the same defect on the bills screen; the
+  // honest fix needs no transaction — withdraw the term this shell cannot honour.
+  const tablet = isTabletShell();
   const panelRef = useRef<HTMLDivElement>(null);
 
   const [paymentTerm, setPaymentTerm] = useState<'cash' | 'on_account'>('cash');
@@ -82,8 +89,9 @@ export default function ReceivePoModal({ po, sessionToken, onClose, onReceived }
 
       // 2. If purchased on account (Beli Tempo), record payable debt
       // `create_payable_scoped` is desktop-only (see apps/desktop-tauri/src/commands/
-      // payables.rs). On the tablet the receipt must still land -- the guard keeps a
-      // missing back-office command from reporting the whole receipt as failed.
+      // payables.rs). The term is no longer OFFERED on the tablet (the notice above says
+      // so), which leaves this guard as defence in depth: keeps a back-office command
+      // missing from any future shell from reporting the whole receipt as failed.
       if (paymentTerm === 'on_account') {
         if (!isTabletShell()) {
           await createPayableScoped(sessionToken, {
@@ -173,25 +181,47 @@ export default function ReceivePoModal({ po, sessionToken, onClose, onReceived }
                 </Localized>
               </div>
 
-              <div
-                className={`receive-po-term-card ${paymentTerm === 'on_account' ? 'receive-po-term-card--selected' : ''}`}
-                onClick={() => setPaymentTerm('on_account')}
-                role="radio"
-                aria-checked={paymentTerm === 'on_account'}
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === ' ' || e.key === 'Enter') setPaymentTerm('on_account');
-                }}
-              >
-                <Localized id="po-receive-term-on-account">
-                  <span className="receive-po-term-title">On Account (Beli Tempo)</span>
-                </Localized>
-                <Localized id="po-receive-term-on-account-desc">
-                  <span className="receive-po-term-desc">Record vendor debt to be paid later</span>
-                </Localized>
-              </div>
+              {!tablet && (
+                <div
+                  className={`receive-po-term-card ${paymentTerm === 'on_account' ? 'receive-po-term-card--selected' : ''}`}
+                  onClick={() => setPaymentTerm('on_account')}
+                  role="radio"
+                  aria-checked={paymentTerm === 'on_account'}
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === ' ' || e.key === 'Enter') setPaymentTerm('on_account');
+                  }}
+                >
+                  <Localized id="po-receive-term-on-account">
+                    <span className="receive-po-term-title">On Account (Beli Tempo)</span>
+                  </Localized>
+                  <Localized id="po-receive-term-on-account-desc">
+                    <span className="receive-po-term-desc">Record vendor debt to be paid later</span>
+                  </Localized>
+                </div>
+              )}
             </div>
           </div>
+
+          {tablet && (
+            <div
+              className="receive-po-tablet-note"
+              data-testid="receive-po-tablet-on-account-unavailable"
+            >
+              <Localized id="po-receive-on-account-tablet-title">
+                <span className="receive-po-tablet-note__title">
+                  Vendor debt is recorded on the desktop app
+                </span>
+              </Localized>
+              <Localized id="po-receive-on-account-tablet-body">
+                <span className="receive-po-tablet-note__body">
+                  This tablet cannot record the payable an On Account receipt would create,
+                  so that term is not offered here. Receive the order now and record it On
+                  Account on the desktop app.
+                </span>
+              </Localized>
+            </div>
+          )}
 
           {paymentTerm === 'on_account' && (
             <div className="receive-po-on-account-fields">

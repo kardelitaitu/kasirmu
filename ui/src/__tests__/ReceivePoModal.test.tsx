@@ -18,6 +18,18 @@ vi.mock('@/hooks/useStoreTimezone', () => ({
   useStoreTimezone: () => storeTz.value,
 }));
 
+// Which shell is rendering. create_payable_scoped is desktop-only (its command module
+// exists in apps/desktop-tauri only, and scripts/ipc-parity-allowlist.json lists it under
+// the tablet section), so the tablet build was offering an On-Account term whose debt it
+// could never record: the receipt landed, the payable was skipped, and the modal reported
+// success. These cases pin the term to the shell that can honour it.
+const shell = vi.hoisted(() => ({ tablet: false }));
+vi.mock('@/utils/shellKind', () => ({
+  isTabletShell: () => shell.tablet,
+  getShellKind: () => (shell.tablet ? 'tablet' : 'desktop'),
+  setShellKind: vi.fn(),
+}));
+
 const samplePo: purchasingApi.PurchaseOrderDto = {
   id: 'po-101',
   po_number: 'PO-2026-101',
@@ -40,6 +52,7 @@ const samplePo: purchasingApi.PurchaseOrderDto = {
 describe('ReceivePoModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    shell.tablet = false;
     vi.spyOn(purchasingApi, 'receivePurchaseOrderScoped').mockResolvedValue(samplePo);
     vi.spyOn(payablesApi, 'createPayableScoped').mockResolvedValue({
       id: 'pay-1',
@@ -249,5 +262,55 @@ describe('ReceivePoModal', () => {
       vi.useRealTimers();
       storeTz.value = '+07:00';
     }
+  });
+
+  // VENDOR-BILLS-TABLET-WRITE-01 was the screen; this is its modal sibling. The tablet
+  // build has no payables command, so an On-Account receipt there recorded the stock and
+  // dropped the supplier debt, then closed the modal with a success the operator read as
+  // 'both done'. Withdrawing the term is the fix that needs no transaction: the only term
+  // the shell can honour is Cash, and the note says where the debt can be recorded.
+  it('does not offer the tablet a supplier-debt term it cannot record', async () => {
+    shell.tablet = true;
+    await renderWithFluent(
+      <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={vi.fn()} onReceived={vi.fn()} />,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    expect(screen.queryByRole('radio', { name: /On Account \(Beli Tempo\)/i })).toBeNull();
+    expect(screen.getByTestId('receive-po-tablet-on-account-unavailable')).toHaveTextContent(
+      /desktop/i,
+    );
+    // The fields that only exist to describe the missing payable must go with it.
+    expect(screen.queryByText(/Payment Due Date/i)).toBeNull();
+  });
+
+  it('still receives on the tablet, as cash, and books no payable', async () => {
+    shell.tablet = true;
+    const onReceived = vi.fn();
+    await renderWithFluent(
+      <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={vi.fn()} onReceived={onReceived} />,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Receipt/i }));
+
+    await waitFor(() => {
+      expect(purchasingApi.receivePurchaseOrderScoped).toHaveBeenCalledWith('tok-test', 'po-101');
+      expect(payablesApi.createPayableScoped).not.toHaveBeenCalled();
+      expect(onReceived).toHaveBeenCalled();
+    });
+  });
+
+  it('keeps the On-Account term on the desktop, where the payable can be recorded', async () => {
+    await renderWithFluent(
+      <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={vi.fn()} onReceived={vi.fn()} />,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    expect(screen.getByRole('radio', { name: /On Account \(Beli Tempo\)/i })).toBeInTheDocument();
+    expect(screen.queryByTestId('receive-po-tablet-on-account-unavailable')).toBeNull();
   });
 });
