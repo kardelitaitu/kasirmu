@@ -26,6 +26,17 @@ construction (measured 2026-09-27: an unrelated in-flight test failure in
 kasirmu-bridge aborted a workspace run).  This script only grades a JSON report
 that a prior run produced, which keeps the gate cheap, offline and testable.
 
+How the report it grades must be produced.  The full protocol lives in
+scripts/coverage-floors.json under _measurement_protocol, beside the floors it
+protects; the short form: sequential runs only (a concurrent llvm-cov run in
+the shared llvm-cov-target can contaminate the object set silently), clean
+profraw first, --all-features, default dev profile pinned (never --release --
+measured 2026-12-25, release read the same covered lines at 80.09% against
+64.16% in dev, because the denominator is spanned lines inside coverage
+regions and shrinks under inlining), and never `cargo llvm-cov report`
+regeneration as evidence.  When a number matters, run twice and require
+identical denominators; a mismatch is contamination, not a coverage change.
+
 Run:
     python scripts/verify/verify-coverage-floors.py                    # uses coverage-probe.json
     python scripts/verify/verify-coverage-floors.py --json path.json   # grade a specific report
