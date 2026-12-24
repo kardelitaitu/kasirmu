@@ -12188,3 +12188,19 @@ pay-later suites re-ran green (14 tests).
 fix: two call sites move from `currency={total.currency}` to `currency={cartCurrency}`, with a comment
 naming the guard. Once that commit lands, §3.6a row 2 can close; the table's `file:line` will need
 re-anchoring again — which is the decay this table keeps demonstrating.
+
+## Round 205 — the docs surface re-certified after a day of lane edits (2026-12-24)
+
+**Measured, all four at HEAD after the day's fixes and register writes:**
+- `check-dead-refs.py` — 0 unresolved references (13 live docs; one record kept under its
+  supersession stamp).
+- `check-cite-lines.py` — 0 DRIFTED, 0 SYMBOL-GONE.
+- `check-audit-stamps.py` — every footer matches its own audit; every audit record has a footer.
+- `check-ci-claims.py` — 0 findings; 26 live jobs in 5 workflows.
+
+**Why it matters now.** The register grew to **165 entries** (15832 lines, 626 CLOSED/FIXED mentions) with
+several entries written today by the UI lane and by this session, and the plan gained §3.6, §3.6a and
+five decision memos. Citation drift is the failure mode of that much writing — a line number in an
+entry naming a file that moved is the archaeology these documents exist to prevent — and the walks say
+it has not happened yet. The one citation this session did re-anchor (ShiftBar → `inventory.rs:946`)
+stays out of reach of these walks, which is why the UI suite is still run separately.
