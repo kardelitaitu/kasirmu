@@ -12630,6 +12630,30 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — an unknown column was dropped, not refused
+
+- **`COLUMN-WHITELIST-SILENT-DROP-01` — FIXED.** `build_custom_report`
+  (`export/mod.rs:680-700`) filtered the requested columns through the dataset
+  whitelist with `filter_map`: a name the dataset does not have simply vanished
+  from the response. A request for `["id", "currency"]` on the `sales` dataset
+  returned `Ok(CustomReportResponse { columns: ["id"], .. })` — a report that
+  reads as complete while missing a column the caller named.
+  **Reproduced:** `custom_report_refuses_an_unknown_column_instead_of_dropping_it`
+  fails pre-fix with exactly that `Ok` value. The fix refuses the call with a
+  `Validation` on `columns` naming both the unknown names and the supported
+  list; a repeated column is now selected once, and an EMPTY column list still
+  answers with the empty response (pinned by
+  `custom_report_with_no_columns_is_still_an_empty_response`).
+- **The reason this survived: a test pinned the bug.** The old
+  `custom_report_invalid_columns_filtered` asserted the narrowed result
+  (`assert_eq!(resp.columns, vec!["id"])`), so the defect had a green test behind
+  it. It is rewritten in place as `custom_report_invalid_columns_are_refused`,
+  and its doc comment records that it used to pin the wrong contract.
+- **Impact shape:** the same one `CSV-EXPORT-SUMS-MIXED-CURRENCIES-01` shipped —
+  a money column present in the data and absent from the file. `password_hash`
+  was the example in the old test: a caller asking for a security-relevant
+  column would have been told the export succeeded.
+
 ## 2026-12-24 — a paginated read whose sort key ties is not a partition
 
 - **`SALES-HISTORY-PAGE-ORDER-01` — FIXED.** `list_sales_for_customer`

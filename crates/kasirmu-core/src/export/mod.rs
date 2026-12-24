@@ -669,18 +669,43 @@ impl Store<'_> {
 
         let dataset = Self::get_dataset_def(&req.dataset)?;
 
-        // Filter requested columns through the whitelist
-        let safe_cols: Vec<&str> = req
-            .columns
-            .iter()
-            .filter_map(|c| {
-                dataset
-                    .columns
-                    .iter()
-                    .find(|(col_name, _)| col_name == c)
-                    .map(|(col_name, _)| *col_name)
-            })
-            .collect();
+        // Filter requested columns through the whitelist — and REFUSE a name
+        // the dataset does not have instead of dropping it.
+        //
+        // COLUMN-WHITELIST-SILENT-DROP-01: this used `filter_map`, so an
+        // unknown column simply vanished from the response. A caller asking for
+        // `currency` on the `sales` dataset got `Ok` with `columns: ["id"]` —
+        // a report that reads as complete while missing a field it names. That
+        // is the same shape `CSV-EXPORT-SUMS-MIXED-CURRENCIES-01` shipped: a
+        // money column that is present in the data and absent from the file.
+        // A request naming a column the dataset lacks is a caller error; naming
+        // it in the refusal is what lets the caller fix the call.
+        let mut safe_cols: Vec<&str> = Vec::with_capacity(req.columns.len());
+        let mut unknown: Vec<&str> = Vec::new();
+        for requested in &req.columns {
+            match dataset
+                .columns
+                .iter()
+                .find(|(col_name, _)| col_name == requested)
+            {
+                // A repeated column would otherwise be selected twice.
+                Some((col_name, _)) if !safe_cols.contains(col_name) => safe_cols.push(col_name),
+                Some(_) => {}
+                None => unknown.push(requested.as_str()),
+            }
+        }
+        if !unknown.is_empty() {
+            let allowed: Vec<&str> = dataset.columns.iter().map(|(c, _)| *c).collect();
+            return Err(CoreError::Validation {
+                field: "columns",
+                message: format!(
+                    "unknown column(s) for dataset '{}': {}; supported: {}",
+                    req.dataset,
+                    unknown.join(", "),
+                    allowed.join(", ")
+                ),
+            });
+        }
 
         if safe_cols.is_empty() {
             return Ok(CustomReportResponse {

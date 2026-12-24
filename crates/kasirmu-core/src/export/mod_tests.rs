@@ -380,10 +380,18 @@ fn custom_report_unknown_dataset() {
 }
 
 #[test]
-fn custom_report_invalid_columns_filtered() {
+fn custom_report_invalid_columns_are_refused() {
+    // THIS TEST USED TO PIN THE BUG. It was `custom_report_invalid_columns_filtered`
+    // and asserted that an unknown column came back dropped
+    // (`resp.columns == vec!["id"]`) — so the silent-narrowing behaviour had a
+    // green test standing behind it, which is why
+    // `COLUMN-WHITELIST-SILENT-DROP-01` survived. The contract is now the
+    // opposite: a name the dataset lacks is a caller error, refused with the
+    // supported list, because a silently dropped column produces a report that
+    // looks complete and is not (`password_hash` here is a *security* column a
+    // caller might believe was exported).
     let conn = migrations::fresh_db();
     let s = Store::new(&conn);
-    // Request includes a column that's not in the whitelist — it gets silently dropped.
     let req = CustomReportRequest {
         dataset: "sales".to_string(),
         columns: vec!["id".to_string(), "password_hash".to_string()],
@@ -392,9 +400,21 @@ fn custom_report_invalid_columns_filtered() {
         limit: None,
         offset: None,
     };
-    let resp = s.build_custom_report(req).unwrap();
-    // Only "id" is in the whitelist
-    assert_eq!(resp.columns, vec!["id"]);
+    let err = s.build_custom_report(req).unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "columns");
+            assert!(
+                message.contains("password_hash"),
+                "unhelpful message: {message}"
+            );
+            assert!(
+                message.contains("total_minor"),
+                "must list what IS supported: {message}"
+            );
+        }
+        other => panic!("expected a Validation on `columns`, got {other:?}"),
+    }
 }
 
 #[test]
@@ -919,4 +939,51 @@ fn a_custom_report_filters_in_store_local_days() {
         (0, 1),
         "the export filter and the report screens must not disagree"
     );
+}
+
+#[test]
+fn custom_report_refuses_an_unknown_column_instead_of_dropping_it() {
+    // The column whitelist filtered with `filter_map` and simply DROPPED
+    // anything it did not recognise. A caller asking for `currency` on the
+    // `sales` dataset therefore got a successful response with the column
+    // silently gone — the export reads as complete while missing the very
+    // field a money column needs to be interpretable, which is how
+    // `CSV-EXPORT-SUMS-MIXED-CURRENCIES-01` produced a currency-less file. A
+    // request naming a column the dataset does not have is a caller error and
+    // must be refused, not quietly narrowed.
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    let req = CustomReportRequest {
+        dataset: "sales".to_string(),
+        columns: vec!["id".to_string(), "currency".to_string()],
+        start_date: None,
+        end_date: None,
+        limit: None,
+        offset: None,
+    };
+    let err = s.build_custom_report(req).unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "columns"),
+        "expected a Validation on `columns`, got {err:?}"
+    );
+}
+
+#[test]
+fn custom_report_with_no_columns_is_still_an_empty_response() {
+    // The refusal above must not swallow the legitimate "ask for nothing"
+    // shape: an empty column list answers with no columns and no rows.
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    let req = CustomReportRequest {
+        dataset: "sales".to_string(),
+        columns: Vec::new(),
+        start_date: None,
+        end_date: None,
+        limit: None,
+        offset: None,
+    };
+    let resp = s.build_custom_report(req).unwrap();
+    assert!(resp.columns.is_empty());
+    assert!(resp.rows.is_empty());
+    assert!(!resp.truncated);
 }
