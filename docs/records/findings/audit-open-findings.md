@@ -16,6 +16,13 @@
 
 ---
 
+## `CITE-ROUND-225-TWO-STALE-LINE-CITATIONS` — CLOSED round 225 (2026-12-24)
+- The suite was **red on committed HEAD**, not from this lane's edits: `featureCommentPaths.test.ts` reported two cross-file citations pointing at a blank/irrelevant line after the cited files were restructured.
+  - `ui/src/features/retail/RetailPosScreen.tsx:2039` cited `PosScreen.tsx:1279` (the F9 crash-boundary twin) — that line now reads `);`. The real twin is the payment boundary at `ui/src/features/sales/PosScreen.tsx:2588`, with the reasoning at `:2581-2586`. Repointed.
+  - `ui/src/features/sales/PromotionsModal.css:79` cited `(markup PromotionsModal.tsx:151)` for the list item — that line is blank since the modal was restructured; the `<li>` markup is at `PromotionsModal.tsx:167`. Repointed.
+- Both were `refactor(sales)`-era moves (`36eb7674d`, `d96ffb0b7`) that shrank the cited files without re-checking the numbers, which is exactly the class the walker exists for. The walker is now green: 5/5.
+- Note: this is the second time a citation-rot red has been found sitting on committed HEAD (round 128 was the first). The walker runs in the UI unit suite, so "the suite is green" is only true after a full `npm run test` — the per-file runs this lane does between rounds would never have shown it.
+
 ## `ANALYTICS-DELTA-MIXED-BASELINE-02` — CLOSED round 224 (`RevenueCard`, `TopItemsCard`)
 - Measured, the same one-sided currency guard in two more cards:
   - `RevenueCard.tsx:59` gated the delta on `multiCurrency`, derived from the CURRENT buckets only, while `prevTotal` summed every previous bucket. A USD-only window against a baseline holding a second denomination drew a chip dividing dollars by dollars-plus-rupiah.

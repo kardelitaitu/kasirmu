@@ -76,7 +76,7 @@
   gap: var(--space-2);
 }
 
-/* The list item itself (markup PromotionsModal.tsx:151). Nothing is declared, and the
+/* The list item itself (markup PromotionsModal.tsx:167). Nothing is declared, and the
    emptiness is the finding rather than a shortcut: the parent ul at :70-77 already owns
    everything an li can take — list-style: none at :71 (list-style-type is an INHERITED
    property, so the marker is suppressed here without repeating the declaration),
