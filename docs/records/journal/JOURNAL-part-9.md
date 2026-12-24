@@ -12888,3 +12888,20 @@ clean; verify-scoped-reads clean for desktop and tablet.
 decimal keystroke is dropped with no explanation), and nothing in either row list marks a
 line as "uncounted" versus counted-zero, so the operator reads the blank as an absence
 rather than a state. The stock-count round trip is otherwise now pinned end to end.
+
+## Round 231 — two more LAN cites re-anchored; the cleartext branch is still the one to fix (2026-12-24)
+
+The previous round re-anchored `LAN-PEER-NOT-AUTHENTICATED-01`; its two companions had drifted the same
+way, inside the same file growth:
+
+- `LAN-STATIC-KEY-DERIVED-FROM-PSK-01` cited `noise.rs:49-51` for the static-key derivation; the function
+  is `noise_static_secret` at **`noise.rs:98-100`** (`Sha256("oz-pos-lan-static|{psk}")`). The property —
+  one identity per PSK, so the handshake proves "knows the PSK", not "is the responder" — is unchanged,
+  and `client.rs` still accepts whatever completes the handshake (`:187` onward).
+- `LAN-CLEARTEXT-HELLO-STILL-ACCEPTED-01` cited `peer.rs:202-221`; the legacy branch is the `b'{'` arm at
+  **`:221-247`** (accepted with a debug line at `:247`). The comment at `:32` still says the PSK travels
+  in cleartext inside the hello JSON, so the entry's "one sniffed connection yields the PSK" stands.
+
+**Why these were missed the first time.** The sweep covered the entries I had just touched; these two
+were adjacent but not reviewed. The three-state habit says fix the pair you are standing next to, not
+the pair you opened the file for — the second round of the same file cost one read.

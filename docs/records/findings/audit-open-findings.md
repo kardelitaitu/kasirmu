@@ -397,7 +397,8 @@ transition still wins; mutation `if false && remote > horizon` fails with
 
 ### `LAN-STATIC-KEY-DERIVED-FROM-PSK-01` — OPEN (design)
 
-The Noise static key is `Sha256("oz-pos-lan-static|{psk}")` (`crates/kasirmu-lan/src/noise.rs:49-51`),
+The Noise static key is `Sha256("oz-pos-lan-static|{psk}")` (`crates/kasirmu-lan/src/noise.rs:98-100`,
+`noise_static_secret`),
 so every PSK holder shares one identity: the handshake proves "knows the PSK", not "is the
 POS responder", and the client accepts any responder that completes it (`client.rs:186-188`).
 Per-device keypairs are the fix and are a provisioning change.
@@ -405,8 +406,8 @@ Per-device keypairs are the fix and are a provisioning change.
 ### `LAN-CLEARTEXT-HELLO-STILL-ACCEPTED-01` — OPEN
 
 A legacy cleartext hello is still accepted alongside noise-psk-v1
-(`crates/kasirmu-lan/src/peer.rs:202-221`), so one sniffed connection yields the PSK that
-enables the findings above.
+(`crates/kasirmu-lan/src/peer.rs:221-247`, the `b'{'` legacy branch), so one sniffed
+connection yields the PSK that enables the findings above.
 
 ### `LAN-ACCEPT-LOOP-UNBOUNDED-01` — FIXED (`d8c82c0fb`)
 
