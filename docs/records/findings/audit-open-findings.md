@@ -14241,10 +14241,16 @@ Ranked from source; none fixed yet. Premise corrected: `crates/kasirmu-kds` does
 the code is `kasirmu-bridge/src/kds.rs` + `kds_routing.rs`, `kasirmu-lan/src/kds_sync.rs`, and
 the router in `kasirmu-core/src/kds.rs`.
 
-1. `kds_sync.rs:388-390` — `should_deliver` compares subscription station ids against
-   `stations` filled from `resolve_kds_targets`, which inserts DEVICE ids
-   (`kasirmu-core/src/kds.rs:334`); different id spaces never intersect, so a station-scoped
-   peer receives nothing and an unscoped peer everything.
+1. `kds_sync.rs:388-390` — **FIXED 2026-12-24** (`LAN-KDS-STATION-FILTER-NEVER-MATCHES-01`):
+   `should_deliver` compared subscription station ids against `stations` filled from
+   `resolve_kds_targets`, which inserts DEVICE ids (`kasirmu-core/src/kds.rs:334`) — the two
+   id spaces never intersected, so a station-scoped peer received nothing. The filter now also
+   matches `subscription.device_id`, so a station-scoped tablet that identified itself receives
+   its own device's tickets; a station-id payload still matches by station. Pin
+   `a_station_scoped_peer_matches_its_own_device_id`; mutation (dropping the device-id arm)
+   fails it. **Residual:** the producer still emits device ids only, so a station-scoped peer
+   WITHOUT a device_id matches nothing — that half needs the producer to emit station ids, and
+   the delivery matrix tests still pin the old station-id semantics.
 2. `kds_sync.rs:452-459` — `build_discovery_response` carries no subscription, so a
    reconnecting peer gets the whole active queue regardless of its scope.
 3. `kasirmu-core/src/kds.rs:351-357` — an unclaimed station broadcasts to every active device.
@@ -14256,4 +14262,3 @@ the router in `kasirmu-core/src/kds.rs`.
 8. `apps/desktop-tauri/src/setup_lan.rs:170,183` — `let _ =` on remote apply, event emitted anyway.
 9. `crates/kasirmu-hal/src/drivers/kds_chit.rs:87-90` — `received_at` printed raw UTC (7 h off
    in Asia/Jakarta).
-
