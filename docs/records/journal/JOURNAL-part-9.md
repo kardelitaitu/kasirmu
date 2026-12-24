@@ -12941,3 +12941,18 @@ clean, UI receipt suites 97.
 **Lesson.** The print-order test found its own trap: `TOTAL:` is a substring of `SUBTOTAL:`, so
 `find("TOTAL:")` returns the subtotal row — use the last match.
 
+## Round 233 — the plan-citation sweep flags a historical plan, and that is the correct verdict (2026-12-24)
+
+`python3.12 .agents/scripts/verify-plan-citations.py` reports three STALE rows, all in
+`docs/plans/_active/done-todo-refactor-oz-pos-app-agents-3.md`: `crates/oz-bridge`,
+`scripts/retire-legacy-commands.py`, `scripts/verify-ipc-parity.py`. All three existed when that plan was
+written — `oz-bridge` became `kasirmu-bridge` in the rebrand, and both scripts moved under
+`scripts/verify/`. The file is a **done**-prefixed historical record of the rebrand; rewriting its paths
+to today's names would make the record say the refactor always referred to crates that did not exist when
+it ran.
+
+**The 3-state rule, applied to a plan that is already archived:** a historical `file:path` is correct in
+its own tense. The tool's own footer says it well — "existence only. A path can be present and the
+sentence about it still wrong" — so a STALE hit on an archived record is information, not a defect. What
+would be a defect is a *current* plan row citing a moved path; the sweep found none (`_active` open rows
+resolved clean).
