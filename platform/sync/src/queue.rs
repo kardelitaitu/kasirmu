@@ -162,11 +162,30 @@ impl SyncQueue {
         }
         // If the winner is a merged item (neither purely local nor remote),
         // enqueue it for the next sync cycle.
+        let remote_won = match (&resolved.local, &resolved.remote) {
+            (Some(local), _) if resolved.winner.id == local.id => false,
+            (_, Some(remote)) if resolved.winner.id == remote.id => true,
+            _ => false,
+        };
         let is_new_winner = match (&resolved.local, &resolved.remote) {
             (Some(local), _) if resolved.winner.id == local.id => false,
             (_, Some(remote)) if resolved.winner.id == remote.id => false,
             _ => true,
         };
+        // SYNC-REMOTE-WINS-DROPS-THE-WINNER-01: when the SERVER's row wins, the
+        // terminal kept the losing local value forever — the marker string said
+        // "remote won" while nothing applied the winner, and the local row only
+        // caught up if the next snapshot happened to carry it. Apply the winning
+        // remote row locally, through the same applier the pull lane uses, and
+        // record the receipt so a later pull of the same effect is a no-op.
+        //
+        // Some winning actions have no applier in this build (`product.updated`
+        // is mirrored by the snapshot pull, not by a queue arm). Those keep the
+        // old behaviour with a warning rather than turning a resolution into an
+        // error the caller cannot act on.
+        if remote_won && let Some(remote) = resolved.remote.as_ref() {
+            self.apply_remote_winner_locally(store, remote)?;
+        }
         if is_new_winner {
             // Preserve the winner's IDENTITY, not just its action and payload.
             // The resolver built this row on purpose (conflict.rs
@@ -181,6 +200,45 @@ impl SyncQueue {
             store.enqueue_offline_preserving_item(&resolved.winner)?;
         }
         Ok(())
+    }
+
+    /// Apply the winning REMOTE row to the local store.
+    ///
+    /// The pull lane's applier plus its idempotency receipt, in one transaction,
+    /// minus the origin gate: the origin column on a conflict row can name THIS
+    /// terminal (the server echoes the item it was pushed) while its payload is
+    /// the server's newer version, and the gate would then skip the very value
+    /// the conflict resolver just declared the winner.
+    fn apply_remote_winner_locally(
+        &self,
+        store: &Store<'_>,
+        item: &OfflineQueueItem,
+    ) -> Result<(), CoreError> {
+        let tx = store.conn().unchecked_transaction()?;
+        match self.apply_remote_in_tx(&tx, item) {
+            Ok(()) => {
+                store.mark_remote_item_applied_with_effect_in_tx(
+                    &tx,
+                    &item.id,
+                    &item.action,
+                    remote_effect_key(&item.action, &item.payload).as_deref(),
+                )?;
+                tx.commit()?;
+                Ok(())
+            }
+            Err(CoreError::Validation { field, .. }) if field == "action" => {
+                drop(tx);
+                tracing::warn!(
+                    action = %item.action,
+                    "conflict resolution: the winning remote action has no local applier in this build; it will arrive through the next snapshot"
+                );
+                Ok(())
+            }
+            Err(error) => {
+                drop(tx);
+                Err(error)
+            }
+        }
     }
 
     /// Apply a push-conflict outcome using the shared ADR #21 resolver.

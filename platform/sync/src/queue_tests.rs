@@ -3692,3 +3692,84 @@ fn a_refund_line_that_omits_qty_is_refused_not_applied_as_zero_units() {
         .unwrap();
     assert_eq!(lines, 0, "and no refund line may be written");
 }
+
+/// `SYNC-REMOTE-WINS-DROPS-THE-WINNER-01`: when the server's row wins a conflict the
+/// terminal used to record "remote won" and change nothing, keeping the losing value
+/// until a snapshot happened to overwrite it. The winner is now applied locally.
+#[test]
+fn a_remote_won_conflict_applies_the_winning_row_locally() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let local = queue
+        .enqueue(
+            &store,
+            "product.created",
+            r#"{"sku":"TEA","name":"Tea","price_minor":100,"currency":"USD","initial_stock":0}"#,
+        )
+        .unwrap();
+    let payload = serde_json::json!({
+        "sku": "TEA",
+        "name": "Tea",
+        "price_minor": 999,
+        "currency": "USD",
+        "initial_stock": 0,
+    })
+    .to_string();
+    let remote = OfflineQueueItem::new("product.created", &payload);
+
+    queue
+        .apply_resolution(
+            &store,
+            &ResolvedItem {
+                local: Some(local),
+                remote: Some(remote.clone()),
+                winner: remote.clone(),
+            },
+        )
+        .expect("a remote-won resolution must apply, not just record a tag");
+
+    let product = store
+        .get_product("TEA")
+        .unwrap()
+        .expect("the winning remote row must exist locally");
+    assert_eq!(
+        product.product.price.minor_units, 999,
+        "the winner's price must be the local price, not the losing 100"
+    );
+}
+
+/// The other half: a winning action with no applier in this build must not turn the
+/// resolution into an error — it is logged and left to the snapshot pull.
+#[test]
+fn a_remote_won_conflict_without_a_local_applier_is_a_warning_not_an_error() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let local = queue
+        .enqueue(
+            &store,
+            "product.updated",
+            r#"{"sku":"TEA","price_minor":100}"#,
+        )
+        .unwrap();
+    let remote = OfflineQueueItem::new("product.updated", r#"{"sku":"TEA","price_minor":999}"#);
+
+    queue
+        .apply_resolution(
+            &store,
+            &ResolvedItem {
+                local: Some(local),
+                remote: Some(remote.clone()),
+                winner: remote.clone(),
+            },
+        )
+        .expect("an unappliable winner must not fail the resolution");
+
+    assert!(
+        !store.is_remote_item_applied(&remote.id).unwrap(),
+        "nothing was applied, so no receipt may claim it was"
+    );
+}
