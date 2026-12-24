@@ -487,18 +487,49 @@ pub(crate) async fn handle_peer(
                             if !should_deliver(subscription.as_ref(), &msg) {
                                 continue;
                             }
-                            if let Err(e) = conn.send_line(&msg).await {
-                                tracing::debug!(
-                                    peer = %peer_addr,
-                                    error = %e,
-                                    "LAN peer disconnected, event buffered"
-                                );
-                                offline_buffer.push(&replay_key, &peer_addr, msg).await;
-                                return;
+                            // A peer that stops reading must not pin this task (and
+                            // its events) forever: the send has a deadline, and a
+                            // missed deadline is treated exactly like a write error.
+                            match tokio::time::timeout(
+                                PEER_SEND_TIMEOUT,
+                                conn.send_line(&msg),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => {
+                                    tracing::debug!(
+                                        peer = %peer_addr,
+                                        error = %e,
+                                        "LAN peer disconnected, event buffered"
+                                    );
+                                    offline_buffer.push(&replay_key, &peer_addr, msg).await;
+                                    return;
+                                }
+                                Err(_) => {
+                                    tracing::warn!(
+                                        peer = %peer_addr,
+                                        timeout_secs = PEER_SEND_TIMEOUT.as_secs(),
+                                        "LAN peer stopped reading — disconnecting so it reconnects"
+                                    );
+                                    offline_buffer.push(&replay_key, &peer_addr, msg).await;
+                                    return;
+                                }
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(count)) => {
-                            tracing::warn!(peer = %peer_addr, skipped = count, "LAN peer lagged");
+                            // The ring has already overwritten the events this peer
+                            // missed, so there is nothing to replay. Continuing would
+                            // leave it silently out of date — KDS tickets and table
+                            // transitions included — while it looks connected. Closing
+                            // makes the peer reconnect, and the reconnect path pulls the
+                            // queue/table snapshots (see `discover` handling above).
+                            tracing::warn!(
+                                peer = %peer_addr,
+                                skipped = count,
+                                "LAN peer lagged — closing so it reconnects and re-snapshots"
+                            );
+                            return;
                         }
                         Err(broadcast::error::RecvError::Closed) => {
                             tracing::debug!(peer = %peer_addr, "LAN forwarder shutting down");
@@ -586,3 +617,8 @@ pub(crate) async fn handle_peer(
         }
     }
 }
+
+/// How long one event write to a peer may take before that peer is treated as
+/// gone. A peer that stops reading blocks `send_line` on its socket buffer
+/// forever, pinning its task and starving the broadcast receiver behind it.
+const PEER_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
