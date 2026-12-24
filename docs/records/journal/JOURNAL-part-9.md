@@ -4,6 +4,34 @@
 
 ---
 
+
+## Round 209 — the test that proved a queue item found a bug instead
+
+The LAN KDS queue's last open item was "forward events ignore `occurred_at`". I
+wrote the proof test first (backward replay refused, same-state replay a no-op)
+and the third assertion failed: the line writer re-stamped `served_at` on a
+same-state replay. The order writer has guarded that since it was written, with
+the reason in its comment — a re-stamp restarts the prep timer the board shows.
+Fixed in `0626278ca`; the test now pins both halves and the guard's removal fails
+it. `KDS-LINE-REPLAY-RESTAMPS-TIMESTAMP-01` closed in the register.
+
+Lesson: the test written to CLOSE an item is not a confirmation test — its premise
+is the only unexamined thing, so it deserves the longest run, not the shortest.
+
+## Round 210 — a red gate that was not a bug, and the ratchet's price
+
+The KDS work left `verify-core-size` red: db +78 production lines. Both additions
+were genuinely inexisting modules with no separable unit, so the ceiling was
+raised deliberately (29591 → 29669, total 42905 → 42983) with the reason in the
+baseline's own raise history and in `1a8ae0b3c`. No headroom was added on
+purpose: the next line of growth has to justify itself.
+
+Also re-ran the fast structural verifiers — architecture boundaries (0 findings
+across 41 crates / 605 edges / 1197 files), debt markers (0 unresolvable), bundle
+parity (0 missing keys), exhaustive-deps (0 warnings), feature registry (0
+issues). The LAN KDS queue is now empty except the two rejected items (hello
+identity check-in, no-peer broadcast), both recorded as refuted.
+
 ## 2026-12-11 — The money handler sent the code the store guesses with, so a disambiguated alias read its own source
 
 **Problem:** `handle_read_weight` (`crates/kasirmu-bridge/src/hardware/scale.rs:276-325`) is tagged `#[tauri::command]` and used by neither Tauri app's commands registry, yet it sends the HTTP response with `scanned_by: &[&str]`, and `ScaleReading::deserialize` (`crates/kasirmu-hal/src/scale.rs:44-47`) deserializes that field into `Option<u8>` — a number of grams per the doc comment at `:35-43` and per the zero point of `WeightScaleResponse` at `crates/kasirmu-bridge/src/hardware/helpers.rs:94-98`. Tauri converts a Rust command's `Err(E)` into `{ "error": <E as Serialize> }`, so the client-facing JSON was `{ "error": { "device": "...", "device_id": "scale-1", "scanned_by": ["Scale"] } }` where the field's own documentation and every other `scanned_by` in the crate promise a number. A contract that cannot be met by construction, from the store's point of view.
