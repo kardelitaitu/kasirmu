@@ -493,6 +493,10 @@ pub(crate) fn filter_queue_snapshot(
 
 /// [`build_discovery_response_scoped`] for a peer whose subscription is unknown
 /// (legacy callers); serves the snapshot unfiltered.
+///
+/// Kept for the in-crate tests that pin the six-argument shape; production call
+/// sites use the scoped variant, so this is test-only in binary builds.
+#[allow(dead_code)]
 pub(crate) fn build_discovery_response(
     payload: &str,
     want_queue: bool,

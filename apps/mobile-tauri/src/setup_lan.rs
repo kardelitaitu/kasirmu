@@ -241,9 +241,10 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                         // KDS-03: a served ticket must take
                                         // the recall writer, not the
                                         // forward-only one.
-                                        if let Err(e) = store.apply_remote_kds_recall(
+                                        if let Err(e) = store.apply_remote_kds_recall_at(
                                             &recalled.kds_order_id,
                                             &recalled.recall_to,
+                                            Some(recalled.occurred_at.as_str()),
                                         ) {
                                             tracing::warn!(
                                                 error = %e,

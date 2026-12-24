@@ -4298,3 +4298,43 @@ fn returning_every_line_of_a_discounted_cart_cancels_kds_tickets() {
         "every line came back, so the kitchen must stop cooking it"
     );
 }
+
+/// LAN-KDS-RECALL-IGNORES-STAMP-01: the recall path applied every replicated event
+/// unconditionally, so a recall generated before the ticket was served un-served it.
+#[test]
+fn a_replay_older_than_served_at_does_not_unserve_the_ticket() {
+    let conn = fresh();
+    let s = store(&conn);
+    let mut served = replicated_order("kds-stale-recall", "served");
+    served.served_at = Some("2026-10-06T09:05:00Z".to_string());
+    s.ingest_kds_order(&served, &[], &[]).unwrap();
+
+    let stale = s
+        .apply_remote_kds_recall_at(
+            "kds-stale-recall",
+            "preparing",
+            Some("2026-10-06T09:00:00Z"),
+        )
+        .expect("a stale recall is discarded, not an error");
+    assert_eq!(
+        stale.status, "served",
+        "a recall older than served_at must not un-serve the ticket"
+    );
+
+    // An unreadable stamp is treated the same way: leaving it served is recoverable.
+    let unreadable = s
+        .apply_remote_kds_recall_at("kds-stale-recall", "preparing", Some("not-a-timestamp"))
+        .expect("an unreadable stamp is discarded");
+    assert_eq!(unreadable.status, "served");
+
+    // A genuinely newer recall still lands, and a keyless caller keeps the old
+    // unconditional behaviour.
+    let newer = s
+        .apply_remote_kds_recall_at(
+            "kds-stale-recall",
+            "preparing",
+            Some("2026-10-06T09:06:00Z"),
+        )
+        .expect("a newer recall lands");
+    assert_eq!(newer.status, "preparing");
+}
