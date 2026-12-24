@@ -9,19 +9,19 @@
  *
  * USD and IDR are independent market prices (subscription-tiers.md §2):
  * global customers pay the USD rate, Indonesian customers the lower IDR
- * rate. Paddle does not support IDR as a billing currency, so today both
- * locales charge the SAME USD price ids — `en` shows USD, `id` shows an Rp
- * display figure (the checkout bills in USD until the Midtrans phase lands).
- * On the server the price ids map to the tier_key via PADDLE_PRICE_TIERS
- * (see apps/license-server/paddle_webhook.go). `currency` documents the
- * display currency and can drive the future local-provider billing path.
+ * rate. Indonesian checkout bills fixed Rp through Midtrans; Paddle (USD,
+ * global — it has no IDR billing currency) is not enabled yet, the site is
+ * still in the design phase. On the server the Paddle price ids will map to
+ * the tier_key via PADDLE_PRICE_TIERS (see
+ * apps/license-server/paddle_webhook.go).
  *
  * Yearly = 2 months free (10 months paid, 12 granted) and is the DEFAULT
  * billing period on the pricing page — always marketed as "2 months free" /
  * "2 bulan gratis", never as a percentage discount. Each paid tier carries a
- * Paddle price id per period; until the six real prices (Plus/Pro/Premium ×
- * monthly/yearly) are catalogued the ids are `pri_placeholder_…`, which
- * degrade to the mailto fallback (CheckoutButton.isPlaceholderPriceId).
+ * Paddle price id per period; until Paddle goes live the ids are
+ * `pri_placeholder_…`, which degrade to the unavailable/mailto path
+ * (isPlaceholderPriceId). The catalogued `pro_…` values are product ids and
+ * belong in `productId`, never in `priceId`.
  */
 export type TierKey = 'free' | 'plus' | 'pro' | 'premium' | 'enterprise';
 
@@ -40,6 +40,13 @@ export interface TierPrice {
    * CheckoutButton.isPlaceholderPriceId). Absent = no checkout (free/custom).
    */
   priceId?: string;
+  /**
+   * Paddle product id (`pro_…`) this price belongs to, when catalogued.
+   * Never sent to checkout — Paddle checkout takes price ids (`pri_…`)
+   * only. Kept so the real price ids can be copied from the right product
+   * when Paddle is enabled.
+   */
+  productId?: string;
   /**
    * C4.1 A/B test variant price id. When present and the `?ab=pro_price`
    * query param matches, this price id overrides the default `priceId`.
@@ -90,6 +97,13 @@ export interface CheckoutTier {
   /** Selected billing period — the ID checkout bills Midtrans by period. */
   period: BillingPeriod;
   priceId?: string;
+  /**
+   * Paddle product id (`pro_…`) this price belongs to, when catalogued.
+   * Never sent to checkout — Paddle checkout takes price ids (`pri_…`)
+   * only. Kept so the real price ids can be copied from the right product
+   * when Paddle is enabled.
+   */
+  productId?: string;
   /**
    * Vertical-bundle id (C3.2) the buyer selected — "restaurant_starter".
    * The checkout carries it (Midtrans custom_field4 / Paddle

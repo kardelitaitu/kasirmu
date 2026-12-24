@@ -39,7 +39,13 @@ describe('isPlaceholderPriceId', () => {
   });
 
   it('returns false for real Paddle price ids', () => {
-    expect(paddle.isPlaceholderPriceId('pri_01h7x1234567890abcdef')).toBe(false);
+    expect(paddle.isPlaceholderPriceId('pri_01gsz8z1q1n00f12qt82y31smh')).toBe(false);
+  });
+
+  it('returns true for product ids and made-up ids', () => {
+    // pro_… is a product id, not a price id — checkout would reject it.
+    expect(paddle.isPlaceholderPriceId('pro_01m1amcb41qkbr7zzd1kxa3qnd')).toBe(true);
+    expect(paddle.isPlaceholderPriceId('pri_pro_monthly_usd_variant_799')).toBe(true);
   });
 
   it('returns false for undefined', () => {

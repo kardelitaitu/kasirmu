@@ -590,8 +590,10 @@ export default function AccountView({ locale, labels }: Props) {
   // Paddle price id is still a placeholder (subscription-tiers.md — six real
   // prices not yet catalogued) are excluded so the button never opens a
   // dead checkout; free/enterprise have no price id at all.
-  // WIP: all Paddle price ids are currently pri_placeholder_* (see
-  // pricing/en.ts). For the id locale (Midtrans) the filter is bypassed,
+  // Paddle is not enabled yet (design phase): all Paddle price ids are
+  // pri_placeholder_* (see pricing/en.ts), with the catalogued pro_…
+  // product ids kept in productId. For the id locale (Midtrans) the filter
+  // is bypassed,
   // so subscribe buttons render. For other locales all plans are filtered
   // out and the section shows "checkout unavailable".
   // The id market bills through Midtrans (fixed Rp from the server's

@@ -95,23 +95,44 @@ describe('tier shape invariants', () => {
     }
   });
 
-  it('the six main paid prices use real Paddle ids — no placeholders, no legacy sandbox ids', () => {
-    // The catalogued Paddle prices (2026-08-31) replace the pri_placeholder_*
-    // ids on the main Plus/Pro/Premium × monthly/yearly grid. A placeholder
-    // or legacy (pri_01m05…) id here would either degrade checkout to the
-    // mailto fallback or charge the superseded $19/$49 amounts.
+  it('Paddle is not enabled yet: price ids are placeholders, product ids are pro_…', () => {
+    // Design phase: Paddle checkout must not open. The values catalogued
+    // from the dashboard (2026-08-31) are PRODUCT ids (`pro_…`) — Paddle
+    // price ids start `pri_` — so they live in productId and priceId stays
+    // a placeholder. Enabling Paddle means copying each price's real
+    // `pri_…` id in and flipping this test; a `pro_…` or legacy sandbox id
+    // (pri_01m05…, the superseded $19/$49 prices) in priceId is a bug.
     const LEGACY_IDS = ['pri_01m05gdnqp30xze6db73qcracp', 'pri_01m05gdpk4hmnm0k8e6vxm8cec'];
     for (const tierKey of PAID_TIERS) {
       for (const period of PERIODS) {
         const en = enPricing.find((t) => t.tierKey === tierKey)!;
         const id = idPricing.find((t) => t.tierKey === tierKey)!;
         for (const tier of [en, id]) {
-          const pid = tier.prices[period].priceId;
-          expect(pid, `${tierKey} ${period} price id present`).toBeTruthy();
-          expect(pid!.startsWith('pri_placeholder_'), `${tierKey} ${period} not placeholder`).toBe(false);
-          expect(LEGACY_IDS.includes(pid!), `${tierKey} ${period} not a legacy sandbox id`).toBe(false);
-          // Real Paddle ids share the `pro_` prefix in this catalog.
-          expect(pid!.startsWith('pro_'), `${tierKey} ${period} uses the pro_ prefix`).toBe(true);
+          const { priceId, productId } = tier.prices[period];
+          expect(priceId, `${tierKey} ${period} price id present`).toBeTruthy();
+          expect(priceId!.startsWith('pri_placeholder_'), `${tierKey} ${period} placeholder until Paddle live`).toBe(true);
+          expect(LEGACY_IDS.includes(priceId!), `${tierKey} ${period} not a legacy sandbox id`).toBe(false);
+          expect(productId, `${tierKey} ${period} product id catalogued`).toMatch(/^pro_[a-z0-9]{26}$/);
+        }
+        expect(id.prices[period].productId).toBe(en.prices[period].productId);
+      }
+    }
+  });
+
+  it('no checkout id anywhere is a product id or a made-up price id', () => {
+    // Every priceId/variantPriceId/bundle id is either a placeholder or a
+    // real-format Paddle price id — never pro_… (product) or an invented
+    // pri_… string checkout would reject.
+    for (const pricing of [enPricing, idPricing]) {
+      for (const tier of pricing) {
+        const slots = [tier.prices.monthly, tier.prices.yearly,
+          ...(tier.bundle ? [tier.bundle.prices.monthly, tier.bundle.prices.yearly] : [])];
+        for (const slot of slots) {
+          for (const pid of [slot.priceId, slot.variantPriceId]) {
+            if (pid === undefined) continue;
+            const ok = pid.startsWith('pri_placeholder_') || /^pri_[a-z0-9]{26}$/.test(pid);
+            expect(ok, `${tier.tierKey} id ${pid} placeholder or real price format`).toBe(true);
+          }
         }
       }
     }
@@ -338,10 +359,10 @@ describe('tier shape invariants', () => {
 });
 
 describe('locale parity invariants', () => {
-  it('paid tiers carry the same price id suffix shape in both locales (both bill Paddle USD)', () => {
-    // Per types.ts: both locales charge the same Paddle price ids today
-    // (Paddle has no IDR billing currency) — the id locale only differs in
-    // the displayed Rp amount.
+  it('paid tiers carry the same Paddle price ids in both locales', () => {
+    // Per types.ts: Paddle has no IDR billing currency, so when it is
+    // enabled both locales share the USD price ids; Indonesian checkout
+    // bills fixed Rp through Midtrans instead.
     for (const tierKey of PAID_TIERS) {
       const en = enPricing.find((t) => t.tierKey === tierKey)!;
       const id = idPricing.find((t) => t.tierKey === tierKey)!;

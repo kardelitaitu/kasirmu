@@ -93,13 +93,15 @@ const ENVIRONMENT =
 // logout clears cannot drift from the key a login wrote.
 
 /**
- * Placeholder ids (`pri_placeholder_…`) are used in the pricing content
- * until the real Paddle prices exist. Treat them as "no checkout": a real
- * client token + a fake price id would open the overlay and fail with a
- * Paddle error instead of the graceful mailto fallback.
+ * Only a real Paddle price id (`pri_` + 26 lowercase alphanumerics) can open
+ * checkout. Everything else — `pri_placeholder_…`, a product id (`pro_…`)
+ * pasted into the price field, a made-up variant id — is "no checkout": a
+ * real client token + a non-price id would open the overlay and fail with a
+ * Paddle error instead of the graceful unavailable/mailto path. Paddle is
+ * not enabled yet (design phase), so today every pricing id lands here.
  */
 export function isPlaceholderPriceId(priceId: string | undefined): boolean {
-  return Boolean(priceId && priceId.startsWith('pri_placeholder_'));
+  return Boolean(priceId && !/^pri_[a-z0-9]{26}$/.test(priceId));
 }
 
 /** True when a client token is configured at build time (checkout can open). */
