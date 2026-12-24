@@ -1250,6 +1250,47 @@ impl Store<'_> {
             }
             Err(e) => return Err(e.into()),
         };
+        // CATFK-02 (COR-23's shape, second door). `bundle_items.sku` and
+        // `product_bundles.bundle_sku` reference `products(sku)` with NO
+        // ACTION, so a product that is a bundle component — or is itself a
+        // bundle — cannot be deleted, and the bare DELETE below reached the
+        // client as `CoreError::Db("FOREIGN KEY constraint failed")`: a storage
+        // fault naming neither the product nor the bundle holding it. Customer
+        // deletion already maps its FK refusal to a named `Validation`
+        // (COR-23); this is the products path it was never applied to here.
+        // Refused rather than auto-unbundled: silently dropping a component
+        // would change what the bundle sells, and a bundle row left without its
+        // product row is the ghost this module's other guards exist to prevent.
+        let component_of: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT b.bundle_sku
+                   FROM bundle_items i
+                   JOIN product_bundles b ON b.id = i.bundle_id
+                  WHERE i.sku = ?1
+                  ORDER BY b.bundle_sku",
+            )?;
+            let rows = stmt.query_map(params![sku], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let is_bundle: Option<String> = {
+            let mut stmt =
+                tx.prepare("SELECT bundle_sku FROM product_bundles WHERE bundle_sku = ?1")?;
+            let mut rows = stmt.query_map(params![sku], |row| row.get::<_, String>(0))?;
+            rows.next().transpose()?
+        };
+        if !component_of.is_empty() || is_bundle.is_some() {
+            let held_by = if let Some(own) = is_bundle.as_deref() {
+                format!("it is the bundle {own} itself; delete that bundle first")
+            } else {
+                format!("it is a component of bundle(s) {}", component_of.join(", "))
+            };
+            return Err(CoreError::Validation {
+                field: "sku".into(),
+                message: format!(
+                    "product {sku} cannot be deleted: {held_by}. The bundle rows reference it, so remove it from the bundle(s) or delete the bundle first"
+                ),
+            });
+        }
         tx.execute(
             "INSERT OR IGNORE INTO stock_movements_archive
                  (id, item_id, delta, reason, source_terminal_id, source_user_id,

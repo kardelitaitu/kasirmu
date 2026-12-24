@@ -16,6 +16,17 @@
 
 ---
 
+## `CATFK-02-PRODUCT-DELETE-BUNDLE-REFUSAL` — CLOSED round 227 (2026-12-24)
+- COR-23's shape in the products door: `delete_product` runs a bare `DELETE FROM products`, and two tables reference `products(sku)` with NO ACTION — `bundle_items.sku` (`crates/kasirmu-core/migrations/20260813_init.sql:62`) and `product_bundles.bundle_sku` (`:389`). So a product that is a bundle COMPONENT, or is itself a bundle, cannot be deleted, and the refusal reached the client as `CoreError::Db(SqliteFailure(ConstraintViolation, "FOREIGN KEY constraint failed"))` — a storage fault naming neither the product nor the bundle.
+- Red: `delete_product_refuses_a_bundle_component_with_a_named_reason` panicked with exactly `got Db(SqliteFailure(Error { code: ConstraintViolation, extended_code: 787 }, Some("FOREIGN KEY constraint failed")))`.
+- Fix in `delete_product_in_tx` (`crates/kasirmu-core/src/db/products_crud.rs`), placed BEFORE the stock-movement archive (a refused delete must not archive-then-rollback): two lookups, then one named refusal.
+  - `SELECT DISTINCT b.bundle_sku FROM bundle_items i JOIN product_bundles b ON b.id = i.bundle_id WHERE i.sku = ?1` → "it is a component of bundle(s) X, Y".
+  - `SELECT bundle_sku FROM product_bundles WHERE bundle_sku = ?1` → "it is the bundle X itself; delete that bundle first" (points at `delete_bundle`, which is the door that works).
+  - Both → `Validation { field: "sku", .. }`.
+- Refused rather than auto-unbundled on purpose: silently dropping a component changes what the bundle sells, and the other guards in this module exist to stop exactly that kind of ghost.
+- Proof: `delete_product_refuses_a_bundle_component_with_a_named_reason` and `delete_product_refuses_a_bundle_row_and_names_it` (the second also proves `delete_bundle` → `delete_product` succeeds afterwards). 7 `delete_product` tests, 182 `db::products` tests, 31 `db::product_bundles` tests green.
+- Note: `sale_lines.sku` has NO FK to `products` (snapshot semantics, `:584`), so a SOLD product still deletes cleanly and its history survives — this guard only fires on live bundle references, which is what it should do.
+
 ## `ANALYTICS-DELTA-GUARD-CONSOLIDATED-01` — closed round 226 (2026-12-24, refactor, no defect)
 - Rounds 223–224 fixed the same currency guard THREE times in three cards, each a hand-rolled copy: one operand's currency set checked, the other summed blindly. `PaymentsCard` and `RevenueCard` each derived "is this mixed?" from the current window only; `TopItemsCard` had no guard at all. Three copies of a rule is three chances to drift, and the class had already drifted twice.
 - The rule now lives once, in `periodDeltaByCurrency(current, previous, currentTotal, previousTotal)` (`ui/src/features/analytics/analytics-data.ts:363`): both operands must carry exactly one currency and it must be the same one, else `null`. A missing code counts as one code (`''`), so the pre-REP-06 workspace aggregates still compare with each other and still refuse to compare against a named currency.
