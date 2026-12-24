@@ -559,6 +559,8 @@ refund-note-placeholder =
     .placeholder = Optional internal note
 refund-note-aria = Refund note
 refund-total-label = Refund Total
+# Shown when the paid total carries tax/tip/service the per-line refund cannot return.
+refund-charges-not-included = { $amount } of tax and charges is not refunded here.
 refund-cancel = Cancel
 refund-submit = Process Refund
 refund-error = Refund failed

@@ -9,6 +9,7 @@ import { Button } from '@/components/Button';
 import { useExitAnimation } from '@/hooks/useExitAnimation';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { l10nErrorMessage } from '@/utils/app-error';
+import { paidShareMinor, prorateRefundClaims } from './refundProration';
 import './RefundModal.css';
 
 interface RefundModalProps {
@@ -139,10 +140,33 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
     return Math.max(0, sold - returned);
   };
 
-  const totalRefund = sale.lines.reduce((sum, line) => {
-    const qty = selectedLines[line.id] ?? 0;
-    return sum + lineShare(line.total_minor ?? 0, line.qty ?? 1, qty);
-  }, 0);
+  // The claim per selected line is the PAID share of what the customer paid, not the
+  // line's gross total (see refundProration.ts for why: the core bounds the refund by
+  // sales.total_minor, which discount, tax, tip and service charge all move away from
+  // the line sum). One derivation feeds the displayed total and the payload.
+  const selectedDetail = sale.lines
+    .map((line) => ({ line, qty: selectedLines[line.id] ?? 0 }))
+    .filter((s) => s.qty > 0)
+    .map((s) => ({
+      ...s,
+      grossShare: lineShare(s.line.total_minor ?? 0, s.line.qty ?? 1, s.qty),
+    }));
+  const paidTotalMinor = sale.total.minor_units;
+  const subtotalMinor = sale.subtotal?.minor_units ?? paidTotalMinor;
+  const claims = prorateRefundClaims(
+    selectedDetail.map((s) => s.grossShare),
+    paidTotalMinor,
+    subtotalMinor,
+  );
+  const totalRefund = claims.reduce((sum, v) => sum + v, 0);
+  // Charges this command cannot carry back: the paid total is the larger figure and each
+  // line claim is capped at its own gross share, so the difference stays with the store
+  // unless the operator is told. Disclosed rather than silently dropped.
+  const grossSelected = selectedDetail.reduce((sum, s) => sum + s.grossShare, 0);
+  const chargesNotRefunded = Math.max(
+    0,
+    paidShareMinor(grossSelected, paidTotalMinor, subtotalMinor) - totalRefund,
+  );
 
   const hasSelection = Object.values(selectedLines).some((q) => q > 0);
 
@@ -175,25 +199,33 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
     setProcessing(true);
     setError(null);
     try {
-      const lines = sale.lines
+      // Same derivation the displayed total uses, so the operator sees the
+      // number that will actually be refunded.
+      const selected = sale.lines
         .filter((l) => (selectedLines[l.id] ?? 0) > 0)
         .map((l) => {
           const qty = selectedLines[l.id]!;
-          // Same helper the displayed total uses, so the operator sees the
-          // number that will actually be refunded.
-          const lineTotalMinor = lineShare(l.total_minor ?? 0, l.qty ?? 1, qty);
-          // The payload shape requires a unit price; derive it from the share
-          // so the two cannot drift apart again.
-          const unitPriceMinor = Math.round(lineTotalMinor / qty);
-          return {
-            saleLineId: l.id,
-            sku: l.sku,
-            qty,
-            unitPriceMinor,
-            currency: sale.total.currency,
-            lineTotalMinor,
-          };
+          return { line: l, qty, grossShare: lineShare(l.total_minor ?? 0, l.qty ?? 1, qty) };
         });
+      const refundClaims = prorateRefundClaims(
+        selected.map((s) => s.grossShare),
+        sale.total.minor_units,
+        sale.subtotal?.minor_units ?? sale.total.minor_units,
+      );
+      const lines = selected.map((s, i) => {
+        const lineTotalMinor = refundClaims[i]!;
+        // The payload shape requires a unit price; derive it from the claim
+        // so the two cannot drift apart again.
+        const unitPriceMinor = s.qty > 0 ? Math.round(lineTotalMinor / s.qty) : lineTotalMinor;
+        return {
+          saleLineId: s.line.id,
+          sku: s.line.sku,
+          qty: s.qty,
+          unitPriceMinor,
+          currency: sale.total.currency,
+          lineTotalMinor,
+        };
+      });
       const scopedArgs: ProcessRefundScopedArgs = {
         saleId: sale.id,
         reason: reason.trim(),
@@ -415,6 +447,17 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
                 {formatMoney({ minor_units: totalRefund, currency: sale.total.currency } as Money)}
               </span>
             </div>
+
+            {chargesNotRefunded > 0 && (
+              <p className="refund-charges-note" data-testid="refund-charges-not-included">
+                <Localized
+                  id="refund-charges-not-included"
+                  vars={{ amount: formatMoney({ minor_units: chargesNotRefunded, currency: sale.total.currency } as Money) }}
+                >
+                  <span>{formatMoney({ minor_units: chargesNotRefunded, currency: sale.total.currency } as Money)} of tax and charges is not refunded here.</span>
+                </Localized>
+              </p>
+            )}
 
             <footer className="refund-actions">
               <Localized id="refund-cancel">

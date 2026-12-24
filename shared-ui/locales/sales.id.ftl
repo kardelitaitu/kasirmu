@@ -463,6 +463,8 @@ refund-note-placeholder =
     .placeholder = Catatan internal opsional
 refund-note-aria = Catatan pengembalian
 refund-total-label = Total Pengembalian
+# Shown when the paid total carries tax/tip/service the per-line refund cannot return.
+refund-charges-not-included = { $amount } pajak dan biaya tambahan tidak ikut dikembalikan di sini.
 refund-cancel = Batal
 refund-submit = Proses Pengembalian Dana
 refund-error = Pengembalian dana gagal
