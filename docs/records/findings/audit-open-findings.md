@@ -16,6 +16,23 @@
 
 ---
 
+## `KDS-LINE-REPLAY-RESTAMPS-TIMESTAMP-01` — CLOSED round 209 (`0626278ca`)
+
+A replayed forward `KdsSyncEvent::LineItemBumped` re-stamped the line's workflow
+timestamp. The order-level writer has always returned early when
+`current.status == new_status` and documents why — "re-writing the row would
+overwrite the workflow timestamp and silently restart the prep timer the board
+displays" — but `update_kds_line_item_status` had no such guard, so the same
+replay that the order path absorbs re-stamped `started_at`, `ready_at` and
+`served_at` on the line. Prep times and the "served" ordering read those stamps.
+
+Found while proving the LAN KDS queue's remaining item ("forward events ignore
+stamps"): the test written to close that item failed first, because the same-state
+replay was NOT a no-op. The guard now mirrors the order writer, and the test pins
+both halves — a replayed backward bump is refused by the forward-only machine, and
+a same-state replay returns the row unchanged. Mutation: dropping the guard fails
+the test on `served_at`.
+
 ## LAN lane (`crates/kasirmu-lan` — AUDITED 2026-12-24)
 
 Read-only audit of the shop-local terminal channel. Replay protections held (CRDT batch is
