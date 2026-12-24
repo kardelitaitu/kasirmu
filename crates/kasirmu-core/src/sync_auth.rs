@@ -14,6 +14,10 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
+
+#[cfg(test)]
+#[path = "sync_auth_tests.rs"]
+mod tests;
 /// Result of requesting a new API token from the cloud server.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

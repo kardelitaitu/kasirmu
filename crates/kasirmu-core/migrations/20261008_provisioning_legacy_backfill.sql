@@ -20,7 +20,7 @@
 --       crates/kasirmu-core/migrations/*.sql` -> no matches), so a fresh ADR-#56
 --       install never has the key and this migration is INERT there.
 --     * `kasirmu-cli db init` writes `store.setup_complete` — a DIFFERENT key —
---       and never this one (crates/kasirmu-cli/src/commands/db.rs:33).
+--       and never this one (crates/kasirmu-cli/src/commands/db.rs:105).
 --   Absent, or present with any other value, therefore means "not set up under the
 --   legacy scheme": no row is written and the flow runs. That is the fail-closed
 --   direction the ADR's own §Q4 requires ("If it is not resolvable, the shell must

@@ -322,3 +322,40 @@ async fn edc_settle_and_inquiry_permission_and_execution() {
     assert!(inq.success);
     assert_eq!(inq.transaction_id.as_deref(), Some("mock-inq-INV-100"));
 }
+
+/// EDC-AMOUNT-SIGN-01: the direction of a card transaction is the FUNCTION, not
+/// the sign. `edc_sale` with a negative amount used to reach the terminal as a
+/// charge request whose amount is negative — which some terminals execute as a
+/// refund and others reject mid-flow. Red: the driver received it.
+#[tokio::test]
+async fn a_card_amount_must_be_positive() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    let ctx = tb.ctx();
+
+    let driver = Arc::new(MockEdcTerminal::new());
+    driver.set_success();
+    ctx.registry
+        .register_terminal("bca-01", driver.clone())
+        .await;
+
+    let negative = edc_sale(&ctx, &token, -25000, "IDR", Some("bca-01"), None).await;
+    assert!(
+        matches!(negative, Err(BridgeError::Invalid(_))),
+        "a negative sale amount must be refused before the terminal sees it: {negative:?}"
+    );
+
+    let zero = edc_sale(&ctx, &token, 0, "IDR", Some("bca-01"), None).await;
+    assert!(
+        matches!(zero, Err(BridgeError::Invalid(_))),
+        "a zero-amount card sale must be refused: {zero:?}"
+    );
+
+    // The positive path still reaches the driver.
+    let ok = edc_sale(&ctx, &token, 25000, "IDR", Some("bca-01"), None)
+        .await
+        .unwrap();
+    assert!(ok.success);
+}

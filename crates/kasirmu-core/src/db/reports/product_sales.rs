@@ -55,6 +55,12 @@ use super::check_date_bound;
 /// Base of `Store::top_products`: the REP-05 identity-resolved product
 /// ranking, before the `{order_clause}` ranking and the `sl.sku` tiebreak.
 ///
+/// TOP-PRODUCTS-IGNORES-REFUNDS-01: the figures are NET of refunds. The ranking used
+/// to sum sale lines as sold while the shift report and menu engineering subtracted
+/// returned units, so "best seller" disagreed with the money one screen over. Each
+/// sale line is joined to its refunded quantity and goods value (`refund_lines` keyed
+/// by `sale_line_id`) and the difference is what the report counts.
+///
 /// `#[rustfmt::skip]` is load-bearing: rustfmt would re-indent the literal's
 /// continuation lines and change the text the product prepares.
 #[rustfmt::skip]
@@ -62,13 +68,21 @@ pub const TOP_PRODUCTS_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
                     sl.sku AS sku,
                     COALESCE(sl.product_name, p.name, sl.sku) AS name,
                     sl.currency AS currency,
-                    SUM(sl.qty) AS total_qty,
-                    SUM(sl.line_minor) AS total_minor,
-                    SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty) AS cogs_minor,
-                    (SUM(sl.line_minor) - SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty)) AS gross_profit_minor
+                    SUM(sl.qty - COALESCE(rq.q, 0)) AS total_qty,
+                    SUM(sl.line_minor - COALESCE(rq.m, 0)) AS total_minor,
+                    SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * (sl.qty - COALESCE(rq.q, 0))) AS cogs_minor,
+                    (SUM(sl.line_minor - COALESCE(rq.m, 0))
+                     - SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * (sl.qty - COALESCE(rq.q, 0)))) AS gross_profit_minor
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
-             LEFT JOIN products p ON sl.sku = p.sku
+             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
+             LEFT JOIN (
+                 SELECT rl.sale_line_id AS sl_id,
+                        SUM(rl.qty) AS q,
+                        SUM(rl.line_minor) AS m
+                   FROM refund_lines rl
+                  GROUP BY rl.sale_line_id
+             ) rq ON rq.sl_id = sl.id
              WHERE s.status = 'completed' AND DATE(s.created_at, ?4) BETWEEN ?1 AND ?2
              GROUP BY sl.sku, sl.currency,
                       COALESCE(sl.product_id, p.id, sl.sku),
@@ -77,29 +91,48 @@ pub const TOP_PRODUCTS_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
 /// `Store::category_breakdown`: revenue per category and currency, with the
 /// category resolved from the REP-05 sale-line snapshot first.
 ///
+/// CATEGORY-BREAKDOWN-IGNORES-REFUNDS-01: revenue here is NET of refunds, matching
+/// the revenue report. It summed sale lines gross, so the category donut labelled a
+/// sale 3,000 while the revenue card beside it labelled it 2,000 after one return.
+/// `sale_count` stays a count of sales — a refunded sale is still a sale.
+///
 /// `#[rustfmt::skip]` for the same reason as [`TOP_PRODUCTS_SQL`].
 #[rustfmt::skip]
 pub const CATEGORY_BREAKDOWN_SQL: &str = "SELECT COALESCE(sl.category_id, p.category_id) AS category_id,
                     COALESCE(c.name, 'Uncategorised') AS category_name,
                     sl.currency AS currency,
-                    SUM(sl.line_minor) AS total_minor,
+                    SUM(sl.line_minor - COALESCE(rq.m, 0)) AS total_minor,
                     COUNT(DISTINCT s.id) AS sale_count
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
-             LEFT JOIN products p ON sl.sku = p.sku
+             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
              LEFT JOIN categories c ON c.id = COALESCE(sl.category_id, p.category_id)
+             LEFT JOIN (
+                 SELECT rl.sale_line_id AS sl_id,
+                        SUM(rl.line_minor) AS m
+                   FROM refund_lines rl
+                  GROUP BY rl.sale_line_id
+             ) rq ON rq.sl_id = sl.id
              WHERE s.status = 'completed' AND DATE(s.created_at, ?3) BETWEEN ?1 AND ?2
              GROUP BY COALESCE(sl.category_id, p.category_id), sl.currency
              ORDER BY sl.currency, total_minor DESC";
 
-/// `Store::inventory_trend`: units sold per store-local day.
+/// `Store::inventory_trend`: units sold per store-local day, NET of refunded units —
+/// a returned unit went back on the shelf, so counting it as sold overstates
+/// consumption on the same report the stock planner reads.
 ///
 /// `#[rustfmt::skip]` for the same reason as [`TOP_PRODUCTS_SQL`].
 #[rustfmt::skip]
 pub const INVENTORY_TREND_SQL: &str = "SELECT DATE(s.created_at, ?3) AS date,
-                    COALESCE(SUM(sl.qty), 0) AS units_sold
+                    COALESCE(SUM(sl.qty - COALESCE(rq.q, 0)), 0) AS units_sold
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
+             LEFT JOIN (
+                 SELECT rl.sale_line_id AS sl_id,
+                        SUM(rl.qty) AS q
+                   FROM refund_lines rl
+                  GROUP BY rl.sale_line_id
+             ) rq ON rq.sl_id = sl.id
              WHERE s.status = 'completed' AND DATE(s.created_at, ?3) BETWEEN ?1 AND ?2
              GROUP BY DATE(s.created_at, ?3)
              ORDER BY date ASC";

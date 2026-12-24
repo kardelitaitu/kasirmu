@@ -151,6 +151,21 @@ fn classify_401(body: &str) -> SyncHttpError {
     }
 }
 
+/// Consume a non-2xx response into its classified transport error.
+///
+/// Reads the body once (`text()` consumes the response) and delegates to
+/// [`classify_http_status`]. Five call sites spelled the same four lines by hand.
+pub(crate) async fn ensure_http_success(
+    resp: reqwest::Response,
+) -> Result<reqwest::Response, SyncHttpError> {
+    if resp.status().is_success() {
+        return Ok(resp);
+    }
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    Err(classify_http_status(status.as_u16(), &body))
+}
+
 /// Classify a non-2xx HTTP status into a typed [`SyncHttpError`]
 /// (ADR sync-auth-hardening P4 + ADR sync-plan-gating).
 ///

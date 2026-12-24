@@ -406,7 +406,7 @@ function SyncTestHost() {
     const saveTasks: Array<readonly [string, Promise<unknown>]> = [
       ['receipt', setReceiptSettingsScoped(sessionToken ?? '', receipt)],
       ['store', setStoreSettingsScoped(sessionToken ?? '', syncedStore)],
-      ['currency', Promise.resolve(setCtxCurrency(defaultCurrency))],
+      ['currency', Promise.resolve(setCtxCurrency(defaultCurrency, sessionToken ?? ''))],
       [
         'prefs',
         sessionToken

@@ -119,6 +119,81 @@ describe('KasbonSettlementModal', () => {
     });
   });
 
+  it('reads a grouped IDR amount as thousands, not as a decimal', async () => {
+    // KASBON-AMOUNT-GROUPING-01: the settlement field is typed by an operator reading a
+    // written-down debt ("30.000" for thirty thousand rupiah, a partial repayment of the
+    // 3_000_000-unit balance). `parseFloat('30.000')` is THIRTY — the grouping dot is read as
+    // a decimal point — and the modal accepted it because 30 minor units is below the balance.
+    // The customer is then recorded as having repaid Rp 30 against a Rp 30.000 payment.
+    const wrapped = withFluent(
+      <ToastProvider>
+        <KasbonSettlementModal
+          customer={dummyCustomer}
+          sessionToken="mock-token"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      customersFtl,
+    );
+    await renderInAct(wrapped);
+
+    // The second receivable (SALE-1002) is open with a 3_000_000-unit balance.
+    fireEvent.click(screen.getAllByRole('button', { name: /Pay/i })[1]!);
+    const amountInput = document.querySelector('input#kasbon-pay-amount') as HTMLInputElement | null;
+    if (!amountInput) throw new Error('amount field not found');
+    fireEvent.change(amountInput, { target: { value: '30.000' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+
+    await waitFor(() => {
+      expect(receivablesApi.recordReceivablePaymentScoped).toHaveBeenCalledWith(
+        'mock-token',
+        expect.objectContaining({
+          receivableId: 'rec-2',
+          amount: expect.objectContaining({ minor_units: 30_000 }),
+        }),
+      );
+    });
+  });
+
+  it('accepts a multi-dot grouped amount, which a number input cannot hold', async () => {
+    // KASBON-AMOUNT-GROUPING-01 (second half): the field must be able to RECEIVE the
+    // grouped form. `<input type="number">` rejects "3.000.000" outright — the value
+    // stays empty, so the parser fix could never be exercised by an operator typing the
+    // amount they read on the debt slip.
+    const wrapped = withFluent(
+      <ToastProvider>
+        <KasbonSettlementModal
+          customer={dummyCustomer}
+          sessionToken="mock-token"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      customersFtl,
+    );
+    await renderInAct(wrapped);
+
+    // SALE-1002 is open with a 3_000_000-unit balance; type it the way it is written down.
+    fireEvent.click(screen.getAllByRole('button', { name: /Pay/i })[1]!);
+    const amountInput = document.querySelector('input#kasbon-pay-amount') as HTMLInputElement | null;
+    if (!amountInput) throw new Error('amount field not found');
+    expect(amountInput.type).not.toBe('number');
+    fireEvent.change(amountInput, { target: { value: '3.000.000' } });
+    expect(amountInput.value).toBe('3.000.000');
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+
+    await waitFor(() => {
+      expect(receivablesApi.recordReceivablePaymentScoped).toHaveBeenCalledWith(
+        'mock-token',
+        expect.objectContaining({
+          receivableId: 'rec-2',
+          amount: expect.objectContaining({ minor_units: 3_000_000 }),
+        }),
+      );
+    });
+  });
+
   it('records a repayment once for a double click while the first is in flight', async () => {
     // THE MONEY CASE. `record_receivable_payment` reads the balance before opening its
     // transaction (receivables.rs:242-289) and CASes on STATUS, which stays 'partial' after
@@ -146,7 +221,7 @@ describe('KasbonSettlementModal', () => {
     await renderInAct(wrapped);
 
     fireEvent.click(screen.getAllByRole('button', { name: /Pay/i })[0]!);
-    const amountInput = document.querySelector('input[type="number"]') as HTMLInputElement | null;
+    const amountInput = document.querySelector('input#kasbon-pay-amount') as HTMLInputElement | null;
     if (!amountInput) throw new Error('amount field not found');
     fireEvent.change(amountInput, { target: { value: '10000' } });
 

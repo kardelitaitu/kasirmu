@@ -165,6 +165,26 @@ impl Store<'_> {
         closing_balance_minor: i64,
         notes: Option<&str>,
     ) -> Result<Shift, CoreError> {
+        self.close_shift_with_actor(id, closing_balance_minor, notes, "system")
+    }
+
+    /// Close a shift and record the drawer count in `audit_log`, in the same
+    /// transaction as the close.
+    ///
+    /// The close is the money event a theft investigation reads first — counted
+    /// cash, expected cash and the variance between them — and it wrote no
+    /// audit row, while `void_sale`, every refund and (since
+    /// `PAYABLE-WRITEOFF-UNAUDITED-01`) both write-offs do. The shift row keeps
+    /// the numbers but has no `closed_by` column, so without this row nothing
+    /// records *who* closed the drawer: the actor is captured here because the
+    /// only attribution the table carries is the opener.
+    pub fn close_shift_with_actor(
+        &self,
+        id: &str,
+        closing_balance_minor: i64,
+        notes: Option<&str>,
+        actor: &str,
+    ) -> Result<Shift, CoreError> {
         // A counted drawer cannot hold less than nothing, and `open_shift` has
         // refused a negative opening since it was written. This door took any
         // i64, so a keypad slip persisted `closing_balance_minor = -100` AND a
@@ -343,10 +363,27 @@ impl Store<'_> {
             |row| row.get(0),
         )?;
 
-        let expected_cash = shift.opening_balance_minor + total_cash + receivable_cash
-            - cash_refunds
-            - total_payouts;
-        let cash_difference = closing_balance_minor - expected_cash;
+        // SHIFT-EXPECTED-CASH-OVERFLOW-01: bare operators here wrapped the expected
+        // cash NEGATIVE for a large opening float plus one cash sale (COR-29's ruling
+        // on this table family: no bare `+` on an unbounded IPC input), and the wrap
+        // surfaced as a phantom shortage rather than a refusal.
+        let overflow = || CoreError::Validation {
+            field: "expected_cash_minor",
+            message: "the shift's expected cash does not fit in i64".into(),
+        };
+        let expected_cash = shift
+            .opening_balance_minor
+            .checked_add(total_cash)
+            .and_then(|v| v.checked_add(receivable_cash))
+            .and_then(|v| v.checked_sub(cash_refunds))
+            .and_then(|v| v.checked_sub(total_payouts))
+            .ok_or_else(overflow)?;
+        let cash_difference = closing_balance_minor
+            .checked_sub(expected_cash)
+            .ok_or_else(|| CoreError::Validation {
+                field: "cash_difference_minor",
+                message: "the closing count minus the expected cash does not fit in i64".into(),
+            })?;
 
         tx.execute(
             "UPDATE shifts SET
@@ -374,6 +411,27 @@ impl Store<'_> {
             ],
         )?;
 
+        let audit = crate::AuditEntry::new(
+            actor,
+            "shift.close",
+            Some("shift"),
+            Some(id),
+            Some(
+                serde_json::json!({
+                    "opening_balance_minor": shift.opening_balance_minor,
+                    "expected_cash_minor": expected_cash,
+                    "closing_balance_minor": closing_balance_minor,
+                    "cash_difference_minor": cash_difference,
+                    "total_sales_minor": total_sales,
+                    "cash_refunds_minor": cash_refunds,
+                    "total_payouts_minor": total_payouts,
+                    "notes": notes.unwrap_or(""),
+                })
+                .to_string(),
+            ),
+            "success",
+        );
+        Self::log_audit_in_tx(&tx, &audit)?;
         tx.commit()?;
 
         self.get_shift(id)?.ok_or_else(|| CoreError::NotFound {
@@ -569,7 +627,7 @@ impl Store<'_> {
             "SELECT COALESCE(SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty), 0)
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
-             LEFT JOIN products p ON sl.sku = p.sku
+             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
              WHERE s.user_id = ?1 AND s.created_at >= ?2 AND s.created_at <= ?3
                AND s.status = 'completed'",
             params![user, start, end],
@@ -584,7 +642,7 @@ impl Store<'_> {
              FROM refund_lines rl
              JOIN refunds r ON r.id = rl.refund_id
              LEFT JOIN sale_lines sl ON sl.id = rl.sale_line_id
-             LEFT JOIN products p ON sl.sku = p.sku
+             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
              WHERE r.processed_by = ?1 AND r.created_at >= ?2 AND r.created_at <= ?3",
             params![user, start, end],
             |r| r.get(0),

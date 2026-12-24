@@ -206,7 +206,12 @@ pub async fn close_shift_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
 
-    let shift = store.close_shift(&args.id, args.closing_balance_minor, args.notes.as_deref())?;
+    let shift = store.close_shift_with_actor(
+        &args.id,
+        args.closing_balance_minor,
+        args.notes.as_deref(),
+        &session.user_id,
+    )?;
     drop(db);
 
     tracing::info!(id = %shift.id, "shift closed (scoped)");

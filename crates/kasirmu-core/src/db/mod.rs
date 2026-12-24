@@ -637,6 +637,19 @@ impl Store<'_> {
 
 // ── Default helpers for row mapping ──────────────────────────────────
 
+/// Map a row's `currency` column, refusing a value the domain does not know.
+///
+/// The parse-and-wrap-into-a-rusqlite-error dance is identical at every money
+/// row mapper; it used to be copied by hand at twelve of them.
+pub(crate) fn row_currency(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::Currency> {
+    let text: String = row.get("currency")?;
+    text.parse::<crate::Currency>().map_err(|e| {
+        rusqlite::Error::ToSqlConversionFailure(
+            std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
+        )
+    })
+}
+
 /// Build a [`crate::Product`] from a `rusqlite::Row`. All `products` columns
 /// must be present in the result set.
 pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<crate::Product> {

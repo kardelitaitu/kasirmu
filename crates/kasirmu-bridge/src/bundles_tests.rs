@@ -69,3 +69,34 @@ fn create_bundle_item_arg_debug() {
     let d = format!("{args:?}");
     assert!(d.contains("S"));
 }
+
+/// BUNDLE-CURRENCY-DEFAULT-01: `create_bundle_scoped` hardcoded `"USD"` when the
+/// GUI omitted the currency. The GUI always omits it, so every bundle an IDR store
+/// creates is priced in a currency its catalog does not use — and a bundle cannot
+/// be sold into a cart whose currency disagrees with it. The currency now comes
+/// from the bundle's own items, and a caller that names a DIFFERENT one is refused.
+#[test]
+fn a_bundle_takes_its_currency_from_its_items() {
+    let idr = || vec!["IDR".to_string(), "IDR".to_string()];
+    assert_eq!(
+        resolve_bundle_currency(None, &idr()).unwrap(),
+        "IDR",
+        "an omitted currency must follow the catalog, never a hardcoded USD"
+    );
+    assert_eq!(resolve_bundle_currency(Some("IDR"), &idr()).unwrap(), "IDR");
+    let mismatch = resolve_bundle_currency(Some("USD"), &idr())
+        .expect_err("a currency the items do not use must be refused");
+    assert!(
+        mismatch.to_string().contains("does not match"),
+        "{mismatch}"
+    );
+    let mixed = resolve_bundle_currency(None, &["IDR".into(), "USD".into()])
+        .expect_err("a mixed-currency bundle cannot carry one price");
+    assert!(
+        mixed.to_string().contains("more than one currency"),
+        "{mixed}"
+    );
+    let empty = resolve_bundle_currency(None, &[])
+        .expect_err("a bundle with no items cannot take a currency");
+    assert!(empty.to_string().contains("at least one item"), "{empty}");
+}

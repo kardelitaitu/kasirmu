@@ -35,7 +35,7 @@ pub use types::{
 };
 // Internal to the wire types; the push path here and the sibling `sync_pull`
 // module call them, but nothing outside the crate does.
-use types::{PushResponse, classify_http_status, format_expiry};
+use types::{PushResponse, classify_http_status, ensure_http_success, format_expiry};
 
 #[path = "sync_auth.rs"]
 mod sync_auth;
@@ -460,12 +460,7 @@ pub async fn send_items_to_server(
         .await
         .map_err(|e| SyncHttpError::Network(e.to_string()))?;
 
-    if !resp.status().is_success() {
-        // Read the body once; `text()` consumes the response.
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(classify_http_status(status.as_u16(), &body));
-    }
+    let resp = ensure_http_success(resp).await?;
 
     let push_resp: PushResponse = resp
         .json()
@@ -621,11 +616,7 @@ pub async fn ack_memo_on_server(
         .await
         .map_err(|e| SyncHttpError::Network(e.to_string()))?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(classify_http_status(status.as_u16(), &body));
-    }
+    let resp = ensure_http_success(resp).await?;
 
     resp.json::<MemoAckCloud>()
         .await
@@ -679,11 +670,7 @@ pub async fn push_memos_to_server(
         .await
         .map_err(|e| SyncHttpError::Network(e.to_string()))?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(classify_http_status(status.as_u16(), &body));
-    }
+    let resp = ensure_http_success(resp).await?;
 
     resp.json::<MemoSyncAck>()
         .await
@@ -768,11 +755,7 @@ pub async fn fetch_active_memos_from_server(
         .await
         .map_err(|e| SyncHttpError::Network(e.to_string()))?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(classify_http_status(status.as_u16(), &body));
-    }
+    let resp = ensure_http_success(resp).await?;
 
     resp.json::<ActiveMemosCloudResponse>()
         .await
@@ -870,11 +853,7 @@ pub async fn qris_charge_on_server(
         .await
         .map_err(|e| SyncHttpError::Network(e.to_string()))?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(classify_http_status(status.as_u16(), &body));
-    }
+    let resp = ensure_http_success(resp).await?;
 
     resp.json::<QrisChargeResult>()
         .await
@@ -920,11 +899,7 @@ pub async fn qris_status_from_server(
         .await
         .map_err(|e| SyncHttpError::Network(e.to_string()))?;
 
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(classify_http_status(status.as_u16(), &body));
-    }
+    let resp = ensure_http_success(resp).await?;
 
     resp.json::<QrisStatusResult>()
         .await

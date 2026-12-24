@@ -40,7 +40,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("categories::list_categories", "no_session_resolution"),
     ("currencies::currency_info", "no_session_resolution"),
     ("currencies::get_default_currency", "no_session_resolution"),
-    ("currencies::set_default_currency", "no_session_resolution"),
     ("data::export_data_without_session", "no_session_resolution"),
     ("features::list_all_features", "no_session_resolution"),
     ("health::ping", "no_session_resolution"),
@@ -250,9 +249,13 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
 /// Re-read 23-09-26: 342, with the floor raised to it in the same pass that absorbed the
 /// three `desktop_link` email sign-in commands — 92 debt rows, up from 89. The floor, this
 /// total and `DEBT_CEILING` all move together; the generator writes only this number.
-pub const REGISTERED_TOTAL: usize = 437;
+pub const REGISTERED_TOTAL: usize = 436;
 
 /// Debt entries today: the ceiling the ledger may only shrink under.
+///
+/// 93 -> 92 on 2026-12-24: `currencies::set_default_currency` was REMOVED from the
+/// handler list with `CURRENCY-DOORS-WITHOUT-A-SESSION-01` (it wrote the store
+/// currency with no session and no permission), so its debt row went with it.
 ///
 /// Lowered from 125 by the terminals F-017 pass: four `terminals::*` reads
 /// (`get_terminal_scoped`, `list_terminal_overrides_scoped`,
@@ -348,7 +351,7 @@ pub const REGISTERED_TOTAL: usize = 437;
 /// bodies became `kasirmu_bridge::features` / `kasirmu_bridge::promotions`
 /// shims, whose files name `permissions::`. Four rows left the ledger with
 /// them and the class-2 pin fell by the same four: `51 + 42 = 93`.
-pub const DEBT_CEILING: usize = 93;
+pub const DEBT_CEILING: usize = 92;
 
 /// Lowered from 89 by T11: `settings::set_hardware_settings` shed its row by deletion,
 /// not by gating. Its only argument beyond the DTO was a renderer-supplied `user_id` --

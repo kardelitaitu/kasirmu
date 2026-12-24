@@ -125,16 +125,70 @@ pub(crate) fn format_variance_rows(rows: &[StockVarianceRow]) -> Vec<String> {
     lines
 }
 
+/// The line printed above the report table.
+///
+/// CLI-STOCK-VARIANCE-HEADER-01: the header called EVERY returned row
+/// "divergent", but `--min-difference 0` is documented to also return
+/// consistent pairs (difference 0). A reconciling store therefore printed
+/// "35 divergent (item, location) pair(s)" with every DIFF column reading 0 —
+/// the first line an operator reads contradicted the table under it. Count
+/// divergent (non-zero difference) and consistent (zero difference) rows
+/// separately, and only add the consistent clause when such rows are present
+/// (at the default threshold 1 none are, so the wording is unchanged there).
+pub(crate) fn format_report_header(rows: &[StockVarianceRow], min_difference: i64) -> String {
+    let divergent = rows.iter().filter(|r| r.difference != 0).count();
+    let consistent = rows.len() - divergent;
+    if consistent == 0 {
+        format!(
+            "Stock variance — stock_summary vs stock_movements, {divergent} divergent (item, location) pair(s), ordered by absolute difference:"
+        )
+    } else {
+        format!(
+            "Stock variance — stock_summary vs stock_movements, {divergent} divergent and {consistent} consistent (item, location) pair(s) at --min-difference {min_difference}, ordered by absolute difference:"
+        )
+    }
+}
+
 /// The line that keeps a capped report honest, or `None` when it was not capped.
 ///
 /// A truncated list the operator cannot detect reads as "this is everything",
 /// which is the one failure mode a reconciliation report must not have. When the
 /// returned count reaches the requested `limit` the report MAY have more rows
 /// behind it, and this says so.
-pub(crate) fn bound_note(returned: usize, limit: i64) -> Option<String> {
+///
+/// CLI-STOCK-VARIANCE-BOUND-01: the note used to say "further DIVERGENT pairs
+/// may exist" unconditionally. At `--min-difference 0` a reconciling store
+/// returns only difference-0 rows, so `--limit 3` printed "0 divergent and 3
+/// consistent" in the header with "further divergent pairs may exist" right
+/// below it — and because rows are ordered by absolute difference descending,
+/// a returned set with no divergent row means no divergent row exists behind
+/// the cap at all. Name the kind the cap can actually hide.
+pub(crate) fn bound_note(rows: &[StockVarianceRow], limit: i64) -> Option<String> {
+    let returned = rows.len();
     if returned as i64 >= limit {
+        let any_divergent = rows.iter().any(|r| r.difference != 0);
+        let hidden = if any_divergent {
+            "so further divergent (item, location) pairs may exist"
+        } else {
+            "so further consistent (item, location) pairs may exist, and no divergent pair is hidden behind them (rows are ordered by absolute difference descending and every returned row is consistent)"
+        };
+        // CLI-STOCK-VARIANCE-LIMIT-CEILING-01: the advice used to say
+        // "Re-run with a higher --limit (the report's hard ceiling is 1000)"
+        // even when --limit was ALREADY 1000. A next step that cannot be
+        // followed is not a next step: core refuses anything above the
+        // ceiling (`limit must be in 1..=1000`), so at the ceiling the only
+        // way to see what the cap hides is a higher --min-difference.
+        let advice = if limit >= STOCK_VARIANCE_MAX_ROWS {
+            format!(
+                "The report is already at its hard ceiling of {STOCK_VARIANCE_MAX_ROWS} rows, so no higher --limit is accepted: narrow with a higher --min-difference to see the remaining pairs."
+            )
+        } else {
+            format!(
+                "Re-run with a higher --limit (the report's hard ceiling is {STOCK_VARIANCE_MAX_ROWS}) or narrow with a higher --min-difference."
+            )
+        };
         Some(format!(
-            "ROW BOUND REACHED: {returned} row(s) returned, exactly the --limit of {limit}. This report is CAPPED, so further divergent (item, location) pairs may exist. Re-run with a higher --limit (the report's hard ceiling is {STOCK_VARIANCE_MAX_ROWS}) or narrow with a higher --min-difference."
+            "ROW BOUND REACHED: {returned} row(s) returned, exactly the --limit of {limit}. This report is CAPPED, {hidden}. {advice}"
         ))
     } else {
         None
@@ -167,14 +221,11 @@ pub(crate) fn run_stock_variance(conn: &Connection, args: &StockVarianceArgs) ->
         return Ok(());
     }
 
-    println!(
-        "Stock variance — stock_summary vs stock_movements, {} divergent (item, location) pair(s), ordered by absolute difference:",
-        rows.len()
-    );
+    println!("{}", format_report_header(&rows, args.min_difference));
     for line in format_variance_rows(&rows) {
         println!("{line}");
     }
-    if let Some(note) = bound_note(rows.len(), args.limit) {
+    if let Some(note) = bound_note(&rows, args.limit) {
         println!();
         println!("{note}");
     }

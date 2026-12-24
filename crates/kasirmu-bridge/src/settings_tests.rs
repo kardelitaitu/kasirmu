@@ -2731,3 +2731,164 @@ async fn hw_profile_read_failure_is_not_a_missing_row() {
         "the error should name the unreadable table, got: {message}"
     );
 }
+
+/// CREDIT-CEILING-NEGATIVE-01: `sales_checkout.rs:368` enforces the ceiling only
+/// `if max_limit_minor > 0`, so a NEGATIVE value is not a tighter limit — it is no
+/// limit at all. The settings door wrote whatever the caller sent, so a typo (`-1`,
+/// `-100000`) silently disabled the store-credit control while the operator believed
+/// a ceiling existed (and the settings screen reads the raw value back, so the typo
+/// looks like a saved limit). `0` stays the documented "no ceiling".
+#[test]
+fn a_credit_ceiling_cannot_be_negative() {
+    let conn = crate::testing::temp_conn();
+    let args = CreditSettingsDto {
+        enabled: true,
+        reminder_interval_hours: 24,
+        max_limit_minor: -1,
+    };
+    let err = run_set_credit_settings(&conn, &args)
+        .expect_err("a negative ceiling must be refused, not read as no ceiling");
+    assert!(
+        err.to_string().contains("max_limit_minor"),
+        "the refusal must name the field, got: {err}"
+    );
+    let args = CreditSettingsDto {
+        enabled: true,
+        reminder_interval_hours: 24,
+        max_limit_minor: 0,
+    };
+    run_set_credit_settings(&conn, &args).expect("zero is the documented no-ceiling value");
+}
+
+/// STORE-CURRENCY-UNVALIDATED-01: `run_set_store_settings` wrote `args.currency`
+/// verbatim. `Currency`'s own contract is a 3-letter alpha code normalised to
+/// uppercase (`foundation/src/money.rs:138-153`), and both the receipt and the
+/// sales defaults re-parse this setting; a value like `""`, `"rp"` or `"US$"`
+/// stores a code no reader can round-trip, and the settings screen then shows the
+/// broken value as if it were the store's currency. The door now refuses it.
+#[test]
+fn a_store_currency_must_be_a_three_letter_code() {
+    let conn = crate::testing::temp_conn();
+    let mut args = StoreSettingsDto {
+        name: "Warung".into(),
+        address: "Jl. Satu 1".into(),
+        tax_id: "".into(),
+        currency: "rp".into(),
+        branch: "".into(),
+        logo: "".into(),
+        thousands_separator: None,
+    };
+    let err =
+        run_set_store_settings(&conn, &args).expect_err("a two-letter currency must be refused");
+    assert!(
+        err.to_string().contains("currency"),
+        "the refusal must name the currency, got: {err}"
+    );
+
+    args.currency = "idr".into();
+    run_set_store_settings(&conn, &args).expect("a three-letter code is accepted");
+    let stored = kasirmu_core::Settings::get_default_currency(&conn).unwrap();
+    assert_eq!(
+        stored.as_deref(),
+        Some("IDR"),
+        "the stored code must be normalised to uppercase"
+    );
+}
+
+/// CREDIT-SETTLE-BYPASSES-RECEIVABLES-01: this door stamps the sale's credit tender,
+/// which is what the checkout ceiling reads (`sales_checkout.rs:395-408`) — but the
+/// customer's DEBT lives in `receivables`, and the AR ageing report keeps showing it.
+/// One click therefore freed the ceiling while the book still owed, letting the same
+/// limit be lent twice. A sale tracked by the receivables book must be collected there.
+#[tokio::test]
+async fn settle_credit_refuses_a_sale_tracked_by_an_open_receivable() {
+    let (bridge, sale_id) = credit_settlement_fixture("s-recv", "credit");
+    {
+        let conn = bridge.db_manager().open_store("default").unwrap();
+        let conn = conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO customers (id, name, created_at, updated_at)
+               VALUES ('cust-r', 'Kasbon Customer', '2026-01-01', '2026-01-01');
+             INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                      amount_minor, paid_minor, currency, status)
+               VALUES ('recv-1', 'default', 'cust-r', 's-recv', 'pos', 'KASBON-1',
+                       25000, 0, 'IDR', 'open');",
+        )
+        .expect("seeding the receivable");
+    }
+
+    let err = settle_credit_scoped(&bridge.ctx(), "tok", &sale_id)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("receivable"),
+        "the refusal must name the receivables book, got: {err}"
+    );
+
+    let settled: Option<String> = bridge
+        .db_manager()
+        .open_store("default")
+        .unwrap()
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE sale_id = ?1 AND method = 'credit'",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        settled.is_none(),
+        "a refused settlement must not have stamped the tender row"
+    );
+}
+
+/// AR-SETTLE-AFTER-WRITEOFF-01: `settle_credit_in_tx` refuses a sale tracked by an
+/// OPEN receivable (CREDIT-SETTLE-BYPASSES-RECEIVABLES-01) but not one the book has
+/// already WRITTEN OFF. Forgiving the debt drops it from the AR ageing
+/// (`db/receivables.rs:569` counts open/partial only) while the credit tender is
+/// still unsettled — so settling it afterwards frees ceiling headroom that the
+/// uncollected credit sale legitimately consumed. A forgiven debt must not restore
+/// the limit.
+#[tokio::test]
+async fn settle_credit_refuses_a_sale_whose_receivable_was_written_off() {
+    let (bridge, sale_id) = credit_settlement_fixture("s-woff", "credit");
+    {
+        let conn = bridge.db_manager().open_store("default").unwrap();
+        let conn = conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO customers (id, name, created_at, updated_at)
+               VALUES ('cust-w', 'Write-off Customer', '2026-01-01', '2026-01-01');
+             INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                      amount_minor, paid_minor, currency, status)
+               VALUES ('recv-w', 'default', 'cust-w', 's-woff', 'pos', 'KASBON-W',
+                       25000, 0, 'IDR', 'written_off');",
+        )
+        .expect("seeding the written-off receivable");
+    }
+
+    let err = settle_credit_scoped(&bridge.ctx(), "tok", &sale_id)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("written off"),
+        "the refusal must say the debt was written off, got: {err}"
+    );
+
+    let settled: Option<String> = bridge
+        .db_manager()
+        .open_store("default")
+        .unwrap()
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE sale_id = ?1 AND method = 'credit'",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        settled.is_none(),
+        "a refused settlement must not have stamped the tender row"
+    );
+}

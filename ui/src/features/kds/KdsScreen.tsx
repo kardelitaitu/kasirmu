@@ -118,6 +118,15 @@ export default function KdsScreen({ onBack }: KdsScreenProps = {}) {
 
   // Track previous order IDs for new-ticket arrival animation.
   const prevOrderIdsRef = useRef(new Set<string>());
+  // FETCH-RACE-KDS-01: a `kds:orders-changed` refetch that STARTED before a
+  // status write can land after it and repaint the card with the OLD status;
+  // the board then waits for the next push (none) to show the advance.
+  // Measured 2026-12-23 through the tablet E2E project: the write succeeded,
+  // its own event-triggered refetch applied the pre-write payload, and the
+  // ticket sat at "pending" for the whole 15s poll. Every fetch takes a
+  // ticket, and a write that lands bumps it, so an in-flight response from
+  // before that write is discarded instead of applied.
+  const fetchSeqRef = useRef(0);
   const [newOrderIds, setNewOrderIds] = useState<Set<string>>(new Set());
   const arrivalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -158,9 +167,13 @@ export default function KdsScreen({ onBack }: KdsScreenProps = {}) {
   const fetchOrders = useCallback(async () => {
     if (!sessionToken) return;
     const zone = prefs.kdsZone || undefined;
+    const fetchSeq = ++fetchSeqRef.current;
     const { orders: fetchedOrders, fromCache } = await wrapFetch(() =>
       getKdsQueueScoped(sessionToken, zone),
     );
+    // A mutation that landed while this request was in flight already patched
+    // the board; applying this older payload would undo it.
+    if (fetchSeq !== fetchSeqRef.current) return;
     const activeStoreId = workspaceScope?.storeId;
     // Scope + cancelled rules live in kdsOrderView.filterKdsOrdersByScope, so
     // KdsOrderFiltering.test.ts can import them instead of restating them.
@@ -229,6 +242,13 @@ export default function KdsScreen({ onBack }: KdsScreenProps = {}) {
     );
 
     if (ok) {
+      // The board must show the advance now, not when a push happens to land:
+      // patch locally and invalidate any refetch already in flight for the
+      // pre-write payload (the write succeeded, so this is the newest truth).
+      fetchSeqRef.current += 1;
+      setOrders((prev) =>
+        prev.map((o) => (o.id === order.id ? { ...o, status: nextStatus } : o)),
+      );
       // 3d: Voice callout when a ticket hits 'ready' — "Order 42 up!"
       if (nextStatus === 'ready') {
         speak(`${requiredLocalized(l10n, 'kds-order-up-tts')} ${order.display_number} ${requiredLocalized(l10n, 'kds-ready-tts')}!`);
@@ -532,7 +552,7 @@ export default function KdsScreen({ onBack }: KdsScreenProps = {}) {
         error={error}
         onRetryError={() => {
           // Only clear the banner if the retry can actually run. `fetchOrders` returns
-          // immediately without a session token (:159), so clearing first left the cook
+          // immediately without a session token (:168), so clearing first left the cook
           // with a dismissed error, no data read and no way to learn why — the banner
           // was the only signal.
           if (!sessionToken) return;

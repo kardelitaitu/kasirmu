@@ -10,6 +10,7 @@ next: none | perf: per-split dedup query is indexed
 //! have a single payment (the legacy `payment_method` column), but split
 //! payments produce multiple rows in `payments`.
 
+use super::row_currency;
 use crate::Store;
 use crate::error::CoreError;
 use crate::money::{Currency, Money};
@@ -61,16 +62,7 @@ impl Store<'_> {
                          FROM payments WHERE id = ?1",
                         params![existing_id],
                         |row| {
-                            let cur_str: String = row.get("currency")?;
-                            let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-                                rusqlite::Error::ToSqlConversionFailure(
-                                    std::io::Error::new(
-                                        std::io::ErrorKind::InvalidData,
-                                        e.to_string(),
-                                    )
-                                    .into(),
-                                )
-                            })?;
+                            let currency = row_currency(row)?;
                             Ok(Payment {
                                 id: row.get("id")?,
                                 sale_id: row.get("sale_id")?,
@@ -137,12 +129,7 @@ impl Store<'_> {
              FROM payments WHERE sale_id = ?1 ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map(params![sale_id], |row| {
-            let cur_str: String = row.get("currency")?;
-            let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-                rusqlite::Error::ToSqlConversionFailure(
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-                )
-            })?;
+            let currency = row_currency(row)?;
             Ok(Payment {
                 id: row.get("id")?,
                 sale_id: row.get("sale_id")?,

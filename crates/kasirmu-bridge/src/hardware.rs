@@ -739,6 +739,31 @@ pub struct PrintEdcSettlementArgs {
     pub date: String,
 }
 
+/// EDC-SETTLEMENT-CURRENCY-01: the slip formats its total with the currency's
+/// minor-unit exponent, so the wrong code is a 100× error on a printed money
+/// document (12345 prints `12345` as IDR and `123.45` as USD).
+///
+/// The slip took the CALLER's currency and fell back to a hardcoded `IDR` when it
+/// was absent, so a USD store's settlement printed as rupiah. The store's own
+/// default is the authority now, and an EXPLICIT malformed code is refused rather
+/// than silently replaced. A corrupt stored default still falls back to IDR so a
+/// shift can always be closed.
+fn settlement_currency(
+    provided: Option<&str>,
+    store_default: &str,
+) -> Result<kasirmu_core::Currency, BridgeError> {
+    if let Some(code) = provided {
+        return code.parse::<kasirmu_core::Currency>().map_err(|_| {
+            BridgeError::Invalid(format!(
+                "invalid EDC settlement currency {code:?}: expected a 3-letter ISO-4217 code"
+            ))
+        });
+    }
+    Ok(store_default
+        .parse::<kasirmu_core::Currency>()
+        .unwrap_or(kasirmu_core::Currency(*b"IDR")))
+}
+
 /// Print an EDC settlement slip (scoped — requires valid session).
 pub async fn print_edc_settlement_slip_scoped(
     ctx: &BridgeCtx<'_>,
@@ -754,12 +779,15 @@ pub async fn print_edc_settlement_slip_scoped(
     // session (`resolve_scope`), it simply names no permission.
     ctx.resolve_scope(session_token)?;
     let terminal_id = ctx.terminal_id().await;
-    let (config, store_info) = {
+    let (config, store_info, store_currency) = {
         let conn = ctx.resolve_store(session_token)?;
         let db = conn
             .lock()
             .map_err(|e| BridgeError::Internal(format!("locking store db: {e}")))?;
-        read_receipt_config_for_scope(&db, terminal_id.as_deref())?
+        let (config, store_info) = read_receipt_config_for_scope(&db, terminal_id.as_deref())?;
+        let store_currency =
+            kasirmu_core::Settings::get_default_currency(&db)?.unwrap_or_else(|| "IDR".into());
+        (config, store_info, store_currency)
     };
     let printer = ctx
         .registry
@@ -767,18 +795,19 @@ pub async fn print_edc_settlement_slip_scoped(
         .await
         .ok_or_else(|| BridgeError::Invalid("no receipt printer registered".into()))?;
 
-    let total_amount = args.settlement.total_amount.map(|units| {
-        let curr_bytes = args
-            .settlement
-            .currency
-            .as_deref()
-            .and_then(|c| c.as_bytes().try_into().ok())
-            .unwrap_or(*b"IDR");
-        kasirmu_core::Money {
-            minor_units: units,
-            currency: kasirmu_core::Currency(curr_bytes),
-        }
-    });
+    let total_amount = args
+        .settlement
+        .total_amount
+        .map(|units| {
+            Ok::<_, BridgeError>(kasirmu_core::Money {
+                minor_units: units,
+                currency: settlement_currency(
+                    args.settlement.currency.as_deref(),
+                    &store_currency,
+                )?,
+            })
+        })
+        .transpose()?;
 
     let settlement_result = kasirmu_hal::EdcSettlementResult {
         success: args.settlement.success,

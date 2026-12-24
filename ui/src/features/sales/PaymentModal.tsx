@@ -34,6 +34,7 @@ import { useAutoQr } from './payment/useAutoQr';
 import { useGatewayQr } from './payment/useGatewayQr';
 import { useEdcTenderPhase } from './payment/useEdcTenderPhase';
 import { useMultiCurrency } from './payment/useMultiCurrency';
+import { receiptUnitPriceMinor } from './receiptLinePrice';
 import { useTenderMath } from './payment/useTenderMath';
 import { useSplitTenderState } from './payment/useSplitTenderState';
 import { bareTableNumber, heldCartLabel } from './utils/tableLabel';
@@ -554,6 +555,18 @@ retryCurrencyLoad,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, total.currency, selectedCustomerProp]);
 
+  // A staged gift card belongs to the gift-card tender only. Both post-commit
+  // redeem blocks key on `giftCardApplied` alone, so switching to cash (or any
+  // other method) after an Apply used to leave the card armed and redeem it
+  // against the next sale. The applied amount also sat in `tendered` — the
+  // cash box — so clear both the moment the method leaves `gift_card`.
+  useEffect(() => {
+    if (method !== 'gift_card') {
+      setGiftCardApplied(null);
+      setTendered('');
+    }
+  }, [method]);
+
   useEffect(() => {
     if (!showCustomerSearch) return;
     if (!sessionToken) {
@@ -775,6 +788,10 @@ retryCurrencyLoad,
       })),
       discountPercent,
       promotionIds,
+      // The previewed payable must match what checkout will charge, and checkout
+      // includes the tip and the service charge.
+      tipMinor,
+      serviceChargeMinor,
     };
     if (args.lines.length === 0) {
       setPromoPreview(null);
@@ -793,7 +810,7 @@ retryCurrencyLoad,
     return () => {
       cancelled = true;
     };
-  }, [open, sessionToken, promotionIds, lineItemsInCartCurrency, discountPercent]);
+  }, [open, sessionToken, promotionIds, lineItemsInCartCurrency, discountPercent, tipMinor, serviceChargeMinor]);
 
   // CUR-02: snapshot of what the customer actually paid — tip/service are
   // always sent; base-currency fields appear only when the charge
@@ -1108,6 +1125,11 @@ retryCurrencyLoad,
                 });
               } catch (createErr) {
                 console.warn('Auto-create table failed', createErr);
+                // Rethrow into the outer catch: a failed auto-create leaves `match`
+                // null, the assignment never runs, and without this the floor plan
+                // stays AVAILABLE with no toast at all (Staff hold tables:assign but
+                // not tables:create, so create_table_scoped rejects with PermissionDenied).
+                throw createErr;
               }
             }
             if (match) {
@@ -1632,19 +1654,23 @@ retryCurrencyLoad,
       // ADR-20: Finalize the pending sale (transitions 'pending' → 'completed')
       // For cash/credit/other/split methods, capture is instantaneous — finalize immediately.
       // Note: open_bill returns early above, so this only runs for paid methods.
+      //
+      // FINALIZE-VOID-PAID-01 (round 126): a failed `finalize_sale` does NOT
+      // mean the payment never happened. Stock was deducted and the tender
+      // was captured by `complete_sale_scoped` (the sale row is `pending`
+      // only because the PENDING → COMPLETED flip did not confirm). Calling
+      // `void_pending_sale` here restores stock for a sale the customer has
+      // paid for, and swallowing the error so the modal re-opens the tender
+      // screen lets a second tap submit the whole cart again. Mirror the
+      // QRIS Auto path (useAutoQr.ts: `voidOnFinalizeFailure: false`): leave
+      // the pending sale intact — it stays visible to the finalize-repair
+      // path — and surface the original error to the outer catch.
       if (sessionToken) {
         try {
           await finalizeSale(sessionToken, saleResult.saleId);
         } catch (finalizeErr) {
-          // Attempt to void the pending sale to restore stock
           console.error('finalizeSale failed', saleResult.saleId, finalizeErr);
           addToast({ message: requiredLocalized(l10n, 'payment-toast-finalize-failed'), type: 'error' });
-          try {
-            await voidPendingSale(sessionToken, saleResult.saleId);
-          } catch (voidErr) {
-            console.error('voidPendingSale failed', saleResult.saleId, voidErr);
-            addToast({ message: requiredLocalized(l10n, 'payment-toast-void-failed'), type: 'error' });
-          }
           // Throw the original finalize error so the outer catch handles it
           throw finalizeErr;
         }
@@ -1818,6 +1844,11 @@ retryCurrencyLoad,
                 });
               } catch (createErr) {
                 console.warn('Auto-create table failed', createErr);
+                // Rethrow into the outer catch: a failed auto-create leaves `match`
+                // null, the assignment never runs, and without this the floor plan
+                // stays AVAILABLE with no toast at all (Staff hold tables:assign but
+                // not tables:create, so create_table_scoped rejects with PermissionDenied).
+                throw createErr;
               }
             }
             if (match) {
@@ -2267,7 +2298,18 @@ retryCurrencyLoad,
                 items: (completedSale?.lines ?? []).map((line) => ({
                   name: line.name || line.sku,
                   quantity: line.qty,
-                  unitPrice: { minorUnits: line.unit_price.minor_units, currency: line.unit_price.currency },
+                  // RECEIPT-PRINTS-CATALOG-PRICE-01: print the price the customer
+                  // actually paid. An overridden line keeps its catalogue unit price
+                  // while its total carries the override, so the receipt printed
+                  // "1 x 1.000" beside a 100 total.
+                  unitPrice: {
+                    minorUnits: receiptUnitPriceMinor({
+                      qty: line.qty,
+                      unit_price_minor: line.unit_price.minor_units,
+                      total_minor: line.total_minor,
+                    }),
+                    currency: line.unit_price.currency,
+                  },
                   totalPrice: { minorUnits: line.total_minor, currency: line.unit_price.currency },
                   ...(line.tax_amount
                     ? { taxAmount: { minorUnits: line.tax_amount.minor_units, currency: line.tax_amount.currency } }

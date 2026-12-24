@@ -19,6 +19,10 @@
 //! carry no directive rounds exactly as before — the zero-behavior-change
 //! invariant, pinned by this module's pre-E1 tests running unmodified.
 
+#[cfg(test)]
+#[path = "sales_tax_tests.rs"]
+mod tests;
+
 use super::*;
 use crate::db::tax::MAX_TAX_RATE_BPS;
 use crate::db::tax::TaxSaleScope;

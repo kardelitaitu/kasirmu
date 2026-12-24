@@ -464,6 +464,191 @@ fn create_service_product_never_gets_inventory_row() {
 
 // ── Product update / delete ─────────────────────────────────
 
+// CLI-PRODUCT-TYPE-SWITCH-STOCK-01: moving a product between a type that
+// tracks finished-goods stock (`retail`) and one that does not
+// (`service`/`restaurant`) rewrote only `products.product_type`. The stock
+// rows stayed behind in both directions:
+//   * retail -> service kept inventory/stock_summary/stock_movements, so
+//     `product get` still printed `Stock: 5` for a service item and a
+//     zero-stock retail product became `stock_qty = Some(0)`, which
+//     `is_in_stock()` turns into "sold out" — a service should be orderable;
+//   * service -> retail left NO authoritative zero-stock row, violating the
+//     rule create_product states ("retail always gets an initial stock row,
+//     even when initial_stock == 0"), so `stock_qty` was None/"no inventory".
+// A retail product that still holds stock must not silently become a
+// non-stock item (its units would be frozen and invisible to deduction).
+
+#[test]
+fn update_product_refuses_to_switch_to_a_non_stock_type_while_holding_stock() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_product(
+        "RETAIL5",
+        "Retail Five",
+        price(1000),
+        None,
+        None,
+        5,
+        Some("retail"),
+    )
+    .unwrap();
+
+    let err = s
+        .update_product(
+            "RETAIL5",
+            "Retail Five",
+            price(1000),
+            None,
+            None,
+            Some("service"),
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "product_type",
+                ..
+            }
+        ),
+        "expected a product_type validation error, got {err:?}"
+    );
+    // Everything is untouched.
+    let p = s.get_product("RETAIL5").unwrap().unwrap();
+    assert_eq!(p.product.product_type, crate::ProductType::Retail);
+    assert_eq!(p.stock_qty, Some(5));
+}
+
+#[test]
+fn update_product_to_a_non_stock_type_clears_zero_stock_rows() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_product(
+        "RETAIL0",
+        "Retail Zero",
+        price(1000),
+        None,
+        None,
+        0,
+        Some("retail"),
+    )
+    .unwrap();
+    // Zero stock (the authoritative initial-stock row from create); the
+    // type switch is allowed.
+    s.update_product(
+        "RETAIL0",
+        "Retail Zero",
+        price(1000),
+        None,
+        None,
+        Some("service"),
+        None,
+    )
+    .unwrap();
+
+    let p = s.get_product("RETAIL0").unwrap().unwrap();
+    assert_eq!(p.product.product_type, crate::ProductType::Service);
+    assert_eq!(
+        p.stock_qty, None,
+        "a service item must not keep a finished-goods stock row"
+    );
+    assert!(
+        p.is_in_stock(),
+        "an untracked product with no stock row is orderable by default — a          leftover stock_summary 0 read as sold out"
+    );
+    let item_id = &p.product.id;
+    assert_eq!(
+        s.stock_variance_report(1, 50).unwrap().len(),
+        0,
+        "no ledger rows may outlive the stock tracking"
+    );
+    let movements: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id = ?1",
+            rusqlite::params![item_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(movements, 0);
+    let summary: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_summary WHERE item_id = ?1",
+            rusqlite::params![item_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(summary, 0);
+    let archive: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements_archive WHERE item_id = ?1",
+            rusqlite::params![item_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        archive, 1,
+        "the initial-stock movement belongs in the archive"
+    );
+}
+
+#[test]
+fn update_product_to_retail_creates_the_authoritative_zero_stock_row() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_product(
+        "SVC1",
+        "Haircut",
+        price(50000),
+        None,
+        None,
+        10,
+        Some("service"),
+    )
+    .unwrap();
+    let p = s
+        .update_product(
+            "SVC1",
+            "Haircut",
+            price(50000),
+            None,
+            None,
+            Some("retail"),
+            None,
+        )
+        .unwrap();
+    assert_eq!(p.product_type, crate::ProductType::Retail);
+
+    let details = s.get_product("SVC1").unwrap().unwrap();
+    assert_eq!(
+        details.stock_qty,
+        Some(0),
+        "retail always gets an authoritative stock row, even at zero"
+    );
+    assert!(
+        !details.is_in_stock(),
+        "a retail product with zero stock is not in stock"
+    );
+    let item_id = &details.product.id;
+    let inventory: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = ?1",
+            rusqlite::params![item_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(inventory, 0);
+    let summary: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = ?1",
+            rusqlite::params![item_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(summary, 0);
+    assert!(s.stock_variance_report(1, 50).unwrap().is_empty());
+}
+
 #[test]
 fn update_product_basic() {
     let conn = fresh();
@@ -572,6 +757,75 @@ fn delete_product_removes_row() {
     store(&conn).delete_product("DRINK-001").unwrap();
     let p = store(&conn).get_product("DRINK-001").unwrap();
     assert!(p.is_none());
+}
+
+#[test]
+fn delete_product_archives_its_stock_movements_and_leaves_no_orphan_ledger_rows() {
+    // CLI-PRODUCT-DELETE-ORPHAN-LEDGER-01: `stock_movements` is the one stock
+    // table whose item_id has NO foreign key to products (see the schema —
+    // stock_summary/inventory cascade, the ledger does not). Deleting a
+    // product therefore left its movement rows behind as orphans: the ledger
+    // still summed to 5 for an item that no longer exists, `stock-variance`
+    // reported the deleted product as a permanent divergent pair (stored 0 vs
+    // ledger 5), and `rebuild_stock_summary()` re-derives stock_summary for
+    // every DISTINCT item_id in the ledger — an INSERT that hits the
+    // stock_summary.item_id FK and fails, wedging the sync daemon's rebuild
+    // for every later pull. Delete must take the movements out of the live
+    // table in the same transaction, keeping the audit trail in the archive.
+    let conn = fresh();
+    let s = store(&conn);
+    let product = s
+        .create_product("ORPHAN-SKU", "Orphan", price(1000), None, None, 5, None)
+        .unwrap();
+    let movements_before: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id = ?1",
+            params![product.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        movements_before, 1,
+        "precondition: initial-stock movement exists"
+    );
+
+    s.delete_product("ORPHAN-SKU").unwrap();
+
+    let live: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id = ?1",
+            params![product.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live, 0, "no live stock_movements may outlive the product");
+    let archived: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements_archive WHERE item_id = ?1",
+            params![product.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        archived, 1,
+        "the deleted product's ledger rows belong in the archive"
+    );
+    let live_any: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id NOT IN (SELECT id FROM products)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live_any, 0, "no orphan movement row remains after delete");
+    assert!(
+        s.rebuild_stock_summary().is_ok(),
+        "rebuild_stock_summary must not wedge on the deleted product's ledger rows"
+    );
+    assert!(
+        s.stock_variance_report(1, 50).unwrap().is_empty(),
+        "stock-variance must not report a deleted product"
+    );
 }
 
 #[test]
@@ -3477,5 +3731,61 @@ fn update_category_rejects_a_non_hex_colour_and_keeps_the_row() {
     assert_eq!(
         cat.colour, "#06b6d4",
         "the refused update must not rewrite it"
+    );
+}
+
+/// VARIANT-PRICE-SIGN-01: `product_variants.price_minor` has no CHECK, and the two
+/// variant doors wrote `variant.price.minor_units` straight out — while the PRODUCT
+/// door refuses a negative price (`products_crud.rs:382-386`, "price must be ≥ 0").
+/// A negative variant price therefore persisted into the catalog, and the till then
+/// refused every line of that variant at the line-total stage
+/// (`sales_tax.rs:113-130`), far from the field that caused it.
+#[test]
+fn create_product_variant_refuses_a_negative_price() {
+    let conn = fresh();
+    seed_product_variant_parent(&conn);
+    let s = store(&conn);
+
+    let mut v = ProductVariant {
+        id: uuid::Uuid::now_v7().to_string(),
+        parent_sku: "PARENT-001".into(),
+        name: "Negative".into(),
+        sku: "PARENT-001-NEG".into(),
+        price: Some(price(-1)),
+        barcode: None,
+        sort_order: 1,
+        is_active: true,
+        created_at: "2025-01-01T00:00:00.000Z".into(),
+        updated_at: "2025-01-01T00:00:00.000Z".into(),
+    };
+
+    let err = s
+        .create_product_variant(&v)
+        .expect_err("negative price refused");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "price"),
+        "a negative variant price must be a field-named Validation, got {err:?}"
+    );
+    assert!(
+        s.get_product_variant("PARENT-001-NEG").unwrap().is_none(),
+        "a refused create writes nothing"
+    );
+
+    // The update door applies the same rule and leaves the stored row untouched.
+    v.price = Some(price(500));
+    s.create_product_variant(&v).unwrap();
+    v.price = Some(price(-250));
+    let err = s
+        .update_product_variant(&v)
+        .expect_err("negative price refused");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "price"),
+        "the update door must refuse it too, got {err:?}"
+    );
+    let stored = s.get_product_variant("PARENT-001-NEG").unwrap().unwrap();
+    assert_eq!(
+        stored.price.unwrap().minor_units,
+        500,
+        "stored value unchanged"
     );
 }

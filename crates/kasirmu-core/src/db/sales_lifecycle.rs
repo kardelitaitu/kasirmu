@@ -64,20 +64,21 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 /// delete that last one when the value is bounded.
 fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &str) {
     let sale_row = tx.query_row(
-        "SELECT customer_id, base_total_minor, total_minor FROM sales WHERE id = ?1",
+        "SELECT customer_id, base_total_minor, total_minor, currency FROM sales WHERE id = ?1",
         rusqlite::params![sale_id],
         |row| {
             Ok((
                 row.get::<_, Option<String>>(0)?,
                 row.get::<_, Option<i64>>(1)?,
                 row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
             ))
         },
     );
-    let (customer_id, base_total_minor, total_minor) = match sale_row {
-        Ok((Some(cid), base, total)) => (cid, base, total),
+    let (customer_id, base_total_minor, total_minor, sale_currency) = match sale_row {
+        Ok((Some(cid), base, total, currency)) => (cid, base, total, currency),
         // No customer attached (or row vanished): nothing to award.
-        Ok((None, _, _)) => return,
+        Ok((None, _, _, _)) => return,
         Err(e) => {
             tracing::warn!(error = %e, sale_id, "loyalty award: sale lookup failed (non-fatal)");
             return;
@@ -92,10 +93,35 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
     // such floor. A non-positive base is therefore not believed at all and the
     // server-re-derived sale total is used instead; `max(0)` keeps a corrupt total
     // from reaching the ledger as a debit.
-    let earn_total = match base_total_minor {
+    let gross_basis = match base_total_minor {
         Some(base) if base > 0 => base,
         _ => total_minor.max(0),
     };
+
+    // FINALIZE-ACCRUES-THE-REFUNDED-AMOUNT-01: a refund against a PENDING sale
+    // rewrites neither the sale's totals nor any earn row (its reversal finds
+    // nothing to reverse, because the sale had not accrued yet), so `finalize_sale`
+    // accrued the GROSS and credited the customer with money they were refunded.
+    // The refunds are counted here, in the sale's own currency, and mapped onto the
+    // earn basis (base currency) proportionally when the two differ — the same
+    // conversion the sale itself used. Half-up, floored at zero.
+    let refunded_charged: i64 = tx
+        .query_row(
+            "SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1 AND currency = ?2",
+            rusqlite::params![sale_id, sale_currency],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let refunded_basis: i64 = if refunded_charged <= 0 {
+        0
+    } else if refunded_charged >= total_minor || total_minor <= 0 {
+        gross_basis
+    } else {
+        let num = i128::from(refunded_charged) * i128::from(gross_basis);
+        let den = i128::from(total_minor);
+        i64::try_from((num * 2 + den) / (den * 2)).unwrap_or(gross_basis)
+    };
+    let earn_total = gross_basis.saturating_sub(refunded_basis).max(0);
     // CRM-06: accrue lifetime spend in the SAME base-currency amount the
     // award uses, through the core-owned crm surface (Phase 5 P5.3):
     // `Store::accrue_lifetime_spend_in_tx` in `db/customers.rs` is the single
@@ -125,6 +151,48 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
 }
 
 impl Store<'_> {
+    /// Log the `sale.completed` audit row for a pending→completed transition,
+    /// using the same action string, target and payload shape as the checkout
+    /// door (`sales_checkout.rs`: actor = the sale's user, `{sale_id,
+    /// total_minor, currency, line_count}`), plus a `path` marker naming which
+    /// door settled it.
+    ///
+    /// `finalize_sale` and `finalize_sale_in_tx` flip the status and award
+    /// loyalty but wrote no audit row, while the checkout door logs
+    /// `sale.completed` — so the same revenue event was audited on one path and
+    /// silent on the other, and the two paths are the only ones that can settle
+    /// a captured pending sale.
+    fn log_sale_completed_on_finalize(
+        tx: &rusqlite::Transaction<'_>,
+        sale_id: &str,
+        path: &str,
+    ) -> Result<(), CoreError> {
+        let (user_id, total_minor, currency, line_count): (Option<String>, i64, String, i64) = tx
+            .query_row(
+            "SELECT user_id, total_minor, currency, line_count FROM sales WHERE id = ?1",
+            rusqlite::params![sale_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let audit = crate::AuditEntry::new(
+            user_id.unwrap_or_default(),
+            "sale.completed",
+            Some("sale"),
+            Some(sale_id),
+            Some(
+                serde_json::json!({
+                    "sale_id": sale_id,
+                    "total_minor": total_minor,
+                    "currency": currency,
+                    "line_count": line_count,
+                    "path": path,
+                })
+                .to_string(),
+            ),
+            "success",
+        );
+        Self::log_audit_in_tx(tx, &audit)
+    }
+
     /// Transition a pending sale's status to `completed` after payment capture is successful.
     pub fn finalize_sale(&self, sale_id: &str) -> Result<(), CoreError> {
         let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
@@ -141,6 +209,7 @@ impl Store<'_> {
         // caller retries finalize.
         if changed == 1 {
             apply_customer_stats_on_completion(&tx, sale_id);
+            Self::log_sale_completed_on_finalize(&tx, sale_id, "finalize")?;
         }
         tx.commit()?;
         Ok(())
@@ -165,6 +234,7 @@ impl Store<'_> {
         // LOY-06: same atomic award inside the caller's transaction.
         if changed == 1 {
             apply_customer_stats_on_completion(tx, sale_id);
+            Self::log_sale_completed_on_finalize(tx, sale_id, "finalize_in_tx")?;
         }
         Ok(())
     }
@@ -800,6 +870,28 @@ impl Store<'_> {
     /// Void a pending sale and restore the reserved/dedicated stock back to original locations.
     pub fn void_pending_sale(&self, sale_id: &str) -> Result<(), CoreError> {
         let tx = Transaction::new_unchecked(self.conn, TransactionBehavior::Immediate)?;
+
+        // REAP-CREDITS-A-REFUNDED-PENDING-SALE-01: this credits back the FULL
+        // `deduction_locations`, so reaping a sale that was already partly refunded
+        // credits the refunded units a second time (measured: 2-unit sale refunded 1
+        // → shelf 9, then reap → 11). A refunded pending sale is a sale that was
+        // PAID for and partly returned; it must be finalized (or voided explicitly),
+        // never silently expired. Refusing here leaves the stock exactly as the
+        // refund left it and the reaper logs the skip.
+        let refunds: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM refunds WHERE sale_id = ?1",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )?;
+        if refunds > 0 {
+            tx.rollback()?;
+            return Err(CoreError::Validation {
+                field: "status",
+                message: format!(
+                    "sale {sale_id} has {refunds} refund(s); a refunded sale cannot be expired as stale — finalize or void it explicitly"
+                ),
+            });
+        }
 
         // NULL deduction_locations is a legal state: the import/CLI door
         // (create_sale, MONEY-07) never writes the column, so imported

@@ -54,18 +54,6 @@ pub async fn get_default_currency(state: State<'_, AppState>) -> Result<Option<S
 }
 
 #[command]
-/// Set default currency.
-pub async fn set_default_currency(
-    args: SetDefaultCurrencyArgs,
-    state: State<'_, AppState>,
-) -> Result<(), AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::currency::set_default_currency(&ctx, &args.code)
-        .await
-        .map_err(Into::into)
-}
-
-#[command]
 /// Get the default currency in the store resolved from a session token. ADR #7.
 pub async fn get_default_currency_scoped(
     session_token: String,

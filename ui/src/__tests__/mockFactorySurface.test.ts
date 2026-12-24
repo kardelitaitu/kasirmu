@@ -359,8 +359,7 @@ const KNOWN_GAPS: Record<string, string[]> = {
   '@/api/currency <- createRetailCurrencyApiMock': [
     'convertMinorUnits', 'createExchangeRateScoped', 'deleteExchangeRateScoped',
     'exchangeRateToDecimal', 'formatExchangeRate', 'getCurrencyInfo',
-    'getLatestExchangeRateScoped', 'reciprocalMillionths', 'setDefaultCurrency',
-    'setDefaultCurrencyScoped',
+    'getLatestExchangeRateScoped', 'reciprocalMillionths', 'setDefaultCurrencyScoped',
   ],
   // 2 names -- both of them the scoped customer lookups the POS cart depends on.
   '@/api/customers <- createRetailCustomersApiMock': [
@@ -468,7 +467,7 @@ describe('mock factory surface conforms to the module it replaces', () => {
       '@/api/currency <- createRetailCurrencyApiMock': [
         'convertMinorUnits', 'createExchangeRateScoped', 'deleteExchangeRateScoped',
         'exchangeRateToDecimal', 'formatExchangeRate', 'getLatestExchangeRateScoped',
-        'reciprocalMillionths',
+        'reciprocalMillionths', 'setDefaultCurrencyScoped',
       ],
       // The retail products factory is missing five more names that production DOES call,
       // all of them from EditProductModal and the warehouse console.

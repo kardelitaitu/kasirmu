@@ -79,7 +79,7 @@ describe('loading-state compliance — LoadingStatus wrapper (LOAD-05/06)', () =
 // light mounts — the screens' own suites cover the happy paths.
 // vi.hoisted must stay at module top level (vitest hoists it before any
 // import runs; nested placement emits a future-breaking warning).
-const hoisted = vi.hoisted(() => ({
+const loadingHoisted = vi.hoisted(() => ({
   listSales: vi.fn(),
   listStaffScoped: vi.fn(),
   listKdsOrdersScoped: vi.fn(),
@@ -88,10 +88,10 @@ const hoisted = vi.hoisted(() => ({
 
 describe('loading-state compliance — error ≠ empty with Retry (LOAD-02/08)', () => {
   beforeEach(() => {
-    hoisted.listSales.mockRejectedValue(new Error('down'));
-    hoisted.listStaffScoped.mockRejectedValue(new Error('down'));
-    hoisted.listKdsOrdersScoped.mockRejectedValue(new Error('down'));
-    hoisted.listProductsScoped.mockRejectedValue(new Error('down'));
+    loadingHoisted.listSales.mockRejectedValue(new Error('down'));
+    loadingHoisted.listStaffScoped.mockRejectedValue(new Error('down'));
+    loadingHoisted.listKdsOrdersScoped.mockRejectedValue(new Error('down'));
+    loadingHoisted.listProductsScoped.mockRejectedValue(new Error('down'));
   });
 
   afterEach(() => {
@@ -100,14 +100,14 @@ describe('loading-state compliance — error ≠ empty with Retry (LOAD-02/08)',
 
   it('SalesHistoryScreen shows an error + Retry instead of the empty state', async () => {
     vi.doMock('@/api/sales', () => ({
-      listSales: (...a: unknown[]) => hoisted.listSales(...a),
+      listSales: (...a: unknown[]) => loadingHoisted.listSales(...a),
       getSale: vi.fn(),
       printSalesReceipt: vi.fn(),
       listRefunds: vi.fn(),
       voidSale: vi.fn(),
     }));
     vi.doMock('@/api/staff', () => ({
-      listStaffScoped: (...a: unknown[]) => hoisted.listStaffScoped(...a),
+      listStaffScoped: (...a: unknown[]) => loadingHoisted.listStaffScoped(...a),
     }));
     vi.doMock('@/contexts/AuthContext', () => ({
       useAuth: () => ({
@@ -138,7 +138,7 @@ describe('loading-state compliance — error ≠ empty with Retry (LOAD-02/08)',
 
   it('KdsProductPickerModal shows a localized error + Retry', async () => {
     vi.doMock('@/api/products', () => ({
-      listProductsScoped: (...a: unknown[]) => hoisted.listProductsScoped(...a),
+      listProductsScoped: (...a: unknown[]) => loadingHoisted.listProductsScoped(...a),
     }));
     vi.doMock('@/hooks/useFocusTrap', () => ({ useFocusTrap: () => {} }));
     const { KdsProductPickerModal } = await import('@/features/kds/components/KdsProductPickerModal');

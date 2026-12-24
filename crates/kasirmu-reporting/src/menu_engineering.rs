@@ -213,16 +213,81 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
                 sl.unit_minor AS unit_price_minor,
                 COALESCE(sl.cost_minor, p.cost_minor, 0) AS unit_cost_minor,
                 (sl.unit_minor - COALESCE(sl.cost_minor, p.cost_minor, 0)) AS margin_per_unit,
-                SUM((sl.unit_minor - COALESCE(sl.cost_minor, p.cost_minor, 0)) * sl.qty) AS total_margin_minor,
+                (SUM(sl.line_minor) - SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty)) AS total_margin_minor,
                 SUM(sl.line_minor) AS total_revenue_minor
          FROM sale_lines sl
          JOIN sales s ON sl.sale_id = s.id
-         LEFT JOIN products p ON sl.sku = p.sku
+         LEFT JOIN products p
+                ON p.id = COALESCE(sl.product_id,
+                                   (SELECT p2.id FROM products p2 WHERE p2.sku = sl.sku ORDER BY p2.id LIMIT 1))
          WHERE s.status = 'completed'
            AND s.created_at >= ?1 AND s.created_at < ?2
          GROUP BY COALESCE(sl.product_id, p.id, sl.sku), sl.currency, sl.unit_minor,
                   COALESCE(sl.product_name, p.name, sl.sku), sl.sku
          ORDER BY total_revenue_minor DESC";
+
+/// Refunded units and money per product, in the report window.
+///
+/// MENU-ENGINEERING-REFUNDS-NOT-NETTED-01: a refund never transitions its sale
+/// (`db/refunds.rs` keeps it `completed`), so the sales aggregate cannot see it and
+/// refunded units used to count as sold with full margin. Refunds are attributed to
+/// the REFUND's own instant, the same REP-04 convention the revenue reports use
+/// (`reports/revenue.rs`), and the cost reversed is the SALE LINE's snapshot
+/// (`sl.cost_minor`), never today's product cost.
+///
+/// The product join repeats the scoped rule the sales query uses: the sale line's
+/// snapshot when present, one deterministic legacy row otherwise.
+const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, rl.sku) AS product_id,
+                rl.sku AS sku,
+                rl.currency AS currency,
+                COALESCE(SUM(rl.qty), 0) AS refunded_volume,
+                COALESCE(SUM(rl.line_minor), 0) AS refunded_revenue_minor,
+                COALESCE(SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * rl.qty), 0) AS refunded_cost_minor
+         FROM refund_lines rl
+         JOIN refunds r ON r.id = rl.refund_id
+         LEFT JOIN sale_lines sl ON sl.id = rl.sale_line_id
+         LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = rl.sku))
+         WHERE r.created_at >= ?1 AND r.created_at < ?2
+         GROUP BY COALESCE(sl.product_id, p.id, rl.sku), rl.currency, rl.sku";
+
+/// Subtract the refunds processed in the window from the sold totals.
+///
+/// Only rows the sales aggregate already produced are adjusted: a refund whose
+/// product did not sell in this window has no row to belong to, and inventing a
+/// negative one would put a product into the matrix that was never sold here.
+/// That is the documented limit of netting by the REFUND's day.
+fn subtract_refunds(
+    conn: &rusqlite::Connection,
+    rows: &mut [MenuEngineeringRow],
+    start_instant: &str,
+    end_instant: &str,
+) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare(REFUNDED_SQL)?;
+    let refunds = stmt
+        .query_map(params![start_instant, end_instant], |row| {
+            Ok((
+                row.get::<_, String>("product_id")?,
+                row.get::<_, String>("sku")?,
+                row.get::<_, String>("currency")?,
+                row.get::<_, i64>("refunded_volume")?,
+                row.get::<_, i64>("refunded_revenue_minor")?,
+                row.get::<_, i64>("refunded_cost_minor")?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    for row in rows.iter_mut() {
+        for (product_id, sku, currency, volume, revenue, cost) in &refunds {
+            if *product_id == row.product_id && *sku == row.sku && *currency == row.currency {
+                row.total_volume -= volume;
+                row.total_revenue_minor -= revenue;
+                row.total_margin_minor -= revenue - cost;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Run the menu engineering aggregation query for a date range.
 ///
@@ -260,8 +325,15 @@ pub fn query_menu_engineering(
 ) -> Result<MenuEngineeringResult, CoreError> {
     let (start_instant, end_instant) = store_day_bounds(conn, start_date, end_date)?;
     let mut stmt = conn.prepare(
-        // REP-A: LEFT JOIN, keyed on the SKU (which is what sale_lines carries)
-        // with the SKU as the name/id fallback. An INNER join erased the whole
+        // REPORT-PRODUCT-JOIN-CROSSES-TENANTS-01: the join keys on the product ID
+        // the line SNAPSHOTTED (`sl.product_id`, written by `insert_sale_line`),
+        // and only a legacy line with no snapshot falls back to the SKU -- through a
+        // scalar subquery that picks ONE row. A sku-only join matched every tenant
+        // that shares the SKU (`products` is unique on `(tenant_id, sku)`), and each
+        // match multiplied SUM(qty)/SUM(line_minor).
+        //
+        // REP-A: still a LEFT JOIN, with the SKU as the name/id fallback, so a
+        // product later deleted keeps its sale history. An INNER join erased the whole
         // menu history of any product later deleted, while margin reporting and
         // `kasirmu_core::db::reports`'s daily aggregates still counted those
         // lines (reproduced: 0 rows after delete_product). `sale_lines.sku` has
@@ -301,6 +373,15 @@ pub fn query_menu_engineering(
     // exact interval, and the published scalar is its ceil — the threshold a
     // scalar reader must use so that IT and `classify_quadrant` agree on every
     // row (see `MenuEngineeringResult`).
+    // MENU-ENGINEERING-REFUNDS-NOT-NETTED-01: net the refunds processed in the
+    // same window before the medians are taken, so a refunded unit cannot lift a
+    // product into a higher quadrant.
+    subtract_refunds(conn, &mut rows, &start_instant, &end_instant)?;
+    // A product that was sold and then FULLY refunded in the window has nothing
+    // net sold. Leaving the zero row in would put a product with no sales into the
+    // matrix — and, when every row nets to zero, into `Star` at a zero median.
+    rows.retain(|row| row.total_volume > 0 || row.total_revenue_minor > 0);
+
     let median_volume = volume_median_of(&rows);
     let margin_median = margin_median_of(&rows);
 

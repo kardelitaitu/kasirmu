@@ -19,6 +19,17 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::cli::SeedDemoArgs;
 
+/// Largest history window `seed-demo` accepts, in days (ten years).
+///
+/// CLI-SEED-DEMO-DAYS-OVERFLOW-01: `--days` is a `u32` and the sales loop
+/// subtracts `day_offset` days from `Utc::now()` with chrono's panicking
+/// `Duration::days` (`DateTime - TimeDelta` overflowed for
+/// `--days 4000000000`), and even a value that does not overflow still asks
+/// the seeder to write up to ~85 sales PER DAY. Ten years is already far more
+/// history than any report demo needs; anything above it is a typo and is
+/// refused before the database is opened or written to.
+pub const SEED_DEMO_MAX_DAYS: u32 = 3650;
+
 /// Resolve the payment method for a retail sale from a 0..100 roll.
 ///
 /// Mirrors the distribution seeded by `seed_retail`: 45% cash, 30% QRIS,
@@ -73,6 +84,26 @@ fn demo_tender_rows(payment_method: &str, total_minor: i64) -> Vec<(&'static str
     }
 }
 
+/// Validate the `--days` history window before any database is opened.
+///
+/// The single source of truth for both guards — the pre-open guard in
+/// `commands::open_for_command` (so a refused run creates no file) and
+/// `run_seed_demo` (second line of defence for direct callers). Returns an
+/// error naming the bound and saying nothing was created.
+pub fn validate_seed_days(days: u32) -> Result<()> {
+    if days == 0 {
+        anyhow::bail!(
+            "seed-demo --days must be at least 1 (0 would seed products but no sales history). Nothing was created, migrated or written."
+        );
+    }
+    if days > SEED_DEMO_MAX_DAYS {
+        anyhow::bail!(
+            "seed-demo --days must be at most {SEED_DEMO_MAX_DAYS} (ten years); {days} would overflow the date arithmetic and write an unusable history. Nothing was created, migrated or written."
+        );
+    }
+    Ok(())
+}
+
 /// True when a directory entry is a per-store database file.
 ///
 /// Matches `store-*.sqlite` but excludes WAL/SHM/journal siblings that
@@ -103,17 +134,12 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
         );
     }
 
-    // CLI-SEED-DEMO-ZERO-DAYS-01: `--days 0` is accepted by clap (u32) and the
-    // sales loop `0..days` is empty, so the command seeded 35 products and 35
-    // inventory rows but zero sales, printed "0 sales over 0 days", and exited
-    // 0 — a "demo store" with nothing to demo. The history window is a
-    // required positive count, not optional; refuse before touching the
-    // database so the run leaves nothing behind.
-    if args.days == 0 {
-        anyhow::bail!(
-            "seed-demo --days must be at least 1 (0 would seed products but no sales history). Nothing was read, migrated or written."
-        );
-    }
+    // CLI-SEED-DEMO-ZERO-DAYS-01 + CLI-SEED-DEMO-DAYS-OVERFLOW-01: validate
+    // the history window before touching the database. `--days 0` seeds
+    // products with no sales; a huge `--days` panics inside chrono's
+    // `Duration` subtraction (or writes a multi-gigabyte history). Both are
+    // refused with nothing read, migrated or written.
+    validate_seed_days(args.days)?;
 
     // Disable FK checks during bulk seeding for performance and to avoid
     // ordering issues. Demo data is self-consistent; FKs will be checked
@@ -139,6 +165,19 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
         "DELETE FROM inventory WHERE product_id NOT IN (SELECT id FROM products)",
         [],
     )?;
+
+    // CLI-SEED-DEMO-CURRENCY-DEFAULT-01: every demo row below is written as
+    // 'IDR' (products, customers, sales, sale_lines, payments — see the
+    // INSERTs), but the seeder wrote NO settings row, so `currency.default`
+    // stayed unset in a freshly migrated store. The CLI lanes that honour the
+    // store default (product create, customer create) then fell back to USD
+    // inside a demo store, pricing new products 100x off against the IDR demo
+    // catalogue. Record the currency the data is actually in, but never
+    // clobber an operator's configured default.
+    if kasirmu_core::Settings::get_default_currency(conn)?.is_none() {
+        kasirmu_core::Settings::set_default_currency(conn, "IDR")
+            .context("recording the demo store's currency default")?;
+    }
 
     let days = args.days;
 
@@ -297,6 +336,19 @@ fn seed_store_databases(
 
         // Copy reference data from main to store DB
         copy_reference_data(main_db_path, &store_conn)?;
+
+        // CLI-SEED-STORE-NO-OPENING-LEDGER-01: the main DB got its opening
+        // `stock_movements`/`stock_summary` baseline in `run_seed_demo`, but a
+        // per-store `store-*.sqlite` received only the reference copy — 35
+        // `inventory` rows and ZERO ledger/summary rows. The per-store
+        // `stock-variance` report was vacuous ("no movement history") and the
+        // first sale there built its summary from 0 on top of real stock.
+        // Run the same baseline over the copied per-store stock.
+        let baseline = seed_opening_stock_baseline(&store_conn)
+            .with_context(|| format!("seeding opening stock for store db {fname}"))?;
+        eprintln!(
+            "  opening stock baseline: {baseline} product(s) recorded in stock_movements/stock_summary"
+        );
 
         store_conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         eprintln!("  ✅ store DB seeded");

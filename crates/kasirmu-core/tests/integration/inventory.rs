@@ -182,10 +182,24 @@ fn stock_adjust_overflow_rejected() {
         .unwrap();
 
     let err = adjust_stock(&s, &conn, "OVERFLOW", 1).unwrap_err();
-    assert!(matches!(
-        err,
-        kasirmu_core::CoreError::InsufficientStockAtLocation { .. }
-    ));
+    // Overflow and a shortfall are different refusals: an overflowing
+    // positive delta leaves the quantity >= 0, so the typed
+    // `InsufficientStockAtLocation` belongs to a real shortfall only. The
+    // commit that separated them (`01a5e2b67`) left this assertion behind.
+    assert!(
+        matches!(
+            err,
+            kasirmu_core::CoreError::Validation { field: "qty", .. }
+        ),
+        "an overflowing positive delta must be refused as a qty validation error, got {err:?}"
+    );
+    let kasirmu_core::CoreError::Validation { message, .. } = err else {
+        unreachable!("the matches! above pinned the variant");
+    };
+    assert!(
+        message.contains("overflow"),
+        "the refusal must name the overflow, got {message}"
+    );
 }
 
 // ── Product delete cascades to inventory ─────────────────────────────

@@ -73,8 +73,112 @@ fn run_category_list_empty() {
 fn run_sale_list_empty() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
-    let result = run_sale_list(&store);
+    let result = run_sale_list(&store, "text");
     assert!(result.is_ok());
+}
+
+/// CLI-SALE-LIST-FORMAT-01: `--format json` on an empty store prints `[]`, not
+/// the text sentence; text output is unchanged.
+#[test]
+fn sale_list_json_on_an_empty_store_is_an_empty_array() {
+    let sales: Vec<kasirmu_core::Sale> = Vec::new();
+    assert_eq!(render_sale_list(&sales, "json").unwrap(), "[]");
+    assert_eq!(render_sale_list(&sales, "text").unwrap(), "No sales found.");
+    assert!(render_sale_list(&sales, "yaml").is_err());
+}
+
+/// CLI-SALE-LIST-FORMAT-01: JSON listing carries the same serialized `Sale`
+/// shape `sale get --format json` does — one array for the whole listing, and
+/// text listing still renders its table with the currency code.
+#[test]
+fn sale_list_json_renders_the_stored_sale_as_an_array() {
+    let conn = setup_in_memory_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES ('sale-j', 'u1', 'completed', 1150, 'cash', 'USD', 1, 1150, 0,
+                     '2026-12-24T10:00:00.000Z', '2026-12-24T10:00:00.000Z');",
+    )
+    .unwrap();
+    let store = make_store(&conn);
+    let sales = store.list_sales().unwrap();
+    assert_eq!(sales.len(), 1);
+
+    let json = render_sale_list(&sales, "json").unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let arr = parsed.as_array().expect("a JSON array");
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], "sale-j");
+    assert_eq!(arr[0]["status"], "completed");
+    assert_eq!(arr[0]["total"]["minor_units"], 1150);
+    assert_eq!(arr[0]["currency"], "USD");
+    assert!(
+        arr[0].get("lines").is_none(),
+        "the list query never loads line items, so the JSON must not claim `lines: []`"
+    );
+    assert_eq!(
+        arr[0]["line_count"], 1,
+        "the header still carries the count"
+    );
+
+    let text = render_sale_list(&sales, "text").unwrap();
+    assert!(text.contains("sale-j"), "{text}");
+    assert!(
+        text.contains("11.50 USD"),
+        "the total names its currency: {text}"
+    );
+    assert!(text.contains("completed"), "{text}");
+}
+
+/// CLI-SALE-GET-LINE-CURRENCY-01: the `Unit` column of `sale get`'s text
+/// detail used to print `format_minor` alone — `4000` — while the `Total:`
+/// line on the same screen printed `62500 IDR` and `sale list` rows name
+/// their currency. Every amount in the view must name its currency.
+#[test]
+fn sale_get_text_unit_column_names_its_currency() {
+    let conn = setup_in_memory_db();
+    seed_active_sale_for_void(&conn);
+    let store = make_store(&conn);
+    let sale = store.get_sale("sale-1").unwrap().unwrap();
+
+    let text = render_sale_get(&sale, "text").unwrap();
+    assert!(
+        text.contains("Total:        10.50 USD"),
+        "the total names its currency: {text}"
+    );
+    let unit_line = text
+        .lines()
+        .find(|l| l.contains("COFFEE"))
+        .unwrap_or_else(|| panic!("line row missing from:\n{text}"));
+    assert!(
+        unit_line.contains("3.50 USD"),
+        "the Unit column must carry the currency code, got: {unit_line:?}"
+    );
+    assert!(
+        !unit_line.ends_with(" 350"),
+        "the bare minor amount must no longer end the row: {unit_line:?}"
+    );
+}
+
+/// The JSON half of `sale get` keeps the serialized `Sale` shape; the text
+/// refinement changed nothing about it.
+#[test]
+fn sale_get_json_renders_the_stored_sale_with_its_lines() {
+    let conn = setup_in_memory_db();
+    seed_active_sale_for_void(&conn);
+    let store = make_store(&conn);
+    let sale = store.get_sale("sale-1").unwrap().unwrap();
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&render_sale_get(&sale, "json").unwrap()).unwrap();
+    assert_eq!(parsed["id"], "sale-1");
+    assert_eq!(parsed["total"]["minor_units"], 1050);
+    assert_eq!(parsed["currency"], "USD");
+    assert_eq!(parsed["lines"][0]["sku"], "COFFEE");
+    assert!(
+        render_sale_get(&sale, "yaml").is_err(),
+        "an unsupported format stays refused here too"
+    );
 }
 
 #[test]
@@ -388,6 +492,48 @@ fn run_product_delete_removes() {
     assert!(prod.is_none());
 }
 
+#[test]
+fn run_product_delete_archives_the_stock_ledger_so_variance_reports_clean() {
+    // CLI-PRODUCT-DELETE-ORPHAN-LEDGER-01: the CLI delete goes straight
+    // through Store::delete_product; the orphan ledger rows it used to leave
+    // made `stock-variance` report the deleted product forever and wedged the
+    // sync daemon's rebuild. The command path must leave a clean report.
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let currency = Currency::from_str("USD").unwrap();
+    let money = Money {
+        minor_units: 1000,
+        currency,
+    };
+    store
+        .create_product("DEL-LEDGER", "Ledger", money, None, None, 5, None)
+        .unwrap();
+    run_inventory_adjust(&store, "DEL-LEDGER", 2).unwrap();
+
+    run_product_delete(&store, "DEL-LEDGER").unwrap();
+
+    let live: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        live, 0,
+        "the live ledger must not keep the deleted product's rows"
+    );
+    let archived: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements_archive", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(
+        archived >= 2,
+        "the movements belong in the archive, got {archived}"
+    );
+    assert!(
+        store.stock_variance_report(1, 50).unwrap().is_empty(),
+        "stock-variance must not report a deleted product"
+    );
+}
+
 // ── Inventory ─────────────────────────────────────────────────────
 
 #[test]
@@ -405,6 +551,40 @@ fn run_inventory_get_with_stock() {
 
     let result = run_inventory_get(&store, "INV-001");
     assert!(result.is_ok());
+}
+
+#[test]
+fn run_inventory_get_reports_untracked_product_types_instead_of_zero() {
+    // CLI-INVENTORY-GET-NON-RETAIL-01: `inventory get` printed `Stock: 0` for
+    // a service/restaurant product, which read as sold out for an item the
+    // register orders by default. The line now names the untracked type; a
+    // retail product with no row still reads 0 (its authoritative zero).
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let currency = Currency::from_str("IDR").unwrap();
+    let money = Money {
+        minor_units: 1_000,
+        currency,
+    };
+    store
+        .create_product(
+            "SVC-GET",
+            "Untracked",
+            money,
+            None,
+            None,
+            0,
+            Some("service"),
+        )
+        .unwrap();
+
+    // The rendered line is the observable: capture nothing, assert the
+    // predicate the handler uses for an untracked vs retail product instead.
+    let svc = store.get_product("SVC-GET").unwrap().unwrap();
+    assert!(!svc.product.product_type.tracks_inventory());
+    assert_eq!(svc.stock_qty, None, "service has no inventory row");
+
+    run_inventory_get(&store, "SVC-GET").unwrap();
 }
 
 #[test]
@@ -486,6 +666,50 @@ fn run_inventory_adjust_sell() {
     run_inventory_adjust(&store, "ADJ-002", -3).unwrap();
     let prod = store.get_product("ADJ-002").unwrap().unwrap();
     assert_eq!(prod.stock_qty, Some(7));
+}
+
+#[test]
+fn run_inventory_adjust_refuses_a_product_type_that_does_not_track_stock() {
+    // CLI-INVENTORY-ADJUST-NON-RETAIL-01: a service or restaurant product
+    // carries no finished-goods stock (`ProductType::tracks_inventory()` is
+    // false, `create_product` writes no inventory row, and `product get` says
+    // `(no inventory)`), yet `inventory adjust` wrote a stock_summary/inventory
+    // row anyway. That row then made `is_in_stock()` take the `qty > 0` branch
+    // for a non-retail product — so one negative adjustment could make a dish
+    // or service read out of stock even though it is orderable by default.
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let currency = Currency::from_str("IDR").unwrap();
+    let money = Money {
+        minor_units: 10_000,
+        currency,
+    };
+    for (sku, ptype) in [("SVC-ADJ", "service"), ("RES-ADJ", "restaurant")] {
+        store
+            .create_product(sku, "Untracked", money, None, None, 0, Some(ptype))
+            .unwrap();
+        let movements_before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+            .unwrap();
+        let err = run_inventory_adjust(&store, sku, 5)
+            .expect_err("adjusting a product that does not track stock must be refused");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(sku) && msg.contains(ptype),
+            "the refusal must name the SKU and its type, got: {msg}"
+        );
+        assert!(
+            msg.contains("retail"),
+            "the refusal must say which type does track stock, got: {msg}"
+        );
+        let movements_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            movements_after, movements_before,
+            "a refused adjust must write no movement row for {sku}"
+        );
+    }
 }
 
 // ── Sale commands ─────────────────────────────────────────────────
@@ -581,6 +805,24 @@ fn run_customer_create_rejects_empty_phone() {
         msg.contains("must not be empty"),
         "expected empty error, got: {msg}"
     );
+}
+
+#[test]
+fn run_customer_create_uses_the_store_default_currency() {
+    // CLI-CUSTOMER-CURRENCY-DEFAULT-01: the CLI created a customer in an IDR
+    // store, then `customer get` labelled its lifetime spend USD — core's
+    // create_customer hardcoded USD. The CLI now inherits `currency.default`.
+    let conn = setup_in_memory_db();
+    kasirmu_core::Settings::set_default_currency(&conn, "IDR").unwrap();
+    let store = make_store(&conn);
+    run_customer_create(&store, "Dewi", None, None, None).unwrap();
+    let c = store
+        .list_customers()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == "Dewi")
+        .expect("customer");
+    assert_eq!(c.currency, "IDR");
 }
 
 #[test]
@@ -681,13 +923,88 @@ fn run_init_db_simple_retail() {
 }
 
 #[test]
-fn run_init_db_unknown_preset_falls_back_to_custom() {
+fn run_init_db_unknown_preset_refuses_without_touching_the_database() {
+    // CLI-INITDB-PRESET-DRIFT-01: a typo used to take the "unknown preset"
+    // arm and exit 0 after seeding a store with ZERO features enabled. The
+    // refusal must land before the transaction, leaving the fresh database
+    // without settings, roles or users.
     let mut conn = kasirmu_core::migrations::fresh_db();
     let args = InitDbArgs {
         preset: "unknown-preset".into(),
     };
-    let result = run_init_db(&mut conn, &args);
-    assert!(result.is_ok());
+    let err = run_init_db(&mut conn, &args).expect_err("an unknown preset must be refused");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("unknown preset 'unknown-preset'"),
+        "the refusal must name the bad slug, got: {msg}"
+    );
+    assert!(
+        msg.contains("simple-retail") && msg.contains("franchise"),
+        "the refusal must list the six known presets, got: {msg}"
+    );
+    let settings: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(settings, 0, "a refused preset must write no settings row");
+}
+
+#[test]
+fn open_for_command_refuses_an_unknown_init_db_preset_before_creating_the_file() {
+    let dir = std::env::temp_dir().join(format!("kasir-initdb-preset-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ghost.db");
+    let path_s = path.to_str().unwrap().to_owned();
+    let _ = std::fs::remove_file(&path);
+
+    let command = crate::cli::Command::InitDb(crate::cli::InitDbArgs {
+        preset: "resturant".into(),
+    });
+    let err = crate::commands::open_for_command(&command, &path_s)
+        .expect_err("a mistyped preset must be refused before the database is opened");
+    assert!(format!("{err:#}").contains("unknown preset 'resturant'"));
+    assert!(
+        !path.exists() && !std::path::Path::new(&format!("{path_s}-wal")).exists(),
+        "a refused preset must create no database and no sidecar"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_init_db_accepts_every_slug_its_owner_knows() {
+    // The match in init-db knew only four of core's six presets, so `cafe`
+    // and `franchise` — both offered by the Setup flow — silently seeded zero
+    // features. Every slug `preset_registry` accepts must resolve to that
+    // registry's own feature rows.
+    for slug in [
+        "simple-retail",
+        "restaurant",
+        "full-store",
+        "cafe",
+        "franchise",
+        "custom",
+    ] {
+        let mut conn = kasirmu_core::migrations::fresh_db();
+        let args = InitDbArgs {
+            preset: slug.into(),
+        };
+        run_init_db(&mut conn, &args).unwrap_or_else(|e| panic!("preset {slug} must seed: {e:#}"));
+        let mut expected = kasirmu_core::features::preset_registry(slug)
+            .expect("owner must know the slug")
+            .to_settings_rows();
+        expected.sort();
+        let mut rows: Vec<(String, String)> = conn
+            .prepare("SELECT key, value FROM settings WHERE key LIKE 'feature.%'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        rows.sort();
+        assert_eq!(
+            rows, expected,
+            "init-db --preset {slug} seeded a different feature set than preset_registry"
+        );
+    }
 }
 
 #[test]
@@ -803,6 +1120,49 @@ fn run_migrate_on_fresh_db() {
     assert!(result.is_ok());
 }
 
+/// CLI-MIGRATE-UP-TO-DATE-LIE-01: the first migrate over a fresh database
+/// applied every migration and then printed `migrations up to date` — a
+/// no-op message about a run that changed the schema. The outcome line must
+/// name the applied count when there was one and keep the up-to-date wording
+/// only for a genuine no-op.
+#[test]
+fn migrate_outcome_line_distinguishes_applied_from_up_to_date() {
+    assert_eq!(
+        migrate_outcome_line(0, 84),
+        "applied 84 migration(s)",
+        "a first run names what it applied"
+    );
+    assert_eq!(
+        migrate_outcome_line(84, 84),
+        "migrations up to date",
+        "a rerun with nothing pending keeps the up-to-date wording"
+    );
+}
+
+/// The counter the outcome line is built from: on a fresh database
+/// `schema_migrations` does not exist yet (zero applied), and after
+/// `migrations::run` the count equals the registry length.
+#[test]
+fn applied_migration_count_tracks_the_registry_from_zero() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    assert_eq!(
+        applied_migration_count(&conn).unwrap(),
+        0,
+        "no schema_migrations table means zero applied"
+    );
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let after = applied_migration_count(&conn).unwrap();
+    assert_eq!(
+        after,
+        kasirmu_core::migrations::ALL.len() as i64,
+        "every registered migration is recorded after a fresh run"
+    );
+    assert!(
+        migrate_outcome_line(0, after).starts_with("applied "),
+        "the first pass must not claim it was already up to date"
+    );
+}
+
 // ── CLI-3: PHC pin-hash validation ────────────────────────────────
 
 #[test]
@@ -903,6 +1263,87 @@ fn restore_removes_wal_sidecars_and_replaces_database() {
     // No explicit cleanup: `dir` is a ScratchDir and removes itself on drop.
 }
 
+/// CLI-RESTORE-FRESH-SNAPSHOT-01: restoring into a path that did not exist
+/// opens (and so creates) an empty destination first. The pre-restore snapshot
+/// of that empty file used to be kept and announced — `pre-restore snapshot:
+/// <db>.pre-restore.db` — presenting a 4 KiB empty file as an operator's
+/// recovery point. A fresh destination has nothing to preserve, so the empty
+/// snapshot must be removed.
+#[test]
+fn restore_into_a_fresh_destination_leaves_no_empty_pre_restore_snapshot() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-fresh");
+    let backup_path = dir.path().join("backup.db");
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
+            .unwrap();
+    }
+    let db_path = dir.path().join("fresh.db");
+    assert!(!db_path.exists(), "precondition: destination absent");
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+    assert!(db_path.exists(), "precondition: open_db created the file");
+
+    let (_report, destination_was_empty) =
+        super::restore_database(conn, backup_path.to_str().unwrap()).unwrap();
+    assert!(
+        destination_was_empty,
+        "the fresh destination had no schema before the swap"
+    );
+    let snapshot = kasirmu_core::db::pre_restore_snapshot_path(&db_path);
+    assert!(
+        !snapshot.exists(),
+        "an empty snapshot must not be left behind at {}",
+        snapshot.display()
+    );
+    let check = Connection::open(&db_path).unwrap();
+    let value: String = check
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(value, "backup");
+}
+
+/// The live-destination half of CLI-RESTORE-FRESH-SNAPSHOT-01: a store that
+/// DID hold schema keeps its pre-restore snapshot (the operator recovery
+/// point) and the flag tells the CLI to print its path.
+#[test]
+fn restore_over_a_live_destination_keeps_its_pre_restore_snapshot() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-live");
+    let backup_path = dir.path().join("backup.db");
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
+            .unwrap();
+    }
+    let db_path = dir.path().join("live.db");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('live');")
+            .unwrap();
+    }
+
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+    let (_report, destination_was_empty) =
+        super::restore_database(conn, backup_path.to_str().unwrap()).unwrap();
+    assert!(
+        !destination_was_empty,
+        "the live destination held schema and must be treated as live"
+    );
+    let snapshot = kasirmu_core::db::pre_restore_snapshot_path(&db_path);
+    assert!(
+        snapshot.exists(),
+        "the live pre-restore snapshot must survive at {}",
+        snapshot.display()
+    );
+    let snap = Connection::open(&snapshot).unwrap();
+    let value: String = snap
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        value, "live",
+        "the snapshot holds the replaced store's data"
+    );
+}
+
 // ── CLI-READ-GHOST-01: a read lane must not create the database ──────
 
 /// CLI-SEED-DEMO-NO-SLICE-01: a bare `seed-demo` is refused before the
@@ -963,6 +1404,36 @@ fn seed_demo_with_zero_days_refuses_before_opening_a_database() {
     }
 }
 
+/// CLI-SEED-DEMO-DAYS-OVERFLOW-01: a `--days` above the cap is refused before
+/// the database is opened, so a mistyped --db creates no file and no sidecars
+/// (the old run migrated the file and then panicked in chrono).
+#[test]
+fn seed_demo_with_an_overflowing_days_window_refuses_before_opening_a_database() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-seed-hugedays");
+    let path = dir.path().join("ghost.db");
+    let command = Command::SeedDemo(SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 4_000_000_000,
+    });
+    let err = match super::open_for_command(&command, path.to_str().unwrap()) {
+        Ok(_) => panic!("seed-demo --days 4000000000 must refuse"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().contains("--days must be at most"),
+        "names the cap: {err}"
+    );
+    assert!(!path.exists(), "no database file may be created");
+    for sidecar in ["ghost.db-wal", "ghost.db-shm"] {
+        assert!(
+            !dir.path().join(sidecar).exists(),
+            "no {sidecar} may be created"
+        );
+    }
+}
+
 /// A read/inspection lane pointed at a path that does not exist must refuse
 /// BEFORE opening anything: `open_db` would create a ghost database (and its
 /// sidecars), and the very next statement would report "no such table" about
@@ -986,7 +1457,9 @@ fn read_lanes_refuse_a_missing_database_and_create_nothing() {
             },
         }),
         Command::Sale(SaleArgs {
-            action: SaleAction::List,
+            action: SaleAction::List {
+                format: "text".to_string(),
+            },
         }),
         Command::Customer(CustomerArgs {
             action: CustomerAction::List,
@@ -1185,6 +1658,94 @@ fn product_update_without_currency_flag_keeps_the_products_currency() {
     );
 }
 
+/// CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01: `product create` without
+/// `--currency` used to pin the new product to USD via clap's
+/// `default_value = "USD"`, so in an IDR store `kasir product create SKU Name
+/// 15000` stored `15000 USD` (a 100x wrong amount, and 1000x in a KWD store).
+/// Omitted must resolve from the store's `currency.default`.
+#[test]
+fn product_create_without_currency_flag_uses_the_store_default_currency() {
+    use crate::cli::{Cli, Command};
+
+    let conn = setup_in_memory_db();
+    kasirmu_core::Settings::set_default_currency(&conn, "IDR").unwrap();
+    let store = make_store(&conn);
+
+    let cli = Cli::try_parse_from(["kasir", "product", "create", "SKU-NOCUR", "Kopi", "15000"])
+        .expect("product create parses without --currency");
+    let args = match cli.command {
+        Some(Command::Product(args)) => args,
+        other => panic!("expected product args, got {other:?}"),
+    };
+    run_product(&conn, args).unwrap();
+
+    let p = store.get_product("SKU-NOCUR").unwrap().unwrap();
+    assert_eq!(p.product.price.minor_units, 15000);
+    assert_eq!(
+        std::str::from_utf8(&p.product.price.currency.0).unwrap(),
+        "IDR",
+        "omitting --currency must use the store's default currency, not USD"
+    );
+}
+
+/// With no `currency.default` configured (a migrated-but-never-provisioned
+/// store), the historical USD fallback still applies so the command stays
+/// usable.
+#[test]
+fn product_create_without_currency_flag_falls_back_to_usd_when_default_is_unset() {
+    use crate::cli::{Cli, Command};
+
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    let cli = Cli::try_parse_from(["kasir", "product", "create", "SKU-NODEFAULT", "Teh", "8000"])
+        .expect("product create parses without --currency");
+    let args = match cli.command {
+        Some(Command::Product(args)) => args,
+        other => panic!("expected product args, got {other:?}"),
+    };
+    run_product(&conn, args).unwrap();
+
+    let p = store.get_product("SKU-NODEFAULT").unwrap().unwrap();
+    assert_eq!(
+        std::str::from_utf8(&p.product.price.currency.0).unwrap(),
+        "USD"
+    );
+}
+
+/// An explicit `--currency` still wins and overrides the store default.
+#[test]
+fn product_create_with_explicit_currency_overrides_the_store_default() {
+    use crate::cli::{Cli, Command};
+
+    let conn = setup_in_memory_db();
+    kasirmu_core::Settings::set_default_currency(&conn, "IDR").unwrap();
+    let store = make_store(&conn);
+
+    let cli = Cli::try_parse_from([
+        "kasir",
+        "product",
+        "create",
+        "SKU-EXPLICIT",
+        "Kopi",
+        "15000",
+        "--currency",
+        "SGD",
+    ])
+    .expect("product create parses with --currency");
+    let args = match cli.command {
+        Some(Command::Product(args)) => args,
+        other => panic!("expected product args, got {other:?}"),
+    };
+    run_product(&conn, args).unwrap();
+
+    let p = store.get_product("SKU-EXPLICIT").unwrap().unwrap();
+    assert_eq!(
+        std::str::from_utf8(&p.product.price.currency.0).unwrap(),
+        "SGD"
+    );
+}
+
 /// The explicit flag still wins, and an explicit empty is a parse error
 /// rather than a silent currency change.
 #[test]
@@ -1242,6 +1803,32 @@ fn product_update_missing_sku_without_optional_flags_still_reports_not_found() {
     assert!(
         format!("{err:#}").contains("Product not found"),
         "error must name the not-found: {err:#}"
+    );
+}
+
+// ── CLI-LIST-CURRENCY-CODE-01: list rows must name their currency ────
+
+#[test]
+fn list_rows_format_money_with_its_currency_code() {
+    // The two lists used to print `format_minor(...)` alone, so 1200 USD and
+    // 1200 IDR both read as `1200`/`12.00` with nothing to tell them apart.
+    // `product get` / `sale get` already print the code; the list now matches.
+    assert_eq!(
+        format_money_with_code(1200, Currency::from_str("USD").unwrap()),
+        "12.00 USD"
+    );
+    assert_eq!(
+        format_money_with_code(1200, Currency::from_str("IDR").unwrap()),
+        "1200 IDR"
+    );
+    assert_eq!(
+        format_money_with_code(1200, Currency::from_str("KWD").unwrap()),
+        "1.200 KWD"
+    );
+    // Negative sub-major amounts keep their sign and code.
+    assert_eq!(
+        format_money_with_code(-12, Currency::from_str("USD").unwrap()),
+        "-0.12 USD"
     );
 }
 
@@ -1372,6 +1959,39 @@ fn run_export_csv_unknown_kind_names_the_valid_kinds_once() {
     );
 }
 
+// ── CLI-EXPORT-CSV-EMPTY-HEADER-01: an empty report wrote ZERO bytes to
+//    stdout because csv::Writer only emits its header on the first record.
+//    A consumer could not tell "no completed sales today" from a failed export.
+#[test]
+fn run_export_csv_emits_the_header_even_with_no_rows() {
+    let conn = setup_in_memory_db();
+
+    let daily = super::render_export_csv(&conn, "daily-summary").unwrap();
+    assert_eq!(
+        daily,
+        "sale_id,total_minor,currency,line_count,status,created_at\n"
+    );
+
+    let hourly = super::render_export_csv(&conn, "sales-by-hour").unwrap();
+    assert_eq!(hourly, "hour,currency,total_minor,sale_count\n");
+
+    // The row-bearing report still carries exactly one header, not two.
+    let sale_id = "sale-today";
+    conn.execute_batch(&format!(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+         VALUES ('{sale_id}', 'u1', 'completed', 1150, 'cash', 'USD', 1, 1150, 0,
+                 strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'));"
+    ))
+    .unwrap();
+    let with_row = super::render_export_csv(&conn, "daily-summary").unwrap();
+    assert_eq!(
+        with_row.lines().next().unwrap(),
+        "sale_id,total_minor,currency,line_count,status,created_at"
+    );
+    assert!(with_row.contains(sale_id), "the row is present: {with_row}");
+}
+
 // ── CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01
 #[test]
 fn run_product_create_stores_the_given_category_and_barcode() {
@@ -1485,6 +2105,69 @@ fn product_create_refuses_an_unknown_product_type() {
 }
 
 #[test]
+fn run_product_update_refuses_switching_a_stock_holding_product_to_service() {
+    // CLI-PRODUCT-TYPE-SWITCH-STOCK-01 through the CLI door: a retail product
+    // that still holds stock must not be turned into a service item (its stock
+    // would be frozen and invisible); draining it to zero and switching is the
+    // supported path, and the result carries no stock rows.
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    run_product_create(
+        &store,
+        "SW-STOCK",
+        "Stocked",
+        1000,
+        "USD",
+        None,
+        None,
+        Some("retail"),
+    )
+    .unwrap();
+    run_inventory_adjust(&store, "SW-STOCK", 5).unwrap();
+
+    let err = run_product_update(
+        &store,
+        "SW-STOCK",
+        "Stocked",
+        1000,
+        None,
+        None,
+        None,
+        Some("service"),
+    )
+    .unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("non-stock product type") || msg.contains("finished-goods stock"),
+        "the refusal must explain why and how to drain first, got: {msg}"
+    );
+    let p = store.get_product("SW-STOCK").unwrap().unwrap();
+    assert_eq!(
+        p.product.product_type,
+        ProductType::Retail,
+        "nothing changed"
+    );
+
+    // Drain to zero, then the switch is allowed and leaves no stock rows.
+    run_inventory_adjust(&store, "SW-STOCK", -5).unwrap();
+    run_product_update(
+        &store,
+        "SW-STOCK",
+        "Stocked",
+        1000,
+        None,
+        None,
+        None,
+        Some("service"),
+    )
+    .unwrap();
+    let p = store.get_product("SW-STOCK").unwrap().unwrap();
+    assert_eq!(p.product.product_type, ProductType::Service);
+    assert_eq!(p.stock_qty, None, "a service item must have no stock row");
+    assert!(p.is_in_stock(), "a service item is orderable by default");
+}
+
+#[test]
 fn product_update_changes_and_preserves_the_product_type() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
@@ -1534,4 +2217,126 @@ fn product_update_changes_and_preserves_the_product_type() {
     .unwrap();
     let p = store.get_product("RM-1").unwrap().unwrap();
     assert_eq!(p.product.product_type, ProductType::Service);
+}
+
+// ── CLI-DB-EMPTY-PATH-01: an empty or in-memory --db path made the
+//    provisioning lanes report success against a database that vanished ──
+
+/// `kasir --db '' migrate` and `kasir --db '' init-db` exit 0 with "migrations
+/// up to date" / "database initialised successfully" while creating NO file:
+/// SQLite treats an empty filename as a private temporary database, and
+/// `:memory:` is the same promise with a different spelling. The status line
+/// described a store the operator could never reopen. Both spellings are now
+/// refused by `open_db` before any lane runs, with the default path named.
+#[test]
+fn open_db_refuses_a_path_that_names_no_file() {
+    for (path, expected) in [
+        ("", "empty database path"),
+        (":memory:", ":memory:"),
+        ("file::memory:", "file::memory:"),
+        ("file:", "file:"),
+    ] {
+        let err = match open_db(path) {
+            Ok(_) => panic!("open_db({path:?}) must refuse a non-file path"),
+            Err(e) => e,
+        };
+        assert!(
+            err.to_string().contains(expected),
+            "message for {path:?} should explain the refusal: {err}"
+        );
+        assert!(
+            err.to_string().contains("var/kasir.db"),
+            "message for {path:?} should name a real default: {err}"
+        );
+    }
+}
+
+/// Every provisioning lane goes through `open_db`, so the same refusal reaches
+/// each of them before anything is migrated or seeded.
+#[test]
+fn provisioning_lanes_refuse_an_empty_or_in_memory_db_path() {
+    for path in ["", ":memory:"] {
+        for command in [
+            Command::Migrate,
+            Command::InitDb(InitDbArgs {
+                preset: "simple-retail".into(),
+            }),
+            Command::SeedDemo(SeedDemoArgs {
+                retail: true,
+                restaurant: false,
+                all: false,
+                days: 1,
+            }),
+        ] {
+            let err = match super::open_for_command(&command, path) {
+                Ok(_) => panic!("{command:?} with --db {path:?} must refuse"),
+                Err(e) => e,
+            };
+            assert!(
+                err.to_string().contains("empty database path")
+                    || err.to_string().contains(":memory:"),
+                "unexpected message for {path:?}: {err}"
+            );
+        }
+    }
+}
+
+/// CLI-INVENTORY-OVERFLOW-MESSAGE-01: an overflowing adjustment used to be
+/// reported as "adjustment would cause negative stock (previous: …, delta: …)"
+/// — the opposite of what an overflowing positive delta does.
+#[test]
+fn run_inventory_adjust_reports_overflow_not_negative_stock() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let currency = Currency::from_str("USD").unwrap();
+    let money = Money {
+        minor_units: 500,
+        currency,
+    };
+    store
+        .create_product("ADJ-OVF", "Adjustable", money, None, None, 10, None)
+        .unwrap();
+    // Push the legacy aggregate to i64::MAX directly so the next positive
+    // delta overflows checked_add.
+    conn.execute(
+        "UPDATE inventory SET qty = ?1 WHERE product_id = (SELECT id FROM products WHERE sku = 'ADJ-OVF')",
+        rusqlite::params![i64::MAX],
+    )
+    .unwrap();
+
+    let err = run_inventory_adjust(&store, "ADJ-OVF", i64::MAX)
+        .expect_err("an overflowing adjustment must be refused");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("overflow"),
+        "the refusal must name overflow, got: {msg}"
+    );
+    assert!(
+        !msg.contains("negative stock"),
+        "overflow must not be reported as negative stock, got: {msg}"
+    );
+}
+
+/// CLI-SALE-STATUS-SPELLINGS-01: one state had three spellings — `sale list`
+/// printed `done`, `sale get` printed Debug `Completed`, and the stored/JSON
+/// value was `completed` — so copying a printed word back into
+/// `update-status` failed. Display uses the stored canonical word everywhere,
+/// and `update-status` accepts any case plus the legacy `done` alias.
+#[test]
+fn run_sale_status_display_is_canonical_and_parsing_accepts_any_case() {
+    let conn = setup_in_memory_db();
+    seed_active_sale_for_void(&conn);
+    let store = make_store(&conn);
+
+    assert_eq!(sale_status_word(SaleStatus::Completed), "completed");
+    assert_eq!(sale_status_word(SaleStatus::Active), "active");
+    assert_eq!(sale_status_word(SaleStatus::Pending), "pending");
+    assert_eq!(sale_status_word(SaleStatus::Voided), "voided");
+
+    // `Completed` (the old Debug spelling) and `done` (the old list spelling)
+    // both still parse; the stored status stays canonical.
+    run_sale_update_status(&store, "sale-1", "Completed").unwrap();
+    let sale = store.get_sale("sale-1").unwrap().unwrap();
+    assert_eq!(sale.status, SaleStatus::Completed);
+    assert_eq!(sale.status.as_stored_str(), "completed");
 }

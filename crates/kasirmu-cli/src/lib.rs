@@ -12,6 +12,13 @@ next: None | perf: CLI runs are ephemeral; no long-lived allocations.
 //! The library target holds all business logic so `cargo-llvm-cov` can
 //! attribute coverage to the crate.
 
+// CLI-BROKEN-PIPE-PANIC-01: these must be the FIRST module declared so the
+// shadowing `print!`/`println!`/`eprint!`/`eprintln!` macros are in textual
+// scope for every module that follows (`macro_rules!` scoping is positional).
+// They write and drop a failed write instead of panicking on a closed pipe.
+#[macro_use]
+mod output;
+
 pub mod cli;
 pub mod commands;
 pub mod error;

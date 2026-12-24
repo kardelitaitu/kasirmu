@@ -229,3 +229,89 @@ fn sale_line_margin_serde_roundtrip() {
     assert_eq!(back.margin_minor, 500);
     assert!((back.margin_percent - 71.42857).abs() < 1e-9);
 }
+
+/// `MARGIN-PRICED-AT-LIST-01`: `unit_minor` is the LIST price; a manager-approved
+/// override writes the OVERRIDDEN total into `line_minor`
+/// (`foundation/src/cart.rs:154-166`, persisted by `db/sales.rs:309-310`). Margin
+/// priced from `unit_minor` therefore shows the profit the shop never made, and
+/// `margin_percent` divides that inflated margin by the REDUCED line total — a
+/// 20% discount reads as a margin ABOVE 100% of revenue.
+#[test]
+fn margin_query_prices_an_overridden_line_at_what_was_charged() {
+    let conn = fresh();
+    seed_product(&conn, "MUG", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("MUG", 1, 1000)]);
+    conn.execute(
+        "UPDATE sale_lines SET line_minor = 800 WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows[0].line_total_minor, 800);
+    assert_eq!(
+        rows[0].margin_minor, 500,
+        "margin is what was charged (800) minus cost (300)"
+    );
+    assert!(
+        rows[0].margin_percent <= 100.0,
+        "a discounted line cannot earn more than its revenue, got {}",
+        rows[0].margin_percent
+    );
+}
+
+/// `REPORT-PRODUCT-JOIN-CROSSES-TENANTS-01` (leadger arm): two tenants sharing a
+/// SKU made the sku-only join return one row per tenant, duplicating a single
+/// sale line.
+#[test]
+fn margin_query_does_not_duplicate_a_line_whose_sku_exists_in_two_tenants() {
+    let conn = fresh();
+    seed_product(&conn, "DUP-M", 1000, 300);
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, cost_minor) \
+         VALUES ('t2-dupm', 'DUP-M', 'other tenant', 1000, 'USD', 't2', 900)",
+        [],
+    )
+    .unwrap();
+    let sale_id = complete_sale(&conn, &[("DUP-M", 1, 1000)]);
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1, "one sale line, one row");
+    assert_eq!(rows[0].margin_minor, 700);
+}
+
+/// MARGIN-HISTORY-PINNED: the module doc promises that editing a product's cost
+/// later never restates historical margins. The snapshot written at checkout
+/// (`db/sales.rs:263-272`) is what makes that true; this pins it so a future
+/// "simplify the COALESCE" edit cannot quietly re-price old sales.
+#[test]
+fn editing_a_product_cost_does_not_restate_a_sold_line() {
+    let conn = fresh();
+    seed_product(&conn, "PIN-M", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("PIN-M", 1, 1000)]);
+    conn.execute(
+        "UPDATE products SET cost_minor = 900 WHERE sku = 'PIN-M'",
+        [],
+    )
+    .unwrap();
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows[0].unit_cost_minor, 300, "the sale-time cost is kept");
+    assert_eq!(rows[0].margin_minor, 700);
+}
+
+/// The same promise for a DELETED product: the snapshot survives the row, so the
+/// left join finding nothing must not turn the margin into a 100% profit.
+#[test]
+fn deleting_a_product_does_not_erase_a_sold_lines_margin() {
+    let conn = fresh();
+    seed_product(&conn, "DEL-M", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("DEL-M", 1, 1000)]);
+    conn.execute("DELETE FROM products WHERE sku = 'DEL-M'", [])
+        .unwrap();
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].unit_cost_minor, 300);
+    assert_eq!(rows[0].margin_minor, 700);
+}

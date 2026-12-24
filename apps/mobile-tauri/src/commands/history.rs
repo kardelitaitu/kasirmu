@@ -113,6 +113,13 @@ pub async fn get_sale(
         Some(s) => store.sale_statutory_number(&s.id)?,
         None => None,
     };
+    // REFUND-MODAL-NO-CUMULATIVE-CAP-01: the refund dialog needs the units already
+    // refunded per line; the bridge detail door carries them (history.rs), and this
+    // shell built its own detail by hand, so the field has to be read here too.
+    let refunded_qty_by_line = match &sale {
+        Some(s) => store.refunded_qty_by_sale_line(&s.id)?,
+        None => std::collections::BTreeMap::new(),
+    };
     drop(db);
     Ok(sale.map(|s| SaleDetail {
         id: s.id,
@@ -134,6 +141,7 @@ pub async fn get_sale(
         discount_label: s.discount_label,
         tip_minor: s.tip_minor,
         service_charge_minor: s.service_charge_minor,
+        refunded_qty_by_line,
     }))
 }
 
@@ -213,7 +221,7 @@ pub async fn export_eod_report(state: State<'_, AppState>) -> Result<EodReport, 
 ///   the same sibling method (`…_paged`) rather than a param change.
 /// * The precedent to mirror already exists: `Store::list_sales_for_customer`
 ///   runs a real `ORDER BY created_at DESC LIMIT ?2 OFFSET ?3`
-///   (`crates/kasirmu-core/src/db/sales_crud.rs:578`).
+///   (`crates/kasirmu-core/src/db/sales_crud.rs:596`).
 ///
 /// What bounds the read TODAY is the tier's history window
 /// (`sales_history_days()`: Free 3 months, Plus 1 year, Pro 5 years), which

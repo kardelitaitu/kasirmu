@@ -37,6 +37,11 @@ struct DatasetDef {
     /// Column name to use for date filtering (e.g. "created_at", "opened_at").
     /// Only meaningful when `has_date_filter` is true.
     date_column: &'static str,
+    /// Column that makes the row order TOTAL, so `LIMIT/OFFSET` pages are a
+    /// partition of the result set (REPORT-PAGINATOR-NO-ORDER-01). Every
+    /// dataset table has a `TEXT PRIMARY KEY id`, so this is always `id` —
+    /// a column the caller need not select.
+    sort_key: &'static str,
 }
 
 /// Request payload for the custom report builder.
@@ -404,12 +409,12 @@ pub fn write_analytics_bundle_csv(
     // Top products
     if !bundle.top_products.is_empty() {
         let (mut w, path_str) = create_writer("top_products.csv")?;
-        w.write_all(b"sku,name,total_qty,total_minor\n")
+        w.write_all(b"currency,sku,name,total_qty,total_minor\n")
             .map_err(|e| CoreError::Internal(e.to_string()))?;
         for r in &bundle.top_products {
             let qty_str = r.total_qty.to_string();
             let total_str = r.total_minor.to_string();
-            write_csv_row(&mut w, [&r.sku, &r.name, &qty_str, &total_str])
+            write_csv_row(&mut w, [&r.currency, &r.sku, &r.name, &qty_str, &total_str])
                 .map_err(|e| CoreError::Internal(e.to_string()))?;
         }
         w.flush().map_err(|e| CoreError::Internal(e.to_string()))?;
@@ -419,15 +424,18 @@ pub fn write_analytics_bundle_csv(
     // Hourly heatmap
     if !bundle.hourly_heatmap.is_empty() {
         let (mut w, path_str) = create_writer("hourly_heatmap.csv")?;
-        w.write_all(b"day_of_week,hour,total_minor,sale_count\n")
+        w.write_all(b"currency,day_of_week,hour,total_minor,sale_count\n")
             .map_err(|e| CoreError::Internal(e.to_string()))?;
         for r in &bundle.hourly_heatmap {
             let day_str = r.day_of_week.to_string();
             let hour_str = r.hour.to_string();
             let total_str = r.total_minor.to_string();
             let count_str = r.sale_count.to_string();
-            write_csv_row(&mut w, [&day_str, &hour_str, &total_str, &count_str])
-                .map_err(|e| CoreError::Internal(e.to_string()))?;
+            write_csv_row(
+                &mut w,
+                [&r.currency, &day_str, &hour_str, &total_str, &count_str],
+            )
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
         }
         w.flush().map_err(|e| CoreError::Internal(e.to_string()))?;
         files.push(path_str);
@@ -436,14 +444,23 @@ pub fn write_analytics_bundle_csv(
     // Category breakdown
     if !bundle.category_breakdown.is_empty() {
         let (mut w, path_str) = create_writer("category_breakdown.csv")?;
-        w.write_all(b"category_name,total_minor,sale_count,percentage\n")
+        w.write_all(b"currency,category_name,total_minor,sale_count,percentage\n")
             .map_err(|e| CoreError::Internal(e.to_string()))?;
         for r in &bundle.category_breakdown {
             let total_str = r.total_minor.to_string();
             let count_str = r.sale_count.to_string();
             let pct_str = format!("{:.1}", r.percentage);
-            write_csv_row(&mut w, [&r.category_name, &total_str, &count_str, &pct_str])
-                .map_err(|e| CoreError::Internal(e.to_string()))?;
+            write_csv_row(
+                &mut w,
+                [
+                    &r.currency,
+                    &r.category_name,
+                    &total_str,
+                    &count_str,
+                    &pct_str,
+                ],
+            )
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
         }
         w.flush().map_err(|e| CoreError::Internal(e.to_string()))?;
         files.push(path_str);
@@ -657,18 +674,43 @@ impl Store<'_> {
 
         let dataset = Self::get_dataset_def(&req.dataset)?;
 
-        // Filter requested columns through the whitelist
-        let safe_cols: Vec<&str> = req
-            .columns
-            .iter()
-            .filter_map(|c| {
-                dataset
-                    .columns
-                    .iter()
-                    .find(|(col_name, _)| col_name == c)
-                    .map(|(col_name, _)| *col_name)
-            })
-            .collect();
+        // Filter requested columns through the whitelist — and REFUSE a name
+        // the dataset does not have instead of dropping it.
+        //
+        // COLUMN-WHITELIST-SILENT-DROP-01: this used `filter_map`, so an
+        // unknown column simply vanished from the response. A caller asking for
+        // `currency` on the `sales` dataset got `Ok` with `columns: ["id"]` —
+        // a report that reads as complete while missing a field it names. That
+        // is the same shape `CSV-EXPORT-SUMS-MIXED-CURRENCIES-01` shipped: a
+        // money column that is present in the data and absent from the file.
+        // A request naming a column the dataset lacks is a caller error; naming
+        // it in the refusal is what lets the caller fix the call.
+        let mut safe_cols: Vec<&str> = Vec::with_capacity(req.columns.len());
+        let mut unknown: Vec<&str> = Vec::new();
+        for requested in &req.columns {
+            match dataset
+                .columns
+                .iter()
+                .find(|(col_name, _)| col_name == requested)
+            {
+                // A repeated column would otherwise be selected twice.
+                Some((col_name, _)) if !safe_cols.contains(col_name) => safe_cols.push(col_name),
+                Some(_) => {}
+                None => unknown.push(requested.as_str()),
+            }
+        }
+        if !unknown.is_empty() {
+            let allowed: Vec<&str> = dataset.columns.iter().map(|(c, _)| *c).collect();
+            return Err(CoreError::Validation {
+                field: "columns",
+                message: format!(
+                    "unknown column(s) for dataset '{}': {}; supported: {}",
+                    req.dataset,
+                    unknown.join(", "),
+                    allowed.join(", ")
+                ),
+            });
+        }
 
         if safe_cols.is_empty() {
             return Ok(CustomReportResponse {
@@ -748,6 +790,15 @@ impl Store<'_> {
         // Ask for one row past the page: with only `limit` rows fetched,
         // "everything was returned" and "there is more" are the same
         // observation, so `truncated` could not be decided from the result.
+        // REPORT-PAGINATOR-NO-ORDER-01: an OFFSET page is only a partition of
+        // the result set when the query has a TOTAL order. Without an ORDER BY
+        // the rows arrive in whatever order the planner emits, which is stable
+        // within one plan and not across a filter, an index or a rewrite — so
+        // page 2 can repeat a row page 1 already returned and skip another.
+        // The dataset key is the tiebreak; it is always a table column, and the
+        // caller need not select it.
+        sql.push_str(&format!(" ORDER BY {}", dataset.sort_key));
+
         let fetch = limit.saturating_add(1);
         sql.push_str(&format!(" LIMIT {fetch} OFFSET {offset}"));
 
@@ -804,6 +855,7 @@ impl Store<'_> {
                 ],
                 has_date_filter: true,
                 date_column: "created_at",
+                sort_key: "id",
             }),
             "inventory" => Ok(DatasetDef {
                 table: "products",
@@ -817,6 +869,7 @@ impl Store<'_> {
                 ],
                 has_date_filter: false,
                 date_column: "",
+                sort_key: "id",
             }),
             "customers" => Ok(DatasetDef {
                 table: "customers",
@@ -831,6 +884,7 @@ impl Store<'_> {
                 ],
                 has_date_filter: true,
                 date_column: "created_at",
+                sort_key: "id",
             }),
             "staff" => Ok(DatasetDef {
                 table: "users",
@@ -843,6 +897,7 @@ impl Store<'_> {
                 ],
                 has_date_filter: false,
                 date_column: "",
+                sort_key: "id",
             }),
             "tax_rates" => Ok(DatasetDef {
                 table: "tax_rates",
@@ -855,6 +910,7 @@ impl Store<'_> {
                 ],
                 has_date_filter: false,
                 date_column: "",
+                sort_key: "id",
             }),
             "shifts" => Ok(DatasetDef {
                 table: "shifts",
@@ -870,6 +926,7 @@ impl Store<'_> {
                 ],
                 has_date_filter: true,
                 date_column: "opened_at",
+                sort_key: "id",
             }),
             _ => Err(CoreError::Validation {
                 field: "dataset",

@@ -40,6 +40,7 @@ import { NoSalesIcon, NotFoundIcon } from '@/components/EmptyStateIllustrations'
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import RefundModal from './RefundModal';
 import './SalesHistoryScreen.css';
+import { isFullyRefunded } from './fullyRefunded';
 
 const STATUS_OPTIONS = ['All', 'Completed', 'Pending', 'Voided'] as const;
 
@@ -2243,7 +2244,10 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                       sale being completed: an unanswered read leaves the refunded
                       total unknown, and offering the action is what turns a display
                       gap into a wrong-reason refund rejection. */}
-                  {detail.status === 'completed' && session && !refundsUnknown && (
+                  {/* REFUND-ACTION-ALWAYS-OFFERED-01: a sale already refunded in
+                      full cannot be refunded again — the button only produced a
+                      server refusal. The Refunded badge above already says so. */}
+                  {detail.status === 'completed' && session && !refundsUnknown && !isFullyRefunded(detail.lines, refunds) && (
                     <Localized id="refund-action-refund">
                       <Button variant="secondary" onClick={openRefund}>Refund</Button>
                     </Localized>

@@ -242,12 +242,22 @@ fn overdue_and_outstanding_total() {
     let overdue = s.list_overdue_payables("default", "2026-06-01").unwrap();
     assert_eq!(overdue.len(), 1);
     assert_eq!(overdue[0].id, _od.id);
-    // Outstanding = 500 + 300 + 200 = 1000 (all still owed).
-    assert_eq!(s.outstanding_payable_total("default").unwrap(), 1000);
+    // Outstanding = 500 + 300 + 200 = 1000 (all still owed), per currency.
+    assert_eq!(
+        s.outstanding_payable_totals_by_currency("default")
+            .unwrap()
+            .get("IDR"),
+        Some(&1000)
+    );
     // Settling one reduces the total.
     s.record_payable_payment("default", &_od.id, money("IDR", 500), "cash", None, "")
         .unwrap();
-    assert_eq!(s.outstanding_payable_total("default").unwrap(), 500);
+    assert_eq!(
+        s.outstanding_payable_totals_by_currency("default")
+            .unwrap()
+            .get("IDR"),
+        Some(&500)
+    );
 }
 
 #[test]
@@ -258,7 +268,11 @@ fn reads_are_tenant_scoped() {
     let p = s.create_payable(&np("sup-1", 100, None)).unwrap();
     assert!(s.get_payable("other-tenant", &p.id).unwrap().is_none());
     assert!(s.list_payables("other-tenant", None).unwrap().is_empty());
-    assert_eq!(s.outstanding_payable_total("other-tenant").unwrap(), 0);
+    assert!(
+        s.outstanding_payable_totals_by_currency("other-tenant")
+            .unwrap()
+            .is_empty()
+    );
     // A payment against another tenant's payable is a NotFound.
     assert!(matches!(
         s.record_payable_payment("other-tenant", &p.id, money("IDR", 50), "cash", None, "")
@@ -294,7 +308,11 @@ fn create_is_refused_when_the_supplier_changed_before_the_write() {
     );
     // The failed create left nothing: no payable, no outstanding balance.
     assert!(s.list_payables("default", None).unwrap().is_empty());
-    assert_eq!(s.outstanding_payable_total("default").unwrap(), 0);
+    assert!(
+        s.outstanding_payable_totals_by_currency("default")
+            .unwrap()
+            .is_empty()
+    );
     let rows: i64 = conn
         .query_row("SELECT COUNT(*) FROM payables", [], |r| r.get(0))
         .unwrap();
@@ -356,7 +374,7 @@ fn create_payable_in_tx_joins_the_callers_transaction() {
 /// the same COR-29 failure the purchase-order receive path already fixed with
 /// `checked_add` (purchase_orders.rs:508).
 ///
-/// SUPERSEDED IN PART, 2026-10-05: payables.rs:250 now uses `checked_add`, so
+/// SUPERSEDED IN PART, 2026-10-05: payables.rs:269 now uses `checked_add`, so
 /// the production arithmetic no longer wraps and the refusal is a field-named
 /// Validation rather than a driver error from the constraint. The arithmetic half of
 /// this test still holds and is still worth pinning -- it shows the SCHEMA would stop a
@@ -518,4 +536,96 @@ fn ap_aging_keeps_currencies_apart() {
             .all(|b| b.total_outstanding_minor != 105_000),
         "no bucket may add rupiah to dollars"
     );
+}
+
+/// AP-AGING-ACCEPTS-A-NON-DATE-01 (the receivable report's twin): `as_of_date` is an
+/// IPC string, and `julianday('2026-13-45')` is NULL — every bucket then summed to 0
+/// while the total still named the real debt.
+#[test]
+fn ap_aging_refuses_an_as_of_date_that_is_not_a_date() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_supplier(&conn, "sup-1");
+    s.create_payable(&np("sup-1", 100_000, Some("2026-12-31")))
+        .unwrap();
+
+    let err = s
+        .get_ap_aging_report("default", Some("2026-13-45"))
+        .expect_err("a non-date must not silently report an empty book");
+    assert!(err.to_string().contains("as_of_date"), "got: {err}");
+
+    let ok = s
+        .get_ap_aging_report("default", Some("2026-12-31"))
+        .unwrap();
+    assert_eq!(ok.vendors.len(), 1);
+}
+
+/// REP-06: two payables owed in different currencies are two balances. The
+/// single-sum predecessor of `outstanding_payable_totals_by_currency` added
+/// `1000` IDR minor units to `500` USD minor units and reported `1500` of
+/// nothing.
+#[test]
+fn outstanding_totals_do_not_add_currencies() {
+    let conn = fresh();
+    seed_supplier(&conn, "sup-1");
+    let s = store(&conn);
+    s.create_payable(&np("sup-1", 1_000, None)).unwrap();
+    let mut usd = np("sup-1", 500, None);
+    usd.amount = money("USD", 500);
+    s.create_payable(&usd).unwrap();
+
+    let totals = s.outstanding_payable_totals_by_currency("default").unwrap();
+    assert_eq!(totals.get("IDR"), Some(&1_000));
+    assert_eq!(totals.get("USD"), Some(&500));
+    // The old reading would have been a single 1500.
+    assert_eq!(totals.values().sum::<i64>(), 1_000 + 500);
+    assert_eq!(totals.len(), 2, "two currencies are two balances");
+}
+
+/// A write-off destroys money (it forgives a balance), and the promise in the
+/// command layer's doc comment was "terminal and audited" — while nothing wrote
+/// an audit row, unlike the refund and stock write-off paths. The row is now
+/// written in the same transaction as the status change, and it carries the
+/// forgiven amount because the payable row never stores it.
+#[test]
+fn write_off_records_the_forgiveness_in_the_audit_chain() {
+    let conn = fresh();
+    seed_supplier(&conn, "sup-1");
+    let s = store(&conn);
+    let p = s.create_payable(&np("sup-1", 1_000, None)).unwrap();
+    s.record_payable_payment("default", &p.id, money("IDR", 400), "cash", None, "")
+        .unwrap();
+    let off = s
+        .write_off_payable_audited("default", &p.id, "user-7", "supplier insolvent")
+        .unwrap();
+    assert_eq!(off.status, PayableStatus::WrittenOff);
+
+    let details: String = conn
+        .query_row(
+            "SELECT details FROM audit_log
+             WHERE action = 'payable.write_off' AND target_id = ?1",
+            params![p.id],
+            |r| r.get(0),
+        )
+        .expect("a write-off must leave an audit row");
+    assert!(details.contains("\"forgiven_minor\":600"), "got {details}");
+    assert!(details.contains("supplier insolvent"), "got {details}");
+    let actor: String = conn
+        .query_row(
+            "SELECT user_id FROM audit_log WHERE action = 'payable.write_off' AND target_id = ?1",
+            params![p.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(actor, "user-7");
+    // The row participates in the hash chain: an empty `hash` would be skipped
+    // by `VERIFY_AUDIT_CHAIN_SQL` and read as "no row" to the walk.
+    let hash: String = conn
+        .query_row(
+            "SELECT hash FROM audit_log WHERE action = 'payable.write_off' AND target_id = ?1",
+            params![p.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!hash.is_empty(), "the audit row must be chained");
 }

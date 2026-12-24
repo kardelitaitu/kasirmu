@@ -1370,3 +1370,128 @@ async fn pg_daily_revenue_nets_refunds_per_date_and_currency() {
         .await
         .unwrap();
 }
+
+/// PINNED DIVERGENCE — `REPORT-DAY-BUCKET-DIVERGENCE-01` (register, 2026-12-23):
+/// the cloud report files a sale on the UTC day while the local engine files the
+/// same sale on the STORE day.
+///
+/// `daily_revenue_pg`'s own doc calls it the "Postgres mirror of
+/// `kasirmu_core::db::reports::Store::daily_revenue`", and the local engine
+/// buckets with the primary location's UTC offset (`tz_modifier`), pinned by
+/// `daily_revenue_buckets_by_store_timezone`. The cloud half buckets with
+/// `created_at::date`, which reads the instant in the session's zone (UTC), and
+/// never resolves the tenant's location timezone — so a sale at
+/// `2026-12-01T18:30:00Z` in a `Asia/Jakarta` store belongs to **2026-12-02** in
+/// the app and to **2026-12-01** in the emailed report.
+///
+/// This is pinned, not fixed: the register records that choosing the cloud
+/// report's zone (store-local vs UTC vs the viewer's) is an owner decision, and
+/// the two engines disagreeing is the fact a ruling has to settle. The test is a
+/// tripwire in BOTH directions — if someone silently switches the cloud to
+/// store-local (or the local engine to UTC) this reddens, which is the point.
+///
+/// INVERT, DO NOT DELETE. Once the owner rules store-local, change the last
+/// assertion to expect the store day and rename this to
+/// `…_files_a_late_night_sale_on_the_store_day`; the fixture (instant, zone and
+/// the two candidate dates) stays exactly as measured.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+#[serial(pg_rls_cutover)]
+async fn pg_email_report_files_a_late_night_sale_on_the_utc_day_while_the_store_is_on_the_next_day()
+{
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let Some((db_url, db_name, admin_pool)) = throwaway_pg_db(&url, "oz_email_tz").await else {
+        return;
+    };
+    let pool = match crate::db::DbPool::connect_postgres(&db_url, false, 20, true).await {
+        Ok(crate::db::DbPool::Postgres(pool)) => pool,
+        Ok(_) => unreachable!("postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG email-tz test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+
+    let ns = format!("pg-email-tz-{}", uuid::Uuid::now_v7());
+    let tenant = format!("{ns}-tenant");
+    let sale_id = format!("{ns}-sale");
+    let line_id = format!("{ns}-line");
+    // 2026-12-01T18:30Z is 2026-12-02 01:30 at +07:00 — the two calendars name
+    // different days, which is the whole fixture.
+    const SALE_AT: &str = "2026-12-01T18:30:00.000Z";
+
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    tx.execute(
+        "INSERT INTO locations (id, tenant_id, name, address, tax_id, currency, timezone,
+                                is_primary, created_at, updated_at)
+         VALUES ($1, $2, 'Jakarta Store', '', '', 'IDR', 'Asia/Jakarta', 1, $3, $3)",
+        &[&format!("{ns}-loc"), &tenant, &SALE_AT],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "INSERT INTO sales (id, tenant_id, total_minor, currency, line_count, status, payment_method,
+                            tendered_minor, discount_percent, discount_label, user_id, created_at,
+                            updated_at, subtotal_minor, tax_total_minor, customer_id, version)
+         VALUES ($1, $2, 5000, 'IDR', 1, 'completed', 'cash', 5000, 0, NULL, NULL,
+                 $3, $3, 5000, 0, NULL, 1)",
+        &[&sale_id, &tenant, &SALE_AT],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency,
+                                 line_position, cost_minor)
+         VALUES ($1, $2, $3, 1, 5000, 5000, 'IDR', 0, 2000)",
+        &[&line_id, &sale_id, &format!("{ns}-sku")],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    drop(client);
+
+    // The store's day, computed independently of the code under test.
+    let store_offset = chrono::FixedOffset::east_opt(7 * 3600).expect("+07:00 is a valid offset");
+    let store_day = chrono::DateTime::parse_from_rfc3339(SALE_AT)
+        .expect("fixture instant parses")
+        .with_timezone(&store_offset)
+        .format("%Y-%m-%d")
+        .to_string();
+    assert_eq!(
+        store_day, "2026-12-02",
+        "fixture must put the store on the next day"
+    );
+
+    let rows = daily_revenue_pg(&pool, "2026-12-01", "2026-12-02", &tenant)
+        .await
+        .expect("daily_revenue_pg");
+    assert_eq!(
+        rows.len(),
+        1,
+        "one sale day must produce one row, got {rows:?}"
+    );
+    assert_eq!(rows[0].total_minor, 5000);
+
+    // THE PINNED DIVERGENCE: the cloud files it on the UTC day.
+    assert_eq!(
+        rows[0].date, "2026-12-01",
+        "PINNED: today the cloud report buckets by created_at::date (UTC). If this \
+         changed to the store day, the owner has ruled — invert this test per the doc comment."
+    );
+    assert_ne!(
+        rows[0].date, store_day,
+        "the two engines must still be MEASURABLY divergent while the ruling is open"
+    );
+
+    let _ = admin_pool
+        .get()
+        .await
+        .expect("admin client for cleanup")
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"))
+        .await;
+}

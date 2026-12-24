@@ -40,7 +40,7 @@ use serde_json::Value;
 /// warns in one place (delegated to platform-core through the `kasirmu_core::Settings`
 /// facade, so this crate needs no `platform-core` dependency edge). This
 /// boundary remains for the one place that must ask the question WITHOUT
-/// writing: [`settings_change_of`], which must not report a refused key as a
+/// writing: [`crate::queue::settings_change_of`], which must not report a refused key as a
 /// change. It is the same predicate the accessor applies, so the two cannot
 /// disagree.
 ///
@@ -695,20 +695,40 @@ pub(super) fn apply_refund_with_sale_in_tx(
         }
         *requested_qty.entry(line.sale_line_id.as_str()).or_insert(0) += line.qty;
     }
+    // SYNC-REFUND-SKU-MISMATCH-01: the sale line's SKU is the recorded one. The
+    // credit below used to move whatever SKU the PAYLOAD named, so a message could
+    // refund COFFEE's line while crediting GOLD — the local door refuses exactly
+    // this (`crates/kasirmu-core/src/db/refunds.rs:230-248`, "refund TEA's line
+    // claiming GOLD and the quantity ceiling becomes units of any product").
     for (sale_line_id, requested) in &requested_qty {
-        let sold_qty: Option<i64> = tx
+        let sold: Option<(i64, String)> = tx
             .query_row(
-                "SELECT qty FROM sale_lines WHERE id = ?1 AND sale_id = ?2",
+                "SELECT qty, sku FROM sale_lines WHERE id = ?1 AND sale_id = ?2",
                 rusqlite::params![sale_line_id, payload.sale_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
         // Sale lines never travel through sync: a peer's sale arrives as a row
         // only, so an absent line means "not verifiable here", not "invalid".
         // The money cap above still bounds every unverifiable refund.
-        let Some(sold_qty) = sold_qty else {
+        let Some((sold_qty, recorded_sku)) = sold else {
             continue;
         };
+        for line in payload
+            .lines
+            .iter()
+            .filter(|l| l.sale_line_id == *sale_line_id)
+        {
+            if line.sku.trim() != recorded_sku.trim() {
+                return Err(CoreError::Validation {
+                    field: "refund_line.sku",
+                    message: format!(
+                        "refund line {} claims SKU {:?}, but sale line {sale_line_id} sold {:?}",
+                        line.id, line.sku, recorded_sku
+                    ),
+                });
+            }
+        }
         let already: i64 = tx.query_row(
             "SELECT COALESCE(SUM(rl.qty), 0) FROM refund_lines rl
              JOIN refunds r ON r.id = rl.refund_id
@@ -759,6 +779,65 @@ pub(super) fn apply_refund_with_sale_in_tx(
                 line.created_at,
             ])?;
         }
+    }
+
+    // REFUND-DOES-NOT-REDUCE-KASBON-01, sync half: the originator shrinks the
+    // receivable a credit sale was bought on. Every other originator effect on
+    // this path has a parity arm here (currency, money cap, quantity cap,
+    // loyalty, customer spend) — without this one, the terminal that received
+    // the refund kept charging the customer for goods that had come back.
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let adjusted = tx.execute(
+        "UPDATE receivables
+            SET amount_minor = MAX(paid_minor, amount_minor - ?2),
+                status = CASE
+                           WHEN MAX(paid_minor, amount_minor - ?2) <= paid_minor THEN 'paid'
+                           WHEN paid_minor > 0 THEN 'partial'
+                           ELSE 'open'
+                         END,
+                updated_at = ?3
+          WHERE sale_id = ?1
+            AND currency = ?4
+            AND status IN ('open','partial')",
+        rusqlite::params![payload.sale_id, payload.total_minor, &now, payload.currency],
+    )?;
+    if adjusted > 0 {
+        let still_open: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM receivables
+              WHERE sale_id = ?1 AND status IN ('open','partial')",
+            rusqlite::params![payload.sale_id],
+            |row| row.get(0),
+        )?;
+        if still_open == 0 {
+            tx.execute(
+                "UPDATE payments SET settled_at = ?1, settled_by = ?2
+                  WHERE sale_id = ?3 AND method = 'credit' AND settled_at IS NULL",
+                rusqlite::params![&now, payload.processed_by, payload.sale_id],
+            )?;
+        }
+    }
+
+    // KDS-SYNC-NEVER-CANCELLED-01: the originator cancels the kitchen's tickets
+    // when EVERY line has come back (a quantity test, not a money one — the money
+    // cap admits only what the customer paid). This arm replayed no such effect,
+    // so a peer kept cooking a fully returned order. Same predicate, same rule.
+    let lines_still_out: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM sale_lines sl
+          WHERE sl.sale_id = ?1
+            AND sl.qty > (SELECT COALESCE(SUM(rl.qty), 0)
+                            FROM refund_lines rl
+                            JOIN refunds r ON r.id = rl.refund_id
+                           WHERE rl.sale_line_id = sl.id AND r.sale_id = ?1)",
+        rusqlite::params![payload.sale_id],
+        |row| row.get(0),
+    )?;
+    let sale_has_lines: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM sale_lines WHERE sale_id = ?1",
+        rusqlite::params![payload.sale_id],
+        |row| row.get(0),
+    )?;
+    if sale_has_lines > 0 && lines_still_out == 0 {
+        kasirmu_core::db::kds::kds_orders::cancel_kds_orders_for_sale_tx(tx, &payload.sale_id)?;
     }
 
     credit_refund_effect_without_sale(tx, payload)?;
@@ -1010,6 +1089,32 @@ pub(super) fn insert_payment_in_tx(
     tx: &rusqlite::Transaction<'_>,
     payload: &PaymentPayload,
 ) -> Result<(), CoreError> {
+    // SYNC-PAYMENT-UNVALIDATED-01: mirror the local tender door. A `payments` row is
+    // money the shift close reads back (`shifts.rs:476`), the schema has no CHECK on
+    // `amount_minor` or `currency` (`20260813_init.sql:364-371`), and the local path
+    // validates both (`sales.rs:329` `validate_payment_splits_cover_total` refuses a
+    // negative split; `create_payments` takes a parsed `Currency`). Refuse here rather
+    // than replicating a negative tender or an unreadable currency onto the terminal.
+    if payload.amount_minor < 0 {
+        return Err(CoreError::Validation {
+            field: "amount_minor",
+            message: format!("payment amount must be >= 0, got {}", payload.amount_minor),
+        });
+    }
+    if payload
+        .currency
+        .trim()
+        .parse::<foundation::Currency>()
+        .is_err()
+    {
+        return Err(CoreError::Validation {
+            field: "currency",
+            message: format!(
+                "payment currency {:?} is not an ISO-4217 code",
+                payload.currency
+            ),
+        });
+    }
     let method = payload.method.to_ascii_lowercase();
     let gateway_status = payload
         .gateway_status

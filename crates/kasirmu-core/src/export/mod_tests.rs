@@ -380,10 +380,18 @@ fn custom_report_unknown_dataset() {
 }
 
 #[test]
-fn custom_report_invalid_columns_filtered() {
+fn custom_report_invalid_columns_are_refused() {
+    // THIS TEST USED TO PIN THE BUG. It was `custom_report_invalid_columns_filtered`
+    // and asserted that an unknown column came back dropped
+    // (`resp.columns == vec!["id"]`) — so the silent-narrowing behaviour had a
+    // green test standing behind it, which is why
+    // `COLUMN-WHITELIST-SILENT-DROP-01` survived. The contract is now the
+    // opposite: a name the dataset lacks is a caller error, refused with the
+    // supported list, because a silently dropped column produces a report that
+    // looks complete and is not (`password_hash` here is a *security* column a
+    // caller might believe was exported).
     let conn = migrations::fresh_db();
     let s = Store::new(&conn);
-    // Request includes a column that's not in the whitelist — it gets silently dropped.
     let req = CustomReportRequest {
         dataset: "sales".to_string(),
         columns: vec!["id".to_string(), "password_hash".to_string()],
@@ -392,9 +400,21 @@ fn custom_report_invalid_columns_filtered() {
         limit: None,
         offset: None,
     };
-    let resp = s.build_custom_report(req).unwrap();
-    // Only "id" is in the whitelist
-    assert_eq!(resp.columns, vec!["id"]);
+    let err = s.build_custom_report(req).unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "columns");
+            assert!(
+                message.contains("password_hash"),
+                "unhelpful message: {message}"
+            );
+            assert!(
+                message.contains("total_minor"),
+                "must list what IS supported: {message}"
+            );
+        }
+        other => panic!("expected a Validation on `columns`, got {other:?}"),
+    }
 }
 
 #[test]
@@ -547,6 +567,89 @@ fn csv_export_empty_bundle_writes_metadata_only() {
     // Only metadata.json should be written (bundle is empty)
     assert_eq!(files.len(), 1);
     assert!(files[0].ends_with("metadata.json"));
+}
+
+#[test]
+fn csv_export_top_products_lead_with_currency() {
+    // REP-06: the SQL behind these files groups by currency, so a data row is
+    // per currency. Without a `currency` cell a reader cannot tell 5,000 USD
+    // from 5,000 IDR — the column must be the first cell of header and rows.
+    let bundle = AnalyticsBundle {
+        metadata: ExportMetadata {
+            exported_at: "2026-01-01T00:00:00Z".to_string(),
+            tenant_id: "t1".to_string(),
+            store_name: "S1".to_string(),
+            version: "test".to_string(),
+        },
+        daily_revenue: Vec::new(),
+        weekly_revenue: Vec::new(),
+        monthly_revenue: Vec::new(),
+        top_products: vec![
+            TopProductRow {
+                currency: "USD".to_string(),
+                product_id: "p-usd".to_string(),
+                sku: "WIDGET-USD".to_string(),
+                name: "Widget (USD)".to_string(),
+                total_qty: 1,
+                total_minor: 5000,
+                cogs_minor: 2000,
+                gross_profit_minor: 3000,
+                gross_margin_percent: 60.0,
+            },
+            TopProductRow {
+                currency: "IDR".to_string(),
+                product_id: "p-idr".to_string(),
+                sku: "WIDGET-IDR".to_string(),
+                name: "Widget (IDR)".to_string(),
+                total_qty: 3,
+                total_minor: 5000,
+                cogs_minor: 2000,
+                gross_profit_minor: 3000,
+                gross_margin_percent: 60.0,
+            },
+        ],
+        hourly_heatmap: Vec::new(),
+        category_breakdown: vec![CategoryBreakdownRow {
+            currency: "USD".to_string(),
+            category_id: None,
+            category_name: "Coffee".to_string(),
+            total_minor: 5000,
+            sale_count: 1,
+            percentage: 100.0,
+        }],
+        low_stock_alerts: Vec::new(),
+        active_stock_alerts: Vec::new(),
+        category_popularity: Vec::new(),
+        category_forecast: Vec::new(),
+    };
+
+    let scratch = kasirmu_test_support::ScratchDir::new("oz-pos-test-csv-currency");
+    let tmp = scratch.path();
+    let files = write_analytics_bundle_csv(&bundle, tmp.to_str().unwrap()).unwrap();
+
+    let path = files
+        .iter()
+        .find(|f| f.ends_with("top_products.csv"))
+        .expect("top_products.csv must be written when top_products is non-empty");
+    let contents = std::fs::read_to_string(path).unwrap();
+    let header = contents.lines().next().unwrap_or_default();
+    assert!(
+        header.starts_with("currency,"),
+        "top_products.csv header must lead with currency, got: {header}"
+    );
+    assert!(contents.contains("USD"), "USD row missing:\n{contents}");
+    assert!(contents.contains("IDR"), "IDR row missing:\n{contents}");
+
+    // The other two per-currency files gained the same leading column.
+    let category_path = files
+        .iter()
+        .find(|f| f.ends_with("category_breakdown.csv"))
+        .expect("category_breakdown.csv must be written");
+    let category = std::fs::read_to_string(category_path).unwrap();
+    assert!(
+        category.starts_with("currency,"),
+        "category_breakdown.csv must lead with currency, got: {category}"
+    );
 }
 
 // ── REP-07: Custom report pagination ──────────────────────────────
@@ -835,5 +938,100 @@ fn a_custom_report_filters_in_store_local_days() {
         ),
         (0, 1),
         "the export filter and the report screens must not disagree"
+    );
+}
+
+#[test]
+fn custom_report_refuses_an_unknown_column_instead_of_dropping_it() {
+    // The column whitelist filtered with `filter_map` and simply DROPPED
+    // anything it did not recognise. A caller asking for `currency` on the
+    // `sales` dataset therefore got a successful response with the column
+    // silently gone — the export reads as complete while missing the very
+    // field a money column needs to be interpretable, which is how
+    // `CSV-EXPORT-SUMS-MIXED-CURRENCIES-01` produced a currency-less file. A
+    // request naming a column the dataset does not have is a caller error and
+    // must be refused, not quietly narrowed.
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    let req = CustomReportRequest {
+        dataset: "sales".to_string(),
+        columns: vec!["id".to_string(), "currency".to_string()],
+        start_date: None,
+        end_date: None,
+        limit: None,
+        offset: None,
+    };
+    let err = s.build_custom_report(req).unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "columns"),
+        "expected a Validation on `columns`, got {err:?}"
+    );
+}
+
+#[test]
+fn custom_report_with_no_columns_is_still_an_empty_response() {
+    // The refusal above must not swallow the legitimate "ask for nothing"
+    // shape: an empty column list answers with no columns and no rows.
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    let req = CustomReportRequest {
+        dataset: "sales".to_string(),
+        columns: Vec::new(),
+        start_date: None,
+        end_date: None,
+        limit: None,
+        offset: None,
+    };
+    let resp = s.build_custom_report(req).unwrap();
+    assert!(resp.columns.is_empty());
+    assert!(resp.rows.is_empty());
+    assert!(!resp.truncated);
+}
+
+#[test]
+fn custom_report_pages_have_a_total_order() {
+    // REPORT-PAGINATOR-NO-ORDER-01: the custom-report query appended
+    // `LIMIT ? OFFSET ?` with NO `ORDER BY`, so a page was whatever order the
+    // planner happened to emit — insertion order here, index order if a filter
+    // makes the planner choose one. Offset paging over an unordered query is
+    // not a partition: two pages can overlap or skip rows once the underlying
+    // scan order differs from the previous call's.
+    //
+    // The ids are forced to sort OPPOSITE to insertion order so the two orders
+    // cannot coincide: insertion is z, m, a.
+    let conn = migrations::fresh_db();
+    let s = Store::new(&conn);
+    for name in ["Zed", "Mid", "Alf"] {
+        s.create_customer(name, None, None, None).unwrap();
+    }
+    conn.execute("UPDATE customers SET id = 'c-zzz' WHERE name = 'Zed'", [])
+        .unwrap();
+    conn.execute("UPDATE customers SET id = 'c-mmm' WHERE name = 'Mid'", [])
+        .unwrap();
+    conn.execute("UPDATE customers SET id = 'c-aaa' WHERE name = 'Alf'", [])
+        .unwrap();
+
+    let req = |offset: u32| CustomReportRequest {
+        dataset: "customers".to_string(),
+        columns: vec!["id".to_string(), "name".to_string()],
+        start_date: None,
+        end_date: None,
+        limit: Some(2),
+        offset: Some(offset),
+    };
+    let page1 = s.build_custom_report(req(0)).unwrap();
+    let page2 = s.build_custom_report(req(2)).unwrap();
+    assert_eq!(page1.rows.len(), 2);
+    assert_eq!(page2.rows.len(), 1);
+    let names: Vec<&str> = page1
+        .rows
+        .iter()
+        .chain(page2.rows.iter())
+        .map(|r| r[1].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["Alf", "Mid", "Zed"],
+        "pages must be ordered by the dataset key, so page 2 continues where page 1 stopped"
     );
 }

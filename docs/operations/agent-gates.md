@@ -284,7 +284,7 @@ measured. Measured 2026-10-23:
 | `go vet ./...` | clean |
 | `go test -short ./...` | `ok github.com/kasirmu/license-server` — 280s when forced with `-count=1` |
 | `cargo test --doc --workspace` | **14 doctests, 0 failed** |
-| `migration smoke test` + `idempotency` | `migrations up to date` on BOTH runs, exit 0 |
+| `migration smoke test` + `idempotency` | first run `applied N migration(s)`, second `migrations up to date`, exit 0 (re-measured 2026-12-24; the first run's old `migrations up to date` text was `CLI-MIGRATE-UP-TO-DATE-LIE-01`) |
 | `test application shells` | **900 passed, 0 skipped** |
 | `ui lint` / `ui typecheck` / `ui test` | exit 0 / exit 0 / 13127 passed |
 
@@ -2963,7 +2963,7 @@ info[tablet-unrequested]: 10 of 440 ... (same shape)
 inventory nobody has acted on. Worse, the ledger already discusses two of the names in detail --
 and corrects itself twice on them. `get_active_cart_scoped` and
 `list_active_carts_scoped` are the two, and their territory is charted in BR-D4's closure note and
-the 2026-09-13 addendum (`docs/records/findings/audit-open-findings.md:487-531`).
+the 2026-09-13 addendum (`docs/records/findings/audit-open-findings.md:537`).
 
 **My own second pass was wrong in the instructive way.** I filtered the 23 down to five with
 "no Rust caller either", searching `crates/` and `platform/`. All five have real implementations

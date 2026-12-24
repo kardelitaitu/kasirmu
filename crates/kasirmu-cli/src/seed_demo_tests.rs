@@ -651,3 +651,180 @@ fn seed_demo_records_customer_lifetime_spend_from_completed_sales() {
         "the one-day demo seed must attribute at least one completed sale to a customer"
     );
 }
+
+// ── CLI-SEED-DEMO-CURRENCY-DEFAULT-01: every demo row is written as IDR
+//    (products, customers, sales, sale_lines, payments), but the seeder wrote
+//    NO settings row, so `currency.default` stayed unset in a freshly migrated
+//    store. The CLI lanes that now honour the store default (product create,
+//    customer create) then fell back to USD inside a demo store, pricing new
+//    products 100x off against the IDR demo catalogue. The seeder must record
+//    the currency its data is actually in.
+
+#[test]
+fn seed_demo_records_the_idr_currency_its_data_is_written_in() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("demo-currency.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    assert_eq!(
+        kasirmu_core::Settings::get_default_currency(&conn).unwrap(),
+        None,
+        "precondition: a freshly migrated store has no currency.default"
+    );
+    run_seed_demo(&conn, &args).expect("the retail demo seeder must succeed");
+
+    assert_eq!(
+        kasirmu_core::Settings::get_default_currency(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("IDR"),
+        "seed-demo writes IDR rows, so the store default must be IDR — otherwise CLI \
+         product/customer create silently falls back to USD in the demo store"
+    );
+    // And the rows really are IDR.
+    let non_idr: i64 = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM products WHERE currency <> 'IDR') + \
+                    (SELECT COUNT(*) FROM customers WHERE currency <> 'IDR') + \
+                    (SELECT COUNT(*) FROM sales WHERE currency <> 'IDR')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(non_idr, 0, "every seeded money row must be IDR");
+}
+
+#[test]
+fn seed_demo_does_not_overwrite_a_currency_default_the_store_already_has() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("demo-currency-existing.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    kasirmu_core::Settings::set_default_currency(&conn, "SGD").unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    run_seed_demo(&conn, &args).expect("the retail demo seeder must succeed");
+    assert_eq!(
+        kasirmu_core::Settings::get_default_currency(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("SGD"),
+        "an operator's configured currency.default must not be clobbered by seed-demo"
+    );
+}
+
+// ── CLI-SEED-STORE-NO-OPENING-LEDGER-01: seed-demo documented a per-store
+//    `stock-*.sqlite` copy, but the opening-stock baseline ran only on the
+//    main DB, so the copied per-store databases had `inventory` rows with
+//    no stock_summary and no stock_movements — a vacuous variance report
+//    and phantom variance after the first sale there.
+
+#[test]
+fn seeded_per_store_database_carries_the_opening_stock_ledger() {
+    let dir = kasirmu_test_support::tempdir();
+    let main_path = dir.path().join("main.db");
+    let mut conn = Connection::open(&main_path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+
+    // The app creates per-store databases lazily; one already exists beside
+    // the main DB before the demo seed runs (the documented seed-demo flow
+    // says: run again after opening a workspace to populate them).
+    let store_path = dir.path().join("store-demo.sqlite");
+    let mut store_conn = Connection::open(&store_path).unwrap();
+    kasirmu_core::migrations::run(&mut store_conn).unwrap();
+    drop(store_conn);
+
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    run_seed_demo(&conn, &args).expect("seed-demo must succeed");
+
+    let store = Connection::open(&store_path).unwrap();
+    let inventory: i64 = store
+        .query_row("SELECT COUNT(*) FROM inventory WHERE qty <> 0", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        inventory, 35,
+        "the reference copy carries 35 stocked products"
+    );
+    let summary: i64 = store
+        .query_row("SELECT COUNT(*) FROM stock_summary", [], |r| r.get(0))
+        .unwrap();
+    let movements: i64 = store
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        (summary, movements),
+        (35, 35),
+        "the per-store DB must carry the same opening-stock baseline as the main DB"
+    );
+    let variance = kasirmu_core::db::Store::new(&store)
+        .stock_variance_report(1, 100)
+        .unwrap();
+    assert!(
+        variance.is_empty(),
+        "the per-store variance report must be clean over real pairs: {variance:?}"
+    );
+}
+
+/* ── CLI-SEED-DEMO-DAYS-OVERFLOW-01: an unbounded --days panicked in chrono ── */
+
+/// `--days 4000000000` is accepted by clap (u32) and `seed_retail` computed
+/// `Utc::now() - Duration::days(day_offset)` with chrono's panicking
+/// subtraction: the process aborted with "`DateTime - TimeDelta` overflowed"
+/// AFTER migrating the database and writing the reference rows, leaving the
+/// store half-seeded and the command exiting 101. The window is now bounded
+/// before anything is touched.
+#[test]
+fn seed_demo_refuses_a_days_window_that_would_overflow_and_writes_nothing() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("huge-days.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 4_000_000_000,
+    };
+
+    let err = run_seed_demo(&conn, &args).expect_err("an overflowing --days must be refused");
+    assert!(
+        err.to_string().contains("--days must be at most"),
+        "unexpected message: {err}"
+    );
+
+    let products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(products, 0, "nothing may be seeded when days is refused");
+    assert_eq!(sales, 0);
+}
+
+#[test]
+fn seed_days_validation_bounds_the_window_at_both_ends() {
+    assert!(validate_seed_days(0).is_err());
+    assert!(validate_seed_days(1).is_ok());
+    assert!(validate_seed_days(SEED_DEMO_MAX_DAYS).is_ok());
+    assert!(validate_seed_days(SEED_DEMO_MAX_DAYS + 1).is_err());
+    let err = validate_seed_days(u32::MAX).expect_err("u32::MAX must be refused");
+    assert!(err.to_string().contains("3650"), "names the cap: {err}");
+}

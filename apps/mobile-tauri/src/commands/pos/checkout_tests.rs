@@ -57,3 +57,31 @@ fn build_preview_cart_treats_an_over_100_percent_the_way_the_bridge_does() {
     let negative = build_preview_cart(std::slice::from_ref(&line(10_000)), -5).unwrap();
     assert_eq!(negative.discount_percent(), 0);
 }
+
+/// IPC-QTY-ASSERT-01, tablet side: `CartLine::new` ASSERTS, so a zero or negative
+/// `qty` arriving in a preview payload panicked the command task — the invoke never
+/// returned and the payment screen died — where the desktop bridge answers
+/// `BridgeError::Invalid("qty must be positive, got …")`. The door must return that
+/// error shape. Red: this call panicked before the fix.
+#[test]
+fn build_preview_cart_returns_an_error_for_a_non_positive_qty() {
+    let line = |qty: i64| PreviewLineArgs {
+        sku: "SKU-1".into(),
+        qty,
+        unit_price_minor: 10_000,
+        unit_price_currency: "USD".into(),
+    };
+
+    for qty in [0_i64, -1, -250] {
+        let err = build_preview_cart(std::slice::from_ref(&line(qty)), 0)
+            .expect_err("a non-positive preview quantity must be refused");
+        assert_eq!(
+            err.to_string(),
+            format!("invalid request: cart line quantity must be positive, got {qty}")
+        );
+    }
+
+    // The positive path is unchanged.
+    let ok = build_preview_cart(std::slice::from_ref(&line(2)), 0).expect("qty 2 is valid");
+    assert_eq!(ok.lines()[0].qty, 2);
+}

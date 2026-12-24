@@ -23,6 +23,22 @@ use crate::error::CoreError;
 use super::Store;
 use super::reports::check_date_bound;
 
+/// Completed-sale totals for one currency.
+///
+/// `sale_total_minor` is denominated in `currency`'s minor units, so two
+/// entries with different currencies are not addable. Grouping sales by
+/// currency keeps each figure a real amount instead of a unit error
+/// (ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaleCurrencyTotal {
+    /// ISO-4217 code of the sales folded into this entry.
+    pub currency: String,
+    /// Completed sales in this currency.
+    pub sale_count: i64,
+    /// Sum of `sales.total_minor` for those sales, in `currency` minor units.
+    pub sale_total_minor: i64,
+}
+
 /// Per-staff aggregate over a date range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaffAnalyticsSummary {
@@ -36,8 +52,13 @@ pub struct StaffAnalyticsSummary {
     pub shift_sales_minor: i64,
     /// Number of completed sales in the range attributed to this staff.
     pub sale_count: i64,
-    /// Sum of `sales.total_minor` for the completed sales in the range.
-    pub sale_total_minor: i64,
+    /// Completed-sale totals, one entry per currency, sorted by currency.
+    ///
+    /// This is a list rather than a scalar because `sales.total_minor` is
+    /// minor units of each sale's own currency: summing a USD sale (5000)
+    /// with an IDR sale (75000) would report a meaningless 80000. A staff
+    /// member with shifts but no sales has an empty list.
+    pub sale_totals_by_currency: Vec<SaleCurrencyTotal>,
 }
 
 /// Per-day series for one staff member over a date range.
@@ -47,8 +68,10 @@ pub struct StaffAnalyticsDaily {
     pub day: String,
     /// Completed sales attributed to the staff member that day.
     pub sale_count: i64,
-    /// Sum of `sales.total_minor` for those sales.
-    pub sale_total_minor: i64,
+    /// Completed-sale totals for the day, one entry per currency, sorted by
+    /// currency. Same reason as [`StaffAnalyticsSummary`]: amounts in
+    /// different currencies must never be added into one figure.
+    pub sale_totals_by_currency: Vec<SaleCurrencyTotal>,
     /// Shifts opened that day.
     pub shift_count: i64,
     /// Sum of `shifts.total_sales_minor` for those shifts.
@@ -68,32 +91,45 @@ impl Store<'_> {
         let shifts = self.analytics_shift_rows(from, to)?;
         let sales = self.analytics_sale_rows(from, to)?;
 
-        let mut out = Vec::new();
-        for s in shifts {
-            out.push(StaffAnalyticsSummary {
-                user_id: s.user_id.clone(),
+        // The result is the union of both sides: a user who only opened
+        // shifts still appears (with an empty currency list), and a user with
+        // sales but no shift in range appears too.
+        let mut out: Vec<StaffAnalyticsSummary> = shifts
+            .into_iter()
+            .map(|s| StaffAnalyticsSummary {
+                user_id: s.user_id,
                 shift_count: s.shift_count,
                 closed_shift_count: s.closed_shift_count,
                 shift_sales_minor: s.shift_sales_minor,
                 sale_count: 0,
-                sale_total_minor: 0,
-            });
-        }
+                sale_totals_by_currency: Vec::new(),
+            })
+            .collect();
         for s in sales {
+            // One aggregate row per (user, currency) — never merge them.
+            let total = SaleCurrencyTotal {
+                currency: s.currency,
+                sale_count: s.sale_count,
+                sale_total_minor: s.sale_total_minor,
+            };
             match out.iter_mut().find(|o| o.user_id == s.user_id) {
                 Some(row) => {
-                    row.sale_count = s.sale_count;
-                    row.sale_total_minor = s.sale_total_minor;
+                    row.sale_count += total.sale_count;
+                    row.sale_totals_by_currency.push(total);
                 }
                 None => out.push(StaffAnalyticsSummary {
-                    user_id: s.user_id.clone(),
+                    user_id: s.user_id,
                     shift_count: 0,
                     closed_shift_count: 0,
                     shift_sales_minor: 0,
-                    sale_count: s.sale_count,
-                    sale_total_minor: s.sale_total_minor,
+                    sale_count: total.sale_count,
+                    sale_totals_by_currency: vec![total],
                 }),
             }
+        }
+        for row in &mut out {
+            row.sale_totals_by_currency
+                .sort_by(|a, b| a.currency.cmp(&b.currency));
         }
         out.sort_by(|a, b| a.user_id.cmp(&b.user_id));
         Ok(out)
@@ -112,6 +148,7 @@ impl Store<'_> {
         let tz = self.tz_modifier();
         let mut stmt = self.conn.prepare(
             "SELECT DATE(s.created_at, ?4) AS day,
+                    s.currency,
                     COUNT(*) AS sale_count,
                     COALESCE(SUM(s.total_minor), 0) AS sale_total_minor
              FROM sales s
@@ -119,14 +156,15 @@ impl Store<'_> {
                AND s.user_id IS NOT NULL
                AND s.user_id = ?1
                AND DATE(s.created_at, ?4) BETWEEN ?2 AND ?3
-             GROUP BY DATE(s.created_at, ?4)",
+             GROUP BY day, s.currency",
         )?;
         let sales = stmt
             .query_map(params![user_id, from, to, tz], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -150,15 +188,28 @@ impl Store<'_> {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
-        let mut out = Vec::new();
-        for (day, count, total) in sales {
-            out.push(StaffAnalyticsDaily {
-                day: day.clone(),
+        let mut out: Vec<StaffAnalyticsDaily> = Vec::new();
+        for (day, currency, count, total) in sales {
+            // One row per (day, currency); amounts in different currencies
+            // stay in separate entries instead of being summed.
+            let entry = SaleCurrencyTotal {
+                currency,
                 sale_count: count,
                 sale_total_minor: total,
-                shift_count: 0,
-                shift_sales_minor: 0,
-            });
+            };
+            match out.iter_mut().find(|o| o.day == day) {
+                Some(row) => {
+                    row.sale_count += entry.sale_count;
+                    row.sale_totals_by_currency.push(entry);
+                }
+                None => out.push(StaffAnalyticsDaily {
+                    day,
+                    sale_count: entry.sale_count,
+                    sale_totals_by_currency: vec![entry],
+                    shift_count: 0,
+                    shift_sales_minor: 0,
+                }),
+            }
         }
         for (day, count, total) in shifts {
             match out.iter_mut().find(|o| o.day == day) {
@@ -167,13 +218,17 @@ impl Store<'_> {
                     row.shift_sales_minor = total;
                 }
                 None => out.push(StaffAnalyticsDaily {
-                    day: day.clone(),
+                    day,
                     sale_count: 0,
-                    sale_total_minor: 0,
+                    sale_totals_by_currency: Vec::new(),
                     shift_count: count,
                     shift_sales_minor: total,
                 }),
             }
+        }
+        for row in &mut out {
+            row.sale_totals_by_currency
+                .sort_by(|a, b| a.currency.cmp(&b.currency));
         }
         out.sort_by(|a, b| a.day.cmp(&b.day));
         Ok(out)
@@ -204,25 +259,27 @@ impl Store<'_> {
         Ok(rows)
     }
 
-    /// Sale rows: per-user count + total of completed sales in range.
+    /// Sale rows: per-user, per-currency count + total of completed sales.
     fn analytics_sale_rows(&self, from: &str, to: &str) -> Result<Vec<SaleAggregate>, CoreError> {
         let tz = self.tz_modifier();
         let mut stmt = self.conn.prepare(
             "SELECT s.user_id,
+                    s.currency,
                     COUNT(*) AS sale_count,
                     COALESCE(SUM(s.total_minor), 0) AS sale_total_minor
              FROM sales s
              WHERE s.status = 'completed'
                AND s.user_id IS NOT NULL
                AND DATE(s.created_at, ?3) BETWEEN ?1 AND ?2
-             GROUP BY s.user_id",
+             GROUP BY s.user_id, s.currency",
         )?;
         let rows = stmt
             .query_map(params![from, to, tz], |row| {
                 Ok(SaleAggregate {
                     user_id: row.get(0)?,
-                    sale_count: row.get(1)?,
-                    sale_total_minor: row.get(2)?,
+                    currency: row.get(1)?,
+                    sale_count: row.get(2)?,
+                    sale_total_minor: row.get(3)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -238,9 +295,10 @@ struct ShiftAggregate {
     shift_sales_minor: i64,
 }
 
-/// Per-user completed-sale aggregate (internal).
+/// Per-user, per-currency completed-sale aggregate (internal).
 struct SaleAggregate {
     user_id: String,
+    currency: String,
     sale_count: i64,
     sale_total_minor: i64,
 }

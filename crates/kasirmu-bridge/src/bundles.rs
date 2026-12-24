@@ -131,6 +131,39 @@ pub async fn lookup_bundle_by_sku_scoped(
     Ok(store.get_bundle_by_sku(sku)?)
 }
 
+/// BUNDLE-CURRENCY-DEFAULT-01: the currency a bundle is priced in comes from its
+/// own items.
+///
+/// The door used to write `args.currency.unwrap_or("USD")`, and the GUI never
+/// sends a currency, so EVERY bundle a non-USD store created was stamped `USD`
+/// — a bundle whose cart line then disagrees with the store's currency, which is
+/// what makes it unsellable. The items are the authority: they are products in
+/// this catalog and a bundle prices them together, so they must share a currency.
+/// A caller that names a different one is refused rather than silently overridden
+/// (a bundle mixing currencies cannot carry one price at all).
+fn resolve_bundle_currency(
+    provided: Option<&str>,
+    item_currencies: &[String],
+) -> Result<String, BridgeError> {
+    let Some(first) = item_currencies.first() else {
+        return Err(BridgeError::Invalid(
+            "a bundle needs at least one item to take its currency from".into(),
+        ));
+    };
+    if let Some(other) = item_currencies.iter().find(|c| *c != first) {
+        return Err(BridgeError::Invalid(format!(
+            "bundle items are priced in more than one currency ({first} and {other}); a bundle carries one price"
+        )));
+    }
+    match provided {
+        Some(c) if c != first => Err(BridgeError::Invalid(format!(
+            "bundle currency {c} does not match its items ({first})"
+        ))),
+        Some(c) => Ok(c.to_string()),
+        None => Ok(first.clone()),
+    }
+}
+
 /// Create a new bundle (scoped).
 pub async fn create_bundle_scoped(
     ctx: &BridgeCtx<'_>,
@@ -149,13 +182,26 @@ pub async fn create_bundle_scoped(
     let id = uuid::Uuid::now_v7().to_string();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
+    let mut item_currencies = Vec::with_capacity(args.items.len());
+    for item in &args.items {
+        let product = store.get_product(&item.sku)?.ok_or_else(|| {
+            BridgeError::Invalid(format!("bundle item {} is not in the catalog", item.sku))
+        })?;
+        item_currencies.push(
+            std::str::from_utf8(&product.product.price.currency.0)
+                .map_err(|e| BridgeError::Internal(format!("invalid currency: {e}")))?
+                .to_string(),
+        );
+    }
+    let currency = resolve_bundle_currency(args.currency.as_deref(), &item_currencies)?;
+
     let bundle = ProductBundle {
         id: id.clone(),
         bundle_sku: args.bundle_sku,
         name: args.name,
         description: args.description.unwrap_or_default(),
         bundle_price_minor: args.bundle_price_minor,
-        currency: args.currency.unwrap_or_else(|| "USD".into()),
+        currency,
         active: true,
         created_at: now.clone(),
         updated_at: now,

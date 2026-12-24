@@ -48,6 +48,7 @@ import { Skeleton } from '@/components/Skeleton';
 import { minorUnitExponent } from '@/types/domain';
 import { sumGrossProfitByCurrency, sumNetRevenueByCurrency, sumRevenueByCurrency } from './revenueTotals';
 import { buildSalesReportPrintSheets } from './salesReportPrint';
+import { escapeCsvField } from './csv';
 import './SalesReportScreen.css';
 
 const PIE_COLORS = [
@@ -292,12 +293,8 @@ const { sessionToken: rawToken } = useWorkspace();
   }, [fetchPrevData]);
 
   const exportCsv = () => {
-    const escapeCsvField = (field: string): string => {
-      if (field.includes(',') || field.includes('"') || field.includes('\n')) {
-        return `"${field.replace(/"/g, '""')}"`;
-      }
-      return field;
-    };
+    // Delegate to the shared escaper: the private copy missed CR and did not
+    // neutralise leading formula characters (CSV injection, OWASP).
     const headers = ['Period', 'Revenue', 'Currency', 'Orders'];
     const rows = revenueData.map((r) => {
       const period = 'date' in r ? r.date : 'week_start' in r ? r.week_start : r.month;

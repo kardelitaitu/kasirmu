@@ -1308,6 +1308,42 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
     expect(screen.getByRole('button', { name: /reprint/i })).toBeInTheDocument();
   });
 
+  it('does not offer a refund once every unit has been refunded', async () => {
+    // REFUND-ACTION-ALWAYS-OFFERED-01: the action was gated only on the refund read
+    // having answered, so a sale refunded in full still offered "Refund" and the
+    // click could only end in a server refusal.
+    mockListRefunds.mockResolvedValue([
+      {
+        id: 'refund-1',
+        saleId: sampleDetail.id,
+        total: { minor_units: 50000, currency: 'IDR' },
+        reason: 'everything back',
+        note: '',
+        processedBy: 'user-1',
+        createdAt: '2026-07-07T11:00:00.000Z',
+        lines: [
+          {
+            id: 'refund-line-1',
+            refundId: 'refund-1',
+            saleLineId: 'line-1',
+            sku: 'SKU-001',
+            qty: 2,
+            unitPrice: { minor_units: 25000, currency: 'IDR' },
+            lineTotal: { minor_units: 50000, currency: 'IDR' },
+          },
+        ],
+      },
+    ]);
+    await openFirstSaleDetail();
+
+    await waitFor(() => {
+      expect(screen.getByText('Refunded')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Refund')).not.toBeInTheDocument();
+    // The detail still offers the other actions.
+    expect(screen.getByRole('button', { name: /reprint/i })).toBeInTheDocument();
+  });
+
   it('offers the refund action again once a retry answers with no refunds', async () => {
     mockListRefunds.mockRejectedValue(new Error('invoke failed'));
     const user = await openFirstSaleDetail();

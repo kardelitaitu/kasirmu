@@ -596,6 +596,32 @@ impl Store<'_> {
         customer_name: Option<&str>,
         deduction_location_id: Option<&str>,
     ) -> Result<String, CoreError> {
+        // HELD-CART-HEADER-01: every one of these arrives from the IPC payload
+        // (bridge `hold_orders.rs:150-157` forwards them unchanged) and
+        // `held_carts` has NO CHECK on any of them (`20260813_init.sql:159-165`).
+        // A parked order is a queue entry the shop reads a figure from, so a
+        // negative total or an unparseable currency is a wrong promise, not an
+        // inert row. `bill_type` is deliberately free-form: the retail and
+        // restaurant screens park orders as "hold", "dine_in" and "takeaway"
+        // today, and only `open_bill` has a special meaning in the list doors.
+        if total_minor < 0 {
+            return Err(CoreError::Validation {
+                field: "total_minor",
+                message: format!("held total must be non-negative, got {total_minor}"),
+            });
+        }
+        if item_count < 0 {
+            return Err(CoreError::Validation {
+                field: "item_count",
+                message: format!("held item count must be non-negative, got {item_count}"),
+            });
+        }
+        if currency.parse::<crate::Currency>().is_err() {
+            return Err(CoreError::Validation {
+                field: "currency",
+                message: format!("not an ISO-4217 code: {currency}"),
+            });
+        }
         let id = uuid::Uuid::now_v7().to_string();
         self.conn.execute(
             "INSERT INTO held_carts (id, label, cart_data, item_count, total_minor, currency, bill_type, customer_name, deduction_location_id)
@@ -615,25 +641,38 @@ impl Store<'_> {
         Ok(id)
     }
 
+    /// `held_carts` columns for [`HeldCartRow`], in one place: three listing doors
+    /// repeated this list (and the eight-field row mapper below) verbatim.
+    const HELD_CART_COLUMNS: &'static str =
+        "id, label, item_count, total_minor, currency, created_at, bill_type, customer_name";
+
+    fn row_to_held_cart(row: &rusqlite::Row<'_>) -> rusqlite::Result<HeldCartRow> {
+        Ok(HeldCartRow {
+            id: row.get("id")?,
+            label: row.get("label")?,
+            item_count: row.get("item_count")?,
+            total_minor: row.get("total_minor")?,
+            currency: row.get("currency")?,
+            created_at: row.get("created_at")?,
+            bill_type: row.get("bill_type")?,
+            customer_name: row.get("customer_name")?,
+        })
+    }
+
+    /// One listing door for the three predicates below. `predicate` is a literal
+    /// SQL fragment chosen by the caller in this file, never caller input.
+    fn list_held_carts_where(&self, predicate: &str) -> Result<Vec<HeldCartRow>, CoreError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {} FROM held_carts WHERE {predicate} ORDER BY created_at DESC",
+            Self::HELD_CART_COLUMNS
+        ))?;
+        let rows = stmt.query_map([], Self::row_to_held_cart)?;
+        rows.map(|r| Ok(r?)).collect()
+    }
+
     /// List all held (parked) orders, most recent first.
     pub fn list_held_carts(&self) -> Result<Vec<HeldCartRow>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, label, item_count, total_minor, currency, created_at, bill_type, customer_name
-             FROM held_carts ORDER BY created_at DESC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(HeldCartRow {
-                id: row.get("id")?,
-                label: row.get("label")?,
-                item_count: row.get("item_count")?,
-                total_minor: row.get("total_minor")?,
-                currency: row.get("currency")?,
-                created_at: row.get("created_at")?,
-                bill_type: row.get("bill_type")?,
-                customer_name: row.get("customer_name")?,
-            })
-        })?;
-        rows.map(|r| Ok(r?)).collect()
+        self.list_held_carts_where("1 = 1")
     }
 
     /// List held carts that are NOT open bills, most recent first.
@@ -651,44 +690,12 @@ impl Store<'_> {
     /// NB: rows written before `bill_type` existed default to `'hold'`
     /// (`20260813_init.sql:158`), so they are correctly included here.
     pub fn list_held_carts_excluding_open_bills(&self) -> Result<Vec<HeldCartRow>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, label, item_count, total_minor, currency, created_at, bill_type, customer_name
-             FROM held_carts WHERE bill_type != 'open_bill' ORDER BY created_at DESC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(HeldCartRow {
-                id: row.get("id")?,
-                label: row.get("label")?,
-                item_count: row.get("item_count")?,
-                total_minor: row.get("total_minor")?,
-                currency: row.get("currency")?,
-                created_at: row.get("created_at")?,
-                bill_type: row.get("bill_type")?,
-                customer_name: row.get("customer_name")?,
-            })
-        })?;
-        rows.map(|r| Ok(r?)).collect()
+        self.list_held_carts_where("bill_type != 'open_bill'")
     }
 
     /// List only open bills (bill_type = 'open_bill'), most recent first.
     pub fn list_open_bills(&self) -> Result<Vec<HeldCartRow>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, label, item_count, total_minor, currency, created_at, bill_type, customer_name
-             FROM held_carts WHERE bill_type = 'open_bill' ORDER BY created_at DESC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(HeldCartRow {
-                id: row.get("id")?,
-                label: row.get("label")?,
-                item_count: row.get("item_count")?,
-                total_minor: row.get("total_minor")?,
-                currency: row.get("currency")?,
-                created_at: row.get("created_at")?,
-                bill_type: row.get("bill_type")?,
-                customer_name: row.get("customer_name")?,
-            })
-        })?;
-        rows.map(|r| Ok(r?)).collect()
+        self.list_held_carts_where("bill_type = 'open_bill'")
     }
 
     /// Look up a held cart by id.

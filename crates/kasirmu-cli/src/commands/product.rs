@@ -13,6 +13,7 @@ use kasirmu_core::db::Store;
 use kasirmu_core::{CoreError, Currency, Money, ProductType, format_minor};
 
 use crate::cli::{ProductAction, ProductArgs};
+use crate::commands::format_money_with_code;
 
 /// Parse a `--product-type` spelling into the shared [`ProductType`].
 ///
@@ -44,16 +45,29 @@ pub(crate) fn run_product(conn: &Connection, args: ProductArgs) -> Result<()> {
             category_id,
             barcode,
             product_type,
-        } => run_product_create(
-            &store,
-            &sku,
-            &name,
-            price,
-            &currency,
-            category_id.as_deref(),
-            barcode.as_deref(),
-            product_type.as_deref(),
-        ),
+        } => {
+            // CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01: `--currency` used to
+            // carry a clap `default_value = "USD"`, so a product created in an
+            // IDR store was silently priced in USD at the same minor units —
+            // a 100x (or 1000x for KWD) wrong amount, and the same
+            // re-denomination the update lane refused. Omitted now resolves
+            // from the store's `currency.default`, falling back to USD when
+            // the setting is unset or unparseable.
+            let currency = match currency {
+                Some(code) => code,
+                None => resolve_default_currency(conn)?,
+            };
+            run_product_create(
+                &store,
+                &sku,
+                &name,
+                price,
+                &currency,
+                category_id.as_deref(),
+                barcode.as_deref(),
+                product_type.as_deref(),
+            )
+        }
         ProductAction::Update {
             sku,
             name,
@@ -76,6 +90,23 @@ pub(crate) fn run_product(conn: &Connection, args: ProductArgs) -> Result<()> {
     }
 }
 
+/// Resolve the currency a new product should carry when `--currency` is omitted.
+///
+/// Reads the store's `currency.default` through the typed settings getter (so
+/// a legacy `store.default_currency` row still answers) and normalises it to
+/// the canonical uppercase code. An unset or unparseable value falls back to
+/// the historical `USD`, matching `Store::create_customer`.
+fn resolve_default_currency(conn: &Connection) -> Result<String> {
+    let configured = kasirmu_core::Settings::get_default_currency(conn)?;
+    match configured {
+        Some(code) => match code.trim().parse::<Currency>() {
+            Ok(parsed) => Ok(parsed.to_string()),
+            Err(_) => Ok("USD".to_owned()),
+        },
+        None => Ok("USD".to_owned()),
+    }
+}
+
 /// List all products.
 pub(crate) fn run_product_list(store: &Store<'_>) -> Result<()> {
     let products = store.list_products().context("listing products")?;
@@ -85,17 +116,18 @@ pub(crate) fn run_product_list(store: &Store<'_>) -> Result<()> {
         return Ok(());
     }
 
-    println!("{:<12} {:<24} {:>10}  Stock", "SKU", "Name", "Price");
-    println!("{:-<12} {:-<24} {:->10}  {:-}", "", "", "", "");
+    println!("{:<12} {:<24} {:>14}  Stock", "SKU", "Name", "Price");
+    println!("{:-<12} {:-<24} {:->14}  {:-}", "", "", "", "");
 
     for p in &products {
-        let price_str = format_minor(p.product.price.minor_units, p.product.price.currency);
+        let price_str =
+            format_money_with_code(p.product.price.minor_units, p.product.price.currency);
         let stock_str = match p.stock_qty {
             Some(q) => q.to_string(),
             None => "-".into(),
         };
         println!(
-            "{:<12} {:<24} {:>10}  {}",
+            "{:<12} {:<24} {:>14}  {}",
             p.product.sku.as_str(),
             p.product.name,
             price_str,

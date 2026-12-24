@@ -185,13 +185,30 @@ impl Store<'_> {
         bound_location_id: Option<&str>,
     ) -> Result<bool, CoreError> {
         let tx = self.conn.unchecked_transaction()?;
-        let existing: Option<String> = tx
+        // TERMINAL-LOOKUP-AMBIGUOUS-OR-01: this was ONE `WHERE id = ?1 OR
+        // device_id = ?2 LIMIT 1`. The two arms can match DIFFERENT rows — a
+        // device re-registered under a new id is exactly that — and SQLite then
+        // returned whichever row its scan reached first, so the location
+        // binding could land on another device's terminal. The arms are asked
+        // in the order the doc above states: the DEVICE identity first (it is
+        // what the session carries), the id only when no row owns that device.
+        let existing: Option<String> = match tx
             .query_row(
-                "SELECT id FROM terminals WHERE id = ?1 OR device_id = ?2 LIMIT 1",
-                params![source.id, source.device_id],
+                "SELECT id FROM terminals WHERE device_id = ?1",
+                params![source.device_id],
                 |r| r.get(0),
             )
-            .optional()?;
+            .optional()?
+        {
+            Some(row_id) => Some(row_id),
+            None => tx
+                .query_row(
+                    "SELECT id FROM terminals WHERE id = ?1",
+                    params![source.id],
+                    |r| r.get(0),
+                )
+                .optional()?,
+        };
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         if let Some(row_id) = existing {
             tx.execute(

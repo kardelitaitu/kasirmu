@@ -177,7 +177,7 @@ A point-of-sale system sits directly between a merchant and their revenue. It ca
    - **Relative delta stock adjustments:** Offline inventory decrements record signed delta operations (`delta: -1`) rather than absolute state (`set stock = 5`). When multiple offline terminals sell the same SKU, their deltas sum with mathematical determinism upon reconnection.
    - **Non-blocking checkout:** In the rare case of stock overselling across isolated offline registers, the customer transaction is completed immediately at the counter, emitting an asynchronous reconciliation event for managers rather than blocking sales.
 7. **Enterprise security & offline data protection:**
-   - **Encrypted backup snapshots:** Backup packages (`.kasirpkg`) are protected with `Argon2id` key derivation, `AES-256-GCM` authenticated encryption, and `zstd` compression.
+   - **Encrypted data packages (`.kasirpkg`):** exported data packages are protected with `Argon2id` key derivation, `AES-256-GCM` authenticated encryption, and `zstd` compression. A package carries the six export arms — catalogue, sales history, customers, staff and settings — and **not** stock levels, inventory movements, purchases/payables, shifts or refunds (`kasir export --help` lists the arms), so restoring one starts the inventory at zero. For a full, restorable database snapshot use `kasir backup`.
    - **PAN masking & zero plaintext cards:** Strict PCI-DSS alignment ensures customer payment card numbers are masked at the edge and never stored plaintext on terminal disks.
    - **Platform keychains:** API tokens and cryptographic keys are anchored directly into OS secure enclaves (Windows Credential Manager / Android KeyStore).
 8. **Embedded Lua rule engine (`mlua`):**

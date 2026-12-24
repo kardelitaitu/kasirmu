@@ -12,6 +12,7 @@
 //! with no counter and no log line.
 
 use super::*;
+use kasirmu_api::api_audit::AuditSink;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc;
@@ -145,4 +146,39 @@ fn a_poisoned_parked_queue_still_parks_what_arrives() {
         0,
         "recovering the lock is the remedy the module doc names"
     );
+}
+
+/// AUDIT-CREATED-TARGET-01: `POST /api/v1/sales` has no id in its path, so the
+/// sink recorded `target_id: None` and a fabricated sale could not be traced to
+/// the sale it created. The id the middleware recovers from the response body is
+/// now the target.
+#[test]
+fn a_creation_audits_the_row_it_created() {
+    let (sink, mut rx) = sink_with_held_receiver("store-1");
+    let event = kasirmu_api::api_audit::ApiWriteEvent {
+        method: "POST".to_string(),
+        path: "/api/v1/sales".to_string(),
+        status: 201,
+        token_label: Some("script".to_string()),
+        terminal_id: None,
+        resource_id: Some("sale-created-9".to_string()),
+    };
+    sink.record(&event);
+    let msg = rx.try_recv().expect("the event must be queued");
+    match msg {
+        AuditMsg::Row(AuditRow(entry)) => {
+            assert_eq!(entry.target_type.as_deref(), Some("sales"));
+            assert_eq!(
+                entry.target_id.as_deref(),
+                Some("sale-created-9"),
+                "the audit row must name the sale it created"
+            );
+            assert!(
+                entry.details.contains("/api/v1/sales"),
+                "the details must keep the request path, got: {}",
+                entry.details
+            );
+        }
+        AuditMsg::Flush(_) => panic!("expected a row, got a flush"),
+    }
 }

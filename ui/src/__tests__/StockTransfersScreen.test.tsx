@@ -441,6 +441,51 @@ describe('StockTransfersScreen', () => {
     expect(receiveMock).not.toHaveBeenCalled();
   });
 
+  it('still confirms a valid receipt after a fractional quantity is rejected', async () => {
+    // handleReceive latched receiveSavingRef BEFORE its fractional-quantity
+    // validation loop, and that validation returns without the finally that
+    // clears the latch. One typo ("4.5") therefore left the ref true for the
+    // rest of the mount: the cashier corrects the number and Confirm Receipt
+    // becomes a silent no-op.
+    const user = userEvent.setup();
+    mockListTransfers.mockResolvedValue([sampleTransfers[1]!]);
+    mockGetTransfer.mockResolvedValue(sampleDetailInTransit);
+    renderWithFluentSync(<StockTransfersScreen />, stockTransfersFtl, sharedFtl);
+
+    await waitFor(() => {
+      expect(screen.getByText('ST-002')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByText('ST-002'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /receive transfer/i })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: /receive transfer/i }));
+
+    // Fractional quantity -> error, no IPC.
+    const qtyInput = screen.getByRole('spinbutton');
+    await user.clear(qtyInput);
+    await user.type(qtyInput, '4.5');
+    await user.click(screen.getByRole('button', { name: /confirm receipt/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Quantities must be whole numbers');
+    });
+
+    const receiveMock = vi.mocked(await import('@/api/stockTransfers')).receiveStockTransfer as ReturnType<typeof vi.fn>;
+    expect(receiveMock).not.toHaveBeenCalled();
+
+    // Correct the quantity to a whole number and confirm again: the same
+    // button must now reach the IPC.
+    await user.clear(qtyInput);
+    await user.type(qtyInput, '5');
+    await user.click(screen.getByRole('button', { name: /confirm receipt/i }));
+
+    await waitFor(() => {
+      expect(receiveMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('sends one receipt when Confirm receipt is double-tapped', async () => {
     // Why this is not merely a redundant call: the replay is REFUSED by the
     // backend (a transfer may only be received from in_transit/received_partial),

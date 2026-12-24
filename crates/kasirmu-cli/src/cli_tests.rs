@@ -75,13 +75,40 @@ fn cli_parse_inventory_get() {
 #[test]
 fn cli_parse_sale_list() {
     let cli = Cli::try_parse_from(["oz", "sale", "list"]).unwrap();
-    assert!(matches!(
-        cli.command,
+    match cli.command {
         Some(Command::Sale(SaleArgs {
-            action: SaleAction::List,
+            action: SaleAction::List { format },
             ..
-        }))
-    ));
+        })) => assert_eq!(format, "text", "list defaults to the text table"),
+        other => panic!("expected sale list, got {other:?}"),
+    }
+}
+
+/// CLI-SALE-LIST-FORMAT-01: the README documented `sale list --format json`,
+/// but the flag was rejected by clap with exit 2 — no machine-readable
+/// listing existed. Both documented formats must parse now.
+#[test]
+fn cli_parse_sale_list_accepts_json_and_refuses_unknown_formats_at_runtime() {
+    let cli = Cli::try_parse_from(["oz", "sale", "list", "--format", "json"]).unwrap();
+    match cli.command {
+        Some(Command::Sale(SaleArgs {
+            action: SaleAction::List { format },
+            ..
+        })) => assert_eq!(format, "json"),
+        other => panic!("expected sale list --format json, got {other:?}"),
+    }
+
+    let cli = Cli::try_parse_from(["oz", "sale", "list", "--format", "yaml"]).unwrap();
+    match cli.command {
+        Some(Command::Sale(SaleArgs {
+            action: SaleAction::List { format },
+            ..
+        })) => assert_eq!(
+            format, "yaml",
+            "clap takes the value; the command refuses it"
+        ),
+        other => panic!("expected sale list --format yaml to parse, got {other:?}"),
+    }
 }
 
 #[test]
@@ -471,6 +498,46 @@ fn cli_parse_product_create_and_update_accept_product_type() {
         Some(Command::Product(ProductArgs {
             action: ProductAction::Update { product_type, .. },
         })) => assert_eq!(product_type.as_deref(), Some("service")),
+        _ => panic!("expected Product::Update"),
+    }
+}
+
+/// CLI-NEGATIVE-NUMERIC-ARG-01: a negative numeric value must reach field
+/// validation, not be rejected by clap as an unknown flag (exit 2). The
+/// `--min-difference -1` form echoed "unexpected argument '-1' found" while
+/// `--min-difference=-1` reached the field-named refusal; the two forms must
+/// agree, and the same holds for `--limit` and the product `price` positionals.
+#[test]
+fn cli_negative_numeric_flags_parse_to_signed_values() {
+    let cli = Cli::try_parse_from(["oz", "stock-variance", "--min-difference", "-1"])
+        .expect("a negative --min-difference must parse, not read as an unknown flag");
+    match cli.command {
+        Some(Command::StockVariance(args)) => assert_eq!(args.min_difference, -1),
+        _ => panic!("expected StockVariance"),
+    }
+
+    let cli = Cli::try_parse_from(["oz", "stock-variance", "--limit", "-1"])
+        .expect("a negative --limit must parse, not read as an unknown flag");
+    match cli.command {
+        Some(Command::StockVariance(args)) => assert_eq!(args.limit, -1),
+        _ => panic!("expected StockVariance"),
+    }
+
+    let cli = Cli::try_parse_from(["oz", "product", "create", "NEG-1", "Neg", "-5"])
+        .expect("a negative price must parse so the field validation can refuse it");
+    match cli.command {
+        Some(Command::Product(ProductArgs {
+            action: ProductAction::Create { price, .. },
+        })) => assert_eq!(price, -5),
+        _ => panic!("expected Product::Create"),
+    }
+
+    let cli = Cli::try_parse_from(["oz", "product", "update", "NEG-1", "Neg", "-5"])
+        .expect("a negative update price must parse so the field validation can refuse it");
+    match cli.command {
+        Some(Command::Product(ProductArgs {
+            action: ProductAction::Update { price, .. },
+        })) => assert_eq!(price, -5),
         _ => panic!("expected Product::Update"),
     }
 }

@@ -57,8 +57,16 @@ pub struct SaleLineMargin {
     pub line_total_minor: i64,
     /// Current unit cost in minor units (HPP); 0 when unset or unknown.
     pub unit_cost_minor: i64,
-    /// Line margin in minor units: `(unit_price − cost) × qty`. Negative
-    /// when the unit sells below cost.
+    /// Line margin in minor units: `line_total − cost × qty`. Negative
+    /// when the line sells below cost.
+    ///
+    /// MARGIN-PRICED-AT-LIST-01: priced from `line_minor`, not `unit_minor`,
+    /// because a manager-approved price override writes the LIST price into
+    /// `unit_minor` and the OVERRIDDEN total into `line_minor`
+    /// (`foundation/src/cart.rs:154-166`, persisted by `db/sales.rs:309-310`).
+    /// Pricing from the list price reported profit the shop never made, and
+    /// `margin_percent` then divided that inflated margin by the reduced line
+    /// total — a 20% discount read as a margin above 100% of revenue.
     pub margin_minor: i64,
     /// Margin as a percentage of the line total (`margin / total × 100`).
     /// 0.0 when the line total is zero. Negative for loss-leader lines.
@@ -93,9 +101,11 @@ pub fn query_sale_lines_with_margin(
                 sl.unit_minor,
                 sl.line_minor,
                 COALESCE(sl.cost_minor, p.cost_minor, 0) AS unit_cost_minor,
-                (sl.unit_minor - COALESCE(sl.cost_minor, p.cost_minor, 0)) * sl.qty AS margin_minor
+                (sl.line_minor - COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty) AS margin_minor
          FROM sale_lines sl
-         LEFT JOIN products p ON sl.sku = p.sku
+         LEFT JOIN products p
+                ON p.id = COALESCE(sl.product_id,
+                                   (SELECT p2.id FROM products p2 WHERE p2.sku = sl.sku ORDER BY p2.id LIMIT 1))
          WHERE sl.sale_id = ?1
          ORDER BY sl.line_position",
     )?;

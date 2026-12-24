@@ -107,6 +107,42 @@ async fn session_config(
     })
 }
 
+/// Refuse a QRIS charge whose amount is not the sale's own total.
+///
+/// The amount arrives from the UI (`useAutoQr.ts` sends
+/// `effectiveTotalInCartCurrency`), NOT from the sale row, and the cloud's
+/// `qris_charge_handler` (`apps/cloud-server/src/payment_api.rs:212`) validates
+/// only that the amount is positive — it trusts the client for the figure. So
+/// nothing on either side of the wire compared the charge to the sale it names:
+/// a stale or recomputed UI total raises a REAL dynamic QR for the wrong money,
+/// and the customer pays it.
+///
+/// The sale row exists before this call (the UI passes `saleResult.saleId`), so
+/// the invariant is checkable locally: bind the charge to the stored total and
+/// to IDR before any network call.
+pub(crate) fn assert_charge_matches_the_sale(
+    store: &Store<'_>,
+    sale_id: &str,
+    amount_minor: i64,
+) -> Result<(), BridgeError> {
+    let sale = store
+        .get_sale(sale_id)?
+        .ok_or_else(|| BridgeError::Invalid(format!("sale '{sale_id}' not found")))?;
+    if sale.total.currency.0 != *b"IDR" {
+        return Err(BridgeError::Invalid(format!(
+            "QRIS supports only IDR, but sale '{sale_id}' is denominated in {}",
+            String::from_utf8_lossy(&sale.total.currency.0)
+        )));
+    }
+    if sale.total.minor_units != amount_minor {
+        return Err(BridgeError::Invalid(format!(
+            "QRIS amount {amount_minor} does not match sale '{sale_id}' total {};              the charge must settle the sale, not a recomputed figure",
+            sale.total.minor_units
+        )));
+    }
+    Ok(())
+}
+
 /// Issue a dynamic QRIS charge for a sale (scoped). An `idempotency_key`
 /// that has already been charged re-uses the SAME live QR (PAY-2), so the
 /// UI may retry a dropped response with the key it already holds.
@@ -118,6 +154,19 @@ pub async fn qris_auto_charge_scoped(
     idempotency_key: Option<String>,
 ) -> Result<QrisAutoChargeDto, BridgeError> {
     let config = session_config(ctx, session_token).await?;
+    // Local invariant, checked BEFORE the charge leaves the device: the amount
+    // must be this sale's own stored total, in IDR.
+    {
+        let session = ctx.resolve_session(session_token)?;
+        let conn = ctx
+            .db_manager
+            .open_store(&session.store_id)
+            .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+        let db = conn
+            .lock()
+            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        assert_charge_matches_the_sale(&Store::new(&db), sale_id, amount_minor)?;
+    }
     sync_client::qris_charge_on_server(&config, sale_id, amount_minor, idempotency_key.as_deref())
         .await
         .map(QrisAutoChargeDto::from)

@@ -28,7 +28,10 @@
 //! to `store-{id}.sqlite` (the same file the scoped Tauri commands read
 //! through `state.resolve_scope()`), so scripts see exactly what the
 //! register UI shows. Mutating requests are audited into that store's
-//! `audit_log` via [`StoreAuditSink`]. The `local_api.*` settings
+//! `audit_log` via [`StoreAuditSink`] — but ONLY when the caller installs it,
+//! i.e. through [`start_with_audit`]; the bare [`start`] entry point serves with
+//! no sink (it has no store id to attribute a row to). The desktop app uses the
+//! audited form. The `local_api.*` settings
 //! themselves live on the GLOBAL DB (device-level). CORS is
 //! fail-closed (empty allowlist): local scripts are curl/Python/Node,
 //! not browser pages. `GET /api/openapi.json` serves
@@ -435,6 +438,13 @@ pub fn mint_token(
 
 /// Binds `127.0.0.1:port` and serve the `kasirmu-api` router until the
 /// returned handle is stopped.
+///
+/// ⚠️ `LOCAL-API-UNAUDITED-START-01`: this entry point installs NO audit sink —
+/// it is handed the store connection but not the store ID that a `StoreAuditSink`
+/// row must carry, so there is nothing to attribute a write to. Writes served
+/// through it leave no `audit_log` row. Prefer [`start_with_audit`] (the desktop
+/// app does); this form exists for embedders and tests that do not need the
+/// merchant-visible trail.
 ///
 /// `port` 0 lets the OS choose (tests); the actual port is reported on
 /// the handle. Binding is done BEFORE spawning so a port conflict

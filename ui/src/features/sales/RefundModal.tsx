@@ -125,6 +125,20 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
     return Math.round((totalMinor * selectedQty) / lineQty);
   };
 
+  /**
+   * Units of a line that can still come back: sold minus already refunded.
+   *
+   * REFUND-MODAL-NO-CUMULATIVE-CAP-01: the checkbox and the `+` stepper were
+   * capped at `line.qty`, the SOLD quantity, so a line already partly refunded
+   * looked fully refundable and the operator learned the real ceiling only from a
+   * server refusal at submit. The detail door now carries the refunded units.
+   */
+  const refundableQty = (line: { id: string; qty?: number | null }): number => {
+    const sold = line.qty ?? 1;
+    const returned = sale.refundedQtyByLine?.[line.id] ?? 0;
+    return Math.max(0, sold - returned);
+  };
+
   const totalRefund = sale.lines.reduce((sum, line) => {
     const qty = selectedLines[line.id] ?? 0;
     return sum + lineShare(line.total_minor ?? 0, line.qty ?? 1, qty);
@@ -150,9 +164,14 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
   // reason every sibling guard records.
   const refundPendingRef = useRef(false);
   const handleRefund = useCallback(async () => {
+    // Validate BEFORE latching, never after: the latch is released only in the
+    // `finally` of the real write. An early return taken while it is already true
+    // (a click that beat the session token, or lost the selection) skipped that
+    // `finally` and left the ref stuck, turning every later valid click into a
+    // silent no-op for the life of the mount.
+    if (!session || !sessionToken || !hasSelection || !reason.trim()) return;
     if (refundPendingRef.current) return;
     refundPendingRef.current = true;
-    if (!session || !sessionToken || !hasSelection || !reason.trim()) return;
     setProcessing(true);
     setError(null);
     try {
@@ -294,6 +313,7 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
               </Localized>
               {sale.lines.map((line) => {
                 const selectedQty = selectedLines[line.id] ?? 0;
+                const refundable = refundableQty(line);
                 return (
                   <div key={line.id} className={`refund-line ${selectedQty > 0 ? 'refund-line-selected' : ''}`}>
                       <label className="refund-line-label">
@@ -301,8 +321,20 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
                           <input
                             type="checkbox"
                             checked={selectedQty > 0}
-                            onChange={() => toggleLine(line.id, line.qty ?? 1)}
-                            aria-label={`Refund ${line.sku}`}
+                            onChange={() => toggleLine(line.id, refundable)}
+                            disabled={refundable <= 0}
+                            // A native `title` here was caught by
+                            // nativeTooltipCompliance: a disabled control's title
+                            // shows on hover in every browser, but the project
+                            // reserves tooltips for the Tooltip component and this
+                            // modal's own row already explains the cap. The
+                            // aria-label below stays: screen readers must hear why
+                            // the row is disabled.
+                            aria-label={
+                              refundable <= 0
+                                ? `Refund ${line.sku} (already fully refunded)`
+                                : `Refund ${line.sku}`
+                            }
                           />
                         </Localized>
                       <span className="refund-line-sku">{line.sku}</span>
@@ -325,7 +357,7 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
                             type="button"
                             className="refund-qty-btn"
                             onClick={() => changeQty(line.id, 1)}
-                            disabled={selectedQty >= (line.qty ?? 1)}
+                            disabled={selectedQty >= refundable}
                             aria-label={l10n.getString('increase-qty-aria')}
                           >+</button>
                         </Localized>

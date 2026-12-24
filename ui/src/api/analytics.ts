@@ -1,6 +1,13 @@
 // Analytics IPC wrappers (analytics:view — owner/admin/manager only).
 import { loggedInvoke } from '@/utils/logged-invoke';
 
+/** Completed-sale totals for one currency (amounts in different currencies are not addable). */
+export interface SaleCurrencyTotal {
+  currency: string;
+  sale_count: number;
+  sale_total_minor: number;
+}
+
 /** Per-staff analytics row (analytics:view). */
 export interface StaffAnalyticsRow {
   user_id: string;
@@ -9,14 +16,14 @@ export interface StaffAnalyticsRow {
   closed_shift_count: number;
   shift_sales_minor: number;
   sale_count: number;
-  sale_total_minor: number;
+  sale_totals_by_currency: SaleCurrencyTotal[];
 }
 
 /** Per-day series row for one staff member. */
 export interface StaffAnalyticsDailyRow {
   day: string;
   sale_count: number;
-  sale_total_minor: number;
+  sale_totals_by_currency: SaleCurrencyTotal[];
   shift_count: number;
   shift_sales_minor: number;
 }

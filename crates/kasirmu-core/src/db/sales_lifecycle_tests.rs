@@ -927,3 +927,53 @@ fn voiding_a_refunded_completed_sale_is_refused_and_stock_stays_put() {
         "a refused void must not credit stock a second time"
     );
 }
+
+/// The `void_sale` door is ACTIVE-only, and this pins the boundary from the LOYALTY
+/// side, not just the stock side: a completed sale already accrued lifetime spend and
+/// points (`apply_customer_stats_on_completion`), so allowing a void to reach it would
+/// need both reversals — and the refusal is what keeps that door from opening by
+/// accident. Recorded while hunting a suspected "void keeps the loyalty award" leak:
+/// the leak does not exist because the door never opens on a completed sale.
+#[test]
+fn voiding_a_completed_sale_is_refused_so_its_loyalty_award_stays() {
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute(
+        "INSERT INTO customers (id, name, created_at, updated_at, total_spent_minor)
+         VALUES ('c-void', 'Customer', '2026-01-01', '2026-01-01', 0)",
+        [],
+    )
+    .unwrap();
+
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("VOID-LOYALTY"), 1, price(1000)))
+        .unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&sale).unwrap();
+    conn.execute(
+        "UPDATE sales SET customer_id = 'c-void', base_total_minor = 1000 WHERE id = ?1",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+    s.finalize_sale(&sale.id).unwrap();
+
+    let err = s
+        .void_sale(&sale.id, "user-2", "customer changed their mind")
+        .expect_err("a completed sale must not be voidable");
+    assert!(
+        err.to_string().contains("only active sales can be voided"),
+        "got: {err}"
+    );
+
+    let spent: i64 = conn
+        .query_row(
+            "SELECT total_spent_minor FROM customers WHERE id = 'c-void'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        spent, 1000,
+        "the completed sale's spend survives because the door closed"
+    );
+}

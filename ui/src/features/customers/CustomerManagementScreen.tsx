@@ -351,7 +351,7 @@ export default function CustomerManagementScreen() {
   // (CustomerManagementScreen.test.tsx 'creates a customer once for a double submit').
   //
   // The server does not backstop the create: core `create_customer` mints a fresh
-  // `uuid::Uuid::now_v7()` per call (crates/kasirmu-core/src/db/customers.rs:228) and INSERTs
+  // `uuid::Uuid::now_v7()` per call (crates/kasirmu-core/src/db/customers.rs:196) and INSERTs
   // unconditionally, with no unique constraint on name -- so a double submit stores TWO
   // customers with the same name and loyalty ledger. A ref, not the state, because only
   // the ref is authoritative at the moment the second submit runs.

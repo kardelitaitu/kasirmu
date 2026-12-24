@@ -40,7 +40,9 @@ pub const LIST_STOCK_MOVEMENTS_SQL: &str = "SELECT id, item_id, delta, reason, s
                     store_id, created_at
              FROM stock_movements
              WHERE item_id = ?1
-             ORDER BY created_at DESC
+             -- MOVEMENT-PAGE-ORDER-01: movements written by one operation share a
+             -- timestamp; without a tiebreak the OFFSET pages are not a partition.
+             ORDER BY created_at DESC, id DESC
              LIMIT ?2 OFFSET ?3";
 
 /// `Store::archive_stock_movements`: the item groups the sweeper may archive,

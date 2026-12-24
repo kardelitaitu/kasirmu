@@ -471,3 +471,7 @@ impl Store<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "workspaces_lifecycle_tests.rs"]
+mod tests;

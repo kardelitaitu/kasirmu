@@ -1,0 +1,125 @@
+// ── EOD report row shaping ────────────────────────────────────────────
+//
+// Pure helpers extracted from `EodReportScreen.tsx` so that module exports
+// components only (react-refresh/only-export-components). Nothing here touches
+// React: the screen owns rendering, these own how a report's rows are grouped and
+// which shifts belong to the store's day.
+
+import type { SalesByHourRow } from '@/api/sales';
+import { FALLBACK_STORE_TZ, storeOffsetMs } from '@/features/analytics/analytics-data';
+import { requiredLocalized } from '@/components';
+
+/**
+ * Format human-readable payment method label, localized when available.
+ */
+export function formatPaymentMethodLabel(
+  method: string,
+  l10n?: { getString: (id: string) => string | null },
+): string {
+  // `l10n` is OPTIONAL here, so the helper keeps its own guard: with no
+  // localization object there is nothing to resolve through. When one IS
+  // supplied, requiredLocalized decides — it returns the key rather than
+  // English if the message is missing, so the two shapes cannot disagree.
+  if (method === 'piutang_collection') {
+    return l10n
+      ? requiredLocalized(l10n, 'eod-payment-piutang-collections')
+      : 'eod-payment-piutang-collections';
+  }
+  if (method === 'pay_later') {
+    return l10n ? requiredLocalized(l10n, 'eod-payment-pay-later') : 'eod-payment-pay-later';
+  }
+  return method.charAt(0).toUpperCase() + method.slice(1).replace(/_/g, ' ');
+}
+
+/**
+ * The two Fluent keys that label a non-zero cash difference, ONE definition
+ * each. They were spelled inline at both render sites below (was line 154 and
+ * line 187 at tip b2247947e) — 2 keys x 2 sites = 4 copies, while each key is
+ * once per bundle (`eod-tag-over` / `eod-tag-short` in `shared-ui/locales/sales.ftl`
+ * and `sales.id.ftl` — anchored by key name, not by line: the numbers here pointed at
+ * `void-orders-line-total` and a prose comment). A rename that
+ * landed on three of four copies would render a raw id, and Fluent's getString
+ * returns null on a miss, which React renders as NOTHING: the tag would simply
+ * vanish from a cash-reconciliation figure.
+ *
+ * Kept as plain string literals, deliberately NOT built from a template: the
+ * pre-commit Fluent gates pattern-match on source text —
+ * scripts/verify/verify-bundle-parity.py --include-getstring (code -> bundle) and
+ * scripts/verify/verify-ftl-orphans.py (bundle -> code, "a reference you delete must
+ * not strand a key"). Composing these names at runtime would make
+ * eod-tag-over / eod-tag-short orphans on paper and invite a real key deletion.
+ * Pinned by __tests__/salesLiteralSingleSource.test.ts.
+ *
+ * INVERT, DO NOT DELETE: if a third site ever needs one of these tags, point it
+ * at this object. If a key genuinely must be spelled twice, say WHY here and
+ * turn that test into a known_hazard_ pin recording the duplication as
+ * accepted; deleting the red case hides the duplication that caused it.
+ */
+export const EOD_TAG_KEYS = {
+  over: 'eod-tag-over',
+  short: 'eod-tag-short',
+} as const;
+
+/** One currency's slice of the printed HOURLY BREAKDOWN. */
+export interface PrintHourlyGroup {
+  currency: string;
+  rows: SalesByHourRow[];
+  peak: number;
+  money: (minor: number) => string;
+  showCode: boolean;
+}
+
+/**
+ * Split hourly rows per currency for the printed sheet.
+ *
+ * Rows are one per `(hour, currency)` (HOURLY-EXPORT-MIXED-CURRENCY-01); each
+ * group keeps its own peak for the bar scale and its own money formatter, so a
+ * two-currency day prints two labelled blocks instead of one mixed column.
+ * A row with a blank code is dropped — an unattributed amount must not inherit
+ * a denomination.
+ */
+export function printHourlyGroups(
+  rows: SalesByHourRow[],
+  format: (minor: number, currency: string) => string,
+): PrintHourlyGroup[] {
+  const groups = new Map<string, SalesByHourRow[]>();
+  for (const row of rows) {
+    const code = row.currency?.trim();
+    if (!code) continue;
+    const existing = groups.get(code);
+    if (existing) existing.push(row);
+    else groups.set(code, [row]);
+  }
+  const showCode = groups.size > 1;
+  return [...groups.entries()].map(([currency, groupRows]) => ({
+    currency,
+    rows: groupRows,
+    peak: Math.max(...groupRows.map((r) => r.total_minor), 1),
+    money: (minor: number) => format(minor, currency),
+    showCode,
+  }));
+}
+
+/**
+ * The shifts that closed on the STORE's calendar day (REP-03).
+ *
+ * `now` is a seam, not a feature: this bug only exists during the hours when
+ * the store and UTC disagree about the date, so a test pinned to the wall clock
+ * would pass ten hours out of twenty-four and a regression gate that fires only
+ * sometimes teaches people to ignore it. Both production call sites leave it
+ * alone and get "now".
+ */
+export function closedShiftsOnStoreDay<T extends { status: string; closedAt: string | null }>(
+  shifts: T[],
+  storeTz?: string | null,
+  now: number = Date.now(),
+): T[] {
+  const offset = storeOffsetMs(storeTz ?? FALLBACK_STORE_TZ);
+  const today = new Date(now + offset).toISOString().slice(0, 10);
+  return shifts.filter(
+    (s) =>
+      s.status === 'closed' &&
+      !!s.closedAt &&
+      new Date(Date.parse(s.closedAt) + offset).toISOString().slice(0, 10) === today,
+  );
+}

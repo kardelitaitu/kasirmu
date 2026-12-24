@@ -29,6 +29,17 @@ pub struct PreviewPromotedTotalArgs {
     pub cart_id: CartId,
     /// Promotions to preview, in application order (they stack).
     pub promotion_ids: Vec<String>,
+    /// Tip the customer is about to leave, in minor units.
+    ///
+    /// PREVIEW-OMITS-TIP-AND-SERVICE-01: checkout adds tip + service to the
+    /// collectible total (`db/sales_tax.rs:377-386`), and the preview omitted them,
+    /// so the payable the operator confirmed was short by exactly the charges. They
+    /// are now part of the previewed total; promotions still price the goods only.
+    #[serde(default)]
+    pub tip_minor: Option<i64>,
+    /// Service charge applied to the bill, in minor units.
+    #[serde(default)]
+    pub service_charge_minor: Option<i64>,
 }
 
 /// One promotion's discount in the preview result.
@@ -92,6 +103,11 @@ pub async fn preview_promoted_total_scoped(
 
     let mut sale = kasirmu_core::Sale::from_cart(&cart)
         .ok_or_else(|| BridgeError::Invalid("cart total overflowed i64".into()))?;
+    // PREVIEW-OMITS-TIP-AND-SERVICE-01: the checkout door sets the charges and the tax
+    // step folds them into the collectible total; the preview must charge the same
+    // number or the payable it shows is short by exactly the tip and the service.
+    sale.tip_minor = args.tip_minor.unwrap_or(0);
+    sale.service_charge_minor = args.service_charge_minor.unwrap_or(0);
 
     // ── Plugin tax overrides (no DB lock held) ────────────────────
     let lua_overrides = lua_calc_line_overrides(ctx, &cart).await?;
@@ -156,6 +172,12 @@ pub struct PreviewPromotedTotalFromLinesArgs {
     pub discount_percent: i64,
     /// Promotions to preview, in application order (they stack).
     pub promotion_ids: Vec<String>,
+    /// Tip the customer is about to leave, in minor units.
+    #[serde(default)]
+    pub tip_minor: Option<i64>,
+    /// Service charge applied to the bill, in minor units.
+    #[serde(default)]
+    pub service_charge_minor: Option<i64>,
 }
 
 /// Narrow a wire `discount_percent` (`i64`) to the `Percentage` the cart takes.
@@ -244,6 +266,11 @@ pub async fn preview_promoted_total_from_lines_scoped(
     let cart = build_preview_cart(&args.lines, args.discount_percent)?;
     let mut sale = kasirmu_core::Sale::from_cart(&cart)
         .ok_or_else(|| BridgeError::Invalid("cart total overflowed i64".into()))?;
+    // PREVIEW-OMITS-TIP-AND-SERVICE-01: the checkout door sets the charges and the tax
+    // step folds them into the collectible total; the preview must charge the same
+    // number or the payable it shows is short by exactly the tip and the service.
+    sale.tip_minor = args.tip_minor.unwrap_or(0);
+    sale.service_charge_minor = args.service_charge_minor.unwrap_or(0);
 
     // ── Plugin tax overrides (no DB lock held) ────────────────────
     let lua_overrides = lua_calc_line_overrides(ctx, &cart).await?;

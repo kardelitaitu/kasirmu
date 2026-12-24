@@ -783,23 +783,36 @@ impl Store<'_> {
         tx: &rusqlite::Transaction<'_>,
         sale_id: &str,
     ) -> Result<usize, CoreError> {
-        let cancelled = tx.execute(
-            "UPDATE kds_orders
-             SET status = 'cancelled'
-             WHERE sale_id = ?1
-               AND status IN ('pending', 'preparing', 'ready')",
-            params![sale_id],
-        )?;
-        if cancelled == 0 {
-            return Ok(0);
-        }
-        tx.execute(
-            "UPDATE kds_line_items
-             SET item_status = 'cancelled'
-             WHERE kds_order_id IN (SELECT id FROM kds_orders WHERE sale_id = ?1)
-               AND item_status IN ('pending', 'preparing', 'ready')",
-            params![sale_id],
-        )?;
-        Ok(cancelled)
+        cancel_kds_orders_for_sale_tx(tx, sale_id)
     }
+}
+
+/// Cancel a sale's active KDS tickets on a transaction the caller already owns.
+///
+/// The `Store` method above delegates here so the SYNC applier — which holds a
+/// `Transaction` and no `Store` — can reach the same rule when it replays a
+/// refund. A peer terminal that replays a complete return must stop cooking it
+/// exactly like the originator does (`KDS-SYNC-NEVER-CANCELLED-01`).
+pub fn cancel_kds_orders_for_sale_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+) -> Result<usize, CoreError> {
+    let cancelled = tx.execute(
+        "UPDATE kds_orders
+         SET status = 'cancelled'
+         WHERE sale_id = ?1
+           AND status IN ('pending', 'preparing', 'ready')",
+        params![sale_id],
+    )?;
+    if cancelled == 0 {
+        return Ok(0);
+    }
+    tx.execute(
+        "UPDATE kds_line_items
+         SET item_status = 'cancelled'
+         WHERE kds_order_id IN (SELECT id FROM kds_orders WHERE sale_id = ?1)
+           AND item_status IN ('pending', 'preparing', 'ready')",
+        params![sale_id],
+    )?;
+    Ok(cancelled)
 }

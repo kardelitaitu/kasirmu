@@ -3402,7 +3402,8 @@ async fn shortfall_door_applies_the_same_plugin_tax_overrides_as_the_main_door()
 /// F08 (round 109): the preview door is fed caller lines, so a non-positive qty
 /// must be REFUSED. Before this guard it reached `CartLine::new`, whose
 /// `assert!(qty > 0)` panicked inside the command — the same defect measured on
-/// the cloud door (`POST /api/v1/sales`, qty 0 → panic at foundation/src/cart.rs:96).
+/// the cloud door (`POST /api/v1/sales`, qty 0 → panic at foundation/src/cart.rs:106,
+/// the same assertion moved by a later upstream guard).
 #[test]
 fn build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking() {
     for qty in [0_i64, -2] {
@@ -3420,4 +3421,153 @@ fn build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking() {
             other => panic!("qty {qty} must be Invalid, got {other:?}"),
         }
     }
+}
+
+/// POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01: `add_line` took the client's price under
+/// `SALES_PROCESS` alone while `override_line_price` demands `SALES_OVERRIDE_PRICE`.
+/// Nothing downstream re-checks the catalog, so a cashier could sell any item for one
+/// minor unit. A line at the catalog price stays untouched; a line below it needs the
+/// same privilege the edit path asks for.
+#[tokio::test]
+async fn staff_cannot_add_a_line_below_the_catalog_price() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-staff-belt', 'staff', 'hash', 'Staff', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let bridge = scoped_bridge(conn, "tok-belt", "user-staff-belt", "role-staff", "s-belt");
+    {
+        let store_conn = bridge.db_manager().open_store("s-belt").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT OR IGNORE INTO locations (id, name, is_primary) VALUES ('loc-belt', 'Belt', 1);
+             INSERT INTO inventory_locations (id, name, type) VALUES ('inv-belt', 'Belt', 'store');
+             INSERT OR IGNORE INTO workspace_instances (id, type_key, location_id, name, bound_location_id)
+                VALUES ('inst-belt', 'retail-pos', 'loc-belt', 'Belt POS', 'inv-belt');
+             INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+                VALUES ('p-belt', 'BELT-1', 'Belt', 1000, 'USD', 'retail');
+             INSERT INTO stock_summary (item_id, location_id, qty)
+                VALUES ('p-belt', 'inv-belt', 10);",
+        )
+        .unwrap();
+    }
+
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok-belt",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // At the catalog price the add is ordinary work for a cashier.
+    add_line_scoped(
+        &bridge.ctx(),
+        "tok-belt",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("BELT-1"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .expect("a catalog-price add needs no override privilege");
+
+    // One minor unit is a price override in disguise.
+    let err = add_line_scoped(
+        &bridge.ctx(),
+        "tok-belt",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("BELT-1"),
+            qty: 1,
+            unit_price_minor: 1,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .expect_err("a below-catalog add must need SALES_OVERRIDE_PRICE");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "the refusal must be a permission error, got {err:?}"
+    );
+}
+
+/// PREVIEW-OMITS-TIP-AND-SERVICE-01: the previewed payable is what the operator
+/// reads out to the customer and what the splits are entered against, and it omitted
+/// the charges checkout adds — short by exactly the tip and the service.
+#[tokio::test]
+async fn preview_payable_includes_the_tip_and_the_service_charge() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-prev', 'prev', 'hash', 'Prev', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let bridge = scoped_bridge(conn, "tok-prev", "user-prev", "role-owner", "s-prev");
+    {
+        let store_conn = bridge.db_manager().open_store("s-prev").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT OR IGNORE INTO locations (id, name, is_primary) VALUES ('loc-prev', 'Prev', 1);
+             INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+                VALUES ('p-prev', 'PREV-1', 'Prev', 1000, 'USD', 'retail');",
+        )
+        .unwrap();
+    }
+
+    let line = || PreviewLineArgs {
+        sku: "PREV-1".into(),
+        qty: 1,
+        unit_price_minor: 1000,
+        unit_price_currency: "USD".into(),
+    };
+
+    let without = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok-prev",
+        PreviewPromotedTotalFromLinesArgs {
+            lines: vec![line()],
+            discount_percent: 0,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(without.total_minor, 1000, "goods only, no charges");
+
+    let with_charges = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok-prev",
+        PreviewPromotedTotalFromLinesArgs {
+            lines: vec![line()],
+            discount_percent: 0,
+            promotion_ids: vec![],
+            tip_minor: Some(500),
+            service_charge_minor: Some(50),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        with_charges.total_minor, 1550,
+        "the previewed payable must carry the tip and the service charge checkout charges"
+    );
 }

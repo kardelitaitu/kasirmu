@@ -21,6 +21,7 @@
 
 use super::*;
 use crate::SaleStatus;
+use crate::db::row_currency;
 use rusqlite::OptionalExtension;
 
 /// Validate the non-negative money/qty class guarded by MONEY-06/MONEY-07
@@ -153,16 +154,34 @@ pub fn validate_sale_charges(sale: &Sale) -> Result<(), CoreError> {
 /// a wrong number nobody can audit later.
 ///
 /// Deliberately narrow, so it does not relitigate the documented stances next to
-/// it: an INCOMPLETE or negative triple keeps its existing accept-and-bound
-/// behaviour (see `a_negative_client_base_total_cannot_reduce_lifetime_spend`,
-/// where the spend fallback is the defence). Only a triple that claims to be a
-/// conversion must BE one, to within ONE base minor unit — the shells' last
-/// digit rounds differently and that is not a defect.
+/// it: a triple that claims to be a conversion must BE one, to within ONE base
+/// minor unit — the shells' last digit rounds differently and that is not a
+/// defect — and the loyalty spend fallback still bounds whatever value reaches
+/// it (`a_negative_client_base_total_cannot_reduce_lifetime_spend`).
+///
+/// TENDER-CONVERSION-PARTIAL-01: a PARTIAL triple is refused outright. It is not
+/// "no conversion"; it is a conversion claim whose proof is missing, and the
+/// loyalty award reads `base_total_minor` on its own
+/// (`sales_lifecycle.rs`: `earn_total = base_total_minor when > 0`), so an
+/// unproven base total mints redeemable points. The shipped payment screen
+/// always sends all three, and the sync appliers never replay these columns, so
+/// refusing changes no working path.
 ///
 /// Exponents matter: minor units are per-currency, so a USD base (exp 2) and an
 /// IDR sale (exp 0) differ by 10^2. `rate` is millionths of sale units per base
 /// unit, so `base = sale * 10^(exp_base - exp_sale) * 1e6 / rate`.
 pub fn validate_tender_currency_metadata(sale: &Sale) -> Result<(), CoreError> {
+    let present = u8::from(sale.base_currency.is_some())
+        + u8::from(sale.base_total_minor.is_some())
+        + u8::from(sale.tender_rate_millionths.is_some());
+    if present != 0 && present != 3 {
+        return Err(CoreError::Validation {
+            field: "tender_rate_millionths",
+            message: "a base-currency conversion must carry all three of base_currency, \
+                      base_total_minor and tender_rate_millionths"
+                .into(),
+        });
+    }
     let (Some(base_currency), Some(base_total), Some(rate)) = (
         sale.base_currency.as_deref(),
         sale.base_total_minor,
@@ -252,12 +271,7 @@ fn insert_sale_with_lines(
 
 impl Store<'_> {
     fn row_to_sale_line(row: &rusqlite::Row) -> rusqlite::Result<SaleLine> {
-        let unit_cur_str: String = row.get("currency")?;
-        let currency: Currency = unit_cur_str.parse::<Currency>().map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-            )
-        })?;
+        let currency = row_currency(row)?;
         Ok(SaleLine {
             id: row.get("id")?,
             sale_id: row.get("sale_id")?,
@@ -291,13 +305,8 @@ impl Store<'_> {
     /// mapper. `list_sales_by_user` deliberately keeps its own strict
     /// variant (propagating rather than defaulting a NULL discount/version).
     fn row_to_sale_header(row: &rusqlite::Row) -> rusqlite::Result<Sale> {
-        let cur_str: String = row.get("currency")?;
         let status_str: String = row.get("status")?;
-        let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-            )
-        })?;
+        let currency = row_currency(row)?;
         let status = SaleStatus::from_stored_str(&status_str).unwrap_or(SaleStatus::Pending);
         Ok(Sale {
             id: row.get("id")?,
@@ -464,7 +473,10 @@ impl Store<'_> {
         if let Some(d) = days {
             clause.push_str(&format!(" WHERE created_at >= date('now', '-{d} days')"));
         }
-        clause.push_str(" ORDER BY created_at DESC");
+        // SALES-HISTORY-PAGE-ORDER-01: the same total-order tiebreak the
+        // customer history uses; without it a bounded page over tied
+        // timestamps is not a partition of the result set.
+        clause.push_str(" ORDER BY created_at DESC, id DESC");
         if let Some(lim) = limit {
             let clamped = lim.clamp(1, 1000);
             clause.push_str(&format!(" LIMIT {clamped}"));
@@ -536,13 +548,8 @@ impl Store<'_> {
              ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map(params![user_id], |row| {
-            let cur_str: String = row.get("currency")?;
             let status_str: String = row.get("status")?;
-            let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-                rusqlite::Error::ToSqlConversionFailure(
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-                )
-            })?;
+            let currency = row_currency(row)?;
             let status = SaleStatus::from_stored_str(&status_str).unwrap_or(SaleStatus::Pending);
             Ok(Sale {
                 id: row.get("id")?,
@@ -607,7 +614,13 @@ impl Store<'_> {
                     base_currency, base_total_minor, tender_rate_millionths,
                     tip_minor, service_charge_minor
              FROM sales WHERE customer_id = ?1
-             ORDER BY created_at DESC LIMIT ?2 OFFSET ?3",
+             -- SALES-HISTORY-PAGE-ORDER-01: `created_at DESC` alone is not a
+             -- total order. Bulk imports and seeded tenants write many sales in
+             -- the same millisecond, and SQLite may then return the tied rows
+             -- in any physical order, so a page boundary can hand back the same
+             -- sale twice and never show another. `id DESC` is the tiebreak that
+             -- makes the order total and every page stable.
+             ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3",
         )?;
         let rows = stmt.query_map(
             params![customer_id, bounded, offset],

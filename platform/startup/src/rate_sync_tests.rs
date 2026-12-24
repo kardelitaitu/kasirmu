@@ -153,3 +153,162 @@ async fn frankfurter_response_deserialization() {
     assert!((resp.rates["JPY"] - 149.85).abs() < 0.01);
     assert_eq!(resp.rates.len(), 3);
 }
+
+// ── Cycle delay: how the daemon retunes itself each round ─────────────
+//
+// `next_cycle_delay` is where `rate_sync.enabled` and `rate_sync.interval`
+// are honoured on EVERY round, and none of its arms was exercised before
+// this block. Every arm has a failure mode that is silent in production:
+// a disabled daemon that picked the enabled branch would fetch a
+// third-party API every few minutes; an interval of "0" would hot-loop the
+// same API; an unparsable interval that fell through to a tiny Duration
+// would do the same; and a poisoned settings mutex that propagated instead
+// of recovering would stop the daemon while it still reported `running`.
+
+use kasirmu_core::settings::Settings;
+use rusqlite::Connection;
+
+fn db_with(configure: impl FnOnce(&Connection)) -> DbConnection {
+    let conn = kasirmu_core::migrations::fresh_db();
+    configure(&conn);
+    Arc::new(std::sync::Mutex::new(conn))
+}
+
+fn enabled_db(interval: Option<&str>) -> DbConnection {
+    db_with(|conn| {
+        Settings::set_rate_sync_enabled(conn, true).unwrap();
+        if let Some(value) = interval {
+            Settings::set_rate_sync_interval(conn, value).unwrap();
+        }
+    })
+}
+
+/// Poison the settings mutex the way a panic inside a `spawn_blocking` DB
+/// phase would, then hand back the connection.
+fn poisoned(db: DbConnection) -> DbConnection {
+    let poison = Arc::clone(&db);
+    std::thread::spawn(move || {
+        let _guard = poison.lock().unwrap();
+        panic!("poison the settings mutex on purpose");
+    })
+    .join()
+    .expect_err("the poisoning thread must have panicked");
+    assert!(
+        db.lock().is_err(),
+        "the mutex must actually be poisoned for this test to mean anything"
+    );
+    db
+}
+
+#[tokio::test]
+async fn disabled_cycle_delay_is_the_short_poll() {
+    let db = db_with(|_| {});
+    assert_eq!(
+        RateSyncDaemon::next_cycle_delay(&db, Duration::from_secs(9)).await,
+        DISABLED_POLL_INTERVAL
+    );
+}
+
+#[tokio::test]
+async fn enabled_cycle_delay_uses_the_configured_interval() {
+    let db = enabled_db(Some("7"));
+    assert_eq!(
+        RateSyncDaemon::next_cycle_delay(&db, Duration::from_secs(9)).await,
+        Duration::from_secs(7 * 60)
+    );
+}
+
+#[tokio::test]
+async fn enabled_cycle_delay_defaults_to_six_hours() {
+    // The accessor returns "360" when the row is absent; the daemon follows it.
+    let db = enabled_db(None);
+    assert_eq!(
+        RateSyncDaemon::next_cycle_delay(&db, Duration::from_secs(9)).await,
+        Duration::from_secs(360 * 60)
+    );
+}
+
+#[tokio::test]
+async fn zero_interval_is_clamped_to_the_five_minute_floor() {
+    // A settings row is operator input; "0" must not become a hot fetch loop.
+    let db = enabled_db(Some("0"));
+    assert_eq!(
+        RateSyncDaemon::next_cycle_delay(&db, Duration::from_secs(9)).await,
+        Duration::from_secs(MIN_SYNC_INTERVAL_MINUTES * 60)
+    );
+}
+
+#[tokio::test]
+async fn absurd_interval_is_clamped_to_one_day() {
+    let db = enabled_db(Some("100000"));
+    assert_eq!(
+        RateSyncDaemon::next_cycle_delay(&db, Duration::from_secs(9)).await,
+        Duration::from_secs(MAX_SYNC_INTERVAL_MINUTES * 60)
+    );
+}
+
+#[tokio::test]
+async fn unparsable_interval_keeps_the_constructors_interval() {
+    // "soon" parses to nothing; the daemon must keep the cadence it was built
+    // with rather than fall back to zero (which would spin).
+    let db = enabled_db(Some("soon"));
+    assert_eq!(
+        RateSyncDaemon::next_cycle_delay(&db, Duration::from_secs(42)).await,
+        Duration::from_secs(42)
+    );
+}
+
+#[tokio::test]
+async fn poisoned_settings_lock_still_yields_a_delay() {
+    // RUST-07: the settings read recovers from a poisoned mutex instead of
+    // propagating the panic, so one bad DB phase cannot stop the daemon.
+    let db = poisoned(db_with(|_| {}));
+    assert_eq!(
+        RateSyncDaemon::next_cycle_delay(&db, Duration::from_secs(9)).await,
+        DISABLED_POLL_INTERVAL
+    );
+}
+
+// ── Tick behaviour that needs no network ─────────────────────────────
+
+fn no_network_client() -> reqwest::Client {
+    reqwest::Client::new()
+}
+
+#[tokio::test]
+async fn disabled_tick_reports_the_default_base_currency_and_never_syncs() {
+    let db = db_with(|_| {});
+    let status = Arc::new(RwLock::new(RateSyncStatus::default()));
+    RateSyncDaemon::run_tick(&db, &status, &no_network_client()).await;
+
+    let s = status.read().await;
+    assert_eq!(s.base_currency, "USD");
+    assert!(
+        s.last_sync_at.is_none(),
+        "a disabled tick must not claim it synced"
+    );
+    assert_eq!(s.rates_updated, 0);
+    assert!(s.last_error.is_none());
+}
+
+#[tokio::test]
+async fn disabled_tick_reports_the_configured_base_currency() {
+    let db = db_with(|conn| {
+        Settings::set_rate_sync_base_currency(conn, "IDR").unwrap();
+    });
+    let status = Arc::new(RwLock::new(RateSyncStatus::default()));
+    RateSyncDaemon::run_tick(&db, &status, &no_network_client()).await;
+
+    assert_eq!(status.read().await.base_currency, "IDR");
+}
+
+#[tokio::test]
+async fn disabled_tick_survives_a_poisoned_settings_lock() {
+    let db = poisoned(db_with(|_| {}));
+    let status = Arc::new(RwLock::new(RateSyncStatus::default()));
+    RateSyncDaemon::run_tick(&db, &status, &no_network_client()).await;
+
+    let s = status.read().await;
+    assert_eq!(s.base_currency, "USD");
+    assert!(s.last_sync_at.is_none());
+}

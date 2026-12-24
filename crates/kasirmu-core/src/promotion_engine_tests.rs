@@ -493,7 +493,7 @@ fn stacked_percentages_compound_downward_on_the_reduced_total() {
 }
 
 /// Two half-off promotions must leave a quarter, and must never drive the total
-/// below zero -- the clamp at promotion_engine.rs:234 uses the CURRENT total, so
+/// below zero -- the clamp at promotion_engine.rs:245 uses the CURRENT total, so
 /// the second one is bounded by what is left.
 #[test]
 fn stacked_half_off_leaves_a_quarter_and_never_goes_negative() {
@@ -516,5 +516,24 @@ fn stacked_half_off_leaves_a_quarter_and_never_goes_negative() {
     assert_eq!(
         third, 0,
         "clamp(0, sale.total) must floor at zero, never discount below the payable"
+    );
+}
+
+/// PROMO-BXGY-PRICES-AT-CATALOG-01: a cashier's price override lives in
+/// `SaleLine.line_total` while `unit_price` keeps the catalogue value
+/// (`foundation/src/sales.rs:196-201`). BuyXGetY priced the reward from `unit_price`,
+/// so an overridden reward line was discounted at the price the shop did NOT charge —
+/// and with a big enough gap the discount swallowed lines the customer still owed for.
+#[test]
+fn bxgy_prices_the_reward_at_the_price_actually_charged() {
+    let p = bxgy(100, 1, "REWARD", Some("REWARD"), 1);
+    let mut overridden = line("REWARD", 1, 1000);
+    // The cashier overrode 1000 → 100 for this line.
+    overridden.line_total = money(100);
+    let s = sale(1100, vec![overridden, line("OTHER", 1, 1000)]);
+    assert_eq!(
+        compute_discount_unscoped(&p, &s, now()).unwrap(),
+        100,
+        "the free reward is worth what it was actually sold for, not the catalogue price"
     );
 }

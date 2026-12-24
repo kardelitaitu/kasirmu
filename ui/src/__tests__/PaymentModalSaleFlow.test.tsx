@@ -761,6 +761,103 @@ describe('PaymentModal — sale flow', () => {
     });
   });
 
+  it('TELLS THE CASHIER when auto-creating the table fails on the cash path', async () => {
+    // Staff hold `tables:assign` but NOT `tables:create` (rbac_presets.rs), and
+    // `create_table_scoped` refuses with PermissionDenied (tables.rs:73). When the
+    // cashier types a table number that matches no existing table, the modal tries to
+    // create it, the create rejects, the inner catch only console.warns, `match`
+    // stays null and the assignment never runs — the floor plan keeps the table
+    // AVAILABLE and the operator gets no signal at all. This is the same silent-wrong-
+    // floor-plan failure the assign-failure toast exists to prevent.
+    kdsOrderImpl();
+    const prev = invokeMock.getMockImplementation() as (c: string) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_tables_scoped') {
+        return Promise.resolve([{ id: 'tbl-1', name: 'Table 1', status: 'available' }]);
+      }
+      if (cmd === 'create_table_scoped') {
+        return Promise.reject(new Error('Permission denied: tables:create'));
+      }
+      return prev(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        tableNumber="12"
+        orderType="dine_in"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await completeWithKdsOrder();
+
+    await waitFor(() => {
+      expect(
+        invokeMock.mock.calls.some((c) => c[0] === 'create_table_scoped'),
+        'the auto-create must actually have been attempted',
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      const shown = screen.queryAllByRole('alert').map((a) => a.textContent ?? '').join(' | ');
+      expect(
+        shown,
+        'a failed table auto-create left the floor plan wrong with nothing shown',
+      ).toMatch(/table/i);
+    });
+  });
+
+  it('TELLS THE CASHIER when auto-creating the table fails on the gateway settle path too', async () => {
+    // settleGatewaySale carries its own copy of the auto-create block; prove it too.
+    const prev = invokeMock.getMockImplementation() as (c: string) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_tables_scoped') {
+        return Promise.resolve([{ id: 'tbl-1', name: 'Table 1', status: 'available' }]);
+      }
+      if (cmd === 'create_table_scoped') {
+        return Promise.reject(new Error('Permission denied: tables:create'));
+      }
+      return prev(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        tableNumber="12"
+        orderType="dine_in"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }),
+    );
+    await userEvent.click(
+      await screen.findByRole('button', { name: /qris-poll-double-confirm/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        invokeMock.mock.calls.some((c) => c[0] === 'create_table_scoped'),
+        'settleGatewaySale must have attempted the auto-create',
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      const shown = screen.queryAllByRole('alert').map((a) => a.textContent ?? '').join(' | ');
+      expect(shown, 'the gateway path reported nothing for the failed auto-create').toMatch(/table/i);
+    });
+  });
+
   it('does not offer credit when the credit settings could not be loaded', async () => {
     // ⚠️ SCOPE, measured rather than asserted: the CEILING ITSELF is safe.
     // `crates/kasirmu-core/src/db/sales_checkout.rs` re-checks it and
@@ -3088,5 +3185,123 @@ describe('PaymentModal — local payment rails gating', () => {
       restore();
       view.unmount();
     }
+  });
+});
+
+// ── Finalize failure vs. a paid QRIS Auto sale (round 126) ──────────
+//
+// `completeSaleScoped` has already taken the money: it inserts the sale
+// as `pending`, deducts stock, and records the payment. The gateway
+// provider has confirmed the charge (the QRIS Auto settlement webhook
+// arrives independently of this window — see the QRIS Auto block above).
+// `finalize_sale` is the PENDING → COMPLETED flip; `void_pending_sale`
+// is the stock-restoring cancellation of an UNPAID pending sale.
+//
+// On the QRIS Auto path, `voidOnFinalizeFailure` is `false` because a
+// failed void would restore stock for a sale the customer already paid
+// for. `settleGatewaySale` honours that flag. The direct `complete()`
+// finalize block (PaymentModal.tsx:1645-1661), which the plain Card
+// cashflow rides, did NOT: it voided unconditionally after a failed
+// finalize AND re-threw the error, and the outer catch then put the
+// modal back on the tender screen. The sale is gone, the stock is
+// back on the shelf, the payment row survives, and a second tap
+// submits the whole cart again under the same attempt id.
+describe('PaymentModal — finalize failure must not void a paid sale', () => {
+  const callsOf = (cmd: string) =>
+    invokeMock.mock.calls.filter(([c]) => c === cmd) as unknown[][];
+
+  it('leaves the pending sale intact and shows the finalize error instead of voiding it (Card)', async () => {
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'finalize_sale') {
+        return Promise.reject({ kind: 'core', subKind: 'platform', message: 'database is locked' });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(screen.getByLabelText(/Card/));
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    // The failure is surfaced, not swallowed...
+    await waitFor(() => expect(callsOf('finalize_sale')).toHaveLength(1));
+    // ...and the paid sale is NOT voided, so stock is not restored and
+    // the pending row survives for the retry/repair path.
+    expect(callsOf('void_pending_sale')).toHaveLength(0);
+  });
+});
+
+// ── An applied gift card must not follow the cashier to another tender (round 151) ──
+//
+// `GiftCardPayment`'s `onApplied` stores the card in `giftCardApplied` so the
+// post-commit redeem (PaymentModal.tsx:1236 gateway path / :1915 direct path)
+// can debit it against the sale that was just written. Nothing clears that state
+// when the cashier changes the tender method: the radio handlers call plain
+// `setMethod`, so a card staged on the Gift Card tab survives a switch to Cash
+// (or Card). Both redeem blocks key on `giftCardApplied` alone -- not on
+// `method === 'gift_card'` -- so the next sale, paid in cash, debits the
+// customer's gift card against a sale that never tendered it.
+describe('PaymentModal — a staged gift card is not redeemed on another tender', () => {
+  const callsOf = (cmd: string) =>
+    invokeMock.mock.calls.filter(([c]) => c === cmd) as unknown[][];
+
+  it('does not redeem the card against a later cash sale after switching method', async () => {
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'get_enabled_features') {
+        return Promise.resolve({ features: ['gift-cards'] });
+      }
+      if (cmd === 'get_gift_card_balance_scoped') {
+        return Promise.resolve({ balance_minor: 1000, currency: 'USD', status: 'active' });
+      }
+      if (cmd === 'redeem_gift_card_scoped') {
+        return Promise.resolve({ card: {}, transaction: {} });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Stage the card on the Gift Card tab: look it up, then apply it.
+    await userEvent.click(screen.getByLabelText(/Gift Card/));
+    await userEvent.type(document.getElementById('gift-card-payment-input') as HTMLInputElement, 'GC-1000-0000-0000');
+    await userEvent.click(screen.getByRole('button', { name: 'Check' }));
+    await screen.findByText(/Available Balance/i);
+    const applyButton = screen
+      .getAllByRole('button')
+      .find((b) => /gift-cards-payment-apply-btn|Apply/i.test(b.textContent ?? '')) as HTMLButtonElement;
+    expect(applyButton).toBeTruthy();
+    await userEvent.click(applyButton);
+
+    // Change your mind: pay the same cart in cash instead.
+    await userEvent.click(screen.getByLabelText(/Cash/));
+    await userEvent.type(screen.getByLabelText(/amount tendered/i), '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => expect(callsOf('complete_sale_scoped')).toHaveLength(1));
+    await waitFor(() => expect(callsOf('finalize_sale')).toHaveLength(1));
+
+    // The card was staged for a gift-card tender that never happened. A cash
+    // sale must not debit it.
+    expect(callsOf('redeem_gift_card_scoped')).toHaveLength(0);
   });
 });

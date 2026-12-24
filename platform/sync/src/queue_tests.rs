@@ -2065,7 +2065,7 @@ fn legacy_apply_remote_leaves_a_refused_key_absent_from_the_database() {
 ///    a settings item (queue.rs:10-12), and the server stores a pushed payload opaquely
 ///    (apps/cloud-server/src/sync_store.rs:201), so any peer inside the tenant — or the
 ///    server operator — can name the key.
-/// 2. **The reader carries a bearer secret.** crates/kasirmu-core/src/sync_auth.rs:72 sends
+/// 2. **The reader carries a bearer secret.** crates/kasirmu-core/src/sync_auth.rs:76 sends
 ///    `Authorization: Bearer <sync api key>` to whatever sync_server_url currently holds,
 ///    so planting that one name exfiltrates a credential without ever naming a credential
 ///    key. sync_enabled, pg_sync.host, pg_sync.user, pg_sync.dbname and redis.cache_ttl
@@ -2141,7 +2141,7 @@ fn remote_settings_update_applies_a_key_the_exclusion_list_misses() {
 /// author thought to name. Why each is worth a line despite that:
 ///
 /// * sync_server_url - the reader carries a bearer secret
-///   (crates/kasirmu-core/src/sync_auth.rs:72 sends Authorization: Bearer <sync api key>
+///   (crates/kasirmu-core/src/sync_auth.rs:76 sends Authorization: Bearer <sync api key>
 ///   to whatever this row says), so the plant exfiltrates a credential without
 ///   ever naming a credential key.
 /// * sync_enabled - switches the transport on or off tenant-wide. The one name in
@@ -3558,4 +3558,137 @@ fn a_remote_refund_cannot_exceed_the_units_sold() {
         queue.apply_remote_atomic_full(&store, &negative),
         Err(CoreError::Validation { field, .. }) if field == "refund_line.qty"
     ));
+}
+
+/// SYNC-PAYMENT-UNVALIDATED-01: the `payment.recorded` arm wrote the payload's
+/// `amount_minor` and `currency` straight into `payments`, while every local
+/// tender door goes through `validate_payment_splits_cover_total`
+/// (`crates/kasirmu-core/src/db/sales.rs:329`, non-negative per split) and
+/// `create_payments` takes a parsed `Currency`. The schema has no CHECK on either
+/// column (`20260813_init.sql:364-371`), and the amount is READ BACK by the shift
+/// close (`shifts.rs:476`), so a negative tender silently lowers the day's takings.
+#[test]
+fn apply_remote_atomic_payment_refuses_a_negative_amount_or_an_unparseable_currency() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    seed_sale_row(&store, "sale-pay-bad", "completed");
+
+    let negative = OfflineQueueItem::new(
+        "payment.recorded",
+        r#"{"id":"pay-neg","sale_id":"sale-pay-bad","method":"CASH","amount_minor":-1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z"}"#,
+    );
+    let err = queue
+        .apply_remote_atomic(&store, &negative)
+        .expect_err("a negative tender must be refused");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "amount_minor"),
+        "expected Validation on amount_minor, got {err:?}"
+    );
+
+    let bad_currency = OfflineQueueItem::new(
+        "payment.recorded",
+        r#"{"id":"pay-cur","sale_id":"sale-pay-bad","method":"CASH","amount_minor":1000,"currency":"","created_at":"2026-01-01T00:00:00Z"}"#,
+    );
+    let err = queue
+        .apply_remote_atomic(&store, &bad_currency)
+        .expect_err("an empty tender currency must be refused");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "currency"),
+        "expected Validation on currency, got {err:?}"
+    );
+
+    assert_eq!(
+        payments_row_count(&store),
+        0,
+        "a refused tender writes no payments row"
+    );
+}
+
+/// SYNC-REFUND-SKU-MISMATCH-01: a replicated refund credits stock for the SKU the
+/// PAYLOAD names, not the SKU the sale line actually sold. The local door compares
+/// the two and refuses the mismatch (`crates/kasirmu-core/src/db/refunds.rs:230-248`:
+/// "refund TEA's line claiming GOLD and the quantity ceiling becomes units of any
+/// product"), and the quantity ceiling in this arm keys on `sale_line_id` only, so a
+/// payload can refund COFFEE's line while crediting GOLD.
+#[test]
+fn apply_remote_atomic_refund_refuses_a_sku_that_disagrees_with_the_sale_line() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-sku-1", 1);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    // Same sale line id and qty as the seeded line, but claims another product.
+    let payload = r#"{"id":"refund-sku-1","sale_id":"sale-sku-1","total_minor":350,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"2026-01-02T00:00:00.000Z","lines":[{"id":"rl-sku-1","sale_line_id":"sl-1","sku":"GOLD","qty":1,"unit_minor":350,"line_minor":350,"currency":"USD","created_at":"2026-01-02T00:00:00.000Z"}]}"#;
+    let remote = OfflineQueueItem::new("refund_sale", payload);
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("a refund line claiming a different SKU must be refused");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "refund_line.sku"),
+        "expected Validation on refund_line.sku, got {err:?}"
+    );
+    assert_eq!(
+        refunds_row_count(&store, "refund-sku-1"),
+        0,
+        "nothing written"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund credits no stock"
+    );
+}
+
+/// SYNC-SNAPSHOT-SERDE-DEFAULTS-01 (refutation pin): `RefundLinePayload.qty`
+/// carries `#[serde(default)]`, the exact "a key omitted becomes zero" shape the
+/// sale-line fix removed (`SaleLinePayload.qty` is now required — see
+/// `a_complete_sale_line_that_omits_qty_is_refused`). For a REFUND line the
+/// default is caught downstream instead: the arm refuses any line whose qty is
+/// not positive before it writes either the refund or the stock credit. This pin
+/// makes that dependency explicit, so removing the `qty` guard cannot silently
+/// turn an omitted key into a zero-unit refund.
+#[test]
+fn a_refund_line_that_omits_qty_is_refused_not_applied_as_zero_units() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-noqty-1", 1);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    // Same payload as `refund_payload`, minus the line's `qty` key.
+    let payload = concat!(
+        "{\"id\":\"refund-noqty-1\",\"sale_id\":\"sale-noqty-1\",\"total_minor\":1000,",
+        "\"currency\":\"USD\",\"reason\":\"damaged\",\"note\":\"\",\"processed_by\":\"user-1\",",
+        "\"created_at\":\"2026-01-02T00:00:00.000Z\",\"lines\":[{\"id\":\"rl-noqty-1\",",
+        "\"sale_line_id\":\"sl-1\",\"sku\":\"COFFEE\",\"unit_minor\":350,",
+        "\"line_minor\":350,\"currency\":\"USD\",",
+        "\"created_at\":\"2026-01-02T00:00:00.000Z\"}]}"
+    )
+    .to_owned();
+    let remote = OfflineQueueItem::new("refund_sale", payload);
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("a refund line without qty must be refused");
+    assert!(
+        err.to_string().contains("non-positive qty"),
+        "the refusal must name the zero qty, got: {err}"
+    );
+    assert_eq!(
+        refunds_row_count(&store, "refund-noqty-1"),
+        0,
+        "no refund row may be written for a refused payload"
+    );
+    let lines: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM refund_lines WHERE refund_id = 'refund-noqty-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(lines, 0, "and no refund line may be written");
 }

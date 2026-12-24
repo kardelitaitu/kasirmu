@@ -272,12 +272,12 @@ vi.mock('@/api/reports', () => ({
 }));
 
 const mockGetStaffAnalyticsScoped = vi.fn(() => Promise.resolve([
-  { user_id: 'u1', display_name: 'Arya', shift_count: 10, closed_shift_count: 8, shift_sales_minor: 200000, sale_count: 40, sale_total_minor: 600000 },
-  { user_id: 'u2', display_name: 'Budi', shift_count: 9, closed_shift_count: 7, shift_sales_minor: 180000, sale_count: 35, sale_total_minor: 520000 },
-  { user_id: 'u3', display_name: 'Citra', shift_count: 8, closed_shift_count: 7, shift_sales_minor: 150000, sale_count: 30, sale_total_minor: 450000 },
-  { user_id: 'u4', display_name: 'Dewi', shift_count: 7, closed_shift_count: 5, shift_sales_minor: 120000, sale_count: 22, sale_total_minor: 340000 },
-  { user_id: 'u5', display_name: 'Eka', shift_count: 6, closed_shift_count: 4, shift_sales_minor: 90000, sale_count: 18, sale_total_minor: 260000 },
-  { user_id: 'u6', display_name: 'Fajar', shift_count: 5, closed_shift_count: 3, shift_sales_minor: 70000, sale_count: 14, sale_total_minor: 200000 },
+  { user_id: 'u1', display_name: 'Arya', shift_count: 10, closed_shift_count: 8, shift_sales_minor: 200000, sale_count: 40, sale_totals_by_currency: [{ currency: 'USD', sale_count: 40, sale_total_minor: 600000 }] },
+  { user_id: 'u2', display_name: 'Budi', shift_count: 9, closed_shift_count: 7, shift_sales_minor: 180000, sale_count: 35, sale_totals_by_currency: [{ currency: 'USD', sale_count: 35, sale_total_minor: 520000 }] },
+  { user_id: 'u3', display_name: 'Citra', shift_count: 8, closed_shift_count: 7, shift_sales_minor: 150000, sale_count: 30, sale_totals_by_currency: [{ currency: 'USD', sale_count: 30, sale_total_minor: 450000 }] },
+  { user_id: 'u4', display_name: 'Dewi', shift_count: 7, closed_shift_count: 5, shift_sales_minor: 120000, sale_count: 22, sale_totals_by_currency: [{ currency: 'USD', sale_count: 22, sale_total_minor: 340000 }] },
+  { user_id: 'u5', display_name: 'Eka', shift_count: 6, closed_shift_count: 4, shift_sales_minor: 90000, sale_count: 18, sale_totals_by_currency: [{ currency: 'USD', sale_count: 18, sale_total_minor: 260000 }] },
+  { user_id: 'u6', display_name: 'Fajar', shift_count: 5, closed_shift_count: 3, shift_sales_minor: 70000, sale_count: 14, sale_totals_by_currency: [{ currency: 'USD', sale_count: 14, sale_total_minor: 200000 }] },
 ]));
 
 vi.mock('@/api/analytics', () => ({
@@ -1122,14 +1122,15 @@ describe('AnalyticsScreen layout shell', () => {
     const [filename, columns, rows] = vi.mocked(downloadCsv).mock.calls[0]!;
     expect(filename).toContain('staff-performance-');
     expect(columns.map((c) => c.key)).toEqual([
-      'display_name', 'shift_count', 'closed_shift_count', 'sale_count', 'sale_total', 'shift_sales',
+      'display_name', 'currency', 'shift_count', 'closed_shift_count', 'sale_count', 'sale_total', 'shift_sales',
     ]);
     expect(columns.map((c) => c.label)).toEqual([
-      'Name', 'Shifts', 'Closed shifts', 'Orders', 'Total sales', 'Shift sales',
+      'Name', 'Currency', 'Shifts', 'Closed shifts', 'Orders', 'Total sales', 'Shift sales',
     ]);
     // Top-ranked staff row: Arya (600000 minor = $6,000.00), ranked by sales.
     expect(rows[0]).toMatchObject({
       display_name: 'Arya',
+      currency: 'USD',
       shift_count: '10',
       closed_shift_count: '8',
       sale_count: '40',

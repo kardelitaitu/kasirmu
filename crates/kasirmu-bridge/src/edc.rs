@@ -307,7 +307,19 @@ async fn resolve_terminal(
 }
 
 /// Parse a minor-units amount and currency from the front-end.
+///
+/// The amount must be POSITIVE (EDC-AMOUNT-SIGN-01): which direction a card
+/// transaction runs is decided by the function — [`edc_sale`] charges,
+/// [`edc_refund`] returns — never by the sign of the number. A negative sale
+/// used to reach the terminal as a charge request with a negative amount, which
+/// some terminals execute as a refund and others reject mid-flow; a zero-amount
+/// card transaction is meaningless either way.
 fn parse_amount(amount_minor: i64, currency: &str) -> Result<foundation::Money, BridgeError> {
+    if amount_minor <= 0 {
+        return Err(BridgeError::Invalid(format!(
+            "card amount must be positive, got {amount_minor}"
+        )));
+    }
     let parsed = currency
         .parse::<foundation::Currency>()
         .map_err(|_| BridgeError::Invalid(format!("invalid currency code: {currency}")))?;
@@ -356,7 +368,7 @@ pub async fn edc_terminal_status_scoped(
 /// # Errors
 ///
 /// Returns [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`],
-/// [`BridgeError::Invalid`] for a bad currency, [`BridgeError::Hardware`]
+/// [`BridgeError::Invalid`] for a bad currency or a non-positive amount, [`BridgeError::Hardware`]
 /// when no matching terminal is registered and propagated terminal errors.
 pub async fn edc_sale(
     ctx: &BridgeCtx<'_>,
@@ -429,7 +441,7 @@ pub async fn edc_inquiry(
 /// # Errors
 ///
 /// Returns [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`],
-/// [`BridgeError::Invalid`] for a bad currency, [`BridgeError::Hardware`]
+/// [`BridgeError::Invalid`] for a bad currency or a non-positive amount, [`BridgeError::Hardware`]
 /// when no matching terminal is registered and propagated terminal errors.
 pub async fn edc_refund(
     ctx: &BridgeCtx<'_>,

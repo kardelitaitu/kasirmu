@@ -8,12 +8,19 @@ vi.mock('@/api/sales', () => ({
   processRefundScoped: vi.fn(),
 }));
 
+// ── Auth mock ────────────────────────────────────────────────────
+const { mockUseAuth } = vi.hoisted(() => ({
+  mockUseAuth: vi.fn(),
+}));
+
 // Mock AuthContext.
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({
-    session: { user_id: 'user-1', display_name: 'Cashier', role_name: 'cashier' },
-  }),
+  useAuth: () => mockUseAuth(),
 }));
+
+mockUseAuth.mockReturnValue({
+  session: { user_id: 'user-1', display_name: 'Cashier', role_name: 'cashier' },
+});
 
 import RefundModal from '@/features/sales/RefundModal';
 import { processRefundScoped } from '@/api/sales';
@@ -464,5 +471,71 @@ describe('RefundModal', () => {
     const panel = screen.getByRole('dialog').querySelector('.refund-modal')!;
     fireEvent.click(panel);
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('refund modal — cumulative ceiling', () => {
+  it('disables a line whose units have all been refunded already', () => {
+    // REFUND-MODAL-NO-CUMULATIVE-CAP-01: the checkbox used to be capped at the
+    // SOLD quantity, so a partly refunded line still offered its full quantity.
+    renderWithFluentSync(
+      <RefundModal
+        {...defaultProps}
+        sale={{ ...mockSale, refundedQtyByLine: { 'line-1': 2 } }}
+      />,
+      salesFtl,
+      refundFtl,
+    );
+
+    const first = screen.getAllByRole('checkbox')[0] as HTMLInputElement;
+    expect(first.disabled).toBe(true);
+  });
+
+  it('caps the selection at what is still refundable', () => {
+    renderWithFluentSync(
+      <RefundModal
+        {...defaultProps}
+        sale={{ ...mockSale, refundedQtyByLine: { 'line-1': 1 } }}
+      />,
+      salesFtl,
+      refundFtl,
+    );
+
+    // line-1 sold 2, 1 already back → toggling selects 1 and `+` is at its cap.
+    clickCheckbox(0);
+    const increase = screen.getByRole('button', { name: /increase refund quantity/i });
+    expect((increase as HTMLButtonElement).disabled).toBe(true);
+    // The line's share of the refund follows the selectable quantity: half of 7000.
+    expect(screen.getAllByText(/3[.,]?500/).length).toBeGreaterThan(0);
+  });
+
+  it('keeps the submit path live after a click that arrived before the session was ready', async () => {
+    // The submit button is enabled regardless of session state, and handleRefund
+    // returns early when `!session`. That early return used to leave the re-entry
+    // ref set, so every later click -- after the session arrived and the cashier
+    // selected lines and typed a reason -- silently no-op'd for the life of the mount.
+    mockUseAuth.mockReturnValue({ session: null });
+    renderWithFluentSync(<RefundModal {...defaultProps} />, salesFtl, refundFtl);
+    clickCheckbox(0);
+    fillReason('Damaged item');
+    clickSubmitRefund();
+    expect(mockProcessRefund).not.toHaveBeenCalled();
+
+    // Session becomes available; force a re-render the way the provider would.
+    mockUseAuth.mockReturnValue({
+      session: { user_id: 'user-1', display_name: 'Cashier', role_name: 'cashier' },
+    });
+    mockProcessRefund.mockResolvedValue({
+      refundId: 'refund-1',
+      totalMinor: 7000,
+      currency: 'IDR',
+    });
+    clickCheckbox(0); // unselect
+    clickCheckbox(0); // re-select -> state change re-renders with the ready session
+    clickSubmitRefund();
+
+    await waitFor(() => {
+      expect(mockProcessRefund).toHaveBeenCalledTimes(1);
+    });
   });
 });

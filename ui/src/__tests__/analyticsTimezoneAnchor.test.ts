@@ -56,11 +56,22 @@ describe('analytics timezone anchor (R36-01)', () => {
     expect(isoToday('-03:30')).toBe(shiftedToday(-(3 * 3_600_000 + 30 * 60_000)));
   });
 
-  it('does not invent an offset for an IANA name it cannot parse', () => {
-    // Documents the deliberate limitation in storeOffsetMs: IANA zones are NOT
-    // resolved client-side, so an unparseable value behaves like UTC rather
-    // than silently applying a possibly-different DST rule.
-    expect(isoToday('Asia/Jakarta')).toBe(utcToday());
+  it('resolves the ADR #48 presets the write contract admits', () => {
+    // PRESET-OFFSET-UNRESOLVED-01: the regional card can only write these three
+    // names and the backend resolves them (`parse_utc_offset` ->
+    // `offset_for_zone`), so a preset store day is NOT the UTC day for seven to
+    // nine hours a day. These zones keep one offset all year, which is what
+    // makes the client-side resolution safe.
+    expect(isoToday('Asia/Jakarta')).toBe(shiftedToday(7 * 3_600_000));
+    expect(isoToday('Asia/Makassar')).toBe(shiftedToday(8 * 3_600_000));
+    expect(isoToday('Asia/Jayapura')).toBe(shiftedToday(9 * 3_600_000));
+  });
+
+  it('does not invent an offset for an IANA name outside the presets', () => {
+    // The limitation is narrower, not gone: a DST-bearing zone is not resolved
+    // client-side (a wrong DST guess would silently move a day boundary), and
+    // core refuses to store one anyway, so this is the documented floor.
+    expect(isoToday('Europe/Amsterdam')).toBe(utcToday());
   });
 
   it('is stable across repeated calls within a run', () => {

@@ -128,7 +128,7 @@ pub struct SeedDemoArgs {
     /// Seed both retail and restaurant data.
     #[arg(long)]
     pub all: bool,
-    /// Number of days of history to generate (default: 90).
+    /// Number of days of history to generate (default: 90; 1..=3650).
     #[arg(long, default_value = "90")]
     pub days: u32,
 }
@@ -146,10 +146,20 @@ pub struct CredentialDeltasArgs {
 pub struct StockVarianceArgs {
     /// Only report pairs whose absolute difference is at least this many units.
     /// 0 also reports consistent pairs (difference 0).
-    #[arg(long, default_value = "1")]
+    ///
+    /// `allow_negative_numbers` is required: without it a negative value such
+    /// as `--min-difference -1` was rejected by clap at exit 2 as an
+    /// unexpected argument, so the field-named validation refusal
+    /// (`min_abs_difference must be >= 0`) was only reachable in the
+    /// `--min-difference=-1` form (CLI-NEGATIVE-NUMERIC-ARG-01).
+    #[arg(long, default_value = "1", allow_negative_numbers = true)]
     pub min_difference: i64,
     /// Maximum rows to return. The report's hard ceiling is 1000.
-    #[arg(long, default_value = "100")]
+    ///
+    /// `allow_negative_numbers` is required for the same reason as
+    /// `min_difference`: `--limit -1` must reach the validation refusal
+    /// naming the field, not clap's unexpected-argument error.
+    #[arg(long, default_value = "100", allow_negative_numbers = true)]
     pub limit: i64,
 }
 
@@ -165,7 +175,8 @@ pub struct RekeyArgs {
 /// Arguments for `init-db` — which feature preset to seed the database with.
 #[derive(Debug, Args)]
 pub struct InitDbArgs {
-    /// Feature preset to apply (simple-retail, restaurant, full-store, custom).
+    /// Feature preset to apply (simple-retail, restaurant, full-store, cafe, franchise, custom).
+    /// An unknown value is refused before anything is written.
     #[arg(long, default_value = "simple-retail")]
     pub preset: String,
 }
@@ -195,10 +206,18 @@ pub enum ProductAction {
         /// Display name.
         name: String,
         /// Price in minor units (e.g. 350 for $3.50).
+        ///
+        /// `allow_negative_numbers` lets `-5` reach the field validation and
+        /// produce the field-named `price must be >= 0` refusal instead of
+        /// clap's "unexpected argument '-5'" exit 2 (CLI-NEGATIVE-NUMERIC-ARG-01).
+        #[arg(allow_negative_numbers = true)]
         price: i64,
-        /// ISO-4217 currency code (default: USD).
-        #[arg(long, default_value = "USD")]
-        currency: String,
+        /// ISO-4217 currency code (omitted: the store's currency.default,
+        /// falling back to USD when that setting is unset). An omitted flag
+        /// no longer pins every product to USD in an IDR/KWD store
+        /// (CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01).
+        #[arg(long)]
+        currency: Option<String>,
         /// Category id to assign (omitted: uncategorised).
         #[arg(long)]
         category_id: Option<String>,
@@ -217,6 +236,7 @@ pub enum ProductAction {
         /// New display name.
         name: String,
         /// New price in minor units.
+        #[arg(allow_negative_numbers = true)]
         price: i64,
         /// ISO-4217 currency code (default: the product's current currency).
         /// Omitted means "leave alone" — a default of USD here re-denominated
@@ -318,7 +338,11 @@ pub struct SaleArgs {
 #[derive(Debug, Subcommand)]
 pub enum SaleAction {
     /// List all sales (most recent first).
-    List,
+    List {
+        /// Output format (default: text, or "json").
+        #[arg(long, default_value = "text")]
+        format: String,
+    },
     /// Show a sale by id.
     Get {
         /// Sale UUID.

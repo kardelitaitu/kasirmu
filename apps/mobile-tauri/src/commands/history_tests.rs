@@ -58,6 +58,7 @@ fn sale_detail_carries_the_estimate_stamp_when_claimed() {
         discount_label: None,
         tip_minor: 0,
         service_charge_minor: 0,
+        refunded_qty_by_line: std::collections::BTreeMap::new(),
     };
     let json = serde_json::to_value(&detail).unwrap();
     assert_eq!(
@@ -88,6 +89,7 @@ fn sale_detail_serializes_null_when_unstamped() {
         discount_label: None,
         tip_minor: 0,
         service_charge_minor: 0,
+        refunded_qty_by_line: std::collections::BTreeMap::new(),
     };
     let json = serde_json::to_value(&detail).unwrap();
     assert!(
@@ -156,6 +158,7 @@ fn sale_detail_debug() {
         discount_label: None,
         tip_minor: 0,
         service_charge_minor: 0,
+        refunded_qty_by_line: std::collections::BTreeMap::new(),
     };
     let d = format!("{detail:?}");
     assert!(d.contains("sd1"));
@@ -184,6 +187,7 @@ fn sale_detail_serialize() {
         discount_label: None,
         tip_minor: 0,
         service_charge_minor: 0,
+        refunded_qty_by_line: std::collections::BTreeMap::new(),
     };
     let json = serde_json::to_value(&detail).unwrap();
     assert_eq!(json["id"], "sd2");
@@ -729,8 +733,10 @@ async fn known_hazard_daily_totals_count_voided_sales_as_revenue() {
 /// structurally blind, in whichever door runs it. The second blindness is
 /// `tz_modifier` (crates/kasirmu-core/src/db/reports/datetime.rs:138 to :156), which
 /// reads the offset from the `locations` table of whichever database it is
-/// handed and falls back to `+00:00` for anything unparseable, IANA names
-/// included — so a misconfigured store makes the halves AGREE and turns this
+/// handed and falls back to `+00:00` for anything unparseable — a name neither
+/// an `±HH:MM` offset nor a zone `crate::timezone` knows, which excludes the
+/// three Indonesian launch zones — so a misconfigured store makes the halves
+/// AGREE and turns this
 /// pin green having measured nothing. The anti-vacuity block below is what
 /// stops that.
 #[tokio::test]

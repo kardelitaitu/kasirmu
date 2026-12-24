@@ -1307,3 +1307,42 @@ fn a_failed_reversal_leaves_no_token_and_does_not_poison_the_retry() {
     tx.commit().unwrap();
     assert!(replay.is_none(), "an exact replay must not deduct twice");
 }
+
+/// Both settle a captured pending sale; only the checkout door logged
+/// `sale.completed`. A finalize that stays silent makes the audit trail depend
+/// on which door happened to settle the sale.
+#[test]
+fn finalize_sale_records_sale_completed_once() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_pending_sale(&conn, "sale-1", Some("cust-1"), 700, None);
+    let s = store(&conn);
+
+    s.finalize_sale("sale-1").unwrap();
+    let (details, count): (String, i64) = conn
+        .query_row(
+            "SELECT details,
+                    (SELECT COUNT(*) FROM audit_log
+                      WHERE action = 'sale.completed' AND target_id = 'sale-1')
+             FROM audit_log
+             WHERE action = 'sale.completed' AND target_id = 'sale-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("finalizing a pending sale must leave a sale.completed row");
+    assert_eq!(count, 1);
+    assert!(details.contains("\"path\":\"finalize\""), "got {details}");
+    assert!(details.contains("\"total_minor\":700"), "got {details}");
+
+    // Idempotent: a second finalize changes nothing and must not add a row.
+    s.finalize_sale("sale-1").unwrap();
+    let after: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log
+             WHERE action = 'sale.completed' AND target_id = 'sale-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(after, 1, "a retry must not duplicate the audit row");
+}

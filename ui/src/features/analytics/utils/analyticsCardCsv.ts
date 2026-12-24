@@ -26,6 +26,9 @@ import { PAYMENT_NAMES } from '../cards/shared/constants';
 function staffCsvColumns(getString: (id: string) => string) {
   return [
     { key: 'display_name', label: getString('analytics-export-col-name') },
+    // ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01: one row per (staff, currency), so
+    // the amount columns need the code that denominates them.
+    { key: 'currency', label: getString('analytics-export-col-currency') },
     { key: 'shift_count', label: getString('analytics-export-col-shifts') },
     { key: 'closed_shift_count', label: getString('analytics-export-col-closed') },
     { key: 'sale_count', label: getString('analytics-export-col-orders') },
@@ -44,20 +47,41 @@ export function exportStaffCsv(
   getString: (id: string) => string,
   rankBy: 'sales' | 'covers' = 'sales',
 ) {
+  // Staff-level order is unchanged (sales or covers); the flattened rows then
+  // break ties by currency code.
+  const staffTotal = (r: StaffAnalyticsRow) =>
+    r.sale_totals_by_currency.reduce((s, t) => s + t.sale_total_minor, 0);
   const ranked = [...staff].sort((a, b) =>
-    rankBy === 'covers' ? b.sale_count - a.sale_count : b.sale_total_minor - a.sale_total_minor,
+    rankBy === 'covers' ? b.sale_count - a.sale_count : staffTotal(b) - staffTotal(a),
   );
   downloadCsv(
     `${cardKey}-${from}-to-${to}.csv`,
     staffCsvColumns(getString),
-    ranked.map((r) => ({
-      display_name: r.display_name,
-      shift_count: String(r.shift_count),
-      closed_shift_count: String(r.closed_shift_count),
-      sale_count: String(r.sale_count),
-      sale_total: fmt(r.sale_total_minor),
-      shift_sales: fmt(r.shift_sales_minor),
-    })),
+    ranked.flatMap((r) => {
+      const totals = [...r.sale_totals_by_currency].sort((a, b) => a.currency.localeCompare(b.currency));
+      // A staff member with no completed sale still gets one row (blank
+      // currency, zero amount) instead of disappearing from the export.
+      if (totals.length === 0) {
+        return [{
+          display_name: r.display_name,
+          currency: '',
+          shift_count: String(r.shift_count),
+          closed_shift_count: String(r.closed_shift_count),
+          sale_count: String(r.sale_count),
+          sale_total: fmt(0),
+          shift_sales: fmt(r.shift_sales_minor),
+        }];
+      }
+      return totals.map((t) => ({
+        display_name: r.display_name,
+        currency: t.currency,
+        shift_count: String(r.shift_count),
+        closed_shift_count: String(r.closed_shift_count),
+        sale_count: String(r.sale_count),
+        sale_total: fmt(t.sale_total_minor),
+        shift_sales: fmt(r.shift_sales_minor),
+      }));
+    }),
   );
 }
 

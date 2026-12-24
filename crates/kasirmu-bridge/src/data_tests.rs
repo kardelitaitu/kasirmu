@@ -3126,3 +3126,221 @@ async fn import_data_names_the_missing_role_when_no_fallback_is_seeded() {
         .expect("count users");
     assert_eq!(count, 0, "the refused import must roll back completely");
 }
+
+/// BRIDGE-EXPORT-SALES-LINES-01 (round 115): the desktop export must carry the
+/// sale LINES, not only its header. `Store::list_sales` returns headers whose
+/// `lines` is empty by design (its row mapper leaves the children out), and this
+/// lane serialised that list straight into the package — so a desktop-built
+/// `.kasirpkg` shipped every sale with `lines: []` while `line_count` still
+/// claimed N. The CLI lane fixed the same shape in CLI-EXPORT-SALES-LINES-01;
+/// this is the bridge half. The assertion is on the DECRYPTED PACKAGE, i.e. what
+/// a restore actually receives, not on an intermediate list.
+#[tokio::test]
+async fn export_carries_each_sales_lines_not_only_its_header() {
+    use crate::testing::TestBridge;
+    use kasirmu_core::{Cart, CartLine, Money, Sale, Sku};
+
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.lock_global().await;
+        let store = Store::new(&conn);
+        let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+        let mut cart = Cart::new(usd);
+        cart.add_line(CartLine::new(
+            Sku::new("COFFEE"),
+            2,
+            Money {
+                minor_units: 150,
+                currency: usd,
+            },
+        ))
+        .unwrap();
+        let sale = Sale::from_cart(&cart).unwrap();
+        store.create_sale(&sale).unwrap();
+    }
+
+    let out = std::env::temp_dir().join(format!(
+        "bridge-export-sales-lines-{}.kasirpkg",
+        uuid::Uuid::now_v7()
+    ));
+    let args = ExportDataArgs {
+        types: vec!["sales".to_owned()],
+        password: "pw".to_owned(),
+        output_path: out.to_string_lossy().into_owned(),
+        date_from: None,
+        date_to: None,
+    };
+    export_data_direct(&ctx, args)
+        .await
+        .expect("the export must succeed");
+
+    let bytes = std::fs::read(&out).expect("the package is written");
+    let (_header, payload) =
+        kasirmu_core::kasirpkg::import_kasirpkg(&bytes, "pw").expect("the package decrypts");
+    let _ = std::fs::remove_file(&out);
+
+    let sales = payload.sales.expect("the sales arm is present");
+    assert_eq!(sales.len(), 1, "one sale exported");
+    let lines = sales[0]["lines"]
+        .as_array()
+        .expect("the exported sale must carry a lines array");
+    assert_eq!(
+        lines.len(),
+        1,
+        "the sale's line detail must travel with the header, got {} line(s) for a 1-line sale",
+        lines.len()
+    );
+    assert_eq!(lines[0]["qty"], 2, "the line keeps its quantity");
+}
+
+/// BRIDGE-IMPORT-SALE-FK-01 (round 116): a sale line's `tax_rate_id` and a
+/// sale's `customer_id` are real foreign keys, and neither row is a guaranteed
+/// arm of a package. Before this reconciliation the desktop import wrote them
+/// verbatim and died on `FOREIGN KEY constraint failed`, rolling back the whole
+/// package -- the CLI lane stopped the same failure in 2026-12-22 and recorded
+/// the desktop half as a follow-up. The import must SUCCEED, null the unknown
+/// references, and keep the sale's money.
+#[tokio::test]
+async fn import_nulls_a_sale_customer_and_line_tax_rate_the_store_lacks() {
+    use crate::testing::TestBridge;
+    use kasirmu_core::kasirpkg::{KasirpkgPayload, export_kasirpkg};
+    use kasirmu_core::{Currency, Money, Sale, SaleLine};
+
+    let usd: Currency = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = Sale {
+        id: "sale-dangling-fks".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        line_count: 1,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(100),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![SaleLine {
+            id: "line-fk".to_owned(),
+            sale_id: "sale-dangling-fks".to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 1,
+            unit_price: money(100),
+            line_total: money(100),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: Some("missing-tax-rate".to_owned()),
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: Some("missing-customer".to_owned()),
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bytes = export_kasirpkg(
+        "pw",
+        "Store",
+        "0.0.1",
+        vec!["sales".to_owned()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("the package encrypts");
+    let path = std::env::temp_dir().join(format!(
+        "bridge-import-sale-fk-{}.kasirpkg",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::write(&path, &bytes).unwrap();
+
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+    let result = import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".to_owned(),
+        },
+    )
+    .await
+    .expect("an unknown sale FK must not abort the import");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(result.sales_imported, 1, "the sale itself still imports");
+
+    let conn = ctx.lock_global().await;
+    let customer: Option<String> = conn
+        .query_row(
+            "SELECT customer_id FROM sales WHERE id = 'sale-dangling-fks'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("the sale row survived");
+    assert_eq!(
+        customer, None,
+        "the unknown customer reference must be nulled, not imported"
+    );
+    let tax_rate: Option<String> = conn
+        .query_row(
+            "SELECT tax_rate_id FROM sale_lines WHERE id = 'line-fk'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("the line row survived");
+    assert_eq!(
+        tax_rate, None,
+        "the unknown tax_rate reference must be nulled, not imported"
+    );
+    let total: i64 = conn
+        .query_row(
+            "SELECT total_minor FROM sales WHERE id = 'sale-dangling-fks'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(total, 100, "the sale's money is untouched");
+}
+
+/// IMPORT-MONEY-SIGN-01: a package is a file a human can edit, and the products
+/// arm writes the price and the cost RAW. Every other product door refuses a
+/// negative price (`products_crud.rs:382-387`) and a negative cost (`COST-SIGN-01`,
+/// `:400-405`). The cost is what margin reporting reads when a sale line carries no
+/// snapshot, so a package carrying `cost_minor: -100000` makes every unit sold look
+/// fantastically profitable — permanently, because the row is imported.
+#[test]
+fn an_import_refuses_a_negative_price_or_cost() {
+    assert!(check_imported_product_money("SKU-OK", 100, 50).is_ok());
+    let price = check_imported_product_money("SKU-NEG-PRICE", -1, 50)
+        .expect_err("a negative price must be refused");
+    assert!(
+        price.to_string().contains("negative price"),
+        "the refusal must name the price, got: {price}"
+    );
+    let cost = check_imported_product_money("SKU-NEG-COST", 100, -1)
+        .expect_err("a negative cost must be refused");
+    assert!(
+        cost.to_string().contains("negative cost"),
+        "the refusal must name the cost, got: {cost}"
+    );
+}

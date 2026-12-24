@@ -4,7 +4,11 @@
 //! directly, and `CurrencyDto` now comes from [`modules_currency::commands`].
 //!
 //! What the shell registers is `currency_info`, `get_default_currency`,
-//! `set_default_currency` and the session-scoped pair for each. The unscoped
+//! the session-scoped pair for each, and `currency_info_scoped`. The unscoped
+//! `set_default_currency` was retired on 2026-12-24
+//! (`CURRENCY-DOORS-WITHOUT-A-SESSION-01`): it took no session and checked no
+//! permission while its `_scoped` twin requires `SETTINGS_EDIT`, and nothing
+//! pre-session ever called the write. The unscoped
 //! `list_currencies` this paragraph used to name was retired on 2026-09-16 (T19): it was
 //! registered in neither shell, unnamed by UI code and uncalled by any Rust here, so the
 //! only reader left with that name is the dev-mock alias that seeds `list_currencies_scoped`.
@@ -55,18 +59,6 @@ pub async fn list_currencies_scoped(
 pub async fn get_default_currency(state: State<'_, AppState>) -> Result<Option<String>, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::currency::get_default_currency(&ctx)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-/// Set default currency.
-pub async fn set_default_currency(
-    args: SetDefaultCurrencyArgs,
-    state: State<'_, AppState>,
-) -> Result<(), AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::currency::set_default_currency(&ctx, &args.code)
         .await
         .map_err(Into::into)
 }

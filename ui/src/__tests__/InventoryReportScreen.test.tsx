@@ -293,6 +293,84 @@ describe('InventoryReportScreen', () => {
     });
   });
 
+  // A re-read must NOT replace the whole screen with the loading skeleton: the
+  // threshold input the operator is typing into would unmount, losing focus
+  // after the first keystroke and making the "10" → "1" → "10" path impossible.
+  it('keeps the threshold control mounted while a re-read is in flight', async () => {
+    mockGetLowStockAlerts.mockResolvedValue([]);
+    renderScreen();
+    await waitFor(() => {
+      expect(screen.getByLabelText('Low stock threshold')).toBeTruthy();
+    });
+
+    // Next read never settles: the screen is now in an in-flight re-read.
+    mockGetLowStockAlerts.mockImplementation(() => new Promise(() => {}));
+    fireEvent.change(screen.getByLabelText('Low stock threshold'), {
+      target: { value: '5' },
+    });
+
+    await waitFor(() => {
+      expect(mockGetLowStockAlerts).toHaveBeenCalledWith(5, HARNESS_SESSION_TOKEN);
+    });
+    expect(screen.getByLabelText('Low stock threshold')).toBeTruthy();
+    expect(document.querySelector('.inventory-report-loading-skeleton')).toBeNull();
+  });
+
+  // A slow read for an OLDER threshold settling after a newer one must not
+  // repaint the rows — it describes a filter the operator has moved past.
+  it('ignores a slow response for an earlier threshold after a newer one landed', async () => {
+    let resolveFirst: ((v: unknown[]) => void) | undefined;
+    let resolveSecond: ((v: unknown[]) => void) | undefined;
+    mockGetLowStockAlerts.mockReset();
+    mockGetLowStockAlerts.mockImplementation((threshold: number) => {
+      if (threshold === 10) {
+        return new Promise((res) => { resolveFirst = res; });
+      }
+      return new Promise((res) => { resolveSecond = res; });
+    });
+
+    renderScreen();
+    await waitFor(() => {
+      expect(mockGetLowStockAlerts).toHaveBeenCalledWith(10, HARNESS_SESSION_TOKEN);
+    });
+    // The FIRST read must settle to reveal the threshold input at all: the
+    // screen currently replaces its own controls with the skeleton while loading.
+    resolveFirst?.([buildSampleAlert({ product_id: 'p-old', sku: 'OLD-1', name: 'Stale Row' })]);
+    const input = await waitFor(() =>
+      screen.getByLabelText('Low stock threshold') as HTMLInputElement,
+    );
+
+    // Second read starts for the new threshold.
+    fireEvent.change(input, { target: { value: '5' } });
+    await waitFor(() => {
+      expect(mockGetLowStockAlerts).toHaveBeenCalledWith(5, HARNESS_SESSION_TOKEN);
+    });
+    resolveSecond?.([buildSampleAlert({ product_id: 'p-new', sku: 'NEW-1', name: 'Fresh Row' })]);
+    await waitFor(() => {
+      expect(screen.getByText('Fresh Row')).toBeTruthy();
+    });
+
+    // Simulate an in-flight first request whose response lands LATE: trigger a
+    // third read (back to 10) and settle the OLD 10-response after the 5-response.
+    let resolveThird: ((v: unknown[]) => void) | undefined;
+    mockGetLowStockAlerts.mockImplementation((threshold: number) => {
+      if (threshold === 10) return new Promise((res) => { resolveThird = res; });
+      return new Promise((res) => { resolveSecond = res; });
+    });
+    fireEvent.change(screen.getByLabelText('Low stock threshold'), { target: { value: '10' } });
+    await waitFor(() => {
+      expect(mockGetLowStockAlerts).toHaveBeenCalledWith(10, HARNESS_SESSION_TOKEN);
+    });
+    // A stale response for the 5-threshold (the one the operator already left)
+    // must not replace the pending 10 read's rows once it settles.
+    resolveSecond?.([buildSampleAlert({ product_id: 'p-5', sku: 'OLD-5', name: 'Old Five Row' })]);
+    resolveThird?.([buildSampleAlert({ product_id: 'p-10', sku: 'NEW-10', name: 'Fresh Ten Row' })]);
+    await waitFor(() => {
+      expect(screen.getByText('Fresh Ten Row')).toBeTruthy();
+    });
+    expect(screen.queryByText('Old Five Row')).toBeNull();
+  });
+
   // ── Print & CSV ────────────────────────────────────────────────────
   it('renders Print button and calls printSalesReceipt on click', async () => {
     mockGetLowStockAlerts.mockResolvedValue([buildSampleAlert()]);

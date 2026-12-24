@@ -273,6 +273,19 @@ export default function StockTransfersScreen() {
 
   const handleReceive = useCallback(async () => {
     if (!receiveTransferId || !sessionToken) return;
+    // ST-03: received quantities are whole units — reject fractional input
+    // instead of silently truncating it via parseInt.
+    //
+    // Validate BEFORE latching: the ref is released only in the `finally` of the
+    // real write, so an early return taken while it was already true left it set
+    // forever and made every later Confirm Receipt a silent no-op.
+    for (const qtyStr of Object.values(receiveLines)) {
+      const qty = Number(qtyStr);
+      if (!Number.isInteger(qty) || qty < 0) {
+        setReceiveError(l10n.getString('stock-transfers-error-qty-integer'));
+        return;
+      }
+    }
     // Re-entry guard. The "Confirm receipt" button is NOT disabled while the save is
     // in flight (it shows a loading spinner but stays clickable), so two taps inside one
     // tick both pass `receiveSaving === false`. The backend DOES refuse the replay
@@ -281,15 +294,6 @@ export default function StockTransfersScreen() {
     // "stock-transfers-error-receive" for a receipt that actually succeeded.
     if (receiveSavingRef.current) return;
     receiveSavingRef.current = true;
-    // ST-03: received quantities are whole units — reject fractional input
-    // instead of silently truncating it via parseInt.
-    for (const qtyStr of Object.values(receiveLines)) {
-      const qty = Number(qtyStr);
-      if (!Number.isInteger(qty) || qty < 0) {
-        setReceiveError(l10n.getString('stock-transfers-error-qty-integer'));
-        return;
-      }
-    }
     setReceiveSaving(true);
     try {
       const receivedLines: ReceivedLineInput[] = Object.entries(receiveLines).map(

@@ -45,8 +45,9 @@ export function bucketForOffset(offset: number): string | null {
  * further west filed it under Today. The completed board is how a shift lead
  * reconciles the day's tickets, so a one-day error is not cosmetic.
  *
- * storeOffsetMs() parses fixed +-HH:MM offsets and returns 0 for anything else
- * -- including 'UTC', which is the correct value for it. FALLBACK_STORE_TZ
+ * storeOffsetMs() resolves fixed +-HH:MM offsets and ADR #48's three IANA
+ * presets, and returns 0 for anything else -- including 'UTC', which is the
+ * correct value for it. FALLBACK_STORE_TZ
  * (UTC) applies until the location profile loads, or forever if the fetch
  * fails, so the result never depends on the host zone.
  */

@@ -251,9 +251,13 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // kasirmu-bridge/src/pos.rs and did not bump this row. The key was
     // already pinned, so only the count moved. The tablet row below stays at
     // 17: its census scans apps/mobile-tauri only, not the bridge.
+    // Re-pinned 2026-12-24 (was 18): abe4026a8 split the override check in
+    // pos/cart.rs into its own require_session_permission call (the gate is
+    // counted per call start, not per line), so the bridge now has a ninth
+    // gate site. All three keys were already pinned; only the count moved.
     (
         "pos",
-        18,
+        19,
         &["SALES_DISCOUNT", "SALES_OVERRIDE_PRICE", "SALES_PROCESS"],
     ),
     (
@@ -1289,7 +1293,7 @@ fn raw_permission_literals_reports_a_string_literal_argument() {
 /// walker's real behaviour on the shape it was written for, and the next one
 /// pins the shape the tree actually uses. Neither is a claim that the brace
 /// branch is LOAD-BEARING: test bodies are also excluded by FILENAME, since
-/// `census_dir` skips any file whose stem ends in `_tests` (gate_audit.rs:780)
+/// `census_dir` skips any file whose stem ends in `_tests` (gate_audit.rs:860)
 /// before this function is ever called. Recording the redundancy so nobody
 /// "removes the dead branch" without knowing what else depends on it.
 #[test]

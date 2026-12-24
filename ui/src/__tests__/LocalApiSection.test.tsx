@@ -14,7 +14,7 @@ import type { LocalApiStatusDto } from '@/api/localApi';
 
 // ── API + context mocks ────────────────────────────────────────────
 
-const api = vi.hoisted(() => ({
+const localApiMocks = vi.hoisted(() => ({
   getLocalApiStatusScoped: vi.fn(),
   setLocalApiEnabledScoped: vi.fn(),
   setLocalApiPortScoped: vi.fn(),
@@ -22,7 +22,7 @@ const api = vi.hoisted(() => ({
   rotateLocalApiSecretScoped: vi.fn(),
   mintLocalApiTokenScoped: vi.fn(),
 }));
-vi.mock('@/api/localApi', () => api);
+vi.mock('@/api/localApi', () => localApiMocks);
 
 const storesApi = vi.hoisted(() => ({
   listLocationsScoped: vi.fn(),
@@ -154,12 +154,12 @@ const STORE_B = {
 };
 
 beforeEach(() => {
-  api.getLocalApiStatusScoped.mockResolvedValue(STOPPED);
-  api.setLocalApiEnabledScoped.mockResolvedValue(RUNNING);
-  api.setLocalApiPortScoped.mockResolvedValue({ ...RUNNING, port: 4010 });
-  api.setLocalApiStoreScoped.mockResolvedValue({ ...RUNNING, storeId: 'store-b' });
-  api.rotateLocalApiSecretScoped.mockResolvedValue(RUNNING);
-  api.mintLocalApiTokenScoped.mockResolvedValue({
+  localApiMocks.getLocalApiStatusScoped.mockResolvedValue(STOPPED);
+  localApiMocks.setLocalApiEnabledScoped.mockResolvedValue(RUNNING);
+  localApiMocks.setLocalApiPortScoped.mockResolvedValue({ ...RUNNING, port: 4010 });
+  localApiMocks.setLocalApiStoreScoped.mockResolvedValue({ ...RUNNING, storeId: 'store-b' });
+  localApiMocks.rotateLocalApiSecretScoped.mockResolvedValue(RUNNING);
+  localApiMocks.mintLocalApiTokenScoped.mockResolvedValue({
     token: 'jwt.abc.def',
     expires_at: '2026-10-01T00:00:00Z',
     token_id: 'tid-1',
@@ -174,7 +174,7 @@ afterEach(() => {
 describe('LocalApiSection', () => {
   it('fetches status on mount and renders the stopped state', async () => {
     render(<Wrapper><LocalApiSection /></Wrapper>);
-    await waitFor(() => expect(api.getLocalApiStatusScoped).toHaveBeenCalledWith('test-token'));
+    await waitFor(() => expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledWith('test-token'));
     const toggle = screen.getByRole('switch', { name: /toggle/i }) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     expect(screen.getByTestId('local-api-stopped-hint')).toBeInTheDocument();
@@ -182,7 +182,7 @@ describe('LocalApiSection', () => {
   });
 
   it('renders the running state with base URL and token controls', async () => {
-    api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
     render(<Wrapper><LocalApiSection /></Wrapper>);
     await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
     expect(screen.getByText('http://127.0.0.1:3099/api/v1')).toBeInTheDocument();
@@ -192,37 +192,37 @@ describe('LocalApiSection', () => {
 
   it('enabling calls the scoped command and updates status', async () => {
     render(<Wrapper><LocalApiSection /></Wrapper>);
-    await waitFor(() => expect(api.getLocalApiStatusScoped).toHaveBeenCalled());
+    await waitFor(() => expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalled());
     fireEvent.click(screen.getByRole('switch', { name: /toggle/i }));
-    await waitFor(() => expect(api.setLocalApiEnabledScoped).toHaveBeenCalledWith('test-token', true));
+    await waitFor(() => expect(localApiMocks.setLocalApiEnabledScoped).toHaveBeenCalledWith('test-token', true));
     // Running row appears from the command response.
     await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
   });
 
   it('toggle failure surfaces an error toast and refetches', async () => {
-    api.setLocalApiEnabledScoped.mockRejectedValueOnce(new Error('boom'));
+    localApiMocks.setLocalApiEnabledScoped.mockRejectedValueOnce(new Error('boom'));
     render(<Wrapper><LocalApiSection /></Wrapper>);
-    await waitFor(() => expect(api.getLocalApiStatusScoped).toHaveBeenCalled());
+    await waitFor(() => expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalled());
     fireEvent.click(screen.getByRole('switch', { name: /toggle/i }));
     await waitFor(() =>
       expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' })),
     );
     // Refetch after failure (initial + refetch).
-    await waitFor(() => expect(api.getLocalApiStatusScoped).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(2));
   });
 
   it('applying a valid port calls the command and toasts success', async () => {
-    api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
     render(<Wrapper><LocalApiSection /></Wrapper>);
     await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
     fireEvent.change(screen.getByLabelText('Port'), { target: { value: '4010' } });
     fireEvent.click(screen.getByText('Apply'));
-    await waitFor(() => expect(api.setLocalApiPortScoped).toHaveBeenCalledWith('test-token', 4010));
+    await waitFor(() => expect(localApiMocks.setLocalApiPortScoped).toHaveBeenCalledWith('test-token', 4010));
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
   });
 
   it('rejects an out-of-range port without calling the command', async () => {
-    api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
     render(<Wrapper><LocalApiSection /></Wrapper>);
     await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
     fireEvent.change(screen.getByLabelText('Port'), { target: { value: '80' } });
@@ -230,17 +230,17 @@ describe('LocalApiSection', () => {
     await waitFor(() =>
       expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' })),
     );
-    expect(api.setLocalApiPortScoped).not.toHaveBeenCalled();
+    expect(localApiMocks.setLocalApiPortScoped).not.toHaveBeenCalled();
   });
 
   it('mints a token and shows it with expiry', async () => {
-    api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
     render(<Wrapper><LocalApiSection /></Wrapper>);
     await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
     fireEvent.change(screen.getByLabelText('Script name'), { target: { value: 'stock-sync' } });
     fireEvent.click(screen.getByText('Generate Token'));
     await waitFor(() =>
-      expect(api.mintLocalApiTokenScoped).toHaveBeenCalledWith('test-token', 'stock-sync'),
+      expect(localApiMocks.mintLocalApiTokenScoped).toHaveBeenCalledWith('test-token', 'stock-sync'),
     );
     await waitFor(() => expect(screen.getByTestId('local-api-token-row')).toBeInTheDocument());
     expect(screen.getByDisplayValue('jwt.abc.def')).toBeInTheDocument();
@@ -248,8 +248,8 @@ describe('LocalApiSection', () => {
   });
 
   it('mint failure surfaces an error toast', async () => {
-    api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
-    api.mintLocalApiTokenScoped.mockRejectedValueOnce(new Error('nope'));
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.mintLocalApiTokenScoped.mockRejectedValueOnce(new Error('nope'));
     render(<Wrapper><LocalApiSection /></Wrapper>);
     await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
     fireEvent.click(screen.getByText('Generate Token'));
@@ -260,7 +260,7 @@ describe('LocalApiSection', () => {
   });
 
   it('rotate needs an explicit confirm and clears the minted token', async () => {
-    api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
     render(<Wrapper><LocalApiSection /></Wrapper>);
     await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
     // Mint a token first so we can assert rotation drops it.
@@ -270,33 +270,33 @@ describe('LocalApiSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Rotate secret' }));
     // Confirmation step shows the warning; nothing called yet.
     expect(screen.getByTestId('local-api-rotate-warning')).toBeInTheDocument();
-    expect(api.rotateLocalApiSecretScoped).not.toHaveBeenCalled();
+    expect(localApiMocks.rotateLocalApiSecretScoped).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm rotate' }));
-    await waitFor(() => expect(api.rotateLocalApiSecretScoped).toHaveBeenCalledWith('test-token'));
+    await waitFor(() => expect(localApiMocks.rotateLocalApiSecretScoped).toHaveBeenCalledWith('test-token'));
     await waitFor(() => expect(screen.queryByTestId('local-api-token-row')).not.toBeInTheDocument());
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
   });
 
   it('rotate cancel returns to the idle row without calling the command', async () => {
-    api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
     render(<Wrapper><LocalApiSection /></Wrapper>);
     await waitFor(() => expect(screen.getByTestId('local-api-rotate-row')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Rotate secret' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(api.rotateLocalApiSecretScoped).not.toHaveBeenCalled();
+    expect(localApiMocks.rotateLocalApiSecretScoped).not.toHaveBeenCalled();
     expect(screen.queryByTestId('local-api-rotate-warning')).not.toBeInTheDocument();
   });
 
   it('rotate row is hidden while the API is disabled', async () => {
     render(<Wrapper><LocalApiSection /></Wrapper>);
-    await waitFor(() => expect(api.getLocalApiStatusScoped).toHaveBeenCalled());
+    await waitFor(() => expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalled());
     expect(screen.queryByTestId('local-api-rotate-row')).not.toBeInTheDocument();
   });
 
   it('rotate failure surfaces an error toast and keeps the confirm step', async () => {
-    api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
-    api.rotateLocalApiSecretScoped.mockRejectedValueOnce(new Error('boom'));
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.rotateLocalApiSecretScoped.mockRejectedValueOnce(new Error('boom'));
     render(<Wrapper><LocalApiSection /></Wrapper>);
     await waitFor(() => expect(screen.getByTestId('local-api-rotate-row')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Rotate secret' }));
@@ -308,8 +308,8 @@ describe('LocalApiSection', () => {
   });
 
   it('disabling clears a minted token (survives re-enable)', async () => {
-    api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
-    api.setLocalApiEnabledScoped.mockResolvedValueOnce(STOPPED).mockResolvedValue(RUNNING);
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.setLocalApiEnabledScoped.mockResolvedValueOnce(STOPPED).mockResolvedValue(RUNNING);
     render(<Wrapper><LocalApiSection /></Wrapper>);
     await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
     fireEvent.click(screen.getByText('Generate Token'));
@@ -324,7 +324,7 @@ describe('LocalApiSection', () => {
   });
 
   it('store selector stays hidden on single-store installs', async () => {
-    api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
     render(<Wrapper><LocalApiSection /></Wrapper>);
     await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
     await waitFor(() => expect(storesApi.listLocationsScoped).toHaveBeenCalledWith('test-token'));
@@ -332,7 +332,7 @@ describe('LocalApiSection', () => {
   });
 
   it('store selector appears with multiple stores and switches', async () => {
-    api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
     storesApi.listLocationsScoped.mockResolvedValue([STORE_DEFAULT, STORE_B]);
     render(<Wrapper><LocalApiSection /></Wrapper>);
     await waitFor(() => expect(screen.getByTestId('local-api-store-row')).toBeInTheDocument());
@@ -340,7 +340,7 @@ describe('LocalApiSection', () => {
     expect(select.value).toBe('default');
     fireEvent.change(select, { target: { value: 'store-b' } });
     await waitFor(() =>
-      expect(api.setLocalApiStoreScoped).toHaveBeenCalledWith('test-token', 'store-b'),
+      expect(localApiMocks.setLocalApiStoreScoped).toHaveBeenCalledWith('test-token', 'store-b'),
     );
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
     // The switched status keeps the server running.
@@ -348,35 +348,35 @@ describe('LocalApiSection', () => {
   });
 
   it('store switch failure surfaces an error toast and refetches', async () => {
-    api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
     storesApi.listLocationsScoped.mockResolvedValue([STORE_DEFAULT, STORE_B]);
-    api.setLocalApiStoreScoped.mockRejectedValueOnce(new Error('boom'));
+    localApiMocks.setLocalApiStoreScoped.mockRejectedValueOnce(new Error('boom'));
     render(<Wrapper><LocalApiSection /></Wrapper>);
     await waitFor(() => expect(screen.getByTestId('local-api-store-row')).toBeInTheDocument());
-    const callsBefore = api.getLocalApiStatusScoped.mock.calls.length;
+    const callsBefore = localApiMocks.getLocalApiStatusScoped.mock.calls.length;
     fireEvent.change(screen.getByLabelText('Served store'), { target: { value: 'store-b' } });
     await waitFor(() =>
       expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' })),
     );
     await waitFor(() =>
-      expect(api.getLocalApiStatusScoped.mock.calls.length).toBeGreaterThan(callsBefore),
+      expect(localApiMocks.getLocalApiStatusScoped.mock.calls.length).toBeGreaterThan(callsBefore),
     );
   });
 
   it('polls status while enabled but not running', async () => {
     vi.useFakeTimers();
     try {
-      api.getLocalApiStatusScoped.mockResolvedValue({ ...RUNNING, running: false, baseUrl: null });
+      localApiMocks.getLocalApiStatusScoped.mockResolvedValue({ ...RUNNING, running: false, baseUrl: null });
       render(<Wrapper><LocalApiSection /></Wrapper>);
-      await vi.waitFor(() => expect(api.getLocalApiStatusScoped).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(1));
       await vi.advanceTimersByTimeAsync(2000);
-      await vi.waitFor(() => expect(api.getLocalApiStatusScoped).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(2));
       // Converged to running → polling stops.
-      api.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+      localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
       await vi.advanceTimersByTimeAsync(2000);
-      expect(api.getLocalApiStatusScoped).toHaveBeenCalledTimes(3);
+      expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(3);
       await vi.advanceTimersByTimeAsync(6000);
-      expect(api.getLocalApiStatusScoped).toHaveBeenCalledTimes(3);
+      expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }

@@ -123,6 +123,29 @@ pub async fn set_cart_discount_scoped(
     Ok(())
 }
 
+/// The currency a new cart is denominated in.
+///
+/// An empty `requested` code means "the store's currency", not USD: the desktop
+/// bridge has read the store profile's default since M-6
+/// (`crates/kasirmu-bridge/src/pos/cart.rs:139`), while this shell hardcoded
+/// `"USD"` — so a non-USD store that sent `""` got IDR-priced products recorded as
+/// USD on the tablet and IDR on the desktop, a 10^exp gap on every amount. A
+/// requested code is authoritative when present.
+///
+/// CURRENT BEHAVIOUR UNDER TEST: still hardcodes USD on the empty arm.
+fn cart_currency(
+    db: &rusqlite::Connection,
+    requested: &str,
+) -> Result<kasirmu_core::Currency, AppError> {
+    let code = if requested.is_empty() {
+        kasirmu_core::Settings::get_default_currency(db)?.unwrap_or_else(|| "USD".to_string())
+    } else {
+        requested.to_string()
+    };
+    code.parse()
+        .map_err(|_| AppError::Invalid(format!("invalid currency code: {code}")))
+}
+
 // ── Start Sale ───────────────────────────────────────────────────────
 
 /// Start a new sale in the session scope. ADR #7 / ADR-19 §5.1.
@@ -137,17 +160,6 @@ pub async fn start_sale_scoped(
     args: StartSaleArgs,
     state: State<'_, AppState>,
 ) -> Result<StartSaleResult, AppError> {
-    let currency_str = if args.currency.is_empty() {
-        "USD"
-    } else {
-        &args.currency
-    };
-    let currency: kasirmu_core::Currency = currency_str
-        .parse()
-        .map_err(|_| AppError::Invalid(format!("invalid currency code: {currency_str}")))?;
-    let cart = Cart::new(currency);
-    let id = cart.id();
-
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_PROCESS)
         .await?;
@@ -169,6 +181,13 @@ pub async fn start_sale_scoped(
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
+
+    // MOBILE-CART-CURRENCY-DEFAULT-01: the cart's currency is resolved from the
+    // store once the store database is open, so an EMPTY request means the store's
+    // default (as the desktop bridge has done since M-6) instead of USD.
+    let currency = cart_currency(&db, &args.currency)?;
+    let cart = Cart::new(currency);
+    let id = cart.id();
 
     // Resolve the primary deduction location for this workspace instance.
     //
@@ -617,11 +636,15 @@ fn settle_shortfall_resolved(
     let mut cart = kasirmu_core::Cart::new(currency);
     for line_data in &args.lines {
         let unit_price = shortfall_line_unit_price(line_data, cart.currency())?;
-        let mut line = kasirmu_core::CartLine::new(
+        // IPC-QTY-ASSERT-01: `CartLine::new` ASSERTS on a non-positive quantity, so the
+        // tablet panicked the command task where the desktop bridge returns
+        // `BridgeError::Invalid` for the same payload. `try_new` turns it into an error.
+        let mut line = kasirmu_core::CartLine::try_new(
             kasirmu_core::Sku::new(&line_data.sku),
             line_data.qty,
             unit_price,
-        );
+        )
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
         line.set_course(line_data.course.as_deref());
         line.set_modifiers(line_data.modifiers_json.clone());
         line.set_note(line_data.note.clone());

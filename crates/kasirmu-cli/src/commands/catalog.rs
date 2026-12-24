@@ -108,10 +108,23 @@ pub(crate) fn run_inventory_get(store: &Store<'_>, sku: &str) -> Result<()> {
 
     match product {
         Some(p) => {
-            let qty = p.stock_qty.unwrap_or(0);
             println!("SKU:    {}", p.product.sku.as_str());
             println!("Name:   {}", p.product.name);
-            println!("Stock:  {qty}");
+            // CLI-INVENTORY-GET-NON-RETAIL-01: an untracked product (service,
+            // or restaurant menu item) carries no finished-goods stock, and
+            // `product get` already says `(no inventory)` for it. Printing
+            // `Stock: 0` here read as "sold out" for a product that is
+            // orderable by default and that `inventory adjust` now refuses to
+            // touch. Say what is true instead.
+            if p.product.product_type.tracks_inventory() {
+                let qty = p.stock_qty.unwrap_or(0);
+                println!("Stock:  {qty}");
+            } else {
+                println!(
+                    "Stock:  (not tracked for product type '{}')",
+                    p.product.product_type.as_str()
+                );
+            }
         }
         None => {
             println!("Product not found: {sku}");
@@ -145,6 +158,27 @@ pub(crate) fn run_inventory_adjust(store: &Store<'_>, sku: &str, delta: i64) -> 
     if delta == 0 {
         anyhow::bail!(
             "inventory adjust needs a non-zero delta for {sku} (positive restocks, negative removes); got 0 — nothing was changed"
+        );
+    }
+    // CLI-INVENTORY-ADJUST-NON-RETAIL-01: a service or restaurant product
+    // carries no finished-goods stock (`ProductType::tracks_inventory()` is
+    // false; `create_product` writes no inventory row and `product get` prints
+    // `(no inventory)`), but the adjust writer never asked the type, so a hand
+    // adjustment created a stock_summary/inventory row for it. That row then
+    // flipped `is_in_stock()` from its "untracked products are orderable by
+    // default" branch into `qty > 0` — one negative adjustment could make a
+    // dish or service item read out of stock. Restaurant stock is its recipe
+    // ingredients, and those are adjusted by SKU directly; a `service` has no
+    // stock at all. Refuse before writing.
+    let product = store
+        .get_product(sku)
+        .context("looking up product")?
+        .ok_or_else(|| anyhow::anyhow!("Product not found: {sku}"))?;
+    let product_type = product.product.product_type;
+    if !product_type.tracks_inventory() {
+        anyhow::bail!(
+            "inventory adjust refuses {sku}: its product type '{}' does not track finished-goods stock (only 'retail' does). A restaurant item's stock is its recipe ingredients, and a service has no stock — adjust the ingredient SKU instead. Nothing was changed.",
+            product_type.as_str()
         );
     }
     let new_qty = store

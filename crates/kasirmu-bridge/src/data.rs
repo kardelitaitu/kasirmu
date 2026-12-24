@@ -384,8 +384,23 @@ async fn export_data_direct(
         if let Some(window) = window.as_ref() {
             sales_list.retain(|sale| created_at_in_window(&sale.created_at, window));
         }
+        // BRIDGE-EXPORT-SALES-LINES-01 (round 115): the CLI lane fixed exactly
+        // this shape in CLI-EXPORT-SALES-LINES-01 and the desktop lane kept it.
+        // `list_sales` returns headers whose `lines` is EMPTY (its row mapper
+        // deliberately leaves the child rows out), so serialising the list
+        // exported every sale with `lines: []` while `line_count` still claimed
+        // N -- a desktop package lost the whole line detail, and a restore wrote
+        // header totals with no rows behind them. Load each sale through
+        // `get_sale`, which appends the ordered lines; a row that disappears
+        // between the two reads is skipped rather than exported empty again.
+        let mut full = Vec::with_capacity(sales_list.len());
+        for header in &sales_list {
+            if let Some(sale) = store.get_sale(&header.id)? {
+                full.push(sale);
+            }
+        }
         Some(
-            serde_json::to_value(&sales_list)
+            serde_json::to_value(&full)
                 .ok()
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default(),
@@ -554,6 +569,31 @@ fn decode_import_row<T: serde::de::DeserializeOwned>(
     })
 }
 
+/// IMPORT-MONEY-SIGN-01: a package is a file a human can edit, and the products
+/// arm writes `price_minor`/`cost_minor` straight from it. Every other product
+/// door refuses a negative price (`products_crud.rs:382-387`) and a negative cost
+/// (`COST-SIGN-01`, `:400-405`). The cost is what margin reporting reads when a
+/// sale line carries no snapshot, so a package with `cost_minor: -100000` makes
+/// every unit sold look fantastically profitable — permanently, because the row
+/// is imported. Refuse the row by name instead.
+fn check_imported_product_money(
+    sku: &str,
+    price_minor: i64,
+    cost_minor: i64,
+) -> Result<(), BridgeError> {
+    if price_minor < 0 {
+        return Err(BridgeError::Invalid(format!(
+            "package product {sku} carries a negative price ({price_minor}); the catalog refuses a negative price"
+        )));
+    }
+    if cost_minor < 0 {
+        return Err(BridgeError::Invalid(format!(
+            "package product {sku} carries a negative cost ({cost_minor}); the catalog refuses a negative cost"
+        )));
+    }
+    Ok(())
+}
+
 /// Import data.
 pub async fn import_data(
     ctx: &BridgeCtx<'_>,
@@ -697,6 +737,7 @@ pub async fn import_data(
             // An older package (or Product::new) carries an empty
             // price_updated_at; the row is being created now, so stamp it with
             // the import time instead of the empty sentinel.
+            check_imported_product_money(&sku_str, product.price.minor_units, product.cost_minor)?;
             let price_updated_at = if product.price_updated_at.is_empty() {
                 now.clone()
             } else {
@@ -764,6 +805,50 @@ pub async fn import_data(
     }
 
     let mut sales_imported = 0;
+    // BRIDGE-IMPORT-SALE-FK-01 (round 116): mirror the CLI lane's two sale-FK
+    // reconciliations (CLI-IMPORT-SALE-TAX-RATE-FK-01 / -CUSTOMER-FK-01). Tax
+    // rates and customers are real FKs on the child/header rows and neither is a
+    // guaranteed arm of a package (a `--types sales` export, an older or
+    // hand-edited package, or a target store that never carried the row), so
+    // writing them verbatim aborted the WHOLE desktop import on
+    // `FOREIGN KEY constraint failed` -- the same failure the CLI lane stopped
+    // in 2026-12-22 and recorded the desktop half as a follow-up. An unknown
+    // reference is nulled and counted rather than allowed to roll back every
+    // unrelated row.
+    let mut sales_without_customer = 0usize;
+    let mut lines_without_tax_rate = 0usize;
+    let existing_tax_rates: std::collections::HashSet<String> = {
+        let mut stmt = tx
+            .prepare_cached("SELECT id FROM tax_rates")
+            .map_err(|e| BridgeError::Internal(format!("loading tax rates: {e}")))?;
+        let mut rows = stmt
+            .query([])
+            .map_err(|e| BridgeError::Internal(format!("querying tax rates: {e}")))?;
+        let mut collected = std::collections::HashSet::new();
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| BridgeError::Internal(format!("reading tax rate id: {e}")))?
+        {
+            collected.insert(row.get::<_, String>(0)?);
+        }
+        collected
+    };
+    let existing_customers: std::collections::HashSet<String> = {
+        let mut stmt = tx
+            .prepare_cached("SELECT id FROM customers")
+            .map_err(|e| BridgeError::Internal(format!("loading customers: {e}")))?;
+        let mut rows = stmt
+            .query([])
+            .map_err(|e| BridgeError::Internal(format!("querying customers: {e}")))?;
+        let mut collected = std::collections::HashSet::new();
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| BridgeError::Internal(format!("reading customer id: {e}")))?
+        {
+            collected.insert(row.get::<_, String>(0)?);
+        }
+        collected
+    };
     if let Some(sales) = payload.sales {
         let mut existing_sales = std::collections::HashSet::new();
         {
@@ -781,7 +866,22 @@ pub async fn import_data(
             }
         }
         for (row, val) in sales.into_iter().enumerate() {
-            let sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
+            let mut sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
+            if let Some(customer) = sale.customer_id.clone()
+                && !existing_customers.contains(&customer)
+            {
+                sale.customer_id = None;
+                sales_without_customer += 1;
+            }
+            for line in &mut sale.lines {
+                if let Some(rate_id) = line.tax_rate_id.take() {
+                    if existing_tax_rates.contains(&rate_id) {
+                        line.tax_rate_id = Some(rate_id);
+                    } else {
+                        lines_without_tax_rate += 1;
+                    }
+                }
+            }
             let exists = existing_sales.contains(&sale.id);
             if !exists {
                 // RUST-08: use the tx-aware variant — `store.create_sale`
@@ -967,6 +1067,18 @@ pub async fn import_data(
     tx.commit()
         .map_err(|e| BridgeError::Internal(format!("committing import: {e}")))?;
 
+    if sales_without_customer > 0 {
+        tracing::warn!(
+            count = sales_without_customer,
+            "sale(s) imported WITHOUT their customer: the package referenced a customer row this store does not carry; the sale's money is intact, relink the customer in the history view if it matters"
+        );
+    }
+    if lines_without_tax_rate > 0 {
+        tracing::warn!(
+            count = lines_without_tax_rate,
+            "sale line(s) imported WITHOUT their tax_rate_id: the package referenced a tax rate this store does not carry; the line's tax amount is still recorded"
+        );
+    }
     for (original, fallback) in &roles_substituted {
         tracing::warn!(
             package_role = %original,

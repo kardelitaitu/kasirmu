@@ -56,16 +56,53 @@ pub(crate) use stock_variance::*;
 pub(crate) use user::*;
 
 // Re-exported in turn by the `use super::*` in `commands_tests.rs`.
+use kasirmu_core::Currency;
 #[cfg(test)]
 use kasirmu_core::db::Store;
 #[cfg(test)]
-use kasirmu_core::{CoreError, Currency, Money, SaleStatus};
+use kasirmu_core::{CoreError, Money, SaleStatus};
 use rusqlite::Connection;
 #[cfg(test)]
 use std::str::FromStr;
 
+/// Render a minor-unit amount together with its currency code for the list
+/// views (`product list` Price, `sale list` Total).
+///
+/// CLI-LIST-CURRENCY-CODE-01: both lists printed `format_minor(...)` alone —
+/// `12.00` for a USD product and `1200` for an IDR one — while `product get`
+/// and `sale get` print the code (`12.00 USD`, `1200 IDR`) and the CLI accepts
+/// mixed-currency stores (`product create --currency`). Two rows with the same
+/// printed number could be 100× apart and nothing on the list said which unit
+/// it was. Append the code on every row, matching `customer get`'s
+/// `format_customer_spent` shape.
+pub(crate) fn format_money_with_code(minor_units: i64, currency: Currency) -> String {
+    format!(
+        "{} {}",
+        kasirmu_core::format_minor(minor_units, currency),
+        currency
+    )
+}
+
 /// Open the store database with the CLI's standard pragmas.
 pub(crate) fn open_db(path: &str) -> Result<Connection> {
+    // CLI-DB-EMPTY-PATH-01: SQLite treats an empty filename as a private
+    // temporary database and `:memory:` as an in-memory one. Neither can be
+    // reopened, so `--db '' migrate` printed "migrations up to date" and
+    // `--db '' init-db` printed "database initialised successfully" while
+    // leaving NO file behind — success reported against a store that vanished
+    // when the process exited. Refuse both spellings (and the `file:` URI
+    // forms that name the same two databases) before any lane runs.
+    let is_transient = path.is_empty()
+        || path == ":memory:"
+        || path.eq_ignore_ascii_case("file::memory:")
+        || path
+            .strip_prefix("file:")
+            .is_some_and(|rest| rest.is_empty() || rest == ":memory:");
+    if is_transient {
+        anyhow::bail!(
+            "kasir cannot use {path:?} as --db: an empty database path, `:memory:` or a `file:` URI with no file all name a private temporary/in-memory SQLite database that vanishes when the process exits, so a provisioning lane would report success against a store no one can reopen. Nothing was created, migrated or written. Pass a real file path (the default is var/kasir.db), e.g. --db var/kasir.db."
+        );
+    }
     // The default --db path is var/kasir.db, and rusqlite will not create a
     // missing parent. Without this, a fresh clone fails the matrix's migration
     // step on the first run, which is the only place the default is opened.
@@ -207,13 +244,13 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
                 "seed-demo needs a slice: pass --retail, --restaurant or --all (a bare seed-demo selected nothing, yet it still migrated the database and wrote the demo opening-stock ledger before reporting success). Nothing was created, migrated or written."
             );
         }
-        // CLI-SEED-DEMO-ZERO-DAYS-01: same pre-open guard for `--days 0` —
-        // the refusal in `run_seed_demo` is too late to stop `open_db` from
-        // creating a 4 KiB ghost store at the --db path.
-        Command::SeedDemo(args) if args.days == 0 => {
-            anyhow::bail!(
-                "seed-demo --days must be at least 1 (0 would seed products but no sales history). Nothing was created, migrated or written."
-            );
+        // CLI-SEED-DEMO-ZERO-DAYS-01 + CLI-SEED-DEMO-DAYS-OVERFLOW-01: validate
+        // the history window BEFORE opening so `--days 0` or a huge `--days`
+        // creates neither the database nor its WAL sidecars. `run_seed_demo`
+        // keeps the same check as a second line of defence for direct callers.
+        Command::SeedDemo(args) if crate::seed_demo::validate_seed_days(args.days).is_err() => {
+            crate::seed_demo::validate_seed_days(args.days)?;
+            unreachable!("guard matched an invalid day count")
         }
         // CLI-RESTORE-GHOST-DB-01: restore legitimately provisions the
         // destination database, but only for a VALID backup. `open_db` ran
@@ -228,6 +265,18 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
                 .into_result(candidate)
                 .map_err(anyhow::Error::from)?;
             open_db(path)
+        }
+        // CLI-INITDB-PRESET-DRIFT-01: validate the preset BEFORE opening so a
+        // mistyped `--preset resturant` creates neither the database nor its
+        // WAL sidecars and runs no migrations — the refusal in `run_init_db`
+        // is a second line of defence for direct callers.
+        Command::InitDb(args)
+            if kasirmu_core::features::preset_registry(&args.preset).is_none() =>
+        {
+            anyhow::bail!(
+                "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was created, migrated or written.",
+                args.preset
+            );
         }
         Command::Migrate | Command::InitDb(_) | Command::SeedDemo(_) => open_db(path),
         Command::CredentialDeltas(_) => open_store_for_credential_deltas(path),

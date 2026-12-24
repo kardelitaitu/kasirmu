@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::tax::MAX_TAX_RATE_BPS;
 use crate::migrations;
-use crate::{Cart, CartLine, Refund, SaleStatus, Sku};
+use crate::{Cart, CartLine, Refund, RefundLine, SaleStatus, Sku};
 use rusqlite::Connection;
 use std::collections::HashSet;
 
@@ -876,7 +876,7 @@ fn void_sale_refuses_a_second_void_and_writes_no_extra_audit_row() {
 fn count_void_audit_rows(s: &Store, sale_id: &str) -> i64 {
     s.conn
         .query_row(
-            // The action string is `sale.void` (sales_lifecycle.rs:964), not `void`: a
+            // The action string is `sale.void` (sales_lifecycle.rs:1012), not `void`: a
             // first draft used the latter and read 0, which the liveness assertion below
             // is what caught.
             "SELECT COUNT(*) FROM audit_log WHERE target_id = ?1 AND action = 'sale.void'",
@@ -2683,7 +2683,7 @@ fn mixed_tender_may_exceed_the_bill_only_by_its_cash_leg() {
 }
 
 /// The tender method is normalised at the WRITE, not trusted from the caller:
-/// `sales_checkout.rs:899` lowercases before the INSERT, and the `payments.method`
+/// `sales_checkout.rs:908` lowercases before the INSERT, and the `payments.method`
 /// CHECK constraint only admits the lowercase enum. Two bridge arms build splits
 /// with different normalisation (one lowercases, the retry arm passes the string
 /// through), so this core guarantee is what keeps the second arm safe — pin it so
@@ -6309,5 +6309,265 @@ fn complete_sale_with_resolved_shortfalls_in_locations_still_refuses_when_the_ro
     assert_eq!(
         sales, 0,
         "the refused retry must roll the whole transaction back"
+    );
+}
+
+/// `held_carts` stores the header a waiter quotes and the till reads, and it has no
+/// CHECK on any of its money/quantity columns (`20260813_init.sql:159-165`). Every
+/// value came straight off the IPC payload: the bridge forwards `args.total_minor`,
+/// `args.item_count` and `&args.currency` unchanged
+/// (`crates/kasirmu-bridge/src/pos/hold_orders.rs:150-157`), and the bridge's own
+/// refund comment says as much ("`hold_cart` … still trust caller money").
+///
+/// A parked order is a real queue entry — the retail screen lists it with its total
+/// — so a negative total or an unparseable currency becomes a wrong figure the shop
+/// acts on, not an inert row. (A negative line total would be refused at checkout,
+/// but this row is the promise, not the sale.)
+#[test]
+fn hold_cart_refuses_a_negative_header_or_a_bad_currency() {
+    let conn = crate::migrations::fresh_db();
+    let s = crate::db::Store::new(&conn);
+
+    let err = s
+        .hold_cart("Parked", "[]", 1, -500, "USD", "hold", None, None)
+        .expect_err("a negative held total must be refused");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "total_minor"),
+        other => panic!("total: expected Validation{{field: total_minor}}, got {other:?}"),
+    }
+
+    let err = s
+        .hold_cart("Parked", "[]", -2, 500, "USD", "hold", None, None)
+        .expect_err("a negative item count must be refused");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "item_count"),
+        other => panic!("count: expected Validation{{field: item_count}}, got {other:?}"),
+    }
+
+    let err = s
+        .hold_cart("Parked", "[]", 1, 500, "not-a-currency", "hold", None, None)
+        .expect_err("an unparseable currency must be refused");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "currency"),
+        other => panic!("currency: expected Validation{{field: currency}}, got {other:?}"),
+    }
+
+    // Nothing landed: a refused hold must not leave a row in the queue.
+    assert!(s.list_held_carts().unwrap().is_empty());
+
+    // The happy path still works, and a free-form bill_type stays legal — the
+    // retail/restaurant screens park orders as "takeaway"/"dine_in" today.
+    s.hold_cart("Parked", "[]", 1, 500, "USD", "dine_in", None, None)
+        .expect("a well-formed hold is accepted");
+    assert_eq!(s.list_held_carts().unwrap().len(), 1);
+}
+
+/// PROMO-DISCOUNTS-TIP-AND-SERVICE-01: `compute_sale_tax_for_location` adds tip and
+/// service to `sale.total` BEFORE `compute_checkout_promotions` runs, and the engine
+/// reads `sale.total` as its base (`promotion_engine.rs:87,140,234`). So a "10% off"
+/// promotion discounted the tip the customer chose — the staff were shorted by the
+/// same percentage — and `min_order_minor` could be met by a total inflated by tip.
+/// A tip is not merchandise: promotions must price the goods only.
+#[test]
+fn promotions_do_not_discount_the_tip_or_the_service_charge() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product_with_stock(&conn, "TIP-SKU", 10);
+
+    let mut sale = make_single_line_sale("TIP-SKU", 1, 1000);
+    // The checkout order: `compute_sale_tax_for_location` has already added the tip
+    // to `sale.total` by the time promotions run.
+    sale.tip_minor = 500;
+    sale.total = crate::foundation::Money {
+        minor_units: 1500,
+        currency: sale.total.currency,
+    };
+    let promos = vec![checkout_promo("cp-tip", "percentage", 10)];
+    for p in &promos {
+        s.create_promotion(p).unwrap();
+    }
+    let apps = s
+        .compute_checkout_promotions(&mut sale, &["cp-tip".into()], chrono::Utc::now())
+        .unwrap();
+
+    assert_eq!(
+        apps[0].discount_minor, 100,
+        "10% of the 1000 goods total, not of the 1500 including the tip"
+    );
+    assert_eq!(
+        sale.total.minor_units, 1400,
+        "the customer pays 1000 - 100 + the 500 tip"
+    );
+}
+
+/// REAP-CREDITS-A-REFUNDED-PENDING-SALE-01: a pending sale is refundable (it
+/// reached checkout, stock left the shelf) and stays 'pending' until
+/// `finalize_sale`. The 30-minute stale reaper then voids it and credits back
+/// the FULL `deduction_locations` — including the units the refund already
+/// credited — so the shelf ends up with units that never existed.
+#[test]
+fn the_reaper_does_not_credit_a_pending_sale_that_was_refunded() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    conn.execute(
+        "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES ('prod-refund-reap', 'RR-1', 'Refund Reap', 1000, 'IDR', 'retail')",
+        [],
+    )
+    .unwrap();
+    let default_loc = crate::location_resolver::get_default_location_id();
+    conn.execute(
+        "INSERT OR IGNORE INTO stock_summary (item_id, location_id, qty) \
+         VALUES ('prod-refund-reap', ?1, 10)",
+        rusqlite::params![default_loc.as_str()],
+    )
+    .unwrap();
+
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("RR-1"), 2, price(1000)))
+        .unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    s.complete_sale_deduction(&sale, None, &tender(2000), "staff-1", None)
+        .unwrap();
+
+    // Refund one of the two units: stock goes 10 -> 8 (sale) -> 9 (refund).
+    let line_id: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1 LIMIT 1",
+            rusqlite::params![sale.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let refund = Refund::new(
+        &sale.id,
+        price(1000),
+        "one unit back",
+        "",
+        "staff-1",
+        vec![RefundLine::new(
+            &line_id,
+            "RR-1",
+            1,
+            price(1000),
+            price(1000),
+        )],
+    );
+    s.create_refund(&refund).unwrap();
+    let after_refund: i64 = conn
+        .query_row(
+            "SELECT COALESCE(qty, 0) FROM stock_summary \
+             WHERE item_id = 'prod-refund-reap' AND location_id = ?1",
+            rusqlite::params![default_loc.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    // Age the sale past its expiry, then reap.
+    let past = chrono::Utc::now()
+        .checked_sub_signed(chrono::Duration::hours(1))
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap();
+    conn.execute(
+        "UPDATE sales SET pending_expires_at = ?1 WHERE id = ?2",
+        rusqlite::params![past, sale.id],
+    )
+    .unwrap();
+    let _ = s.reap_stale_pending_sales();
+
+    let after_reap: i64 = conn
+        .query_row(
+            "SELECT COALESCE(qty, 0) FROM stock_summary \
+             WHERE item_id = 'prod-refund-reap' AND location_id = ?1",
+            rusqlite::params![default_loc.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        after_reap, after_refund,
+        "reaping a sale that was already partly refunded must not credit the refunded units a second time \
+         (after refund {after_refund}, after reap {after_reap})"
+    );
+}
+
+/// FINALIZE-ACCRUES-THE-REFUNDED-AMOUNT-01: `finalize_sale` accrues lifetime spend and
+/// loyalty on the sale's stored total. A refund against a PENDING sale (allowed — the
+/// sale reached checkout) rewrites neither that total nor any earn row: the reversal
+/// at refund time finds nothing to reverse, because the sale had not accrued yet. The
+/// finalize then accrues the gross, so the customer is credited with money they were
+/// refunded.
+#[test]
+fn finalize_accrues_only_what_the_customer_actually_paid() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_customer_for_spend(&conn, "cust-refund-spend");
+    conn.execute(
+        "INSERT INTO sales (id, customer_id, total_minor, currency, line_count, status, created_at, updated_at)
+         VALUES ('sp-refund', 'cust-refund-spend', 1000, 'USD', 1, 'pending', '2026-07-10T09:00:00Z', '2026-07-10T09:00:00Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('sp-refund-prod', 'TEA', 'Tea', 1000, 'USD', '2026-07-10T00:00:00Z', '2026-07-10T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+         VALUES ('sp-refund-l1', 'sp-refund', 'TEA', 1, 1000, 1000, 'USD', 1)",
+        [],
+    )
+    .unwrap();
+    let refund = Refund::new(
+        "sp-refund",
+        price(400),
+        "damaged",
+        "",
+        "staff-1",
+        vec![RefundLine::new(
+            "sp-refund-l1",
+            "TEA",
+            1,
+            price(1000),
+            price(400),
+        )],
+    );
+    s.create_refund(&refund).unwrap();
+
+    s.finalize_sale("sp-refund").unwrap();
+
+    assert_eq!(
+        spend_of(&conn, "cust-refund-spend"),
+        600,
+        "the customer paid 1000 and was refunded 400; lifetime spend must be 600"
+    );
+}
+
+#[test]
+fn finalize_scales_refunds_onto_the_base_currency_basis() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_customer_for_spend(&conn, "cust-refund-base");
+    // Charged 1,650,000 IDR, booked as 10,000 USD minor.
+    conn.execute(
+        "INSERT INTO sales (id, customer_id, total_minor, currency, base_total_minor, base_currency, line_count, status, created_at, updated_at)
+         VALUES ('sp-refund-base', 'cust-refund-base', 1650000, 'IDR', 10000, 'USD', 0, 'pending', '2026-07-10T09:00:00Z', '2026-07-10T09:00:00Z')",
+        [],
+    )
+    .unwrap();
+    // 165,000 IDR refunded = one tenth of the charge = 1,000 USD minor.
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at)
+         VALUES ('sp-refund-base-r', 'sp-refund-base', 165000, 'IDR', 'partial', '', 'staff-1', '2026-07-10T09:30:00Z')",
+        [],
+    )
+    .unwrap();
+
+    s.finalize_sale("sp-refund-base").unwrap();
+    assert_eq!(
+        spend_of(&conn, "cust-refund-base"),
+        9000,
+        "a tenth refunded in IDR must remove a tenth of the 10,000 USD-minor basis"
     );
 }

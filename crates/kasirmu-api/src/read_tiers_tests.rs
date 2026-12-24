@@ -113,10 +113,14 @@ fn gate_app() -> Router {
         StatusCode::OK
     }
     let handler = get(ok_handler);
+    let any = axum::routing::any(ok_handler);
     Router::new()
-        .route("/api/v1/products", handler.clone())
+        .route("/api/v1/products", handler.clone().merge(any.clone()))
         .route("/api/v1/products/{sku}", handler.clone())
         .route("/api/v1/sales/{id}", handler.clone())
+        .route("/api/v1/sales", any.clone())
+        .route("/api/v1/memos/sync", any.clone())
+        .route("/api/v1/memos/{memo_id}/ack", any)
         .route("/api/sync/status", handler) // not in map → always passes
         .layer(middleware::from_fn(read_gate_middleware))
 }
@@ -619,4 +623,75 @@ fn preset_keys_that_gate_no_route_are_pinned_explicitly() {
 
     // Floor: the presets must actually have been walked.
     assert!(TERMINAL_PRESET.len() >= 4 && DASHBOARD_PRESET.len() >= 3);
+}
+
+// ── API-SALE-WRITE-UNSCOPED-01: a READ-TIER token must not write ─────
+
+/// The gate mapped every READ route and let everything else through, so a token
+/// minted with `read_preset: "terminal"` (or `dashboard`/`audit`) could POST a
+/// sale and PATCH it to `completed`. That is the strongest write in the system and
+/// the read tiers are sold as least privilege.
+#[tokio::test]
+async fn a_read_tier_token_cannot_post_a_sale() {
+    let app = gate_app();
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/sales")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut()
+        .insert(claims(Some(vec!["products:read".into()])));
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "a read-scoped token must not create a sale"
+    );
+}
+
+/// The same token must not reach a master-data write either — the map only
+/// covered GETs, so nothing stopped it.
+#[tokio::test]
+async fn a_read_tier_token_cannot_write_master_data() {
+    let app = gate_app();
+    let mut req = Request::builder()
+        .method("PUT")
+        .uri("/api/v1/products")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut()
+        .insert(claims(Some(vec!["products:read".into()])));
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+/// The ONE write a terminal token still needs: its own memo channel. Denying it
+/// would break message delivery to tablets, so the allowlist is explicit.
+#[tokio::test]
+async fn a_terminal_token_can_still_ack_its_memos() {
+    let app = gate_app();
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/memos/sync")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut()
+        .insert(claims(Some(vec!["products:read".into()])));
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// A legacy token (no `permissions` claim) keeps full reach — grandfathering is
+/// deliberate, and this pins that the new arm does not touch it.
+#[tokio::test]
+async fn a_legacy_token_can_still_write() {
+    let app = gate_app();
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/sales")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(claims(None));
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
 }

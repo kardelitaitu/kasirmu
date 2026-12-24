@@ -10,6 +10,13 @@ description: Test-driven development workflow for kasir.mu — the 7-phase loop 
      steps ran `cargo`). The version/finding notes below describe the 8-step
      hook as it stood on their dates and are left as dated records. -->
 
+<!-- Amendment 2026-12-23: loop guidance aligned with AGENTS.md §5.2/§7 —
+     clippy and workspace-wide fmt moved to final validation, `test-changed.sh`
+     and `test-ui-changed.sh` repositioned as committed-diff tools (they read
+     `origin/main...HEAD`), branch creation replaced by the on-current-branch
+     plus pathspec-commit rule, and the test-seam paragraph added. The dated
+     audit stamps below are historical records, not current instructions. -->
+
 <!-- Amendment 2026-10-09 (BK): .githooks/pre-commit runs 8 steps as of this
      date — the
      stamp below re-measured `grep -c '^# ──'` as seven, matching the file at
@@ -72,7 +79,7 @@ Not for: pure docs, dependency bumps, or mechanical renames with no behavior cha
 | 2 | **Pick the smallest valuable slice.** | A one-behavior cycle is fast, reviewable, and bisectable. Big changes are many small TDD cycles. |
 | 3 | **Every fix ships with its regression test.** | The test is the only durable record of the bug. No test, no fix. |
 | 4 | **Evidence over assertion.** | "I think this is slow/broken" is not a finding. A failing test, a log line, or an audit entry is. |
-| 5 | **Verify only the area you changed during the loop.** | Area-scoped tests (`test-tdd.sh` / `test-changed.sh` / `test-ui-changed.sh`) catch regressions fast. Full `check.sh` is reserved for pre-push or explicit request. |
+| 5 | **Verify only the area you changed during the loop.** | Area-scoped tests (`test-tdd.sh`, a single vitest file) catch regressions fast. Full `check.sh` is final validation or an explicit request — never routine TDD. |
 | 6 | **Journal, docs, and commit while context is fresh.** | The 20-minute-old-you knows why the code is the way it is. Record it before it evaporates. |
 | 7 | **Never kill running processes — other agents work in the same tree.** | Do not stop any `.exe` or running process; another agent or the user may still need it. |
 | 8 | **Never `git push` without an explicit, direct user order.** | This skill ends at commit. Even after everything is green, stop and let the user say "push" (AGENTS.md). |
@@ -100,13 +107,15 @@ Spot concrete problems with evidence.
 | Audit docs | numbered findings in docs/records/ and `JOURNAL.md` entries |
 | Code review | A prior review flagged this path; the review comment is evidence |
 | `scripts/dev/scan-unwrap-panic.py` | Production `unwrap()`/`expect()` without `// SAFETY:` / `// INVARIANT:` |
-| `cargo clippy -D warnings` | Warnings are bugs-in-waiting |
+| `cargo clippy -- -D warnings` (final/pre-push) | Warnings are bugs-in-waiting |
 
 Reproduce the weakness in a test before touching any implementation.
 
 ### Phase 3 — TDD: Red → Green → Refactor
 
 The core cycle. Use the fast loop (below) so each iteration is seconds, not minutes.
+
+**Choose the seam before writing the test.** Default to a pure domain test (`test-tdd.sh --test <filter>`): core logic must not need an `AppHandle` or `State`. Use `tauri::test::mock_builder` only at the IPC boundary — wire shape, session/permission gating, managed state, emitted events — the `commands/*_tests.rs` pattern. A bug fix starts with a failing test at the lowest seam that reproduces it; assert the `AppError` variant / wire `kind`, never the message string.
 
 **Red — write the failing test.**
 
@@ -125,7 +134,7 @@ The core cycle. Use the fast loop (below) so each iteration is seconds, not minu
 **Refactor — clean up with the safety net on.**
 
 - Remove duplication, rename for clarity, extract helpers. The test must stay green.
-- Run `cargo fmt` on the changed files.
+- Run `rustfmt --edition 2024 <changed .rs files>` to format only your files — never workspace-wide `cargo fmt` (it rewrites other agents' in-flight work; see Phase 7).
 - Repeat the cycle for the next slice.
 
 ### Phase 4 — Verify
@@ -148,25 +157,23 @@ Required during the loop:
 
 ```bash
 bash scripts/tests/test-tdd.sh -p crates/kasirmu-core   # the crate you changed — [profile.tdd] + nextest
-bash scripts/tests/test-changed.sh                 # only crates touched vs origin/main
-bash scripts/tests/test-ui-changed.sh              # only UI tests affected by changed files
-cargo fmt --all -- --check                   # formatting gate
+rustfmt --check --edition 2024 <changed .rs files>      # check only your files — never workspace-wide
 bash scripts/dev/wtree-guard.sh check            # nothing changed under you since you verified
                                            # — with `own`/`verify` already run: an empty
                                            # claim is exit 1, and before round 32's repair
                                            # it was exit 0
 ```
 
-`-p` takes a crate **directory** (`crates/kasirmu-core`), not a package name. The script resolves cargo across PowerShell / Git Bash / WSL PATHs; if it cannot find one, set `CARGO=/path/to/cargo` rather than editing the script.
+`test-changed.sh` and `test-ui-changed.sh` diff `origin/main...HEAD`, so they see only **committed** work — use them after a commit or before a push, never as loop evidence. `-p` takes a crate **directory** (`crates/kasirmu-core`), not a package name. The script resolves cargo across PowerShell / Git Bash / WSL PATHs; if it cannot find one, set `CARGO=/path/to/cargo` rather than editing the script.
 
 Static checks on the changed area:
-- Rust: cargo clippy -p <crate> -- -D warnings
-- Front-end: npm run lint and npm run typecheck from ui/
+- Rust: `cargo check -p <crate>` during the loop. `cargo clippy -p <crate> -- -D warnings` is final/pre-push only (AGENTS.md §5.2).
+- Front-end: `npm run lint` and `npm run typecheck` from `ui/`.
 
-Full gate — only before pushing or when explicitly required:
+Full gate — final validation or an explicit request only:
 
 ```bash
-bash scripts/check.sh          # mirrors CI (fmt, clippy, nextest, migrations, UI, i18n, drift) — NOT part of routine TDD validation
+bash scripts/check.sh          # the full manual matrix — not what pre-push runs, and not routine TDD
 ```
 
 ### Phase 5 — Journal
@@ -174,7 +181,7 @@ bash scripts/check.sh          # mirrors CI (fmt, clippy, nextest, migrations, U
 Record the why, decisions, and remaining risks — while fresh.
 - `docs/records/journal/JOURNAL.md` (the index — append to the matching `JOURNAL-part-N.md`, never the index itself): append a dated entry. Follow the existing format, corrected 2026-11-08 against JOURNAL-part-5 (the old `### <date>` spelling here taught a heading level the journal does not use): `## YYYY-MM-DD — Title`, then bolded blocks in order — `**Problem:**`, `**Solution:**`, `**Commits:**`, `**Test counts:**`, `**Remaining risks / follow-ups:`**. (Was at the repo root until `f3d9cca6`; an agent following the old instruction creates a second journal at the root rather than appending to the real one.)
 - Note remaining risks and follow-ups explicitly — a known limitation written down is a future TDD slice.
-- Do not put CHANGELOG entries here (that belongs in Phase 6).
+- Release notes belong in `CHANGELOG.md`, not the journal.
 
 ### Phase 6 — Update Docs
 
@@ -185,16 +192,17 @@ Sync anything the change affects.
   ```bash
   bash .agents/skills/skill-drift-guard/scripts/detect.sh
   ```
-- Spec-driven changes (`docs/specs/_active/`): update `plan.md` / `validation.md`, then move the folder to `_done/` when complete.
+- Spec-driven changes (`docs/specs/_active/`): update whichever of `plan.md` / `spec.yaml` / `validation.md` the spec carries, then move it to `_done/` when complete.
 
 ### Phase 7 — Commit
 
 Small, focused, well-described — while context is fresh.
 
-- Branch naming: `feat/<name>`, `fix/<name>`, `test/<name>`, `refactor/<name>`, `docs/<name>`, `chore/<name>`.
+- **Work on the current branch — never create or switch branches** (AGENTS.md §7.1).
 - Conventional Commits: `fix(sync): quarantine poison remote items after retry budget` — summary ≤ 72 chars, imperative mood, body explains *why*.
 - One behavior per commit. The commit is the unit of review and bisect.
-- The `.githooks/pre-commit` hook runs automatically if `core.hooksPath` is set — don't bypass with `--no-verify`; fix the issue instead. **Source of truth is the hook itself: `grep -n '^# ──' .githooks/pre-commit`, and `AGENTS.md` enumerates every step with its rationale.** There are nine: LF normalization, staged bundle parity, FTL dedupe, migration column-type lint, PG drift guard, Go, FTL orphan lint (step 7, fires only when a `.ftl` is staged), Rust format (step 8, a check-only `rustfmt --check` over the staged `.rs` files), and Rust compile (step 9, `cargo check --all-targets` over the crates the commit stages — added 2026-12-14 after `HEAD` sat unbuildable for 207 commits). cargo fmt was a pre-commit AUTO-format step until 2026-09-13, when it was removed — the step ran `cargo fmt --all`, the whole workspace, so under concurrent agents it reformatted every other session's in-flight `.rs` files in the working tree. Step 8 is check-only (never `-w`) and scoped to the staged files, so it cannot rewrite anyone else's work; the workspace-wide `cargo fmt --all -- --check` stays in pre-push (advisory since 2026-10-08), CI, `check.sh` and `release.sh`. Heavy UI typecheck and Vitest i18n run under pre-push (`scripts/run-pre-push.py`) and CI. `scripts/verify/verify-agents-mirrors.py` polices `AGENTS.md` and its mirrors against the hook, so a restated count that disagrees is a red build.
+- Commit with ONE pathspec line: `git commit -m "<type>(<area>): <subject>" -- path/one path/two`. New files: `git add -- <new paths> && git commit -m "..." -- <paths>`. Never bare `git add`, `git commit -a`, `--amend`, `stash`, or `reset` on the shared branch (AGENTS.md §7.3).
+- The `.githooks/pre-commit` hook runs automatically if `core.hooksPath` is set — don't bypass with `--no-verify`; fix the issue instead. **Source of truth is the hook itself: `grep -n '^# ──' .githooks/pre-commit`, and `AGENTS.md` enumerates every step with its rationale.** There are nine: LF normalization, staged bundle parity, FTL dedupe, migration column-type lint, PG drift guard, Go, FTL orphan lint (step 7, fires only when a `.ftl` is staged), Rust format (step 8, a check-only `rustfmt --check` over the staged `.rs` files), and Rust compile (step 9, `cargo check --all-targets` over the crates the commit stages — added 2026-12-14 after `HEAD` sat unbuildable for 207 commits). cargo fmt was a pre-commit AUTO-format step until 2026-09-13, when it was removed — the step ran `cargo fmt --all`, the whole workspace, so under concurrent agents it reformatted every other session's in-flight `.rs` files in the working tree. Step 8 is check-only (never `-w`) and scoped to the staged files, so it cannot rewrite anyone else's work; the workspace-wide `cargo fmt --all -- --check` stays in pre-push (advisory since 2026-10-08), CI, `check.sh` and `release.sh`. UI typecheck and the full UI vitest suite run under pre-push (`scripts/run-pre-push.py`); `lint-i18n` runs there with `--i18n`/`--all`, and in CI. `scripts/verify/verify-agents-mirrors.py` polices `AGENTS.md` and its mirrors against the hook, so a restated count that disagrees is a red build.
 - **Never run `git push` without an explicit, direct user order.** The default end state is a local commit plus a report; the human pushes.
 
 ---
@@ -205,7 +213,7 @@ This repo is often edited by several agents and the user concurrently. TDD cycle
 
 - **Never stop or kill a running process.** Do not `taskkill`, `kill`, or terminate any `.exe` (dev servers, `esbuild.exe`, `node.exe`, Tauri, Vite, etc.) — another agent or the user may still need it. If a script fails because a process is busy, leave it running and note the conflict instead.
 - **Inspect existing listeners before choosing a port.** If you need a dev server or test runner, check what is already running first and reuse it.
-- **Own your files and hunks.** Stage and commit only what you changed — avoid broad `git add -A`; never discard or overwrite another agent's uncommitted work. Note that `git commit -- <path>` commits the **working-tree version of that path**, not "your hunks": if someone else has in-flight edits to the same file they land in your commit. Re-run the tests for that path immediately before committing, not minutes before.
+- **Own your files and hunks.** Commit only what you changed, using the Phase 7 pathspec form — never `git add -A` or bare `git add`; never discard or overwrite another agent's uncommitted work. Note that `git commit -- <path>` commits the **working-tree version of that path**, not "your hunks": if someone else has in-flight edits to the same file they land in your commit. Re-run the tests for that path immediately before committing, not minutes before.
 - **Track the drift window with `scripts/dev/wtree-guard.sh`.** Claim the files you are working on, stamp them once your tests pass, and check again right before you commit:
   ```bash
   bash scripts/dev/wtree-guard.sh own crates/kasirmu-core/src/cache.rs   # claim
@@ -226,19 +234,17 @@ The workspace ships a dedicated TDD profile and scripts so Red→Green→Refacto
 
 ```bash
 bash scripts/tests/test-tdd.sh -p crates/kasirmu-core   # compile + test one crate via nextest
-bash scripts/tests/test-tdd.sh --test migration    # only tests matching FILTER (r129)
-bash scripts/tests/test-tdd.sh                 # auto-detect the crate from cwd
-bash scripts/tests/test-tdd.sh --watch         # re-run on every .rs change (recommended)
-bash scripts/tests/test-tdd.sh --vanilla       # fall back to cargo test (no nextest)
+bash scripts/tests/test-tdd.sh -p crates/kasirmu-core --test migration    # only tests matching FILTER (r129)
+bash scripts/tests/test-tdd.sh -p crates/kasirmu-core --watch         # re-run on every .rs change (recommended)
+bash scripts/tests/test-tdd.sh -p crates/kasirmu-core --vanilla       # fall back to cargo test (no nextest)
 ```
 
-`-p` takes the **crate directory path** (e.g. `crates/kasirmu-core`, `platform/sync`) — not the package name — because the script resolves `--manifest-path <dir>/Cargo.toml` from the workspace root. `--test` takes a nextest substring filter (e.g. `--test migration`) so the loop can run ONE slice of a crate instead of all of it; without a filter the whole crate compiles and runs, which is why the filter is the loop's default habit for Red phase. Added 2026-11-08 with a live receipt (62/62 migration tests, 28s).
+`-p` takes the **crate directory path** (e.g. `crates/kasirmu-core`, `platform/sync`) — not the package name — because the script resolves `--manifest-path <dir>/Cargo.toml` from the workspace root. `--test` takes a nextest substring filter (e.g. `--test migration`) so the loop can run ONE slice of a crate instead of all of it; without a filter the whole crate compiles and runs, which is why the filter is the loop's default habit for Red phase. Pass `-p` explicitly: the script `cd`s to the workspace root before its cwd auto-detect, so the auto-detect path is not reliable. Added 2026-11-08 with a live receipt (62/62 migration tests, 28s).
 
 It sets `CARGO_PROFILE=tdd`, which uses the `[profile.tdd]` section in the workspace `Cargo.toml` (inherits `dev`, `debug = false`, `incremental = true`) — the fastest possible edit-compile-test cycle. Recommended workflow:
 
 ```bash
-cd crates/kasirmu-core
-bash scripts/tests/test-tdd.sh --watch
+bash scripts/tests/test-tdd.sh -p crates/kasirmu-core --watch
 ```
 
 If the fast loop is broken (script missing, nextest not installed, profile absent, etc.):
@@ -253,9 +259,9 @@ If the fast loop is broken (script missing, nextest not installed, profile absen
 |---|---|
 | `scripts/tests/test-tdd.sh` | Fast loop for one crate (`--watch`, `-p <crate-dir>`, `--vanilla`) |
 | `scripts/dev/wtree-guard.sh` | Detect concurrent drift in files you claimed (`own`, `verify`, `check`, `status`, `release`) |
-| `scripts/tests/test-changed.sh` | Runs tests only for crates whose files changed vs `origin/main` (`--all`, `--check`, `--vanilla`) |
-| `scripts/tests/test-ui-changed.sh` | `vitest --changed` — only UI tests affected by changed files (`--all`, `--check`) |
-| `scripts/check.sh` | The FULL local matrix, run by hand. NOT what `git push` runs — `.githooks/pre-push` invokes `scripts/run-pre-push.py`, a subset of these steps that never calls check.sh — and it mirrors no workflow: the `ci.yml` workflow under `.github/workflows/` was retired to `.github/workflows/attic/ci.yml.bak` at `23c96330`, so the live pair is `dev-ci.yml` and `release.yml` |
+| `scripts/tests/test-changed.sh` | Runs tests for crates whose **committed** files changed vs `origin/main` (`--all`, `--check`, `--vanilla`); blind to uncommitted work |
+| `scripts/tests/test-ui-changed.sh` | `vitest --changed` over **committed** UI changes (`--all`, `--check`); blind to uncommitted work |
+| `scripts/check.sh` | The FULL local matrix, run by hand. NOT what `git push` runs — `.githooks/pre-push` invokes `scripts/run-pre-push.py`, which never calls check.sh. It overlaps several `dev-ci.yml` jobs (cargo-check, nextest, migration) but is not CI. Five workflows are live: `dev-ci.yml`, `release.yml`, `android.yml`, `website.yml`, `docker-digest-drift.yml` (`ci.yml` retired to `attic/ci.yml.bak` at `23c96330`). |
 
 ### UI loop
 
@@ -287,8 +293,8 @@ npm run check:all            # lint → typecheck → test → i18n → E2E (Doc
 1. **Skipping Red.** Writing the fix first and the test after — the test then validates the fix instead of pinning the bug. Write the test, watch it fail, then fix.
 2. **Testing implementation details.** Asserting on private helpers or call counts makes refactoring impossible. Assert on observable behavior.
 3. **Green without refactor.** Passing test + messy code = the next slice gets harder. Refactor while the test is green.
-4. **Full-workspace tests during iteration.** `cargo test --workspace` / `check.sh` are minutes. Use `test-tdd.sh`/`test-changed.sh` during the loop and reserve `check.sh` for pre-push.
-5. **Committing without Verify.** "It passes my one test" is not enough. At minimum run the changed crate's tests + `fmt` + `clippy` before committing; run `check.sh` before pushing.
+4. **Full-workspace tests during iteration.** `cargo test --workspace` / `check.sh` are minutes. Use `test-tdd.sh` (or one vitest file) during the loop; `test-changed.sh` only sees committed work, and `check.sh` is final validation or an explicit request.
+5. **Committing without Verify.** "It passes my one test" is not enough. At minimum run the changed crate's tests + a `rustfmt --check` over your files before committing; clippy and `check.sh` are final/pre-push gates (AGENTS.md §5.2).
 6. **Forgetting the regression test in a bugfix PR.** Without it, the bug WILL come back. Phase 3's Red test is the regression test — keep it.
 7. **Journaling "what" instead of "why".** The diff already shows what. Record the decision, the tradeoff, and what you deliberately did NOT do.
 8. **Killing processes or grabbing ports another agent needs.** This tree runs concurrently — never terminate a running `.exe` or take over a busy port. Inspect existing listeners first and reuse what's running.
@@ -296,6 +302,7 @@ npm run check:all            # lint → typecheck → test → i18n → E2E (Doc
 10. **Believing a stale binary.** PowerShell's `Copy-Item` preserves the *source* file's mtime, so a restored file can appear older than the artifact built from the wrong content — cargo then re-runs the stale binary and a working fix looks broken. Touch `LastWriteTime` after any restore. Related: when comparing two states of the tree, hold scope constant — an isolated test run and a full-package run are different experiments (package tests share process state).
 11. **Declaring code untestable because it needs infrastructure.** A rule buried in a spawned thread or behind a feature flag is usually a pure decision wrapped in I/O — extract the decision, put it *outside* the cfg gate, and it becomes testable in the default build. Check what CI actually compiles (`nextest --workspace --all-features`) before assuming a path never runs.
 12. **Pushing.** `git push` is never part of this skill's workflow — the default end state is a local commit plus a report, even when everything is green. Push only when the user gives an explicit, direct order (AGENTS.md), and stop at commit otherwise.
+13. **Testing only one side of an IPC change.** A domain test does not prove the command boundary: assert the wire shape through `mock_builder` (`commands/*_tests.rs`) and keep the TS contract test (`ui/src/__tests__/api-*-contract.test.ts`) in step. Pick the seam per Phase 3, not by habit.
 
 ---
 

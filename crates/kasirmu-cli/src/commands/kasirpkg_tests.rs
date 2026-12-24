@@ -1039,6 +1039,27 @@ fn kasirpkg_export_refuses_unknown_types_instead_of_writing_an_empty_package() {
         "a refused export must leave no package file behind"
     );
 
+    // CLI-EXPORT-ALL-MIXED-01: `all` beside a named arm used to be reported as
+    // "unknown --types value(s): all; accepted types: all, …" — the refusal
+    // called accepted `all` unknown. It must be refused for the real reason.
+    for mixed in ["all,products", "products,all", "ALL,categories"] {
+        let err = run_export_kasirpkg(&conn, path.to_str().unwrap(), mixed, PWD)
+            .expect_err("`all` beside a named arm must refuse the export");
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("on its own"),
+            "the refusal must explain that all must stand alone: {rendered}"
+        );
+        assert!(
+            !rendered.contains("unknown --types"),
+            "`all` is an accepted token and must not be called unknown: {rendered}"
+        );
+        assert!(
+            !path.exists(),
+            "a refused export must leave no package file behind"
+        );
+    }
+
     // An empty or whitespace-only list selects nothing, which is not a valid
     // export request either.
     for empty in ["", "  "] {
@@ -1227,8 +1248,9 @@ fn snapshot(conn: &Connection) -> String {
 
 #[test]
 fn kasirpkg_fresh_import_writes_every_arm() {
-    // (a) A fresh import lands the expected rows, with the two CREATE-ONLY
-    // arms ('/USD'/0/0 and the blanked pin_hash + inactive flag) intact.
+    // (a) A fresh import lands the expected rows. The customer fixture carries
+    // 0/0/'USD', so the balance columns round-trip those values; the blanked
+    // pin_hash + inactive user flag are still the create-only policy.
     let conn = import_target_db();
     let (path, _dir) = package_for(&first_import_payload());
     run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
@@ -1274,7 +1296,7 @@ fn kasirpkg_fresh_import_writes_every_arm() {
         )
         .unwrap(),
         (0, 0, "USD".to_owned()),
-        "the INSERT path must seed zero loyalty/spend and the 'USD' default"
+        "a fresh import must carry the package's balance columns (0/0/'USD' here)"
     );
     assert_eq!(
         conn.query_row(
@@ -1488,6 +1510,40 @@ fn kasirpkg_reimport_updates_a_stale_local_row() {
         );
     }
     // Cleanup is `_dir`'s Drop, not a trailing remove_file.
+}
+
+#[test]
+fn kasirpkg_fresh_import_restores_the_package_customer_balance() {
+    // CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01: a fresh import wrote every new
+    // customer as 0 loyalty / 0 spend / 'USD' even though the package's
+    // `Customer` rows carry the real values, so restoring a package into a
+    // new store silently wiped every customer's lifetime spend and points.
+    // The INSERT path must carry the package's balance; only the UPDATE arm
+    // is required to leave a live customer's balance alone.
+    let conn = import_target_db();
+    let mut payload = first_import_payload();
+    let mut c = customer_fixture("cust-bal", "Balanced", Some("bal@example.com"));
+    c.loyalty_points = 500;
+    c.total_spent_minor = 12_345;
+    c.currency = "IDR".to_owned();
+    payload.customers = Some(vec![serde_json::to_value(c).unwrap()]);
+    let (path, _dir) = package_for(&payload);
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        conn.query_row(
+            "SELECT loyalty_points, total_spent_minor, currency FROM customers WHERE id = 'cust-bal'",
+            [],
+            |r| Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?
+            ))
+        )
+        .unwrap(),
+        (500, 12_345, "IDR".to_owned()),
+        "a fresh import must restore the package's customer balance, not zero it"
+    );
 }
 
 #[test]

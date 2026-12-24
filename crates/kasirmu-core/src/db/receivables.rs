@@ -18,8 +18,8 @@
 
 use rusqlite::{OptionalExtension, params};
 
+use super::row_currency;
 use crate::error::CoreError;
-use crate::money::Currency;
 use crate::receivable::{
     CustomerAgingRow, NewReceivable, Receivable, ReceivableAgingBucket, ReceivableAgingReport,
     ReceivablePayment, ReceivableStatus,
@@ -231,33 +231,34 @@ impl Store<'_> {
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     }
 
-    /// Total still-owed balance (sum of `amount - paid` over open/partial
-    /// receivables) in minor units, for a tenant. Zero when nothing is owed.
-    pub fn outstanding_receivable_total(&self, tenant_id: &str) -> Result<i64, CoreError> {
-        let total: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(amount_minor - paid_minor), 0)
-             FROM receivables WHERE tenant_id = ?1 AND status IN ('open','partial')",
-            params![tenant_id],
-            |r| r.get(0),
-        )?;
-        Ok(total)
-    }
-
-    /// Total still-owed balance for a single customer (sum of `amount - paid`
-    /// over open/partial receivables) in minor units. Zero when nothing is owed.
-    pub fn customer_outstanding_total(
+    /// One balance per currency, keyed by the currency code.
+    ///
+    /// RECEIVABLES-SUMMARY-HARDCODES-IDR-01: the single-total form this replaced was
+    /// a SUM with no currency predicate, so a customer holding a USD receivable and an
+    /// IDR one was reported as one number "in IDR" — minor units of different
+    /// currencies added together. It also had no production caller and was removed, so
+    /// the trap cannot be reintroduced by reaching for it. Money is never summable
+    /// across currencies; callers pick the bucket they can label honestly.
+    pub fn customer_outstanding_totals_by_currency(
         &self,
         tenant_id: &str,
         customer_id: &str,
-    ) -> Result<i64, CoreError> {
-        let total: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(amount_minor - paid_minor), 0)
+    ) -> Result<std::collections::BTreeMap<String, i64>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT currency, COALESCE(SUM(amount_minor - paid_minor), 0)
              FROM receivables
-             WHERE tenant_id = ?1 AND customer_id = ?2 AND status IN ('open','partial')",
-            params![tenant_id, customer_id],
-            |r| r.get(0),
+             WHERE tenant_id = ?1 AND customer_id = ?2 AND status IN ('open','partial')
+             GROUP BY currency",
         )?;
-        Ok(total)
+        let rows = stmt.query_map(params![tenant_id, customer_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        let mut totals = std::collections::BTreeMap::new();
+        for row in rows {
+            let (currency, total) = row?;
+            totals.insert(currency, total);
+        }
+        Ok(totals)
     }
 
     /// Record a payment collected toward a receivable, supporting partial settlement.
@@ -356,6 +357,19 @@ impl Store<'_> {
                 note,
             ],
         )?;
+        // RECEIVABLE-PAID-BUT-CREDIT-STILL-CONSUMED-01: checkout's credit-limit
+        // check reads `payments.settled_at` (sales_checkout.rs:395-408) and nothing
+        // here stamped it, so a customer who settled a kasbon in full stayed at
+        // their ceiling forever. Settle the sale's credit rows in this transaction.
+        if new_paid == receivable.amount.minor_units
+            && let Some(sale_id) = receivable.sale_id.as_deref()
+        {
+            tx.execute(
+                "UPDATE payments SET settled_at = ?1, settled_by = ?2
+                 WHERE sale_id = ?3 AND method = 'credit' AND settled_at IS NULL",
+                params![&paid_at, recorded_by, sale_id],
+            )?;
+        }
         tx.commit()?;
 
         let updated = self
@@ -382,6 +396,24 @@ impl Store<'_> {
         &self,
         tenant_id: &str,
         receivable_id: &str,
+    ) -> Result<Receivable, CoreError> {
+        self.write_off_receivable_audited(tenant_id, receivable_id, "system", "")
+    }
+
+    /// Write off a receivable and record the money-destruction in `audit_log`,
+    /// **in the same transaction** as the status change.
+    ///
+    /// The exact twin of `Store::write_off_payable_audited`: the bridge wrapper
+    /// documents this as "terminal and audited", the core method wrote no audit
+    /// row, and the payments against the same receivable were always recorded.
+    /// The forgiven amount is captured at write time because the row never
+    /// stores it.
+    pub fn write_off_receivable_audited(
+        &self,
+        tenant_id: &str,
+        receivable_id: &str,
+        actor: &str,
+        reason: &str,
     ) -> Result<Receivable, CoreError> {
         let receivable = self
             .get_receivable(tenant_id, receivable_id)?
@@ -414,6 +446,26 @@ impl Store<'_> {
                         .into(),
             });
         }
+        let audit = crate::AuditEntry::new(
+            actor,
+            "receivable.write_off",
+            Some("receivable"),
+            Some(receivable_id),
+            Some(
+                serde_json::json!({
+                    "forgiven_minor": receivable.balance_minor(),
+                    "amount_minor": receivable.amount.minor_units,
+                    "paid_minor": receivable.paid.minor_units,
+                    "currency": receivable.amount.currency.to_string(),
+                    "customer_id": receivable.customer_id,
+                    "sale_id": receivable.sale_id,
+                    "reason": reason,
+                })
+                .to_string(),
+            ),
+            "success",
+        );
+        Self::log_audit_in_tx(&tx, &audit)?;
         tx.commit()?;
         self.get_receivable(tenant_id, receivable_id)?
             .ok_or_else(|| CoreError::Internal("receivable vanished after write-off".into()))
@@ -441,12 +493,7 @@ impl Store<'_> {
 
     /// Map a `receivables` row.
     fn row_to_receivable(row: &rusqlite::Row<'_>) -> Result<Receivable, rusqlite::Error> {
-        let cur_str: String = row.get("currency")?;
-        let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-            )
-        })?;
+        let currency = row_currency(row)?;
         Ok(Receivable {
             id: row.get("id")?,
             tenant_id: row.get("tenant_id")?,
@@ -476,12 +523,7 @@ impl Store<'_> {
     fn row_to_receivable_payment(
         row: &rusqlite::Row<'_>,
     ) -> Result<ReceivablePayment, rusqlite::Error> {
-        let cur_str: String = row.get("currency")?;
-        let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-            )
-        })?;
+        let currency = row_currency(row)?;
         Ok(ReceivablePayment {
             id: row.get("id")?,
             tenant_id: row.get("tenant_id")?,
@@ -509,6 +551,16 @@ impl Store<'_> {
             Some(d) if !d.trim().is_empty() => d.trim().to_string(),
             _ => chrono::Utc::now().format("%Y-%m-%d").to_string(),
         };
+        // AR-AGING-ACCEPTS-A-NON-DATE-01: `julianday('2026-13-45')` is NULL, and
+        // every CASE in the query then fell through to 0 — so a malformed as-of date
+        // reported a book with nothing in any bucket while `total_minor` still named
+        // the real balance. Refuse the input instead of publishing zeros.
+        if chrono::NaiveDate::parse_from_str(&date_str, "%Y-%m-%d").is_err() {
+            return Err(CoreError::Validation {
+                field: "as_of_date",
+                message: format!("as_of_date must be YYYY-MM-DD, got {date_str:?}"),
+            });
+        }
 
         let mut stmt = self.conn.prepare(
             "SELECT

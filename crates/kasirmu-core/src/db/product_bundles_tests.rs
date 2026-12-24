@@ -563,10 +563,142 @@ fn updating_onto_a_missing_product_is_a_typed_error() {
 }
 
 #[test]
-fn update_nonexistent_bundle_is_noop() {
+fn update_nonexistent_bundle_is_not_found() {
+    // THIS TEST USED TO PIN THE BUG. It was `update_nonexistent_bundle_is_noop`
+    // and asserted `update_bundle(..).unwrap()` for an id that does not exist,
+    // with the comment "(0 rows affected, no error)". That is exactly the
+    // BUNDLE-UPDATE-MISSING-ID-01 shape: a save the caller is told succeeded
+    // that persisted nothing, while the same call WITH items surfaced a raw
+    // foreign-key failure instead. The contract is `NotFound`, quoting the id.
     let store_db = migrations::fresh_db();
     let store = fresh_store(&store_db);
     let bundle = make_bundle("Gift Box");
-    // Updating a bundle that doesn't exist is a no-op (0 rows affected, no error)
-    store.update_bundle(&bundle, &[]).unwrap();
+    let err = store
+        .update_bundle(&bundle, &[])
+        .expect_err("a bundle that does not exist must not report a successful save");
+    assert!(
+        matches!(&err, CoreError::NotFound { entity, .. } if *entity == "bundle"),
+        "expected NotFound for the bundle, got {err:?}"
+    );
+}
+
+/// MSL-51 pinned the ITEM-level override (`unit_price_minor`) and the line
+/// quantity. The bundle's OWN price was the third money field on the same row and
+/// was never checked on either door, while `product_bundles.bundle_price_minor`
+/// has no CHECK — so a negative bundle price persisted as a sellable product that
+/// checkout cannot price, failing later inside the tax computation with an error
+/// that names nothing an operator can act on.
+#[test]
+fn a_bundle_price_cannot_be_negative() {
+    let store_db = migrations::fresh_db();
+    let store = fresh_store(&store_db);
+
+    // `make_bundle` derives the SKU from the name, and the fixture seeds exactly
+    // three bundle products — so each case reuses one of those names.
+    let mut bundle = make_bundle("Hamper");
+    bundle.bundle_price_minor = Some(-100);
+    let items = vec![make_item(&bundle.id, "ITEM-A", 1)];
+
+    let err = store
+        .create_bundle(&bundle, &items)
+        .expect_err("create must refuse a negative bundle price");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "bundle_price_minor"),
+        other => panic!("create: expected Validation{{field: bundle_price_minor}}, got {other:?}"),
+    }
+    assert!(
+        store.list_bundles().unwrap().is_empty(),
+        "nothing was created"
+    );
+
+    // Update door: a stored, sellable bundle asked to take a negative price.
+    // Fresh items: `bundle_items.bundle_id` is an FK, so a line built for another
+    // bundle would fail on the wrong constraint.
+    let good = make_bundle("Sampler");
+    let good_items = vec![make_item(&good.id, "ITEM-A", 1)];
+    store.create_bundle(&good, &good_items).unwrap();
+    let mut bad = good.clone();
+    bad.bundle_price_minor = Some(-1);
+    let err = store
+        .update_bundle(&bad, &good_items)
+        .expect_err("update must refuse a negative bundle price");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "bundle_price_minor"),
+        other => panic!("update: expected Validation{{field: bundle_price_minor}}, got {other:?}"),
+    }
+    let stored = store.get_bundle(&good.id).unwrap().expect("still there");
+    assert_eq!(stored.bundle.bundle_price_minor, Some(500), "unchanged");
+
+    // `None` means "no override" and stays legal.
+    let mut inherited = make_bundle("Gift Box");
+    inherited.bundle_price_minor = None;
+    let inherited_items = vec![make_item(&inherited.id, "ITEM-A", 1)];
+    store
+        .create_bundle(&inherited, &inherited_items)
+        .expect("an absent override is not a negative price");
+}
+
+#[test]
+fn a_bundle_refuses_a_component_priced_in_another_currency() {
+    // BUNDLE-MIXED-CURRENCY-01: `20260813_init.sql:394` states the rule —
+    // "Currency (must match component currencies)" — and nothing enforced it.
+    // A bundle priced in USD with an IDR component saves cleanly, then the
+    // checkout refuses the line later (line currency vs sale currency) or, where
+    // the bundle price overrides the components, charges the bundle's number in
+    // the wrong unit while deducting components priced in another one.
+    let store_db = migrations::fresh_db();
+    let store = fresh_store(&store_db);
+    store_db
+        .execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('p-idr', 'ITEM-IDR', 'Item IDR', 15000, 'IDR', 'now', 'now'),
+                    ('p-b-mixed', 'B-Mixed', 'Mixed Bundle', 0, 'USD', 'now', 'now')",
+        )
+        .unwrap();
+
+    let bundle = ProductBundle {
+        bundle_sku: "B-Mixed".into(),
+        currency: "USD".into(),
+        ..make_bundle("Mixed")
+    };
+    let items = vec![make_item(&bundle.id, "ITEM-IDR", 1)];
+
+    let err = store
+        .create_bundle(&bundle, &items)
+        .expect_err("a USD bundle must not accept an IDR component");
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "currency");
+            assert!(
+                message.contains("ITEM-IDR"),
+                "the message must name the offending component: {message}"
+            );
+        }
+        other => panic!("expected a Validation on `currency`, got {other:?}"),
+    }
+}
+
+#[test]
+fn updating_a_bundle_that_does_not_exist_is_not_found() {
+    // BUNDLE-UPDATE-MISSING-ID-01: `update_bundle` ran an `UPDATE … WHERE id = ?1`
+    // and never checked the affected count. With an empty item list the call
+    // returned `Ok(BundleWithItems { .. })` for a bundle that was never written —
+    // a save that reports success and persists nothing. With items it surfaced as
+    // a raw foreign-key failure from `bundle_items`, naming the constraint rather
+    // than the bundle.
+    let store_db = migrations::fresh_db();
+    let store = fresh_store(&store_db);
+    let mut missing = make_bundle("Ghost");
+    missing.id = "bundle-that-was-deleted".to_string();
+
+    let err = store
+        .update_bundle(&missing, &[])
+        .expect_err("a bundle that does not exist must not report a successful save");
+    match err {
+        CoreError::NotFound { entity, id } => {
+            assert_eq!(entity, "bundle");
+            assert_eq!(id, "bundle-that-was-deleted");
+        }
+        other => panic!("expected NotFound for the bundle, got {other:?}"),
+    }
 }

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { loginAs, selectWorkspace, WORKSPACES } from './helpers';
+import { dismissToasts, loginAs, selectWorkspace, WORKSPACES } from './helpers';
 
 /**
  * E2E Critical Path: KDS Full Lifecycle
@@ -133,12 +133,35 @@ test.describe('Critical Path: KDS Full Lifecycle', () => {
     for (const expected of ['preparing', 'ready']) {
       const advance = card.locator('.kds-status-btn');
       await expect(advance).toBeVisible({ timeout: 5_000 });
-      await advance.click({ force: true });
+      // The footer sits where the toast container does; a `force` click that
+      // lands on a success toast never reaches handleAdvance, and the poll then
+      // reports a status that never moved. Clear the queue first (2026-12-23:
+      // this failed on the tablet project only in the parallel full-suite run).
+      await dismissToasts(page);
+      // The card re-renders on a 1 Hz SLA timer, so a click can be dispatched
+      // against a node React is about to replace; under the parallel full-suite
+      // run that landed often enough to fail this test three times in a day.
+      // Re-click boundedly while the poll watches the card's own cue — a write
+      // that genuinely failed still reddens, a swallowed click recovers.
+      let clicks = 1;
+      let lastClick = Date.now();
       await expect
-        .poll(() => cardStatus(), {
-          timeout: 15_000,
-          message: `ticket #${cardNumber} should reach ${expected}`,
-        })
+        .poll(
+          async () => {
+            const cls = await cardStatus();
+            if (cls?.includes(`status--${expected}`)) return cls;
+            // Give the write it just fired (the mock answers in ~50ms) two
+            // seconds before deciding the click was swallowed: re-clicking a
+            // landed write would advance the ticket twice and skip a status.
+            if (clicks < 3 && Date.now() - lastClick > 2_000) {
+              clicks += 1;
+              lastClick = Date.now();
+              await advance.click({ force: true }).catch(() => undefined);
+            }
+            return cls;
+          },
+          { timeout: 15_000, intervals: [250, 500, 1_000], message: `ticket #${cardNumber} should reach ${expected}` },
+        )
         .toContain(`status--${expected}`);
       await page.waitForTimeout(1_000); // let the refetch settle before the next click
     }

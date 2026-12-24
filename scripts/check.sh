@@ -622,9 +622,10 @@ fi
 # northflank-deploy.
 step "migration smoke test" "cargo run -p kasirmu-cli -- migrate" cargo run -p kasirmu-cli -- migrate
 # Idempotency needs TWO runs and an assertion on the second. The command is the same one the
-# step above runs, so running it once more proves nothing on its own -- measured 2026-10-24:
-# both runs print "applying migrations..." then "migrations up to date" and exit 0, which is
-# what idempotent means here. What was missing was the check that the SECOND run succeeds:
+# step above runs, so running it once more proves nothing on its own. Measured 2026-12-24: the
+# first run prints "applied N migration(s)" and the second prints "migrations up to date" (the
+# first run used to claim it was already up to date -- CLI-MIGRATE-UP-TO-DATE-LIE-01). What was
+# missing was the check that the SECOND run succeeds:
 # run_migrate (crates/kasirmu-cli/src/commands/db.rs:17) calls migrations::run once and has
 # no flag, so a non-idempotent migration set would fail only on the second pass, and this
 # step used to be the first pass repeated. It now runs twice and fails if the second errors.

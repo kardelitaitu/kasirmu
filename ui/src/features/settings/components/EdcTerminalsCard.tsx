@@ -161,8 +161,6 @@ export function EdcTerminalsCard({
     // and this write has no unique index behind it -- create_edc_terminal is a plain
     // INSERT with a freshly minted UUID (db/edc_terminals.rs:189-206) -- so a replay
     // configures TWO card terminals on one register.
-    if (submittingRef.current) return;
-    submittingRef.current = true;
     if (!sessionToken) {
       // Reported through the form's own error slot, which is where every other
       // refusal in this handler goes. Silently returning from a Submit left the
@@ -181,6 +179,12 @@ export function EdcTerminalsCard({
       setFormError(requiredLocalized(l10n, 'settings-edc-err-address-required'));
       return;
     }
+
+    // Latch only after every validation has passed: the ref is released in the
+    // `finally` of the real write, so an early return taken while it was already
+    // true stuck it permanently and made Save a dead button for the rest of the mount.
+    if (submittingRef.current) return;
+    submittingRef.current = true;
 
     setSubmitting(true);
     setFormError(null);

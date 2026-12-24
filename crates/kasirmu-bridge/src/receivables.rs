@@ -264,7 +264,25 @@ pub async fn get_customer_receivables_summary_scoped(
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
 
-    let total_minor = store.customer_outstanding_total(DEFAULT_TENANT_ID, customer_id)?;
+    // RECEIVABLES-SUMMARY-HARDCODES-IDR-01: the old single-total helper was a SUM
+    // with no currency predicate, and this DTO hardcoded "IDR" over it — minor units
+    // of different currencies added together and mislabelled. That helper has been
+    // removed from core; the only total left is this per-currency map. Report the
+    // store's own currency bucket (the ceiling this summary feeds is defined in it),
+    // falling back to the largest bucket so a single-foreign-currency customer is
+    // still shown, labelled with the currency actually owed.
+    let totals = store.customer_outstanding_totals_by_currency(DEFAULT_TENANT_ID, customer_id)?;
+    let default_currency =
+        kasirmu_core::Settings::get_default_currency(&conn)?.unwrap_or_else(|| "IDR".to_string());
+    let (summary_currency, total_minor) = match totals.get(&default_currency) {
+        Some(total) => (default_currency.clone(), *total),
+        None => totals
+            .iter()
+            .max_by_key(|(_, total)| **total)
+            .map_or((default_currency.clone(), 0), |(currency, total)| {
+                (currency.clone(), *total)
+            }),
+    };
     let active = store.list_receivables_by_customer(DEFAULT_TENANT_ID, customer_id, None)?;
     let today = Utc::now().format("%Y-%m-%d").to_string();
     let has_overdue = active.iter().any(|r| r.is_overdue(&today));
@@ -274,7 +292,7 @@ pub async fn get_customer_receivables_summary_scoped(
         customer_id: customer_id.to_string(),
         outstanding_total: MoneyDto {
             minor_units: total_minor,
-            currency: "IDR".to_string(),
+            currency: summary_currency,
         },
         open_count,
         has_overdue,
@@ -342,7 +360,12 @@ pub async fn write_off_receivable_scoped(
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
     Ok(ReceivableDto::from_receivable(
-        store.write_off_receivable(DEFAULT_TENANT_ID, receivable_id)?,
+        store.write_off_receivable_audited(
+            DEFAULT_TENANT_ID,
+            receivable_id,
+            &session.user_id,
+            "",
+        )?,
     ))
 }
 

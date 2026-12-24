@@ -170,3 +170,42 @@ fn status_dto_is_camel_case_for_ipc() {
     assert_eq!(json["status"], "expire");
     assert_eq!(json["settled"], false);
 }
+
+/// The charge amount travels from the UI to the gateway without being compared
+/// to the sale it names: the UI passes `effectiveTotalInCartCurrency`, the cloud
+/// handler validates only `amount_minor > 0` (`payment_api.rs:212`), and the QR
+/// that gets issued is for whatever figure arrived. This pins the local
+/// invariant — a charge settles the sale's own stored total, or it is refused
+/// before any network call.
+#[test]
+fn a_charge_must_equal_the_sale_total() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, created_at)
+         VALUES ('sale-qris', 25000, 'IDR', 1, 'completed', 'user-1', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Exact total: the only accepted amount.
+    assert!(
+        assert_charge_matches_the_sale(&store, "sale-qris", 25000).is_ok(),
+        "the sale's own total must be accepted"
+    );
+
+    // A recomputed or stale figure must never become a live QR.
+    for wrong in [20000, 30000, 0, -25000] {
+        let err = assert_charge_matches_the_sale(&store, "sale-qris", wrong)
+            .expect_err("a charge that is not the sale total must be refused");
+        assert!(
+            err.to_string().contains("does not match sale"),
+            "amount {wrong} must be reported as a mismatch, got: {err}"
+        );
+    }
+
+    // An unknown sale cannot be charged at all.
+    let err = assert_charge_matches_the_sale(&store, "sale-missing", 25000)
+        .expect_err("an unknown sale must be refused");
+    assert!(err.to_string().contains("not found"), "got: {err}");
+}

@@ -179,6 +179,20 @@ pub(crate) fn run_export_kasirpkg(
             .collect()
     };
     if !all_types {
+        // CLI-EXPORT-ALL-MIXED-01: `--types all,products` was refused as
+        // "unknown --types value(s): all; accepted types: all, products, …" —
+        // the refusal named `all` as unknown while the very same line listed
+        // `all` as accepted, so a caller reading the error could not tell
+        // whether to drop `all` or keep it. `all` is the wildcard and is only
+        // meaningful on its own (the bridge resolver refuses it beside a
+        // named arm for the same reason); say that instead of calling it
+        // unknown.
+        if requested.iter().any(|name| name == "all") {
+            anyhow::bail!(
+                "--types all must be used on its own; remove it to select named types (got: {})",
+                requested.join(", ")
+            );
+        }
         let unknown: Vec<&str> = requested
             .iter()
             .filter(|name| !known_types.contains(&name.as_str()))
@@ -581,6 +595,10 @@ pub(crate) fn run_import_kasirpkg(
     // rows written are the truth, so the count is reconciled to them here and
     // the drift is reported rather than imported silently.
     let mut sales_with_line_count_drift = 0usize;
+    // F11 (round 114): captured before the arms are consumed, so the post-commit
+    // notes can talk about what this package actually carried.
+    let payload_had_products = !payload.products.is_empty();
+    let payload_had_sales = payload.sales.is_some();
     // IMPORT-05: package roles this install does not have, substituted with
     // the built-in zero-grant `role-custom` preset. Reported after the commit,
     // like the uncategorised products above.
@@ -767,14 +785,18 @@ pub(crate) fn run_import_kasirpkg(
         // Conflict target: `customers.id` (TEXT PRIMARY KEY). The only unique
         // index on the table; email/phone/store are merely indexed.
         //
-        // The UPDATE arm writes name/email/phone/notes/updated_at and nothing
-        // else. `loyalty_points`, `total_spent_minor` and `currency` are
-        // written ONLY on the INSERT path (0, 0, 'USD') — a re-import must not
-        // zero a live customer's balance. They are therefore absent from the
-        // DO UPDATE list, exactly as they were absent from the old UPDATE.
+        // CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01: the INSERT path carries the
+        // package's balance (`loyalty_points`, `total_spent_minor`, `currency`)
+        // — a fresh restore must not wipe the customer's lifetime spend or
+        // points to the schema defaults ("loyalty_points=0, total_spent_minor=0,
+        // currency='USD'" is what the packaged Customer carries when it never
+        // had any, so the fixture values still round-trip). The UPDATE arm
+        // writes name/email/phone/notes/updated_at and nothing else: a
+        // re-import over a live customer must not overwrite a balance that
+        // moved on this install, exactly as before.
         let mut upsert = tx.prepare_cached(
             "INSERT INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 'USD', ?6, ?7)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                  name = excluded.name,
                  email = excluded.email,
@@ -786,8 +808,22 @@ pub(crate) fn run_import_kasirpkg(
             let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
             let email_str = cust.email.map(|e| e.to_string());
             let phone_str = cust.phone.map(|p| p.to_string());
+            let currency = if cust.currency.trim().is_empty() {
+                "USD".to_owned()
+            } else {
+                cust.currency
+            };
             upsert.execute(rusqlite::params![
-                cust.id, cust.name, email_str, phone_str, cust.notes, now, now,
+                cust.id,
+                cust.name,
+                email_str,
+                phone_str,
+                cust.notes,
+                cust.loyalty_points,
+                cust.total_spent_minor,
+                currency,
+                now,
+                now,
             ])?;
             total.set(total.get() + 1);
         }
@@ -1009,6 +1045,18 @@ pub(crate) fn run_import_kasirpkg(
     if sales_with_line_count_drift > 0 {
         eprintln!(
             "  {sales_with_line_count_drift} sale(s) imported with a line count reconciled to the rows: the package header claimed a different number of lines than it carried. The detail rows are authoritative; the history count now matches them."
+        );
+    }
+    // F11 (round 114): the six arms are catalogue, sales, customers, staff and
+    // settings -- NOT stock. The README calls the package a "backup snapshot",
+    // and an operator restoring one is owed the truth before they trust an empty
+    // shelf count: stock levels, inventory movements, purchases/payables, shifts
+    // and refunds are not exported types, so a restore starts the inventory at
+    // zero. This note prints only when the package carried catalogue or sales,
+    // which are the arms that make an operator assume stock came with it.
+    if payload_had_products || payload_had_sales {
+        eprintln!(
+            "  NOTE: a .kasirpkg carries catalogue and history, NOT stock. Stock levels, inventory movements, purchases, shifts and refunds are not exported types, so this store starts its inventory at zero for the imported catalogue. Re-count or receive stock after the restore; for a full database snapshot use `kasir backup`."
         );
     }
     if lines_without_tax_rate > 0 {

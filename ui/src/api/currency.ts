@@ -33,9 +33,10 @@ export const listCurrenciesScoped = (sessionToken: string): Promise<CurrencyDto[
 export const getDefaultCurrency = (): Promise<string | null> =>
   loggedInvoke<string | null>('get_default_currency');
 
-/** Set the store's default currency. */
-export const setDefaultCurrency = (args: SetDefaultCurrencyArgs): Promise<void> =>
-  loggedInvoke<void>('set_default_currency', { args });
+// The unscoped `set_default_currency` wrapper was removed on 2026-12-24 with
+// the IPC door it called (`CURRENCY-DOORS-WITHOUT-A-SESSION-01`): the write
+// takes no session and checks no permission. Only the pre-session READ still
+// uses an unscoped command; writes go through `setDefaultCurrencyScoped`.
 
 /** ADR #7: Get the default currency in the store resolved from a session token. */
 export const getDefaultCurrencyScoped = (sessionToken: string): Promise<string | null> =>

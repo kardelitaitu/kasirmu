@@ -195,7 +195,18 @@ pub fn compute_discount(
                 }
                 if line.sku == reward_sku {
                     reward_qty_in_cart += line.qty;
-                    let price = line.unit_price.minor_units;
+                    // PROMO-BXGY-PRICES-AT-CATALOG-01: `unit_price` keeps the
+                    // catalogue value even when a cashier overrode the line — the
+                    // override lives in `line_total` (`foundation/src/sales.rs:196-201`).
+                    // Pricing the reward from the catalogue discounted money the shop
+                    // never charged, and a large enough gap swallowed lines the
+                    // customer still owed. Derive the effective per-unit price from
+                    // what the line actually costs.
+                    let price = if line.qty > 0 {
+                        line.line_total.minor_units / line.qty
+                    } else {
+                        line.unit_price.minor_units
+                    };
                     cheapest = Some(match cheapest {
                         Some(c) if c <= price => c,
                         _ => price,

@@ -78,3 +78,54 @@ describe('evaluatePromotionEligibility', () => {
     expect(result.map((r) => r.kind)).toEqual(['invalid-value', 'invalid-value']);
   });
 });
+
+// PROMO-PICKER-OFFERS-DEAD-PROMOTIONS-01. The picker reads the unfiltered
+// `list_promotions` result, and the engine (`compute_discount`) refuses an
+// inactive, not-yet-started or expired promotion with a Validation error — so
+// before this fix the cashier could select one that the checkout then refused
+// mid-sale. `nowMs` is injected so the boundaries are deterministic.
+describe('evaluatePromotionEligibility — schedule and active gate', () => {
+  const noon = Date.parse('2026-06-15T12:00:00.000Z');
+
+  it('does not offer an inactive promotion', () => {
+    const result = evaluatePromotionEligibility([promo({ active: false })], 50_000, noon);
+    expect(result[0]).toMatchObject({ kind: 'inactive' });
+  });
+
+  it('does not offer a promotion that has not started yet', () => {
+    const result = evaluatePromotionEligibility(
+      [promo({ starts_at: '2026-07-01T00:00:00.000Z' })],
+      50_000,
+      noon,
+    );
+    expect(result[0]).toMatchObject({ kind: 'not-started' });
+  });
+
+  it('does not offer a promotion whose window has ended', () => {
+    const result = evaluatePromotionEligibility(
+      [promo({ ends_at: '2026-06-14T23:59:59.000Z' })],
+      50_000,
+      noon,
+    );
+    expect(result[0]).toMatchObject({ kind: 'expired' });
+  });
+
+  it('offers a promotion inside its window', () => {
+    const result = evaluatePromotionEligibility(
+      [promo({ starts_at: '2026-06-01T00:00:00.000Z', ends_at: '2026-06-30T23:59:59.000Z' })],
+      50_000,
+      noon,
+    );
+    expect(result[0]).toMatchObject({ kind: 'eligible' });
+  });
+
+  it('does not offer an unparseable window (fail closed, the engine would refuse)', () => {
+    const result = evaluatePromotionEligibility(
+      [promo({ starts_at: 'not-a-date' })],
+      50_000,
+      noon,
+    );
+    expect(result[0]).toMatchObject({ kind: 'not-started' });
+  });
+});
+

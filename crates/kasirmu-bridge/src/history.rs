@@ -198,6 +198,13 @@ pub struct SaleDetail {
     /// Service-charge amount in minor units collected at checkout (default 0).
     #[serde(default)]
     pub service_charge_minor: i64,
+    /// Units already refunded, keyed by sale-line id.
+    ///
+    /// REFUND-MODAL-NO-CUMULATIVE-CAP-01: the refund dialog derived its ceiling
+    /// from the sold quantity alone, so a partly refunded line looked fully
+    /// refundable and the operator met the real limit only as a server refusal.
+    #[serde(default)]
+    pub refunded_qty_by_line: std::collections::BTreeMap<String, i64>,
 }
 
 /// Fetch a single sale by ID from the store resolved from a session token.
@@ -241,6 +248,10 @@ pub async fn get_sale_scoped(
         Some(s) => store.sale_statutory_number(&s.id)?,
         None => None,
     };
+    let refunded_qty_by_line = match &sale {
+        Some(s) => store.refunded_qty_by_sale_line(&s.id)?,
+        None => std::collections::BTreeMap::new(),
+    };
     drop(db);
     Ok(sale.map(|s| {
         map_sale_to_detail(
@@ -249,6 +260,7 @@ pub async fn get_sale_scoped(
             display_code,
             faktur_pajak,
             statutory_number,
+            refunded_qty_by_line,
         )
     }))
 }
@@ -260,6 +272,7 @@ fn map_sale_to_detail(
     display_code: Option<String>,
     faktur_pajak: Option<FakturPajakInfo>,
     statutory_number: Option<String>,
+    refunded_qty_by_line: std::collections::BTreeMap<String, i64>,
 ) -> SaleDetail {
     SaleDetail {
         id: s.id,
@@ -281,6 +294,7 @@ fn map_sale_to_detail(
         discount_label: s.discount_label,
         tip_minor: s.tip_minor,
         service_charge_minor: s.service_charge_minor,
+        refunded_qty_by_line,
     }
 }
 

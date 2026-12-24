@@ -107,6 +107,38 @@ async fn settings_require_admin_key_when_configured() {
 }
 
 #[tokio::test]
+async fn put_settings_require_admin_key_too() {
+    // GET was the only verb with a gating test; PUT writes a tenant's SMTP
+    // password and report schedule, so an unauthenticated write has to be
+    // refused with the same 401 - and must leave the store untouched.
+    let app = router(state_with(Some("sekret")));
+    let body = r#"{"store_name":"Hijacked"}"#;
+
+    let resp = app.clone().oneshot(put_settings(body, None)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "invalid_admin_key");
+
+    let resp = app
+        .clone()
+        .oneshot(put_settings(body, Some("wrong")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // The rejected writes changed nothing.
+    let resp = app
+        .oneshot(get_settings(None, Some("sekret")))
+        .await
+        .unwrap();
+    let json = body_json(resp).await;
+    assert!(
+        json["store_name"].is_null(),
+        "a 401 must not store anything"
+    );
+}
+
+#[tokio::test]
 async fn settings_open_in_dev_mode() {
     let app = router(state_with(None));
     let resp = app.oneshot(get_settings(None, None)).await.unwrap();

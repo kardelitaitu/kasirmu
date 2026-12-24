@@ -277,10 +277,21 @@ fn an_unopenable_path_is_an_error_not_a_panic() {
 
 /// A capped report must SAY it is capped. A truncated list the operator cannot
 /// detect reads as "this is everything".
+fn variance_row(difference: i64) -> StockVarianceRow {
+    StockVarianceRow {
+        item_id: "item".into(),
+        location_id: "loc".into(),
+        stored_qty: difference,
+        ledger_qty: 0,
+        difference,
+    }
+}
+
 #[test]
 fn the_row_bound_surfaces_when_the_report_is_capped() {
     // Exactly at the limit: the note fires.
-    let note = bound_note(2, 2).expect("a report that hit its limit must say so");
+    let rows = [variance_row(4), variance_row(2)];
+    let note = bound_note(&rows, 2).expect("a report that hit its limit must say so");
     assert!(note.contains("ROW BOUND REACHED"), "{note}");
     assert!(note.contains("CAPPED"), "{note}");
     assert!(
@@ -290,9 +301,27 @@ fn the_row_bound_surfaces_when_the_report_is_capped() {
 
     // Below the limit: nothing to say.
     assert_eq!(
-        bound_note(2, 50),
+        bound_note(&rows, 50),
         None,
         "an uncapped report must not claim a bound it did not hit"
+    );
+
+    // CLI-STOCK-VARIANCE-BOUND-01: every returned row is consistent, so the
+    // only thing the cap can hide is more consistent rows — the note must not
+    // claim "further divergent pairs may exist".
+    let consistent = [variance_row(0), variance_row(0)];
+    let note = bound_note(&consistent, 2).expect("a capped consistent report must say so");
+    assert!(
+        note.contains("further consistent (item, location) pairs may exist"),
+        "the note must name consistent pairs: {note}"
+    );
+    assert!(
+        !note.contains("further divergent"),
+        "no divergent pair can be hidden behind all-zero rows: {note}"
+    );
+    assert!(
+        note.contains("no divergent pair is hidden"),
+        "the note must say the ordering guarantees it: {note}"
     );
 
     // End to end: 3 divergent pairs read with --limit 2 really are capped.
@@ -307,10 +336,43 @@ fn the_row_bound_surfaces_when_the_report_is_capped() {
     let rows = Store::new(&conn).stock_variance_report(1, 2).unwrap();
     assert_eq!(rows.len(), 2, "the limit bounds the read");
     assert!(
-        bound_note(rows.len(), 2).is_some(),
+        bound_note(&rows, 2).is_some(),
         "and the surface reports that the read was bounded"
     );
     run_stock_variance(&conn, &args(1, 2)).unwrap();
+}
+
+/// CLI-STOCK-VARIANCE-LIMIT-CEILING-01: at the report's hard ceiling of
+/// `STOCK_VARIANCE_MAX_ROWS` rows, the note still said "Re-run with a higher
+/// --limit (the report's hard ceiling is 1000)". That next step cannot be
+/// followed — core refuses `--limit 1001` — so at the ceiling the only way to
+/// see the hidden pairs is a higher --min-difference.
+#[test]
+fn the_row_bound_note_does_not_advise_raising_a_limit_already_at_the_ceiling() {
+    let ceiling = STOCK_VARIANCE_MAX_ROWS;
+    let rows: Vec<StockVarianceRow> = (0..ceiling).map(|_| variance_row(4)).collect();
+    let note = bound_note(&rows, ceiling).expect("a capped report must say so");
+    assert!(note.contains("ROW BOUND REACHED"), "{note}");
+    assert!(
+        note.contains("already at its hard ceiling"),
+        "at the ceiling the note must say no higher --limit is accepted: {note}"
+    );
+    assert!(
+        !note.contains("Re-run with a higher --limit"),
+        "advice the tool refuses cannot be followed: {note}"
+    );
+    assert!(
+        note.contains("--min-difference"),
+        "the workable alternative is named: {note}"
+    );
+
+    // Below the ceiling the original advice is still correct.
+    let rows = [variance_row(4), variance_row(2)];
+    let note = bound_note(&rows, 2).expect("a capped report must say so");
+    assert!(
+        note.contains("Re-run with a higher --limit"),
+        "below the ceiling raising the limit is still possible: {note}"
+    );
 }
 
 /// Validation errors from the core report must reach the operator, not be
@@ -344,4 +406,45 @@ fn validation_errors_surface_instead_of_being_swallowed() {
 
     // The boundary itself is accepted.
     assert!(run_stock_variance(&conn, &args(0, STOCK_VARIANCE_MAX_ROWS)).is_ok());
+}
+
+// ── (5) the header must not call a consistent pair "divergent" ──────
+
+/// `--min-difference 0` is documented to ALSO report consistent pairs
+/// (difference 0), but the header printed "N divergent (item, location)
+/// pair(s)" for whatever the query returned — so a fully reconciling store
+/// reported "35 divergent" with every DIFF column reading 0. The heading is
+/// the first thing an operator reads; it has to agree with the rows under it.
+#[test]
+fn report_header_counts_consistent_pairs_apart_from_divergent_ones() {
+    let conn = fresh_db();
+    let loc = "loc-main";
+    seed_location(&conn, loc);
+    let divergent = seed_product(&conn, "SV-DIV");
+    seed_movement(&conn, &divergent, loc, 3);
+    seed_summary(&conn, &divergent, loc, 7);
+    let consistent = seed_product(&conn, "SV-SAME");
+    seed_movement(&conn, &consistent, loc, 3);
+    seed_summary(&conn, &consistent, loc, 3);
+
+    let rows = Store::new(&conn).stock_variance_report(0, 50).unwrap();
+    assert_eq!(rows.len(), 2, "threshold 0 includes both pairs");
+
+    let header = format_report_header(&rows, 0);
+    assert!(
+        header.contains("1 divergent"),
+        "the header must count only the pair whose difference is non-zero: {header}"
+    );
+    assert!(
+        header.contains("1 consistent"),
+        "and name the consistent pair instead of calling it divergent: {header}"
+    );
+
+    // With the default threshold no consistent row is in the slice, so the
+    // header counts only what the query returned.
+    let rows = Store::new(&conn).stock_variance_report(1, 50).unwrap();
+    assert_eq!(rows.len(), 1);
+    let header = format_report_header(&rows, 1);
+    assert!(header.contains("1 divergent"), "{header}");
+    assert!(!header.contains("consistent"), "{header}");
 }

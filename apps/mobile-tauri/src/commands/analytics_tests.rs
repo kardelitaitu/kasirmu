@@ -110,7 +110,9 @@ async fn owner_views_staff_analytics_with_display_names() {
     assert_eq!(rows[0].display_name, "Staff");
     assert_eq!(rows[0].shift_count, 1);
     assert_eq!(rows[0].sale_count, 2);
-    assert_eq!(rows[0].sale_total_minor, 20000);
+    // ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01: the sale total is per currency now.
+    assert_eq!(rows[0].sale_totals_by_currency.len(), 1);
+    assert_eq!(rows[0].sale_totals_by_currency[0].sale_total_minor, 20000);
 }
 
 #[tokio::test]

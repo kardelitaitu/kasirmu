@@ -660,10 +660,10 @@ export const staffHandlers: Record<string, MockHandler> = {
     });
   },
   'get_staff_analytics_scoped': () => [
-  { user_id: 'u1', display_name: 'Rina W.', shift_count: 12, closed_shift_count: 11, shift_sales_minor: 48000000, sale_count: 96, sale_total_minor: 92000000 },
-  { user_id: 'u2', display_name: 'Budi S.', shift_count: 11, closed_shift_count: 10, shift_sales_minor: 43000000, sale_count: 88, sale_total_minor: 86000000 },
-  { user_id: 'u3', display_name: 'Sari A.', shift_count: 9, closed_shift_count: 9, shift_sales_minor: 38000000, sale_count: 74, sale_total_minor: 74000000 },
-  { user_id: 'u4', display_name: 'Andi P.', shift_count: 8, closed_shift_count: 7, shift_sales_minor: 31000000, sale_count: 63, sale_total_minor: 63000000 },
+  { user_id: 'u1', display_name: 'Rina W.', shift_count: 12, closed_shift_count: 11, shift_sales_minor: 48000000, sale_count: 96, sale_totals_by_currency: [{ currency: 'IDR', sale_count: 96, sale_total_minor: 92000000 }] },
+  { user_id: 'u2', display_name: 'Budi S.', shift_count: 11, closed_shift_count: 10, shift_sales_minor: 43000000, sale_count: 88, sale_totals_by_currency: [{ currency: 'IDR', sale_count: 88, sale_total_minor: 86000000 }] },
+  { user_id: 'u3', display_name: 'Sari A.', shift_count: 9, closed_shift_count: 9, shift_sales_minor: 38000000, sale_count: 74, sale_totals_by_currency: [{ currency: 'IDR', sale_count: 74, sale_total_minor: 74000000 }] },
+  { user_id: 'u4', display_name: 'Andi P.', shift_count: 8, closed_shift_count: 7, shift_sales_minor: 31000000, sale_count: 63, sale_totals_by_currency: [{ currency: 'IDR', sale_count: 63, sale_total_minor: 63000000 }] },
 ],
 
   'get_staff_profile_scoped': (args) => {

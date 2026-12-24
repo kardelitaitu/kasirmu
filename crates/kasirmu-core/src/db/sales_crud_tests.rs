@@ -496,3 +496,136 @@ fn a_cross_exponent_conversion_is_accepted_when_it_agrees_with_its_rate() {
         .create_sale(&sale)
         .expect("a coherent cross-exponent conversion must be accepted");
 }
+
+/// TENDER-CONVERSION-PARTIAL-01: `base_currency`, `base_total_minor` and
+/// `tender_rate_millionths` describe ONE conversion. The consistency gate used to
+/// treat an INCOMPLETE set as "no conversion" (`let (Some, Some, Some) = ... else
+/// return Ok(())`), so a caller could ship a base total without the rate that
+/// proves it. `sales_lifecycle.rs` awards loyalty points from
+/// `base_total_minor` when it is positive, so an unproven base total mints
+/// redeemable balance — repeated at 100% of each sale, that is a discount channel.
+#[test]
+fn a_partial_tender_conversion_triple_is_refused() {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let usd: crate::Currency = "USD".parse().unwrap();
+    let sale = crate::Sale {
+        id: "sale-partial".into(),
+        status: crate::SaleStatus::Pending,
+        total: crate::Money {
+            minor_units: 1000,
+            currency: usd,
+        },
+        currency: usd,
+        line_count: 1,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(1000),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: now.clone(),
+        updated_at: now,
+        subtotal: crate::Money {
+            minor_units: 1000,
+            currency: usd,
+        },
+        tax_total: crate::Money {
+            minor_units: 0,
+            currency: usd,
+        },
+        customer_id: None,
+        base_currency: Some("USD".into()),
+        base_total_minor: Some(i64::MAX - 1),
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+        lines: vec![],
+    };
+    let err = validate_tender_currency_metadata(&sale)
+        .expect_err("a base total without its rate must not be accepted");
+    assert!(
+        err.to_string().contains("all three"),
+        "the refusal must name the incomplete triple, got: {err}"
+    );
+}
+
+/// A paginated read must be DETERMINISTIC when the sort key ties.
+///
+/// `list_sales_for_customer` pages with `LIMIT/OFFSET` ordered by
+/// `created_at DESC` alone. Two sales written in the same millisecond — a bulk
+/// import, a seeded demo tenant, a retried checkout — tie on that key, and
+/// SQLite is then free to return them in any physical order. Between two page
+/// reads that order can differ, so the same sale can appear on page 1 AND
+/// page 2 while another never appears at all: the history view skips rows.
+///
+/// The fix is a total order (`created_at DESC, id DESC`), which makes every
+/// page boundary land in the same place twice in a row. This test forces the
+/// tie and walks both pages.
+#[test]
+fn customer_history_pages_are_stable_when_created_at_ties() {
+    let conn = migrations::fresh_db();
+    let store = Store::new(&conn);
+    let customer = store
+        .create_customer("Tied Pages", None, None, None)
+        .unwrap();
+
+    let mut ids = Vec::new();
+    for sku in ["COFFEE", "TEA", "CAKE"] {
+        let mut cart = Cart::new(usd());
+        cart.add_line(CartLine::new(Sku::new(sku), 1, price(100)))
+            .unwrap();
+        let mut sale = Sale::from_cart(&cart).unwrap();
+        sale.customer_id = Some(customer.id.clone());
+        store.create_sale(&sale).unwrap();
+        ids.push(sale.id);
+    }
+    // One identical timestamp for all three, which is the whole subject, and
+    // ids whose sort order is the OPPOSITE of insertion order, so a physical
+    // scan and a `id DESC` tiebreak cannot coincidentally agree.
+    // Renaming a sale id trips the sale_lines FK, so the renames run with the
+    // pragma off — this test is about ordering, not referential integrity.
+    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+    for (id, sale_id) in ["s-zzz", "s-mmm", "s-aaa"].iter().zip(ids.iter()) {
+        conn.execute(
+            "UPDATE sales SET created_at = '2026-12-24T00:00:00.000Z', id = ?1 WHERE id = ?2",
+            params![id, sale_id],
+        )
+        .unwrap();
+    }
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    let ids: Vec<String> = ["s-zzz", "s-mmm", "s-aaa"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+
+    let (page1, total) = store.list_sales_for_customer(&customer.id, 2, 0).unwrap();
+    let (page2, total2) = store.list_sales_for_customer(&customer.id, 2, 2).unwrap();
+    assert_eq!(total, 3);
+    assert_eq!(total2, 3);
+
+    let seen: Vec<&str> = page1
+        .iter()
+        .chain(page2.iter())
+        .map(|s| s.id.as_str())
+        .collect();
+    let mut sorted_seen = seen.clone();
+    sorted_seen.sort_unstable();
+    let mut expected: Vec<&str> = ids.iter().map(std::string::String::as_str).collect();
+    expected.sort_unstable();
+    assert_eq!(
+        sorted_seen, expected,
+        "every sale must appear exactly once across the two pages"
+    );
+
+    let mut id_desc = ids.clone();
+    id_desc.sort();
+    id_desc.reverse();
+    assert_eq!(
+        seen,
+        id_desc
+            .iter()
+            .map(std::string::String::as_str)
+            .collect::<Vec<_>>(),
+        "ties must be broken by id descending, so the order is a total one"
+    );
+}

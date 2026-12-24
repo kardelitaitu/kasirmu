@@ -1169,12 +1169,15 @@ fn create_refund_spend_reversal_floors_at_zero() {
 //      only — its own doc comment says loyalty and customer spend "have nothing
 //      to attach to, and this arm never fabricates a sale row".
 //
-// So the only way to reach the clamp is to bypass the guard by hand, which is
-// what the case below does. It is kept as the RECORD of why the floor is safe
-// here, not as an endorsement of the ordering: it proves the arithmetic is
-// guarded by callers rather than by the value's own definition.
+// The ordering is now SAFE BY NETTING rather than by unreachability:
+// `apply_customer_stats_on_completion` subtracts the sale's refunds from the
+// earn basis (FINALIZE-ACCRUES-THE-REFUNDED-AMOUNT-01), so even with the guard
+// bypassed by hand the customer reads 350 — what they actually paid — instead of
+// the 700 this case used to record. Kept because it proves the floor is still
+// load-bearing for the reversal, and that the accrual no longer depends on the
+// caller keeping refunds away from an uncompleted sale.
 #[test]
-fn the_refund_before_accrual_ordering_is_unreachable_and_the_floor_is_why_it_is_safe() {
+fn a_refund_before_accrual_nets_out_even_with_the_ordering_bypassed() {
     let conn = fresh();
     seed_completed_sale(&conn);
 
@@ -1228,14 +1231,14 @@ fn the_refund_before_accrual_ordering_is_unreachable_and_the_floor_is_why_it_is_
         "the clamp swallows a reversal with nothing to reverse"
     );
 
-    // And the later accrual then adds the full sale on top of that zeroed
-    // base — the double-count C64 predicted, shown here so the consequence of
-    // losing either guard is on the record.
+    // The clamp swallowed the reversal (0, not −350), so the accrual cannot lean on
+    // it. What keeps the customer honest here is the netting inside the accrual:
+    // 700 gross − 350 refunded = 350.
     s.finalize_sale("ref-sale-1").unwrap();
     assert_eq!(
         spent(&conn),
-        700,
-        "with the guard bypassed, the customer reads the full sale having had 350 refunded"
+        350,
+        "the accrual nets the refund, so a bypassed ordering no longer double-counts"
     );
 }
 
@@ -2942,4 +2945,113 @@ fn partial_refund_of_a_recipe_sale_credits_only_the_refunded_units() {
         dish_rows, 0,
         "the dish tracks no stock of its own, so a refund must not mint a row for it"
     );
+}
+
+/// REFUND-DOES-NOT-REDUCE-KASBON-01: refunding goods bought on credit shrank the
+/// sale but left the receivable at its original amount, so the customer kept owing
+/// for goods they had returned. The refund transaction is the only place that knows
+/// both figures, so it must carry the reduction.
+#[test]
+fn refunding_a_credit_sale_reduces_the_kasbon_it_was_bought_on() {
+    let conn = fresh();
+    seed_quantity_sale(&conn);
+    let s = store(&conn);
+    conn.execute_batch(
+        "INSERT INTO customers (id, name, created_at, updated_at)
+           VALUES ('cust-k', 'Kasbon Customer', '2025-01-01', '2025-01-01');
+         INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                  amount_minor, paid_minor, currency, status)
+           VALUES ('recv-k', 'default', 'cust-k', 'qty-sale-1', 'pos', 'KASBON-1',
+                   1500, 0, 'USD', 'open');",
+    )
+    .unwrap();
+
+    s.create_refund(&tea_refund(6, 600)).unwrap();
+
+    let (amount, paid, status): (i64, i64, String) = conn
+        .query_row(
+            "SELECT amount_minor, paid_minor, status FROM receivables WHERE id = 'recv-k'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        amount, 900,
+        "returning 600 of goods must shrink the debt to 900, not leave it at 1500"
+    );
+    assert_eq!(paid, 0, "the reduction is not a payment");
+    assert_eq!(
+        status, "open",
+        "nothing has been paid, so the debt is still open"
+    );
+}
+
+/// REFUND-MODAL-NO-CUMULATIVE-CAP-01: the detail door needs the units already
+/// refunded per line, so the dialog can cap its selection at what is still
+/// refundable instead of the full sold quantity.
+#[test]
+fn refunded_qty_by_sale_line_reports_units_already_returned() {
+    let conn = fresh();
+    seed_quantity_sale(&conn);
+    let s = store(&conn);
+
+    assert!(
+        s.refunded_qty_by_sale_line("qty-sale-1")
+            .unwrap()
+            .is_empty(),
+        "a sale with no refunds reports no returned units"
+    );
+
+    s.create_refund(&tea_refund(6, 600)).unwrap();
+
+    let map = s.refunded_qty_by_sale_line("qty-sale-1").unwrap();
+    assert_eq!(
+        map.get("qty-sl-1"),
+        Some(&6),
+        "6 of the 10 TEA units are back"
+    );
+    assert_eq!(map.get("qty-sl-2"), None, "the JAM line was not refunded");
+}
+
+/// REFUND-MINTS-STOCK-FOR-AN-UNCOMPLETED-SALE-01: a draft sale has taken no
+/// money and deducted no stock, but `create_refund` never read `sales.status`
+/// — so refunding an ACTIVE cart credited stock back into locations that never
+/// gave it up (phantom inventory) and sent a payment out for a sale nobody had
+/// paid for. Every other money door in this crate refuses a non-completed sale.
+#[test]
+fn a_refund_of_an_uncompleted_sale_is_refused() {
+    let conn = fresh();
+    seed_quantity_sale(&conn);
+    conn.execute(
+        "UPDATE sales SET status = 'active' WHERE id = 'qty-sale-1'",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+
+    let err = s.create_refund(&tea_refund(1, 100)).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "status"),
+        "an active (never finalized) sale must not be refundable, got: {err:?}"
+    );
+}
+
+/// The positive half of `REFUND-MINTS-STOCK-FOR-AN-UNCOMPLETED-SALE-01`: a sale
+/// that reached checkout is written 'pending' (stock deducted, kitchen ticket
+/// raised) and only later promoted to 'completed' — both are refundable, and
+/// tightening the guard to 'completed' alone would have made every refund of a
+/// table still being served impossible.
+#[test]
+fn a_pending_sale_is_still_refundable() {
+    let conn = fresh();
+    seed_quantity_sale(&conn);
+    conn.execute(
+        "UPDATE sales SET status = 'pending' WHERE id = 'qty-sale-1'",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+
+    s.create_refund(&tea_refund(1, 100))
+        .expect("a pending (in-service) sale must still be refundable");
 }

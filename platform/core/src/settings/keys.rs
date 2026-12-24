@@ -350,7 +350,7 @@ pub const NON_EXPORTABLE_DEVICE_KEYS: &[&str] =
 /// is unchanged.) Nothing signs or MACs an item (queue.rs:10-12: the
 /// sender is not an authority), so any peer in the tenant, or the server
 /// operator, can name these six today. The sharpest is not spelled like a
-/// secret at all: crates/kasirmu-core/src/sync_auth.rs:72 sends
+/// secret at all: crates/kasirmu-core/src/sync_auth.rs:76 sends
 /// `Authorization: Bearer <sync api key>` to whatever `sync_server_url`
 /// currently holds, so planting that one name exfiltrates a credential
 /// without ever naming a credential key. The rest switch or repoint the

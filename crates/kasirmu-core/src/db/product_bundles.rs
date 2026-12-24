@@ -9,7 +9,7 @@ next: none | perf: batched load
 //! A bundle is a single SKU that contains multiple sub-items. All
 //! multi-row writes use transactions for atomicity.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::error::CoreError;
 use crate::product_bundle::{BundleItem, BundleWithItems, ProductBundle};
@@ -36,40 +36,115 @@ use super::Store;
 /// `bundle_sku` is `UNIQUE REFERENCES products(sku)`: a bundle is itself a
 /// product, so the bundle SKU must already exist. The same raw-FK problem as the
 /// item SKUs, on the row written first.
-fn insert_bundle_row(
+/// Bundle-level price guard, shared by the create and update doors.
+///
+/// MSL-51 validated the item override and the line quantity; the bundle's own
+/// price was never checked and its column has no CHECK, so a negative price
+/// persisted as a sellable product the checkout cannot price — it fails later
+/// inside the tax computation, naming nothing an operator can act on.
+fn validate_bundle_price(bundle: &ProductBundle) -> Result<(), CoreError> {
+    if bundle.bundle_price_minor.is_some_and(|p| p < 0) {
+        return Err(CoreError::Validation {
+            field: "bundle_price_minor",
+            message: format!(
+                "bundle price must not be negative, got {}",
+                bundle.bundle_price_minor.unwrap_or_default()
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Refuse a bundle that mixes currencies.
+///
+/// BUNDLE-MIXED-CURRENCY-01: the schema states the rule at
+/// `20260813_init.sql:394` — "Currency (must match component currencies)" — and
+/// nothing enforced it. A bundle priced in USD with an IDR component saved
+/// cleanly, then failed at checkout (line currency vs sale currency) or, where
+/// the bundle price overrides the components, charged one number in the wrong
+/// unit while deducting components priced in another.
+///
+/// The component's own currency is the authority, read here inside the writer's
+/// transaction so the check and the item INSERTs see one snapshot. An unknown
+/// SKU is left to `map_sku_constraint`, which already answers with
+/// `NotFound { entity: "product", id: sku }`; this check must not take that
+/// error away from it.
+fn validate_bundle_currencies(
     tx: &rusqlite::Transaction<'_>,
     bundle: &ProductBundle,
+    items: &[BundleItem],
 ) -> Result<(), CoreError> {
-    let result = tx.execute(
-        "INSERT INTO product_bundles (id, bundle_sku, name, description, bundle_price_minor, currency, active, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
-            bundle.id,
-            bundle.bundle_sku,
-            bundle.name,
-            bundle.description,
-            bundle.bundle_price_minor,
-            bundle.currency,
-            i32::from(bundle.active),
-            bundle.created_at,
-            bundle.updated_at,
-        ],
-    );
+    for item in items {
+        let component: Option<String> = tx
+            .query_row(
+                "SELECT currency FROM products WHERE sku = ?1",
+                params![item.sku],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(component) = component else {
+            continue;
+        };
+        if component != bundle.currency {
+            return Err(CoreError::Validation {
+                field: "currency",
+                message: format!(
+                    "bundle {} is priced in {}, but component {} is priced in {}; \
+                     a bundle must hold one currency",
+                    bundle.bundle_sku, bundle.currency, item.sku, component
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Map a constraint violation on a bundle write to the SKU the caller must change.
+///
+/// Both the header INSERT and the item INSERT have exactly one FK the caller can
+/// break by naming the wrong SKU, so one message serves both — and this was two
+/// copies of the same four-arm match before it was one function.
+/// The `product_bundles` columns [`row_to_bundle`] maps, in one place: three
+/// read doors repeated this list verbatim before it was a constant.
+const BUNDLE_COLUMNS: &str = "id, bundle_sku, name, description, bundle_price_minor, currency, active, created_at, updated_at";
+
+fn map_sku_constraint(result: rusqlite::Result<usize>, sku: &str) -> Result<(), CoreError> {
     match result {
         Err(rusqlite::Error::SqliteFailure(e, _))
             if e.code == rusqlite::ErrorCode::ConstraintViolation =>
         {
-            // `UNIQUE` on bundle_sku and `REFERENCES products(sku)` both raise
-            // ConstraintViolation here; either way the SKU is what the caller
-            // must change, so one message serves both.
             Err(CoreError::NotFound {
                 entity: "product",
-                id: bundle.bundle_sku.clone(),
+                id: sku.to_owned(),
             })
         }
         Err(e) => Err(e.into()),
         Ok(_) => Ok(()),
     }
+}
+
+fn insert_bundle_row(
+    tx: &rusqlite::Transaction<'_>,
+    bundle: &ProductBundle,
+) -> Result<(), CoreError> {
+    map_sku_constraint(
+        tx.execute(
+            "INSERT INTO product_bundles (id, bundle_sku, name, description, bundle_price_minor, currency, active, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                bundle.id,
+                bundle.bundle_sku,
+                bundle.name,
+                bundle.description,
+                bundle.bundle_price_minor,
+                bundle.currency,
+                i32::from(bundle.active),
+                bundle.created_at,
+                bundle.updated_at,
+            ],
+        ),
+        &bundle.bundle_sku,
+    )
 }
 
 fn insert_bundle_item(tx: &rusqlite::Transaction<'_>, item: &BundleItem) -> Result<(), CoreError> {
@@ -106,32 +181,27 @@ fn insert_bundle_item(tx: &rusqlite::Transaction<'_>, item: &BundleItem) -> Resu
             ),
         });
     }
-    let result = tx.execute(
-        "INSERT INTO bundle_items (id, bundle_id, sku, qty, unit_price_minor)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
-            item.id,
-            item.bundle_id,
-            item.sku,
-            item.qty,
-            item.unit_price_minor
-        ],
-    );
-    match result {
-        Err(rusqlite::Error::SqliteFailure(e, _))
-            if e.code == rusqlite::ErrorCode::ConstraintViolation =>
-        {
-            // A nameable component beats the raw FK message: the only FK on this
-            // table is `sku -> products(sku)` (the `bundle_id` FK is satisfied by
-            // the row this same transaction just wrote), so the SKU is what is
-            // wrong.
-            Err(CoreError::NotFound {
-                entity: "product",
-                id: item.sku.clone(),
-            })
-        }
-        Err(e) => Err(e.into()),
-        Ok(_) => Ok(()),
+    map_sku_constraint(
+        tx.execute(
+            "INSERT INTO bundle_items (id, bundle_id, sku, qty, unit_price_minor)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                item.id,
+                item.bundle_id,
+                item.sku,
+                item.qty,
+                item.unit_price_minor
+            ],
+        ),
+        &item.sku,
+    )
+}
+
+/// The shape both write doors return: the bundle as submitted plus its items.
+fn bundle_with_items(bundle: &ProductBundle, items: &[BundleItem]) -> BundleWithItems {
+    BundleWithItems {
+        bundle: bundle.clone(),
+        items: items.to_vec(),
     }
 }
 
@@ -167,12 +237,9 @@ impl Store<'_> {
     /// List all bundles with their items.
     pub fn list_bundles(&self) -> Result<Vec<BundleWithItems>, CoreError> {
         let bundles = {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, bundle_sku, name, description, bundle_price_minor,
-                        currency, active, created_at, updated_at
-                 FROM product_bundles
-                 ORDER BY name",
-            )?;
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT {BUNDLE_COLUMNS} FROM product_bundles ORDER BY name"
+            ))?;
             let rows = stmt.query_map([], row_to_bundle)?;
             rows.map(|r| Ok(r?))
                 .collect::<Result<Vec<_>, CoreError>>()?
@@ -185,38 +252,31 @@ impl Store<'_> {
 
     /// Get a single bundle by id.
     pub fn get_bundle(&self, id: &str) -> Result<Option<BundleWithItems>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, bundle_sku, name, description, bundle_price_minor,
-                    currency, active, created_at, updated_at
-             FROM product_bundles
-             WHERE id = ?1",
-        )?;
-        let bundle = match stmt.query_row(params![id], row_to_bundle) {
+        self.get_bundle_where("id", id)
+    }
+
+    /// One read door for both column-keyed lookups: `column` is a literal column
+    /// name chosen by the caller above, never caller input.
+    fn get_bundle_where(
+        &self,
+        column: &str,
+        value: &str,
+    ) -> Result<Option<BundleWithItems>, CoreError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {BUNDLE_COLUMNS} FROM product_bundles WHERE {column} = ?1"
+        ))?;
+        let bundle = match stmt.query_row(params![value], row_to_bundle) {
             Ok(b) => b,
             Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-
         let items = self.load_bundle_items(&bundle.id)?;
         Ok(Some(BundleWithItems { bundle, items }))
     }
 
     /// Look up a bundle by its SKU (for scanning/lookup).
     pub fn get_bundle_by_sku(&self, sku: &str) -> Result<Option<BundleWithItems>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, bundle_sku, name, description, bundle_price_minor,
-                    currency, active, created_at, updated_at
-             FROM product_bundles
-             WHERE bundle_sku = ?1",
-        )?;
-        let bundle = match stmt.query_row(params![sku], row_to_bundle) {
-            Ok(b) => b,
-            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
-            Err(e) => return Err(e.into()),
-        };
-
-        let items = self.load_bundle_items(&bundle.id)?;
-        Ok(Some(BundleWithItems { bundle, items }))
+        self.get_bundle_where("bundle_sku", sku)
     }
 
     /// Create a new bundle with its items in a transaction.
@@ -225,7 +285,9 @@ impl Store<'_> {
         bundle: &ProductBundle,
         items: &[BundleItem],
     ) -> Result<BundleWithItems, CoreError> {
+        validate_bundle_price(bundle)?;
         let tx = self.conn.unchecked_transaction()?;
+        validate_bundle_currencies(&tx, bundle, items)?;
 
         insert_bundle_row(&tx, bundle)?;
 
@@ -235,10 +297,7 @@ impl Store<'_> {
 
         tx.commit()?;
 
-        Ok(BundleWithItems {
-            bundle: bundle.clone(),
-            items: items.to_vec(),
-        })
+        Ok(bundle_with_items(bundle, items))
     }
 
     /// Update a bundle and replace its items in a transaction.
@@ -247,7 +306,9 @@ impl Store<'_> {
         bundle: &ProductBundle,
         items: &[BundleItem],
     ) -> Result<BundleWithItems, CoreError> {
+        validate_bundle_price(bundle)?;
         let tx = self.conn.unchecked_transaction()?;
+        validate_bundle_currencies(&tx, bundle, items)?;
 
         // MSL-48: the same typed mapping as the create path — renaming a bundle
         // onto a SKU that is not a product would otherwise leak a raw FK error.
@@ -276,7 +337,18 @@ impl Store<'_> {
                 id: bundle.bundle_sku.clone(),
             });
         }
-        renamed?;
+        // BUNDLE-UPDATE-MISSING-ID-01: a zero-row UPDATE means the bundle id is
+        // not there. Without this check the call went on to delete (nothing) and
+        // insert items, and an EMPTY item list returned `Ok` — a save the UI
+        // reports as successful that persisted nothing. With items it surfaced
+        // as a raw FK failure from `bundle_items`, naming a constraint instead of
+        // the bundle. `NotFound` is what every other missing-row door answers.
+        if renamed? == 0 {
+            return Err(CoreError::NotFound {
+                entity: "bundle",
+                id: bundle.id.clone(),
+            });
+        }
 
         // Delete old items and re-insert.
         tx.execute(
@@ -289,10 +361,7 @@ impl Store<'_> {
 
         tx.commit()?;
 
-        Ok(BundleWithItems {
-            bundle: bundle.clone(),
-            items: items.to_vec(),
-        })
+        Ok(bundle_with_items(bundle, items))
     }
 
     /// Delete a bundle and its items.

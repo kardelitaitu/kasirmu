@@ -15,6 +15,13 @@ use super::*;
 use crate::testing::TestBridge;
 use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
 
+/// Flatten DTO currency totals for readable assertions: (currency, count, total).
+fn totals(rows: &[SaleCurrencyTotalDto]) -> Vec<(String, i64, i64)> {
+    rows.iter()
+        .map(|t| (t.currency.clone(), t.sale_count, t.sale_total_minor))
+        .collect()
+}
+
 /// Global identity DB (owner / manager / staff presets) + a store manager
 /// with store-a seeded with one staff's shifts + sales. `pre_seed` runs on
 /// the global connection before it is handed to the bridge (the hoisted
@@ -47,7 +54,10 @@ fn analytics_state(pre_seed: impl FnOnce(&rusqlite::Connection)) -> TestBridge {
             ('user-staff', 'staff', 'hash', 'Staff', 'role-staff', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
          INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, created_at) VALUES
             ('s1', 12000, 'USD', 1, 'completed', 'user-staff', '2026-07-10T09:00:00Z'),
-            ('s2', 8000,  'USD', 1, 'completed', 'user-staff', '2026-07-10T14:00:00Z');
+            ('s2', 8000,  'USD', 1, 'completed', 'user-staff', '2026-07-10T14:00:00Z'),
+            -- A second currency for the same staff member: the two amounts
+            -- must stay separate entries, never one 95000 figure.
+            ('s3', 75000, 'IDR', 1, 'completed', 'user-staff', '2026-07-10T16:00:00Z');
          INSERT INTO shifts (id, user_id, opened_at, closed_at, status, total_sales_minor, created_at, updated_at) VALUES
             ('sh1', 'user-staff', '2026-07-10T08:00:00Z', '2026-07-10T16:00:00Z', 'closed', 20000, '2026-07-10T08:00:00Z', '2026-07-10T16:00:00Z');",
     )
@@ -125,8 +135,11 @@ async fn owner_views_staff_analytics_with_display_names() {
     assert_eq!(rows[0].shift_count, 1);
     assert_eq!(rows[0].closed_shift_count, 1);
     assert_eq!(rows[0].shift_sales_minor, 20000);
-    assert_eq!(rows[0].sale_count, 2);
-    assert_eq!(rows[0].sale_total_minor, 20000);
+    assert_eq!(rows[0].sale_count, 3);
+    assert_eq!(
+        totals(&rows[0].sale_totals_by_currency),
+        vec![("IDR".to_string(), 1, 75000), ("USD".to_string(), 2, 20000),]
+    );
 }
 
 #[tokio::test]
@@ -152,8 +165,11 @@ async fn manager_views_daily_series_for_a_staff_member() {
     .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].day, "2026-07-10");
-    assert_eq!(rows[0].sale_count, 2);
-    assert_eq!(rows[0].sale_total_minor, 20000);
+    assert_eq!(rows[0].sale_count, 3);
+    assert_eq!(
+        totals(&rows[0].sale_totals_by_currency),
+        vec![("IDR".to_string(), 1, 75000), ("USD".to_string(), 2, 20000),]
+    );
     assert_eq!(rows[0].shift_count, 1);
     assert_eq!(rows[0].shift_sales_minor, 20000);
 }

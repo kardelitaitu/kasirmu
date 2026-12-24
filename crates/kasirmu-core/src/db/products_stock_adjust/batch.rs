@@ -76,15 +76,24 @@ impl Store<'_> {
             }
 
             if !allow_negative {
-                let _new_qty = current_qty
-                    .checked_add(d.delta)
-                    .filter(|&v| v >= 0)
-                    .ok_or_else(|| CoreError::InsufficientStockAtLocation {
+                let sum =
+                    current_qty
+                        .checked_add(d.delta)
+                        .ok_or_else(|| CoreError::Validation {
+                            field: "delta",
+                            message: format!(
+                                "adjustment would overflow the 64-bit stock quantity (previous: {current_qty}, delta: {})",
+                                d.delta
+                            ),
+                        })?;
+                if sum < 0 {
+                    return Err(CoreError::InsufficientStockAtLocation {
                         sku: d.sku.clone(),
                         location_id: d.location_id.clone(),
                         requested_delta: d.delta,
                         available_qty: current_qty,
-                    })?;
+                    });
+                }
             }
         }
 
@@ -147,15 +156,7 @@ impl Store<'_> {
 
         let previous_qty = self.get_stock(&product_id)?;
 
-        let new_qty = previous_qty
-            .checked_add(delta)
-            .filter(|&v| v >= 0)
-            .ok_or_else(|| CoreError::Validation {
-                field: "delta",
-                message: format!(
-                    "adjustment would cause negative stock (previous: {previous_qty}, delta: {delta})"
-                ),
-            })?;
+        let new_qty = super::super::checked_stock_qty(previous_qty, delta)?;
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let movement_id = uuid::Uuid::now_v7().to_string();

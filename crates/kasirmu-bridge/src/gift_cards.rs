@@ -142,8 +142,13 @@ pub async fn redeem_gift_card_scoped(
     // The caller supplies the currency it entered amount_minor in, and the store
     // refuses a mismatch (round 247): a bare minor-unit integer means different
     // money on a 0-exponent currency than on a 3-exponent one.
-    let result =
-        store.redeem_gift_card(card_number_or_id, amount_minor, sale_id, Some(currency))?;
+    let result = store.redeem_gift_card_with_actor(
+        card_number_or_id,
+        amount_minor,
+        sale_id,
+        Some(currency),
+        &session.user_id,
+    )?;
     drop(db);
     Ok(result)
 }

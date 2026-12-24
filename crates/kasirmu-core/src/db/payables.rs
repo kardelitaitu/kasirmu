@@ -19,8 +19,8 @@
 
 use rusqlite::{OptionalExtension, params};
 
+use super::row_currency;
 use crate::error::CoreError;
-use crate::money::Currency;
 use crate::payable::{
     NewPayable, Payable, PayableAgingBucket, PayableAgingReport, PayablePayment, PayableStatus,
     VendorAgingRow,
@@ -169,16 +169,35 @@ impl Store<'_> {
         rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
     }
 
-    /// Total still-owed balance (sum of `amount - paid` over open/partial
-    /// payables) in minor units, for a tenant. Zero when nothing is owed.
-    pub fn outstanding_payable_total(&self, tenant_id: &str) -> Result<i64, CoreError> {
-        let total: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(amount_minor - paid_minor), 0)
-             FROM payables WHERE tenant_id = ?1 AND status IN ('open','partial')",
-            params![tenant_id],
-            |r| r.get(0),
+    /// Still-owed balance (sum of `amount - paid` over open/partial
+    /// payables), **grouped by currency**, for a tenant.
+    ///
+    /// REP-06: amounts in different currencies are never added together — a
+    /// tenant owing IDR 1,000 and USD 500 owes two balances, not 1,500 of
+    /// something. A caller that wants one figure must pick a currency; the
+    /// single-sum predecessor of this method (`outstanding_payable_total`)
+    /// did the addition unconditionally and had no production caller.
+    pub fn outstanding_payable_totals_by_currency(
+        &self,
+        tenant_id: &str,
+    ) -> Result<std::collections::HashMap<String, i64>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT currency, COALESCE(SUM(amount_minor - paid_minor), 0)
+             FROM payables
+             WHERE tenant_id = ?1 AND status IN ('open','partial')
+             GROUP BY currency",
         )?;
-        Ok(total)
+        let rows = stmt.query_map(params![tenant_id], |r| {
+            let currency: String = r.get(0)?;
+            let total: i64 = r.get(1)?;
+            Ok((currency, total))
+        })?;
+        let mut totals = std::collections::HashMap::new();
+        for row in rows {
+            let (currency, total) = row?;
+            totals.insert(currency, total);
+        }
+        Ok(totals)
     }
 
     /// Record a payment toward a payable, supporting partial settlement.
@@ -342,6 +361,27 @@ impl Store<'_> {
         tenant_id: &str,
         payable_id: &str,
     ) -> Result<Payable, CoreError> {
+        self.write_off_payable_audited(tenant_id, payable_id, "system", "")
+    }
+
+    /// Write off a payable and record the money-destruction in `audit_log`,
+    /// **in the same transaction** as the status change.
+    ///
+    /// The refund and stock write-off paths already log their destruction; this
+    /// one did not, while its own doc comment promised an audited action and
+    /// the bridge wrapper's comment still says "terminal and audited". A
+    /// forgiven balance changes profit, and without a row nobody can answer
+    /// who forgave it, when, or how much — while the *payments* on the same
+    /// payable were always recorded in `payable_payments`. The forgiveness
+    /// amount is captured at write time (`balance_minor()` of the pre-write
+    /// row) because the row it describes never stores it.
+    pub fn write_off_payable_audited(
+        &self,
+        tenant_id: &str,
+        payable_id: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<Payable, CoreError> {
         let payable =
             self.get_payable(tenant_id, payable_id)?
                 .ok_or_else(|| CoreError::NotFound {
@@ -372,6 +412,25 @@ impl Store<'_> {
                     .into(),
             });
         }
+        let audit = crate::AuditEntry::new(
+            actor,
+            "payable.write_off",
+            Some("payable"),
+            Some(payable_id),
+            Some(
+                serde_json::json!({
+                    "forgiven_minor": payable.balance_minor(),
+                    "amount_minor": payable.amount.minor_units,
+                    "paid_minor": payable.paid.minor_units,
+                    "currency": payable.amount.currency.to_string(),
+                    "supplier_id": payable.supplier_id,
+                    "reason": reason,
+                })
+                .to_string(),
+            ),
+            "success",
+        );
+        Self::log_audit_in_tx(&tx, &audit)?;
         tx.commit()?;
         self.get_payable(tenant_id, payable_id)?
             .ok_or_else(|| CoreError::Internal("payable vanished after write-off".into()))
@@ -396,12 +455,7 @@ impl Store<'_> {
 
     /// Map a `payables` row (all 16 columns, in the SELECT order used above).
     fn row_to_payable(row: &rusqlite::Row<'_>) -> Result<Payable, rusqlite::Error> {
-        let cur_str: String = row.get("currency")?;
-        let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-            )
-        })?;
+        let currency = row_currency(row)?;
         Ok(Payable {
             id: row.get("id")?,
             tenant_id: row.get("tenant_id")?,
@@ -429,12 +483,7 @@ impl Store<'_> {
 
     /// Map a `payable_payments` row.
     fn row_to_payable_payment(row: &rusqlite::Row<'_>) -> Result<PayablePayment, rusqlite::Error> {
-        let cur_str: String = row.get("currency")?;
-        let currency: Currency = cur_str.parse::<Currency>().map_err(|e| {
-            rusqlite::Error::ToSqlConversionFailure(
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-            )
-        })?;
+        let currency = row_currency(row)?;
         Ok(PayablePayment {
             id: row.get("id")?,
             tenant_id: row.get("tenant_id")?,
@@ -462,6 +511,15 @@ impl Store<'_> {
             Some(d) if !d.trim().is_empty() => d.trim().to_string(),
             _ => chrono::Utc::now().format("%Y-%m-%d").to_string(),
         };
+        // AP-AGING-ACCEPTS-A-NON-DATE-01: the receivable report's twin — a malformed
+        // date makes every `julianday()` NULL, so every bucket sums to zero while the
+        // total still names the balance. Refuse the input.
+        if chrono::NaiveDate::parse_from_str(&date_str, "%Y-%m-%d").is_err() {
+            return Err(CoreError::Validation {
+                field: "as_of_date",
+                message: format!("as_of_date must be YYYY-MM-DD, got {date_str:?}"),
+            });
+        }
 
         let mut stmt = self.conn.prepare(
             "SELECT

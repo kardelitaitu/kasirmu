@@ -945,3 +945,28 @@ fn cart_line_roundtrips_coursing_status() {
     assert_eq!(deserialized.course.as_deref(), Some("main"));
     assert_eq!(deserialized.coursing_status(), Some("hold"));
 }
+
+/// IPC-QTY-ASSERT-01: the mobile shells build cart lines straight from an IPC
+/// payload, and `CartLine::new` ASSERTS — so a non-positive quantity arriving over
+/// IPC panicked the command task (the invoke never returned an error) where the
+/// desktop bridge returns `BridgeError::Invalid`. `try_new` is the fallible door
+/// that entry points need.
+#[test]
+fn try_new_refuses_a_non_positive_qty_without_panicking() {
+    let price = Money {
+        minor_units: 1000,
+        currency: usd(),
+    };
+
+    for qty in [0_i64, -1, -250] {
+        let err = CartLine::try_new(Sku::new("SKU-1"), qty, price).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("cart line quantity must be positive, got {qty}")
+        );
+    }
+
+    let line = CartLine::try_new(Sku::new("SKU-1"), 2, price).expect("qty 2 is valid");
+    assert_eq!(line.qty, 2);
+    assert_eq!(line.total().expect("price set").minor_units, 2000);
+}

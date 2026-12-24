@@ -381,14 +381,41 @@ impl Store<'_> {
     /// differs from the CARD's own currency the redemption is REFUSED — `amount_minor`
     /// is a denomination, not a value, so 5000 on a KWD card is 5.000 KWD and 5000 on
     /// an IDR card is Rp 5.000. Pass `None` only from a caller that cannot know it
-    /// (tests); every money-writing sibling compares: `receivables.rs:263`,
-    /// `payables.rs:225`, `refunds.rs:111`.
+    /// (tests); every money-writing sibling compares in its own payment door:
+    /// `receivables.rs`, `payables.rs`, `refunds.rs` (named by file — the lines are
+    /// refactor-sensitive, and a stale number is worse than no number).
     pub fn redeem_gift_card(
         &self,
         card_number_or_id: &str,
         amount_minor: i64,
         sale_id: &str,
         currency: Option<&str>,
+    ) -> Result<RedeemGiftCardResult, CoreError> {
+        self.redeem_gift_card_with_actor(
+            card_number_or_id,
+            amount_minor,
+            sale_id,
+            currency,
+            "system",
+        )
+    }
+
+    /// Redeem a gift card and record who spent the stored value, in the same
+    /// transaction as the deduction.
+    ///
+    /// `gift_card_transactions` has no actor column — it records the card, the
+    /// sale, the amount and the balance after, but not the person — so a
+    /// balance burned here had no attribution anywhere, while the shift close
+    /// and both write-offs gained theirs through `audit_log`. Stored value is
+    /// fraud-sensitive: the redemption is the event an investigation starts
+    /// from.
+    pub fn redeem_gift_card_with_actor(
+        &self,
+        card_number_or_id: &str,
+        amount_minor: i64,
+        sale_id: &str,
+        currency: Option<&str>,
+        actor: &str,
     ) -> Result<RedeemGiftCardResult, CoreError> {
         if amount_minor <= 0 {
             return Err(CoreError::Validation {
@@ -550,6 +577,26 @@ impl Store<'_> {
                 params![card.id],
             )?;
         }
+
+        let audit = crate::AuditEntry::new(
+            actor,
+            "gift_card.redeem",
+            Some("gift_card"),
+            Some(card.id.clone()),
+            Some(
+                serde_json::json!({
+                    "gift_card_id": card.id,
+                    "card_number": card.card_number,
+                    "sale_id": sale_id,
+                    "amount_minor": amount_minor,
+                    "balance_after_minor": balance_after,
+                    "currency": card.currency,
+                })
+                .to_string(),
+            ),
+            "success",
+        );
+        Self::log_audit_in_tx(&tx, &audit)?;
 
         tx.commit()?;
 

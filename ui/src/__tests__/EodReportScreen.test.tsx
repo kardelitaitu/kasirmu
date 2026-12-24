@@ -9,7 +9,8 @@ import { renderWithProvidersSync } from '@/__tests__/test-utils/render';
 import salesFtl from '@/locales/sales.ftl?raw';
 import shiftsFtl from '@/locales/shifts.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
-import EodReportScreen, { closedShiftsOnStoreDay, printHourlyGroups } from '@/features/sales/EodReportScreen';
+import EodReportScreen from '@/features/sales/EodReportScreen';
+import { closedShiftsOnStoreDay, printHourlyGroups } from '@/features/sales/eodReportRows';
 import type { EodReport } from '@/api/sales';
 import { FALLBACK_STORE_TZ } from '@/features/analytics/analytics-data';
 
@@ -832,6 +833,23 @@ describe('closedShiftsOnStoreDay — store-day anchoring (REP-03)', () => {
     expect(closedShiftsOnStoreDay(shifts, 'UTC', NOW)).toHaveLength(0);
   });
 
+  it('files a shift under an ADR #48 preset store day, not under UTC', () => {
+    // PRESET-OFFSET-UNRESOLVED-01: `Asia/Jakarta` is a name the regional card
+    // writes and the backend resolves to +07:00, but storeOffsetMs used to
+    // answer 0 for every IANA name — so this screen filed the shift under UTC
+    // while the report body above it bucketed the same shift under the store
+    // day. A shift closed 17h before NOW (19:00Z on the 3rd) is 02:00 on the
+    // 4th in Jakarta: today to the cashier, yesterday in UTC.
+    const shifts = [makeShift({ closedAt: closedAgo(17) })];
+
+    expect(utcDayAt(17)).not.toBe(utcDayAt(0));
+    expect(storeDayAt(17, 7)).toBe(storeDayAt(0, 7));
+    expect(closedShiftsOnStoreDay(shifts, 'Asia/Jakarta', NOW)).toHaveLength(1);
+    expect(closedShiftsOnStoreDay(shifts, 'UTC', NOW)).toHaveLength(0);
+    // The preset and the fixed-offset spelling are the same rule, not a second one.
+    expect(closedShiftsOnStoreDay(shifts, 'Asia/Jayapura', NOW)).toHaveLength(1);
+  });
+
   it('drops a shift the store saw yesterday but UTC calls today', () => {
     const shifts = [makeShift({ closedAt: closedAgo(UTC_TODAY_STORE_YESTERDAY) })];
 
@@ -924,10 +942,11 @@ describe('closedShiftsOnStoreDay — store-day anchoring (REP-03)', () => {
     expect(closedShiftsOnStoreDay(shifts, null, NOW)).toHaveLength(0);
     expect(closedShiftsOnStoreDay(shifts, undefined, NOW)).toHaveLength(0);
     expect(closedShiftsOnStoreDay(shifts, FALLBACK_STORE_TZ, NOW)).toHaveLength(0);
-    // And a value that is not a fixed +-HH:MM offset resolves to 0 too, which
-    // is the path a store profile with an IANA name would take if a caller ever
-    // passed one straight through.
-    expect(closedShiftsOnStoreDay(shifts, 'Asia/Jakarta', NOW)).toHaveLength(0);
+    // An IANA name OUTSIDE the ADR #48 presets still resolves to 0: the three
+    // presets are the only names core admits, so this is the floor for a value
+    // a writer could never produce (PRESET-OFFSET-UNRESOLVED-01 narrowed the
+    // limitation rather than removing it).
+    expect(closedShiftsOnStoreDay(shifts, 'Europe/Amsterdam', NOW)).toHaveLength(0);
   });
 
   it('ignores open shifts and shifts with no close time', () => {

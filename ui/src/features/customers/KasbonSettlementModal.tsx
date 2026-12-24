@@ -4,7 +4,7 @@ import { Button } from '@/components/Button';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useToast } from '@/components/Toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
-import { formatMoney, minorUnitExponent, type Money } from '@/types/domain';
+import { formatMoney, minorUnitExponent, parseMoneyInput, type Money } from '@/types/domain';
 import {
   listCustomerReceivablesScoped,
   recordReceivablePaymentScoped,
@@ -97,11 +97,12 @@ export default function KasbonSettlementModal({
     e.preventDefault();
     if (!payingTarget) return;
 
-    const exp = minorUnitExponent(payingTarget.amount.currency);
-    const amountVal = parseFloat(paymentAmountMajor);
-    if (isNaN(amountVal) || amountVal <= 0) return;
-
-    const minorUnits = Math.round(amountVal * Math.pow(10, exp));
+    // KASBON-AMOUNT-GROUPING-01: `parseFloat` reads the IDR grouping dot as a decimal
+    // point, so "30.000" settled thirty rupiah against a thirty-thousand debt. The
+    // decimal parser also refuses over-precision and non-numeric input, and it is what
+    // the retail screen already uses for the same operator input.
+    const minorUnits = parseMoneyInput(paymentAmountMajor, payingTarget.amount.currency);
+    if (minorUnits === null || minorUnits <= 0) return;
     if (minorUnits > payingTarget.balance.minor_units) return;
     // Taken AFTER the refusals above, which return before the `finally` that clears it.
     if (paymentPendingRef.current) return;
@@ -389,11 +390,16 @@ export default function KasbonSettlementModal({
                       <span>Amount</span>
                     </Localized>
                   </label>
+                  {/* KASBON-AMOUNT-GROUPING-01: `type="number"` REFUSES the grouped form
+                      ("3.000.000" leaves the field empty), so the parser that reads grouping
+                      could never be reached by an operator typing what the debt slip says.
+                      `inputMode="decimal"` keeps the numeric keypad on tablets; validation is
+                      `parseMoneyInput`'s job and refusal is silent-by-design (no submit). */}
                   <input
                     id="kasbon-pay-amount"
-                    type="number"
-                    step="any"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
                     required
                     className="kasbon-input"
                     value={paymentAmountMajor}
