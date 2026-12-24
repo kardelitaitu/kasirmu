@@ -16521,6 +16521,28 @@ asserted the store's `5:00:00 PM` at a pinned 10:00Z and got `10:00:00 AM`, and 
 registered in scripts/checks/check-tz-invariance.py, and the census is **PASS: identical result under 5
 host zones -> 667 passed, 0 failed**.
 
+## GIFT-CARD-DAY-READ-ON-THE-DEVICE-CALENDAR-01 — a date-only card day was parsed as an instant (FIXED 2026-12-24 round 98, this session)
+
+**Defect.** `GiftCardsScreen.formatDate` read every gift-card day with a bare
+`new Date(iso).toLocaleDateString(locale)`. Two shapes flow through it:
+- `issue_date`/`expiry_date` are date-only strings (`'2026-06-01'`). `new Date('2026-06-01')`
+  is UTC midnight, so a host WEST of UTC printed the day BEFORE on every card row — the
+  same off-by-one the store-day helpers exist to prevent, and a card shown as expiring
+  a day earlier than the ledger says.
+- the ledger's `created_at` is an instant and was read on the device calendar instead of
+  the store's.
+
+**Fix.** A date-only string is a DAY, not an instant: `/^\d{4}-\d{2}-\d{2}$/` goes straight
+to `formatStoreDayShort` (UTC-rendered, so the day cannot shift). Anything else is parsed
+as an instant and shifted through `storeDayOf` into `useStoreTimezone(sessionToken)`'s
+zone before the same short formatter. The screen's three call sites (issue, expiry,
+ledger row) pass the store zone.
+
+**Test.** Red first: with the old body restored, `TZ=America/Los_Angeles npx vitest run
+GiftCardsScreen.test.tsx` → 1 failed / 26 passed, and the failure was exactly the new case
+(expected `Jun 1, 2026`, got `May 31, 2026`). Restored: 27/27. The suite is registered in
+`scripts/checks/check-tz-invariance.py` → **PASS under 5 host zones, 694 passed, 0 failed**.
+
 ## STORE-EVENT-STAMP-DEVICE-ZONE-01 — four screens stamped store events with the machine clock (FIXED 2026-12-24 round 96, UI lane)
 
 **Defect.** Four operator-facing surfaces printed a STORE EVENT with `new Date(x).toLocaleString()`, which reads the process's device zone, so the same event read differently on every machine while the rest of the app names the store calendar (REP-03):

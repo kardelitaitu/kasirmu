@@ -140,6 +140,26 @@ describe('GiftCardsScreen', () => {
     expect(screen.getByText('Alice')).toBeInTheDocument();
   });
 
+  // ── A gift card's day is a STORE day ──────────────────────────────────────
+  //
+  // issue_date is a date-only string ('YYYY-MM-DD'), i.e. already the store's day.
+  // `new Date('2026-06-01').toLocaleDateString()` reads UTC midnight back in the
+  // DEVICE zone, so a host west of UTC printed the day BEFORE on every card row.
+  it('prints a date-only issue day as the store day, not the device day', async () => {
+    mockListGiftCards.mockResolvedValue([sampleCards[0]]);
+    renderWithFluentSync(<ToastProvider><GiftCardsScreen /></ToastProvider>, giftCardsFtl, sharedFtl);
+
+    await waitFor(() => {
+      expect(screen.getByText('GC-001')).toBeInTheDocument();
+    }, FAST_WAIT);
+    // The issue day sits in the expanded detail, behind the summary toggle.
+    fireEvent.click(screen.getByText('GC-001').closest('button')!);
+    await waitFor(() => {
+      expect(screen.getByText('Jun 1, 2026')).toBeInTheDocument();
+    }, FAST_WAIT);
+    expect(screen.queryByText('May 31, 2026')).not.toBeInTheDocument();
+  });
+
   it('shows loading skeleton initially', async () => {
     mockListGiftCards.mockReturnValue(new Promise(() => {}));
     const { container } = renderWithFluentSync(<ToastProvider><GiftCardsScreen /></ToastProvider>, giftCardsFtl, sharedFtl);

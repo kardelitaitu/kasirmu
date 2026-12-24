@@ -12,6 +12,8 @@ import { useToast } from '@/components/Toast';
 import { requiredLocalized, EmptyState } from '@/components';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalCurrency } from '@/contexts/CurrencyContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreDayShort, storeDayOf } from '@/features/sales/eodReportRows';
 import { NoGiftCardsIcon } from '@/components/EmptyStateIllustrations';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { asArray } from '@/utils/ipc-payload';
@@ -30,10 +32,19 @@ const STATUS_CLASS: Record<string, string> = {
 };
 
 /** Short readable date in the active locale (guards invalid ISO strings). */
-function formatDate(iso: string, locale: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(locale);
+function formatDate(iso: string, locale: string, storeTz: string | null): string {
+  // A gift card's issue/expiry day and every ledger row are STORE events
+  // (STORE-EVENT-STAMP-DEVICE-ZONE-01, GIFT-CARD-... same class): reading them with a
+  // bare toLocaleDateString() put the printed day on the DEVICE calendar.
+  //
+  // A date-only string ('YYYY-MM-DD') is already a store DAY, not an instant -- turning
+  // it into UTC midnight and then re-reading it in a west-of-UTC zone showed the day
+  // BEFORE, which is the off-by-one the store-day helpers exist to prevent. So: a day
+  // stays a day; an instant is shifted into the store's zone first.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return formatStoreDayShort(iso, locale);
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  return formatStoreDayShort(storeDayOf(ms, storeTz), locale);
 }
 
 /** Gift card management screen — list, search, filter, freeze/unfreeze, top up, and issue gift cards. */
@@ -41,6 +52,8 @@ export default function GiftCardsScreen() {
   const { l10n } = useLocalization();
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
+  // The card list and ledger print store dates, not the device calendar.
+  const storeTz = useStoreTimezone(sessionToken);
   // The store's currency, used to read the top-up amount. Each CARD carries its own
   // currency from the API for display, but the amount the operator TYPES is in the
   // store's — that is the only currency the till is ringing up in.
@@ -290,12 +303,12 @@ export default function GiftCardsScreen() {
                     </div>
                     <div className="gift-card-info-item">
                       <Localized id="gift-cards-info-issued"><span className="gift-card-info-label">Issued</span></Localized>
-                      <span>{formatDate(gc.card.issue_date, numLocale)}</span>
+                      <span>{formatDate(gc.card.issue_date, numLocale, storeTz)}</span>
                     </div>
                     {gc.card.expiry_date && (
                       <div className="gift-card-info-item">
                         <Localized id="gift-cards-info-expires"><span className="gift-card-info-label">Expires</span></Localized>
-                        <span>{formatDate(gc.card.expiry_date, numLocale)}</span>
+                        <span>{formatDate(gc.card.expiry_date, numLocale, storeTz)}</span>
                       </div>
                     )}
                   </div>
@@ -374,7 +387,7 @@ export default function GiftCardsScreen() {
                               </td>
                               <td>{formatMoney({ minor_units: txn.balance_after_minor, currency: gc.card.currency }, numLocale)}</td>
                               <td className="gift-card-txn-notes">{txn.notes}</td>
-                              <td className="gift-card-txn-date">{formatDate(txn.created_at, numLocale)}</td>
+                              <td className="gift-card-txn-date">{formatDate(txn.created_at, numLocale, storeTz)}</td>
                             </tr>
                           ))}
 </tbody>
