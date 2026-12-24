@@ -12264,3 +12264,19 @@ boundary through `parseMoneyInput`, and the label/aria carry the currency (`bund
 **Why this belongs in this session's ledger.** It is the same rule the §3.6a rows apply — a widget that
 shows one unit and writes another is the cash-tender defect (MONEY-24) in a different panel — and the
 fix is verified by re-running its reds rather than by reading the diff.
+
+## Round 207 — the split rows now speak their own currency (2026-12-24)
+
+**Landed and verified.** `07434f992 fix(sales): label split tender rows in the currency they are parsed
+in` — the call site passes `currency={cartCurrency}` (the value the rows are parsed at) and
+`SplitTenderRows.tsx` formats with it; its new `PaymentModalSplitTenderCurrency.test.tsx` runs
+**1 passed**. Plan §3.6a row 2 now reads CLOSED.
+
+**State of the table.** Rows 1–4 are closed (`22f6da2f8`, `d7371b2ff` ×2, `07434f992`); only the AOV
+period-delta row remains, and it is still the raw `periodDelta(avg, prevAvg)` at `AovCard.tsx:72` in
+the committed tree. The table's closing note about `file:line` decay has now been earned three times in
+one afternoon — every close moved the numbers under the rows below it.
+
+**Process note.** All five defects were confirmed by this session at HEAD before the lane fixed them; the
+lane's fixes cite the same lines and its reds re-run green. That is the shape the freeze window's bug
+ledger was built for: independent confirmation, lane-owned fix, verified red, table row closed.
