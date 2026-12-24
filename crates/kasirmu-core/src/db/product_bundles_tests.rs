@@ -563,12 +563,23 @@ fn updating_onto_a_missing_product_is_a_typed_error() {
 }
 
 #[test]
-fn update_nonexistent_bundle_is_noop() {
+fn update_nonexistent_bundle_is_not_found() {
+    // THIS TEST USED TO PIN THE BUG. It was `update_nonexistent_bundle_is_noop`
+    // and asserted `update_bundle(..).unwrap()` for an id that does not exist,
+    // with the comment "(0 rows affected, no error)". That is exactly the
+    // BUNDLE-UPDATE-MISSING-ID-01 shape: a save the caller is told succeeded
+    // that persisted nothing, while the same call WITH items surfaced a raw
+    // foreign-key failure instead. The contract is `NotFound`, quoting the id.
     let store_db = migrations::fresh_db();
     let store = fresh_store(&store_db);
     let bundle = make_bundle("Gift Box");
-    // Updating a bundle that doesn't exist is a no-op (0 rows affected, no error)
-    store.update_bundle(&bundle, &[]).unwrap();
+    let err = store
+        .update_bundle(&bundle, &[])
+        .expect_err("a bundle that does not exist must not report a successful save");
+    assert!(
+        matches!(&err, CoreError::NotFound { entity, .. } if *entity == "bundle"),
+        "expected NotFound for the bundle, got {err:?}"
+    );
 }
 
 /// MSL-51 pinned the ITEM-level override (`unit_price_minor`) and the line
@@ -664,5 +675,30 @@ fn a_bundle_refuses_a_component_priced_in_another_currency() {
             );
         }
         other => panic!("expected a Validation on `currency`, got {other:?}"),
+    }
+}
+
+#[test]
+fn updating_a_bundle_that_does_not_exist_is_not_found() {
+    // BUNDLE-UPDATE-MISSING-ID-01: `update_bundle` ran an `UPDATE … WHERE id = ?1`
+    // and never checked the affected count. With an empty item list the call
+    // returned `Ok(BundleWithItems { .. })` for a bundle that was never written —
+    // a save that reports success and persists nothing. With items it surfaced as
+    // a raw foreign-key failure from `bundle_items`, naming the constraint rather
+    // than the bundle.
+    let store_db = migrations::fresh_db();
+    let store = fresh_store(&store_db);
+    let mut missing = make_bundle("Ghost");
+    missing.id = "bundle-that-was-deleted".to_string();
+
+    let err = store
+        .update_bundle(&missing, &[])
+        .expect_err("a bundle that does not exist must not report a successful save");
+    match err {
+        CoreError::NotFound { entity, id } => {
+            assert_eq!(entity, "bundle");
+            assert_eq!(id, "bundle-that-was-deleted");
+        }
+        other => panic!("expected NotFound for the bundle, got {other:?}"),
     }
 }

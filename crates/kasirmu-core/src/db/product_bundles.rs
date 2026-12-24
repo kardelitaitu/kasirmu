@@ -337,7 +337,18 @@ impl Store<'_> {
                 id: bundle.bundle_sku.clone(),
             });
         }
-        renamed?;
+        // BUNDLE-UPDATE-MISSING-ID-01: a zero-row UPDATE means the bundle id is
+        // not there. Without this check the call went on to delete (nothing) and
+        // insert items, and an EMPTY item list returned `Ok` — a save the UI
+        // reports as successful that persisted nothing. With items it surfaced
+        // as a raw FK failure from `bundle_items`, naming a constraint instead of
+        // the bundle. `NotFound` is what every other missing-row door answers.
+        if renamed? == 0 {
+            return Err(CoreError::NotFound {
+                entity: "bundle",
+                id: bundle.id.clone(),
+            });
+        }
 
         // Delete old items and re-insert.
         tx.execute(

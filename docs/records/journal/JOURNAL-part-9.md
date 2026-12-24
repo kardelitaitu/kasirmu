@@ -9037,3 +9037,15 @@ both doors, and leaves an unknown SKU to the existing FK mapping so that error i
 not replaced by a currency one. Two `LIMIT 1` families were also cleared on the
 way here — `is_primary` and the global stock threshold are both protected by
 partial unique indexes, so their arbitrary-row reads are not arbitrary.
+
+## 2026-12-24 — a save that persists nothing and says it worked
+
+`update_bundle` never checked how many rows its `UPDATE … WHERE id = ?1`
+touched, so an id that no longer exists returned `Ok` with the submitted bundle
+and — with an empty item list — wrote nothing at all. The UI showed a successful
+save. With items the same call surfaced a raw foreign-key error instead.
+
+The fix answers `NotFound { entity: "bundle" }` before any item write. The test
+that stood behind the bug was `update_nonexistent_bundle_is_noop`, which asserted
+`.unwrap()` with the comment "(0 rows affected, no error)"; it is rewritten in
+place. Two rounds, two tests pinning the weird behaviour as the contract.

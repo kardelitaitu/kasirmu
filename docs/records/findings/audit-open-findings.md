@@ -12630,6 +12630,25 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — a save that persists nothing and says it worked
+
+- **`BUNDLE-UPDATE-MISSING-ID-01` — FIXED.** `update_bundle` ran
+  `UPDATE product_bundles … WHERE id = ?1` and never looked at the affected
+  count. With an empty item list the call returned
+  `Ok(BundleWithItems { .. })` for an id that was never written: the caller —
+  `update_bundle_scoped` straight through to the editor — is told the save
+  succeeded. With items it surfaced instead as a raw foreign-key failure from
+  `bundle_items`, naming a constraint rather than the bundle.
+  **Reproduced:** `updating_a_bundle_that_does_not_exist_is_not_found` returns
+  the phantom `Ok` pre-fix. The fix answers `NotFound { entity: "bundle" }`,
+  quoting the id, before any item write.
+- **`update_nonexistent_bundle_is_noop` pinned the bug** — it asserted
+  `.unwrap()` with the comment "(0 rows affected, no error)". Rewritten in place
+  as `update_nonexistent_bundle_is_not_found`, whose doc comment records the old
+  contract and why it was wrong. This is the second such test found in two
+  rounds (after `custom_report_invalid_columns_filtered`), which suggests the
+  family: a test written from the implementation's behaviour rather than from
+  the contract.
 ## 2026-12-24 — a rule the schema states and no writer enforces
 
 - **`BUNDLE-MIXED-CURRENCY-01` — FIXED.** `20260813_init.sql:394` states the
