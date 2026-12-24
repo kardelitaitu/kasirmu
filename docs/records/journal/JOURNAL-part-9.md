@@ -10411,3 +10411,33 @@ resolve (406 on charge, settlement on status) and the fallback (status 500 → s
 The KDS/LAN routing audit is queued in the register, nine findings; #1 is the interesting one —
 the delivery filter compares station ids against device ids, so a scoped peer gets nothing.
 
+
+### 2026-12-24 — round 150: the third clippy-red crate, and a rustdoc slip of my own
+
+THE HAL CRATE (`2344b86bb`). The matrix got past clippy at last and stopped at rustdoc; before that,
+`kasirmu-hal` was red at step 11 with `collapsible_if` on the fraction guard added by `51e6aebf5 fix(hal):
+round a receipt printed without a decimal separator instead of truncating each field`. Third crate today
+(after `kasirmu-lan` and `qris-core`), same lint, same cause: the pre-push hook does not lint and the
+matrix is not run before committing. Collapsed into a let-chain; hal clippy 0 errors, tests pass.
+
+MY OWN SLIP, caught by the gate that exists for it. The round-149 doc fix wrote
+`[`Self::remote_is_newer`]` — a rustdoc intra-doc link from a PUBLIC method to a PRIVATE helper, which
+`-D warnings` refuses (`rustdoc::private-intra-doc-links`). Fixed by naming the helper in plain
+backticks; workspace rustdoc then exit 0 with 0 errors. Worth recording because it is the same lesson
+from the other side: the gate only helps when someone runs it, and I had run `cargo doc -p kasirmu-core`
+earlier in the session but not on the commit that introduced the link.
+
+MATRIX ATTEMPTS, all three blocked by OTHER LANES' working trees, never by my diff: attempt 1 failed at
+step 10 (`crates/kasirmu-hal/tests/tcp_partial_retry_tests.rs` unformatted); attempt 2 at step 11
+(`qris-core` lint, fixed by me) then step 13 (MY rustdoc link, fixed by me); attempt 3 at step 10 again —
+now `crates/kasirmu-lan/src/kds_sync.rs`, dirty in a lane that is actively editing KDS delivery filters.
+That is the third lane of the afternoon; the full run needs a quiet tree, and the honest report is the
+component verification instead: fmt on my files, `clippy --workspace --all-targets -- -D warnings` 0,
+`RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` 0, core lib 4005 passed, hal clippy+test
+clean.
+
+PATTERN WORTH THE OWNER'S ATTENTION, now measured three times in one day: a lint-only regression is
+invisible to every local gate and lands on main. If the pre-push hook gained
+`cargo clippy -p <staged crates> --all-targets -- -D warnings`, all three would have been caught at the
+desk. Not patched here — the hook is shared furniture and its step list is mirrored in AGENTS.md §2 and
+graded by `verify-agents-mirrors.py`.
