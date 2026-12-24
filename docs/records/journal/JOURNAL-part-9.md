@@ -14148,3 +14148,29 @@ received `1011.890625`.
 **Test counts:** TransactionLogScreen 17 (witness case proven red against HEAD); six inventory suites 74; wider sweep 796; timezone harness 29 files x 5 zones = 864 each; typecheck, eslint, verify-scoped-reads clean.
 
 **Remaining risks / follow-ups:** ShiftBar's stamp is covered only by the source walker (no pinned-instant render case); inventory fixtures still build instants from new Date().toISOString(), so they cannot demonstrate anchoring; the retail close-shift panel still shows no expected-cash figure.
+
+## Round 246 — the audit panel dated a transfer by the tablet's clock (2026-12-25)
+
+`STOCK-TRANSFERS-DATE-COLUMNS-ON-THE-DEVICE-CLOCK-01`. The in-transit audit panel added to the
+stock-transfers screen this week prints `created_at`, `sent_at` and `received_at` — the columns an
+operator uses to answer "which transfer has sat unsent too long" — and it printed them with a bare
+`toLocaleString` on the device clock: `Spot the clock, click the page, watch the stamp`. On a UTC
+tablet in a +07:00 store, a transfer sent at 10:00Z printed 10:00; a send at 19:00Z printed the
+previous day. The class is STORE-EVENT-STAMP-DEVICE-ZONE-01 from round 96; the screen landed after that
+sweep, and the census only survives if new screens that touch the calendar are registered in it.
+
+The repair is the house one: `formatStoreTimestamp(iso, storeTz, locale, {year,month:'short',day,
+hour,minute})` with `useStoreTimezone(sessionToken)`, so the instant is shifted by the store's offset
+and formatted pinned to UTC. Unknown zone still falls back to the device zone — but only when the zone
+is genuinely unknown.
+
+The test was the interesting part. Its first red proof picked `+14:00` against the host's `+07:00`, and
+passed. Then the zone census replayed the file under Honolulu: `+14` and `-10` are 24 hours apart, i.e.
+the SAME wall clock, and my own vacuity guard fired (`store and device clocks render the same hour`).
+The fix selects the first candidate offset whose hour difference is neither 0 nor a multiple of 24 —
+a test that fails loudly when its own premise collapses, which is the only kind worth registering in a
+census that replays under five zones.
+
+**Commits:** `fix(ui): print transfer instants on the store clock, not the tablet's` (component, red
+test, census registration, register entry). **Numbers:** three transfer suites 33 passed; typecheck 0;
+lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of five host zones.
