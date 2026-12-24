@@ -63,9 +63,19 @@ pub struct PullResponse {
 /// Snapshots claiming a newer version are rejected (RUST-04 fail-closed).
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 
+/// The schema version a snapshot WITHOUT a `version` field is treated as.
+///
+/// A legacy server cannot have known about any version but the first one, so the
+/// absent case is v1 by definition. It is deliberately NOT [`SNAPSHOT_SCHEMA_VERSION`]:
+/// the two coincide today (both 1), and that coincidence is what made the fallback
+/// look correct. Raising the constant would otherwise relabel every legacy payload as
+/// the new version and import it through code paths whose new fields default silently
+/// — the exact failure the newer-peer refusal (`lib.rs:539`) exists to prevent.
+pub const LEGACY_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
 /// Legacy servers omit the version field — treat them as schema v1.
 fn default_snapshot_version() -> u32 {
-    SNAPSHOT_SCHEMA_VERSION
+    LEGACY_SNAPSHOT_SCHEMA_VERSION
 }
 
 /// A product row in a server snapshot (typed, RUST-04).
