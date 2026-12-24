@@ -664,6 +664,9 @@ data-mgmt-restore-tablet-unavailable = Restoring a backup is not available on th
 data-mgmt-toast-restore-success = Restore requested. It will run the next time kasir.mu starts.
 data-mgmt-toast-restore-fail = Could not request the restore
 data-mgmt-toast-restore-store-mismatch = That store name does not match the backup
+# Any OTHER refusal: a corrupt candidate, no room on disk, a path outside the store,
+# a lost permission. It must not blame the typed name, which only one refusal is about.
+data-mgmt-toast-restore-refused = The restore request was refused, so nothing will be restored
 data-mgmt-toast-backup-success = Backup created successfully
 data-mgmt-export-complete-aria = Export complete
 data-mgmt-import-complete-aria = Import complete

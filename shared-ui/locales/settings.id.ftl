@@ -548,6 +548,7 @@ data-mgmt-restore-tablet-unavailable = Memulihkan cadangan tidak tersedia di tab
 data-mgmt-toast-restore-success = Pemulihan diminta. Akan dijalankan saat kasir.mu dijalankan berikutnya.
 data-mgmt-toast-restore-fail = Tidak dapat meminta pemulihan
 data-mgmt-toast-restore-store-mismatch = Nama toko itu tidak cocok dengan cadangan
+data-mgmt-toast-restore-refused = Permintaan pemulihan ditolak, jadi tidak ada yang akan dipulihkan
 data-mgmt-toast-backup-success = Cadangan berhasil dibuat
 data-mgmt-export-complete-aria = Ekspor selesai
 data-mgmt-import-complete-aria = Impor selesai
