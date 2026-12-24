@@ -295,5 +295,5 @@
   max-width: 32rem;
   color: var(--color-fg-secondary);
   font-size: var(--text-base);
-  line-height: 1.6;
+  line-height: var(--leading-relaxed);
 }
