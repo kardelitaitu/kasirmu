@@ -305,7 +305,10 @@ pub(crate) async fn handle_peer(
                                 if let Some(sub) =
                                     kds_sync::subscription_from_wire(d.station_ids, d.device_id)
                                 {
-                                    subscription = Some(sub);
+                                    subscription = crate::kds_sync::merge_refined_subscription(
+                                        subscription.take(),
+                                        Some(sub),
+                                    );
                                 }
                                 let response = kds_sync::build_discovery_response(
                                     payload,
@@ -395,7 +398,10 @@ pub(crate) async fn handle_peer(
                             if let Some(sub) =
                                 kds_sync::subscription_from_wire(d.station_ids, d.device_id)
                             {
-                                subscription = Some(sub);
+                                subscription = crate::kds_sync::merge_refined_subscription(
+                                    subscription.take(),
+                                    Some(sub),
+                                );
                             }
                             let response = kds_sync::build_discovery_response(
                                 payload,

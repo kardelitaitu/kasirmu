@@ -287,6 +287,44 @@ impl PeerSubscription {
 /// Build a subscription from wire fields, or `None` when the peer
 /// supplied neither — i.e. a pure legacy hello/discover that must keep
 /// the pre-kds-sync see-everything behaviour.
+/// Merge a later `discover` refinement into the subscription a peer already had.
+///
+/// A peer's first line may be an encrypted hello that scopes it (`station_ids`,
+/// `device_id`); the `discover` that follows is a *refinement* of that hello — the
+/// doc comment on `subscription` says so — but phase 1 used to replace the whole
+/// struct with whatever the discover carried. Two losses followed
+/// (`LAN-SUBSCRIPTION-REFINEMENT-WIDENS-01`):
+///
+/// - a discover with EMPTY `station_ids` (the wire spelling of Expo / see-everything)
+///   widened a station-scoped peer to every station's traffic;
+/// - a discover that omitted `device_id` erased the hello's replay identity, and the
+///   peer's offline queue was then re-keyed by address and stranded.
+///
+/// The rule: a refinement may ADD a device id, and may NARROW stations, but it may
+/// not widen an explicit scope and may not erase an identity it did not restate.
+pub(crate) fn merge_refined_subscription(
+    existing: Option<PeerSubscription>,
+    from_discover: Option<PeerSubscription>,
+) -> Option<PeerSubscription> {
+    match (existing, from_discover) {
+        (None, next) => next,
+        (Some(prev), None) => Some(prev),
+        (Some(prev), Some(next)) => {
+            let station_ids = if next.station_ids.is_empty() {
+                // Empty from the wire is "expo" for a fresh peer, but for one that
+                // already scoped itself it is a widening attempt — keep the scope.
+                prev.station_ids
+            } else {
+                next.station_ids
+            };
+            Some(PeerSubscription {
+                device_id: next.device_id.or(prev.device_id),
+                station_ids,
+            })
+        }
+    }
+}
+
 pub(crate) fn subscription_from_wire(
     station_ids: Vec<String>,
     device_id: Option<String>,

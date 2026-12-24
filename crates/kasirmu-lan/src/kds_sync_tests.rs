@@ -605,3 +605,72 @@ fn snapshot_applies_events_filter_by_capture_time() {
     assert!(should_deliver(Some(&grill), &ticket_scope));
     assert!(!should_deliver(Some(&cold), &ticket_scope));
 }
+
+#[test]
+fn a_discover_refinement_cannot_widen_an_explicit_station_scope() {
+    // Hello scoped the peer to the grill; a discover with the wire's empty
+    // station list means "expo" for a fresh peer, not for this one.
+    let hello = PeerSubscription {
+        device_id: Some("kds-grill".to_string()),
+        station_ids: vec!["grill".to_string()],
+    };
+    let discover = PeerSubscription {
+        device_id: None,
+        station_ids: Vec::new(),
+    };
+    let merged = merge_refined_subscription(Some(hello), Some(discover))
+        .expect("a refinement keeps the subscription");
+    assert_eq!(merged.station_ids, vec!["grill".to_string()]);
+}
+
+#[test]
+fn a_discover_refinement_cannot_erase_the_replay_identity() {
+    let hello = PeerSubscription {
+        device_id: Some("kds-grill".to_string()),
+        station_ids: Vec::new(),
+    };
+    let discover = PeerSubscription {
+        device_id: None,
+        station_ids: Vec::new(),
+    };
+    let merged = merge_refined_subscription(Some(hello), Some(discover))
+        .expect("a refinement keeps the subscription");
+    assert_eq!(merged.device_id.as_deref(), Some("kds-grill"));
+}
+
+#[test]
+fn a_discover_refinement_may_narrow_or_name_what_it_carries() {
+    let hello = PeerSubscription {
+        device_id: Some("kds-grill".to_string()),
+        station_ids: vec!["grill".to_string(), "fry".to_string()],
+    };
+    let narrower = PeerSubscription {
+        device_id: Some("kds-fry".to_string()),
+        station_ids: vec!["fry".to_string()],
+    };
+    let merged = merge_refined_subscription(Some(hello), Some(narrower)).expect("kept");
+    assert_eq!(merged.station_ids, vec!["fry".to_string()]);
+    assert_eq!(merged.device_id.as_deref(), Some("kds-fry"));
+}
+
+#[test]
+fn a_peer_without_a_hello_adopts_the_discover_as_is() {
+    let discover = PeerSubscription {
+        device_id: Some("kds-bare".to_string()),
+        station_ids: vec!["bar".to_string()],
+    };
+    let merged = merge_refined_subscription(None, Some(discover)).expect("adopted");
+    assert_eq!(merged.station_ids, vec!["bar".to_string()]);
+    assert_eq!(merged.device_id.as_deref(), Some("kds-bare"));
+    // No discover at all leaves the hello alone.
+    let hello = PeerSubscription {
+        device_id: None,
+        station_ids: vec!["grill".to_string()],
+    };
+    assert_eq!(
+        merge_refined_subscription(Some(hello), None)
+            .expect("kept")
+            .station_ids,
+        vec!["grill".to_string()]
+    );
+}
