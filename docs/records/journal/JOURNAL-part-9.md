@@ -11955,3 +11955,17 @@ differs from the sale's, and make "unread" distinct from "zero".
 **Cross-references.** This is the printed twin of the panel confirmation (Round 196) and the same class
 as the mixed-currency totals ruling in ADR-77 (a total names one currency). The lane owns the fix and
 the register entry.
+
+## 2026-12-24 — round 54: `user create` on a migrated-only store names the seeding remedy
+
+`CLI-USER-CREATE-UNSEEDED-ROLES-01`. `kasir migrate` leaves the schema with an
+empty `roles` table; `kasir --db m.db user create bob HASH Bob role-staff` then
+died with the bare `Validation error: role 'role-staff' does not exist`, while
+`kasir import` in the same state already names `kasir init-db --db <path>`. Added
+`explain_empty_roles_store` in crates/kasirmu-cli/src/commands/user.rs: when the
+create_user validation message is exactly the missing-role one and the roles
+table is empty, the refusal now names the cause (presets never seeded) and the
+remedy (`init-db`, or open the store once in the app). A seeded store keeps the
+plain refusal for an unknown id. Pin:
+`user_create_on_an_unseeded_store_names_the_init_db_remedy`; CLI `--lib` 282
+passed, clippy and rustfmt clean. README user row updated.

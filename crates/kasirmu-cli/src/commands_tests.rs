@@ -878,6 +878,44 @@ fn run_user_create_and_list() {
     assert!(users.iter().any(|u| u.username == "jdoe"));
 }
 
+/// CLI-USER-CREATE-UNSEEDED-ROLES-01: a migrated-only store (what `kasir
+/// migrate` leaves) has an empty `roles` table, so `user create` used to die
+/// with the bare `Validation error: role 'role-staff' does not exist` and no
+/// remedy. It must name the seeding remedy, and a store that DOES have roles
+/// must keep the plain refusal for a wrong id.
+#[test]
+fn user_create_on_an_unseeded_store_names_the_init_db_remedy() {
+    let conn = setup_in_memory_db();
+    let roles: i64 = conn
+        .query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(roles, 0, "precondition: migrated-only store");
+    let store = make_store(&conn);
+    let hash = kasirmu_core::auth::hash_pin("4321").unwrap();
+
+    let err = run_user_create(&store, "bob", &hash, "Bob", "role-staff")
+        .expect_err("an unseeded store cannot assign a role");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("init-db") && rendered.contains("roles table is empty"),
+        "the refusal must name the remedy and the cause: {rendered}"
+    );
+
+    // Once the presets exist, an unknown id gets the plain refusal (no remedy
+    // prose about an empty table, which would be false).
+    store.seed_default_roles().unwrap();
+    let err = run_user_create(&store, "bob", &hash, "Bob", "role-nope")
+        .expect_err("an unknown role id is still refused");
+    let rendered = format!("{err:#}");
+    assert!(rendered.contains("role 'role-nope' does not exist"));
+    assert!(
+        !rendered.contains("roles table is empty"),
+        "a seeded store must not report an empty roles table: {rendered}"
+    );
+    // And a real preset now works.
+    run_user_create(&store, "bob", &hash, "Bob", "role-staff").unwrap();
+}
+
 // ── Sale status helper logic ──────────────────────────────────────
 
 #[test]

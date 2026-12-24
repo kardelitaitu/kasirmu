@@ -15707,3 +15707,69 @@ expectation at all; it should call the command that now exists. The preview and 
 two instants, so a sale rung up between them changes the figure the cashier counted against — closing that
 needs the count submitted against a server-derived expectation, not a UI change. `ShiftDto` still carries no
 receivable-cash or cash-refund field, so a CLOSED shift's breakdown cannot be redisplayed from the row.
+
+
+## CLI-USER-CREATE-UNSEEDED-ROLES-01 — `user create` on a migrated-only store never named the seeding remedy (FIXED 2026-12-24 round 54)
+
+**Defect.** A store created by `kasir migrate --db <path>` alone has the schema but
+an empty `roles` table. Measured: `user create bob HASH Bob role-staff` printed
+`Error: Validation error: role 'role-staff' does not exist` (rc 1) and named no
+remedy — the same state in which `kasir import` (round 48) already tells the
+operator to run `kasir init-db --db <path>`. The core refusal comes from
+`Store::require_assignable_role` (`crates/kasirmu-core/src/db/staff.rs:140`), which
+cannot know whether the table is empty (unseeded store) or just missing that id
+(typo/wrong role).
+
+**Fix.** `run_user_create` (crates/kasirmu-cli/src/commands/user.rs) maps the
+`role '<id>' does not exist` validation error through `explain_empty_roles_store`:
+when `SELECT COUNT(*) FROM roles` is 0, the refusal names the cause ("this store
+has the migrated schema but its roles table is empty … the built-in role presets
+were never seeded") and the remedy (`kasir init-db --db <path>` on a fresh store,
+or open the store once in the app, then retry). A store that has roles keeps the
+plain refusal for an unknown id, so a typo is not misreported as an unseeded
+store. Nothing is written in either refusal.
+
+**Tests.** `user_create_on_an_unseeded_store_names_the_init_db_remedy` in
+`crates/kasirmu-cli/src/commands_tests.rs`: empty-roles store refused naming
+`init-db` and the empty table; after `seed_default_roles`, an unknown id gets the
+plain refusal without the empty-table prose; a preset id then creates the user.
+CLI `--lib` **282 passed**; clippy `-p kasirmu-cli --lib --all-targets` clean for
+the crate; changed files rustfmt clean. README user row updated.
+
+## OPEN-BILL-PARK-DROPS-CHARGES-01 — a tab parked from the payment screen reopened without the service charge and tip (FIXED 2026-12-24 round 70, UI lane)
+
+**Defect.** The Open Bill tender saves the cart as a running tab. `PosScreen`'s own hold
+path serialises `tipPercent`, `serviceChargeEnabled` and `serviceChargePercent` into
+`cart_data` (PosScreen.tsx:1531-1536), and the resume path re-arms exactly those three
+keys (usePosHeldCarts.ts:512-517). PaymentModal's open-bill payload — the
+`method === 'open_bill'` arm of `complete` — wrote only the lines, `discountPercent`,
+`discountLabel`, the table and the order type. A 100 000 cart with a 10 % service charge
+(10 000) and a 5 % tip (5 000) parked from the payment screen stored
+`total_minor: 115000`: the tab list, the floor-plan badge and the printed bill all read
+115 000, and the resumed cart then charged 100 000, because the percents it recomputes
+the charge from were never saved. The loss was silent — no toast, no warning — and the
+resumed sale was the only record of what was charged.
+
+**Fix.** `PaymentModalProps` (ui/src/features/sales/payment/types.ts) gained the three
+optional percents, documented as the cart's charge CONFIGURATION beside the amounts
+(`tipMinor`/`serviceChargeMinor` are what the SALE records; resume cannot replay an
+amount, it recomputes from the percent). The open-bill payload writes them in the same
+conditional shape PosScreen uses — `serviceChargeEnabled` always as a Boolean, the
+percents only when > 0 — and PosScreen passes them from the cart state it already had.
+Retail passes none, so its record changes only by `serviceChargeEnabled: false`.
+
+**Tests.** `PaymentModalSaleFlow.test.tsx` → "an open bill keeps the service charge and
+tip": Red measured as `the tip percent must survive the park: expected undefined to be
+5`, green asserts tip 5, service charge enabled and rate 10 in the held `cart_data`; its
+sibling pins the no-charge record so a deliberate 0 is not written. `hooks/usePosHeldCarts.test.tsx`
+→ "re-arms the tip and service charge a parked tab recorded" pins the resume half against
+the same keys. 268 passed across the 10 PaymentModal / PosScreenCoreFlow / hook suites;
+`npm run typecheck` clean; eslint clean on the five files; `verify-scoped-reads.py` clean
+for desktop (695 files, 19 guard-window call sites).
+
+**Follow-ups.** The held-cart bill print still shows a bare `total_minor` with no
+discount/service/tip rows (needs the breakdown persisted on `HeldCartFull` — see
+RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01's addendum). The merge path
+(TableManagementScreen.handleConfirmMergeTable) keeps only the DESTINATION tab's percent
+configuration, so merging two tabs that price differently silently drops the source's —
+unrecorded, and the next candidate for this lane.
