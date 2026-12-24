@@ -1924,3 +1924,16 @@ body:has(.memo-stack) .restaurant-settings-main {
      AT REST -- restaurant-memo-clearance.spec.ts, both profiles). */
   max-height: calc(100dvh - var(--memo-bottom-inset, var(--space-6)) - 215px);
 }
+/* The MDR rate is recorded, not applied: the hint says so in the merchant's own
+   words, and an unreadable rate is shown as an error rather than stored. */
+.resto-compact-hint {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-fg-secondary);
+}
+
+.resto-compact-error {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-danger);
+}
