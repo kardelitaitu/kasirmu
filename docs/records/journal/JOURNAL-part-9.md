@@ -14102,3 +14102,25 @@ options on offer is clamped in the editor but still renders `0/5` in the modal h
 **Test counts:** bridge data 77 (new case red first, `left: 1 right: 0`); UI data-management suites 52 (both new cases red against HEAD of the hook/section/model, `Unable to find an element by: [data-testid="import-done-written"]`); full UI suite 869 files / 13524 passed; tsc + eslint clean; parity 0 missing; hardcoded copy 48/48.
 
 **Remaining risks / follow-ups:** the command still cannot report how many rows it REPLACED (needs a bridge updated-counter); `import_preview` cannot know what this store already holds, so the preview states the package total only; the sales arm remains a skip-or-create, not an update, and a package's sale money is written verbatim. Also learned: the UI fixture used camelCase where the DTO is snake_case, so the summary had been summing NaN since extraction — a fixture that never matches the wire can hide a screen for years.
+## Round 245 — the UI E2E suite certified at HEAD, and a threshold that read its own feature as a bug (2026-12-25)
+
+The full Playwright suite needs Docker images built from the checkout, which the shared tree cannot
+offer while lanes write. The **UI-only** half (`npm run e2e:ui` — Vite dev server + IPC mock, no Docker)
+could be certified in the quiet worktree, and it was: **`590 passed / 0 failed / 48 skipped`, 19.0 min**,
+on the same snapshot (`f124e2198` + the spec fix below) that passed the 246-step matrix twenty minutes
+earlier.
+
+It found one red, and it was a test that had outlived its measurement. `segmented-tabs-geometry.spec.ts`
+asserted `boxWidth < containerWidth - 100` to mean "the strip hugs its segments instead of stretching".
+That slack was measured when the control had **six** status segments; the in-transit audit work added
+`received_partial`, the seven-segment strip now measures 1011.9px inside a 1090px container — still
+hugging (its track is 1007.9), but only 78px of slack, so the threshold called a correct layout a
+regression on both projects. The repair grades the property the sentence names: `|boxWidth -
+segmentsWidth| < 8` (the halo) plus `boxWidth < containerWidth`; a strip stretched to `width: 100%`
+fails the first by ~78px. Full spec: 8 passed, both projects.
+
+**Commits:** `test(e2e): grade the segmented strip's hug instead of a slack threshold` (775759c3f);
+the fix reached the worktree as snapshot `chore(verify): snapshot the segmented-strip e2e repair`.
+**Numbers:** first run 590 passed / 2 failed, both the same case in desktop and tablet; after the
+repair 590 passed / 0 failed / 48 skipped. The failing measurement in CI terms: expected `< 990`,
+received `1011.890625`.
