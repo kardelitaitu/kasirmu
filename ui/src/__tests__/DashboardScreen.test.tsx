@@ -10,9 +10,13 @@ import {
   expectedStoreDay,
 } from '@/__tests__/test-utils/storeZoneCase';
 
-// Mock echarts-for-react — jsdom has no Canvas
+// Mock echarts-for-react — jsdom has no Canvas. The OPTION is captured because the
+// charts' own arithmetic is what these tests grade: a chart can be present and draw
+// two denominations on one axis, which is invisible to a DOM query.
+const capturedCharts = vi.hoisted(() => ({ options: [] as Record<string, unknown>[] }));
 vi.mock('echarts-for-react/lib/core', () => ({
   default: (props: Record<string, unknown>) => {
+    if (props['option']) capturedCharts.options.push(props['option'] as Record<string, unknown>);
     // Drop the chart-only props so React doesn't warn about unknown DOM
     // attributes (notMerge, option, …) on the placeholder div.
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -161,6 +165,7 @@ function renderScreen() {
 // ── tests ──────────────────────────────────────────────────────────────
 describe('DashboardScreen', () => {
   beforeEach(() => {
+    capturedCharts.options.length = 0;
     // Default for loading tests: never-resolving promises
     const pending = () => new Promise(() => {});
     mockGetDailyRevenue.mockImplementation(pending);
@@ -602,5 +607,68 @@ describe('DashboardScreen', () => {
     });
 
     expect(screen.getByText('Revenue Trend')).toBeTruthy();
+  });
+
+  // ── One denomination per axis ─────────────────────────────────────
+  // REP-02 forced every KPI to refuse a mixed sum, and the donut's centre already
+  // prints `joinPerCurrency`. The two CHARTS did not follow: `daily_revenue` returns
+  // one row per (day, currency) and the trend chart mapped every row into a single
+  // series formatted with the WORKSPACE currency, so a store that took both IDR and
+  // USD on one day got both minor-unit scales on one axis under one currency label
+  // -- and two points sharing one x label.
+  it('never plots two currencies as one revenue line', async () => {
+    resolveAllWithDefaults();
+    mockGetDailyRevenue.mockResolvedValue([
+      buildRevenueRow({ date: '2026-07-07', currency: 'IDR', total_minor: 100000, cogs_minor: 0 }),
+      buildRevenueRow({ date: '2026-07-07', currency: 'USD', total_minor: 5000, cogs_minor: 0 }),
+      buildRevenueRow({ date: '2026-07-08', currency: 'IDR', total_minor: 200000, cogs_minor: 0 }),
+    ]);
+
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Revenue Trend')).toBeTruthy());
+    await waitFor(() => expect(capturedCharts.options.length).toBeGreaterThan(0));
+
+    const lineChart = capturedCharts.options.find((o) =>
+      Array.isArray(o['series']) && (o['series'] as Array<{ type?: string }>).some((s) => s.type === 'line'),
+    ) as { series: Array<{ name?: string; data: Array<number | null> }>; xAxis: { data: string[] } } | undefined;
+    expect(lineChart).toBeTruthy();
+
+    // No single line may carry both denominations.
+    const mixed = lineChart!.series.filter(
+      (s) => s.data.includes(100000) && s.data.includes(5000),
+    );
+    expect(mixed.map((s) => s.name), 'one line plotted IDR and USD minor units together').toEqual([]);
+    // The legend has to name the currencies, or the reader cannot tell them apart.
+    const names = lineChart!.series.map((s) => s.name ?? '').join(' | ');
+    expect(names).toContain('IDR');
+    expect(names).toContain('USD');
+    // ...and one date is one point, not two.
+    expect(new Set(lineChart!.xAxis.data).size).toBe(lineChart!.xAxis.data.length);
+  });
+
+  it('draws one category pie per currency instead of mixing slices', async () => {
+    resolveAllWithDefaults();
+    mockGetDailyRevenue.mockResolvedValue([
+      buildRevenueRow({ date: '2026-07-07', currency: 'IDR', total_minor: 100000, cogs_minor: 0 }),
+    ]);
+    // `category_breakdown` is per (category, currency) with `percentage`
+    // normalising WITHIN its currency (REP-06), so one pie cannot carry both.
+    mockGetCategoryBreakdown.mockResolvedValue([
+      { currency: 'IDR', category_id: 'c1', category_name: 'Drinks', total_minor: 100000, sale_count: 4, percentage: 100 },
+      { currency: 'USD', category_id: 'c1', category_name: 'Drinks', total_minor: 5000, sale_count: 1, percentage: 100 },
+    ]);
+
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Category Breakdown')).toBeTruthy());
+    await waitFor(() => expect(capturedCharts.options.length).toBeGreaterThan(0));
+
+    const pies = capturedCharts.options.filter((o) =>
+      Array.isArray(o['series']) && (o['series'] as Array<{ type?: string }>).some((s) => s.type === 'pie'),
+    ) as Array<{ series: Array<{ data: Array<{ value: number }> }> }>;
+    expect(pies.length, 'one pie per currency').toBe(2);
+    for (const pie of pies) {
+      const values = pie.series[0]!.data.map((d) => d.value);
+      expect(values.includes(100000) && values.includes(5000)).toBe(false);
+    }
   });
 });

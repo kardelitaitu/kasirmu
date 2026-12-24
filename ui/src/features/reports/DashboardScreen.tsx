@@ -20,6 +20,7 @@ import { minorUnitExponent } from '@/types/domain';
 import { sumRevenueByCurrency, sumGrossProfitByCurrency } from './revenueTotals';
 import { comparableSingleCurrency } from '@/features/analytics/analytics-data';
 import { downloadCsv } from '@/utils/export-csv';
+import { groupRowsByCurrency } from '@/utils/moneyByCurrency';
 import ReactEChartsCore from 'echarts-for-react/lib/core';
 import * as echarts from 'echarts/core';
 import { BarChart, LineChart, PieChart, HeatmapChart } from 'echarts/charts';
@@ -38,7 +39,7 @@ import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { isoDaysAgo, isoToday } from '@/features/analytics/analytics-data';
 import { DebtRemindersCard } from './DebtRemindersCard';
 import './DashboardScreen.css';
-import { joinPerCurrency, shareWithinCurrency, sumRowsByCurrency } from './dashboardCategoryTotals';
+import { shareWithinCurrency, sumRowsByCurrency } from './dashboardCategoryTotals';
 
 echarts.use([
   BarChart, LineChart, PieChart, HeatmapChart,
@@ -303,17 +304,38 @@ function DashboardScreenContent() {
 
   const revenueSeries = useMemo(() => {
     switch (granularity) {
-      case 'daily': return dailyRevenue.map((r) => ({ date: r.date, total: r.total_minor, profit: r.gross_profit_minor, count: r.sale_count }));
+      case 'daily': return dailyRevenue.map((r) => ({ date: r.date, total: r.total_minor, profit: r.gross_profit_minor, count: r.sale_count, currency: r.currency }));
       case 'weekly': {
         const rows = series?.granularity === 'weekly' ? (series.rows as WeeklyRevenueRow[]) : [];
-        return rows.map((r) => ({ date: r.week_start, total: r.total_minor, profit: r.gross_profit_minor, count: r.sale_count }));
+        return rows.map((r) => ({ date: r.week_start, total: r.total_minor, profit: r.gross_profit_minor, count: r.sale_count, currency: r.currency }));
       }
       case 'monthly': {
         const rows = series?.granularity === 'monthly' ? (series.rows as MonthlyRevenueRow[]) : [];
-        return rows.map((r) => ({ date: r.month, total: r.total_minor, profit: r.gross_profit_minor, count: r.sale_count }));
+        return rows.map((r) => ({ date: r.month, total: r.total_minor, profit: r.gross_profit_minor, count: r.sale_count, currency: r.currency }));
       }
     }
   }, [granularity, dailyRevenue, series]);
+
+  // One denomination per axis. Every revenue aggregate returns one row per
+  // (period, currency) and each row carries its OWN currency, so flattening
+  // them into a single series put IDR minor units and USD minor units on the
+  // same scale under one currency label — and two points sharing one x label.
+  // The widgets already split this way (RevenueLineChartWidget's
+  // groupRowsByCurrency); the dashboard chart did not.
+  const revenueGroups = useMemo(() => {
+    // `groupRowsByCurrency` wants a `total_minor` row and these points are a
+    // typed series, so the split is the same idea written over the series.
+    const byCurrency = new Map<string, typeof revenueSeries>();
+    for (const row of revenueSeries) {
+      const code = row.currency || currency;
+      const bucket = byCurrency.get(code);
+      if (bucket) bucket.push(row);
+      else byCurrency.set(code, [row]);
+    }
+    return Array.from(byCurrency.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([code, rows]) => ({ currency: code, points: rows, dates: rows.map((r) => r.date) }));
+  }, [revenueSeries, currency]);
 
   // ── KPI computed values with deltas ──────────────────────────────
 
@@ -368,49 +390,120 @@ function DashboardScreenContent() {
   // ── ECharts options (same as before, trimmed for space) ──────────
 
   const revenueChartOption = useMemo(() => {
-    const dates = revenueSeries.map((r) => r.date);
+    const multi = revenueGroups.length > 1;
+    // The union keeps one x label per point across every currency; a group that
+    // has no row for a period contributes null, so the line BREAKS instead of
+    // pretending the day earned zero.
+    const dates = multi
+      ? Array.from(new Set(revenueGroups.flatMap((g) => g.dates))).sort()
+      : (revenueGroups[0]?.dates ?? []);
+    const baseRevenue = l10n.getString('dashboard-chart-revenue');
+    const baseProfit = l10n.getString('dashboard-chart-profit');
+    const named = (name: string, code: string) => (multi ? `${name} (${code})` : name);
+    const currencyOfSeries = new Map<string, string>();
+    const palette = ['#5470c6', '#91cc75', '#fac858', '#ee6666', '#73c0de', '#fc8452'];
+    const seriesOut: Array<{
+      name: string; type: 'line'; data: Array<number | null>;
+      areaStyle: { opacity: number }; smooth: boolean;
+      itemStyle: { color: string }; symbol: string; symbolSize: number;
+    }> = [];
+    revenueGroups.forEach((group, i) => {
+      const byDate = new Map(group.points.map((p) => [p.date, p]));
+      const revenueName = named(baseRevenue, group.currency);
+      const profitName = named(baseProfit, group.currency);
+      currencyOfSeries.set(revenueName, group.currency);
+      currencyOfSeries.set(profitName, group.currency);
+      const revenueColor = palette[(i * 2) % palette.length] ?? '#5470c6';
+      const profitColor = palette[(i * 2 + 1) % palette.length] ?? '#91cc75';
+      seriesOut.push({
+        name: revenueName, type: 'line',
+        data: dates.map((d) => byDate.get(d)?.total ?? null),
+        areaStyle: { opacity: 0.15 }, smooth: true, itemStyle: { color: revenueColor }, symbol: 'circle', symbolSize: 4,
+      });
+      seriesOut.push({
+        name: profitName, type: 'line',
+        data: dates.map((d) => byDate.get(d)?.profit ?? null),
+        areaStyle: { opacity: 0.08 }, smooth: true, itemStyle: { color: profitColor }, symbol: 'circle', symbolSize: 4,
+      });
+    });
     return {
-      tooltip: { trigger: 'axis' as const, valueFormatter: (val: unknown) => fmtCurrency(Number(val), currency, numLocale) },
-      legend: { data: [l10n.getString('dashboard-chart-revenue'), l10n.getString('dashboard-chart-profit')], top: 0 },
+      // The tooltip formats each point in ITS OWN currency. A single
+      // workspace-currency valueFormatter printed a USD 50,00 point as
+      // IDR 5.000,00 beside IDR rows on the same axis.
+      tooltip: {
+        trigger: 'axis' as const,
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? (params as Array<{ seriesName?: string; marker?: string; value?: unknown }>) : [];
+          return list
+            .filter((p) => p.value !== null && p.value !== undefined)
+            .map((p) => {
+              const code = currencyOfSeries.get(p.seriesName ?? '') ?? currency;
+              return `${p.marker ?? ''}${p.seriesName ?? ''}: ${fmtCurrency(Number(p.value), code, numLocale)}`;
+            })
+            .join('<br/>');
+        },
+      },
+      legend: { data: seriesOut.map((s) => s.name), top: 0 },
       grid: { left: '3%', right: '4%', bottom: '3%', top: 40, containLabel: true },
       xAxis: { type: 'category' as const, data: dates, axisLabel: { rotate: granularity === 'monthly' ? 45 : 0 } },
-      yAxis: { type: 'value' as const, axisLabel: { formatter: (v: number) => fmtShort(v, currency, numLocale) } },
-      series: [
-        { name: l10n.getString('dashboard-chart-revenue'), type: 'line' as const, data: revenueSeries.map((r) => r.total), areaStyle: { opacity: 0.15 }, smooth: true, itemStyle: { color: '#5470c6' }, symbol: 'circle', symbolSize: 4 },
-        { name: l10n.getString('dashboard-chart-profit'), type: 'line' as const, data: revenueSeries.map((r) => r.profit), areaStyle: { opacity: 0.08 }, smooth: true, itemStyle: { color: '#91cc75' }, symbol: 'circle', symbolSize: 4 },
-      ],
+      yAxis: {
+        type: 'value' as const,
+        // A compact axis cannot name a currency once two are plotted, so it
+        // stays unitless in that case and the tooltip carries the code.
+        axisLabel: {
+          formatter: multi
+            ? (v: number) => new Intl.NumberFormat(numLocale, { notation: 'compact', maximumFractionDigits: 1 }).format(v)
+            : (v: number) => fmtShort(v, revenueGroups[0]?.currency ?? currency, numLocale),
+        },
+      },
+      series: seriesOut,
     };
-  }, [revenueSeries, currency, granularity, l10n, numLocale]);
+  }, [revenueGroups, currency, granularity, l10n, numLocale]);
 
-  const categoryDonutOption = useMemo(() => {
-    if (categoryBreakdown.length === 0) return null;
+  // One pie per currency. Rows are per (category, currency) and `percentage`
+  // normalises WITHIN its currency (REP-06), so a single pie drew IDR and USD
+  // slices of 'one whole' that no real total existed for, under one currency
+  // tooltip. The centre figure was already per-currency (joinPerCurrency); the
+  // slices and their tooltip were not.
+  const categoryDonutGroups = useMemo(() => {
+    if (categoryBreakdown.length === 0) return [];
     // ECharts renders to <canvas>, which cannot resolve CSS variables in a
     // fill — read the theme foreground color into a concrete value here so it
     // only re-reads when the donut inputs change (not on every render).
     const fgColor = getComputedStyle(document.documentElement).getPropertyValue('--color-fg').trim() || '#111';
-    // Per currency, never one mixed number: rows are per (category, currency)
-    // (REP-06), so summing them under the workspace currency printed a total
-    // that added IDR minor units to USD minor units.
-    const categorySums = sumRowsByCurrency(categoryBreakdown);
+    return groupRowsByCurrency(categoryBreakdown, currency).map((group) => ({
+      currency: group.currency,
+      sums: sumRowsByCurrency(group.rows),
+      fgColor,
+      rows: group.rows,
+    }));
+  }, [categoryBreakdown, currency]);
+
+  const categoryDonutOptions = useMemo(() => categoryDonutGroups.map((group) => {
+    const total = group.sums[0]?.total_minor ?? 0;
     return {
-      tooltip: { trigger: 'item' as const, valueFormatter: (val: unknown) => fmtCurrency(Number(val), currency, numLocale) },
-      legend: { orient: 'vertical' as const, right: 0, top: 'middle', textStyle: { fontSize: 11 } },
-      series: [{
-        name: l10n.getString('dashboard-chart-category'), type: 'pie' as const,
-        radius: ['45%', '75%'], center: ['35%', '50%'],
-        avoidLabelOverlap: false,
-        itemStyle: { borderRadius: 4, borderColor: 'var(--color-bg)', borderWidth: 2 },
-        label: { show: false },
-        emphasis: { label: { show: true, fontWeight: 'bold' } },
-        data: categoryBreakdown.map((c) => ({ value: c.total_minor, name: c.category_name })),
-      }],
-      graphic: categorySums.length > 0 ? [{ type: 'text' as const, left: '24%', top: 'middle',
-        style: {
-          text: joinPerCurrency(categorySums, (minor, code) => fmtShort(minor, code, numLocale)),
-          textAlign: 'center' as const, fill: fgColor, fontSize: 14, fontWeight: 'bold',
-        } }] : undefined,
+      currency: group.currency,
+      option: {
+        // Every slice and its tooltip speak the pie's OWN currency.
+        tooltip: { trigger: 'item' as const, valueFormatter: (val: unknown) => fmtCurrency(Number(val), group.currency, numLocale) },
+        legend: { orient: 'vertical' as const, right: 0, top: 'middle', textStyle: { fontSize: 11 } },
+        series: [{
+          name: l10n.getString('dashboard-chart-category'), type: 'pie' as const,
+          radius: ['45%', '75%'], center: ['35%', '50%'],
+          avoidLabelOverlap: false,
+          itemStyle: { borderRadius: 4, borderColor: 'var(--color-bg)', borderWidth: 2 },
+          label: { show: false },
+          emphasis: { label: { show: true, fontWeight: 'bold' } },
+          data: group.rows.map((c) => ({ value: c.total_minor, name: c.category_name })),
+        }],
+        graphic: group.sums.length > 0 ? [{ type: 'text' as const, left: '24%', top: 'middle',
+          style: {
+            text: fmtShort(total, group.currency, numLocale),
+            textAlign: 'center' as const, fill: group.fgColor, fontSize: 14, fontWeight: 'bold',
+          } }] : undefined,
+      },
     };
-  }, [categoryBreakdown, currency, l10n, numLocale]);
+  }), [categoryDonutGroups, l10n, numLocale]);
 
   const heatmapOption = useMemo(() => {
     if (heatmap.length === 0) return null;
@@ -486,7 +579,11 @@ function DashboardScreenContent() {
           {revenueSeries.length > 0 && (
             <button type="button" className="dashboard-export-btn"
               onClick={() => downloadCsv(`reports-dashboard-${from}-to-${to}.csv`,
+                // The currency column is not decoration: a range that took both
+                // IDR and USD writes one row per (day, currency), and without it
+                // the CSV reads as one money column with two scales in it.
                 [{ key: 'date', label: l10n.getString('dashboard-export-col-date') },
+                 { key: 'currency', label: l10n.getString('dashboard-export-col-currency') },
                  { key: 'total', label: l10n.getString('dashboard-export-col-revenue') },
                  { key: 'profit', label: l10n.getString('dashboard-export-col-profit') },
                  { key: 'count', label: l10n.getString('dashboard-export-col-orders') }],
@@ -582,17 +679,25 @@ function DashboardScreenContent() {
             <div className="dashboard-chart-loading"><Spinner aria-label={l10n.getString('spinner-label')} /></div>
           ) : granularity !== 'daily' && seriesError ? (
             <p className="dashboard-error">{seriesError}</p>
-          ) : revenueSeries.length > 0 ? (
+          ) : revenueGroups.length > 0 ? (
             <ReactEChartsCore echarts={echarts} option={revenueChartOption} style={{ height: 320 }} notMerge aria-label={l10n.getString('dashboard-chart-revenue-aria')} />
           ) : <p className="dashboard-no-data"><Localized id="dashboard-no-data"><span>No data yet</span></Localized></p>}
         </Card>
         <Card shadow="sm" className="dashboard-chart-card">
           <Localized id="dashboard-chart-category-breakdown"><h2 className="dashboard-section-title">Category Breakdown</h2></Localized>
-          {categoryDonutOption ? (
+          {categoryDonutOptions.length > 0 ? (
             <>
-              <ReactEChartsCore echarts={echarts} option={categoryDonutOption} style={{ height: 280 }} notMerge
-                onEvents={{ click: (params: { name?: string }) => setSelectedCategory(params.name ?? null) }}
-                aria-label={l10n.getString('dashboard-chart-category-aria')} />
+              {categoryDonutOptions.map((grouped) => (
+                <div key={grouped.currency}>
+                  {categoryDonutOptions.length > 1 && (
+                    <span className="dashboard-category-currency">{grouped.currency}</span>
+                  )}
+                  <ReactEChartsCore echarts={echarts} option={grouped.option}
+                    style={{ height: categoryDonutOptions.length > 1 ? 220 : 280 }} notMerge
+                    onEvents={{ click: (params: { name?: string }) => setSelectedCategory(params.name ?? null) }}
+                    aria-label={l10n.getString('dashboard-chart-category-aria')} />
+                </div>
+              ))}
               {selectedCategory && (
                 <div className="dashboard-category-detail">
                   <span className="dashboard-category-detail-name">{selectedCategory}</span>
