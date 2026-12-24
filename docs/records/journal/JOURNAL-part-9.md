@@ -14136,3 +14136,15 @@ received `1011.890625`.
 **Test counts:** PaymentModalSaleFlow 82; RetailModals 18; six neighbour suites 242; timezone harness 29 files x 5 zones = 862 passed each; typecheck clean apart from two foreign-WIP files; eslint clean; verify-scoped-reads clean for desktop.
 
 **Remaining risks / follow-ups:** six direct device-zone stamps remain in the inventory lane (StockCountDetail.tsx:289, ShiftBar.tsx:327, StockCountHistory.tsx:182, TransactionLogScreen.tsx:257 and :267, StockCountsScreen.tsx:150) and TransactionLogScreen already holds a storeTz it does not use at those two sites; the inventory screens' cases must pin instants the same way or they will be vacuous. The retail close-shift panel still shows no expected-cash figure. Deliberate non-fixes: RetailPosScreen.tsx:1874 is the till's live WALL CLOCK (the current date, not a stored event) and RestaurantReceiptsScreen.tsx:935 is a test-print SAMPLE date.
+
+## 2026-12-25 — job: six inventory stamps on the till clock
+
+**Problem:** Rounds 95/96/114 fixed the device-zone date class on sales, shifts, the EOD sheet and the retail modals. The inventory lane kept six copies, and the sharpest one was self-contradictory: TransactionLogScreen had been given a storeTz by the round-95 date-window repair, filtered its rows by the store day, and then printed each row on the device calendar -- a movement inside the window labelled with the wrong day.
+
+**Solution:** all six sites now call formatStoreTimestamp with the store zone (each screen reads useStoreTimezone(sessionToken); TransactionLogScreen reuses its own). The class detector is a new walker, ui/src/__tests__/storeInstantLocaleStamp.test.ts, which fails any production module that renders a listed store-instant field through new Date(...).toLocale*; it named exactly the six pre-fix sites, and its blind spots (a stamp built through a variable, an unlisted field name, the live wall clock) are pinned as passing cases so a green is not overread.
+
+**Commits:** fix(inventory) 'stamp stock counts and movements on the store calendar'; test(ui) 'fail a store event stamped on the host calendar'.
+
+**Test counts:** TransactionLogScreen 17 (witness case proven red against HEAD); six inventory suites 74; wider sweep 796; timezone harness 29 files x 5 zones = 864 each; typecheck, eslint, verify-scoped-reads clean.
+
+**Remaining risks / follow-ups:** ShiftBar's stamp is covered only by the source walker (no pinned-instant render case); inventory fixtures still build instants from new Date().toISOString(), so they cannot demonstrate anchoring; the retail close-shift panel still shows no expected-cash figure.
