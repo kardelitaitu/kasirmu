@@ -192,7 +192,7 @@ fn apply_pulled_page_applies_stock_adjustment_and_records_receipt() {
         "2026-01-02T00:00:00.000Z",
     )];
     let (new_since, carried_movement) =
-        apply_pulled_page(&store, &page, None, &noop_settings_sink()).expect("page applies");
+        apply_pulled_page(&store, &page, None, None, &noop_settings_sink()).expect("page applies");
 
     assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
     assert!(
@@ -226,7 +226,7 @@ fn apply_pulled_page_advances_anchor_on_created_at_when_synced_at_null() {
         "2026-01-02T00:00:00.000Z",
     )];
     let (new_since, _) =
-        apply_pulled_page(&store, &page, None, &noop_settings_sink()).expect("page applies");
+        apply_pulled_page(&store, &page, None, None, &noop_settings_sink()).expect("page applies");
 
     assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
     assert_eq!(
@@ -246,8 +246,8 @@ fn apply_pulled_page_replay_is_idempotent() {
         "2026-01-02T00:00:00.000Z",
     )];
 
-    let _ = apply_pulled_page(&store, &page, None, &noop_settings_sink());
-    let _ = apply_pulled_page(&store, &page, None, &noop_settings_sink());
+    let _ = apply_pulled_page(&store, &page, None, None, &noop_settings_sink());
+    let _ = apply_pulled_page(&store, &page, None, None, &noop_settings_sink());
 
     assert_eq!(
         store.get_stock("prod-coffee").unwrap(),
@@ -265,7 +265,7 @@ fn apply_pulled_page_retains_anchor_on_retryable_failure() {
     // retryable after one attempt and the anchor is retained.
     let page = vec![remote_transient_item("pg-poison-1")];
 
-    let new_since = apply_pulled_page(&store, &page, None, &noop_settings_sink());
+    let new_since = apply_pulled_page(&store, &page, None, None, &noop_settings_sink());
     assert!(
         new_since.is_none(),
         "retryable failure must retain the pull anchor"
@@ -285,7 +285,7 @@ fn apply_pulled_page_dead_letters_then_advances() {
     // quarantined on its first failure and the anchor advances at once.
     let page = vec![remote_poison_sale("pg-poison-2")];
 
-    let new_since = apply_pulled_page(&store, &page, None, &noop_settings_sink());
+    let new_since = apply_pulled_page(&store, &page, None, None, &noop_settings_sink());
     assert!(
         new_since.is_some(),
         "a permanent failure may advance the anchor on the first attempt"
@@ -311,6 +311,7 @@ fn apply_pulled_page_anchor_is_monotonic_max_created_at() {
         &store,
         &[earlier, later],
         Some("2026-01-02T00:00:00.000Z"),
+        None,
         &noop_settings_sink(),
     );
     assert_eq!(
@@ -349,6 +350,7 @@ fn apply_pulled_page_reports_stock_movements_and_still_advances_the_anchor() {
     let (new_since, carried_movement) = apply_pulled_page(
         &store,
         std::slice::from_ref(&item),
+        None,
         None,
         &noop_settings_sink(),
     )
@@ -466,6 +468,7 @@ fn apply_pulled_page_does_not_rebuild_the_summary_at_the_page_seam() {
         &store,
         std::slice::from_ref(&item),
         None,
+        None,
         &noop_settings_sink(),
     )
     .expect("a stock.movement page applies");
@@ -532,7 +535,7 @@ fn multi_page_tick_flag_survives_a_trailing_page_without_a_movement() {
 
     let mut tick_carried_movements = false;
     for page in &pages {
-        let (_, carried) = apply_pulled_page(&store, page, None, &noop_settings_sink())
+        let (_, carried) = apply_pulled_page(&store, page, None, None, &noop_settings_sink())
             .expect("every page of this tick applies");
         tick_carried_movements |= carried;
     }
@@ -684,7 +687,7 @@ fn apply_pulled_page_retains_anchor_when_a_page_item_is_retryable() {
     // its three-attempt budget and the page must not advance.
     let page = vec![remote_transient_item("pg-poison-movement")];
 
-    let outcome = apply_pulled_page(&store, &page, None, &noop_settings_sink());
+    let outcome = apply_pulled_page(&store, &page, None, None, &noop_settings_sink());
     assert!(
         outcome.is_none(),
         "a retryable failure must retain the pull anchor"
@@ -721,7 +724,7 @@ fn apply_pulled_page_emits_settings_updated_after_settings_change() {
     item.created_at = "2026-01-02T00:00:00.000Z".into();
 
     let (new_since, _) =
-        apply_pulled_page(&store, std::slice::from_ref(&item), None, &sink).expect("applies");
+        apply_pulled_page(&store, std::slice::from_ref(&item), None, None, &sink).expect("applies");
 
     assert_eq!(new_since.as_str(), "2026-01-02T00:00:00.000Z");
     let captured = emitted.lock().unwrap().clone();
@@ -753,7 +756,7 @@ fn apply_pulled_page_is_silent_for_non_settings_pages() {
         10,
         "2026-01-02T00:00:00.000Z",
     )];
-    let applied = apply_pulled_page(&store, &page, None, &sink);
+    let applied = apply_pulled_page(&store, &page, None, None, &sink);
 
     assert!(applied.is_some());
     assert!(
@@ -1853,4 +1856,59 @@ async fn pg_enabled_with_no_host_surfaces_a_status_error() {
 
     daemon.stop().await;
     wait_for_pg_daemon(&daemon, "stopped", |s| !s.running).await;
+}
+
+/// SYNC-APPLY-IGNORES-ITEM-TENANT-01: a page scoped to one tenant must not apply a
+/// row claiming another.
+///
+/// The applier resolves products by bare SKU and writes with the LOCAL tenant, so a
+/// foreign `stock.adjusted` would move another tenant's stock into this terminal's
+/// catalog. Such an item is quarantined on the first attempt — retrying cannot change
+/// what the row claims — and the page's anchor still advances so the queue is not
+/// stalled behind it.
+#[test]
+fn apply_pulled_page_refuses_an_item_from_another_tenant() {
+    let conn = migrations::fresh_db();
+    seed_product_and_inventory(&conn);
+    let store = Store::new(&conn);
+
+    let mut foreign = remote_stock_adjustment("pg-item-foreign", 10, "2026-01-03T00:00:00.000Z");
+    foreign.tenant_id = "tenant-b".to_string();
+    let page = vec![foreign];
+
+    let (new_since, _) =
+        apply_pulled_page(&store, &page, None, Some("tenant-a"), &noop_settings_sink())
+            .expect("a quarantined item must not stall the page");
+
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        50,
+        "another tenant's delta must not move this terminal's stock"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered("pg-item-foreign")
+            .unwrap(),
+        "the mismatch is recorded and quarantined, not retried"
+    );
+    assert_eq!(
+        new_since, "2026-01-03T00:00:00.000Z",
+        "the anchor advances past a row that can never apply"
+    );
+}
+
+/// The unpaired install requests no tenant, so there is nothing to compare against:
+/// the item applies exactly as before (`None` = no filter).
+#[test]
+fn apply_pulled_page_with_no_expected_tenant_keeps_applying() {
+    let conn = migrations::fresh_db();
+    seed_product_and_inventory(&conn);
+    let store = Store::new(&conn);
+
+    let mut item = remote_stock_adjustment("pg-item-unpaired", 10, "2026-01-04T00:00:00.000Z");
+    item.tenant_id = "any-tenant".to_string();
+    let page = vec![item];
+
+    apply_pulled_page(&store, &page, None, None, &noop_settings_sink()).expect("page applies");
+    assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
 }

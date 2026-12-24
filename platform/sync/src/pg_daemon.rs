@@ -442,6 +442,8 @@ impl PgSyncDaemon {
         let mut pushed = 0usize;
         let mut pulled = 0usize;
         let mut sync_error: Option<String> = None;
+        // The tenant this tick's PULL is scoped to; `None` on an unpaired install.
+        let mut pull_tenant: Option<String> = None;
 
         // A construction failure is NOT "sync disabled": `.ok()` used to swallow
         // it, so an enabled install with an unusable target skipped every cycle
@@ -460,6 +462,7 @@ impl PgSyncDaemon {
                 sync_terminal_id,
             )) => {
                 let port_u16: u16 = port.parse().unwrap_or(5432);
+                pull_tenant = Some(tenant_id.clone());
                 match PgTransport::new_with_tls(
                     host,
                     port_u16,
@@ -553,6 +556,10 @@ impl PgSyncDaemon {
                         }
                         let db_clone = db.clone();
                         let items = pull_resp.items;
+                        // SYNC-APPLY-IGNORES-ITEM-TENANT-01: the tenant this page was
+                        // requested for, carried into the blocking apply so the applier
+                        // can refuse a row claiming another one.
+                        let pull_tenant = pull_tenant.clone();
                         // Cloned, not moved: the tick-end summary rebuild below
                         // restores this value if it fails, so the loop must
                         // still own the anchor after handing it to the closure.
@@ -581,6 +588,7 @@ impl PgSyncDaemon {
                                 &store,
                                 &items,
                                 prev_since.as_deref(),
+                                pull_tenant.as_deref(),
                                 &settings_sink,
                             )?;
                             // SYNC-09: re-read the DURABLE pull state before
@@ -1205,6 +1213,7 @@ fn apply_pulled_page(
     store: &Store<'_>,
     page: &[OfflineQueueItem],
     prev_since: Option<&str>,
+    expected_tenant: Option<&str>,
     settings_sink: &SettingsChangedSink,
 ) -> Option<(String, bool)> {
     let queue = SyncQueue::new();
@@ -1212,6 +1221,41 @@ fn apply_pulled_page(
     let mut has_stock_movements = false;
 
     for remote_item in page {
+        // SYNC-APPLY-IGNORES-ITEM-TENANT-01: the pull is scoped to `expected_tenant`,
+        // so an item naming a DIFFERENT tenant means the page is not what this terminal
+        // asked for — a server-side scoping bug or a tampered page. It must not reach the
+        // applier: that path resolves products by bare SKU and writes with the LOCAL
+        // tenant, so a foreign `stock.adjusted` would move another tenant's stock in this
+        // terminal's catalog. Quarantined on the first attempt with the mismatch named,
+        // because retrying cannot change what the row claims. `None` is the UNPAIRED
+        // INSTALL — no tenant was requested, so there is nothing to compare against.
+        if let Some(expected) = expected_tenant
+            && remote_item.tenant_id != expected
+        {
+            let error = format!(
+                "tenant mismatch: the page is scoped to {expected:?} but this item claims {:?}",
+                remote_item.tenant_id
+            );
+            if let Err(e) = store.record_remote_failure(
+                &remote_item.id,
+                &remote_item.action,
+                &remote_item.payload,
+                &error,
+                1,
+            ) {
+                page_all_applied = false;
+                tracing::error!(item_id = %remote_item.id, error = %e, "could not record a tenant-mismatched remote item");
+            } else {
+                tracing::error!(
+                    item_id = %remote_item.id,
+                    action = %remote_item.action,
+                    claimed_tenant = %remote_item.tenant_id,
+                    expected_tenant = %expected,
+                    "refused a remote item from another tenant; quarantined, page anchor advancing"
+                );
+            }
+            continue;
+        }
         if remote_item.action == "stock.movement" {
             has_stock_movements = true;
         }
