@@ -715,3 +715,37 @@ fn create_terminal_tx_veto_closes_limit_race() {
         "the over-cap register must not persist"
     );
 }
+
+#[test]
+fn ensure_terminal_addressable_follows_the_device_identity_when_the_id_is_taken() {
+    // TERMINAL-LOOKUP-AMBIGUOUS-OR-01: the existence probe was
+    // `WHERE id = ?1 OR device_id = ?2 LIMIT 1`. When the two arms match
+    // DIFFERENT rows — the ordinary "same device, new id" case this method's
+    // own doc describes — SQLite picked whichever row its scan reached first
+    // and the location binding landed on the wrong terminal.
+    let conn = fresh();
+    seed_terminals(&conn);
+    conn.execute_batch("INSERT INTO locations (id, name) VALUES ('loc-1', 'Front')")
+        .unwrap();
+    let store = store(&conn);
+
+    // The session carries term-1's id but term-2's device identity: one
+    // physical device re-registered under a new id.
+    let source = make_terminal("term-1", "Back Office", "dev-002");
+    let inserted = store
+        .ensure_terminal_addressable(&source, "default", Some("loc-1"))
+        .unwrap();
+
+    assert!(!inserted, "an existing device must not mint a second row");
+    assert_eq!(store.count_terminals().unwrap(), 3, "no row added");
+    assert_eq!(
+        store.get_terminal_bound_location("term-2").unwrap(),
+        Some("loc-1".to_string()),
+        "the DEVICE identity decides, because that is what the session carries"
+    );
+    assert_eq!(
+        store.get_terminal_bound_location("term-1").unwrap(),
+        None,
+        "the id-only match must not be rebound — a different device owns term-1"
+    );
+}

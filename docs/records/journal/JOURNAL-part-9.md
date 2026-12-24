@@ -9008,3 +9008,17 @@ The Red forces the orders to differ — three customers renamed `c-zzz`, `c-mmm`
 `c-aaa` after insertion — and pages two rows at a time. Pre-fix both pages came
 back in insertion order (`Zed, Mid, Alf`); the contract is the key order
 (`Alf, Mid, Zed`), which is what makes page 2 continue where page 1 stopped.
+
+## 2026-12-24 — an existence probe with two matching arms
+
+`ensure_terminal_addressable` decided whether a terminal already existed with
+`WHERE id = ?1 OR device_id = ?2 LIMIT 1`. The method's doc says the device
+identity is what delivery must follow, but the SQL let the id arm win whenever
+its row was reached first — so a device re-registered under a new id rebound
+`bound_location_id` on a DIFFERENT device's terminal, and Location Memos for the
+real device went nowhere.
+
+The Red seats two terminals and a source carrying one's id with the other's
+device identity: pre-fix the binding lands on the id's row. The probe now asks
+the device identity first and falls back to the id, matching the documented
+precedence.

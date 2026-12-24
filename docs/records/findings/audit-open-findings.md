@@ -12630,6 +12630,28 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — an existence probe with two matching arms
+
+- **`TERMINAL-LOOKUP-AMBIGUOUS-OR-01` — FIXED.**
+  `ensure_terminal_addressable` (`terminals.rs:190`) probed existence with
+  `WHERE id = ?1 OR device_id = ?2 LIMIT 1`. The two arms can match DIFFERENT
+  rows — a device re-registered under a new id is exactly the case the method's
+  own doc describes — and SQLite then returned whichever row its scan reached
+  first. The `UPDATE` that follows therefore rebound `bound_location_id` on
+  another device's terminal, which is what Location Memo delivery fans out
+  through.
+  **Reproduced:** two seeded terminals (`term-1/dev-001`, `term-2/dev-002`); a
+  source carrying `term-1`'s id and `term-2`'s device identity. Pre-fix the
+  binding landed on `term-1` (`term-2` stayed `None`). The arms are now asked in
+  the order the doc states — device identity first, id only when no row owns
+  that device — and the pin is
+  `ensure_terminal_addressable_follows_the_device_identity_when_the_id_is_taken`.
+- **Observation, not a finding:** `resolve_terminal_row_id` (`terminals.rs:112`)
+  runs the same two-arm probe but prefers the ID arm
+  (`ORDER BY (id = ?2) DESC`). It is unambiguous for a single identity string,
+  and the precedence is deliberate there; the asymmetry with
+  `ensure_terminal_addressable` (device first) is worth a test if the two are
+  ever called with values that disagree.
 ## 2026-12-24 — an unknown column was dropped, not refused
 
 - **`COLUMN-WHITELIST-SILENT-DROP-01` — FIXED.** `build_custom_report`
