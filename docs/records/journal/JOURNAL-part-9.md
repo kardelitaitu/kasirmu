@@ -11031,6 +11031,7 @@ debt panel's redundant button, the paren-only CSS walker, the purchasing money-d
 family (PurchaseOrdersScreen / PurchaseOrderForm / VendorBillsScreen each format money
 themselves), `PO-RECEIVE-PAYABLE-UNATOMIC-01`, and the ReceivePoModal on-account path on
 tablet.
+
 ## 2026-12-24 — round 52: an empty restore candidate is refused, not swapped in
 
 `RESTORE-EMPTY-CANDIDATE-01`. `validate_candidate` sent a candidate with no

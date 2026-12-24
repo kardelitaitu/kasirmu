@@ -14993,6 +14993,7 @@ RetailCartPanel / CartFooterTotals; `npm run typecheck` clean; eslint clean;
 **Follow-ups.** `discountAmount` is display-only — nothing persists it (`Sale` carries
 `discount_percent`, not an amount) — so no stored figure was ever wrong. Any surface that
 starts SENDING it must send this subtraction, not `floor(s * p / 100)`.
+
 ## RESTORE-EMPTY-CANDIDATE-01 — a zero-byte restore candidate replaced a live store with an empty database and exited 0 (FIXED 2026-12-24 round 52)
 
 **Defect.** `kasirmu_core::db::validate_candidate` treats a candidate with no
