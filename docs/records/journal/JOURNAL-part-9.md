@@ -10254,3 +10254,23 @@ parsed the integer part — so the doc described the check nobody wrote. The bui
 currency that has none, while the payment driver rejected the same string on the way back in.
 
 Two sides of one boundary, disagreeing. The fix makes the documented rule the implemented one.
+
+### 2026-12-24 — round 146: every runnable CI job, run at HEAD
+
+Round 145 found main's clippy job red while local gates were green, which means "the hooks passed" and
+"CI would pass" are different claims. So this round ran each runnable `dev-ci.yml` job's OWN command at
+HEAD. Results (`plan-freeze-window-0.0.42.md`, round-146 entry carries the table): fmt 0; clippy
+workspace 0 errors (and the agent-only `--all-features` lane 0); rustdoc `-D warnings` 0; migration
+smoke idempotent on a scratch DB; fuzz typecheck 0; RLS cutover 31/31; release-profile bridge 1671
+passed; coverage floors OK (9831 tests, workspace 82.8%); nextest 11489 passed with a clean flake
+receipt; Vitest 875. Not runnable here and named rather than implied: the website job (CF secrets),
+android/ios/release (tag gated), Windows digests, and E2E (not a dev-ci job; its run is logged above).
+
+ONE red gate existed — `kasirmu-lan` (round 145, fixed). Everything else was green, which is the
+freeze window's desired outcome with evidence attached for the first time.
+
+PROCESS NOTE, and the same trap as round 105: `cargo llvm-cov … --output-path coverage-probe.json`
+writes the report to the repo ROOT. `verify-root-policy.py` flagged it as a stray file, and it is
+gitignored, so nothing would have been committed — but it sat there as a stale artifact exactly like
+`drift.log` did. Deleted rather than allowlisted; the checker's own message says why (a runner-scoped
+output belongs to the runner's workspace, not to a checkout).
