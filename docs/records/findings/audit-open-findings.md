@@ -14593,3 +14593,52 @@ inline SVG data URI with `url(%23n)` inside it) balances, so the count is sound.
 parenthesis` failed naming exactly those two files and no others. After the fix 2 passed
 (17 with the debt-card suite). Commit 4379e7332.
 
+## DEBT-DUE-SOON-UTC-WINDOW-01 — the dashboard counted due-soon bills on the UTC day, not the store's (FIXED 2026-12-24 round 53, UI lane)
+
+**Defect.** `ui/src/features/reports/DebtRemindersCard.tsx:95-96` derived BOTH bounds
+of its due-soon window from the UTC calendar:
+
+```
+const todayStr = new Date().toISOString().slice(0, 10);
+const threeDaysFromNow = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+```
+
+then filtered `dueDate >= todayStr && dueDate <= threeDaysFromNow` (`:91-93`, `:103-105`).
+`ui/src/hooks/useStoreTimezone.ts:11-17` documents this exact class — "Reading
+`new Date().toISOString().slice(0, 10)` yields the UTC day, and for any store that has
+already crossed midnight it is a window ending YESTERDAY" — and the analytics tiles were
+moved to `isoToday`/`isoDaysAgo` (REP-03); this card was the one dashboard surface left
+on the UTC day. Two measured arms:
+
+- **Ahead of UTC.** At 2026-12-24T18:00Z a `+07:00` store is already on 2026-12-25, so
+  the window should be [25..28]; the card used [24..27] and a bill due on the third day
+  (2026-12-28) was never counted. Measured in the new test: the panel read `1 due soon`
+  where the store's calendar holds 2.
+- **Behind UTC.** At 2026-12-25T02:00Z a `-05:00` store is still on 2026-12-24, so a bill
+  due TODAY is due soon; the card's window started 2026-12-25 and counted it nowhere —
+  not overdue (the backend's `is_overdue` is store-anchored and false), not due soon.
+  Measured: 0 where the store's calendar holds 1.
+
+**Fix.** The card reads the primary store's zone through `useStoreTimezone(sessionToken)`
+(the hook is in-flight-deduped across siblings, so it shares one
+`get_primary_location_scoped` with the dashboard's analytics tiles) and anchors with
+`isoToday(storeTz)` / `isoDaysAgo(-3, storeTz)`. While the zone is unknown the helpers
+fall back to `FALLBACK_STORE_TZ` (UTC), which is the schema default, not the device.
+
+**Tests.** Two cases in `ui/src/__tests__/DebtRemindersCard.test.tsx`, each under
+`vi.useFakeTimers({ shouldAdvanceTime: true })` + `vi.setSystemTime` — fake timers because
+a `Date.now` spy shifts only the fixed code, leaving the pre-fix `new Date()` reading the
+host clock, which made the "behind UTC" case pass vacuously. Proven non-vacuous by
+restoring the UTC read: both tests redden, printing `1 due soon` and no badge where the
+store calendar holds 2 and 1. After the fix: 17 passed in the file, 44 with
+`DashboardScreen.test.tsx`. `npm run typecheck` clean, eslint clean,
+`verify-scoped-reads.py` clean for desktop and `--shell tablet`, and
+`scripts/checks/check-tz-invariance.py` 445 passed under all five host zones. Commit
+b228b0337.
+
+**Follow-ups.** (1) The due-soon window is recomputed on every render from `Date.now()`;
+a dashboard left open across the store's midnight does not re-anchor until something else
+re-renders it (same for the analytics tiles — not introduced here). (2) Fluent wraps
+counts in bidi-isolation marks (U+2068/U+2069), so any matcher over these badges must
+span them (`/2.*due soon/`); a literal `/2 due soon/` fails against a correct DOM.
+

@@ -10735,3 +10735,50 @@ keeps its `View Vendor Bills` button; the destination renders round 51's withdra
 notice, so it is honest but redundant. (3) The walker checks balance only — a declaration
 with balanced-but-wrong nesting (e.g. `var(--a, )`) still passes.
 
+## 2026-12-24 — job: the dashboard counted due-soon bills in UTC, and a walker that shipped with a type error
+
+**Problem:** `DEBT-DUE-SOON-UTC-WINDOW-01`. `DebtRemindersCard.tsx` built its due-soon
+window from the UTC day (`new Date().toISOString().slice(0, 10)` plus +3 days), the class
+`useStoreTimezone.ts:11-17` documents word for word. Ahead of UTC — `+07:00` at
+2026-12-24T18:00Z, which is 01:00 on the 25th for the store — the window ended a day early
+and a bill due on the third day was never counted (panel said 1, store calendar holds 2).
+Behind UTC — `-05:00` at 2026-12-25T02:00Z, still 21:00 on the 24th — the window started a
+day late, so a bill due TODAY was in neither the overdue nor the due-soon set (0 vs 1).
+The analytics tiles had already been moved to the store anchor (REP-03); this card was
+the last dashboard surface on UTC.
+
+**Solution:** `useStoreTimezone(sessionToken)` supplies the zone — in-flight deduped, so
+it shares one store read with the analytics siblings — and the bounds come from
+`isoToday(storeTz)` / `isoDaysAgo(-3, storeTz)`, falling back to `FALLBACK_STORE_TZ`
+while unknown. `isoDaysAgo` takes a signed offset; the comment says -3 is ahead.
+
+Two test-side lessons came out of pinning it. First, a `Date.now` spy is the WRONG tool
+here: it shifts only the fixed implementation, so the pre-fix `new Date()` kept reading
+the host clock and the "behind UTC" case passed vacuously against the old code — the
+first red run was red for the fixture, not the defect. `vi.useFakeTimers({ shouldAdvanceTime:
+true })` + `vi.setSystemTime` shifts both, and `shouldAdvanceTime` keeps `waitFor`
+progressing. Second, Fluent wraps counts in bidi-isolation marks (U+2068/U+2069), so
+`/2 due soon/` misses a DOM that plainly shows "2 due soon" — the matcher has to be
+`/2.*due soon/`, the shape the file's older cases already used.
+
+**Commits:** b228b0337 — `fix(reports): anchor the due-soon window to the store's day`
+(card + test, +119). dcf3716a8 — `fix(test): satisfy
+noUncheckedIndexedAccess in the css walker`: the round-52 walker was committed without a
+type run, and this round's `npm run typecheck` caught `block[1]` possibly undefined
+(`cssDeclarationBalance.test.ts:41`). The gate was not re-run between writing that file
+and committing it — the lesson is that a new test file needs the same typecheck as a
+production file, and it is cheap because `tsc --noEmit` covers `src` wholesale.
+
+**Test counts:** red first with the UTC read restored: both new cases failed, printing
+`1 due soon` where the store calendar holds 2, and no badge where it holds 1. After the
+fix 17 passed in the file, 44 with `DashboardScreen.test.tsx`. `npm run typecheck` clean,
+eslint clean, `verify-scoped-reads.py` clean for desktop and `--shell tablet`,
+`check-tz-invariance.py` 445 passed identical under five host zones (it runs these files).
+
+**Remaining risks / follow-ups:** (1) The window is recomputed per render from
+`Date.now()`, so a dashboard left open across the store's midnight keeps the previous
+day until something re-renders — a refresh-timer question shared with the analytics tiles,
+not introduced here. (2) The tablet panel's `View Vendor Bills` button is still
+redundant behind round 51's withdrawal notice. (3) The CSS walker checks parenthesis
+balance only.
+
