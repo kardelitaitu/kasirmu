@@ -9835,3 +9835,28 @@ Honest scope: the PG lane is fixed. The HTTP lane applies at `daemon_tick.rs:102
 no tenant in scope, because it derives the tenant from the licence response in the same
 tick — threading it is a separate change, and the register says so rather than implying
 the whole surface is closed.
+
+## Round 184 — same guard, second lane
+
+Round 183 fixed the PG pull lane's tenant gate and said plainly that the HTTP lane was
+still open. This round closed it, and the shape of the fix is a small lesson in itself:
+the PG lane had the tenant in a tuple, the HTTP lane had it in a setting the licence
+ride-along writes. Reading that setting inside the same blocking closure that applies the
+page is what makes the guard possible without touching the tick's phase structure.
+
+Two deliberate choices:
+
+- A settings READ FAILURE yields `None` (no filter), not a refusal. Refusing valid pages
+  because a setting could not be read would stop the till syncing; the guard is defence in
+  depth, not the primary scoping (the server already scopes the pull).
+- The item is quarantined on the FIRST attempt with the mismatch named, because retrying
+  cannot change what a row claims — and the anchor still advances, so one foreign row
+  cannot stall the queue.
+
+Mutation: guard disabled, a `tenant-b` delta moves `tenant-a`'s stock 50 → 60 and the pin
+says `left: 60, right: 50`.
+
+What remains is not a guard but a question: the local tenant is still derived from
+`license.tenant_id` → first pending item → `"default"`. Both lanes now refuse rows that
+DISAGREE with that value; the value itself is only as trustworthy as the install's licence
+row.

@@ -55,11 +55,20 @@ Pins `apply_pulled_page_refuses_an_item_from_another_tenant` (foreign delta leav
 (`None` = unpaired install, no filter). Mutation with the guard disabled: `left: 60,
 right: 50`.
 
-**Still open**: the HTTP lane applies at `platform/sync/src/daemon_tick.rs:1022` with no
-tenant in scope — it resolves the tenant from the licence response inside the same tick
-and does not thread it to the applier. The local tenant is also still unauthenticated
-(`pg_daemon.rs:363-367` falls back through `license.tenant_id` → first pending item →
-`"default"`).
+**HTTP lane fixed too**: `apply_pulled_page` (`platform/sync/src/daemon_tick.rs`) reads the
+cached `license.tenant_id` inside the blocking apply and quarantines a mismatched item the
+same way — first attempt, mismatch named, anchor advanced. A missing cache (unpaired
+install) or a settings read failure means `None` (no filter), so a read failure cannot
+start refusing valid pages. Pins
+`apply_pulled_page_refuses_an_item_from_another_tenant` (stock stays 50, quarantined) and
+`apply_pulled_page_without_a_licensed_tenant_keeps_applying`; mutation with the guard
+disabled: `left: 60, right: 50`.
+
+**Residual**: the local tenant is still unauthenticated — `pg_daemon.rs:363-367` falls
+back through `license.tenant_id` → first pending item → `"default"`, so an install with no
+licence row compares against whatever its queue says. Both lanes now refuse a
+disagreeing row, which is the data-safety property; authenticating the tenant itself is
+the remaining design question.
 
 ### `SYNC-REMOTE-WINS-DROPS-THE-WINNER-01` — OPEN
 
