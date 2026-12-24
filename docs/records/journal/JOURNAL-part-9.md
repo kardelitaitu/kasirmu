@@ -11386,3 +11386,26 @@ rebuilding. "Matrix red" alone sends the next reader hunting the whole tree.
 
 **Matrix.** Still stopped at step 70 (2 stylesheets newer than the build). The UI lane landed
 `e3acd3297` (two stale cross-file citations) in the meantime — the lane is emitting, just not rebuilding.
+
+## Round 172 — the citation walks, green again (2026-12-24)
+
+**Goal.** While the matrix waits on the UI build, put the last static surface the continuous run owns
+under the same treatment: the two citation walks.
+
+**Found and fixed (5 citations).** `check-cite-lines.py` flagged three doc citations — the runbook's
+`recovery.rs:50-64` (now `:59-68`) and `:479-616` (now `:517-665`), the loyalty README's
+`event_handlers.rs:446` (now `:484`) — all moved by today's recovery/loyalty edits.
+`check-comment-citations.mjs` flagged two more, and one was **mine**: the `ee0b7d192` `.await` insert
+shifted the bridge by one line, so the mobile comment's `products.rs:889` pointed at a blank. Its
+`:889, :895` pair had been wrong for far longer than my line (they named the close of a publish and a
+doc comment, not the gates they described); re-pointed to the bridge twin's real gates at `:746`,
+`:752`. The two e2e citations were re-pointed to symbols that exist at HEAD
+(`handleRestaurantAddProduct` `PosScreen.tsx:2150`, `handleSendToKitchen` `:1357`, with
+`activeOpenBillId` attributed to `usePosHeldCarts` instead of the old inline line).
+
+**Verified.** `check-comment-citations.mjs` → 1468 citations, **0 cannot reach** (173 historical, 115
+unresolvable exempt); `check-cite-lines.py` → **0 drifted, 0 symbol-gone**.
+
+**Lesson.** A one-line insert can drift a comment two files away — the citation walks are the only
+thing that notices, and they run at HEAD, so the re-anchor must be committed before the verdict is
+read. Both walks were green within the same round once it was.
