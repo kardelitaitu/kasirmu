@@ -377,87 +377,17 @@ fn resolve_time_in_timezone(
     tz_name: &str,
     now: chrono::DateTime<Utc>,
 ) -> chrono::DateTime<chrono::FixedOffset> {
-    // Try well-known timezone abbreviations and IANA names.
-    // For a full implementation, use the `chrono-tz` crate.
-    // This function handles the most common cases.
-    match tz_name.to_lowercase().as_str() {
-        "utc" | "gmt" | "" => now.into(),
-        // Common fixed offsets
-        s if s.starts_with("utc+")
-            || s.starts_with("utc-")
-            || s.starts_with("gmt+")
-            || s.starts_with("gmt-") =>
-        {
-            let offset_str = &s[3..];
-            if let Ok(hours) = offset_str.parse::<i32>()
-                && let Some(offset) = chrono::FixedOffset::east_opt(hours * 3600)
-            {
-                return now.with_timezone(&offset);
-            }
-            now.into()
-        }
-        // Common IANA timezones
-        "asia/jakarta" | "asia/pontianak" => {
-            // SAFETY: +07:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
-            let offset = chrono::FixedOffset::east_opt(7 * 3600).unwrap();
-            now.with_timezone(&offset)
-        }
-        "asia/makassar" | "asia/singapore" | "asia/kuala_lumpur" | "asia/manila"
-        | "asia/brunei" => {
-            // SAFETY: +08:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
-            let offset = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
-            now.with_timezone(&offset)
-        }
-        "asia/tokyo" | "asia/seoul" => {
-            // SAFETY: +09:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
-            let offset = chrono::FixedOffset::east_opt(9 * 3600).unwrap();
-            now.with_timezone(&offset)
-        }
-        "asia/shanghai" | "asia/taipei" | "asia/hong_kong" => {
-            // SAFETY: +08:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
-            let offset = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
-            now.with_timezone(&offset)
-        }
-        "australia/sydney" => {
-            // SAFETY: +10:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
-            let offset = chrono::FixedOffset::east_opt(10 * 3600).unwrap();
-            now.with_timezone(&offset)
-        }
-        "europe/london" | "europe/lisbon" => {
-            // GMT/BST handled approximately as UTC (DST not tracked without chrono-tz)
-            now.into()
-        }
-        "europe/berlin" | "europe/paris" | "europe/rome" | "europe/madrid" | "europe/amsterdam" => {
-            // SAFETY: +01:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
-            let offset = chrono::FixedOffset::east_opt(3600).unwrap();
-            now.with_timezone(&offset)
-        }
-        "europe/moscow" => {
-            // SAFETY: +03:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
-            let offset = chrono::FixedOffset::east_opt(3 * 3600).unwrap();
-            now.with_timezone(&offset)
-        }
-        "america/new_york" | "america/toronto" => {
-            // SAFETY: -05:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
-            let offset = chrono::FixedOffset::east_opt(-5 * 3600).unwrap();
-            now.with_timezone(&offset)
-        }
-        "america/chicago" => {
-            // SAFETY: -06:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
-            let offset = chrono::FixedOffset::east_opt(-6 * 3600).unwrap();
-            now.with_timezone(&offset)
-        }
-        "america/denver" => {
-            // SAFETY: -07:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
-            let offset = chrono::FixedOffset::east_opt(-7 * 3600).unwrap();
-            now.with_timezone(&offset)
-        }
-        "america/los_angeles" | "america/vancouver" => {
-            // SAFETY: -08:00 fixed offset is a compile-time constant within chrono's ±23:59:59 offset range.
-            let offset = chrono::FixedOffset::east_opt(-8 * 3600).unwrap();
-            now.with_timezone(&offset)
-        }
-        _ => {
+    // REPORT-SCHEDULE-ZONE-FALLBACK-01: this used to carry its own zone table,
+    // so one saved string could mean +07:00 to the report bucketing query
+    // (`db::reports::datetime::parse_utc_offset`, via `crate::timezone`) and
+    // +00:00 here. A +07 merchant ticking at their own midnight then computed
+    // the PREVIOUS month and claimed a slot that had already shipped, silently:
+    // the mismatch surfaced as a warn line, not as a refusal. Both engines now
+    // resolve through `crate::timezone`, so every spelling either side accepts
+    // means the same offset to both.
+    match crate::timezone::resolve_offset(tz_name) {
+        Some(offset) => now.with_timezone(&offset),
+        None => {
             warn!("Unrecognised timezone '{tz_name}', falling back to UTC");
             now.into()
         }

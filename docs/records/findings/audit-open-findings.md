@@ -8748,7 +8748,7 @@ seeds a tenant whose primary location is `Asia/Jakarta`, a sale at `2026-12-01T1
 owner rules store-local, flip the `eq` to the store day and rename it. Local half already pinned by
 `daily_revenue_buckets_by_store_timezone` (`crates/kasirmu-core/src/db/reports_tests.rs`).
 
-## REPORT-SCHEDULE-ZONE-FALLBACK-01 — the scheduler and the report parser disagree about what a timezone string means (OPEN, recorded 2026-12-23 round 123)
+## REPORT-SCHEDULE-ZONE-FALLBACK-01 — CLOSED round 243 (2026-12-24): one resolver, one meaning
 
 **Evidence.** The email scheduler resolves `ReportScheduleConfig.timezone` through its own hard-coded table
 (`crates/kasirmu-core/src/export/email_sender.rs:376-465` `resolve_time_in_timezone`): `utc`/`gmt`, `utc±N`/`gmt±N`,
@@ -8765,6 +8765,23 @@ The settings field is free text (`ui/src/features/settings/EmailReportSettings.t
   `UTC+7`/`GMT-3` work.
 Both `period_for_schedule` and the zone resolver were previously untested; the four pins above now cover the
 month/week keys and both fallback spellings.
+
+**Closed (round 243), option (a) plus the spelling parity.** `crate::timezone::resolve_offset` is
+now the single resolver: it accepts `±HH:MM`, `UTC±N`/`GMT±N`, `UTC`/`GMT`/empty and a known IANA
+name, and returns `None` for anything it cannot resolve so the caller can warn instead of reading a
+typo as UTC. The scheduler (`crates/kasirmu-core/src/export/email_sender.rs::resolve_time_in_timezone`)
+delegtates to it, and `offset_for_zone`'s table was widened to the union of what both engines knew —
+including `Asia/Bangkok`, `Asia/Ho_Chi_Minh`, `Asia/Kolkata` (+05:30) and `Pacific/Auckland` shape
+(`Australia/Auckland` was never a real name; the table lists `australia/auckland` at +12:00 as the
+same fixed-offset approximation the scheduler always used). DST is still approximated at standard
+offset — option (c), `chrono-tz`, remains an owner decision and the table says so.
+Evidence: `the_resolver_accepts_every_spelling_either_engine_writes`,
+`an_unrecognised_zone_is_none_rather_than_a_silent_utc`,
+`every_known_zone_resolves_through_the_shared_table` (core 4,040 green); the two cloud pins were
+INVERTED as their comments instructed — `a_zone_the_scheduler_once_did_not_know_offsets_the_schedule_now`
+now asserts +07:00 for `Asia/Bangkok` and a `2026-01` claim slot, and
+`both_engines_read_the_iso_offset_spelling_the_same_way` asserts `+07:00` and `UTC+7` agree
+(cloud bin 460 green, 49 ignored).
 
 **Why it is not fixed here.** Three candidate fixes need different owners: (a) widen `KNOWN_ZONES`
 (`crates/kasirmu-core/src/timezone.rs`) and route the scheduler through it — a resolution-table extension;

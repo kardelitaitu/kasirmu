@@ -54,68 +54,65 @@ fn a_weekly_period_key_anchors_on_that_zones_monday() {
     );
 }
 
-/// REPORT-SCHEDULE-ZONE-FALLBACK-01 (OPEN, do not "fix" by deleting):
-/// `resolve_time_in_timezone` carries its own hard-coded zone table. Any IANA
-/// name outside it — `Asia/Bangkok`, `Asia/Kolkata`, `Pacific/Auckland` — is
-/// warned about and resolved as UTC, so a +07 merchant ticking at 00:00 local
-/// computes the PREVIOUS UTC month and claims a slot that already shipped.
-/// The schedule door (`EmailReportSettings`) is a free-text field, so this is
-/// reachable. The explicit offset spellings (`+07:00`, `UTC+7`) resolve
-/// correctly and are the documented workaround.
+/// REPORT-SCHEDULE-ZONE-FALLBACK-01 — CLOSED round 243 (2026-12-24).
+///
+/// This pin used to assert the DEFECT: the scheduler carried its own zone table,
+/// so `Asia/Bangkok` fell back to UTC and a +07 merchant opening January at
+/// 00:00 local computed December and claimed a slot already shipped. The
+/// scheduler now resolves through `crate::timezone`, the same table the report
+/// bucketing query uses, and the table lists Bangkok at +07:00.
 #[test]
-fn an_unlisted_iana_zone_resolves_as_utc_while_the_store_is_ahead_of_it() {
-    let unlisted = resolve_now_in_timezone("Asia/Bangkok");
+fn a_zone_the_scheduler_once_did_not_know_offsets_the_schedule_now() {
+    let bangkok = resolve_now_in_timezone("Asia/Bangkok");
     assert_eq!(
-        unlisted.offset().local_minus_utc(),
-        0,
-        "the resolver is expected to fall back to UTC for an unlisted zone today"
+        bangkok.offset().local_minus_utc(),
+        7 * 3600,
+        "Asia/Bangkok must resolve to +07:00, not fall back to UTC"
     );
     let listed = resolve_now_in_timezone("Asia/Jakarta");
     assert_eq!(
         listed.offset().local_minus_utc(),
         7 * 3600,
-        "a listed zone keeps its real offset, which is what makes the gap a defect"
+        "the two +07 zones must agree"
     );
 
-    // The month a merchant at +07 sees at their own midnight, against the UTC
-    // instant the fallback turns that same moment into.
+    // The merchant's own midnight, and the month it must claim.
     let bangkok_midnight = Utc
         .with_ymd_and_hms(2025, 12, 31, 17, 0, 0)
         .unwrap()
-        .with_timezone(unlisted.offset());
+        .with_timezone(bangkok.offset());
     assert_eq!(
         period_for_schedule(&schedule("monthly", "Asia/Bangkok"), bangkok_midnight),
-        "2025-12",
-        "the fallback names December for a merchant opening January"
+        "2026-01",
+        "a merchant opening January must claim the January slot"
     );
 }
 
-/// REPORT-SCHEDULE-ZONE-FALLBACK-01, second spelling: the report QUERY parser
-/// accepts an ISO fixed offset (`crates/kasirmu-core/src/db/reports/datetime.rs`
-/// `parse_utc_offset` -> `+07:00`), but the SCHEDULER resolver does not — it only
-/// understands `UTC+7`/`GMT-3` style hour suffixes. So one and the same saved
-/// value can bucket a report at +07 and schedule it at +00, and the failure is a
-/// warn line rather than a refusal.
+/// REPORT-SCHEDULE-ZONE-FALLBACK-01, second spelling — CLOSED round 243.
+///
+/// The report parser accepts an ISO fixed offset (`+07:00`) and the scheduler
+/// used to read the same saved string as UTC, so one value bucketed a report at
+/// +07 and scheduled it at +00. Both engines now resolve it identically.
 #[test]
-fn an_iso_offset_spelling_is_accepted_by_the_report_parser_and_ignored_by_the_scheduler() {
+fn both_engines_read_the_iso_offset_spelling_the_same_way() {
     let iso = resolve_now_in_timezone("+07:00");
     assert_eq!(
         iso.offset().local_minus_utc(),
-        0,
-        "the scheduler falls back to UTC for the ISO spelling the query parser accepts"
+        7 * 3600,
+        "the ISO spelling must resolve to +07:00"
     );
     let utc_plus = resolve_now_in_timezone("UTC+7");
     assert_eq!(
         utc_plus.offset().local_minus_utc(),
-        7 * 3600,
-        "the spelling the scheduler does understand"
+        iso.offset().local_minus_utc(),
+        "both spellings of the same offset must agree"
     );
     let january_first = Utc
         .with_ymd_and_hms(2025, 12, 31, 17, 0, 0)
         .unwrap()
-        .with_timezone(utc_plus.offset());
+        .with_timezone(iso.offset());
     assert_eq!(
-        period_for_schedule(&schedule("monthly", "UTC+7"), january_first),
+        period_for_schedule(&schedule("monthly", "+07:00"), january_first),
         "2026-01"
     );
 }

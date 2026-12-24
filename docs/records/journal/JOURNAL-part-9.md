@@ -13013,3 +13013,24 @@ desktop.
 **Remaining risks / follow-ups:** The prefilled amount is still an unformatted digit string
 (`String(balance / 10 ** exp)`), so the field does not read like the money row it came from;
 the note area still has no place to record what remains owed before the write.
+
+## Round 201 — one timezone string, two meanings (2026-12-24)
+
+**Found.** The email scheduler carried its own hard-coded zone table while every report query resolved
+zones through `crate::timezone`. A saved `Asia/Bangkok` meant +07:00 to the bucketing SQL and +00:00 to
+the scheduler, so a +07 merchant ticking at their own midnight on 1 January computed December and
+claimed a monthly slot that had already shipped — the January report was skipped, not late. The ISO
+spelling `+07:00` had the same split.
+
+**Fix.** One resolver. `crate::timezone::resolve_offset` accepts `±HH:MM`, `UTC±N`, `UTC`/`GMT`, and a
+known IANA name, returning `None` for what it cannot resolve so the scheduler can still warn. The
+scheduler delegates to it, and the zone table was widened to the union of both engines' former lists
+(Bangkok, Ho Chi Minh, Kolkata at +05:30, the European and American zones the scheduler knew).
+
+**Evidence.** Three new core tests (every accepted spelling, unknown ⇒ `None` not UTC, every listed zone
+resolves through the shared table), core 4,040 green; the two cloud pins that asserted the defect were
+inverted as their own comments instructed, cloud bin 460 green.
+
+**Owner decision still open.** DST is approximated at standard offset. `chrono-tz` would resolve it
+correctly; that is a dependency decision, not a bug fix.
+
