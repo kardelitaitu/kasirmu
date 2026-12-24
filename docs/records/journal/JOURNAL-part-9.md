@@ -11102,3 +11102,19 @@ five PosScreen suites, tsc and eslint clean, verify-scoped-reads clean for deskt
 
 **Remaining risks / follow-ups:** no walker for the class yet (a failed read caught into
 the value that passes a safety check); the UTC-day export filenames are still open.
+
+## Round 162 — the freeze invariants, re-verified (2026-12-24)
+
+**Goal.** With the matrix owed to the owner's quiet window, prove the window's invariants still hold
+and date them in the plan.
+
+**Measured.** Version `0.0.43` in `Cargo.toml:37`, `ui/package.json:4`, `apps/desktop-tauri/tauri.conf.json:4`
+(no bump since the lock); IPC parity **OK**; root policy **clean**; dead-refs **0 unresolved in 13
+live docs**; 85 migration `.sql` files unchanged. The full matrix stayed un-runnable for the same
+reason as round 161 (5 concurrent cargo processes; foreign clippy errors at the time of the check).
+
+**Lesson.** The invariants a freeze actually governs — version, parity, citations, root layout —
+are cheap to re-measure and do not need the 20-minute matrix; the matrix certifies the *tree's
+health*, these certify the *window's promises*. Separate them and both stay checkable.
+
+**Remaining risks / follow-ups:** the continuous matrix run remains the single owed artifact.
