@@ -4338,3 +4338,51 @@ fn a_replay_older_than_served_at_does_not_unserve_the_ticket() {
         .expect("a newer recall lands");
     assert_eq!(newer.status, "preparing");
 }
+
+/// Closes the LAN KDS queue's "forward events ignore stamps" item: `OrderReady` and
+/// `LineItemBumped` are applied without an `occurred_at` comparison, so the question
+/// was whether a delayed or replayed forward event can still move a ticket backwards.
+/// It cannot — both writers run the same forward-only state machine under a
+/// compare-and-set, so a replay of an already-passed transition is refused and a
+/// same-state replay is a no-op. This test is the proof the item asked for; the
+/// stamp guard stays where it is needed (the recall path, `apply_remote_kds_recall_at`).
+#[test]
+fn a_replayed_forward_event_cannot_move_a_served_ticket() {
+    let conn = fresh();
+    let s = store(&conn);
+    let mut served = replicated_order("kds-forward-replay", "served");
+    served.served_at = Some("2026-10-06T09:05:00Z".to_string());
+    s.ingest_kds_order(
+        &served,
+        &[replicated_line(
+            "kds-forward-replay-line",
+            "kds-forward-replay",
+            "served",
+        )],
+        &[],
+    )
+    .unwrap();
+
+    // `OrderReady` arm: `update_kds_status(id, "ready")` on a served ticket.
+    let err = s
+        .update_kds_status("kds-forward-replay", "ready")
+        .expect_err("a replayed ready must not un-serve a served ticket");
+    assert!(matches!(err, CoreError::Validation { .. }), "{err:?}");
+
+    // `LineItemBumped` arm: a replayed backward bump on a served line.
+    let err = s
+        .update_kds_line_item_status("kds-forward-replay-line", "preparing")
+        .expect_err("a replayed backward bump must not regress a served line");
+    assert!(matches!(err, CoreError::Validation { .. }), "{err:?}");
+
+    // And a same-state replay of a forward event is a no-op, not a timestamp reset —
+    // the defect this test found: the line writer had no same-state guard, so a
+    // replayed forward event re-stamped `served_at` and restarted the prep timer.
+    let lines = s.get_kds_order_lines("kds-forward-replay").unwrap();
+    let before = lines[0].served_at.clone();
+    let after = s
+        .update_kds_line_item_status("kds-forward-replay-line", "served")
+        .unwrap();
+    assert_eq!(after.item_status, "served");
+    assert_eq!(after.served_at, before);
+}

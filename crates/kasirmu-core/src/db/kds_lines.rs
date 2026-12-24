@@ -407,6 +407,19 @@ impl Store<'_> {
             });
         }
 
+        // Same-state replay is a true no-op, for the same reason the order-level
+        // writer documents: re-writing the workflow timestamp restarts the prep
+        // timer the board shows, and a re-fired auto-ack or a duplicate offline
+        // replay arrives as exactly this call. The order writer has had the guard
+        // since it was written; the line writer re-stamped `started_at`/`ready_at`/
+        // `served_at` on every replay.
+        if current_status == new_status {
+            if let Some(tx) = tx {
+                tx.commit()?;
+            }
+            return self.load_kds_line_item(item_id);
+        }
+
         let now = chrono::Utc::now()
             .format("%Y-%m-%dT%H:%M:%S%.3fZ")
             .to_string();
@@ -442,6 +455,11 @@ impl Store<'_> {
         }
         let _ = owned;
 
+        self.load_kds_line_item(item_id)
+    }
+
+    /// Load one line item by id.
+    fn load_kds_line_item(&self, item_id: &str) -> Result<KdsLineItem, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, kds_order_id, sku, display_name, qty, course, modifiers_json,
                     line_position, item_status, started_at, ready_at, served_at, created_at
@@ -475,3 +493,7 @@ impl Store<'_> {
         (summary, count)
     }
 }
+
+#[cfg(test)]
+#[path = "kds_lines_tests.rs"]
+mod tests;
