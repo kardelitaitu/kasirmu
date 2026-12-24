@@ -60,6 +60,11 @@ TESTS = [
     "src/__tests__/analyticsTimezoneAnchor.test.ts",
     "src/__tests__/DashboardScreen.test.tsx",
     "src/__tests__/SalesReportScreen.test.tsx",
+    # Added 2026-12-24 with the store-day stamping repair. Both report exports in
+    # this file name the day they were produced (CSV filename, printed date line),
+    # and the assertions are literals for the store's day, so a regression to the
+    # UTC or device day reddens here in the zones that are not +07:00.
+    "src/__tests__/InventoryReportScreen.test.tsx",
     "src/__tests__/CustomReportScreen.test.tsx",
     "src/__tests__/MenuEngineeringScreen.test.tsx",
     # Added in 0.0.37. AnalyticsScreen is the screen R36-01 was originally about,

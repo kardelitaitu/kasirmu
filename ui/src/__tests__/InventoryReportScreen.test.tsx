@@ -5,6 +5,11 @@ import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import InventoryReportScreen from '@/features/reports/InventoryReportScreen';
 import { HARNESS_SESSION_TOKEN } from '@/__tests__/test-utils/harnessDefaults';
+import {
+  assertCaseDiscriminates,
+  discriminatingStoreZone,
+  expectedStoreDay,
+} from '@/__tests__/test-utils/storeZoneCase';
 
 // ── shared.ftl keys used by this component ─────────────────────────────
 const sharedFtl = `
@@ -47,6 +52,13 @@ vi.mock('@/api/reports', () => ({
 
 vi.mock('@/api/sales', () => ({
   printSalesReceipt: (...args: unknown[]) => mockPrintSalesReceipt(...args),
+}));
+
+// useStoreTimezone reads the primary store's REP-03 anchor through this module.
+const mockGetPrimaryLocationScoped = vi.fn();
+
+vi.mock('@/api/locations', () => ({
+  getPrimaryLocationScoped: (...args: unknown[]) => mockGetPrimaryLocationScoped(...args),
 }));
 
 vi.mock('@/components/Card', () => ({
@@ -115,6 +127,10 @@ describe('InventoryReportScreen', () => {
     // Default: never resolves (loading state)
     mockGetLowStockAlerts.mockImplementation(() => new Promise(() => {}));
     mockPrintSalesReceipt.mockResolvedValue(undefined);
+    // No timezone -> the UTC fallback, so the pre-existing assertions keep their
+    // meaning. The export/print stamping tests override this with a zone whose
+    // calendar day provably differs from UTC right now.
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-a', name: 'Store A', timezone: null });
   });
 
   // ── Loading state ──────────────────────────────────────────────────
@@ -416,6 +432,56 @@ describe('InventoryReportScreen', () => {
     createElementSpy.mockRestore();
     URL.createObjectURL = origCreateObjectURL;
     URL.revokeObjectURL = origRevokeObjectURL;
+  });
+
+  // The file a merchant hands an accountant is dated when they open it, so it has
+  // to name the STORE's day. Both stamps below read the UTC day:
+  //   new Date().toISOString().slice(0, 10)
+  // which for a +07:00 store ends at 07:00 local -- an instruction in the morning
+  // exports yesterday's date onto today's stock list. The dashboard and EOD
+  // exports next to it already anchor to the store (REP-03); this screen was the
+  // last one still on UTC.
+  it('stamps the CSV filename with the STORE day, not the UTC day', async () => {
+    const zone = discriminatingStoreZone();
+    assertCaseDiscriminates(zone);
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-a', name: 'Store A', timezone: zone.offset });
+    mockGetLowStockAlerts.mockResolvedValue([buildSampleAlert()]);
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fake');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    let downloadName = '';
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloadName = this.download;
+    });
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Export CSV')).toBeTruthy());
+    // Retried until the store profile lands: the first clicks may still read the
+    // UTC fallback while get_primary_location_scoped is in flight, and a single
+    // click at that moment would make this pass or fail on scheduling.
+    await waitFor(() => {
+      fireEvent.click(screen.getByText('Export CSV'));
+      expect(downloadName).toBe(`inventory-report-${expectedStoreDay(zone, 0)}.csv`);
+    });
+    // Without this the assertion above could hold on a rejected profile read that
+    // happened to coincide with the store's day.
+    expect(mockGetPrimaryLocationScoped).toHaveBeenCalled();
+    clickSpy.mockRestore();
+    createUrl.mockRestore();
+    revokeUrl.mockRestore();
+  });
+
+  it('prints the STORE day on the report, not the UTC day', async () => {
+    const zone = discriminatingStoreZone();
+    assertCaseDiscriminates(zone);
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-a', name: 'Store A', timezone: zone.offset });
+    mockGetLowStockAlerts.mockResolvedValue([buildSampleAlert()]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Print')).toBeTruthy());
+    await waitFor(() => {
+      fireEvent.click(screen.getByText('Print'));
+      const payload = mockPrintSalesReceipt.mock.calls.at(-1)?.[1] as Record<string, unknown> | undefined;
+      expect(payload?.['date']).toBe(expectedStoreDay(zone, 0));
+    });
+    expect(mockGetPrimaryLocationScoped).toHaveBeenCalled();
   });
 
   it('exports cost, margin, and stock-value columns in the CSV', async () => {

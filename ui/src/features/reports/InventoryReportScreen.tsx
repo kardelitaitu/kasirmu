@@ -7,6 +7,8 @@ import { printSalesReceipt } from '@/api/sales';
 import { getLowStockAlerts, type LowStockAlert } from '@/api/reports';
 import { formatMoney } from '@/types/domain';
 import { buildCsv, downloadCsv } from './csv';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { isoToday } from '@/features/analytics/analytics-data';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import { Skeleton } from '@/components/Skeleton';
@@ -33,6 +35,13 @@ function InventoryReportScreenContent() {
 // provider, so the hook's throw-outside-provider path is unreachable here.
 const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
+  // REP-03: both the CSV filename and the printed report's date line name the
+  // day the export happened, so they must name the STORE's day. They used
+  // `new Date().toISOString().slice(0, 10)` -- the UTC day -- which for a +07:00
+  // store has not turned over until 07:00 local: a stock take taken at 06:00 was
+  // filed under yesterday's date while the dashboard and EOD exports beside it
+  // were already store-anchored.
+  const storeTz = useStoreTimezone(sessionToken);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [items, setItems] = useState<LowStockAlert[]>([]);
@@ -106,12 +115,12 @@ const { sessionToken: rawToken } = useWorkspace();
       ];
     });
     const csv = buildCsv(headers, rows);
-    downloadCsv(csv, `inventory-report-${new Date().toISOString().slice(0, 10)}.csv`);
+    downloadCsv(csv, `inventory-report-${isoToday(storeTz)}.csv`);
   };
 
   const printReport = async () => {
     await printSalesReceipt(sessionToken, {
-      date: new Date().toISOString().slice(0, 10),
+      date: isoToday(storeTz),
       receiptNumber: `INV-${Date.now()}`,
       items: items.map((i) => ({
         name: i.name,
