@@ -9207,3 +9207,21 @@ added on claim, cleared on release and on `tables:lock-released`, reset by
 terminal-id comparison. A foreign takeover after release still conflicts.
 
 Tests: 8 hook cases (two new for the echo and the release latch).
+
+## 2026-12-24 — the offline queue was a null screen in the browser dev-mock
+
+Five scoped commands the offline queue screen and the Settings retry gate call
+(`list_all_offline_scoped`, `pending_offline_count_scoped`, `delete_offline_item_scoped`,
+`offline_queue_status_summary_scoped`, `retry_offline_sync_scoped`) had no dev-mock
+handler. The mock's alias rule mirrors only a base handler that exists, and the
+bases (`list_all_offline`, `pending_offline_count`, …) are real — but no handler
+was registered for the base either, so every scoped call warned "Unhandled
+command" and resolved null. The screen rendered a null queue; the retry gate read
+the pending count as 0.
+
+Explicit `_scoped` handlers now sit in `ui/src/dev-mock/handlers/system.ts` and
+`sync.ts` with the same shapes as their unscoped siblings. Five pins added to
+`ui/src/__tests__/dev-mock-scoped-aliases.test.ts` (45/45); pre-fix they fail
+on the warn + null. The unknown-command warn stays for the 96 other unhandled
+names in the backlog (stock counts, reports, sync settings, hardware,
+backup/restore, …).

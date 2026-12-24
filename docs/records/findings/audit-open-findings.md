@@ -12959,6 +12959,25 @@ are registered OPEN with their lines.
   **Tests:** `ui/src/__tests__/hooks/useTabLeases.test.tsx` (8 cases; two new: own echo does not
   conflict while another terminal's claim on a different tab does; release clears the ownership
   latch so a later foreign claim conflicts).
+## 2026-12-24 — the offline queue was a null screen in the browser dev-mock (CLOSED)
+
+- **`DEV-MOCK-OFFLINE-SCOPED-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 9; fixed in
+  `b91c9980c`, test `94b84bd7b`). The offline queue screen (`ui/src/features/offline/OfflineQueueScreen.tsx`)
+  and the Settings offline-retry gate (`ui/src/features/settings/screens/UpdateSettingsCard.tsx`)
+  call the scoped spellings (`list_all_offline_scoped`, `pending_offline_count_scoped`,
+  `delete_offline_item_scoped`, `offline_queue_status_summary_scoped`, `retry_offline_sync_scoped`
+  via `ui/src/api/offline.ts`). The browser dev-mock had handlers only for their unscoped base
+  names, and `applyScopedAliases()` mirrors only a base that exists — so each `_scoped` call hit
+  `console.warn('[TAURI MOCK] Unhandled command:', cmd)` and resolved `null`: the screen rendered a
+  null queue and the retry gate read the pending count as 0. **Fix:** explicit `_scoped` handlers in
+  `ui/src/dev-mock/handlers/system.ts` and `ui/src/dev-mock/handlers/sync.ts`, with the same shapes
+  as their unscoped siblings (no base handler added, so the alias rule is unchanged). **Tests:**
+  `ui/src/__tests__/dev-mock-scoped-aliases.test.ts` adds five `OFFLINE_SCOPED` pins that fail on the
+  pre-fix tree (warn + null) — suite 45/45. **Remaining:** 96 of the 502 UI invoke names still have no
+  dev-mock handler (stock counts, reports, sync settings, hardware, backup/restore, topology
+  templates, `local_api_*`, `pg_sync_*`, payment gateways, brand, shift); the unknown-command warn
+  is deliberately kept for that backlog.
+
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 
 - **`TAB-LEASE-CROSS-TERMINAL-DEAD-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 7; fixed in
