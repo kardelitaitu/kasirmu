@@ -14186,3 +14186,15 @@ lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of f
 **Test counts:** RetailModals 20 (two new cases, both red first); the three retail suites plus the theme and CSS gates 142; typecheck, eslint and verify-scoped-reads clean.
 
 **Remaining risks / follow-ups:** the retail close handler still relies on React state for re-entry rather than a synchronous ref; the counted-cash input is type=number; a shift closed before this fix has only expectedCashMinor persisted, not the breakdown.
+
+## 2026-12-25 — Coverage continuation: daemon page + conflict winner
+
+**Problem:** platform-sync unit coverage sat at 60.0%; daemon_tick pulled-page anchor/settings/quarantine behaviour and the remote-winner local apply were unpinned. Module crates checked for the 90 tier: modules-tax 93.6%, modules-currency 96.4% (crate-only) — already above target, so sync remains the gap.
+
+**Solution:** Tests for clean-page anchor advance + settings event collection, validation-failure quarantine with anchor advance and surfaced error, and remote conflict winner value landing locally with receipt (mutation-proven).
+
+**Commits:** 7f41be1bd, 4726e0656.
+
+**Test counts:** platform-sync re-measured 61.7% (3637/5892) crate-only unit run.
+
+**Remaining risks / follow-ups:** pg_daemon/daemon async loops and pg_transport remain the denominator; integration-counted measurement is the path to the 90 critical tier.
