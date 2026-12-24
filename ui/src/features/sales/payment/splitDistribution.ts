@@ -47,9 +47,9 @@
  * instead of added to it.
  *
  * That is NOT a live defect, and saying why is the point of this note: neither
- * caller can produce a negative total (`useTenderMath.ts:96` clamps at zero via
+ * caller can produce a negative total (`useTenderMath.ts:116` clamps at zero via
  * `base - discount >= 0n ? ... : 0n`), and the cashier-typed split amounts are
- * floored at zero too (`useTenderMath.ts:170`, `if (parsed < 0) return 0n`). It is
+ * floored at zero too (`useTenderMath.ts:206`, `if (parsed < 0) return 0n`). It is
  * pinned by a case in splitDistribution.test.ts so that a future caller which CAN
  * go negative fails a test rather than silently over-splitting.
  *
