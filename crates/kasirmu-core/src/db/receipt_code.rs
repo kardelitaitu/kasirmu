@@ -512,7 +512,20 @@ pub fn resolve_receipt_date(
         field: "receipt_date",
         message: format!("invalid UTC timestamp '{now_utc}': {e}"),
     })?;
-    let secs = offset_seconds(location_timezone).unwrap_or(0);
+    // MSL-29 left the RESOLVABLE half of this path fixed (both paths agree for a
+    // value `parse_utc_offset` carries) but the unresolvable half silent: a typo or
+    // a spelling neither an offset nor a known zone (e.g. `UTC+7`) fell to UTC with
+    // no trace, while `tz_modifier` warns on its own fallback. The receipt number's
+    // date and its fiscal-year sequence both come from here, so warn loudly and
+    // keep the UTC fallback — refusing the sale is a product decision, not ours.
+    let secs = offset_seconds(location_timezone).unwrap_or_else(|| {
+        tracing::warn!(
+            timezone = location_timezone,
+            "receipt date: locations.timezone is not an offset or a known zone; \
+             dating this receipt in UTC (the report path warns separately)"
+        );
+        0
+    });
     // `i32::try_from` rather than `as i32`: the `ok_or_else` below already
     // treats an out-of-range offset as a validation failure, so the narrowing
     // should BE that check rather than a silent wrap in front of it. With
