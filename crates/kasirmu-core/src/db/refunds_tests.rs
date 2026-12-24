@@ -3107,7 +3107,7 @@ fn a_refund_cannot_pay_out_money_that_was_never_collected() {
         Err(CoreError::Validation { field, message }) => {
             assert_eq!(field, "total");
             assert!(
-                message.contains("collected") || message.contains("0"),
+                message.contains("collected") || message.contains('0'),
                 "the refusal must say nothing was collected: {message}"
             );
         }
