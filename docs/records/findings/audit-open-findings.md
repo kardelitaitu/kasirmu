@@ -15648,3 +15648,53 @@ it `saleResult.total`. The kiosk still applies no promotions (it offers no way t
 so `promotionIds` is deliberately empty; if kiosk-side promotion selection ever lands, the
 preview must be given the chosen ids or the two surfaces will disagree in the other direction.
 
+
+## SHIFT-EXPECTED-CASH-MISSING-TERMS-01 — the close screen counted the drawer against three terms while the close uses five (FIXED 2026-12-24 round 69, UI lane)
+
+**Defect.** `ui/src/features/shifts/ShiftManagementScreen.tsx:896` rendered 'Expected in drawer' as
+`openingBalanceMinor + totalCashMinor - totalPayoutsMinor` — three terms. `Store::close_shift_with_actor`
+(`crates/kasirmu-core/src/db/shifts.rs`) computes the figure it WRITES from five: opening + cash tenders +
+cash collected against customer receivables (kasbon / piutang) − cash refunds − cash payouts. Measured on a
+shift with opening 100 000, cash sales 500 000, 200 000 of kasbon cash collected and a 50 000 cash refund:
+the backend expectation is 750 000 and the screen printed 600 000. The two missing terms are exactly the ones
+a normal counter produces — kasbon collections are money in the drawer with no sale, cash refunds are money
+that left it — so the cashier counted against a figure wrong in BOTH directions and the close then recorded a
+phantom shortage accounting has to reconcile as fact. `ShiftDto` (`ui/src/api/shifts.ts:9-30`) carries
+neither term and the shift-report DTO exposes no per-term breakdown, so this was a missing read, not a
+rounding slip: the screen could not have derived the right number from what it had.
+
+**Fix.** The formula got ONE definition and a read door. The five aggregates moved into module-scope helpers
+over `&Connection` in `crates/kasirmu-core/src/db/shifts.rs` (`shift_sales_totals`, `shift_total_refunds`,
+`shift_cash_refunds`, `shift_total_payouts`, `shift_receivable_cash`) and the checked arithmetic into
+`expected_cash_from(..)`, which `close_shift_with_actor` now calls — the close and any preview cannot drift.
+New `Store::expected_cash_for_shift` returns `ShiftExpectedCash` (five terms + total), reads outside a
+transaction, writes nothing, and refuses a closed shift whose stored figure is final. Bridged as
+`get_shift_expected_cash_scoped` (`crates/kasirmu-bridge/src/shifts.rs`, gated on `shifts:close` — this is
+the number the operator signs the close with, not a report read) and registered on both shells. The modal now
+shows all five terms and the backend's total; when that read fails it prints NO figure and an alert
+(`shift-recon-expected-unavailable`) rather than any narrower sum — the same ruling as round 68, never put a
+confident number on money the screen cannot see whole. New FTL keys `shift-recon-receivable-cash`,
+`shift-recon-cash-refunds`, `shift-recon-expected-unavailable` and `-short` in `shifts.ftl` and
+`shifts.id.ftl`.
+
+**Tests.** Core, 3 new cases in `crates/kasirmu-core/src/db/shifts_tests.rs`:
+`expected_cash_preview_matches_the_figure_the_close_stores` (cash sale + kasbon collection + cash refund +
+payout previews 17 000, leaves the shift open, and the close stores exactly that figure),
+`expected_cash_preview_refuses_a_closed_shift`, `expected_cash_preview_reports_a_missing_shift`. UI, 3 new
+cases in `ui/src/__tests__/ShiftManagementScreen.test.tsx`, red first (Red:
+`Unable to find an element with the text: + Kasbon cash collected`; `expected "vi.fn()" to be called with
+arguments: [ 'mock-session-token', 'shift-1' ]`; and the failure arm could not find `role="alert"`).
+Verified: `cargo test -p kasirmu-core --lib shifts::` 45 passed; `-p kasirmu-bridge --lib shifts` 15 passed;
+`-p kasirmu-mobile --lib registration_gate` 12 passed; `-p kasirmu-app --test gate_audit` 26 passed; 720 UI
+tests green across shifts/POS/retail/EOD/mock-factory/compliance; typecheck and eslint clean;
+`verify-scoped-reads.py` clean for desktop AND tablet; `verify-ipc-parity.py` clean;
+`verify-bundle-parity --include-getstring` 0 missing. RATCHETS MOVED DELIBERATELY: the tablet registration
+floor 438 → 439 (a command that arrives already gated moves the total, not the ledger) and the desktop
+`shifts` census pin 6 → 7 with the key set unchanged. `createShiftsApiMock` gained the new export, which is
+the gap `mockFactorySurface.test.ts` was reporting while this lane was in flight.
+
+**Follow-ups.** `ui/src/features/sales/components/ShiftModals.tsx` (the POS close modal) still shows no
+expectation at all; it should call the command that now exists. The preview and the close remain two reads at
+two instants, so a sale rung up between them changes the figure the cashier counted against — closing that
+needs the count submitted against a server-derived expectation, not a UI change. `ShiftDto` still carries no
+receivable-cash or cash-refund field, so a CLOSED shift's breakdown cannot be redisplayed from the row.

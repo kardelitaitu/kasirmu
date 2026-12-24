@@ -11773,3 +11773,37 @@ its test renames the refunds table to force the fault and asserts the award is s
 finalize still flips. `7645c7576 build(docker): refresh pinned image digests` — three Dockerfiles now
 carry digests, the two ops files share the same `debian:bookworm-slim` digest, and the finding's status
 moved to "pins refreshed, security review open", which the finding's own text keeps honest.
+
+## 2026-12-24 — job: the drawer expectation was three terms pretending to be five
+
+**Problem:** the close-shift modal printed 'Expected in drawer' from opening + cash sales − payouts. The close
+that writes `expected_cash_minor` uses five terms — the same three plus cash collected against kasbon /
+piutang, minus cash refunds. On a shift with opening 100 000, cash sales 500 000, 200 000 of kasbon cash
+collected and a 50 000 cash refund, the backend figure was 750 000 and the screen said 600 000. The cashier
+counts against the screen, so the close then persisted a phantom 150 000 shortage as fact. The screen could
+not have done better from its data: `ShiftDto` carries neither missing term and the report DTO has no
+per-term breakdown.
+
+**Solution:** one definition, one read door. The five aggregate queries and the checked arithmetic became
+module-scope helpers in `crates/kasirmu-core/src/db/shifts.rs`, called by `close_shift_with_actor` itself, and
+`Store::expected_cash_for_shift` exposes the five terms plus the total as a read that writes nothing and
+refuses a closed shift. Bridged as `get_shift_expected_cash_scoped` on both shells, gated on `shifts:close`.
+The modal renders every term and the backend's total, and when the read fails it shows an alert and NO figure
+— not the narrower sum it used to compute. Two ratchets moved deliberately: the tablet registration floor
+438 → 439 and the desktop `shifts` census pin 6 → 7.
+
+**Commits:** `2b8be1042` fix(shifts) + this records commit.
+
+**Test counts:** 3 new core cases (`cargo test -p kasirmu-core --lib shifts::` 45 passed), 3 new UI cases in
+`ShiftManagementScreen.test.tsx` (27 in file, 720 across shifts/POS/retail/EOD/mock-factory/compliance),
+`cargo test -p kasirmu-bridge --lib shifts` 15, `-p kasirmu-mobile --lib registration_gate` 12,
+`-p kasirmu-app --test gate_audit` 26. typecheck + eslint clean, verify-scoped-reads clean for desktop and
+tablet, verify-ipc-parity clean, verify-bundle-parity 0 missing.
+
+**Remaining risks / follow-ups:** the POS close modal (`ui/src/features/sales/components/ShiftModals.tsx`)
+still shows no expectation and should use the new command. Preview and close are two reads at two instants, so
+a sale between them still moves the figure the cashier counted against; that one needs a server-derived
+expectation submitted with the count, not a UI fix. `ShiftDto` still has no receivable-cash / cash-refund
+field, so a closed shift's breakdown cannot be redisplayed. **For the lanes that were waiting on this file
+being dirty:** `getShiftExpectedCashScoped` has landed, and `createShiftsApiMock` now mocks it, so
+`mockFactorySurface.test.ts` no longer reports `ui/src/api/shifts.ts` as a gap.
