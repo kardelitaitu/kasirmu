@@ -306,7 +306,7 @@ export default function KdsScreen({ onBack }: KdsScreenProps = {}) {
       // ⚠️ AND A GENERIC TRUTH IS WORSE THAN A SPECIFIC ONE. The first fix here raised
       // the bare `kds-error-update-failed` ("Failed to update the order — try again")
       // and dropped the error, so EVERY failure read the same. The sibling
-      // `ExpoScreen.advanceItemStatus` (:306) classifies it instead — and the shared
+      // `ExpoScreen.advanceItemStatus` (:310) classifies it instead — and the shared
       // copy is strictly more useful per kind:
       //
       //   app-error-session   "Your session has expired. Please sign in again."
@@ -483,7 +483,7 @@ export default function KdsScreen({ onBack }: KdsScreenProps = {}) {
       </div>
       {/* The page's level-one heading. The KDS had NONE at all -- no visible title
           and no screen-reader one -- while its sibling ExpoScreen carries an <h1>
-          at ExpoScreen.tsx:451. A board whose only headings are h3s inside the
+          at ExpoScreen.tsx:457. A board whose only headings are h3s inside the
           hamburger panel gives assistive tech no page name and no outline root.
           Visually hidden because the board's header is a toolbar of icon buttons
           with no room for a title; the accessible name is the whole fix.
