@@ -15280,3 +15280,31 @@ panel's redundant button, the parens-only CSS walker).
 - **Tests.** `ui/src/__tests__/PromotionManagementScreen.test.tsx` +3 (store-currency list cell, currency-named labels, human-unit entry → `value_minor: 750 / min_order_minor: 2550`) and `ui/src/features/sales/PromotionsPickerMoney.test.tsx` (new, 3: "$ 5.00 off" not "500 off", "$ 20.00" minimum order, percentages unchanged). Red before the fix: `Unable to find an element with the text: /\$\s*5[.,]00/`, `Unable to find a label with the text of: Value (USD)`, `Unable to find a label with the text of: Min Order (USD)`, `expected 'Five off500 offFive off' to contain '$ 5.00'`, `expected 'Five off500 offRequires a minimum ord…' to contain '$ 20.00'`. Green: 25 + 3 + 8 (existing picker suite); 484 across the promotions, POS-core and UX-compliance suites; `tsc` and eslint clean; `verify-scoped-reads.py` clean for desktop.
 - **Follow-ups.** The list's VALUE column still shows a bare "$ 5.00" with no header unit; the picker's percentage branch keeps its own wording. `minimum order` is not validated against a maximum, and a fixed amount larger than the cart base is capped by the engine at checkout, not at authoring time.
 
+
+## CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01 — `user create` stored hashes the verifier can never accept (FIXED 2026-12-24 round 53)
+
+**Defect.** `validate_phc_pin_hash` (crates/kasirmu-cli/src/commands/user.rs)
+accepted any PHC string whose algorithm identifier merely **started with**
+`argon2`. Measured on the rebuilt binary: `kasir --db init.db user create
+usr-bad "<admin hash with argon2id replaced by argon2x>" Bad role-staff` printed
+`Created user: Bad (usr-bad)` and stored the `$argon2x$…` hash. The platform
+verifier (`platform/core/src/auth.rs:47`) hands that hash to the argon2 crate,
+whose `Algorithm` parser accepts only `argon2d`/`argon2i`/`argon2id`; an unknown
+identifier means `verify_pin` always returns `Ok(false)` — a permanently locked-
+out user, the same class CLI-3 fixed. The prefix check also let through other
+unverifiable shapes: a salt-only PHC string with no hash output, a version the
+crate refuses (`v=99`), and parameters the builder rejects (`p=99999999`).
+
+**Fix.** The check now requires one of the three real identifiers, a salt **and**
+a hash output, version `v=16` or `v=19` (or omitted, which defaults to 19), and
+runs the verifier's own `argon2::Params::try_from(&parsed)` so `user create`
+stores only what `verify_pin` can verify. Missing `m`/`t`/`p` remain accepted
+because the crate's builder fills defaults at verify time.
+
+**Tests.** `cli3_phc_validation_rejects_unknown_argon2_prefixed_algorithm`
+(three real identifiers accepted, `argon2x`/`argon2id2`/`argon2` refused) and
+`cli3_phc_validation_rejects_shapes_the_verifier_cannot_verify` (salt-only,
+`v=99`, `p=99999999` refused; omitted version / missing `m` still accepted) in
+`crates/kasirmu-cli/src/commands_tests.rs`. CLI `--lib` **281 passed**; clippy
+`-p kasirmu-cli --lib` clean; changed files rustfmt clean. Binary probe: all
+four bad shapes exit 1 with no row written; a real hash still creates the user.

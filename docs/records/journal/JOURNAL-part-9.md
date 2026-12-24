@@ -11246,3 +11246,21 @@ only proof a publish path runs. Same lesson as `AGENTS.md` §4's name trace — 
 test passes at 16:28 — the run had compiled the tables lane's mid-edit state. Not a defect; the churn
 is the churn. Two of the last three matrix attempts now died on *someone else's in-flight edit*, which
 is why the ops handbook's `CHECK_FROM` rule exists.
+
+## 2026-12-24 — job: the hash that looked like argon2 but could never log in
+
+**Problem:** `validate_phc_pin_hash` in the CLI checked only `algorithm.starts_with("argon2")`.
+The argon2 crate accepts exactly `argon2d`/`argon2i`/`argon2id`, so `kasir user create` with a
+`$argon2x$…` hash printed "Created user" and stored a credential `verify_pin` rejects on every
+attempt — a silent permanent lockout. The same prefix shape also let through a salt-only PHC
+string, `v=99`, and verifier-rejected params (`p=99999999`).
+
+**Solution:** Require a real identifier, both salt and hash output, version 16/19 (or omitted), and
+run the verifier's own `argon2::Params::try_from` over the candidate. Missing `m`/`t`/`p` stay
+accepted because the crate defaults them at verify time.
+
+**Tests:** 5 PHC validation tests (two new), CLI --lib 281 passed, clippy and rustfmt clean;
+rebuilt binary refuses all four bad shapes with exit 1 and no row written.
+
+**Remaining risks / follow-ups:** none for this site; the verifier's `Ok(false)` contract is
+unchanged.

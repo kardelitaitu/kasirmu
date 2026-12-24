@@ -87,14 +87,49 @@ pub(crate) fn run_user_get(store: &Store<'_>, id: &str) -> Result<()> {
 /// never verify — `verify_pin` treats unparseable hashes as a clean
 /// mismatch — silently locking the new user out. Fail closed at the CLI
 /// boundary instead.
+///
+/// CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01: the check must name the three
+/// real Argon2 identifiers (`argon2d`, `argon2i`, `argon2id`), not merely a
+/// prefix. `verify_pin` hands the parsed hash to the argon2 crate, whose
+/// `Algorithm` parser accepts exactly those three; a `$argon2x$…` hash used
+/// to pass the prefix match, store, and lock the user out permanently.
+///
+/// The same lockout class covers hashes that parse as PHC but that the
+/// verifier cannot compute: a hash segment-less string (`…$salt` with no
+/// `$<output>`), or a version/params tuple `argon2` refuses (`v=99`, a
+/// missing `m`/`t`/`p`). Run the verifier's own parsing over the candidate —
+/// `argon2::Params::try_from`, version ∈ {none, 16, 19}, salt + hash both
+/// present — so `user create` only stores what `verify_pin` can verify.
 pub(crate) fn validate_phc_pin_hash(pin_hash: &str) -> Result<()> {
     use argon2::password_hash::PasswordHash;
     let parsed = PasswordHash::new(pin_hash)
         .map_err(|e| anyhow::anyhow!("--pin-hash is not a valid PHC string: {e}"))?;
     let alg = parsed.algorithm.as_str();
-    if !alg.starts_with("argon2") {
-        anyhow::bail!("--pin-hash must be an argon2 hash (got algorithm '{alg}')");
+    if !matches!(alg, "argon2d" | "argon2i" | "argon2id") {
+        anyhow::bail!(
+            "--pin-hash must be an argon2 hash (got algorithm '{alg}'; expected argon2d, argon2i or argon2id)"
+        );
     }
+    if parsed.salt.is_none() || parsed.hash.is_none() {
+        anyhow::bail!(
+            "--pin-hash must carry both a salt and a hash output (this PHC string has no {} segment)",
+            if parsed.salt.is_none() {
+                "salt"
+            } else {
+                "hash output"
+            }
+        );
+    }
+    if let Some(version) = parsed.version
+        && !matches!(version, 0x10 | 0x13)
+    {
+        anyhow::bail!(
+            "--pin-hash has unsupported argon2 version {version} (expected v=16 or v=19)"
+        );
+    }
+    argon2::Params::try_from(&parsed).map_err(|e| {
+        anyhow::anyhow!("--pin-hash carries argon2 params this build cannot verify: {e}")
+    })?;
     Ok(())
 }
 

@@ -1188,6 +1188,65 @@ fn cli3_phc_validation_rejects_non_argon2_algorithm() {
     assert!(err.to_string().contains("--pin-hash"));
 }
 
+/// CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01: a `$argon2x$…` hash passed the old
+/// prefix check, was stored by `user create`, and could never verify — the
+/// argon2 crate accepts only argon2d/argon2i/argon2id. Each real identifier
+/// still passes; made-up argon2-prefixed names are refused.
+#[test]
+fn cli3_phc_validation_rejects_unknown_argon2_prefixed_algorithm() {
+    let real = kasirmu_core::auth::hash_pin("1234").unwrap();
+    for bogus in ["argon2x", "argon2id2", "argon2"] {
+        let candidate = real.replacen("argon2id", bogus, 1);
+        let err = validate_phc_pin_hash(&candidate).unwrap_err();
+        assert!(
+            err.to_string().contains("--pin-hash"),
+            "bogus algorithm '{bogus}' must fail naming --pin-hash: {err}"
+        );
+    }
+    for valid in ["argon2d", "argon2i", "argon2id"] {
+        let candidate = real.replacen("argon2id", valid, 1);
+        validate_phc_pin_hash(&candidate)
+            .unwrap_or_else(|e| panic!("'{valid}' is a real argon2 identifier: {e}"));
+    }
+}
+
+/// CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01: every remaining PHC shape that a
+/// verifier rejects must be refused at creation, because `verify_pin` treats
+/// an unverifiable hash as a clean mismatch (a permanent lockout). Shapes
+/// measured against the CLI: a salt-only string, an unknown version, and
+/// argon2 parameters the verifier refuses.
+#[test]
+fn cli3_phc_validation_rejects_shapes_the_verifier_cannot_verify() {
+    let real = kasirmu_core::auth::hash_pin("1234").unwrap();
+    let salt_only = format!(
+        "{}$",
+        real.rsplit_once('$')
+            .map(|(head, _)| head)
+            .expect("a real hash has a salt separator")
+    );
+    let cases = [
+        salt_only.trim_end_matches('$').to_string(),
+        real.replacen("$v=19$", "$v=99$", 1),
+        real.replacen(",t=2,p=1", ",t=2,p=99999999", 1),
+    ];
+    for candidate in &cases {
+        let err = validate_phc_pin_hash(candidate)
+            .expect_err(&format!("'{candidate}' must be refused at creation"));
+        assert!(
+            err.to_string().contains("--pin-hash"),
+            "the refusal must name --pin-hash: {err}"
+        );
+    }
+    // A missing version defaults to v=19 at verify time and a missing `m`
+    // falls back to ParamsBuilder's default, so both still verify.
+    for ok in [
+        real.replacen("$v=19$", "$", 1),
+        real.replacen("$m=19456,", "$", 1),
+    ] {
+        validate_phc_pin_hash(&ok).unwrap_or_else(|e| panic!("'{ok}' still verifies: {e}"));
+    }
+}
+
 // ── CLI-4: restore removes WAL sidecars before copy ───────────────
 
 #[test]
