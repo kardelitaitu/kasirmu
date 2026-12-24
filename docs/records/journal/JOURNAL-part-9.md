@@ -11327,3 +11327,24 @@ addendum are the current record — no edit needed, which is itself the improvem
 **Matrix.** Still stopped at step 70: the promotions UI lane's stylesheet is newer than the font
 artifact (verdict STALE, "1 stylesheet(s) modified after the build"). Rebuilding another lane's
 artifact would capture their half-finished styles, so the run waits.
+
+## Round 169 — the database/money invariants re-measured at HEAD (2026-12-24)
+
+**Goal.** While the matrix waits on the promotions lane's font artifact, re-measure the invariants the
+freeze window actually promises for money and schema — the ones a foreign UI edit cannot borrow.
+
+**Measured (all green).**
+- `verify-migration-column-types.py` → no unwhitelisted float columns (85 migration files, 13 float
+  hits all exempt).
+- `verify-money-exponent-parity.py` → the Rust map, the UI map and every SQL seed agree.
+- `verify-no-hardcoded-money-format.py` → PASS over 1391 production `.rs` files (no `/100` or
+  `{}.{:02}` money formatting).
+- `scripts/db/generate-pg-migration.py --check` → `20260813_init.pg.sql` matches the generator
+  (129 tables, 169 indexes, 7 seed inserts) — the drift guard is current.
+
+**Why it matters.** These four are the money rules the freeze exists to protect; three of them cost
+seconds and none touch the workspace build. Together with rounds 162/167 they narrow what the final
+continuous matrix still has to certify to: compilation, tests, citations and the UI artifact.
+
+**Matrix.** Still stopped at step 70 (font artifact STALE; promotions lane's stylesheet newer than the
+build). Tree at 32 dirty files, no cargo process running.
