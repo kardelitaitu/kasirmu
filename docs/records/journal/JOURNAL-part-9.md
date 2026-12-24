@@ -11874,3 +11874,24 @@ image — Round 191, 4/4), and the remaining blocker for single-spec E2E here is
 cloud-server context carries other lanes' WIP, so every plain run is refused and every `--build` run
 bakes their uncommitted bytes. E2E belongs to a quiet tree or to CI; neither exists right now. An
 `--allow-dirty-context` escape hatch would defeat the guard's purpose and is not proposed.
+
+## Round 194 — the tender-currency fix checked, and its "next" item confirmed at HEAD (2026-12-24)
+
+**Verified.** `56b6e2fbd` passes an independent read: `effectiveTotalInCartCurrency` is already the
+charge-currency value everywhere else (`PaymentModal.tsx:1031` tender amount, `:1080`
+`fallbackTotalMinor`, `:1087` split rows), so handing it to `CashTenderPanel` with `cartCurrency` is
+consistent, and presets are correctly withheld unless the currencies match. Its test file 3 passed;
+`tsc --noEmit` clean.
+
+**Confirmed at HEAD (not yet fixed).** The lane's next item is real. `useMultiCurrency.ts:186-196`:
+a successful read with no row sets `latestRate = null` and `rateUnknown = false`; `effectiveRateInfo`
+(`:212-225`) then falls back to the in-memory `exchangeRateInfo` list, and if THAT lacks the pair,
+`convertToChargeCurrency` returns the input unchanged (`:227-233` — the `!effectiveRateInfo` branch).
+`canComplete` refuses only on `rateUnknown` (`PaymentModal.tsx:1428`), so a charge currency with no
+rate configured converts as identity: a base-IDR total recorded "uncharged" in USD minor units. The
+three-state comment covers unknown, not absent — absent is the state that silently equals identity.
+
+**Left open.** The finding is the UI lane's to register and fix (their shortlist, their red); this entry
+records the independent confirmation so the claim is not just a journal "next". The second-order hole
+worth naming with it: the `exchangeRateInfo` fallback answers "newest row per pair", which is a
+different question than "the rate this sale should use".
