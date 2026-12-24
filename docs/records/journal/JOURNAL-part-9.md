@@ -13362,3 +13362,39 @@ with **every band green in one process at some point today**, and 116–246 as t
 **Test counts:** VoidOrdersScreen 19/19; shiftModalFocus, openBillModalFocus, DataManagementBackup, posCloseShiftExpectation 50 together; check-tz-invariance 617 passed / 0 failed in each of 5 host zones; typecheck clean; eslint clean; verify-scoped-reads clean for desktop.
 
 **Remaining risks / follow-ups:** Deliberate non-fixes, each a different question: the two test-print SAMPLE dates (RestaurantReceiptsScreen, WorkspaceStorePosSettings) are a preview rather than a document of record; ImportSection shows a backup file's own instant; KdsScreenFooter is the current wall clock, where device time is honest; MenuEngineeringScreen's n.toLocaleString() formats a number. The transaction log's per-row stamp is still display-only device-zoned.
+
+## Round 238 — the two kasbon stamps the round-96 sweep left on the device clock (2026-12-24)
+
+The round-96 finding listed its remaining `toLocaleString()` hits as deliberate non-fixes and I took
+that list at face value for a day. Reading it properly: the non-fix list names the RESTAURANT test-print
+date, the backup FILE's creation instant, the KDS wall clock and a NUMBER formatter. It does NOT name
+two places in the customers area, and both are store events:
+
+- `KasbonSettlementModal.tsx:176` stamped the **printed settlement slip** with
+  `new Date().toLocaleString(numLocale)` — a document of record on the device clock. A +07:00 store
+  printing from a UTC tablet dated every slip seven hours early, and across midnight printed the wrong
+  day on a customer's receipt.
+- `KasbonSettlementModal.tsx:374` (the receivables `Created` column) and
+  `CustomerManagementScreen.formatDate` (the history list's sale-date column) printed store days on the
+  host calendar the same way.
+
+**Fix.** `formatStoreTimestamp` already shifted an instant into the store's zone; it gained an optional
+`options` argument (the default seconds shape unchanged for the sale rows) and a compact sibling,
+`formatStoreDayShort(isoDay, locale)`, for the table's day cell — fed by `storeDayOf`, so the printed
+day and the day the filters bucket a row into agree by construction. Three call sites now route through
+them; no new migration, no schema, version untouched.
+
+**Red first, measured.** With the old expressions temporarily restored, `TZ=UTC npx vitest run
+KasbonSettlementModal.test.tsx` → **2 failed / 11 passed**, the two failures being exactly the two new
+cases (slip asserted the store's 5:00:00 PM at a pinned 10:00Z and got 10:00:00 AM; the table asserted
+`Jul 6, 2026` for a 20:00Z instant and got `Jul 5, 2026`). Restored: 13/13. Both the modal and the
+customers screen are now registered in `check-tz-invariance.py` → **PASS under 5 host zones, 667 passed**.
+
+**Lesson.** “Deliberate non-fix” lists are only as complete as the sweep behind them; read them as
+a claim to re-verify, not as an enumeration. The census that follows (`check-tz-invariance.py`) is what
+turns a formatter into a gate: a suite outside it can pass on this +07:00 machine for ever.
+
+**Also in the commit:** four launch-guide/CLI citations the moving dispatch had outgrown (:521 → :510 →
+now 550/570 within minutes) were re-anchored symbolically — “no line: the dispatch grows with every
+command” — and `cli/README.md`'s `run_init_db` cite moved to the function head (`:82`). check-cite-lines
+back to **0 drifted / 0 symbol-gone**.
