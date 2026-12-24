@@ -119,6 +119,22 @@ const OFFLINE_REMOTE_SCOPED = [
 // one GatewayStatusEntry per gateway: name/configured/online booleans only.
 const GATEWAY_STATUS_CMDS = ['gateway_status'];
 
+// DEV-MOCK-CUSTOMER-SCOPED-NULL-01 (round 12, 2026-12-24). The customer
+// management screen (CustomerManagementScreen.tsx:385,391,423 through
+// api/customers.ts) calls the `_scoped` customer commands. The dev-mock has
+// handlers for the unscoped base names only (crm.ts), and the alias rule mirrors
+// only a base handler that exists — so each scoped call warned "Unhandled
+// command" and resolved null. The screen then showed success while the mock's
+// customer list never changed: the preview promised a create/edit/delete the
+// browser would not remember. The scoped handlers must mirror their base
+// siblings' semantics (not just "a handler exists"), so these pins assert the
+// list changes too.
+const CUSTOMER_SCOPED = [
+  'create_customer_scoped',
+  'update_customer_scoped',
+  'delete_customer_scoped',
+];
+
 async function resolvesToData(cmd: string) {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -208,6 +224,48 @@ describe('dev-mock scoped command aliasing', () => {
       online: false,
     });
     expect(list.map((g) => g.name)).toEqual(['Stripe', 'Square', 'QRIS (Midtrans)']);
+  });
+
+  it.each(CUSTOMER_SCOPED)('customer %s has an explicit handler, not a fall-through null', async (cmd) => {
+    const { unhandled } = await resolvesToData(cmd);
+    expect(unhandled).toBe(false);
+  });
+
+  it('scoped customer commands mutate the customer list the screen reads', async () => {
+    // The test file is node-env, and several handlers in this suite are destructive
+    // (delete_customer_scoped splices MOCK_CUSTOMERS). Snapshot the fixture list so
+    // this case's own mutations cannot leak into the count other cases assert.
+    const list = () =>
+      invoke<Array<{ id: string; name: string; notes: string }>>('list_customers_scoped', { sessionToken: 'tok' });
+    // Snapshot the length NOW: list_customers_scoped returns the live MOCK_CUSTOMERS
+    // array, so reading `before.length` after the create would observe the mutation.
+    const beforeCount = (await list()).length;
+
+    // create -> the new record is in the list the screen reads.
+    const created = await invoke<{ id: string; name: string }>('create_customer_scoped', {
+      sessionToken: 'tok',
+      args: { name: 'Aisyah Rahman', phone: '08123456789' },
+    });
+    expect(created.name).toBe('Aisyah Rahman');
+    const afterCreate = await list();
+    expect(afterCreate.length).toBe(beforeCount + 1);
+    expect(afterCreate.some((c) => c.id === created.id && c.name === 'Aisyah Rahman')).toBe(true);
+
+    // update -> the existing record is edited in place and the edit persists.
+    const updated = await invoke<{ id: string; name: string; notes: string }>('update_customer_scoped', {
+      sessionToken: 'tok',
+      args: { id: created.id, name: 'Aisyah Rahman S.', notes: 'VIP' },
+    });
+    expect(updated.name).toBe('Aisyah Rahman S.');
+    const afterUpdate = await list();
+    expect(afterUpdate.find((c) => c.id === created.id)?.name).toBe('Aisyah Rahman S.');
+    expect(afterUpdate.find((c) => c.id === created.id)?.notes).toBe('VIP');
+
+    // delete -> the record is gone and the list shrinks back.
+    await invoke('delete_customer_scoped', { sessionToken: 'tok', id: created.id });
+    const afterDelete = await list();
+    expect(afterDelete.length).toBe(beforeCount);
+    expect(afterDelete.some((c) => c.id === created.id)).toBe(false);
   });
 });
 
