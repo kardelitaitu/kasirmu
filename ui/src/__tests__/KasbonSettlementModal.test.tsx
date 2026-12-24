@@ -398,3 +398,64 @@ describe('KasbonSettlementModal', () => {
     expect(pill?.textContent).not.toContain(formatMoney({ minor_units: 0, currency: 'IDR' }));
   });
 });
+
+describe('KasbonSettlementModal — a refused repayment says why', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    currencyState.code = 'IDR';
+    vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue(dummyReceivables);
+    vi.spyOn(receivablesApi, 'recordReceivablePaymentScoped').mockResolvedValue(dummy1);
+  });
+
+  async function openFirstPayDrawer() {
+    const wrapped = withFluent(
+      <ToastProvider>
+        <KasbonSettlementModal customer={dummyCustomer} sessionToken="mock-token" onClose={vi.fn()} />
+      </ToastProvider>,
+      customersFtl,
+    );
+    await renderInAct(wrapped);
+    fireEvent.click(screen.getAllByRole('button', { name: /Pay/i })[0]!);
+    const amountInput = document.querySelector('input#kasbon-pay-amount') as HTMLInputElement | null;
+    if (!amountInput) throw new Error('amount field not found');
+    return amountInput;
+  }
+
+  it('names the balance ceiling instead of silently ignoring an over-payment', async () => {
+    // KASBON-OVERPAY-SILENT-REFUSAL-01. The drawer prefilled the 40.000 balance of
+    // rec-1; typing 50.000 and pressing Confirm Payment returned from the handler with
+    // no message, no IPC call and an enabled button, so the cashier could not tell the
+    // refusal from a hung app.
+    // rec-1's balance is 4_000_000 minor units (Rp 4.000.000), so 5.000.000 is over it.
+    const amountInput = await openFirstPayDrawer();
+    fireEvent.change(amountInput, { target: { value: '5.000.000' } });
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+
+    await waitFor(() => {
+      // By id, not by role: a success toast from an earlier test in this file also
+      // carries role="alert" while the drawer stays mounted.
+      const message = document.getElementById('kasbon-pay-error');
+      expect(message).not.toBeNull();
+      // The figure the ceiling is about, formatted for the operator.
+      expect(message!.textContent).toMatch(/4[.,]000[.,]000/);
+    });
+    expect(receivablesApi.recordReceivablePaymentScoped).not.toHaveBeenCalled();
+    expect(amountInput.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('names an unreadable amount instead of silently doing nothing', async () => {
+    const amountInput = await openFirstPayDrawer();
+    fireEvent.change(amountInput, { target: { value: 'abc' } });
+    // The form's required/pattern attributes are not the only contract: an
+    // unreadable value must be explained, not left to a refused submit.
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+
+    await waitFor(() => {
+      const message = document.getElementById('kasbon-pay-error');
+      expect(message).not.toBeNull();
+      expect(message!.textContent).toMatch(/amount/i);
+    });
+    expect(receivablesApi.recordReceivablePaymentScoped).not.toHaveBeenCalled();
+    expect(amountInput.getAttribute('aria-invalid')).toBe('true');
+  });
+});
