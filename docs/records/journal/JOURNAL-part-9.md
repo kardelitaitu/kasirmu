@@ -11758,3 +11758,18 @@ only walk that grades those, which is why it is worth running even when the Rust
 **Left to its lane.** `mockFactorySurface.test.ts` failed on `ui/src/api/shifts.ts`, which is dirty with
 the shifts lane's in-flight export (`getShiftExpectedCashScoped`); the factory's `KNOWN_GAPS` is the
 lane's to update when the export lands.
+
+## Round 189 — the UI gates measured, and two fresh commits reviewed (2026-12-24)
+
+**Measured.** `cd ui && npm run lint` clean; `npm run typecheck` clean; `npm run test` →
+13796 passed / 3 skipped / 1 todo / 2 failed. One failure was mine to fix and is logged as Round 188
+(the ShiftBar citation). The other (`mockFactorySurface.test.ts` on `ui/src/api/shifts.ts`) is the
+shifts lane's dirty WIP and stays theirs.
+
+**Reviewed, not touched.** `145abbdd4 fix(sales): skip the loyalty award when the refunds lookup
+fails` — the `unwrap_or(0)` on the refund sum became a skip-with-warning, which is the right shape:
+the award is non-fatal, and a fabricated zero baseline credits points for money already refunded;
+its test renames the refunds table to force the fault and asserts the award is skipped while the
+finalize still flips. `7645c7576 build(docker): refresh pinned image digests` — three Dockerfiles now
+carry digests, the two ops files share the same `debian:bookworm-slim` digest, and the finding's status
+moved to "pins refreshed, security review open", which the finding's own text keeps honest.
