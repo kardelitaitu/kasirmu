@@ -108,6 +108,17 @@ const OFFLINE_REMOTE_SCOPED = [
   'get_sync_plan_scoped',
 ];
 
+// DEV-MOCK-GATEWAY-STATUS-NULL-01 (round 11, 2026-12-24). `getGatewayStatus`
+// (api/gateway.ts -> loggedInvoke('gateway_status')) feeds `useGatewayStatus`,
+// which polls every 60 s and finds the Stripe entry in the returned list to
+// light the StatusBar pill (StatusBar.tsx renders the segment only when
+// configured). The dev-mock had no handler: the mock warned "Unhandled command"
+// and resolved null, `list.find` threw inside the hook's catch, the previous
+// reading was kept, and the browser StatusBar pill could never light even with
+// a key configured. The Rust door (bridge settings.rs `gateway_status`) returns
+// one GatewayStatusEntry per gateway: name/configured/online booleans only.
+const GATEWAY_STATUS_CMDS = ['gateway_status'];
+
 async function resolvesToData(cmd: string) {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -181,6 +192,23 @@ describe('dev-mock scoped command aliasing', () => {
       expect(unhandled).toBe(false);
     },
   );
+
+  it.each(GATEWAY_STATUS_CMDS)('gateway %s resolves to a gateway list the hook can find Stripe in', async (cmd) => {
+    const { unhandled, value } = await resolvesToData(cmd);
+    expect(unhandled).toBe(false);
+    // The hook (useGatewayStatus.ts) does `list.find(g => g.name.toLowerCase().includes('stripe'))`
+    // — a null list throws there and leaves the pill unlit. The Rust door returns three
+    // entries (Stripe, Square, QRIS (Midtrans)); the mock mirrors the shape with every
+    // gateway unconfigured (no credentials in the browser).
+    const list = value as Array<{ name: string; configured: boolean; online: boolean }>;
+    expect(Array.isArray(list)).toBe(true);
+    expect(list.find((g) => g.name.toLowerCase().includes('stripe'))).toEqual({
+      name: 'Stripe',
+      configured: false,
+      online: false,
+    });
+    expect(list.map((g) => g.name)).toEqual(['Stripe', 'Square', 'QRIS (Midtrans)']);
+  });
 });
 
 // ── Registry integrity over the REAL registry (moved-set review) ───────────

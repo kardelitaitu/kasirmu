@@ -1042,6 +1042,19 @@ export const systemHandlers: Record<string, MockHandler> = {
   }),
 
   'notify_memory_pressure': (_args) => null,
+
+  // DEV-MOCK-GATEWAY-STATUS-NULL-01 (round 11). `useGatewayStatus` polls
+  // `gateway_status` every 60 s and does `list.find(g => g.name.includes('stripe'))`
+  // to light the StatusBar pill; with no handler the mock warned and resolved null,
+  // `find` threw inside the hook's catch, and the pill could never light in the
+  // browser. Mirror the Rust door's shape (bridge settings.rs `gateway_status`:
+  // one entry per gateway, booleans only, credentials never cross the wire) with
+  // every gateway unconfigured — a browser mock holds no keys.
+  'gateway_status': () => [
+    { name: 'Stripe', configured: false, online: false },
+    { name: 'Square', configured: false, online: false },
+    { name: 'QRIS (Midtrans)', configured: false, online: false },
+  ],
 };
 
 export { MOCK_ROLE_PERMISSIONS, mockHandlerPayload };
