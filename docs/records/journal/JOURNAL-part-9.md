@@ -9022,3 +9022,18 @@ The Red seats two terminals and a source carrying one's id with the other's
 device identity: pre-fix the binding lands on the id's row. The probe now asks
 the device identity first and falls back to the id, matching the documented
 precedence.
+
+## 2026-12-24 — a rule the schema states and no writer enforces
+
+The header comment on `product_bundles.currency` says "must match component
+currencies". Nothing implemented it: both bundle write doors validated the
+bundle's price and the items' quantities and let a USD-priced bundle hold an IDR
+component. That saves cleanly and then either fails at checkout on a currency
+mismatch or, when the bundle price overrides the components, charges one number
+in the wrong unit while deducting components priced in another.
+
+The check reads each component's currency inside the writer's transaction, on
+both doors, and leaves an unknown SKU to the existing FK mapping so that error is
+not replaced by a currency one. Two `LIMIT 1` families were also cleared on the
+way here — `is_primary` and the global stock threshold are both protected by
+partial unique indexes, so their arbitrary-row reads are not arbitrary.

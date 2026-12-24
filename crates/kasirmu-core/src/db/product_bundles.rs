@@ -9,7 +9,7 @@ next: none | perf: batched load
 //! A bundle is a single SKU that contains multiple sub-items. All
 //! multi-row writes use transactions for atomicity.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::error::CoreError;
 use crate::product_bundle::{BundleItem, BundleWithItems, ProductBundle};
@@ -51,6 +51,50 @@ fn validate_bundle_price(bundle: &ProductBundle) -> Result<(), CoreError> {
                 bundle.bundle_price_minor.unwrap_or_default()
             ),
         });
+    }
+    Ok(())
+}
+
+/// Refuse a bundle that mixes currencies.
+///
+/// BUNDLE-MIXED-CURRENCY-01: the schema states the rule at
+/// `20260813_init.sql:394` — "Currency (must match component currencies)" — and
+/// nothing enforced it. A bundle priced in USD with an IDR component saved
+/// cleanly, then failed at checkout (line currency vs sale currency) or, where
+/// the bundle price overrides the components, charged one number in the wrong
+/// unit while deducting components priced in another.
+///
+/// The component's own currency is the authority, read here inside the writer's
+/// transaction so the check and the item INSERTs see one snapshot. An unknown
+/// SKU is left to `map_sku_constraint`, which already answers with
+/// `NotFound { entity: "product", id: sku }`; this check must not take that
+/// error away from it.
+fn validate_bundle_currencies(
+    tx: &rusqlite::Transaction<'_>,
+    bundle: &ProductBundle,
+    items: &[BundleItem],
+) -> Result<(), CoreError> {
+    for item in items {
+        let component: Option<String> = tx
+            .query_row(
+                "SELECT currency FROM products WHERE sku = ?1",
+                params![item.sku],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(component) = component else {
+            continue;
+        };
+        if component != bundle.currency {
+            return Err(CoreError::Validation {
+                field: "currency",
+                message: format!(
+                    "bundle {} is priced in {}, but component {} is priced in {}; \
+                     a bundle must hold one currency",
+                    bundle.bundle_sku, bundle.currency, item.sku, component
+                ),
+            });
+        }
     }
     Ok(())
 }
@@ -243,6 +287,7 @@ impl Store<'_> {
     ) -> Result<BundleWithItems, CoreError> {
         validate_bundle_price(bundle)?;
         let tx = self.conn.unchecked_transaction()?;
+        validate_bundle_currencies(&tx, bundle, items)?;
 
         insert_bundle_row(&tx, bundle)?;
 
@@ -263,6 +308,7 @@ impl Store<'_> {
     ) -> Result<BundleWithItems, CoreError> {
         validate_bundle_price(bundle)?;
         let tx = self.conn.unchecked_transaction()?;
+        validate_bundle_currencies(&tx, bundle, items)?;
 
         // MSL-48: the same typed mapping as the create path — renaming a bundle
         // onto a SKU that is not a product would otherwise leak a raw FK error.

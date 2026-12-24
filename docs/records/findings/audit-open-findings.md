@@ -12630,6 +12630,32 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — a rule the schema states and no writer enforces
+
+- **`BUNDLE-MIXED-CURRENCY-01` — FIXED.** `20260813_init.sql:394` states the
+  rule in the column comment — "Currency (must match component currencies)" —
+  and nothing in Rust enforced it. `create_bundle`/`update_bundle` validated the
+  bundle's own price and each item's quantity, never the currencies, so a
+  USD-priced bundle with an IDR component saved cleanly. Consequence: the
+  checkout refuses the bundle's line later (line currency vs sale currency), or,
+  where `bundle_price_minor` overrides the components, charges the bundle's
+  number in the wrong unit while deducting components priced in another one.
+  **Reproduced:** `a_bundle_refuses_a_component_priced_in_another_currency`
+  pre-fix returns the created `BundleWithItems`; the fix refuses with a
+  `Validation` on `currency` naming the offending SKU. The check runs inside the
+  writer's transaction so it sees the same snapshot as the item INSERTs, on both
+  doors, and deliberately leaves an unknown SKU to `map_sku_constraint`, which
+  already answers `NotFound { entity: "product" }`.
+- **Refuted this round, with the reason:** the `is_primary = 1 LIMIT 1` family
+  is safe — `20260906_rename_store_to_location.sql:23` adds a partial
+  `UNIQUE … WHERE is_primary = 1`; the `stock_thresholds … location_id IS NULL
+  LIMIT 1` probes are safe — `20260813_init.sql:1295` adds
+  `idx_stock_thresholds_global` as a partial unique index on
+  `(product_id) WHERE location_id IS NULL` (the first attempt at a duplicate-row
+  Red was stopped by that index, which is the answer, not a failure);
+  `regional.rs:879` and the alert-dedup probe are EXISTS-shaped, so any matched
+  row answers the same question; `loyalty.rs` guards duplicate redemptions
+  before the `LIMIT 1` read.
 ## 2026-12-24 — an existence probe with two matching arms
 
 - **`TERMINAL-LOOKUP-AMBIGUOUS-OR-01` — FIXED.**

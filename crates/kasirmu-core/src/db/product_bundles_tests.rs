@@ -626,3 +626,43 @@ fn a_bundle_price_cannot_be_negative() {
         .create_bundle(&inherited, &inherited_items)
         .expect("an absent override is not a negative price");
 }
+
+#[test]
+fn a_bundle_refuses_a_component_priced_in_another_currency() {
+    // BUNDLE-MIXED-CURRENCY-01: `20260813_init.sql:394` states the rule —
+    // "Currency (must match component currencies)" — and nothing enforced it.
+    // A bundle priced in USD with an IDR component saves cleanly, then the
+    // checkout refuses the line later (line currency vs sale currency) or, where
+    // the bundle price overrides the components, charges the bundle's number in
+    // the wrong unit while deducting components priced in another one.
+    let store_db = migrations::fresh_db();
+    let store = fresh_store(&store_db);
+    store_db
+        .execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('p-idr', 'ITEM-IDR', 'Item IDR', 15000, 'IDR', 'now', 'now'),
+                    ('p-b-mixed', 'B-Mixed', 'Mixed Bundle', 0, 'USD', 'now', 'now')",
+        )
+        .unwrap();
+
+    let bundle = ProductBundle {
+        bundle_sku: "B-Mixed".into(),
+        currency: "USD".into(),
+        ..make_bundle("Mixed")
+    };
+    let items = vec![make_item(&bundle.id, "ITEM-IDR", 1)];
+
+    let err = store
+        .create_bundle(&bundle, &items)
+        .expect_err("a USD bundle must not accept an IDR component");
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "currency");
+            assert!(
+                message.contains("ITEM-IDR"),
+                "the message must name the offending component: {message}"
+            );
+        }
+        other => panic!("expected a Validation on `currency`, got {other:?}"),
+    }
+}
