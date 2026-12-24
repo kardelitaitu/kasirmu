@@ -14087,3 +14087,17 @@ phase-2 write-failure path re-queues without loss.
 - **Proof:** `stripe_authorize_reports_the_authorized_amount_before_capture`; reverting to
   `amount_received.unwrap_or(amount)` fails `left: 0, right: 5000`. A second pin keeps the
   non-zero capture figure.
+
+## `SQUARE-PENDING-REFUND-IS-SUCCESS-01`
+
+- **Found:** 2026-12-24, payment audit (subagent). **Status:** FIXED (`2c8b4ded6`).
+- **Defect:** the refund mapping reported `success: true, phase: Confirmed` for
+  `COMPLETED`, `APPROVED` AND `PENDING`. Square refunds start PENDING and may end FAILED,
+  so a refund the gateway could still refuse was booked as returned money with no
+  reconciliation path; `square_tests.rs` pinned only COMPLETED, leaving the PENDING arm
+  untested.
+- **Fix:** mapping extracted to `refund_result`; only `COMPLETED`/`APPROVED` are success,
+  anything else is `Issued` with the raw status in `message` so a caller can poll.
+- **Proof:** `a_pending_square_refund_is_not_reported_as_success` and
+  `a_completed_or_approved_square_refund_is_success`; re-adding `"PENDING"` to the success
+  set fails with `a pending refund is not money returned`.

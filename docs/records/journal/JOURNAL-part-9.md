@@ -10222,3 +10222,13 @@ the distinction: zero falls back to the authorized amount, non-zero is the captu
 The mutation that matters is against the ORIGINAL expression, not against my fallback — my
 first attempt neutralised the new code and proved nothing, because the fallback path equals
 the old behaviour when the field is absent. Reverting to `unwrap_or` is what fails (0 vs 5000).
+
+## 199 — a refund the gateway had not yet returned was booked as returned
+
+Square's refund response has three states the driver treated as one: COMPLETED, APPROVED and
+PENDING. The last is the one that can still become FAILED. The mapping is now a function of
+its own (`refund_result`) with the success set spelled out, and PENDING is `Issued` with the
+status carried in `message` — the caller polls, the ledger does not guess.
+
+The refactor is what made the test possible: the old inline `||` inside `refund()` could not
+be reached without an HTTP mock, which is why the PENDING arm had never been pinned.
