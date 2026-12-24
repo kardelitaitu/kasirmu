@@ -293,6 +293,37 @@ describe('RetailPosScreen — ADR #36/#37/#38', () => {
     expect(await within(dialog).findByText(/restocking/i)).toBeInTheDocument();
   });
 
+  it('preserves the stored cost when a manager edits an unrelated field (cost input is seeded)', async () => {
+    // ADR #36 D7: the Cost input is only rendered for holders of
+    // products:edit_cost, and EditProductModal seeds `costMinor` from the
+    // product in an effect (EditProductModal.tsx:151-165). A manager who renames
+    // a product without touching the Cost field must send back the STORED cost
+    // (1000 in the shared fixture), never the `useState(0)` default — otherwise
+    // an unrelated edit would zero the product's cost.
+    const productsApi = vi.mocked(await import('@/api/products'));
+    productsApi.updateProductScoped.mockReset();
+    productsApi.updateProductScoped.mockResolvedValue({ sku: 'SKU-001' });
+    productsApi.adjustStockScoped.mockResolvedValue(100);
+
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByRole('button', { name: /edit indomie goreng/i }));
+    const dialog = await screen.findByRole('dialog', { name: /edit product/i });
+
+    // Rename only — never touch the Cost input.
+    const nameInput = within(dialog).getByLabelText(/product name/i);
+    await userEvent.clear(nameInput);
+    await userEvent.type(nameInput, 'Indomie Goreng Spesial');
+    const costInput = within(dialog).getByLabelText(/cost/i) as HTMLInputElement;
+    expect(costInput.value).toBe('1000');
+    await userEvent.click(within(dialog).getByRole('button', { name: /save changes/i }));
+
+    await waitFor(() => expect(productsApi.updateProductScoped).toHaveBeenCalled());
+    const updateArgs = productsApi.updateProductScoped.mock.calls[0]![1];
+    expect(updateArgs.costMinor).toBe(1000);
+  });
+
   it('saving the edit modal persists via updateProductScoped with cost (ADR #36 D5)', async () => {
     const productsApi = vi.mocked(await import('@/api/products'));
     productsApi.updateProductScoped.mockResolvedValue({ sku: 'SKU-001' });
