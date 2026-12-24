@@ -121,9 +121,19 @@ test.describe('Segmented tabs geometry', () => {
     await page.waitForTimeout(300);
     const m = await measureControl(page, '.stock-transfers-filters');
 
-    // Six segments at their natural width, not a full-width bar: the control
-    // keeps sizing itself to its content wherever there is room for it.
-    expect(m.boxWidth).toBeLessThan(m.containerWidth - 100);
+    // Seven status segments (the `received_partial` split landed after this case
+    // was written) at their natural width, not a full-width bar: the control
+    // sizes itself to its content wherever there is room. Measured 2026-12-25 at
+    // 1366: container 1090, box 1011.9, track 1007.9 — the old form asserted
+    // `box < container - 100`, which held at six segments and reads a HUGGING
+    // control as stretched at seven. Grade the property instead: the box hugs
+    // the track to within its halo, and the box is narrower than the container.
+    // A strip stretched to `width: 100%` fails the first check by ~78px here.
+    expect(
+      Math.abs(m.boxWidth - m.segmentsWidth),
+      'the outer box hugs the track rather than stretching',
+    ).toBeLessThan(8);
+    expect(m.boxWidth, 'and stays inside the container').toBeLessThan(m.containerWidth);
   });
 
   test('the warehouse mode tabs stay inside their container at tablet widths', async ({ page }) => {
