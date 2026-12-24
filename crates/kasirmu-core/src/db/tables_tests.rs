@@ -662,6 +662,82 @@ fn a_future_stamp_applies_every_time_even_within_one_millisecond() {
     }
 }
 
+/// The stamps come from three producers in three SHAPES (millis + `Z`, nanos + `+00:00`,
+/// whole seconds), and a lexicographic comparison agrees with time only within one shape.
+/// This pins the mixed-precision case: a whole-second stored row must not swallow a later
+/// sub-second transition in the SAME second.
+///
+/// MEASURED as RED before the parse-based comparison: `"...06:00:00.500000000+00:00"` sorts
+/// BEFORE `"...06:00:00Z"` as text (`'.' < 'Z'`), so the guard answered `None`.
+#[test]
+fn a_whole_second_stored_stamp_does_not_swallow_a_later_sub_second_transition() {
+    let conn = fresh();
+    let s = store(&conn);
+    let _ = s.create_table(&dummy_table("t1")).unwrap();
+    conn.execute(
+        "UPDATE tables SET updated_at = '2026-12-24T06:00:00Z' WHERE id = 't1'",
+        [],
+    )
+    .unwrap();
+    let mut remote = dummy_table("t1");
+    remote.status = "occupied".into();
+    remote.updated_at = "2026-12-24T06:00:00.500000000+00:00".into();
+    let applied = s
+        .apply_remote_table_status(&remote, "2026-12-24T06:00:00.500000000+00:00")
+        .unwrap();
+    assert!(
+        applied.is_some(),
+        "a transition 500 ms into the stored second must apply"
+    );
+    assert_eq!(s.get_table("t1").unwrap().unwrap().status, "occupied");
+}
+
+/// The offset shape: `13:00:00+07:00` is the same instant as `06:00:00Z`, and it sorts
+/// AFTER `06:00:01Z` as text. As an instant it is EARLIER, so the transition must be
+/// refused -- a stale peer clock in a non-Z offset must not roll a newer local row back.
+#[test]
+fn a_stale_stamp_in_a_non_utc_offset_does_not_roll_the_row_back() {
+    let conn = fresh();
+    let s = store(&conn);
+    let _ = s.create_table(&dummy_table("t1")).unwrap();
+    conn.execute(
+        "UPDATE tables SET updated_at = '2026-12-24T06:00:01Z' WHERE id = 't1'",
+        [],
+    )
+    .unwrap();
+    let mut remote = dummy_table("t1");
+    remote.status = "occupied".into();
+    remote.updated_at = "2026-12-24T13:00:00+07:00".into();
+    let applied = s
+        .apply_remote_table_status(&remote, "2026-12-24T13:00:00+07:00")
+        .unwrap();
+    assert!(
+        applied.is_none(),
+        "13:00+07:00 is 06:00Z, one second BEFORE the stored row"
+    );
+    assert_eq!(s.get_table("t1").unwrap().unwrap().status, "available");
+}
+
+/// A snapshot row is compared the same way: the discovered-tables path must not adopt an
+/// older row just because its text sorts later.
+#[test]
+fn apply_discovered_tables_compares_instants_not_text() {
+    let conn = fresh();
+    let s = store(&conn);
+    let _ = s.create_table(&dummy_table("t1")).unwrap();
+    conn.execute(
+        "UPDATE tables SET updated_at = '2026-12-24T06:00:01Z' WHERE id = 't1'",
+        [],
+    )
+    .unwrap();
+    let mut stale = dummy_table("t1");
+    stale.name = "Stale by text".into();
+    stale.updated_at = "2026-12-24T13:00:00+07:00".into();
+    let applied = s.apply_discovered_tables(&[stale]).unwrap();
+    assert_eq!(applied, 0, "the snapshot is one second older than the row");
+    assert_eq!(s.get_table("t1").unwrap().unwrap().name, "Table t1");
+}
+
 #[test]
 fn apply_remote_table_status_ignores_a_stale_or_replayed_transition() {
     let conn = fresh();

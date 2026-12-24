@@ -482,7 +482,7 @@ impl Store<'_> {
                     applied += 1;
                 }
                 Some(local) => {
-                    if !stamped || snapshot_updated <= local.updated_at {
+                    if !stamped || !Self::remote_is_newer(&snapshot_updated, &local.updated_at) {
                         continue;
                     }
                     conn.execute(
@@ -518,11 +518,15 @@ impl Store<'_> {
     ///
     /// The floor plan is replicated over the LAN, not through the cloud, so a
     /// terminal is the only writer of its own table rows. `occurred_at` is the
-    /// remote transition timestamp (ISO-8601, millisecond precision — the shape
-    /// every writer in this crate stamps into `updated_at`). The transition is
-    /// applied only when it is strictly newer than the local `updated_at`, so a
-    /// replayed or delayed LAN line cannot roll the floor plan backwards;
-    /// `Ok(None)` means "nothing to apply". A table this terminal has never seen
+    /// remote transition timestamp as an ISO-8601 string, and its SHAPE is not
+    /// uniform: this crate's own writers stamp milliseconds + `Z`, the tablet shell
+    /// stamps nanoseconds + `+00:00` (`to_rfc3339()`), and a row this method applied
+    /// keeps whatever the peer sent. The comparison therefore parses both instants
+    /// ([`Self::remote_is_newer`]); text order would refuse a later sub-second
+    /// transition against a whole-second row and accept an earlier `+07:00` one.
+    /// The transition is applied only when it is strictly newer than the local
+    /// `updated_at`, so a replayed or delayed LAN line cannot roll the floor plan
+    /// backwards; `Ok(None)` means "nothing to apply". A table this terminal has never seen
     /// is also `Ok(None)`: creation travels with discovery, not with a status
     /// line.
     ///
@@ -587,6 +591,27 @@ impl Store<'_> {
         }
     }
 
+    /// Whether `incoming` is strictly NEWER than `stored`, comparing instants rather
+    /// than text.
+    ///
+    /// The stamps are RFC-3339 strings written by three producers in three shapes: this
+    /// crate writes milliseconds + `Z` (`to_rfc3339_opts(Millis, true)`), the tablet shell
+    /// writes NANOSECONDS + `+00:00` (`to_rfc3339()`), and rows written before either
+    /// carry whole seconds. Lexicographic order agrees with time only WITHIN one shape:
+    /// `...:39.500+00:00` sorts after `...:39Z` as text yet is EARLIER than `...:39.900Z`,
+    /// and any `+07:00` stamp sorts after every `Z` stamp in the same hour. Parsing both
+    /// sides is the only comparison that survives a mixed table; values that do not parse
+    /// keep the string rule, which is the only rule they admit.
+    fn remote_is_newer(incoming: &str, stored: &str) -> bool {
+        match (
+            chrono::DateTime::parse_from_rfc3339(incoming),
+            chrono::DateTime::parse_from_rfc3339(stored),
+        ) {
+            (Ok(incoming), Ok(stored)) => incoming > stored,
+            _ => incoming > stored,
+        }
+    }
+
     /// The freshness check plus its UPDATE and read-back, on a connection OR a
     /// caller-owned transaction (`Transaction` derefs to `Connection`).
     fn apply_remote_table_status_on(
@@ -604,7 +629,7 @@ impl Store<'_> {
             return Ok(None);
         };
         let occurred_at = Self::bounded_remote_timestamp_at(occurred_at, &local.updated_at);
-        if occurred_at.as_str() <= local.updated_at.as_str() {
+        if !Self::remote_is_newer(&occurred_at, &local.updated_at) {
             return Ok(None);
         }
         let rows = conn.execute(
