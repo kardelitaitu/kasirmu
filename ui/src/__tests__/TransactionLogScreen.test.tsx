@@ -487,3 +487,29 @@ describe('TransactionLogScreen date range follows the store calendar', () => {
   });
 });
 
+
+describe('TransactionLogScreen stamps follow the store calendar', () => {
+  it('dates a movement by the store day, not the machine running the till', async () => {
+    // INVENTORY-STAMPS-DEVICE-ZONE-01: the row cell was `new Date(tx.created_at)
+    // .toLocaleString(numLocale)` — the DEVICE zone, even though the screen already
+    // held a storeTz (the round-95 date-window repair) and calls formatStoreTimestamp
+    // nowhere. A UTC store on this +07:00 host reads the movement one day late.
+    mockStoreTz.tz = '+00:00';
+    mockListTransactions.mockResolvedValue([
+      tx({ id: 'tx-stamp', staff_id: 'stamp-staff', created_at: '2026-07-07T17:30:00.000Z' }),
+    ]);
+    mockListLocations.mockResolvedValue([loc()]);
+    mockGetTransaction.mockResolvedValue({ lines: [] });
+
+    await renderPage();
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('stamp-staff');
+    });
+
+    const row = Array.from(document.querySelectorAll('tbody tr')).find(
+      (r) => (r.textContent ?? '').includes('stamp-staff'),
+    );
+    expect(row?.textContent).not.toContain('7/8/2026');
+    expect(row?.textContent).toContain('7/7/2026');
+  });
+});

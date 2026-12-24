@@ -6,6 +6,7 @@ import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { transactionTypeLabel } from './transactionTypeLabel';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import { storeDayOf } from '@/features/sales/eodReportRows';
 import {
   listInventoryTransactions,
@@ -254,7 +255,7 @@ export default function TransactionLogScreen() {
                     aria-expanded={isExpanded}
                     aria-label={l10n.getString(
                       isExpanded ? 'inv-log-row-collapse-aria' : 'inv-log-row-expand-aria',
-                      { date: new Date(tx.created_at).toLocaleString(numLocale) },
+                      { date: formatStoreTimestamp(tx.created_at, storeTz, numLocale) },
                     )}
                     onClick={() => handleRowClick(tx.id)}
                     onKeyDown={(e) => {
@@ -264,7 +265,7 @@ export default function TransactionLogScreen() {
                       }
                     }}
                   >
-                    <td>{new Date(tx.created_at).toLocaleString(numLocale)}</td>
+                    <td>{formatStoreTimestamp(tx.created_at, storeTz, numLocale)}</td>
                     <td>
                       <span className={`badge badge-${tx.type}`}>
                         {transactionTypeLabel(l10n, tx.type)}
