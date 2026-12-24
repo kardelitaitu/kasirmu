@@ -16,6 +16,23 @@
 
 ---
 
+## `PAYMENT-IDEMPOTENCY-CROSS-SALE-01` — CLOSED round 218
+
+`Store::create_payments` deduplicated a split on its `idempotency_key` alone:
+`SELECT id FROM payments WHERE idempotency_key = ?1`, then it returned that row as
+this call's payment. Reusing one key on a DIFFERENT sale therefore returned the
+other sale's payment — the caller was told sale B was paid, and the row it got back
+named sale A with sale A's amount. A duplicate on the SAME sale is the intended
+retry path (pinned by the existing dedup test); only the cross-sale case is a lie.
+
+Fix: after the lookup, a payment whose `sale_id` differs is refused with
+`Validation { field: "idempotency_key" }`, naming both sales. The retry-on-same-sale
+path is unchanged.
+
+Pin: `an_idempotency_key_from_another_sale_is_refused` (B has no payments
+afterwards; A's single row is untouched). Mutation: dropping the check returns A's
+row for B and the pin fails.
+
 ## `KDS-READY-FAILURE-UNLOGGED-01` — CLOSED round 214
 
 The same shape as `KDS-LINE-BUMP-FAILURE-UNLOGGED-01`, two arms below it: the
