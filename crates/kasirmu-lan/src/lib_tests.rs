@@ -1565,3 +1565,25 @@ async fn an_over_long_plain_line_is_refused_rather_than_buffered() {
     );
     let _ = writer.await;
 }
+
+/// The accept loop hands out one slot per peer and never more than the cap.
+/// Before this bound a host could open sockets, never speak, and grow the task
+/// table without limit.
+#[tokio::test]
+async fn the_accept_loop_hands_out_no_more_slots_than_the_cap() {
+    let slots = crate::PeerSlots::new(2);
+    let first = slots.try_hold().expect("first peer fits");
+    let second = slots.try_hold().expect("second peer fits");
+    assert!(
+        slots.try_hold().is_none(),
+        "a third peer must be refused while two are held"
+    );
+
+    // A peer that goes away frees exactly its own slot.
+    drop(first);
+    assert!(
+        slots.try_hold().is_some(),
+        "a released slot must be reusable"
+    );
+    drop(second);
+}
