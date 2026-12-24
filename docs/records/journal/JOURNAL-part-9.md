@@ -14124,3 +14124,15 @@ the fix reached the worktree as snapshot `chore(verify): snapshot the segmented-
 **Numbers:** first run 590 passed / 2 failed, both the same case in desktop and tablet; after the
 repair 590 passed / 0 failed / 48 skipped. The failing measurement in CI terms: expected `< 990`,
 received `1011.890625`.
+
+## 2026-12-25 — job: the third and fourth copies of a device-zone date
+
+**Problem:** Rounds 95/96/97 and 114 fixed device-zone stamps one surface at a time -- sales history, void queue, open bills, shift rows, the EOD sheet, the refund dialog, the three receipt builders. Each fix searched for the call shape it already knew, so a surface that BUILT ITS OWN receipt payload (the stock-shortfall retry in PaymentModal) and a surface that was a SEPARATE COPY of an already-fixed dialog (RetailModals, the retail twin of ShiftModals) both survived. Measured at 2026-07-07T17:30Z with a UTC store on this +07:00 host: the shortfall receipt printed Jul 8, 2026, the retail close-shift Opened row printed 7/8/2026, 12:30:00 AM, and a kasbon row dated 7 July read 7/8/2026.
+
+**Solution:** exported paperDateLine from completedSale.ts so the fourth receipt site can share the one store-calendar formatter, and gave RetailModals useStoreTimezone plus formatStoreTimestamp for both of its stamps. Both files' cases pin a 17:30Z instant, so the host zone (+07:00 here) disagrees with the store day and the regression cannot pass vacuously on this machine -- and both files are now replayed under five host zones by check-tz-invariance.py.
+
+**Commits:** 24f0fff97 fix(sales) 'print the shortfall receipt on the store day'; e8395b713 fix(retail) 'date the retail modals on the store clock'.
+
+**Test counts:** PaymentModalSaleFlow 82; RetailModals 18; six neighbour suites 242; timezone harness 29 files x 5 zones = 862 passed each; typecheck clean apart from two foreign-WIP files; eslint clean; verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** six direct device-zone stamps remain in the inventory lane (StockCountDetail.tsx:289, ShiftBar.tsx:327, StockCountHistory.tsx:182, TransactionLogScreen.tsx:257 and :267, StockCountsScreen.tsx:150) and TransactionLogScreen already holds a storeTz it does not use at those two sites; the inventory screens' cases must pin instants the same way or they will be vacuous. The retail close-shift panel still shows no expected-cash figure. Deliberate non-fixes: RetailPosScreen.tsx:1874 is the till's live WALL CLOCK (the current date, not a stored event) and RestaurantReceiptsScreen.tsx:935 is a test-print SAMPLE date.
