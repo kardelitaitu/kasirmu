@@ -1020,7 +1020,7 @@ pub async fn import_data(
                     // or revive one the operator had disabled. The CLI twin
                     // has always left the column alone:
                     // `kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched`
-                    // (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1131`)
+                    // (`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1573`)
                     // pins the same policy for this repo.
                     tx.execute(
                         "UPDATE users SET username = ?1, display_name = ?2, role_id = ?3, updated_at = ?4 WHERE id = ?5",
