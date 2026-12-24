@@ -189,7 +189,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                     && let Ok(db) = conn.lock()
                                 {
                                     let store = kasirmu_core::db::Store::new(&db);
-                                    match store.try_apply_remote_kds_status(&ready.kds_order_id, "ready") {
+                                    match store
+                                        .try_apply_remote_kds_status(&ready.kds_order_id, "ready")
+                                    {
                                         // A refusal is the forward-only machine doing its job on a late
                                         // or replayed event; only a real failure is worth a log.
                                         Ok(_) => {}
