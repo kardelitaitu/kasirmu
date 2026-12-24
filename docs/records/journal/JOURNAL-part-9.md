@@ -9786,3 +9786,30 @@ Also measured this round: the scoped-token half of the API write finding is alre
 closed — `read_gate_middleware`'s not-in-map arm answers 403 for any non-GET, so only
 legacy `permissions: None` tokens can still write without a permission. That is the
 ruling, and the register now says so instead of implying a larger hole.
+
+### 2026-12-24 — round 141: every step green, no single run green, and a second sweep
+
+Three runs cover the 246 steps because the tree would not hold still:
+`1-152` PASS then 153 red; `154-218` PASS then 219 red; `220-246` PASS (exit 0). Each red was real
+and each is now fixed:
+
+* step 153 `comment-citations` — `platform/sync/src/daemon_tests.rs:1858` cited the migration arms at
+  `transport.rs:355/:428/:512`; after the transport split the arms are `:455` (push), `:525` (pull),
+  `:609` (snapshot) and `parse_server_migrated` is `:660-:675` (`…`).
+* step 219 `cite-lines` — `docs/operations/agent-gates.md:2966` cited
+  `audit-open-findings.md:537`, a register entry that moved to `:680`. The register only grows, so
+  that coordinate can never stay graded; it now carries `dead-ref: ok:` with the reason, which is
+  what the flag is for.
+* earlier in the round: step 108 core-size (+4 production lines from `baa71c920`, a TEST-side fix that
+  touched `db/sales_crud.rs` +6 and `db/sales_lifecycle.rs` +4) — FOURTH raise today, recorded in the
+  baseline as a signal rather than a fact; step 153's predecessor (`lib_tests.rs:1020` citing
+  `kasirmu-local-api/src/lib.rs:488`, now `:515`); and eight more `dev_mock` rows pruned after the
+  dev-mock lane answered `restore_prepare`/`restore_status`/the product-image trio.
+
+SECOND SWEEP INCIDENT (same shape as the first, so it is a pattern, not bad luck): the one-line fix
+in `crates/kasirmu-api/src/lib_tests.rs` became `6d437fdb6` with `1 file changed, 46 insertions(+),
+1 deletion(-)` — the lane's new `a_status_flip_to_voided_is_refused_with_the_audited_path_named`
+rode along. A `git status --porcelain -- <path>` that returns empty is not proof the file is at HEAD:
+it was issued while the editor had the file saved-but-dirty in a way the index had not yet seen.
+The guard that works is the diff size, and I applied it on the NEXT three commits (2 lines, 3 lines,
+2 lines — all correct) but not on the one that mattered.
