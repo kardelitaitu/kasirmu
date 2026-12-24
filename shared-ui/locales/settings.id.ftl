@@ -1013,6 +1013,10 @@ settings-credit-error-load = Gagal memuat pengaturan kredit.
 settings-credit-error-save = Gagal menyimpan pengaturan kredit.
 settings-credit-error-limit = Masukkan nominal batas yang valid.
 settings-credit-error-reminder = Masukkan interval pengingat yang valid.
+# CREDIT-CEILING-UNKNOWN-CURRENCY-01
+settings-credit-limit-currency = Diisi dalam { $currency }
+settings-credit-currency-unknown = Mata uang toko tidak dapat dibaca, jadi batas kredit tidak dapat diisi.
+settings-credit-error-currency = Mata uang toko tidak dapat dibaca. Muat ulang sebelum mengatur batas kredit.
 
 # ── Diagnostik (hasil ketersediaan fitur) ──
 settings-diagnostics-title = Diagnostik

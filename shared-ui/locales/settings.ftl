@@ -1055,6 +1055,12 @@ settings-credit-error-load = Could not load credit settings.
 settings-credit-error-save = Could not save credit settings.
 settings-credit-error-limit = Enter a valid limit amount.
 settings-credit-error-reminder = Enter a valid reminder interval.
+# CREDIT-CEILING-UNKNOWN-CURRENCY-01: the ceiling is typed in MAJOR units, so
+# the field names the currency it converts with, and withholds itself when that
+# currency could not be read.
+settings-credit-limit-currency = Entered in { $currency }
+settings-credit-currency-unknown = The store's currency could not be read, so no ceiling can be entered.
+settings-credit-error-currency = The store's currency could not be read. Reload before setting a ceiling.
 
 # ── Diagnostics (feature-availability verdicts) ──
 settings-diagnostics-title = Diagnostics
