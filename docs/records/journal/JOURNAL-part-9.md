@@ -11159,3 +11159,23 @@ verify-scoped-reads clean for desktop.
 **Remaining risks / follow-ups:** the class now has two more instances fixed but still no
 detector — a walker over `+= … .minor_units` feeding a single-code render would have
 caught both. `formatMinor` in the vendor screen still formats in the host locale.
+
+## Round 164 — ADR-73: the split-sale marker, proposed so the ruling costs one reading (2026-12-24)
+
+**Goal.** `MOBILE-SPLIT-TENDER-MARKER-01` has sat open because it needs a product ruling, not a
+repair. Turn it into a one-page decision memo with the measured evidence, the options, and the
+invariant, so the owner can rule without code archaeology.
+
+**Delivered.** `docs/decisions/2026-12-24-adr73-split-sale-payment-method.md` (PROPOSED — nothing
+implemented under freeze) + its row in `docs/decisions/README.md` (67 hand-table rows, 0 unlisted).
+
+**Content.** D1: `sales.payment_method` is a MARKER (`split`) whenever `payment_splits` is non-empty;
+D2: the splits are the per-rail truth; D3: validation accepts the marker only IFF splits exist and
+validates every split's rail; D4: a parity pin books one split sale through both doors. Options:
+A (marker + decomposition — recommended), B (dominant rail — rejected, the header stops being
+decomposable), C (new `payment_kind` column — rejected under freeze by "no schema migrations"). Names
+the two measured defects the current divergence causes: the reporting bucket depends on which shell
+booked the sale, and the desktop marker can be refused by `refuse_unoffered_tender` on a store that
+configures a rail surface while the tablet completes the same sale.
+
+**Gates.** `check-adr-status.py` 0 drift / 0 unlisted; `check-dead-refs.py` 0 unresolved; `check-nav-paths.py` clean.
