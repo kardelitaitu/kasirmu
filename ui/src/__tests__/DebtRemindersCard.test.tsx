@@ -482,6 +482,40 @@ describe('DebtRemindersCard', () => {
     expect(screen.queryByText('All credit & bills are up to date.')).toBeNull();
     expect(screen.getByText('All customer credit is up to date.')).toBeTruthy();
   });
+
+  it('does not offer a door to a screen the tablet withdraws', async () => {
+    // The vendor-bills ROUTE still mounts VendorBillsScreen, and on a tablet that
+    // component renders VendorBillsTabletNotice instead of the screen. This panel kept
+    // an unconditional "View Vendor Bills" button, so the tablet advertised a
+    // destination that answers "Vendor bills need the desktop" -- the same class as a
+    // control whose command is unregistered, one step further out: the affordance now
+    // leads to a refusal rather than failing on click.
+    shell.tablet = true;
+    mockListReceivablesScoped.mockResolvedValue([]);
+    mockListPayablesScoped.mockResolvedValue([]);
+
+    renderCard();
+
+    await waitFor(() => {
+      expect(screen.getByText('Debt & Credit Reminders')).toBeTruthy();
+    });
+    expect(screen.queryByText('View Vendor Bills')).toBeNull();
+    // The customer-receivables screen is NOT withdrawn on the tablet, so its door stays --
+    // this case cannot pass by the card having dropped its action row.
+    expect(screen.getByText('View Customers')).toBeTruthy();
+  });
+
+  it('keeps the vendor-bills door on the desktop, where the screen opens', async () => {
+    mockListReceivablesScoped.mockResolvedValue([]);
+    mockListPayablesScoped.mockResolvedValue([]);
+
+    renderCard();
+
+    await waitFor(() => {
+      expect(screen.getByText('Debt & Credit Reminders')).toBeTruthy();
+    });
+    expect(screen.getByText('View Vendor Bills')).toBeTruthy();
+  });
 });
 
 describe('DebtRemindersCard outstanding totals', () => {
