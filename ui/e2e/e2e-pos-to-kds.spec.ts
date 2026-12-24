@@ -78,7 +78,7 @@ test.describe('Critical Path: POS -> KDS', () => {
     await selectWorkspace(page, WORKSPACES.RESTAURANT_POS);
 
     // One item, then settle with a quick tender. The amount MUST be chosen:
-    // `useTenderMath.ts:157` refuses Complete until tendered >= total, so settling
+    // `useTenderMath.ts:229` refuses Complete until tendered >= total, so settling
     // with an empty tender leaves the button disabled and the sale unrecorded.
     await page.locator('.restaurant-grid-item').first().waitFor({ timeout: TIMEOUT });
     await page.locator('.restaurant-grid-item').first().click();

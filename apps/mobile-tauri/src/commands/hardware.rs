@@ -283,8 +283,8 @@ pub async fn print_receipt_scoped(
 /// Print sales receipt resolved from a session token. ADR #7.
 ///
 /// ADR #49 — NOT delegated, on the same ground as `print_receipt_scoped`: the bridge's
-/// `run_print_receipt_inner` (`crates/kasirmu-bridge/src/hardware.rs:309`) is this body plus
-/// the `get_status()` / `has_fault()` rejection at `:321-333`. Everything after that
+/// `run_print_receipt_inner` (`crates/kasirmu-bridge/src/hardware.rs:498`) is this body plus
+/// the `get_status()` / `has_fault()` rejection at `:533-534`. Everything after that
 /// block matches — same `format_sales_receipt`, same `line_count = receipt.items.len()
 /// + 6`, same `print_raw` — so the added refusal is the only obstacle.
 ///
