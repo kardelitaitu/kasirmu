@@ -13,6 +13,7 @@
 import type { MockHandler } from '../core/mockDispatcher';
 import { getMockTier, getMockTierCaps } from '../core/mockTier';
 import pkg from '../../../package.json';
+import { getMockStores } from './locationState';
 
 function unwrapArgs<T extends Record<string, unknown> = Record<string, unknown>>(args: unknown): T {
   return ((args as Record<string, unknown>)?.['args'] ?? args ?? {}) as T;
@@ -447,6 +448,109 @@ const MOCK_PRESET_FEATURE_KEYS: Record<string, readonly string[]> = {
   ],
   custom: [],
 };
+// ── Local REST API (loopback) settings controls ───────────────────────────
+interface MockLocalApiState {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  baseUrl: string | null;
+  storeId: string;
+}
+
+const DEFAULT_LOCAL_API_PORT = 3099;
+
+function localApiBaseUrl(port: number): string {
+  return `http://127.0.0.1:${port}/api/v1`;
+}
+
+function primaryStoreId(): string {
+  return getMockStores().find((s) => s.is_primary)?.id ?? getMockStores()[0]?.id ?? 'store-1';
+}
+
+const localApiState: MockLocalApiState = {
+  enabled: false,
+  running: false,
+  port: DEFAULT_LOCAL_API_PORT,
+  baseUrl: null,
+  storeId: 'store-1',
+};
+
+function snapshotLocalApi(): MockLocalApiState {
+  return {
+    enabled: localApiState.enabled,
+    running: localApiState.running,
+    port: localApiState.port,
+    baseUrl: localApiState.running ? localApiBaseUrl(localApiState.port) : null,
+    storeId: localApiState.storeId,
+  };
+}
+
+function startLocalApi(): void {
+  localApiState.running = true;
+  localApiState.baseUrl = localApiBaseUrl(localApiState.port);
+}
+
+function stopLocalApi(): void {
+  localApiState.running = false;
+  localApiState.baseUrl = null;
+}
+
+const localApiHandlers: Record<string, MockHandler> = {
+  'local_api_status_scoped': () => snapshotLocalApi(),
+  'local_api_set_enabled_scoped': (payload) => {
+    const raw = (payload ?? {}) as { enabled?: boolean; args?: { enabled?: boolean } };
+    const enabled = Boolean((raw.args ?? raw).enabled);
+    if (enabled) {
+      localApiState.enabled = true;
+      if (!localApiState.running) startLocalApi();
+    } else {
+      localApiState.enabled = false;
+      stopLocalApi();
+    }
+    return snapshotLocalApi();
+  },
+  'local_api_set_port_scoped': (payload) => {
+    const raw = (payload ?? {}) as { port?: unknown; args?: { port?: unknown } };
+    const port = Number((raw.args ?? raw).port);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      // Same message as commands/local_api.rs run_set_port.
+      throw new Error('port must be between 1024 and 65535');
+    }
+    localApiState.port = port;
+    if (localApiState.running) {
+      // Restart on the new port when running.
+      localApiState.baseUrl = localApiBaseUrl(port);
+    }
+    return snapshotLocalApi();
+  },
+  'local_api_set_store_scoped': (payload) => {
+    const raw = (payload ?? {}) as { storeId?: unknown; args?: { storeId?: unknown } };
+    const storeId = String((raw.args ?? raw).storeId ?? '').trim();
+    if (storeId === '') {
+      localApiState.storeId = primaryStoreId();
+    } else if (!getMockStores().some((s) => s.id === storeId)) {
+      throw new Error(`unknown store: ${storeId}`);
+    } else {
+      localApiState.storeId = storeId;
+    }
+    return snapshotLocalApi();
+  },
+  'local_api_rotate_secret_scoped': () => snapshotLocalApi(),
+  'local_api_mint_token_scoped': (payload) => {
+    const raw = (payload ?? {}) as { label?: string; expiryHours?: number; args?: { label?: string; expiryHours?: number } };
+    const input = raw.args ?? raw;
+    const hours = typeof input.expiryHours === 'number' && input.expiryHours > 0 ? input.expiryHours : 24;
+    return {
+      // A browser mock holds no signing secret; the token is an opaque placeholder
+      // with the shape the panel renders (token / expires_at / token_id).
+      token: `mock-local-api-token-${Date.now()}`,
+      expires_at: new Date(Date.now() + hours * 3600_000).toISOString(),
+      token_id: `local-token-${Date.now()}`,
+      label: input.label ?? '',
+    };
+  },
+};
+
 export const systemHandlers: Record<string, MockHandler> = {
 
   // Local-IP banner for the boot/setup screen — moved verbatim from
@@ -1055,6 +1159,18 @@ export const systemHandlers: Record<string, MockHandler> = {
     { name: 'Square', configured: false, online: false },
     { name: 'QRIS (Midtrans)', configured: false, online: false },
   ],
+
+  // DEV-MOCK-LOCAL-API-NULL-01 (round 13). Settings → Local API calls six
+  // `local_api_*_scoped` commands (ui/src/api/localApi.ts). The mock had none of
+  // them (no unscoped base exists either, so the alias rule could not mirror
+  // one): every call warned "Unhandled command" and resolved null, so the panel
+  // rendered "stopped" forever and every toggle/port/store/rotate/mint landed
+  // in its catch. Mirror the Rust door's lifecycle (commands/local_api.rs):
+  // camelCase status (LocalApiStatus), snake_case token (TokenResponse), default
+  // port 3099, port range 1024..=65535, and an unknown store rejected exactly as
+  // `store_exists` rejects it. State is module-scoped so the preview survives a
+  // remount for the page's lifetime.
+  ...localApiHandlers,
 };
 
 export { MOCK_ROLE_PERMISSIONS, mockHandlerPayload };
