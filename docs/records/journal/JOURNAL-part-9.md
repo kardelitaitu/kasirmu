@@ -9087,3 +9087,34 @@ agreeing with SUM(stock_movements.delta)" — a vacuous claim about a population
 of zero. The empty path now counts movement-history pairs; with none it says
 there is nothing to compare, and with some it names how many pairs it checked.
 Two pins in `stock_variance_tests.rs`; CLI lib 267 passed; clippy clean.
+
+### 2026-12-24 — the ratchet, the receipt and a matrix that cannot stay green in a moving tree
+
+Round 135-136 result, measured rather than asserted. The whole workspace nextest suite is GREEN:
+**11 434 tests run, 11 433 passed, 1 failed → fixed → 11 434 passed, 7 skipped** after two stale
+count pins were repaired (`38c7c4f96`, `84a40235d`; the overflow variant and the pilot queue, both
+recorded above). The skip-arm census was raised 108 → 109 with the new arm attributed
+(`68462cd33`). Steps 154→246 of `scripts/check.sh` ran green end to end (`all checks passed (291s)`),
+and 219→246 green separately.
+
+What would not hold still is the core-size ratchet, and its behaviour is the record here: it went
+red three times inside two hours and every raise was individually correct — 42321 → 42795 (+474,
+currency- and audit-row sweeps), → 42827 (+32, report paging and terminal identity), → 42873 (+46,
+bundle currency refusals and the locations create door). At ~3 commits per 5 minutes, a ceiling that
+is by rule equal to its measurement ages before a matrix run can reach step 108. Three raises are
+recorded with their attribution and with that signal written into the baseline description; the
+alternative — headroom — the file forbids, and pausing the metric is an owner decision, so it is
+not taken unilaterally.
+
+The last gate that is actually red is step 116 (UI suite), on a FOREIGN dirty file: another lane
+is mid-edit in `ui/src/__tests__/hooks/useTabLeases.test.ts` and it currently fails 3 of its 8
+cases. It is untracked-in-the-index-shaped work (dirty, uncommitted), so it is theirs to finish —
+the same rule that kept me out of the refactor's three untracked test files earlier, whose 21
+clippy errors I did clear once they stayed quiet (`workspaces_lifecycle_tests.rs`,
+`sales_tax_tests.rs`, `kds_lines_tests.rs`), because a crate that cannot pass clippy blocks every
+later step for everyone.
+
+Test repairs this round were all the same species, worth naming once: a pin that hardcodes a
+count, a line or a variant that other writers move. The rehearsal's `4`, the pilot's `100`, the
+census's `108`, the doors' line numbers, the test citing `customers.rs:228`. When the pin encodes
+someone else's code, the pin is what should change.
