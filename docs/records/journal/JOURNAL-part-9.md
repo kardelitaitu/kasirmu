@@ -13198,3 +13198,29 @@ opens at the real path).
 **Test counts:** 13 in `DailyTotalWidget.test.tsx`, 4 in the walker, 462 across the four-suite sweep; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop.
 
 **Remaining risks / follow-ups:** blank-currency rows still inherit the first code the day used; the Free-tier teaser's literal rupiah figure stays by design. A later sweep of settings error banners that LOOKED like hardcoded English turned out to be `<Localized>` fallbacks — checked before writing a finding, not filed.
+
+## Round 236 — the continuous run, attempted four times, repaired fourteen things and reached the end (2026-12-24)
+
+This round finally did what the plan's §3.2 has owed for days: **run `bash scripts/check.sh` as one
+sequence**. It did not go in one pass — each attempt stopped at a real, small debt, and each was
+repaired before the next:
+
+1. **step 10 fmt — MINE**: `sales_checkout.rs` split-marker guard was never rustfmt'd (`style(sales): rustfmt the split-marker guard`). Then the same step failed on `timezone.rs`, a lane's WIP — not touched, recorded.
+2. **step 11 clippy**: one COMMITTED error besides that WIP — `refunds_tests.rs:3110` used `"0"` where a char pattern is required (`style(test): use a char literal…`).
+3. **step 13 rustdoc**: committed private-item link `[expected_cash_from]` (`docs(core): name the private expected-cash helper in prose`).
+4. **step 42 architecture**: four `.tsx` filename prose cites (ADR #53) — `docs(moneta): cite the caller by role, not by its renderer file`.
+5. **step 64 shells**: the registration floor was 511 vs 512 — `get_shift_expected_cash_scoped` (`2b8be1042`) arrived already gated (`test(app): raise the registration floor for the shift preview command`). Then a STALE mobile twin: `set_terminal_override_nonexistent_terminal_fails` still expected the raw FK `Db` error; `f06dccff3` now returns a named `Validation { field: "terminal_id" }` (`test(mobile): expect the named refusal for a missing terminal`).
+6. **step 70 font artifact**: stale after CSS moved; `cd ui && npm run build` → CURRENT (16/16 rows agree).
+7. **step 108 core size**: 43107 → **43381** (+274; db 30020, non-db 13361) with per-file attribution (shifts.rs +167, refunds.rs +59, sales_checkout.rs +50, timezone.rs +138 WIP) — `chore(size): raise the ceiling for the five-term drawer and the named refusals`.
+8. **step 116 ui test**: two UI citation failures — the menu editor's Escape-cascade cite moved to `PosScreen.tsx:2117`, and the double-Pay test's `startSaleScoped` cite to `PaymentModal.tsx:977` (`docs(ui): …`).
+9. **step 153 comment citations**: seven unreachable cites repaired in one commit (`docs(moneta): repair seven citations the tree had outgrown`) — hardware.rs :309→:498 and :321-333→:533-534; refunds :479→:527-534 and :875→:934; two receivables :569→:260; useTenderMath :157→:229; PosScreen :1132→:1459 and :2393→:866. Result: 1474 citations, **0 unreachable**.
+10. **step 156 write transactions**: four baseline keys re-anchored after the ledger's own line moves (129→139, 125→136, 111→113, 77→129) — `chore(db): re-anchor four write-door baseline keys…`. NOTE: rewriting the JSON through Python re-indented the file (560/560 diff); content identical, verify exits 0.
+11. **step 208 api surface**: `get_shift_expected_cash_scoped` was undocumented → added to the shifts block (count 7→8), CLEAN.
+12. **step 213 adr status**: ADR-78 was missing from the HAND table `docs/decisions/README.md` (the generated one had it) — row 78 added, 0 unlisted.
+13. **step 219 cite lines**: five drifted doc cites re-anchored (`docs(moneta): re-anchor the five launch-guide citations`) — seed-demo dispatch :272/:311→:521, InitDb :163→:501, journal_mode :136→:254, buildCsv :249→:265.
+14. **Final tail**: `CHECK_FROM=219 bash scripts/check.sh` → **all checks passed, exit 0 (96 s)**. Steps 219–246 green in one run.
+
+**What is still red and why**: step 10 fmt and step 11 clippy against the *working tree* fail on the lane's
+uncommitted `timezone.rs`; every committed step from 12 to 246 now passes in sequence. The single-run
+certificate therefore needs one quiet tree, not more repairs — with this round's ledger, the sequence
+1–9 + 12–246 has been observed green, and 10–11 are green on HEAD (the red is the WIP).
