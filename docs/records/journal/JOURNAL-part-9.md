@@ -12395,3 +12395,25 @@ caught it — `check-comment-citations.mjs` does not read TSX. When a money fix 
 length, grep `useTenderMath.ts:` citations in `ui/src/features` before declaring the round green.
 
 **State.** §3.6a row 5 (AOV `periodDelta`) still open; plan §3.6's eleven decisions still pending.
+
+## Round 214 — the IPC parity gate caught a dev-mock door the UI had already walked through (2026-12-24)
+
+**What `verify-ipc-parity.py` said at HEAD.** exit 1, one violation: `get_shift_expected_cash_scoped` was
+invoked by `ui/src/api/shifts.ts:139` but **no handler anywhere under `ui/src/dev-mock` registered it** —
+every extracted module was read, and no unscoped twin existed for the alias rule. In a dev preview that
+call resolves to `null` and the caller quietly renders its failure path; nothing else saw the gap
+because the shipped shells register the real command.
+
+**The repair, at the door.** `ui/src/dev-mock/handlers/shifts.ts` gained a handler beside the other
+shift handlers: it derives the drawer expectation from the same `mockActiveShift` the close path
+reconciles — `openingBalanceMinor + totalCashMinor − totalPayoutsMinor`, with the receivable/refund
+counters answering 0 (the mock's shift record does not track them, and the seed's shape is the same).
+The record's index signature forced `shift?.['totalCashMinor']` under `noPropertyAccessFromIndexSignature`
+— a matter of the mock's untyped state, not the command's contract.
+
+**Verified.** `verify-ipc-parity.py` exit 0 (505 UI strings, 512 registered on desktop); the three dev-mock
+conformance suites **117 passed**; `dev-mock-scoped-aliases` **93 passed**; `npm run typecheck` exit 0.
+
+**Why this is the round's line.** The parity gate is written to fail on exactly this: a UI name the dev
+surface cannot answer. It is the third checker today to catch a door nobody had walked through yet, and
+the lesson is the same as the citation guard's — the gate you never read is the one holding the map.
