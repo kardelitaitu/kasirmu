@@ -591,12 +591,17 @@ async fn kds_lan_live_reconnect_snapshot_serves_seeded_queue_cache() {
         .active_queue
         .expect("want_queue must receive the snapshot");
     assert_eq!(queue.generated_at, "2026-09-13T09:00:00Z");
+    // LAN-RECONNECT-SNAPSHOT-IGNORES-SCOPE-01 (fixed e0ef0fab0): the snapshot is
+    // filtered to what the peer may see. This peer declared only `grill`, so the
+    // fry/expo ticket must be ABSENT — serving both tickets here was the defect
+    // this test used to pin.
     let ids: Vec<String> = queue.tickets.iter().map(|t| t.order.id.clone()).collect();
-    assert_eq!(ids, vec!["snap-1".to_string(), "snap-2".to_string()]);
     assert_eq!(
-        queue.tickets[1].stations,
-        vec!["fry".to_string(), "expo".to_string()]
+        ids,
+        vec!["snap-1".to_string()],
+        "a grill-scoped peer must not receive the fry/expo ticket"
     );
+    assert_eq!(queue.tickets[0].stations, vec!["grill".to_string()]);
 
     // Non-opting (legacy) peer on the same live server: byte-identical
     // payload even with a provider configured and the cache seeded.

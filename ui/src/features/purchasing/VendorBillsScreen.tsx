@@ -28,7 +28,48 @@ function formatMinor(minor: number, currency: string): string {
   });
 }
 
+/**
+ * Route-level withdrawal for the tablet shell.
+ *
+ * Payables is a desktop-only command module: `apps/mobile-tauri` registers none of
+ * its five names (the tablet section of `scripts/ipc-parity-allowlist.json` lists
+ * `create_payable_scoped`, `list_payables_scoped`, `record_payable_payment_scoped`,
+ * `write_off_payable_scoped` and `get_ap_aging_report_scoped`), yet this screen is
+ * registered on every shell (`features/index.ts` <- `main.mobile.tsx`) with no gate.
+ * On a tablet a cold start therefore showed all-zero debt stats over an empty table
+ * (the list read is skipped below), and the header's "+ Add Vendor Bill" form
+ * accepted a bill and reported "Vendor bill recorded successfully" while the IPC
+ * behind it was skipped by `if (!isTabletShell())` -- a write the operator watched
+ * succeed and that never existed. The payment and write-off handlers carry the same
+ * skipped-call-then-success shape; they were unreachable only because the list above
+ * them never loads.
+ *
+ * Deliberately hook-free and rendered before the content mounts, the same shape as
+ * `TopologyTabletNotice` (TopologyScreen.tsx:65): not one payables call can fire,
+ * because the component that owns them never runs.
+ */
+function VendorBillsTabletNotice() {
+  return (
+    <section className="vendor-bills-tablet-unavailable" data-testid="vendor-bills-tablet-unavailable">
+      <h1 className="vendor-bills-tablet-unavailable__title">
+        <Localized id="vendor-bills-tablet-unavailable-title">Vendor bills need the desktop</Localized>
+      </h1>
+      <p className="vendor-bills-tablet-unavailable__body">
+        <Localized id="vendor-bills-tablet-unavailable-body">
+          Supplier debt is recorded and settled on the desktop app. This tablet does not carry the
+          payables commands, so no bill can be created or paid here.
+        </Localized>
+      </p>
+    </section>
+  );
+}
+
 export default function VendorBillsScreen() {
+  if (isTabletShell()) return <VendorBillsTabletNotice />;
+  return <VendorBillsScreenContent />;
+}
+
+function VendorBillsScreenContent() {
   const { l10n } = useLocalization();
   const l10nRef = useRef(l10n);
   l10nRef.current = l10n;

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
@@ -1012,3 +1012,83 @@ describe('hourly breakdown currency (HOURLY-EXPORT-MIXED-CURRENCY-01)', () => {
     expect(groups[1]?.peak).toBe(450000);
   });
 });
+
+// ── The report's own day (REP-03) ─────────────────────────────────────
+//
+// The EOD report speaks about one calendar day, and it said three different things
+// about WHICH day: the on-screen header and the printed sheet formatted
+// `lastRefresh` in the DEVICE's zone, the CSV's "Date" row and its filename took the
+// UTC day, and the cash-reconciliation section in the same CSV was already anchored
+// to the STORE's day (closedShiftsOnStoreDay). A `+07:00` store exporting at 01:00
+// local got a file named for the previous day whose drawer totals belonged to the
+// current one; a tablet set to UTC did the same on screen and on paper.
+describe('EodReportScreen report day (store anchor)', () => {
+  beforeEach(() => {
+    mockEodReportScoped.mockReset();
+    mockListShifts.mockReset();
+    mockPrintReceipt.mockReset();
+    mockDownloadCsv.mockReset();
+    mockGetPrimaryLocationScoped.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('stamps the CSV date row and filename with the STORE day, not the UTC day', async () => {
+    // 2026-12-24T18:00Z is 01:00 on the 25th for a +07:00 store.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-24T18:00:00Z'));
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: '+07:00' });
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([]);
+    renderScreen();
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await screen.findByText('Export CSV');
+    await user.click(screen.getByText('Export CSV'));
+
+    await waitFor(() => expect(mockDownloadCsv).toHaveBeenCalledTimes(1));
+    const [csv, filename] = mockDownloadCsv.mock.calls[0] as [string, string];
+    const dateRow = csv.split('\n').find((line) => line.startsWith('Date,'));
+    expect(dateRow).toBe('Date,2026-12-25');
+    expect(filename).toBe('end-of-day-2026-12-25.csv');
+    // The drawer section of the same file was already store-anchored; the date above
+    // it now agrees with it instead of naming the previous day.
+    expect(csv).not.toContain('2026-12-24');
+  });
+
+  it('shows the STORE day in the header when the device is not on that day', async () => {
+    // 2026-12-25T02:00Z is 21:00 on the 24th for a -05:00 store.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-25T02:00:00Z'));
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: '-05:00' });
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([]);
+    renderScreen();
+
+    await waitFor(() => {
+      expect(screen.getByText('Thursday, December 24, 2026')).toBeTruthy();
+    });
+  });
+
+  it('prints the STORE day, not the device day', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-25T02:00:00Z'));
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: '-05:00' });
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([]);
+    mockPrintReceipt.mockResolvedValue(undefined);
+    renderScreen();
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const printBtn = await screen.findByText('Print');
+    await user.click(printBtn);
+
+    await waitFor(() => expect(mockPrintReceipt).toHaveBeenCalledTimes(1));
+    const [, payload] = mockPrintReceipt.mock.calls[0] as [string, { body: string }];
+    expect(payload.body).toContain('Thursday, December 24, 2026');
+    // The device running this test is in +07:00, where that instant is the 25th.
+    expect(payload.body).not.toContain('December 25');
+  });
+});
+

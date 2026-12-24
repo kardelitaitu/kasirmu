@@ -365,10 +365,14 @@ impl StripePaymentProcessor {
     /// Extract success status and amount from an intent response.
     fn intent_result(intent: &PaymentIntentResponse) -> Result<(bool, Money), PaymentError> {
         let success = intent.status == "succeeded" || intent.status == "requires_capture";
-        let amount = Self::to_money(
-            intent.amount_received.unwrap_or(intent.amount),
-            &intent.currency,
-        )?;
+        // PAY-STRIPE-ZERO: a manual-capture intent reports `amount_received: 0`
+        // until it is captured, and `Some(0)` is distinguishable from absent —
+        // `unwrap_or` therefore preferred that 0 and `authorize` returned
+        // `amount_charged = 0` for a real authorization. Zero means "nothing
+        // captured yet", not "nothing authorized": fall back to the authorized
+        // amount in that case, and keep the received amount once it is non-zero.
+        let received = intent.amount_received.filter(|v| *v > 0);
+        let amount = Self::to_money(received.unwrap_or(intent.amount), &intent.currency)?;
         Ok((success, amount))
     }
 }

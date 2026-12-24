@@ -355,12 +355,12 @@ const KNOWN_GAPS: Record<string, string[]> = {
     'listWarehouseProductsAtLocation', 'productsClearImageScoped',
     'productsListImagesScoped', 'productsSetImageScoped', 'updateCategoryScoped',
   ],
-  // 10 names, of which four are pure helpers, not IPC calls.
+  // 9 names, of which four are pure helpers, not IPC calls. `setDefaultCurrencyScoped`
+  // left the list on 2026-12-24 when the factory gained a real mock for it.
   '@/api/currency <- createRetailCurrencyApiMock': [
     'convertMinorUnits', 'createExchangeRateScoped', 'deleteExchangeRateScoped',
     'exchangeRateToDecimal', 'formatExchangeRate', 'getCurrencyInfo',
-    'getLatestExchangeRateScoped', 'reciprocalMillionths', 'setDefaultCurrency',
-    'setDefaultCurrencyScoped',
+    'getLatestExchangeRateScoped', 'reciprocalMillionths', 
   ],
   // 2 names -- both of them the scoped customer lookups the POS cart depends on.
   '@/api/customers <- createRetailCustomersApiMock': [

@@ -1,4 +1,5 @@
 use super::*;
+use crate::processor::PaymentProcessor as _;
 
 fn test_key() -> String {
     "MID-server_test_key_123456".to_string()
@@ -259,4 +260,154 @@ fn qris_base64_encoding() {
     let encoded = base64_standard("test:key");
     assert!(!encoded.is_empty());
     assert!(!encoded.contains('\n'));
+}
+
+#[tokio::test]
+async fn a_non_idr_charge_is_refused_before_any_request() {
+    // The endpoint is unreachable on purpose: if the currency guard were absent the
+    // call would fail as a Network error, so the variant proves the guard ran first.
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", "http://127.0.0.1:1/", true);
+    let request = PaymentRequest {
+        amount: Money {
+            minor_units: 5_000,
+            currency: "USD".parse::<Currency>().unwrap(),
+        },
+        reference: None,
+        description: None,
+        idempotency_key: Some("qr-currency-guard".to_string()),
+    };
+    let err = processor
+        .authorize(&request)
+        .await
+        .expect_err("a USD charge must be refused, not sent as 5,000 rupiah");
+    assert!(
+        matches!(err, PaymentError::Unsupported(_)),
+        "expected the currency refusal, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("IDR"),
+        "the refusal must name the supported currency: {err}"
+    );
+}
+
+#[test]
+fn a_status_body_that_reports_an_error_is_not_treated_as_pending() {
+    let error_body = TransactionStatusResponse {
+        transaction_id: String::new(),
+        order_id: String::new(),
+        gross_amount: String::new(),
+        transaction_status: String::new(),
+        status_code: "404".to_string(),
+        status_message: "Transaction doesn't exist.".to_string(),
+        currency: String::new(),
+        payment_type: String::new(),
+    };
+    let verdict = QrisPaymentProcessor::body_status_error(&error_body)
+        .expect("a 404 body must fail the poll, not look pending");
+    assert!(
+        verdict.to_string().contains("404"),
+        "the error must carry the gateway code: {verdict}"
+    );
+
+    let ok_body = TransactionStatusResponse {
+        transaction_id: String::new(),
+        order_id: String::new(),
+        gross_amount: String::new(),
+        transaction_status: "pending".to_string(),
+        status_code: "200".to_string(),
+        status_message: String::new(),
+        currency: String::new(),
+        payment_type: String::new(),
+    };
+    assert!(
+        QrisPaymentProcessor::body_status_error(&ok_body).is_none(),
+        "a 200 body is not an error"
+    );
+}
+
+/// A tiny HTTP server for the duplicate-charge path: `/charge` answers 406 (the
+/// gateway already has this order id) and `/…/status` answers whichever body the
+/// test passes.
+fn spawn_gateway(status_response: &'static str) -> std::net::SocketAddr {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    std::thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf);
+            let request = String::from_utf8_lossy(&buf).to_string();
+            let (code, body) = if request.contains("/charge") {
+                (
+                    "406 Not Acceptable",
+                    r#"{"status_code":"406","status_message":"duplicate","transaction_status":"duplicate"}"#,
+                )
+            } else {
+                ("200 OK", status_response)
+            };
+            let response = format!(
+                "HTTP/1.1 {code}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes());
+            let _ = socket.flush();
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn a_retried_charge_resolves_the_landed_transaction() {
+    // The first charge landed at the gateway but the reply was lost; the caller
+    // retries with the same idempotency key and gets 406 duplicate. Failing here
+    // tells the cashier nothing — the money may have moved — so the driver must
+    // resolve the order and report its real state.
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"Success","transaction_id":"tx-1","order_id":"QRIS-duplicate","transaction_status":"settlement","gross_amount":"50000.00","payment_type":"qris"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let request = PaymentRequest {
+        amount: Money {
+            minor_units: 50_000,
+            currency: Currency(*b"IDR"),
+        },
+        reference: None,
+        description: None,
+        idempotency_key: Some("qr-retry-duplicate".to_string()),
+    };
+    let result = processor
+        .authorize(&request)
+        .await
+        .expect("a duplicate charge must resolve, not fail");
+    assert!(result.success, "the landed transaction settled");
+    assert_eq!(result.phase, PaymentPhase::Confirmed);
+    assert_eq!(result.transaction_id.as_deref(), Some("tx-1"));
+}
+
+#[tokio::test]
+async fn an_unresolvable_duplicate_reports_the_duplicate() {
+    // The status query itself fails: the driver must report the duplicate rather
+    // than inventing a settled transaction.
+    let addr = spawn_gateway(r#"{"status_code":"500","status_message":"boom"}"#);
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let request = PaymentRequest {
+        amount: Money {
+            minor_units: 50_000,
+            currency: Currency(*b"IDR"),
+        },
+        reference: None,
+        description: None,
+        idempotency_key: Some("qr-retry-duplicate-2".to_string()),
+    };
+    let err = processor
+        .authorize(&request)
+        .await
+        .expect_err("an unresolvable duplicate must still be an error");
+    assert!(matches!(err, PaymentError::Duplicate(_)), "got {err:?}");
 }

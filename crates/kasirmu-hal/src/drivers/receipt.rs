@@ -64,7 +64,7 @@ impl PaperWidth {
 // ── Decimal separator ────────────────────────────────────
 
 /// How fractional amounts are displayed on receipts.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecimalSeparator {
     /// Period separator: `12.50`
     Dot,
@@ -352,6 +352,29 @@ pub struct SalesReceipt {
 /// zero-padding — is delegated to `foundation::format_minor`, which
 /// renders the signed decimal with a `.` separator and the currency's
 /// canonical exponent (e.g. `"15.50"`, `"-0.012"`, or `"4450000"` for
+/// Round a major-unit digit string up by one, carrying through nines.
+///
+/// Used when a receipt prints without a decimal separator and the hidden fraction
+/// is at least half a unit: the digit string is incremented rather than truncating
+/// the amount downward.
+fn increment_decimal_string(major: &str) -> String {
+    let mut digits: Vec<u8> = major.bytes().collect();
+    let mut index = digits.len();
+    while index > 0 {
+        index -= 1;
+        if digits[index] == b'9' {
+            digits[index] = b'0';
+        } else {
+            digits[index] += 1;
+            return String::from_utf8(digits).unwrap_or_default();
+        }
+    }
+    let mut out = String::with_capacity(digits.len() + 1);
+    out.push('1');
+    out.push_str(&String::from_utf8(digits).unwrap_or_default());
+    out
+}
+
 /// exp-0 IDR). This wrapper only applies the receipt-specific display
 /// config: the currency prefix and the decimal separator style.
 fn format_money(m: &Money, config: &ReceiptConfig) -> String {
@@ -381,10 +404,36 @@ fn format_money(m: &Money, config: &ReceiptConfig) -> String {
         None => major.to_owned(),
     };
 
+    // No separator: the fraction is hidden, so print the NEAREST whole amount.
+    //
+    // Truncating it (`"12"` for USD 12.99) made every printed line read low while the
+    // printed total was truncated by the same rule, so the lines stopped summing to
+    // the total — a receipt whose arithmetic does not check out
+    // (`RECEIPT-NO-SEPARATOR-TRUNCATES-EACH-FIELD-01`).
+    if config.decimal_separator == DecimalSeparator::None
+        && let Some(fr) = frac
+    {
+        // Truncating the fraction printed USD 12.99 as "12" on every line and the
+        // total by the same rule, so the visible lines stopped summing to the
+        // visible total (`RECEIPT-NO-SEPARATOR-TRUNCATES-EACH-FIELD-01`). Round
+        // half-up instead: the nearest whole amount is the honest one.
+        let round_up = fr.as_bytes().first().is_some_and(|d| *d >= b'5');
+        let rounded = if round_up {
+            increment_decimal_string(&major)
+        } else {
+            major.clone()
+        };
+        let digits = match config.grouping.separator() {
+            Some(sep) => group_thousands(&rounded, sep),
+            None => rounded,
+        };
+        return format!("{sign}{prefix}{digits}");
+    }
+
     match (config.decimal_separator, frac) {
         (DecimalSeparator::Comma, Some(fr)) => format!("{sign}{prefix}{major},{fr}"),
         (DecimalSeparator::Dot, Some(fr)) => format!("{sign}{prefix}{major}.{fr}"),
-        // `None` separator, or an exp-0 currency with nothing after the dot.
+        // An exp-0 currency with nothing after the dot.
         (_, _) => format!("{sign}{prefix}{major}"),
     }
 }
@@ -444,6 +493,24 @@ struct ReceiptBuilder {
     width: usize,
 }
 
+/// Write user-supplied text, dropping control characters.
+///
+/// Every ESC/POS command this module emits starts with `0x1B` or `0x1D`, and those
+/// bytes are legal inside a UTF-8 string a caller hands in — a product named
+/// `Tea\x1d\x56\x00` used to be copied verbatim (`RECEIPT-USER-TEXT-INJECTS-
+/// ESC/POS-01`), i.e. a name in the catalogue could cut the paper, open the
+/// cash drawer or switch the alignment mid-receipt. Commands reach the buffer
+/// through their own `extend_from_slice` calls, never through here, so filtering
+/// control characters cannot break formatting.
+fn write_text(buf: &mut Vec<u8>, s: &str) {
+    for c in s.chars() {
+        if !c.is_control() {
+            let mut tmp = [0u8; 4];
+            buf.extend_from_slice(c.encode_utf8(&mut tmp).as_bytes());
+        }
+    }
+}
+
 impl ReceiptBuilder {
     fn new(width: usize) -> Self {
         Self {
@@ -463,13 +530,13 @@ impl ReceiptBuilder {
     }
 
     fn text(&mut self, s: &str) {
-        self.buf.extend_from_slice(s.as_bytes());
+        write_text(&mut self.buf, s);
         self.buf.extend_from_slice(escpos::LF);
     }
 
     fn center(&mut self, s: &str) {
         self.buf.extend_from_slice(escpos::ALIGN_CENTER);
-        self.buf.extend_from_slice(s.as_bytes());
+        write_text(&mut self.buf, s);
         self.buf.extend_from_slice(escpos::LF);
         self.left();
     }

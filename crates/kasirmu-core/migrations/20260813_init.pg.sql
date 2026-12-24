@@ -3938,4 +3938,29 @@ BEGIN
     END LOOP;
 END $$;
 
+-- ── Stale RLS policy reconciliation (convergence for existing databases) ─
+-- The curated list above is the ONLY set this revision defines. A policy is
+-- DDL that outlives the table's removal from RLS_TABLES: an earlier revision
+-- emitted `tenant_isolation` on a table that a later revision moved to
+-- RLS_EXEMPT, and the CREATE POLICY above cannot delete it. A long-lived
+-- database therefore keeps a policy the generated schema no longer defines,
+-- and the boot posture check counts the surplus as a policy-set mismatch
+-- (measured in production 2026-12-24: 36 live policies against 31 expected,
+-- which refused startup even after the FORCE cutover had run).
+--
+-- Same convergence rule as the obsolete-index section: this schema drops what
+-- it no longer defines, so `live policy set == generated policy set` holds on
+-- every database, not only on a freshly created one. Scoped to RLS_EXEMPT on
+-- purpose -- a table outside both lists is not this block's decision to make.
+DO $$
+DECLARE
+    t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['document_number_sequences', 'fiscal_schemes', 'image_refs', 'legal_entities', 'local_payment_methods', 'media_assets', 'media_thumbnails', 'memo_revisions', 'over_quota_markers', 'payable_payments', 'payables', 'payment_gateways', 'payment_settlements', 'provisioning', 'receipt_formats', 'receivable_payments', 'receivables', 'terminals', 'topology_revisions', 'user_location_access']
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
+        EXECUTE format('ALTER TABLE %I DISABLE ROW LEVEL SECURITY', t);
+    END LOOP;
+END $$;
+
 

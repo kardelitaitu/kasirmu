@@ -140,7 +140,7 @@ pub struct PiutangCollectionRow {
 pub const VOIDED_ITEMS_SQL: &str = "SELECT COALESCE(sl.product_name, p.name, sl.sku) AS name, SUM(sl.qty) AS qty
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
-             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
+             LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku AND p2.tenant_id = s.tenant_id), (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
              WHERE s.status = 'voided' AND DATE(s.created_at, ?4) BETWEEN ?1 AND ?2
              GROUP BY sl.sku, COALESCE(sl.product_name, p.name, sl.sku)
              ORDER BY qty DESC

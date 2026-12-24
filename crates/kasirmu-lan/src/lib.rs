@@ -139,7 +139,7 @@ use std::sync::Arc;
 use foundation::contracts::{EventHandler, HandlerType, ModuleResult};
 use kasirmu_core::events::{CourseFired, SaleCompleted};
 use serde::Deserialize;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 
@@ -237,6 +237,34 @@ const HEARTBEAT_INTERVAL_SECS: u64 = 5;
 const PSK_HANDSHAKE_TIMEOUT_SECS: u64 = 5;
 
 // ── LanEventForwarder ────────────────────────────────────────────────
+
+/// How many peer connections one LAN server will hold open at once.
+///
+/// Without a bound the accept loop spawned a task per connection, so any host on
+/// the LAN could pin the POS process's memory and task table by opening sockets
+/// and never writing a hello. The cap is generous next to a restaurant's terminal
+/// count and small enough that the worst case is survivable.
+pub(crate) const MAX_CONCURRENT_PEERS: usize = 64;
+
+/// The connection slots a LAN server hands out, one per live peer.
+///
+/// A slot is released when the peer task ends (the permit is owned by that task),
+/// so a crashed or disconnected peer never leaks capacity.
+pub(crate) struct PeerSlots(std::sync::Arc<tokio::sync::Semaphore>);
+
+impl PeerSlots {
+    /// Create `max` slots behind a shared handle.
+    pub(crate) fn new(max: usize) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self(std::sync::Arc::new(tokio::sync::Semaphore::new(max))))
+    }
+
+    /// Take one slot without waiting; `None` means the server is at capacity.
+    pub(crate) fn try_hold(
+        self: &std::sync::Arc<Self>,
+    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.0.clone().try_acquire_owned().ok()
+    }
+}
 
 /// A lightweight TCP event forwarder that broadcasts domain events to
 /// LAN peers (KDS tablets, secondary displays, etc.).
@@ -412,11 +440,23 @@ impl LanEventForwarder {
         let lease_provider = self.lease_provider.clone();
         let uplink = self.uplink_handler.clone();
 
+        let slots = PeerSlots::new(MAX_CONCURRENT_PEERS);
         loop {
             match listener.accept().await {
                 Ok((stream, peer_addr)) => {
                     let addr = peer_addr.to_string();
                     tracing::debug!(peer = %addr, "LAN peer connected");
+
+                    // A host that keeps sockets open without speaking must not be
+                    // able to grow the task table without bound.
+                    let Some(slot) = slots.try_hold() else {
+                        tracing::warn!(
+                            peer = %addr,
+                            limit = MAX_CONCURRENT_PEERS,
+                            "LAN peer refused — connection limit reached"
+                        );
+                        continue;
+                    };
 
                     // Replay-buffer draining happens inside `handle_peer`
                     // once the hello/discover line has revealed the
@@ -431,18 +471,23 @@ impl LanEventForwarder {
                     let table_provider_clone = table_provider.clone();
                     let lease_provider_clone = lease_provider.clone();
                     let uplink_clone = uplink.clone();
-                    tokio::spawn(handle_peer(
-                        stream,
-                        addr,
-                        rx,
-                        buffer,
-                        psk_clone,
-                        discovery,
-                        kds_queue_clone,
-                        table_provider_clone,
-                        lease_provider_clone,
-                        uplink_clone,
-                    ));
+                    tokio::spawn(async move {
+                        // Released when the peer task ends.
+                        let _slot = slot;
+                        handle_peer(
+                            stream,
+                            addr,
+                            rx,
+                            buffer,
+                            psk_clone,
+                            discovery,
+                            kds_queue_clone,
+                            table_provider_clone,
+                            lease_provider_clone,
+                            uplink_clone,
+                        )
+                        .await;
+                    });
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "LAN accept failed");

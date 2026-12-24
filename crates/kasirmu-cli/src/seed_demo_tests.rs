@@ -253,6 +253,58 @@ fn seed_restaurant_finishes_with_schema_valid_tenders() {
     assert_seed_finishes_and_tenders_balance(seed_restaurant);
 }
 
+/* ── CLI-SEED-SALE-SUBTOTAL-ZERO-01: the demo sales INSERT left
+ *    `subtotal_minor` at its column DEFAULT 0 while the lines it just wrote
+ *    summed to `total_minor`. `kasir sale list --format json` and `sale get`
+ *    reported `"subtotal": 0` against a real total, and the desktop Sales
+ *    History showed "Subtotal: 0" for every seeded sale. */
+
+fn assert_seeded_sales_carry_their_subtotal(seed: fn(&Connection, u32) -> Result<()>) {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("seed-subtotal.db");
+    let mut conn = Connection::open(&path).expect("open seeded db");
+    kasirmu_core::migrations::run(&mut conn).expect("migrate");
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .expect("relax fks during bulk seed");
+
+    seed(&conn, 1).expect("the demo seeder must be able to finish a one-day slice");
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT s.id, s.total_minor, s.subtotal_minor,
+                    COALESCE(SUM(l.line_minor), 0)
+             FROM sales s LEFT JOIN sale_lines l ON l.sale_id = s.id
+             GROUP BY s.id",
+        )
+        .unwrap();
+    let rows: Vec<(String, i64, i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert!(!rows.is_empty(), "the seeder must create demo sales");
+    for (id, total, subtotal, lines) in &rows {
+        assert_eq!(
+            subtotal, lines,
+            "sale {id}: subtotal_minor must equal the sum of its demo lines ({lines}), not the column default"
+        );
+        assert_eq!(
+            total, subtotal,
+            "sale {id}: demo sales carry no tax, so total_minor must equal subtotal_minor"
+        );
+    }
+}
+
+#[test]
+fn seed_retail_sales_carry_a_subtotal_matching_their_total() {
+    assert_seeded_sales_carry_their_subtotal(seed_retail);
+}
+
+#[test]
+fn seed_restaurant_sales_carry_a_subtotal_matching_their_total() {
+    assert_seeded_sales_carry_their_subtotal(seed_restaurant);
+}
+
 /* ── demo_tender_rows ───────────────────────────────────────────────── */
 
 #[test]

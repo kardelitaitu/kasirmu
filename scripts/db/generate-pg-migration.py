@@ -698,7 +698,23 @@ def dump_rls(db: sqlite3.Connection) -> str:
             + "".join(f"--   {t} — {RLS_EXEMPT[t]}\n" for t in uncovered)
             + "--\n"
         )
-    return gap_comment + RLS_TEMPLATE.replace("__TABLES__", quoted)
+    # Tables this revision documents as NOT covered. Any `tenant_isolation`
+    # policy left on one of them is stale DDL from an earlier revision: the
+    # template's CREATE POLICY cannot remove it, and the boot posture check
+    # reads the surplus as `incomplete_policy_set` (measured in production
+    # 2026-12-24: 36 live policies against the 31 this schema defines).
+    exempt_present = sorted(t for t in RLS_EXEMPT if t in final)
+    exempt_array = (
+        "ARRAY[" + ", ".join(f"'{t}'" for t in exempt_present) + "]"
+        if exempt_present
+        else "ARRAY[]::text[]"
+    )
+    return (
+        gap_comment
+        + RLS_TEMPLATE.replace("__TABLES__", quoted).replace(
+            "__EXEMPT_ARRAY__", exempt_array
+        )
+    )
 
 
 def check_rls_coverage(
@@ -1229,6 +1245,31 @@ BEGIN
                 t
             );
         END IF;
+    END LOOP;
+END $$;
+
+-- ── Stale RLS policy reconciliation (convergence for existing databases) ─
+-- The curated list above is the ONLY set this revision defines. A policy is
+-- DDL that outlives the table's removal from RLS_TABLES: an earlier revision
+-- emitted `tenant_isolation` on a table that a later revision moved to
+-- RLS_EXEMPT, and the CREATE POLICY above cannot delete it. A long-lived
+-- database therefore keeps a policy the generated schema no longer defines,
+-- and the boot posture check counts the surplus as a policy-set mismatch
+-- (measured in production 2026-12-24: 36 live policies against 31 expected,
+-- which refused startup even after the FORCE cutover had run).
+--
+-- Same convergence rule as the obsolete-index section: this schema drops what
+-- it no longer defines, so `live policy set == generated policy set` holds on
+-- every database, not only on a freshly created one. Scoped to RLS_EXEMPT on
+-- purpose -- a table outside both lists is not this block's decision to make.
+DO $$
+DECLARE
+    t text;
+BEGIN
+    FOREACH t IN ARRAY __EXEMPT_ARRAY__
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
+        EXECUTE format('ALTER TABLE %I DISABLE ROW LEVEL SECURITY', t);
     END LOOP;
 END $$;
 """

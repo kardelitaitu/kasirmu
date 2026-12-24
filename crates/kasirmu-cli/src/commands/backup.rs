@@ -18,11 +18,35 @@ use super::applied_migration_count;
 /// Create an online SQLite snapshot of the database.
 pub(crate) fn run_backup(conn: &Connection, output: &str) -> Result<()> {
     let store = Store::new(conn);
+    // CLI-BACKUP-EXPORT-OUTPUT-PARENT-01: the core snapshot opens its temp
+    // file beside the destination, so a missing parent directory surfaced as
+    // `internal error: failed to open backup temporary file '…tmp-<uuid>':
+    // unable to open database file`. Create the output directory the way
+    // `--db` and the GUI export already do.
+    ensure_output_parent(output)?;
     eprintln!("creating backup -> {output}...");
     store
         .backup(output)
         .with_context(|| format!("backup to {output}"))?;
     eprintln!("backup complete");
+    Ok(())
+}
+
+/// Ensure the directory that will hold an output file exists.
+///
+/// `kasir backup --output backups/2026/live.db` and `kasir export --output
+/// dirs/pkg.kasirpkg` used to fail with a raw OS error when the parent
+/// directory was missing (`unable to open backup temporary file …` and
+/// `writing …: No such file or directory`), while `--db` already creates its
+/// missing parent directory and the GUI export creates the output directory
+/// too. A bare filename has no non-empty parent component to create.
+pub(crate) fn ensure_output_parent(path: &str) -> Result<()> {
+    if let Some(parent) = Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating output directory {}", parent.display()))?;
+    }
     Ok(())
 }
 

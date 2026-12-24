@@ -611,12 +611,20 @@ pub(super) async fn run_tick(
                                 let anchor_err = {
                                     let conn = db_clone.blocking_lock();
                                     let store = Store::new(&conn);
+                                    // The tenant this install is licensed for, read from
+                                    // the cache the licence ride-along writes. Absent (an
+                                    // unpaired install, or a read failure) means no filter —
+                                    // the same "nothing to compare against" arm the PG lane
+                                    // uses, so a read failure cannot start refusing valid
+                                    // pages.
+                                    let expected_tenant = expected_tenant_for_pull(&store);
                                     apply_pulled_page(
                                         &store,
                                         &items,
                                         prev_since.as_deref(),
                                         prev_cursor.as_deref(),
                                         next_cursor.as_deref(),
+                                        expected_tenant.as_deref(),
                                         &mut settings_events,
                                     )
                                 };
@@ -994,12 +1002,41 @@ async fn update_daemon_status(
 /// quarantine error in daemon status (persist failure, dead-lettered item, or
 /// stock rebuild failure); `None` when the page applied cleanly. The caller
 /// runs this inside `spawn_blocking` (blocking DB work).
+/// The tenant this install's PULL is scoped to, or `None` when nothing is known.
+///
+/// The chain is the one the PG lane uses (`pg_daemon.rs:363-367`): the cached licence
+/// tenant first, then the tenant stamped on this install's own queued work. Without the
+/// second step an install that has no licence row would compare against nothing and apply
+/// whatever a page carried — the hole `SYNC-APPLY-IGNORES-ITEM-TENANT-01` names.
+///
+/// A read failure yields the next link rather than a refusal: the server already scopes
+/// the pull, so this guard is defence in depth and must not stop a valid page.
+fn expected_tenant_for_pull(store: &Store<'_>) -> Option<String> {
+    let licensed = store
+        .conn()
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'license.tenant_id'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .filter(|t| !t.is_empty());
+    licensed.or_else(|| {
+        store
+            .list_pending_offline()
+            .ok()
+            .and_then(|items| items.into_iter().next().map(|i| i.tenant_id))
+            .filter(|t| !t.is_empty())
+    })
+}
+
 fn apply_pulled_page(
     store: &Store<'_>,
     page: &[OfflineQueueItem],
     prev_since: Option<&str>,
     prev_cursor: Option<&str>,
     next_cursor: Option<&str>,
+    expected_tenant: Option<&str>,
     settings_events: &mut Vec<SettingsUpdated>,
 ) -> Option<String> {
     let queue = SyncQueue::new();
@@ -1012,6 +1049,41 @@ fn apply_pulled_page(
     // swallowed by tracing only.
     let mut anchor_error: Option<String> = None;
     for item in page {
+        // SYNC-APPLY-IGNORES-ITEM-TENANT-01 (HTTP lane): the pull is scoped to the
+        // tenant this install is licensed for, so a row claiming a DIFFERENT tenant is
+        // not what this terminal asked for — a server-side scoping bug or a tampered
+        // page. It must not reach the applier: that path resolves products by bare SKU
+        // and writes with the LOCAL tenant, so a foreign `stock.adjusted` would move
+        // another tenant's stock in this catalog. Quarantined on the first attempt with
+        // the mismatch named, because retrying cannot change what the row claims; the
+        // page anchor still advances so the queue is not stalled behind it. `None` is an
+        // install with no cached licence tenant — nothing to compare against.
+        if let Some(expected) = expected_tenant
+            && item.tenant_id != expected
+        {
+            let error = format!(
+                "tenant mismatch: the pull is scoped to {expected:?} but this item claims {:?}",
+                item.tenant_id
+            );
+            match store.record_remote_failure(&item.id, &item.action, &item.payload, &error, 1) {
+                Ok(_) => {
+                    quarantined_item = true;
+                    tracing::error!(
+                        item_id = %item.id,
+                        action = %item.action,
+                        claimed_tenant = %item.tenant_id,
+                        expected_tenant = %expected,
+                        "refused a remote item from another tenant; quarantined, page anchor advancing"
+                    );
+                }
+                Err(e) => {
+                    all_applied = false;
+                    retryable_failure = true;
+                    tracing::error!(item_id = %item.id, error = %e, "could not record a tenant-mismatched remote item");
+                }
+            }
+            continue;
+        }
         if item.action == "stock.movement" {
             has_stock_movements = true;
         }

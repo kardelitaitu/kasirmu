@@ -199,6 +199,8 @@ vendor-bills-create-success = Vendor bill recorded successfully
 vendor-bills-error-pay-failed = Could not record the vendor payment
 vendor-bills-error-writeoff-failed = Could not write off this vendor debt
 vendor-bills-error-create-failed = Could not record this vendor bill
+vendor-bills-tablet-unavailable-title = Vendor bills need the desktop
+vendor-bills-tablet-unavailable-body = Supplier debt is recorded and settled on the desktop app. This tablet does not carry the payables commands, so no bill can be created or paid here.
 vendor-bills-title-writeoff = Write off debt?
 
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { LocalizationProvider, ReactLocalization } from '@fluent/react';
@@ -11,6 +11,7 @@ const mockListPayablesScoped = vi.fn();
 const mockGetArAgingReportScoped = vi.fn();
 const mockGetApAgingReportScoped = vi.fn();
 const mockDownloadCsv = vi.fn();
+const mockGetPrimaryLocationScoped = vi.fn();
 
 vi.mock('@/api/receivables', () => ({
   listReceivablesScoped: (...args: unknown[]) => mockListReceivablesScoped(...args),
@@ -38,6 +39,16 @@ vi.mock('@/utils/shellKind', () => ({
   setShellKind: () => {},
 }));
 
+// The card anchors its due-soon window to the STORE's calendar day (REP-03), so it
+// reads the primary store's timezone the same way the analytics tiles do.
+vi.mock('@/api/locations', () => ({
+  getPrimaryLocationScoped: (...args: unknown[]) => mockGetPrimaryLocationScoped(...args),
+}));
+
+vi.mock('@/contexts/WorkspaceContext', () => ({
+  useWorkspace: () => ({ sessionToken: 'test-token' }),
+}));
+
 vi.mock('@/components/Card', () => ({
   Card: ({ children, className }: Record<string, unknown>) => (
     <div className={className as string} data-testid="card-mock">
@@ -49,7 +60,9 @@ vi.mock('@/components/Card', () => ({
 const ftlContent = `
 dashboard-debt-reminders = Debt & Credit Reminders
 dashboard-debt-ok = All credit & bills are up to date.
+dashboard-debt-ok-credit-only = All customer credit is up to date.
 dashboard-debt-panel-ok = Up to date
+dashboard-payables-tablet-unavailable = Vendor bills are managed in the desktop app.
 dashboard-receivables-title = Customer Receivables (Piutang)
 dashboard-payables-title = Vendor Bills (Hutang)
 dashboard-overdue-count = { $count } overdue
@@ -81,6 +94,8 @@ describe('DebtRemindersCard', () => {
     mockGetArAgingReportScoped.mockReset();
     mockGetApAgingReportScoped.mockReset();
     mockDownloadCsv.mockReset();
+    mockGetPrimaryLocationScoped.mockReset();
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', name: 'Store', timezone: 'UTC' });
     shell.tablet = false;
   });
 
@@ -423,6 +438,50 @@ describe('DebtRemindersCard', () => {
     // the card having failed to render at all.
     expect(screen.getByText('Export AR Aging')).toBeTruthy();
   });
+
+  it('withholds the vendor-bill all-clear on the tablet, where the payables read never runs', async () => {
+    // Payables is a desktop-only command module, so `loadDebts` skips the read on a
+    // tablet and leaves `payables` at []. The panel then rendered
+    // "Outstanding: <currency> 0.00" and the affirmative "Up to date" over bills that
+    // were never asked for -- the same false-affirmation class this card already
+    // refuses for a FAILED receivables read, except here the arm was never tried.
+    shell.tablet = true;
+    mockListReceivablesScoped.mockResolvedValue([]);
+    mockListPayablesScoped.mockResolvedValue([
+      { id: 'pay-1', status: 'open', is_overdue: true, due_date: '2026-01-01', balance: { minor_units: 200000, currency: 'IDR' } },
+    ] as Partial<PayableDto>[]);
+
+    renderCard();
+
+    const payBlock = await waitFor(() => {
+      const panel = screen.getByText('Vendor Bills (Hutang)').closest('.dashboard-debt-panel');
+      expect(panel).toBeTruthy();
+      return panel as HTMLElement;
+    });
+    // The read must not even be attempted on this shell.
+    expect(mockListPayablesScoped).not.toHaveBeenCalled();
+    // ...and the panel must not speak for it: no zero total, no all-clear.
+    expect(payBlock.textContent).not.toContain('Up to date');
+    expect(payBlock.textContent).not.toContain('Outstanding');
+    expect(screen.getByTestId('payables-tablet-unavailable')).toBeTruthy();
+  });
+
+  it('does not tell a tablet merchant that bills are up to date in the header badge', async () => {
+    // The badge reads "All credit & bills are up to date." -- the bills half is
+    // unknown on a shell that never read them, and the receivables panel already
+    // states its own half, so the claim narrows to credit there.
+    shell.tablet = true;
+    mockListReceivablesScoped.mockResolvedValue([]);
+    mockListPayablesScoped.mockResolvedValue([]);
+
+    renderCard();
+
+    await waitFor(() => {
+      expect(screen.getByText('Debt & Credit Reminders')).toBeTruthy();
+    });
+    expect(screen.queryByText('All credit & bills are up to date.')).toBeNull();
+    expect(screen.getByText('All customer credit is up to date.')).toBeTruthy();
+  });
 });
 
 describe('DebtRemindersCard outstanding totals', () => {
@@ -432,6 +491,8 @@ describe('DebtRemindersCard outstanding totals', () => {
     mockGetArAgingReportScoped.mockReset();
     mockGetApAgingReportScoped.mockReset();
     mockDownloadCsv.mockReset();
+    mockGetPrimaryLocationScoped.mockReset();
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', name: 'Store', timezone: 'UTC' });
     shell.tablet = false;
   });
 
@@ -459,3 +520,92 @@ describe('DebtRemindersCard outstanding totals', () => {
     expect(text).not.toMatch(/105[.,]000/);
   });
 });
+
+// ── Due-soon window anchored to the STORE's calendar day (REP-03) ────────────
+//
+// The card filtered `dueDate >= todayStr && <= threeDaysFromNow` with BOTH bounds
+// read from `new Date().toISOString().slice(0, 10)` -- the UTC day. For a store that
+// has already crossed midnight the window ends a day early, and for a store behind
+// UTC it starts a day late. ui/src/hooks/useStoreTimezone.ts:11-17 documents this
+// exact defect class; the analytics tiles were moved to isoToday/isoDaysAgo, and this
+// card was the one dashboard surface still on the UTC day.
+describe('DebtRemindersCard due-soon window (store-day anchor)', () => {
+  beforeEach(() => {
+    mockListReceivablesScoped.mockReset();
+    mockListPayablesScoped.mockReset();
+    mockGetPrimaryLocationScoped.mockReset();
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', name: 'Store', timezone: 'UTC' });
+    shell.tablet = false;
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /** Store calendar day for an instant and a fixed UTC offset, computed independently. */
+  const storeDay = (instantIso: string, offsetHours: number): string =>
+    new Date(Date.parse(instantIso) + offsetHours * 3_600_000).toISOString().slice(0, 10);
+  const plusDays = (isoDay: string, days: number): string =>
+    new Date(Date.parse(`${isoDay}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+
+  it('counts a bill due on the third day for a store that is already past UTC midnight', async () => {
+    // 18:00Z is 01:00 the NEXT day in +07:00, so the store's today is 2026-12-25 while
+    // the UTC day is still 2026-12-24. Window [25..28]: 27 and 28 are due soon, 29 is not.
+    const instant = '2026-12-24T18:00:00Z';
+    // Fake timers shift BOTH Date.now() and the no-argument Date(), so the pre-fix
+    // UTC read moves with the fixture instead of tracking the host clock (which made
+    // this case pass vacuously on a host whose day happened to match).
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(instant));
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', name: 'Store', timezone: '+07:00' });
+
+    const today = storeDay(instant, 7);
+    expect(today).toBe('2026-12-25');
+
+    mockListReceivablesScoped.mockResolvedValue([
+      { id: 'r-2', status: 'open', isOverdue: false, dueDate: plusDays(today, 2), balance: { minor_units: 1000, currency: 'IDR' } },
+      { id: 'r-3', status: 'open', isOverdue: false, dueDate: plusDays(today, 3), balance: { minor_units: 2000, currency: 'IDR' } },
+      { id: 'r-4', status: 'open', isOverdue: false, dueDate: plusDays(today, 4), balance: { minor_units: 4000, currency: 'IDR' } },
+    ] as Partial<Receivable>[]);
+    mockListPayablesScoped.mockResolvedValue([]);
+
+    renderCard();
+
+    await waitFor(() => {
+      // Fluent wraps the number in bidi-isolation marks, so let .* span them.
+      expect(screen.getByText(/2.*due soon/)).toBeTruthy();
+    });
+    // The fourth day is outside the window either way; this keeps the assertion from
+    // passing on a window that simply widened.
+    expect(screen.queryByText(/3.*due soon/)).toBeNull();
+  });
+
+  it('counts a bill due TODAY for a store that is still on the previous UTC day', async () => {
+    // 02:00Z is 21:00 the PREVIOUS day in -05:00, so the store's today is 2026-12-24
+    // while the UTC day has already rolled to 2026-12-25. A bill due today is neither
+    // overdue nor, under the UTC window, due soon: it vanished from both badges.
+    const instant = '2026-12-25T02:00:00Z';
+    // Fake timers shift BOTH Date.now() and the no-argument Date(), so the pre-fix
+    // UTC read moves with the fixture instead of tracking the host clock (which made
+    // this case pass vacuously on a host whose day happened to match).
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(instant));
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', name: 'Store', timezone: '-05:00' });
+
+    const today = storeDay(instant, -5);
+    expect(today).toBe('2026-12-24');
+
+    mockListReceivablesScoped.mockResolvedValue([
+      { id: 'r-1', status: 'open', isOverdue: false, dueDate: today, balance: { minor_units: 5000, currency: 'IDR' } },
+      { id: 'r-2', status: 'open', isOverdue: false, dueDate: '2027-01-15', balance: { minor_units: 9000, currency: 'IDR' } },
+    ] as Partial<Receivable>[]);
+    mockListPayablesScoped.mockResolvedValue([]);
+
+    renderCard();
+
+    await waitFor(() => {
+      expect(screen.getByText(/1.*due soon/)).toBeTruthy();
+    });
+  });
+});
+

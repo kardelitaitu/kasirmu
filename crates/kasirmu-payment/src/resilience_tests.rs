@@ -25,6 +25,8 @@ struct FlakyMockProcessor {
     /// the decorator's eventual return: two attempts carrying different keys are
     /// two charges that happen to be reported as one operation.
     keys_seen: std::sync::Mutex<Vec<Option<String>>>,
+    /// What `sale_is_keyed()` reports — false unless a test asks for a keyed sale.
+    sale_is_keyed: bool,
 }
 
 impl FlakyMockProcessor {
@@ -36,7 +38,14 @@ impl FlakyMockProcessor {
             fail_until_attempt,
             fail_with,
             keys_seen: std::sync::Mutex::new(Vec::new()),
+            sale_is_keyed: false,
         }
+    }
+
+    /// Make this driver claim its whole `sale` travels under one gateway key.
+    fn with_keyed_sale(mut self) -> Self {
+        self.sale_is_keyed = true;
+        self
     }
 
     fn calls(&self) -> u32 {
@@ -84,6 +93,10 @@ impl FlakyMockProcessor {
 
 #[async_trait]
 impl PaymentProcessor for FlakyMockProcessor {
+    fn sale_is_keyed(&self) -> bool {
+        self.sale_is_keyed
+    }
+
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
         self.keys_seen
             .lock()
@@ -1128,5 +1141,81 @@ async fn single_shot_still_bypasses_a_maximal_retry_budget() {
         flaky.calls(),
         1,
         "a keyless charge is forwarded once no matter how the budget is clamped"
+    );
+}
+
+/// PAY-SALE-RETRY-UNKEYED-CAPTURE-01: `sale` used to take the keyed retry policy
+/// whenever the request carried a key, without asking whether the driver's sale
+/// could honour it. For a driver on the default composition (`authorize` then
+/// `capture`) the retry re-issued an unkeyed capture — the exact second charge
+/// `capture` is single-shot for. The capability is now explicit.
+#[tokio::test]
+async fn a_keyed_sale_is_single_shot_for_a_driver_that_cannot_key_it() {
+    let inner = Arc::new(FlakyMockProcessor::new(
+        u32::MAX, // always transient: every attempt fails
+        PaymentError::Network("timeout".into()),
+    ));
+    let resilient =
+        ResilientProcessor::with_config(inner.clone(), ResilientProcessorConfig::new(3));
+    let request = PaymentRequest {
+        amount: Money::from_major(10, FlakyMockProcessor::usd()).unwrap(),
+        reference: None,
+        description: None,
+        idempotency_key: Some("sale-key-1".into()),
+    };
+
+    let err = resilient.sale(&request).await.unwrap_err();
+    assert!(
+        matches!(err, PaymentError::Network(_)),
+        "the transient error must surface: {err:?}"
+    );
+    assert_eq!(
+        inner.calls(),
+        1,
+        "an unkeyed capture path must not be retried — a second attempt captures twice"
+    );
+    assert_eq!(
+        inner.captures(),
+        0,
+        "the failed authorize never reached capture"
+    );
+}
+
+/// The other half: when the driver declares its sale is one keyed request, the
+/// retry budget is spent again.
+#[tokio::test]
+async fn a_keyed_sale_retries_when_the_driver_declares_the_sale_is_keyed() {
+    let inner = Arc::new(
+        FlakyMockProcessor::new(1, PaymentError::Network("timeout".into())).with_keyed_sale(),
+    );
+    let resilient =
+        ResilientProcessor::with_config(inner.clone(), ResilientProcessorConfig::new(3));
+    let request = PaymentRequest {
+        amount: Money::from_major(10, FlakyMockProcessor::usd()).unwrap(),
+        reference: None,
+        description: None,
+        idempotency_key: Some("sale-key-2".into()),
+    };
+
+    let result = resilient
+        .sale(&request)
+        .await
+        .expect("the retry must recover");
+    assert!(result.success);
+    // Two authorize attempts (the failing one and the retry) plus the capture the
+    // default composition issues after the successful authorize.
+    assert_eq!(
+        inner.calls(),
+        3,
+        "one failed attempt, one retry, one capture"
+    );
+    assert_eq!(inner.captures(), 1);
+    assert_eq!(
+        inner.keys_seen(),
+        vec![
+            Some("sale-key-2".to_string()),
+            Some("sale-key-2".to_string())
+        ],
+        "both attempts must carry the caller's key"
     );
 }

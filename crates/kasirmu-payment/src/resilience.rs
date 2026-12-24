@@ -580,10 +580,19 @@ impl PaymentProcessor for ResilientProcessor {
     }
 
     async fn sale(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
-        self.execute_with_resilience(policy_for_key(request.idempotency_key.as_deref()), || {
-            self.inner.sale(request)
-        })
-        .await
+        // A key is only worth retrying when the DRIVER's whole sale is keyed. The
+        // default composition is authorize + capture, and capture carries no key,
+        // so a keyed retry of that path re-issues an unkeyed capture — the same
+        // second charge `capture` is SingleShot for. Stripe/Paddle/Square use the
+        // default composition and stay single-shot here; QRIS overrides
+        // `sale_is_keyed` because its sale is one keyed charge.
+        let policy = if self.inner.sale_is_keyed() {
+            policy_for_key(request.idempotency_key.as_deref())
+        } else {
+            RetryPolicy::SingleShot
+        };
+        self.execute_with_resilience(policy, || self.inner.sale(request))
+            .await
     }
 
     async fn refund(

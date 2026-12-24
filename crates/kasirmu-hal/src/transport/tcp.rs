@@ -46,27 +46,44 @@ pub async fn connect(addr: &str) -> Result<TcpStream, HalError> {
 
 /// Write ESC/POS data to a TCP stream and flush.
 pub async fn write_all(stream: &mut TcpStream, data: &[u8]) -> Result<(), HalError> {
+    write_chunks(stream, data, 0).await.map_err(|(e, _)| e)
+}
+
+/// Write `data` from chunk `start`, reporting which chunk failed.
+///
+/// The chunk index is what lets a caller resume on a fresh connection instead of
+/// replaying the whole payload. `write_all` could only say "failed", so the
+/// printer driver's retry resent every byte of a receipt whose first chunk had
+/// already reached the device — a duplicated header and, if the payload carried a
+/// cut, a cut in the middle of the paper (`TCP-PARTIAL-WRITE-REPLAYS-PAYLOAD-01`).
+pub async fn write_chunks(
+    stream: &mut TcpStream,
+    data: &[u8],
+    start: usize,
+) -> Result<(), (HalError, usize)> {
     use tokio::io::AsyncWriteExt;
 
-    for chunk in data.chunks(crate::drivers::escpos::DEFAULT_PRINT_CHUNK_SIZE) {
+    let chunk_size = crate::drivers::escpos::DEFAULT_PRINT_CHUNK_SIZE;
+    for (index, chunk) in data.chunks(chunk_size).enumerate().skip(start) {
         timeout(Duration::from_secs(10), stream.write_all(chunk))
             .await
-            .map_err(|_| HalError::Timeout(10_000))?
+            .map_err(|_| (HalError::Timeout(10_000), index))?
             .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::ConnectionReset
+                let err = if e.kind() == std::io::ErrorKind::ConnectionReset
                     || e.kind() == std::io::ErrorKind::ConnectionAborted
                 {
                     HalError::Disconnected
                 } else {
                     HalError::Io(e)
-                }
+                };
+                (err, index)
             })?;
     }
 
     timeout(Duration::from_secs(5), stream.flush())
         .await
-        .map_err(|_| HalError::Timeout(5_000))?
-        .map_err(HalError::Io)?;
+        .map_err(|_| (HalError::Timeout(5_000), data.chunks(chunk_size).count()))?
+        .map_err(|e| (HalError::Io(e), data.chunks(chunk_size).count()))?;
 
     Ok(())
 }

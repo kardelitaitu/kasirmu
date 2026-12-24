@@ -28,6 +28,17 @@ pub const EVENT_TABLE_CLAIM_REQUESTED: &str = "table.claim_requested";
 /// Default lease TTL for table locking (5 minutes in ms).
 pub const DEFAULT_TABLE_LEASE_TTL_MS: u64 = 300_000;
 
+/// Ceiling on a lease TTL carried by a LAN peer (10 minutes in ms).
+///
+/// `lease_ttl_ms` is WIRE-supplied and was used as-is, so a peer could send
+/// `u64::MAX`: `now.saturating_add(u64::MAX)` is `u64::MAX`, `prune_expired` never
+/// removes it, and `try_acquire` then refuses every other terminal on that table
+/// forever — a permanent phantom lock, re-broadcast to every terminal and served in
+/// discovery. A real lease is HEARTBEAT-renewed, so nothing legitimate needs to exceed
+/// twice the default duration; a peer asking for longer is describing a lock it cannot
+/// keep alive, and clamping keeps the table reclaimable.
+pub const MAX_REMOTE_LEASE_TTL_MS: u64 = 600_000;
+
 /// Payload for a table status transition event.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TableStatusChanged {
@@ -141,14 +152,27 @@ impl TableLeaseTracker {
         {
             return Err(existing.clone());
         }
+        // LANTBL-LEASE-TTL-UNBOUNDED-01: the TTL arrives from the wire (see
+        // `MAX_REMOTE_LEASE_TTL_MS`) and is clamped before it becomes an expiry. The
+        // clamped value is what the lease reports, so a caller comparing
+        // `lease_ttl_ms` against `expires_at - now` still agrees.
+        let lease_ttl_ms = lock.lease_ttl_ms.min(MAX_REMOTE_LEASE_TTL_MS);
+        if lease_ttl_ms != lock.lease_ttl_ms {
+            tracing::warn!(
+                table_id = %lock.table_id,
+                requested_ms = lock.lease_ttl_ms,
+                clamped_ms = lease_ttl_ms,
+                "clamped an over-long lease TTL from a LAN peer"
+            );
+        }
         let lease = TableLease {
             table_id: lock.table_id.clone(),
             terminal_id: lock.terminal_id,
             terminal_label: lock.terminal_label,
             held_cart_id: lock.held_cart_id,
-            lease_ttl_ms: lock.lease_ttl_ms,
+            lease_ttl_ms,
             acquired_at: lock.acquired_at,
-            expires_at_epoch_ms: now_epoch_ms.saturating_add(lock.lease_ttl_ms),
+            expires_at_epoch_ms: now_epoch_ms.saturating_add(lease_ttl_ms),
         };
         self.leases.insert(lock.table_id, lease.clone());
         Ok(lease)

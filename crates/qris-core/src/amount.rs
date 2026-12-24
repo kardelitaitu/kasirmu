@@ -27,12 +27,23 @@ pub fn parse_amount(s: &str) -> Result<u64, QrisError> {
         return Err(QrisError::InvalidAmount(s.to_string()));
     }
 
-    // Handle "50000.00" style — truncate at the decimal point
-    let integer_part = if let Some(dot_pos) = trimmed.find('.') {
-        &trimmed[..dot_pos]
-    } else {
-        trimmed
+    // Handle "50000.00" style — the decimal part must be exactly ".00".
+    //
+    // QRIS-AMOUNT-FRACTION: the previous version cut the string at the dot and
+    // parsed the integer part, so `"50000.99"` parsed as `50000` and `"5.1"` as
+    // `5`, even though this function's own doc says the fraction "must be .00".
+    // `builder.amount` only checks parseability, so a fractional amount reached a
+    // QRIS payload verbatim — a decimal separator on IDR, which the companion
+    // `QrisPaymentProcessor::parse_amount` rejects.
+    let (integer_part, fraction) = match trimmed.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        None => (trimmed, None),
     };
+    if let Some(fraction) = fraction
+        && fraction != "00"
+    {
+        return Err(QrisError::InvalidAmount(s.to_string()));
+    }
 
     integer_part
         .parse::<u64>()

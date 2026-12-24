@@ -2187,6 +2187,41 @@ fn kasirpkg_import_refuses_an_unmigrated_store_with_an_explicit_message() {
         .expect("dry-run must stay a package read even against an unmigrated store");
 }
 
+// CLI-IMPORT-MIGRATED-ONLY-ROLES-MISSING-01: a store created by `kasir migrate`
+// alone has the schema but an EMPTY roles table, so `require_migrated_store`
+// passed and the import then aborted INSIDE the transaction with "the import
+// package assigns role 'role-owner' ... the built-in fallback role
+// 'role-custom' is also missing" — a message that never said to run init-db.
+// The refusal must come before the transaction and name the real remedy.
+#[test]
+fn kasirpkg_import_refuses_a_migrated_store_with_no_seeded_roles() {
+    let (path, _dir) = package_for(&first_import_payload());
+    let conn = kasirmu_core::migrations::fresh_db();
+    let roles_before: i64 = conn
+        .query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(roles_before, 0, "precondition: migrated-only store");
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("a migrated-only store cannot accept a package with users");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("init-db") && rendered.contains("role-custom"),
+        "the refusal must name the remedy and the missing fallback: {rendered}"
+    );
+    assert!(
+        !rendered.contains("no such table"),
+        "the raw SQL error must not be the first thing the operator sees: {rendered}"
+    );
+    let products: i64 = conn
+        .query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        products, 0,
+        "the refused import must write nothing before the preflight"
+    );
+}
+
 // ── CLI-IMPORT-SALES-BEFORE-CUSTOMERS-01: the import arms ran Sales BEFORE
 //    Customers, but `sales.customer_id` is a foreign key to `customers(id)`.
 //    A package carrying a sale linked to a customer therefore died with

@@ -1153,6 +1153,39 @@ describe('SalesReportScreen', () => {
     });
   });
 
+  // The printed sheet carries TWO statements of the same day: the `date` line the
+  // merchant files the paper under, and the window in its body. The window was
+  // anchored to the store's day by R36-06 while the date line stayed
+  // `new Date().toISOString().slice(0, 10)` -- the UTC day -- so a +07:00 store
+  // printing at 06:00 local stamped YESTERDAY's date on TODAY's takings, and the
+  // sheet contradicted itself. Same class as EOD-REPORT-DAY-THREE-CALENDARS-01.
+  it('stamps the printed sheet with the STORE day its window is anchored to', async () => {
+    const zone = discriminatingStoreZone();
+    assertCaseDiscriminates(zone);
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-a', name: 'Store A', timezone: zone.offset });
+    mockGetDailyRevenue.mockResolvedValue([buildDailyRevenue({ total_minor: 150000 })]);
+    mockGetTopProducts.mockResolvedValue([buildTopProduct()]);
+    mockGetHourlyHeatmap.mockResolvedValue([]);
+    mockGetCategoryBreakdown.mockResolvedValue([]);
+    renderScreen();
+    await waitFor(() => {
+      expect(screen.getByTestId('bar-chart')).toBeTruthy();
+    });
+    // The window is the oracle: it is what the body prints its rows against, so
+    // the date line must name that same day.
+    await waitFor(() => {
+      expect((screen.getByLabelText('End date') as HTMLInputElement).value).toBe(expectedStoreDay(zone, 0));
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Print report' }));
+
+    await waitFor(() => {
+      expect(mockPrintSalesReceipt).toHaveBeenCalledTimes(1);
+    });
+    const callArgs = mockPrintSalesReceipt.mock.calls[0]![0] as Record<string, unknown>;
+    expect(callArgs['date']).toBe(expectedStoreDay(zone, 0));
+  });
+
   // ── ARIA ─────────────────────────────────────────────────────
   it('has role="region" with aria-label="Sales Report"', async () => {
     resolveDefaultData();

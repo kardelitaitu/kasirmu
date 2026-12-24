@@ -490,3 +490,80 @@ not when the checklist above is full.
     live files; live-fire sabotage (JPY 0 → 2 in `ui/src/types/domain.ts`) exits 1 naming JPY, and
     restoring exits 0. `verify-gate-completeness.py`, `check-gate-runners.py` and
     `verify-ci-docs-drift.py` are all green with the new record.
+
+### Round 146 · 2026-12-24 — CI equivalence, verified job by job at HEAD
+
+Round 145 proved main's clippy job was red while every local gate stayed green: `.githooks/pre-push`
+runs `cargo check --workspace` and a diff-scoped rustfmt and lints nothing. That is a hole in what "the
+workspace is verified" means, so this pass ran **each runnable `dev-ci.yml` job's own command at HEAD**
+rather than trusting the pre-push shape.
+
+| Job (`dev-ci.yml`) | Command run locally (same shape) | Result |
+|---|---|---|
+| `rust-fmt` | `cargo fmt --all -- --check` | exit 0 |
+| `cargo-clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | **exit 0, 0 errors** |
+| (not a CI job) agent-only lane | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | exit 0 |
+| `rust-doc` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | exit 0 |
+| `migration` | `cargo run -q -p kasirmu-cli -- --db <scratch> migrate` twice | planted; second run prints `migrations up to date` |
+| `fuzz-typecheck` | `(cd tools/fuzz) cargo check --bins --all-features` | exit 0 |
+| `rls-cutover-acceptance` | `bash scripts/db/rls-cutover-acceptance.sh` | 31/31 protected tables enforced and granted as `oz_app` |
+| `release-bridge-test` | `cargo nextest run -p kasirmu-bridge --release` | 1671 passed, 1 skipped |
+| `coverage-floors` | `cargo llvm-cov nextest … --exclude kasirmu-app --exclude kasirmu-mobile --exclude kasirmu-bridge --json` + `verify-coverage-floors.py` | 9831 passed, 0 failed; floors OK (workspace total 82.8%) |
+| `cargo-nextest` | `cargo nextest run --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --no-fail-fast` + `verify-pg-tests-ran.py --nextest-junit` | 11489 passed, 0 failed, 7 skipped; flake receipt PASS |
+| `ui-test` (Vitest) | `cd ui && npx vitest run` | 875 passed (71 files) |
+| `ui` lint / typecheck / build | `cd ui && npm run lint && npm run typecheck && npm run build` | all exit 0 |
+| `website` (the job's own steps) | `cd website && npm run check && npm run build && npm run check:links && npm run check:seo` | astro check 0 errors / 0 warnings (33 hints); build 0 (121 HTML); no broken internal links; external release URL 200; SEO/HEAD OK |
+| CLI backup → restore round-trip | seed-demo 3 days, `kasir backup --output`, `kasir restore --input`, then count and money comparison | sales 83, sale_lines 259, payments 80, stock_movements/summary/inventory 35/35/35, customers 30, products 35 — identical on both sides; `sum(sales.total_minor)` 12 081 500 = 12 081 500; restoring over a populated DB writes a `*.pre-restore.db` snapshot first |
+
+**Not runnable here, and named rather than implied green:** the website job's DEPLOY half (needs
+`CLOUDFLARE_API_TOKEN`; its check/build/link/SEO steps are in the table above and green),
+`android.yml` / `ios.yml` (tag or dispatch gated, and the Android SDK lives on the external volume),
+`release.yml` (tag gated), and the Windows installer digests (§3.2 above, still open). The `E2E` suite
+is not a `dev-ci.yml` job; its acceptance run is recorded in the round-126 log entry above.
+
+**Round 147 addendum:** the first version of the paragraph above said the whole `website` job was
+"not runnable here", which was true of its deploy step and false of the four steps that run before it.
+Corrected with the measured results rather than reworded: `npm run check` → 210 files, 0 errors,
+0 warnings, 33 hints; `npm run build` → 121 HTML files (and it rewrote `website/dist`, which is
+gitignored); `npm run check:links` → no broken internal links, the one external release URL answered
+200; `npm run check:seo` → SEO/HEAD OK. The two post-build auditors had never been run on this machine
+because both walk `dist/`.
+
+**What this pass found:** exactly one red gate — `kasirmu-lan` under `-D warnings` (three lints;
+`LAN-CRATE-CLIPPY-RED-AT-HEAD-01`, fixed `ae436f591`). Everything else was already green, which is the
+outcome the freeze window wanted but had no evidence for until now.
+
+**Why the hole existed:** the pre-push hook is a *compile-and-format* gate by design (its header says
+so), and CI is the only linter. A lane that never pushes a branch never meets it. So "the hooks passed"
+and "CI would pass" are different claims, and this table is the second one.
+
+**Round 150–153 addendum:** the acceptance table above was measured on a tree that four lanes were
+editing all afternoon, so the matrix itself became the hard part. Three `cargo clippy --workspace
+--all-targets -- -D warnings` runs landed in this window, one per lane that committed lint-red code
+(`kasirmu-lan` `ae436f591`, `qris-core` `5ec1f77d7`-era, `kasirmu-hal` `2344b86bb`), plus one rustdoc
+break of my own (`[Self::remote_is_newer]` in a public doc linking a private helper) — each found only
+because someone re-ran the lint step after a commit, which is exactly the gap this window's table
+exists to price. Three attempts at `scripts/check.sh` (246 steps) never completed: step 10 (hal tests
+fmt), step 11 (qris lint), step 13 (my rustdoc link), then step 10 again (`crates/kasirmu-lan/src/
+kds_sync.rs`, a lane mid-edit). The component verification that stands in its place: fmt on my files
+clean, `clippy --workspace --all-targets -- -D warnings` 0, `RUSTDOCFLAGS="-D warnings" cargo doc
+--workspace --no-deps` 0, core lib 4005 passed, hal clippy + tests clean.
+
+Two bug fixes landed in the same stretch, both in the receipt date path: `e5593d71b` warns (instead of
+silently dating in UTC) when a store's timezone resolves to neither an offset nor a known zone, and
+`87c19a738` normalises the `UTC+7` / `GMT-5:30` spelling receipts-only so those values stop drifting to
+UTC. Both are recorded in `RECEIPT-DATE-UNRESOLVABLE-ZONE-SILENT-UTC-01`; the remaining decision there
+(refuse at the door vs widen the shared resolver) is the owner's.
+
+**Window-close status: NOT met.** The one item that cannot be certified by component runs is the full
+`check.sh` at a quiet tree, and no quiet tree existed. Everything else in the table is green as of
+these rounds.
+
+**Round 158 addendum — the E2E acceptance item is met.** `cd ui && npm run e2e -- --build` on a UI
+tree with no uncommitted files: **612 passed / 48 skipped, exit 0, 17.7 min**, images rebuilt from the
+current sources (`--build`) rather than reused, and the run cleaned up its own stack. Prefixed by
+committing the three stale UI test edits the currency-door round had left dirty
+(`test(ui): finish the stale-token currency mock surface`), so the run was not measuring a half-applied
+change. This is the item round 154 recorded as "NOT met"; it is met now, on today's tree, and the only
+item still uncertified is the full `scripts/check.sh` at a quiet tree (other lanes were dirty again
+when this run started).

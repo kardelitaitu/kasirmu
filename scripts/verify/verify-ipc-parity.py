@@ -2031,6 +2031,40 @@ def write_dev_mock_gaps(gaps: list[str], validated: dict | None = None, root=Non
     return update_allowlist(mutate, validated, "--write-dev-mock-gaps", root)
 
 
+def prune_dev_mock(stale: list[str], validated: dict | None = None, root=None) -> list[str]:
+    """Remove "dev_mock" rows the mock can now answer -- the subtractive twin of
+    --write-dev-mock-gaps.
+
+    Added 2026-12-24 (round 142) because the additive half was the only writer: a lane that
+    adds a mock handler leaves its row behind, and the ONLY documented remedy was a manual
+    edit -- so the same stale-row failure landed three times in one day, twice under another
+    lane's name. Removing exactly the names this run measured as answerable makes the repair
+    one command and keeps the file's own rule (a row exists only while the gap exists).
+    """
+    def mutate(payload: dict) -> str:
+        before = allowlist_section(payload, "dev_mock")
+        keep = [
+            raw for raw in (payload.get("dev_mock") or [])
+            if _entry_name(raw) not in stale
+        ]
+        payload["dev_mock"] = keep
+        after = allowlist_section(payload, "dev_mock")
+        dropped = len(before) - len(after)
+        return (
+            f"dev_mock pruned: {len(before)} -> {len(after)} entries (-{dropped}); "
+            f"{dropped} of {len(stale)} measured stale row(s) removed"
+        )
+
+    return update_allowlist(mutate, validated, "--prune-dev-mock", root)
+
+
+def _entry_name(raw) -> str:
+    """The command name of one allowlist member, bare or object form (see allowlist_section)."""
+    if isinstance(raw, dict):
+        return str(raw.get("name", "")).strip()
+    return str(raw).strip()
+
+
 def write_allowlist(missing: dict[str, set[str]], validated: dict | None = None, root=None) -> list[str]:
     """Seed/extend the two shell sections, additively, preserving every other section.
 
@@ -3146,6 +3180,48 @@ def self_test() -> int:
     case("case 9c the fail-safe self-test never touched the real allowlist path",
          globals()["ALLOWLIST_PATH"] == saved_path
          and globals()["assert_allowlist_bytes"] is saved_guard)
+
+    # 9d (round 143): the SUBTRACTIVE writer added in round 142. --prune-dev-mock was proved by
+    # hand-appending a synthetic row to the live file; that proof has to outlive the session as a
+    # case, because the flag's whole value is that a lane can clear its own stale row in one
+    # command rather than editing a file another stream owns.
+    prune_sample = {
+        "_comment": "prune fixture",
+        "dev_mock": [
+            {"name": "b_scoped", "reason": "kept because the gap is real — em dash intact"},
+            {"name": "a_scoped", "reason": "must go: the mock answers it now"},
+        ],
+        "desktop": [],
+        "tablet": [],
+        "scoped_orphans": [],
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        saved_path = globals()["ALLOWLIST_PATH"]
+        probe = Path(tmp) / "allowlist.json"
+        try:
+            globals()["ALLOWLIST_PATH"] = probe
+            with redirect_stdout(io.StringIO()):
+                write_allowlist_payload(prune_sample)
+                findings = prune_dev_mock(["a_scoped"])
+                pruned = probe.read_bytes()
+                # A prune that removed nothing must be a byte-for-byte no-op, else every lane
+                # that runs it "just in case" would produce a diff it cannot explain.
+                prune_dev_mock(["not_listed_scoped"])
+                unchanged = probe.read_bytes()
+            kept = allowlist_section(json.loads(pruned.decode("utf-8")), "dev_mock")
+            case("case 9d prune removes exactly the measured row",
+                 [name for name, _ in kept] == ["b_scoped"])
+            case("case 9d prune keeps the surviving reason, unescaped",
+                 len(kept) == 1 and "em dash intact" in kept[0][1]
+                 and b"\\u" not in pruned)
+            case("case 9d prune reports no shape findings when the file is sound",
+                 findings == [])
+            case("case 9d pruning a name the section does not hold changes zero bytes",
+                 unchanged == pruned)
+        finally:
+            globals()["ALLOWLIST_PATH"] = saved_path
+    case("case 9d the prune self-test never touched the real allowlist path",
+         globals()["ALLOWLIST_PATH"] == saved_path)
 
     # 10: the three reads that used to hand a raw section straight to set(). Grouped as the
     # no-op claim: routing them through section_names had to change nothing on a tree where
@@ -4825,8 +4901,14 @@ def main(argv=None, root=None) -> int:
         action="store_true",
         help="add current UI-invoked commands the dev-mock cannot answer to "
              "\"dev_mock\" in the allowlist, preserving other sections and any \"reason\" "
-             "an operator hand-wrote, and exit (additive only -- it never removes an entry, "
-             "so shrinking the list is a manual edit)",
+             "an operator hand-wrote, and exit (additive only -- it never removes an entry; "
+             "use --prune-dev-mock for the subtractive half)",
+    )
+    parser.add_argument(
+        "--prune-dev-mock",
+        action="store_true",
+        help="remove the \"dev_mock\" rows this run measured as answerable (the mock has a "
+             "handler now), preserving every other section and every remaining reason, and exit",
     )
     args = parser.parse_args(argv)
 
@@ -4986,6 +5068,12 @@ def main(argv=None, root=None) -> int:
 
     mock_entries = allowlist_section(allowlist, "dev_mock")
     mock_allow = {name for name, _ in mock_entries}
+    if args.prune_dev_mock:
+        stale_rows = sorted(mock_allow - set(mock_gaps))
+        if not stale_rows:
+            print("dev_mock: nothing stale to prune -- every row still describes a real gap")
+            return 0
+        return write_or_refuse(lambda: prune_dev_mock(stale_rows, validated, root))
     # A second read of the mock tree in this run. Ten small files, and the note below has to
     # describe the same bytes the answerable set was parsed from, which a shared variable
     # threaded across this function would buy at the cost of a longer reach.
