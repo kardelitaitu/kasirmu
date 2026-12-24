@@ -8,7 +8,7 @@
  * Requires a build first: npm run build && npm run check:budgets
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
@@ -20,32 +20,66 @@ const BUDGETS = [
   { label: 'stylesheet gzip', pattern: /\.css$/, max: 20_000 },
 ];
 
-if (!existsSync(DIST)) {
-  console.log('check-budgets: no dist/ yet — run npm run build first (warning only)');
-  process.exit(0);
-}
-
-function walk(dir, out = []) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) walk(path, out);
-    else out.push(path);
-  }
-  return out;
-}
-
-let warnings = 0;
-for (const path of walk(DIST)) {
-  const rel = relative(DIST, path);
-  for (const budget of BUDGETS) {
-    if (!budget.pattern.test(rel)) continue;
-    const gzip = gzipSync(readFileSync(path)).length;
-    if (gzip > budget.max) {
-      warnings += 1;
-      console.log(`  over budget: ${rel} ${(gzip / 1000).toFixed(1)} KB gzip > ${budget.max / 1000} KB (${budget.label})`);
+/**
+ * The budget verdict for a set of built files: one row per over-budget pair.
+ * Pure so the self-test can grade it without a build on disk.
+ */
+export function evaluate(entries, budgets) {
+  const violations = [];
+  for (const { rel, gzip } of entries) {
+    for (const budget of budgets) {
+      if (!budget.pattern.test(rel)) continue;
+      if (gzip > budget.max) violations.push({ rel, gzip, budget: budget.label, max: budget.max });
     }
   }
+  return violations;
 }
-console.log(warnings === 0
-  ? 'check-budgets: all pages within budget'
-  : `check-budgets: ${warnings} warning(s), see above (warning only)`);
+
+function selfTest() {
+  const budgets = [
+    { label: 'html', pattern: /\.html$/, max: 100 },
+    { label: 'css', pattern: /\.css$/, max: 50 },
+  ];
+  const rows = [];
+  const want = (name, got, expected) =>
+    rows.push({ name, ok: JSON.stringify(got) === JSON.stringify(expected), detail: JSON.stringify(got) });
+  want('under budget passes', evaluate([{ rel: 'a.html', gzip: 90 }, { rel: 'b.css', gzip: 40 }], budgets), []);
+  want(
+    'an over-budget page is named with its class',
+    evaluate([{ rel: 'a.html', gzip: 101 }], budgets).map((v) => [v.rel, v.budget]),
+    [['a.html', 'html']],
+  );
+  want(
+    'both classes can trip in one pass',
+    evaluate([{ rel: 'a.html', gzip: 101 }, { rel: 'b.css', gzip: 51 }], budgets).length,
+    2,
+  );
+  want('a path no budget names is untouched', evaluate([{ rel: 'x.js', gzip: 999 }], budgets), []);
+  for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
+  const failed = rows.filter((r) => !r.ok).length;
+  console.log(`\ncheck-budgets self-test: ${rows.length - failed}/${rows.length} passed`);
+  return failed === 0;
+}
+
+function main() {
+  if (!existsSync(DIST)) {
+    console.log('check-budgets: no dist/ yet — run npm run build first (warning only)');
+    return;
+  }
+  const entries = walk(DIST).map((path) => ({ rel: relative(DIST, path), gzip: gzipSync(readFileSync(path)).length }));
+  const violations = evaluate(entries, BUDGETS);
+  for (const v of violations) {
+    console.log(
+      `  over budget: ${v.rel} ${(v.gzip / 1000).toFixed(1)} KB gzip > ${v.max / 1000} KB (${v.budget})`,
+    );
+  }
+  console.log(
+    violations.length === 0
+      ? 'check-budgets: all pages within budget'
+      : `check-budgets: ${violations.length} warning(s), see above (warning only)`,
+  );
+}
+
+const invokedDirectly = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (invokedDirectly && process.argv.includes('--self-test')) process.exitCode = selfTest() ? 0 : 1;
+else if (invokedDirectly) main();

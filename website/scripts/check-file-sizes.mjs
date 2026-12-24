@@ -8,7 +8,7 @@
  * Run: npm run check:sizes
  */
 import { readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -28,13 +28,43 @@ function walk(dir, out = []) {
   return out;
 }
 
-const large = [...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'scripts'))]
-  .filter((f) => f.bytes > THRESHOLD_BYTES)
-  .sort((a, b) => b.bytes - a.bytes);
+/**
+ * The source files over `threshold`, largest first. Pure so the self-test can
+ * grade the ordering and the filter without touching the tree.
+ */
+export function classify(files, threshold) {
+  return files.filter((f) => f.bytes > threshold).sort((a, b) => b.bytes - a.bytes);
+}
 
-if (large.length === 0) {
-  console.log(`check-file-sizes: no source file over ${THRESHOLD_BYTES / 1000} KB`);
-} else {
+function selfTest() {
+  const files = [
+    { path: 'small.ts', bytes: 100 },
+    { path: 'large.astro', bytes: 30_000 },
+    { path: 'mid.css', bytes: 25_000 },
+    { path: 'bigger.mjs', bytes: 40_000 },
+  ];
+  const rows = [];
+  const want = (name, got, expected) =>
+    rows.push({ name, ok: JSON.stringify(got) === JSON.stringify(expected), detail: JSON.stringify(got) });
+  want('only strictly-over files are named', classify(files, 25_000).map((f) => f.path), ['bigger.mjs', 'large.astro']);
+  want('largest first', classify(files, 25_000).map((f) => f.bytes), [40_000, 30_000]);
+  want('an all-small tree is silent', classify([{ path: 'a.ts', bytes: 1 }], 25_000), []);
+  for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
+  const failed = rows.filter((r) => !r.ok).length;
+  console.log(`\ncheck-file-sizes self-test: ${rows.length - failed}/${rows.length} passed`);
+  return failed === 0;
+}
+
+function main() {
+  const large = classify([...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'scripts'))], THRESHOLD_BYTES);
+  if (large.length === 0) {
+    console.log(`check-file-sizes: no source file over ${THRESHOLD_BYTES / 1000} KB`);
+    return;
+  }
   console.log(`check-file-sizes: ${large.length} file(s) over ${THRESHOLD_BYTES / 1000} KB (warning only):`);
   for (const f of large) console.log(`  ${(f.bytes / 1000).toFixed(1)} KB  ${f.path}`);
 }
+
+const invokedDirectly = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (invokedDirectly && process.argv.includes('--self-test')) process.exitCode = selfTest() ? 0 : 1;
+else if (invokedDirectly) main();

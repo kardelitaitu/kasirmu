@@ -252,6 +252,14 @@ jobs:
         run: cd website && npm run build
       - name: Internal link check
         run: cd website && npm run check:links
+      # The three self-tests the census requires beside the helpers they grade: the
+      # budgets and sizes checkers are warning-only gates over dist/, and the SEO
+      # parser's cases need no build at all.
+      - name: Website checker self-tests
+        run: |
+          node website/scripts/check-budgets.mjs --self-test
+          node website/scripts/check-file-sizes.mjs --self-test
+          node website/scripts/check-seo-parse.mjs --self-test
       # The rendered <head> is the one thing a crawler actually reads, and the
       # only surface the unit suite cannot check: `npm test` runs BEFORE
       # `npm run build` in this job, so a test that read dist/** would fail on a
