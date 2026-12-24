@@ -10070,3 +10070,33 @@ VERIFICATION: `CHECK_FROM=108 bash scripts/check.sh` → exit 0, 139 steps, 0 fa
 `verify-pg-tests-ran.py --nextest-junit` → PASS with no flaked test this run. The ratchet took a
 FIFTH raise (+18, `42895`) and this one is mine, not another lane's — the helper and its two doc
 paragraphs are the growth; extraction refuses for the structural reason already recorded.
+
+## 192–193 — the cap that missed one read, and three mediums left standing
+
+Round 192 spent its budget on triage rather than a fix: the write-transaction gate's ten
+"multi-write doors" turned out to be four `_in_tx` helpers covered by their callers, two
+documented webhook rulings, and two idempotent lazy migrations — so the entry records the
+verdict per door instead of pretending a repair was owed.
+
+Round 193 came from a read-only LAN audit that excluded authentication and found six logic
+defects anyway. Three were cheap and in the same family as rounds 187–191, and all three
+were real:
+
+- The phase-1 discovery read still used unbounded `read_line`. My own round-187 comment
+  claimed the cap covered "every plain session"; it covered every session *after* phase 1,
+  and the one read before it was the hole. Fixed with the same helper, and a failed read
+  now drops the peer instead of continuing with unknown framing.
+- The heartbeat write had no deadline, so a peer that stopped reading pinned its task on an
+  idle link even though event writes had been bounded. Same constant, same action.
+- The no-uplink loop only warned on lag while the uplink loop closed — asymmetry in the
+  same function; both close now.
+
+The pin for the first is a 200 KiB no-newline line and a 3-second EOF budget; reverting to
+`read_line` fails it. The other two travel on the same path and are recorded as fixed
+without a separate pin, with the reason the harness cannot reach them stated.
+
+The audit's three mediums are registered, not fixed: a subscription merge that can widen
+scope and strand a device queue, a first-line uplink event that is discarded, and
+broadcasts that vanish when no peer is connected. Each needs a design decision about what
+a peer's identity means on reconnect — the same question `LAN-PEER-NOT-AUTHENTICATED-01`
+has been waiting on.

@@ -13907,3 +13907,56 @@ classification, not a finding: it means "more than one write, no door the census
 prove", and for the `_in_tx`/`_on_` helpers the proof lives at the call site. Re-run with
 `--chains` when changing one of these functions.
 
+### `LAN-DISCOVERY-LINE-UNBOUNDED-01` — FIXED (`6ed2e0995`)
+
+The phase-1 discovery read was unbounded: `peer.rs` used `stream.read_line` for the plain
+branch, so the cap round 187 added covered the handshake and every later read but not the
+one read that happens before streaming starts. A peer that opened with a newline-less
+`{…}` line made the "no plain line grows without bound" claim false.
+
+FIXED: the plain discovery read uses `noise::read_bounded_line`, and a failed read now
+DROPS the peer (the old arm logged and continued, which kept a reader whose framing was
+no longer known). The same arm in the noise branch returns too. Pin
+`crates/kasirmu-lan/tests/discovery_line_cap_tests.rs`: a client that sends 200 KiB
+without a newline must see EOF within 3 s; reverting the call to `read_line` fails with
+"must close the peer, not sit in the buffer".
+
+### `LAN-HEARTBEAT-SEND-UNBOUNDED-01` — FIXED (`6ed2e0995`)
+
+Event writes had `PEER_SEND_TIMEOUT` (round 191) but the heartbeat arm called
+`send_line("{\"type\":\"ping\"}")` bare, so a peer that stopped reading pinned its
+task on an otherwise idle link: never disconnected, slot held, no reconnect. The
+heartbeat now takes the same deadline and drops the peer on expiry. No separate pin —
+the deadline is the same constant the lag test exercises, and a heartbeat-only stall is
+not reachable from the test harness without a multi-minute clock.
+
+### `LAN-LAG-LOOP-ASYMMETRY-01` — FIXED (`6ed2e0995`)
+
+The uplink loop closed a lagged peer while the no-uplink loop only warned. Both close
+now, with the same rationale (the ring has already overwritten what was missed). Latent
+for the desktop shell, which always attaches an uplink handler, but reachable from any
+other embedder.
+
+## 2026-12-24 (round 193) — three medium LAN findings, registered not fixed
+
+Read-only audit of `kds_sync.rs`, `table_sync.rs`, `replay.rs`, `noise.rs`, `peer.rs`
+(auth excluded). Three land outside this session's fix budget ahead of a ruling:
+
+- `LAN-SUBSCRIPTION-REFINEMENT-WIDENS-01` — phase-1 `discover` assigns
+  `subscription = Some(sub)` wholesale (`peer.rs:357-361`, `:291-295`), discarding the
+  hello's `station_ids`/`device_id`. A discover with empty stations widens the peer to
+  everything, and a lost `device_id` re-keys replay by address (`replay.rs:66-74`), so a
+  device's queue is stranded on reconnect.
+- `LAN-FIRST-UPLINK-LINE-DISCARDED-01` — the phase-1 read acts only on `op == "discover"`;
+  a `kds.`/`crdt.` line arriving as the peer's first line is dropped, because uplink
+  dispatch lives only in phase 3 (`peer.rs:545-550`).
+- `LAN-BROADCAST-DROPS-WITH-NO-PEERS-01` — `KdsSyncHandler`/`TableSyncHandler` discard
+  `tx.send` (`kds_sync.rs:253`, `table_sync.rs:272`) and buffer only on write failure;
+  with zero receivers nothing is queued, contrary to `replay.rs:1-8`.
+
+Also REFUTED this pass, with the guards: table transitions are gated by
+`apply_remote_table_status` (unknown status, monotonic stamp, 300 s clamp), KDS line/order
+transitions are forward-only, lease expiry uses one `> now` boundary everywhere (clamped
+TTL), replay caps drop the true oldest and `assert_invariants` pins the accounting, and the
+phase-2 write-failure path re-queues without loss.
+
