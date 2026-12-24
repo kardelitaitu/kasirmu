@@ -88,10 +88,10 @@ npm run deploy        # -> bash ../scripts/release/wrangler-deploy.sh
 `npm run deploy` wraps `scripts/release/wrangler-deploy.sh` (which reads `wrangler.toml`); calling
 `npx wrangler deploy` directly works too but skips whatever the wrapper validates.
 
-⚠️ **Code finding, recorded not fixed:** that script is invoked as bare `bash`, which on this
-Windows workstation resolves to WSL rather than Git bash and can hang without failing — see the
-"Running CLI Tools on Windows" section of `AGENTS.md`. The same hazard is already recorded for
-`website/package.json` elsewhere; `npm run deploy` inherits it.
+That script is invoked as bare `bash`, which is fine on the current macOS
+development host. The WSL hazard recorded here earlier applies only on a
+Windows workstation, where bare `bash` can resolve to WSL and hang without
+failing — see the "Running CLI Tools on Windows" section of `AGENTS.md`.
 
 `public/_headers` (CSP) and `public/_redirects` (301s) are honored by
 Workers static assets exactly as on Pages. Cloudflare Pages (Git
