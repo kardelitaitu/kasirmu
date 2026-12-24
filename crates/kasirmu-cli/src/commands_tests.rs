@@ -2722,6 +2722,17 @@ fn open_db_refuses_a_path_that_names_no_file() {
         (":memory:", ":memory:"),
         ("file::memory:", "file::memory:"),
         ("file:", "file:"),
+        // CLI-DB-URI-MEMORY-01: SQLite's URI syntax spells the same vanishing
+        // store several ways — `mode=memory`, an empty URI path, a cache-shared
+        // in-memory URI, percent-encoded values. Each used to pass the guard
+        // and exit 0 with "applied 84 migration(s)" and no file on disk.
+        ("file:x.db?mode=memory", "mode=memory"),
+        ("file:?cache=shared", "file:"),
+        ("file::memory:?cache=shared", "file::memory:"),
+        ("file:x.db?mode=mem%6fry", "mode=memory"),
+        ("file:x.db?cache=shared&mode=memory", "mode=memory"),
+        ("file:x.db?mode=memory&cache=shared", "mode=memory"),
+        ("file:%3Amemory%3A", "file:"),
     ] {
         let err = match open_db(path) {
             Ok(_) => panic!("open_db({path:?}) must refuse a non-file path"),
@@ -2736,6 +2747,63 @@ fn open_db_refuses_a_path_that_names_no_file() {
             "message for {path:?} should name a real default: {err}"
         );
     }
+}
+
+/// CLI-DB-URI-MEMORY-01: none of the refused URI spellings may create a file,
+/// directory or sidecar — the guard runs before `create_dir_all` and before
+/// the connection is opened.
+#[test]
+fn open_db_refuses_uri_memory_paths_without_creating_anything() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-uri-memory");
+    let absolute_target = dir.path().join("x.db");
+    let cases = [
+        format!("file:{}?mode=memory", absolute_target.display()),
+        format!("file:{}?mode=mem%6fry", absolute_target.display()),
+        "file:?cache=shared".to_string(),
+        "file::memory:?cache=shared".to_string(),
+    ];
+    for uri in &cases {
+        let err = open_db(uri);
+        assert!(err.is_err(), "{uri} must be refused");
+        assert!(
+            !absolute_target.exists(),
+            "{uri} must not create the database file"
+        );
+    }
+    let entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "a refused --db must leave the directory untouched, found: {entries:?}"
+    );
+}
+
+/// CLI-DB-URI-PARENT-01: for a `file:` URI, the parent directory created must
+/// be the database's real parent, not a literal `file:` directory under the
+/// working directory. Before the fix `file:/tmp/…/newdir/app.db` failed to
+/// open ("unable to open database file") while `create_dir_all` had already
+/// built a spurious `file:/tmp/…/newdir` tree in the cwd.
+#[test]
+fn open_db_creates_the_parent_of_a_file_uri_database() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-uri-parent");
+    let target = dir.path().join("nested").join("var").join("app.db");
+    let uri = format!("file:{}", target.display());
+    let conn = open_db(&uri).unwrap_or_else(|e| panic!("{uri} should open: {e:#}"));
+    let main: String = conn
+        .query_row("PRAGMA database_list", [], |r| r.get::<_, String>(2))
+        .unwrap();
+    assert_eq!(
+        std::fs::canonicalize(&main).unwrap(),
+        std::fs::canonicalize(&target).unwrap(),
+        "the URI must open the file at its real path"
+    );
+    assert!(target.exists(), "the database file must exist on disk");
+    assert!(
+        !std::path::Path::new("file:").exists(),
+        "the parent creation must not leave a literal `file:` directory in the cwd"
+    );
 }
 
 /// Every provisioning lane goes through `open_db`, so the same refusal reaches

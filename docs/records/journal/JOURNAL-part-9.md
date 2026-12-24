@@ -13157,3 +13157,20 @@ half-built here.
 **Test counts:** 25 in `KioskScreen.test.tsx` (31 with `KioskPayableTotal` + `KioskScreen.idleRace`), 5 in the walker; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop.
 
 **Remaining risks / follow-ups:** the replay contract itself is verified by reading `crates/kasirmu-bridge/src/pos/checkout.rs` + `db/sales.rs`, not by an end-to-end retry; the walker's command list is curated, so a new crediting command is only graded once it is added there.
+
+## 2026-12-24 — round 56: `file:` URI `mode=memory` stores refused; URI parent dir fixed
+
+`CLI-DB-URI-MEMORY-01`: `open_db`'s vanishing-store guard matched only `file::memory:`
+and a bare `file:`, so `--db 'file:x.db?mode=memory' migrate` / `init-db` exited 0 with
+"applied 84 migration(s)" and created no file (same for `file::memory:?cache=shared`,
+`file:?cache=shared`, `file:x.db?mode=mem%6fry`, cache-shared combinations). Now a
+`file:` URI is parsed with percent-decoding: empty/`:memory:` path or `mode=memory` in the
+query is refused up front, and after opening, `PRAGMA database_list` must report a
+non-empty main file. Also `CLI-DB-URI-PARENT-01`: the missing-parent `create_dir_all` ran
+on `Path::new("file:/abs/…").parent()`, creating a literal `file:` directory tree in the
+cwd and then failing to open; the decoded URI path's parent is created now. Tests:
+extended `open_db_refuses_a_path_that_names_no_file` (7 URI spellings), new
+`open_db_refuses_uri_memory_paths_without_creating_anything` and
+`open_db_creates_the_parent_of_a_file_uri_database`; CLI `--lib` 285 passed, clippy and
+rustfmt clean, binary probes confirmed (all five URI forms exit 1, no files; URI parent
+opens at the real path).

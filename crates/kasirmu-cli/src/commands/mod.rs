@@ -83,6 +83,79 @@ pub(crate) fn format_money_with_code(minor_units: i64, currency: Currency) -> St
     )
 }
 
+/// Percent-decode a SQLite `file:` URI component (`%XX` escapes).
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_digit(bytes[i + 1]), hex_digit(bytes[i + 2]))
+        {
+            out.push(hi * 16 + lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One hexadecimal digit of a `%XX` escape.
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Split a SQLite `file:` URI into its decoded filesystem path and decoded
+/// query `key=value` pairs (fragment dropped). `None` for a plain path.
+fn sqlite_file_uri(path: &str) -> Option<(String, Vec<(String, String)>)> {
+    let rest = path.strip_prefix("file:")?;
+    let before_fragment = rest.split_once('#').map_or(rest, |(before, _)| before);
+    let (raw_path, query) = before_fragment
+        .split_once('?')
+        .unwrap_or((before_fragment, ""));
+    let decoded_path = percent_decode(raw_path);
+    let mut pairs = Vec::new();
+    if !query.is_empty() {
+        for part in query.split('&') {
+            let (key, value) = part.split_once('=').unwrap_or((part, ""));
+            pairs.push((percent_decode(key), percent_decode(value)));
+        }
+    }
+    Some((decoded_path, pairs))
+}
+
+/// Whether a `--db` value names a private temporary/in-memory SQLite database
+/// rather than a file an operator can reopen.
+///
+/// Covers the plain spellings (`""`, `:memory:`) and the `file:` URI forms:
+/// a URI whose path component is empty or `:memory:`, or whose query carries
+/// `mode=memory` (SQLite decodes URI query values, so `mem%6fry` and
+/// `%3Amemory%3A` are caught too). [`open_db`] additionally checks
+/// `PRAGMA database_list` after opening, which catches any spelling SQLite
+/// accepts as in-memory that this parser does not know about.
+fn db_path_names_no_file(path: &str) -> bool {
+    if path.is_empty() || path.eq_ignore_ascii_case(":memory:") {
+        return true;
+    }
+    let Some((decoded_path, query)) = sqlite_file_uri(path) else {
+        return false;
+    };
+    if decoded_path.is_empty() || decoded_path.eq_ignore_ascii_case(":memory:") {
+        return true;
+    }
+    query
+        .iter()
+        .any(|(key, value)| key == "mode" && value == "memory")
+}
+
 /// Open the store database with the CLI's standard pragmas.
 pub(crate) fn open_db(path: &str) -> Result<Connection> {
     // CLI-DB-EMPTY-PATH-01: SQLite treats an empty filename as a private
@@ -92,27 +165,72 @@ pub(crate) fn open_db(path: &str) -> Result<Connection> {
     // leaving NO file behind — success reported against a store that vanished
     // when the process exited. Refuse both spellings (and the `file:` URI
     // forms that name the same two databases) before any lane runs.
-    let is_transient = path.is_empty()
-        || path == ":memory:"
-        || path.eq_ignore_ascii_case("file::memory:")
-        || path
-            .strip_prefix("file:")
-            .is_some_and(|rest| rest.is_empty() || rest == ":memory:");
-    if is_transient {
+    //
+    // CLI-DB-URI-MEMORY-01: `file:x.db?mode=memory`,
+    // `file::memory:?cache=shared` and `file:?cache=shared` are the same
+    // vanishing store under SQLite's URI syntax — the guard only matched the
+    // bare `file::memory:` spelling, so these exited 0 with
+    // "applied 84 migration(s)" and no file on disk. `file:` URIs are parsed
+    // (percent-decoded) so `mode=memory`, an empty path and `:memory:` are
+    // refused like their plain spellings.
+    if db_path_names_no_file(path) {
         anyhow::bail!(
-            "kasir cannot use {path:?} as --db: an empty database path, `:memory:` or a `file:` URI with no file all name a private temporary/in-memory SQLite database that vanishes when the process exits, so a provisioning lane would report success against a store no one can reopen. Nothing was created, migrated or written. Pass a real file path (the default is var/kasir.db), e.g. --db var/kasir.db."
+            "kasir cannot use {path:?} as --db: an empty database path, `:memory:`, a `file:` URI with no file, or a `file:` URI carrying mode=memory all name a private temporary/in-memory SQLite database that vanishes when the process exits, so a provisioning lane would report success against a store no one can reopen. Nothing was created, migrated or written. Pass a real file path (the default is var/kasir.db), e.g. --db var/kasir.db."
         );
     }
     // The default --db path is var/kasir.db, and rusqlite will not create a
     // missing parent. Without this, a fresh clone fails the matrix's migration
     // step on the first run, which is the only place the default is opened.
-    if let Some(parent) = std::path::Path::new(path).parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
+    //
+    // CLI-DB-URI-PARENT-01: for a `file:` URI, `Path::new(path)` starts with
+    // the literal "file:" component, so `create_dir_all` created a directory
+    // named `file:` in the current working directory instead of the database's
+    // real parent (`file:/abs/newdir/app.db` failed to open while leaving a
+    // spurious `file:/abs/...` tree in the cwd). Create the parent of the
+    // decoded URI path for a URI, and of the path itself otherwise.
+    let directory_target: Option<std::path::PathBuf> = match sqlite_file_uri(path) {
+        Some((decoded_path, _)) => std::path::Path::new(&decoded_path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf),
+        None => std::path::Path::new(path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf),
+    };
+    if let Some(parent) = directory_target {
+        std::fs::create_dir_all(&parent)
             .with_context(|| format!("creating database directory {parent:?}"))?;
     }
     let conn = Connection::open(path).with_context(|| format!("opening database at {path}"))?;
+    // Authoritative check for every form SQLite itself treats as in-memory or
+    // temporary: `PRAGMA database_list` reports the main database's file path
+    // as an empty string for those, whatever the URI spelling. Runs before any
+    // pragma that would write to a file, and before the schema probe below.
+    let main_file = {
+        let mut stmt = conn
+            .prepare("PRAGMA database_list")
+            .context("reading the database file list")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            })
+            .context("reading the database file list")?;
+        let mut main = None;
+        for pair in rows {
+            let (name, file) = pair?;
+            if name == "main" {
+                main = Some(file);
+                break;
+            }
+        }
+        main
+    };
+    if main_file.as_deref().is_some_and(str::is_empty) {
+        anyhow::bail!(
+            "kasir cannot use {path:?} as --db: SQLite opened it as a private temporary/in-memory database rather than a file on disk, so it vanishes when the process exits. Nothing was migrated or written. Pass a real file path (the default is var/kasir.db), e.g. --db var/kasir.db."
+        );
+    }
     // CLI-READ-UNMIGRATED-LANE-SCHEMA-01: a file that is not a SQLite database
     // at all used to fail at `enabling WAL` with the raw rusqlite chain
     // "file is not a database / Error code 26". Name the file and the real

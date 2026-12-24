@@ -16291,3 +16291,43 @@ three keys separately.
 **Tests.** Three cases appended to `ui/src/__tests__/KioskScreen.test.tsx` describe `KioskScreen — the checkout carries an attempt id`: the checkout sends a UUID-shaped id (RED: `the checkout sent no attempt id, so a retry cannot replay it`), a retry reuses it, and the next customer gets a different one (RED: `the next customer replayed the previous sale`). 25 in the file, 31 with the two kiosk siblings; walker 5/5; `tsc --noEmit` clean; eslint clean; `verify-scoped-reads.py` clean for desktop.
 
 **Follow-ups.** The backend replay path is Rust-side and was verified by reading it this round, not by an end-to-end retry test. The QRIS auto tender's confirm/cancel handlers remain unlatched by design (idempotent downstream). WarehouseConsole's `completeSend` stays unguarded but unreachable until its destination picker ships.
+
+
+## CLI-DB-URI-MEMORY-01 + CLI-DB-URI-PARENT-01 — `file:` URI `mode=memory` spellings evaded the vanishing-store guard, and a URI database's parent was created under a literal `file:` directory (FIXED 2026-12-24 round 56)
+
+**Defect 1.** `commands::open_db`'s `CLI-DB-EMPTY-PATH-01` guard matched only `""`,
+`:memory:`, `file::memory:` and a bare `file:`. SQLite's URI syntax spells the same
+vanishing private/in-memory database several more ways, and each passed the guard:
+measured in an empty directory (binary, `init-db` / `migrate`),
+- `--db 'file:x.db?mode=memory' migrate` → `applied 84 migration(s)`, exit 0, **no file**
+  (same for `init-db`: "database initialised successfully", exit 0, no file);
+- `--db 'file::memory:?cache=shared'`, `--db 'file:?cache=shared'`,
+  `--db 'file:x.db?mode=mem%6fry'`, `--db 'file:x.db?cache=shared&mode=memory'`,
+  `--db 'file:x.db?mode=memory&cache=shared'` — all exit 0 with no file on disk.
+SQLite percent-decodes query values, so the encoded `mode` value hits the same mode.
+The success line described a store no operator could ever reopen — the exact failure
+`CLI-DB-EMPTY-PATH-01` set out to prevent, one URI spelling along.
+
+**Defect 2.** The `create_dir_all` for a missing parent was run on
+`Path::new(path).parent()`. For a `file:` URI that path begins with a literal `file:`
+component, so `--db 'file:/abs/newdir/app.db' migrate` created `file:/abs/newdir` **in the
+working directory** and then failed to open the database ("unable to open database file",
+exit 1) — a spurious directory tree, and the real parent never created.
+
+**Fix** (`crates/kasirmu-cli/src/commands/mod.rs`). A `file:` URI is parsed (fragment
+dropped, path and query keys/values percent-decoded): it names no file when its decoded
+path is empty or `:memory:` or any query pair is `mode=memory`. `open_db` then opens the
+connection and checks `PRAGMA database_list` for the main database's file path — an empty
+string means SQLite itself says this is temporary/in-memory, catching any URI spelling the
+parser does not know — refusing before any pragma or schema probe. The parent directory is
+created from the decoded URI path for a `file:` URI, and from the plain path otherwise.
+
+**Tests.** `open_db_refuses_a_path_that_names_no_file` extended with seven URI spellings
+(plain, cache-shared, percent-encoded); new
+`open_db_refuses_uri_memory_paths_without_creating_anything` (refused and directory
+untouched) and `open_db_creates_the_parent_of_a_file_uri_database` (real parent created,
+`PRAGMA database_list` resolves to the intended file, no literal `file:` directory).
+CLI `--lib` **285 passed**; clippy `-p kasirmu-cli --lib --all-targets` clean for the
+crate; rustfmt clean. Binary probes after the fix: all five URI memory spellings exit 1
+and leave the directory empty; `file:/abs/newdir/app.db migrate` exits 0 with the parent
+created at the real location and cwd untouched. README `--db` bullet updated.
