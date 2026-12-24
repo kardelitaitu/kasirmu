@@ -1450,3 +1450,29 @@ async fn embedded_surface_refuses_a_caller_supplied_tenant_at_the_mint() {
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// LOCALAPI-EMPTY-SECRET-01: `admin_key: Some("")` accepts an EMPTY
+/// `X-Admin-Key`, and `signing_secret` filters the empty string out so tokens are
+/// signed with the public DEV fallback — two independent failures from one empty
+/// argument. No caller in the tree passes one, so the door must refuse rather than
+/// depend on that staying true. The refusal happens before the listener binds.
+#[tokio::test]
+async fn an_empty_secret_is_refused_before_binding() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-empty-secret");
+    let tmp = scratch.path().to_path_buf();
+    let global = kasirmu_core::migrations::fresh_db();
+    let manager =
+        platform_core::StoreDatabaseManager::new(tmp.clone(), kasirmu_core::migrations::ALL);
+    let (api_db, api_path) = open_api_store_connection(&manager, "default").unwrap();
+    let _ = global;
+
+    let err =
+        match start_with_audit(api_db, api_path, tmp.join("images"), "   ".into(), 0, None).await {
+            Ok(_) => panic!("an empty secret must be refused"),
+            Err(e) => e,
+        };
+    assert!(
+        err.contains("empty secret"),
+        "the refusal must name the reason, got: {err}"
+    );
+}

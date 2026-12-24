@@ -470,6 +470,23 @@ pub async fn start_with_audit(
     port: u16,
     audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
 ) -> Result<LocalApiHandle, String> {
+    // LOCALAPI-EMPTY-SECRET-01: an EMPTY secret is not a weak secret, it is two
+    // failures at once. `admin_key: Some("")` makes `admin_key_authorised` accept
+    // a request whose `X-Admin-Key` header is empty, and `signing_secret` filters
+    // the empty string out and signs with the public DEV fallback — so every token
+    // this server would mint is forgeable by anyone who reads the repository.
+    // No in-tree caller passes an empty secret (the desktop generates 32 OsRng
+    // bytes), which is exactly why the guard belongs here: the failure is silent
+    // and only a future embedder could reach it. Fail closed, before binding.
+    if secret.trim().is_empty() {
+        return Err(
+            "refusing to start the local API with an empty secret: an empty admin key \
+             authorises an empty X-Admin-Key header and the signing key would fall back \
+             to the public development constant"
+                .to_owned(),
+        );
+    }
+
     // Bind BEFORE building the router so the self-documenting
     // /api/openapi.json handler can advertise the actual port
     // (OS-chosen when 0).
