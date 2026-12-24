@@ -9151,3 +9151,29 @@ Both doors now call one `preflight_import_package`: the two batch gates, then a
 per-row decode and money check in the import's own 1-based numbering. The Red
 builds a real package through `export_kasirpkg` with `cost_minor = -100` — the
 preview used to return a count for it.
+
+## 2026-12-24 — the tab-conflict banner could only ever see itself
+
+`useTabLeases` advertised multi-terminal conflict protection, but no lease left
+the window it was claimed in. Outbound, it emitted `tabs:lease-acquired` /
+`tabs:lease-released` (Tauri `emit` plus a DOM event) that no Rust code listens
+for; it never touched the LAN uplink or `TableLeaseTracker`. Inbound, the LAN
+receivers did emit `tables:lock-acquired` / `tables:lock-released` /
+`tables:claim-requested`, but the hook listened to none of them. So `getConflict`
+and `forceTakeover` only reacted to a lease written by the same window, and the
+two e2e specs stood in for the second terminal with a DOM event.
+
+The hook now consumes the LAN wire events (snake_case `TableLockAcquired` /
+`TableLockReleased`, keyed on `held_cart_id || table_id`) and claims/releases
+through new scoped commands `claim_table_lease_scoped` /
+`release_table_lease_scoped` in `ui/src/api/tables.ts`. Both shells implement
+them: desktop validates the session via `list_tables_scoped`, records the lease
+in `TableLeaseTracker` and publishes `TableSyncEvent::{LockAcquired,
+LockReleased}` on the kernel bus for the LAN bridge to forward; mobile gates on
+`TABLES_EDIT` and writes the same JSON to `send_lan_uplink`; the browser dev-mock
+answers both commands. A claim colliding with another terminal's live lease is
+refused. Registration ratchets moved 509→511 and 436→438.
+
+Tests: 6 hook cases (`ui/src/__tests__/hooks/useTabLeases.test.tsx`) and 3 Rust
+command cases (`apps/desktop-tauri/src/commands/tables_tests.rs`). The e2e specs
+still use the DOM event — no e2e over a real LAN wire yet.
