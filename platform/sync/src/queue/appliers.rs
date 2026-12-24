@@ -626,6 +626,40 @@ pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
 /// reversal already treats one as corrupt
 /// (`reverse_customer_spend_on_refund` clamps it rather than crediting
 /// the customer). Permanent Validation, before any row or stock moves.
+/// Refuse a refund carrying negative LINE money, on either apply path.
+///
+/// The line-level twin of [refuse_negative_refund_total]. Sale-present,
+/// the schema CHECKs (`refund_lines.unit_minor >= 0`,
+/// `line_minor >= 0`) stop the row only as a Db error — transient under
+/// `CoreError::is_permanent`, so the poison item burns its retry budget
+/// instead of quarantining on first failure. Absent-sale there is no
+/// row to check: the line credited stock and the delivery was receipted
+/// for a refund line worth less than nothing (measured 2026-12-25,
+/// `applied: true`). No producer mints negative line money — the
+/// originator derives both fields from the sale line it refunds — while
+/// zero is legitimate (a free or fully price-overridden line), so only
+/// negatives refuse. Permanent Validation, before any row or stock
+/// moves; every line is checked, so a refusal is never partial.
+fn refuse_negative_refund_line_money(payload: &RefundPayload) -> Result<(), CoreError> {
+    for line in &payload.lines {
+        for (field, value) in [
+            ("refund_line.unit_minor", line.unit_minor),
+            ("refund_line.line_minor", line.line_minor),
+        ] {
+            if value < 0 {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!(
+                        "refund line {} carries a negative {field} ({value}); refusing to apply it",
+                        line.id
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn refuse_negative_refund_total(payload: &RefundPayload) -> Result<(), CoreError> {
     if payload.total_minor < 0 {
         return Err(CoreError::Validation {
@@ -661,6 +695,7 @@ pub(super) fn apply_refund_with_sale_in_tx(
     payload: &RefundPayload,
 ) -> Result<(), CoreError> {
     refuse_negative_refund_total(payload)?;
+    refuse_negative_refund_line_money(payload)?;
     // TENANT: read from the LOCAL SALE row this arm already required to exist
     // (the caller probes `sales` before dispatching here, and `refunds.sale_id`
     // is a real FK to it) — the same source the originator's create_refund
@@ -1216,6 +1251,7 @@ pub(super) fn credit_refund_effect_without_sale(
     payload: &RefundPayload,
 ) -> Result<(), CoreError> {
     refuse_negative_refund_total(payload)?;
+    refuse_negative_refund_line_money(payload)?;
     for line in &payload.lines {
         if line.qty <= 0 {
             return Err(CoreError::Validation {

@@ -4547,3 +4547,76 @@ fn a_crdt_envelope_with_a_non_array_extra_refuses_instead_of_dropping_it() {
         "no side of a refused envelope may land"
     );
 }
+
+/// Negative refund LINE money (`unit_minor` / `line_minor`) had the same
+/// classification hole the negative total had. Sale-present, the schema
+/// CHECKs (`unit_minor >= 0`, `line_minor >= 0`) stop the row only as a
+/// Db error — transient under `CoreError::is_permanent`, so the poison
+/// item burns its retry budget instead of quarantining. Absent-sale,
+/// there is no row to check: the line credits stock and the delivery is
+/// receipted for a refund line worth less than nothing. No producer
+/// mints negative line money (the originator derives both from the sale
+/// line it refunds); zero stays legitimate (a free or fully-overridden
+/// line). Refuse as permanent Validation on BOTH paths, before any row
+/// or stock moves.
+#[test]
+fn a_remote_refund_with_negative_line_money_is_refused_on_both_paths() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-negline-1", 1);
+    deduct_one_coffee(&store);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+    let queue = SyncQueue::new();
+
+    for (field, from, to) in [
+        (
+            "refund_line.unit_minor",
+            "\"unit_minor\":350",
+            "\"unit_minor\":-350",
+        ),
+        (
+            "refund_line.line_minor",
+            "\"line_minor\":350",
+            "\"line_minor\":-350",
+        ),
+    ] {
+        // Absent-sale first: stock must not credit.
+        let absent = OfflineQueueItem::new(
+            "refund_sale",
+            refund_payload("refund-negline-absent", "sale-not-here").replace(from, to),
+        );
+        let err = queue
+            .apply_remote_atomic_full(&store, &absent)
+            .expect_err("negative refund line money must be refused without the sale too");
+        assert!(
+            matches!(err, CoreError::Validation { field: f, .. } if f == field),
+            "expected Validation on {field}, got {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            49,
+            "a refused absent-sale refund must not credit stock"
+        );
+
+        // Then sale-present: permanent Validation, not a transient Db
+        // CHECK failure, and no refund row.
+        let present = OfflineQueueItem::new(
+            "refund_sale",
+            refund_payload("refund-negline-present", "sale-negline-1").replace(from, to),
+        );
+        let err = queue
+            .apply_remote_atomic_full(&store, &present)
+            .expect_err("negative refund line money must be refused, not applied");
+        assert!(
+            matches!(err, CoreError::Validation { field: f, .. } if f == field),
+            "expected Validation on {field}, got {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            49,
+            "a refused refund must not credit stock"
+        );
+        assert_eq!(refunds_row_count(&store, "refund-negline-present"), 0);
+    }
+}
