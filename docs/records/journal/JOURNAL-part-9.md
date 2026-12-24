@@ -9924,3 +9924,23 @@ future reader cannot mistake the guard for decoration.
 Left OPEN deliberately: the same audit reported `LAN-PEER-NOT-AUTHENTICATED-01`, which is
 the reason this cap matters at all (a rogue peer is authenticated by nothing but the PSK).
 Capping the line makes the DoS cheap to stop; it does not make the peer trustworthy.
+
+### 2026-12-24 — the stale mock row now has a command, not a chore
+
+`python3 scripts/verify/verify-ipc-parity.py --prune-dev-mock` (`11d559f2d`) removes exactly the
+`dev_mock` rows that run measured as answerable, keeps every other section and every remaining
+reason, and refuses (exit 2) if the allowlist changed during its own sweep. It is the subtractive
+twin of `--write-dev-mock-gaps`, whose help text used to say the shrinking half was "a manual edit".
+
+Why it was worth a flag: the row goes stale the moment a handler lands, so the failure belongs to
+the lane that added the handler and lands on everyone ELSE's matrix run — three times today
+(`gateway_status`; then ten gateway/local-API rows; then eight restore/product-image rows), each
+time fixed by hand in a commit that had to explain someone else's change.
+
+Proof it works rather than just exists: a synthetic `gateway_status` row appended to the live file
+was removed by one command (`dev_mock pruned: 5 -> 4 entries (-1)`), the four real gap rows kept
+their reasons, and the file returned to its committed bytes. `--self-test` OK, the shell ladder OK,
+and `CHECK_FROM=21 bash scripts/check.sh` → exit 0, 226 steps, 0 failures.
+
+Still owed, and recorded as such: the self-test has no case for the new flag. The sabotage above is
+the evidence today; a temp-dir case modelled on the byte-preservation case would make it permanent.
