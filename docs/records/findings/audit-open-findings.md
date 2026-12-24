@@ -36,7 +36,7 @@ through code paths whose new fields default silently — the failure the newer-p
 (`platform/sync/src/transport_tests.rs`); mutation with the constant at 2 and the old
 default fails `left: 2, right: 1`.
 
-### `SYNC-APPLY-IGNORES-ITEM-TENANT-01` — OPEN
+### `SYNC-APPLY-IGNORES-ITEM-TENANT-01` — FIXED in the PG pull lane, OPEN in the HTTP lane
 
 `apply_remote_atomic_full` (`platform/sync/src/queue.rs:297-344`) opens its transaction,
 probes the receipt, and applies — and never compares `item.tenant_id` with the local
@@ -44,9 +44,22 @@ store, although the pull decodes it (`pg_transport.rs:874`) and the push validat
 (`pg_transport.rs:556-564`). Products resolve by bare SKU
 (`crates/kasirmu-core/src/db/products_stock_query.rs:48`) and `product.created` inserts
 `ON CONFLICT (tenant_id, sku) DO NOTHING` while omitting `tenant_id`
-(`products_stock_query.rs:380-385`), so a foreign row lands on the local tenant. The
-local tenant itself is unauthenticated: `pg_daemon.rs:363-367` falls back through
-`license.tenant_id` → first pending item → `"default"`.
+(`products_stock_query.rs:380-385`), so a foreign row lands on the local tenant.
+
+**PG lane fixed**: `apply_pulled_page` (`platform/sync/src/pg_daemon.rs:1204`) now takes
+the tenant the page was requested for (`pull_tenant`, set from the same tuple that builds
+`PgTransport`) and quarantines any item claiming another one via `record_remote_failure`
+with the mismatch named, before the applier can reach it; the page anchor still advances.
+Pins `apply_pulled_page_refuses_an_item_from_another_tenant` (foreign delta leaves stock at
+50 and is dead-lettered) and `apply_pulled_page_with_no_expected_tenant_keeps_applying`
+(`None` = unpaired install, no filter). Mutation with the guard disabled: `left: 60,
+right: 50`.
+
+**Still open**: the HTTP lane applies at `platform/sync/src/daemon_tick.rs:1022` with no
+tenant in scope — it resolves the tenant from the licence response inside the same tick
+and does not thread it to the applier. The local tenant is also still unauthenticated
+(`pg_daemon.rs:363-367` falls back through `license.tenant_id` → first pending item →
+`"default"`).
 
 ### `SYNC-REMOTE-WINS-DROPS-THE-WINNER-01` — OPEN
 

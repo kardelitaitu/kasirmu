@@ -9813,3 +9813,25 @@ rode along. A `git status --porcelain -- <path>` that returns empty is not proof
 it was issued while the editor had the file saved-but-dirty in a way the index had not yet seen.
 The guard that works is the diff size, and I applied it on the NEXT three commits (2 lines, 3 lines,
 2 lines — all correct) but not on the one that mattered.
+
+## Round 183 — the applier that trusted the page
+
+The pull is scoped to one tenant. The applier never checked. That gap matters because the
+applier's write path resolves products by bare SKU and stamps the LOCAL tenant, so a row
+claiming another tenant would not be rejected as foreign — it would be applied as if it
+were ours, moving stock in this terminal's catalog.
+
+The fix threads the requested tenant to the applier and quarantines a mismatched row
+before it can reach the write path, naming the mismatch; the anchor still advances, so a
+page cannot stall behind a row that can never apply. Two pins, one for each direction:
+a foreign delta leaves stock untouched and is dead-lettered, and an unpaired install
+(no tenant requested) keeps today's behaviour exactly.
+
+The mutation is the clearest proof this family produces: with the guard disabled, stock
+moves 50 → 60 and the test says `left: 60, right: 50`. That is another tenant's delta
+landing in this catalog.
+
+Honest scope: the PG lane is fixed. The HTTP lane applies at `daemon_tick.rs:1022` with
+no tenant in scope, because it derives the tenant from the licence response in the same
+tick — threading it is a separate change, and the register says so rather than implying
+the whole surface is closed.
