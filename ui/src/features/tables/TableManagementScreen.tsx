@@ -7,6 +7,7 @@ import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
 import { useOptionalToast, type ToastContextValue } from '@/components/Toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { asArray } from '@/utils/ipc-payload';
 import { formatMoney, type CartLine } from '@/types/domain';
@@ -97,6 +98,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const sessionToken = rawToken || '';
   const optionalSettings = useOptionalSettings();
   const storeCurrency = optionalSettings?.settings?.store?.currency || 'IDR';
+  // PAPER-DATE-NOT-STORE-DAY-01: the held-cart bill's date line is the STORE's trading
+  // day in the operator locale (completedSale.ts paperDateLine).
+  const storeTz = useStoreTimezone(sessionToken);
+  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   const [tables, setTables] = useState<Table[]>([]);
   const [tablePool, setTablePool] = useState<Table[]>([]);
   const [sections, setSections] = useState<string[]>([]);
@@ -716,6 +721,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         total: { minor_units: full.total_minor, currency: full.currency || storeCurrency },
         tableNumber: t.name,
         customerName: full.customer_name ?? undefined,
+        storeTz,
+        locale: numLocale,
       });
       await printSalesReceipt(sessionToken, receipt);
       addToast({
@@ -730,7 +737,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     } finally {
       setPrintingBill(false);
     }
-  }, [getTableBill, sessionToken, addToast, l10n, storeCurrency]);
+    // The printed date line reads the store offset and the operator locale.
+  }, [getTableBill, sessionToken, addToast, l10n, storeCurrency, storeTz, numLocale]);
 
   const handleOpenMoveTable = useCallback((t: Table) => {
     const available = activeTableList.filter(

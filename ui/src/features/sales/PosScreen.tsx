@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, useEffect, useRef } from 'react';
 import { useToast } from '@/components/Toast';
 import { useInvalidSession } from '@/hooks/useInvalidSession';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { useWorkspaceNav } from '@/hooks/useWorkspaceNav';
 import { useSound } from '@/components/useSound';
 import { requiredLocalized } from '@/components';
@@ -155,6 +156,11 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   const { activeWorkspace, setActiveWorkspace, sessionToken: rawToken, resolvedStoreId } =
     useWorkspace();
   const sessionToken = rawToken || '';
+  // PAPER-DATE-NOT-STORE-DAY-01: the printed bill and kitchen chits date themselves by
+  // the STORE's trading day, so both the offset and the operator locale are threaded
+  // into their builders (completedSale.ts paperDateLine).
+  const storeTz = useStoreTimezone(sessionToken);
+  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   const { products, reload: reloadPosProducts } = useProducts(sessionToken || undefined);
   const [menuRevision, setMenuRevision] = useState(0);
   const { isEnabled } = useFeatures();
@@ -1118,6 +1124,8 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         tip: tipAmount ?? undefined,
         tableNumber: billTable || undefined,
         customerName: customerName || undefined,
+        storeTz,
+        locale: numLocale,
       });
       await printSalesReceipt(sessionToken, receipt);
       addToast({
@@ -1131,7 +1139,8 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       });
     }
       // orderType gates the table this prints, so it must be listed.
-  }, [lines, total, payableTotal, sessionToken, tableNumber, orderType, customerName, subtotal, activeCurrency, cartTax, addToast, l10n, discountAmount, serviceChargeAmount, tipAmount]);
+    // The printed date line reads the store offset and the operator locale.
+  }, [lines, total, payableTotal, sessionToken, tableNumber, orderType, customerName, subtotal, activeCurrency, cartTax, addToast, l10n, discountAmount, serviceChargeAmount, tipAmount, storeTz, numLocale]);
 
   const handleConfirmSplitBill = useCallback(
     async (selectedLines: CartLine[], remainingLines: CartLine[]) => {
@@ -1335,6 +1344,8 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
             customerName: customerName || undefined,
             printerTarget: 'kitchen',
             documentKind: 'kitchen',
+            storeTz,
+            locale: numLocale,
           });
           try {
             await printSalesReceipt(sessionToken, foodChit);
@@ -1358,6 +1369,8 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
             customerName: customerName || undefined,
             printerTarget: 'bar',
             documentKind: 'bar',
+            storeTz,
+            locale: numLocale,
           });
           try {
             await printSalesReceipt(sessionToken, barChit);
@@ -1373,7 +1386,8 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     // orderType gates the table the chit carries, so it must be listed: without it
     // the chit closes over the mount-time order type and a mid-sale switch to
     // Takeaway still prints a table.
-    [sessionToken, autoPrintKitchen, subtotal, activeCurrency, tableNumber, orderType, customerName, addToast, l10n],
+    // The chits' date line reads the store offset and the operator locale.
+    [sessionToken, autoPrintKitchen, subtotal, activeCurrency, tableNumber, orderType, customerName, addToast, l10n, storeTz, numLocale],
   );
   dispatchKitchenDeltaRef.current = handleDispatchKitchenDelta;
 

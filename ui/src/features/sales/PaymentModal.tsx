@@ -50,6 +50,7 @@ import { redeemGiftCard } from '@/api/giftCards';
 import PaymentModalCustomerBadge from './components/PaymentModalCustomerBadge';
 import { distributeEvenly } from './payment/splitDistribution';
 import { buildCompletedSaleReceipt } from './payment/completedSale';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { voidSaleAfterGiftCardFailure } from './payment/giftCardFailure';
 import type { PaymentModalProps } from './payment/types';
 import { classifyRetry, plainErrorMessage, rejectionText } from '@/utils/app-error';
@@ -139,6 +140,10 @@ export default function PaymentModal({
   const { l10n } = useLocalization();
   const l10nRef = useRef(l10n);
   l10nRef.current = l10n;
+  // PAPER-DATE-NOT-STORE-DAY-01: the receipt's date line is the STORE's trading day in
+  // the operator locale, so both are threaded into buildCompletedSaleReceipt below.
+  const storeTz = useStoreTimezone(sessionToken);
+  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   // C2.2: QRIS is a Plus+ feature — caps arrive from the subscription context.
   const { caps } = useSubscription();
   // agents-5 R1: the regional slice-6 rail store is the real per-site
@@ -1093,6 +1098,8 @@ retryCurrencyLoad,
           cartCurrency,
           taxExclusive: cartTaxExclusive,
           fallbackTotalMinor: effectiveTotalInCartCurrency,
+          storeTz,
+          locale: numLocale,
           // The one field this site and the direct-checkout site below really
           // do differ: a gateway sale defaults to a single QRIS tender with no change,
           // or takes explicit tender details (e.g. Card with authCode and cardLast4 for EDC).
@@ -1310,7 +1317,9 @@ retryCurrencyLoad,
     // still take the dine-in branch and claim a table.
     [sessionToken, lineItemsInCartCurrency, cartCurrency, tableNumber, orderType, addToast,
      loyaltyAccount, redeemPoints, loyaltyDiscount, selectedCustomer, effectiveTotalInCartCurrency,
-     giftCardApplied, publishFiredCourses, activeMarketProfile, paymentRails, printKitchenChits, loadKdsOrders, cartTaxExclusive],
+     giftCardApplied, publishFiredCourses, activeMarketProfile, paymentRails, printKitchenChits, loadKdsOrders, cartTaxExclusive,
+    // PAPER-DATE-NOT-STORE-DAY-01: the receipt date line reads both.
+    storeTz, numLocale],
   );
 
   // ── Manual QRIS (gateway tender, cashier-asserted reference) ─────────
@@ -1797,6 +1806,8 @@ retryCurrencyLoad,
           cartCurrency,
           taxExclusive: cartTaxExclusive,
           fallbackTotalMinor: effectiveTotalInCartCurrency,
+          storeTz,
+          locale: numLocale,
           // Differs from the gateway site on purpose: split mode prints one row
           // per tender; a lone cash tender prints its real change.
           //
@@ -2037,7 +2048,9 @@ retryCurrencyLoad,
     } finally {
       setProcessing(false);
     }
-  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary, giftCardApplied, cartTaxExclusive, tipPercent, serviceChargeEnabled, serviceChargePercent]);
+  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary, giftCardApplied, cartTaxExclusive, tipPercent, serviceChargeEnabled, serviceChargePercent,
+    // PAPER-DATE-NOT-STORE-DAY-01: the receipt date line reads both.
+    storeTz, numLocale]);
 
   useEffect(() => {
     if (!done || receiptArgs) return;
