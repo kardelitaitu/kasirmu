@@ -14251,8 +14251,15 @@ the router in `kasirmu-core/src/kds.rs`.
    fails it. **Residual:** the producer still emits device ids only, so a station-scoped peer
    WITHOUT a device_id matches nothing — that half needs the producer to emit station ids, and
    the delivery matrix tests still pin the old station-id semantics.
-2. `kds_sync.rs:452-459` — `build_discovery_response` carries no subscription, so a
-   reconnecting peer gets the whole active queue regardless of its scope.
+2. `kds_sync.rs:452-459` — **FIXED 2026-12-24** (`LAN-RECONNECT-SNAPSHOT-IGNORES-SCOPE-01`):
+   `build_discovery_response` carried no subscription, so a reconnecting peer got the whole
+   active queue. A `_scoped` variant now takes the peer's subscription and
+   `filter_queue_snapshot` drops tickets the subscription may not see (`ticket_visible`:
+   empty `stations` stays visible-to-all; otherwise match by station id or device id). The
+   six-argument form remains for legacy callers and passes `None`. Pin
+   `a_reconnect_snapshot_is_filtered_to_the_peers_scope` (3 tickets in, 2 out); mutation
+   (`if false` on the retain) fails it. **Residual:** the table-state and lease snapshots are
+   not scoped — same review needed if tables ever become per-station.
 3. `kasirmu-core/src/kds.rs:351-357` — an unclaimed station broadcasts to every active device.
 4. `apps/desktop-tauri/src/commands/kds.rs:150-153` — `resolve_kds_targets(..).unwrap_or_default()`
    degrades a resolve error to a broadcast.
