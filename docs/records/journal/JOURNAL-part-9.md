@@ -12905,3 +12905,21 @@ way, inside the same file growth:
 **Why these were missed the first time.** The sweep covered the entries I had just touched; these two
 were adjacent but not reviewed. The three-state habit says fix the pair you are standing next to, not
 the pair you opened the file for — the second round of the same file cost one read.
+
+## Round 232 — the API-write entries verified claim by claim; one twin cite moved (2026-12-24)
+
+`API-SALE-WRITE-NO-PERMISSION-01` and its three siblings were re-read against the tree:
+
+- `create_sale` (`crates/kasirmu-api/src/routes/sales.rs:275`) still takes `Extension<ApiTokenClaims>`
+  and never reads `claims.permissions`; the price is still the caller's (`:322`). **True.**
+- The gate is still `read_tiers.rs:270-274` (legacy `permissions: None` passes) and `:283-296` (a scoped
+  token is refused `insufficient_scope` for any non-GET except the terminal memo channel). **True.**
+- The IPC twin's gate had moved: `SALES_PROCESS` is required at `checkout.rs:473` (`complete_sale_scoped`;
+  `:776` is the resolved-shortfalls twin), not `:454`, which now closes the prior match arm. Re-anchored,
+  and the `SALES_OVERRIDE_PRICE` cite (`cart.rs:320`) and `SALES_VOID`/`TOPOLOGY_WRITE` twins re-checked
+  green.
+- `API-SALE-VOID-SKIPS-REVERSALS-01` remains FIXED (voided refused 422 with the audited path named);
+  its own anchor `sales_crud.rs:872` still holds.
+
+**State**: no new defect; the four entries' mechanism claims hold and one cite was repaired. The ruling
+that closes them is still ADR-75.
