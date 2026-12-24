@@ -476,7 +476,10 @@ impl Store<'_> {
     ) -> Result<bool, CoreError> {
         match self.update_kds_line_item_status(item_id, to_status) {
             Ok(_) => Ok(true),
-            Err(CoreError::Validation { field, .. }) if field == "item_status" => Ok(false),
+            Err(CoreError::Validation {
+                field: "item_status",
+                ..
+            }) => Ok(false),
             Err(other) => Err(other),
         }
     }

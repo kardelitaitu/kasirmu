@@ -2985,9 +2985,10 @@ info[tablet-unrequested]: 10 of 440 ... (same shape)
 `verify-ipc-parity.py` prints both lines on **every run**. It is not a gap in coverage; it is an
 inventory nobody has acted on. Worse, the ledger already discusses two of the names in detail --
 and corrects itself twice on them. `get_active_cart_scoped` and
-`list_active_carts_scoped` are the two, and their territory is charted in BR-D4's closure note and
-the 2026-09-13 addendum (`docs/records/findings/audit-open-findings.md:537`) — dead-ref: ok: a
-register entry, and the register only grows, so its line number is historical.
+`list_active_carts_scoped` are the two, and their territory is charted in BR-D4's closure note
+(`docs/records/findings/audit-open-findings.md:916`) and the 2026-09-13 addendum
+(`docs/records/findings/audit-open-findings.md:955`) — dead-ref: ok: a register entry, and the
+register only grows, so its line number is historical.
 
 **My own second pass was wrong in the instructive way.** I filtered the 23 down to five with
 "no Rust caller either", searching `crates/` and `platform/`. All five have real implementations

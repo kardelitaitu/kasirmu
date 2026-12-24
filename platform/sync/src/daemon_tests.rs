@@ -1850,8 +1850,8 @@ async fn daemon_publishes_settings_updated_for_remote_settings_change() {
 // redirect_middleware (apps/cloud-server/src/redirect.rs) answers a migration with
 // StatusCode::MISDIRECTED_REQUEST (421) and nothing else, so a client-side 421 gate
 // costs a real deployment nothing. And 421 appears nowhere in this crate — measured at
-// HEAD: grep -c '421' platform/sync/src/transport.rs -> 1, and that single hit is the
-// "ISO-4217 currency code." doc comment at :86.
+// HEAD: grep -c '421' platform/sync/src/transport.rs -> 2: the "ISO-4217 currency
+// code." doc comment at :96 and the blank-`new_url` guard at :665.
 
 /// PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT. FLIP THIS ASSERTION, DO NOT DELETE IT.
 ///
@@ -1859,23 +1859,23 @@ async fn daemon_publishes_settings_updated_for_remote_settings_change() {
 /// (:609) — sit inside `if !resp.status().is_success()`. That is the whole finding: ANY
 /// non-2xx whose body parses as {"error":"server_migrated","new_url":...} redirects, so
 /// a 500 from a crashing proxy, a 502 from an intermediary or a 503 maintenance page all
-/// repoint the sync target of a running install. `parse_server_migrated` (:660-:675)
+/// repoint the sync target of a running install. `parse_server_migrated` (:660-:674)
 /// reads exactly two JSON fields and never looks at the status. The 421 test above
 /// (`daemon_auto_updates_url_on_server_migration`) is this test's positive control — it
 /// varies nothing but the status code.
 ///
 /// Two properties this CANNOT pin, named so nobody reads the set as complete:
 ///
-/// * The write is UNTRACKED. `persist_migration_url` (daemon_tick.rs:77-:87) calls
+/// * The write is UNTRACKED. `persist_migration_url` (daemon_tick.rs:284-:300) calls
 ///   `Settings::set_sync_server_url`, which is the bare `Self::set`
-///   (platform/core/src/settings/typed.rs:374 -> raw.rs:37), NOT `set_with_policy`
+///   (platform/core/src/settings/typed.rs:406 -> raw.rs:37), NOT `set_with_policy`
 ///   (raw.rs:98). The row therefore changes with no delta-ledger entry and no audit
 ///   row — and no assertion can read a missing record, which is why this is a
 ///   comment and not a fourth test.
 /// * The escalation is worse than the write. The next tick rebuilds the transport with
 ///   `Authorization: Bearer <api key>` installed as a DEFAULT header
-///   (transport.rs:299-:305); if that new host answers 401,
-///   `push_retry_after_auth_refresh` (daemon_tick.rs:30) calls
+///   (transport.rs:337-:343); if that new host answers 401,
+///   `push_retry_after_auth_refresh` (daemon_tick.rs:240) calls
 ///   `refresh_persisted_api_key(db, &cfg.server_url)`, which POSTS
 ///   `request_token_client_credentials(server_url, terminal_id, terminal_secret)`
 ///   (daemon.rs:374) — the device identity plus the whole pending batch, to the host
@@ -1927,7 +1927,7 @@ async fn daemon_migration_redirect_is_obeyed_on_server_error_pin() {
 /// No TLS floor. A 421 naming an `http://` host is obeyed exactly like one naming an
 /// `https://` host, so after one cycle the api key and every queued item go in
 /// cleartext to whatever answers that port. Nothing between `parse_server_migrated`
-/// (transport.rs:563-:570) and `persist_migration_url` (daemon_tick.rs:77-:87) inspects
+/// (transport.rs:660-:671) and `persist_migration_url` (daemon_tick.rs:284-:300) inspects
 /// the scheme, and the setter is the bare `Self::set`, so no policy door sees it either.
 ///
 /// Status is deliberately left at the real 421 here, using the existing
@@ -2322,7 +2322,7 @@ persisted clock must advance past the seed; got {persisted}"
 /// agree: seeding a rewound `0` orders this terminal's next push in the past, the
 /// server classifies it `Stale`, and conflict detection silently stops for the
 /// terminal. The only safe degradation is to push WITHOUT vector stamps this
-/// cycle — a defined state the server handles (transport.rs:292-295) — which is
+/// cycle — a defined state the server handles (transport.rs:313-317) — which is
 /// what `read_stamping_seed` returning `None` means. RED before the fix: the old
 /// `.ok().flatten().and_then(parse.ok()).unwrap_or(0)` returned `Some((.., 0))`
 /// here and the daemon stamped with a rewound counter.
