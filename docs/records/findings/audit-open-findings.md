@@ -14297,6 +14297,26 @@ tablet's raw value completes. Copying either side changes behaviour on the other
 so this needs a product ruling on what `sales.payment_method` means for a split
 sale (a marker, or the dominant rail), not a repair.
 
+### Amendment 2026-12-24 — the marker is no longer refused, so the ruling is the only thing left
+
+Reproduced the refusal at HEAD with a test, then fixed the core half
+(`fix(sales): validate a split sale's rails, not its header marker`): with a market rail surface
+configured (location `1ac0e3fa…` linked to a legal entity offering only `cash`) a split sale whose
+header carries the marker was refused
+`Validation { field: "payment_method", message: "payment rail \"split\" is not offered at this
+location" }` — i.e. **every split sale at a rail-configured store**, not one door's quirk. The checkout
+now excludes the marker from the rail check **only when `payment_splits` is non-empty**, and still
+validates every split row; a header that says `split` with no split rows remains a refused rail
+(`split_sale_is_not_refused_when_the_site_configures_rails`,
+`a_split_marker_without_splits_is_still_refused_by_the_rail_surface`, 27 `split_` tests + 22
+payment-methods tests green).
+
+**What this changes about the finding.** The asymmetry above is no longer "the bridge cannot complete at
+a configured store" — both doors complete now. What is left is exactly the product question the entry
+names: does `sales.payment_method` mean the marker (`split`, both doors) or the dominant rail (tablet
+today)? ADR-73 proposes the marker with per-rail decomposition; its §Context paragraph should read
+"the marker used to be refused and now is not" rather than "is refused". The entry stays OPEN.
+
 ### DESKTOP-TABLE-LEASE-UNGATED-01 — the tab lease was gated by an explicitly ungated read (FIXED, round 179)
 
 `apps/desktop-tauri/src/commands/tables.rs::claim_table_lease_scoped` and

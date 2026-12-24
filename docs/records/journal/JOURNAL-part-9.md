@@ -12527,3 +12527,35 @@ crates/kasirmu-cli/src/commands/sale.rs passed `sale.currency` to
 `line.unit_price.currency`; `Total:`/`Currency:` stay the sale header's.
 Pin: `sale_get_text_unit_column_names_the_lines_own_currency`; CLI `--lib` 283
 passed, clippy and rustfmt clean, binary probe confirmed. README sale row updated.
+
+## Round 218 — the split marker was refused by every configured store, and the fix is one condition (2026-12-24)
+
+**Reproduced, at HEAD, through the settled door.** `complete_sale_deduction` with a sale whose header
+`payment_method` is `"split"` and one `payment_splits` row, against a location linked to a legal entity
+offering only `cash`:
+
+`Validation { field: "payment_method", message: "payment rail \"split\" is not offered at this
+location" }`.
+
+That is **not** a lane quirk: the UI writes the marker on every split sale (`PaymentModal.tsx`,
+`storedMethod`), the rail re-validation pushed the header into the tender list alongside the split rows,
+and `refuse_unoffered_tender` answers `NotOffered` for any code the surface does not list. So a store
+that configures payment rails could not complete a split sale at all — the register's
+`MOBILE-SPLIT-TENDER-MARKER-01` had recorded the same refusal from the bridge side and read it as one
+door's asymmetry; the test shows it was every door at such a store.
+
+**The fix.** In `crates/kasirmu-core/src/db/sales_checkout.rs`, the header is excluded from the rail
+check **only** when it is the marker AND `payment_splits` is non-empty; the split rows are still each
+validated (tier + surface), and a marker with no splits is still refused as a rail. Two pins:
+`split_sale_is_not_refused_when_the_site_configures_rails` (RED before: the refusal above; GREEN now) and
+`a_split_marker_without_splits_is_still_refused_by_the_rail_surface` (RED if the exemption ever widens
+to a bare marker).
+
+**Fixture lesson.** The first version of the pin passed without the fix: `fresh_db` seeds only the legacy
+`'default'` locations row, while the door resolves the canonical UUID — so the surface lookup answered "no
+location" and nothing was checked. The pin needed a canonical `locations` row linked to an entity (the
+shape a provisioned store has). A fixture that makes the guard unreachable looks exactly like a guard
+that works.
+
+**Verified.** `split_` filter 27 passed; `payment_methods` 22 passed; `sales_checkout` 25 passed.
+Register entry amended with the dated half-fix and the remaining ruling; ADR-73's premise note corrected.
