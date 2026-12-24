@@ -3518,7 +3518,7 @@ async fn import_preview_refuses_a_package_the_import_would_refuse() {
 #[tokio::test]
 async fn import_counts_an_existing_sale_as_skipped_not_imported() {
     use crate::testing::TestBridge;
-    use kasirmu_core::kasirpkg::{export_kasirpkg, KasirpkgPayload};
+    use kasirmu_core::kasirpkg::{KasirpkgPayload, export_kasirpkg};
     use kasirmu_core::{Currency, Money, Sale, SaleLine};
 
     let usd: Currency = "USD".parse().expect("USD is a currency");
@@ -3567,7 +3567,9 @@ async fn import_counts_an_existing_sale_as_skipped_not_imported() {
     let payload = KasirpkgPayload {
         products: Vec::new(),
         categories: Vec::new(),
-        sales: Some(vec![serde_json::to_value(&sale).expect("the sale serializes")]),
+        sales: Some(vec![
+            serde_json::to_value(&sale).expect("the sale serializes"),
+        ]),
         customers: None,
         users: None,
         settings: None,

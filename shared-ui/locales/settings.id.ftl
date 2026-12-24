@@ -498,7 +498,6 @@ data-mgmt-analyse-file = Analisis file
 data-mgmt-import-start = Mulai impor
 data-mgmt-import-confirm-title = Impor Data
 data-mgmt-import-confirm-message = Mengimpor akan menimpa data saat ini dengan isi file cadangan. Tindakan ini tidak dapat dibatalkan. Lanjutkan?
-data-mgmt-import-analysing = Menganalisis file…
 data-mgmt-import-dry-run-complete = Mengimpor…
 data-mgmt-import-dry-run-title = Isi paket ini
 data-mgmt-import-package-rows = { $count } baris di paket ini.

@@ -602,7 +602,6 @@ data-mgmt-analyse-file = Analyse file
 data-mgmt-import-start = Start import
 data-mgmt-import-confirm-title = Import Data
 data-mgmt-import-confirm-message = Importing will overwrite current data with the contents of the backup file. This cannot be undone. Do you want to proceed?
-data-mgmt-import-analysing = Analysing file…
 data-mgmt-import-dry-run-complete = Importing…
 data-mgmt-import-dry-run-title = What this package carries
 data-mgmt-import-package-rows = { $count } rows in this package.
