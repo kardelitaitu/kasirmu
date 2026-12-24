@@ -16402,3 +16402,26 @@ and then rendered `hourly.length === 0` as `sales-dashboard-no-data` — "No dat
 **Tests.** New case in `ui/src/__tests__/ReceiptPreview.test.tsx` renders the receipt against `salesIdFtl` and demands `Meja: …` with no `Table:` — the wiring, not just a quiet gate. 28/28 in that file; 223 across the seven receipt/history/menu/receipts suites (all label assertions still pass because the EN messages reproduce the previous wording); `--self-test` OK (15 cases); gate back to `48 across 9 files, budgeted 48`; `verify-bundle-parity --include-getstring` 0 missing; `tsc --noEmit` and eslint clean.
 
 **Follow-ups.** The census was taken with the arm as merged; a wider tag window (attributes containing `{…}` expressions) was deliberately not restored after it produced no additional real hits. `58 mm Roll` / `80 mm Roll` in the same receipts HUD remain a ternary of literals — the same class, not measured by this arm because the text follows `>` and `{`.
+
+## DASHBOARD-TODAY-STALE-ACROSS-MIDNIGHT-01 — "today" froze at mount, so a 24-hour store read yesterday's takings (FIXED 2026-12-24 round 91, UI lane)
+
+**Defect.** Both dashboard tiles that claim to report the current day fetch a server-side "today" and then never ask again. `export_daily_summary_scoped(sessionToken)` and `export_sales_by_hour_scoped(sessionToken)` carry **no date argument at all** — the backend answers for its own current store day — while `DailyTotalWidget` and `SalesByHourWidget` loaded once per `[sessionToken]` (`/ [sessionToken, l10n]`). A dashboard left open across the store's midnight therefore kept rendering the previous day's takings under `sales-dashboard-daily-total` ("Daily Total") and the previous day's bars under a chart whose empty state reads "No data for today", until somebody reloaded the window. Measured with a widget mounted at `2026-07-07T23:59:50Z`: **one** request after the day turned over.
+
+**Why the round-76/88 sweeps missed it.** Those checked "did the failed/empty read get reported correctly"; this is neither — the read succeeded and the answer was true when it was taken. The staleness is in the *question*, and only a clock assertion can see it.
+
+**Fix.** New `ui/src/hooks/useStoreDay.ts`: `msUntilNextStoreDay(storeTz, now)` does the REP-03 boundary arithmetic (`storeOffsetMs` shifts the instant, so a +07:00 store turns over at 17:00Z, and an unknown zone resolves to the schema default `UTC`, never the host), and `useStoreDay(storeTz)` returns the store's `YYYY-MM-DD`, re-arming a timer to the next store midnight (+1 s, so the recomputation cannot round back into the day that just ended). A timer alone is not enough — background tabs throttle timers and a suspended laptop fires them late — so it also rechecks on `visibilitychange`/`focus` and reschedules. Each widget gained `storeTz = useStoreTimezone()` + `storeDay = useStoreDay(storeTz)` and a trigger effect:
+
+```ts
+const lastDayRef = useRef(storeDay);
+useEffect(() => {
+  if (lastDayRef.current === storeDay) return;
+  lastDayRef.current = storeDay;
+  void load();
+}, [storeDay, load]);
+```
+
+The trigger shape is deliberate and lint-clean: listing `storeDay` in `load`'s own dependency array made `react-hooks/exhaustive-deps` warn "unnecessary dependency" (it is not an input to the call), so the ref compares it instead and the day is named only to invalidate the answer.
+
+**Tests.** `ui/src/__tests__/useStoreDay.test.tsx` (5): the offset-shifted boundary (+07:00 → 10 s where UTC → 7 h 10 s), a whole day when the instant IS a store midnight, `null`/`undefined` resolving to UTC, a live crossing under fake timers (23:59:50 → 00:00:10 reports the new day), and the focused-again recheck (clock moved while the timer slept → `window.focus` repairs it). Widget cases in `DailyTotalWidget.test.tsx` and `SalesByHourWidget.test.tsx` mount a 23:59:50Z day and assert a SECOND fetch after 20 s; both were red with `expected "vi.fn()" to be called 2 times, but got 1 times` (the by-hour one proven pre-fix by swapping in the `HEAD` blob, restoring immediately, `git status --porcelain` clean). 31 across the three suites, 37 with `SalesDashboardScreen` and `useStoreTimezone`; `tsc --noEmit` clean; eslint 0; `verify-scoped-reads.py` clean for desktop; copy gate 48/48.
+
+**Follow-ups.** The period-labelled tiles (`CategoryPieChartWidget` 31 d, `RevenueLineChartWidget` 14 d, `HourlyHeatmapWidget`) recompute `isoToday(storeTz)` inside `load`, so their windows are also one day stale after midnight until the next refetch — milder (the label names the window, not "today"), but the same `useStoreDay` trigger would fix them. Nothing yet refreshes a dashboard whose store timezone arrives *after* mount with a day already crossed.

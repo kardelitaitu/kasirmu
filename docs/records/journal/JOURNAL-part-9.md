@@ -13248,3 +13248,15 @@ certificate therefore needs one quiet tree, not more repairs — with this round
 **Test counts:** 28 in `ReceiptPreview.test.tsx` (new Indonesian case), 223 across the seven affected suites; gate 48/48 after a measured red of 55/48 naming four files; bundle parity 0 missing; `--self-test` 15 cases; `tsc`/eslint clean.
 
 **Remaining risks / follow-ups:** the same HUD keeps two ternary literals (`58 mm Roll` / `80 mm Roll`) that this arm does not see; a tree-wide re-run of the census after the merge is cheap and worth doing whenever a new JSX shape is suspected.
+
+## 2026-12-24 — job: the dashboard whose "today" never ended
+
+**Problem:** the two tiles that report the current day fetch a server-side "today" with no date argument and loaded once per session token, so a screen left open past the store's midnight kept showing yesterday's takings and yesterday's hourly bars under "Daily Total" / "No data for today" — silent, because every read succeeded. Earlier sweeps could not see it: they graded failures and empty reads, not the age of the question.
+
+**Solution:** `useStoreDay` keeps the store's calendar day live — boundary arithmetic through `storeOffsetMs` (REP-03, unknown zone → UTC, never the host), a re-arming midnight timer plus `visibilitychange`/`focus` rechecks for throttled or suspended timers — and each tile refetches when the day changes via a `useRef`-compared trigger effect (a plain dependency would trip `exhaustive-deps` as an unnecessary input).
+
+**Commits:** `9c997a52c` fix(sales).
+
+**Test counts:** 5 hook cases, 31 across the three widget/hook suites, 37 with the dashboard and timezone suites; both widget cases red first (`expected 2, got 1`); `tsc`/eslint/scoped-reads/copy gate clean.
+
+**Remaining risks / follow-ups:** the period-labelled tiles (31 d / 14 d / heatmap) still hold a one-day-old window after midnight; a store timezone that arrives after mount with the day already crossed is not re-asked.
