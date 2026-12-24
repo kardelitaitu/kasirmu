@@ -12239,3 +12239,15 @@ prices in the STORE currency; if that disagrees with the items the bridge refuse
 (`resolve_bundle_currency`) rather than reinterpreting the amount. The item qty field stays
 `type="number"` (a count, not money). Grouping on blur was not added — the value is parsed at
 submit, which is the boundary the repo's money rule names.
+
+## Round 195 — the split rows were labelled in a currency nobody parsed them in (2026-12-24)
+
+**Found.** The rows are parsed at `cartCurrency` and the guard sums in it, but both `SplitTenderRows`
+instances took `total.currency`. On a base-IDR / charge-USD sale the chip said "IDR" over dollar amounts
+and Remaining printed a rupiah figure next to a charge-currency verdict — the one line a cashier uses to
+check their arithmetic was in the wrong unit.
+
+**Worth noting:** the fix did not go green on the first try. The `part="toggle"` instance was corrected
+and the test still failed, which is how the `part="section"` instance (a second call site, far down the
+file) announced itself. One grep for the prop would have found both; the test did instead.
+

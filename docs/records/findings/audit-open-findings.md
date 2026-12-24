@@ -16,6 +16,12 @@
 
 ---
 
+## `SPLIT-ROWS-BASE-CURRENCY-LABEL-01` — CLOSED round 237 (2026-12-24)
+- `useTenderMath` parses every split row at `cartCurrency` and computes `splitTotals.remaining` in that unit, but BOTH `SplitTenderRows` instances in `PaymentModal` were rendered with `currency={total.currency}` — the BASE currency. A base-IDR / charge-USD sale showed a row chip reading "IDR" beside dollar amounts, and the Remaining line printed a rupiah figure while `splitComplete` gated on a charge-currency sum. With `$10.00` split two ways, each row read "IDR 5.00" and the leftover printed "Rp 500" where $5.00 remained.
+- Fix: both call sites pass `cartCurrency` (the unit the rows are parsed and the sum is computed in); the prop's doc comment was corrected from `total.currency` to the charge currency.
+- Red: `ui/src/__tests__/PaymentModalSplitTenderCurrency.test.tsx` — `expected 'IDR' to be 'USD'`. The single-instance fix still failed, which is what surfaced the second (`part="section"`) call site.
+- Full UI suite: 881 files / 13,834 passed / 3 skipped / 1 todo. `tsc`, `eslint`, FTL gates clean.
+
 ## `PAY-LATER-OUTSTANDING-CROSS-CURRENCY-01` — CLOSED round 236 (2026-12-24)
 - Two figures on the pay-later path were built by adding a debt to a cart and stamping the sum with the cart's currency. The receipt's printed `outstandingBalance` did `(summary?.outstandingTotal.minor_units ?? 0) + total.minor_units` and claimed `cartCurrency`; the kasbon panel printed the same sum and made its over-limit warning from `(summary?.… ?? 0)`. Consequences: a USD charge over an IDR debt printed a rupiah integer as dollars; `?? 0` turned an UNREADABLE balance into "owes nothing", so the credit-limit warning disappeared exactly when the debt was largest; and the receipt's figure also used `total` (ignoring promos) rather than any effective total.
 - Fix: one helper, `outstandingAfterSale(summary, saleTotal)` in `ui/src/features/sales/payment/outstanding.ts` — returns the sum only when both halves are in one currency, `null` otherwise (no summary ⇒ nothing to state; different currencies ⇒ cannot add). Receipt omits the field when null; the panel omits the "New Total Debt" row and replaces the vanishing warning with a distinct alert (`data-debt-unknown`, FTL `payment-pay-later-unknown-debt`) that says the balance could not be read and the limit check was skipped. The limit verdict now needs a usable total.

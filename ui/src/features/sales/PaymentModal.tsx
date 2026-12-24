@@ -2699,7 +2699,12 @@ retryCurrencyLoad,
                   part="toggle"
                   splitMode={splitMode}
                   splits={splits}
-                  currency={total.currency}
+                  // MONEY-27: rows are parsed at `cartCurrency` and
+                  // `splitTotals.remaining` is in that unit, so the chip and the
+                  // Remaining line must use it too — `total.currency` printed a
+                  // rupiah figure beside a dollar amount and against a
+                  // charge-currency sum the guard was checking.
+                  currency={cartCurrency}
                   remainingMinor={splitTotals.remaining}
                   unreadableRows={splitTotals.unreadableRows}
                   onSplitModeChange={setSplitMode}
@@ -3023,7 +3028,7 @@ retryCurrencyLoad,
               part="section"
               splitMode={splitMode}
               splits={splits}
-              currency={total.currency}
+              currency={cartCurrency}
               remainingMinor={splitTotals.remaining}
               unreadableRows={splitTotals.unreadableRows}
               onSplitModeChange={setSplitMode}
