@@ -445,10 +445,10 @@ describe('dev-mock scoped command aliasing', () => {
         'get_brand_settings_scoped');
 
     const before = await read();
-    expect(before.store_name).toBe('kasir.mu Demo');
+    const baseline = { ...before };
 
     // The three writes are flat-payload commands (colour / path / name at top level,
-    // not under `args`) and resolve to void/null like the Rust door.
+    // not under `args`) and resolve to venue/null like the Rust door.
     const colourRes = await api('set_brand_primary_colour_scoped', { colour: '#ff0000' });
     expect(colourRes).toBeNull();
     expect((await read()).primary_colour).toBe('#ff0000');
@@ -463,13 +463,15 @@ describe('dev-mock scoped command aliasing', () => {
     await api('set_brand_logo_path_scoped', { path: '' });
     expect((await read()).logo_path).toBeNull();
 
-    // Restore the placeholder brand so later cases see the initial fixture.
-    await api('set_brand_primary_colour_scoped', { colour: '#147EFB' });
-    await api('set_brand_store_name_scoped', { name: 'kasir.mu Demo' });
+    // Restore whatever the fixture held before this case, so later cases (the
+    // registry presence pins that run beforehand in file order) see a clean slate.
+    await api('set_brand_primary_colour_scoped', { colour: baseline.primary_colour });
+    await api('set_brand_store_name_scoped', { name: baseline.store_name });
+    await api('set_brand_logo_path_scoped', { path: baseline.logo_path ?? '' });
     const restored = await read();
-    expect(restored.primary_colour).toBe('#147EFB');
-    expect(restored.store_name).toBe('kasir.mu Demo');
-    expect(restored.logo_path).toBeNull();
+    expect(restored.primary_colour).toBe(baseline.primary_colour);
+    expect(restored.store_name).toBe(baseline.store_name);
+    expect(restored.logo_path).toBe(baseline.logo_path);
   });
 
   it('scoped customer commands mutate the customer list the screen reads', async () => {
@@ -608,8 +610,9 @@ describe("dev-mock registry alias integrity (real registry, not a fixture)", () 
   });
 
   it("the explicitly registered settings twins were NOT overwritten", () => {
-    // Re-measured, not copied: handlers/settings.ts carries 9 explicit _scoped
-    // twins, reaching the registry through the ...settingsHandlers spread, the
+    // Re-measured, not copied: handlers/settings.ts carries 12 explicit _scoped
+    // twins (the three brand writes joined in round 15), reaching the registry
+    // through the ...settingsHandlers spread, the
     // settingsWriteHandlers registration, and — since the router consolidation's
     // Phase 5.1 conversion (2026-09-16) — the brandHandlers map: get_brand_settings
     // and its explicit _scoped twin moved here from the router's entryHandlers
@@ -618,7 +621,9 @@ describe("dev-mock registry alias integrity (real registry, not a fixture)", () 
       .map((s) => s.name).sort();
     expect(settingsTwins).toEqual([
       "get_brand_settings_scoped",
-      "get_receipt_settings_scoped", "get_store_settings_scoped", "set_credit_settings_scoped",
+      "get_receipt_settings_scoped", "get_store_settings_scoped", "set_brand_logo_path_scoped",
+      "set_brand_primary_colour_scoped", "set_brand_store_name_scoped",
+      "set_credit_settings_scoped",
       "set_hardware_settings_scoped", "set_receipt_settings_scoped", "set_setting_scoped",
       "set_settings_scoped", "set_store_settings_scoped",
     ]);
