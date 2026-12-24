@@ -39,10 +39,10 @@ pub fn parse_amount(s: &str) -> Result<u64, QrisError> {
         Some((integer, fraction)) => (integer, Some(fraction)),
         None => (trimmed, None),
     };
-    if let Some(fraction) = fraction {
-        if fraction != "00" {
-            return Err(QrisError::InvalidAmount(s.to_string()));
-        }
+    if let Some(fraction) = fraction
+        && fraction != "00"
+    {
+        return Err(QrisError::InvalidAmount(s.to_string()));
     }
 
     integer_part
