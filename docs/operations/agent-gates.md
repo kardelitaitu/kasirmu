@@ -173,6 +173,10 @@ Two rules came out of it:
   Rust gates fully green and still stop at the font artifact because a UI lane edited a stylesheet
   without rebuilding (measured 2026-12-24). Record *which* surface stopped it and whose WIP it is —
   "matrix red" alone sends the next reader hunting the whole tree.
+- **A stale artifact is a rebuild question, not a WIP question — ask which.** When a freshness gate
+  says STALE, `git status -- '*.css'` decides: dirty stylesheets mean someone is mid-edit (wait), but
+  clean stylesheets that are merely newer than the build mean the artifact is behind HEAD and
+  `cd ui && npm run build` is the repair (measured same day: 3.42 s, verdict CURRENT).
 
 ## The two steps of `check.sh` that cannot pass on a Windows workstation, and why
 
