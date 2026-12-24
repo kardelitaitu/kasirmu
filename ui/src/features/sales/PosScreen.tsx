@@ -29,7 +29,7 @@ import { RestaurantCartSheet } from '@/features/restaurant/components/Restaurant
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useOrientation } from '@/hooks/useOrientation';
 
-import { defaultTenderPresets, formatMoney, getProductModifierGroups, inferCourseForProduct, type CartLine, type CourseId, type LineId, type ModifierSelection, type Product, type Sku } from '@/types/domain';
+import { defaultTenderPresets, formatMoney, getProductModifierGroups, inferCourseForProduct, type CartLine, type CourseId, type LineId, type ModifierSelection, type Money, type Product, type Sku } from '@/types/domain';
 import { useSwipe } from '@/hooks/useSwipe';
 import {
   deleteHeldCartScoped,
@@ -925,12 +925,6 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   // window where a tab exists but the ref still says false.
   hasOpenTabRef.current = Boolean(activeOpenBillId);
 
-  const { handlePaymentComplete: customerDisplayPaymentComplete } = useCustomerDisplay({
-    sessionToken,
-    lines,
-    total,
-  });
-
   // ── Live tax preview ─────────────────────────────────────────
   // F2-3: R36-19 fix — the failed-compute path no longer renders a
   // silent zero. The hook classifies the last known answer (caution /
@@ -956,6 +950,27 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   // freshly computed (warn estimate, or unknown after a failed compute).
   // F2-6 threads this flag into sales.tax_estimate_note.
   const taxEstimated = lines.length > 0 && !cartTaxFresh;
+  /**
+   * The figure the customer is being asked to pay: the cart total plus EXCLUSIVE tax,
+   * and only while that estimate is fresh. One definition, because three customer-facing
+   * surfaces read it — the printed bill below, the payment modal, and the pole display.
+   *
+   * The pole display used to receive bare `total`, which for an exclusive-tax store is
+   * the pre-tax cart figure: an 11% PPN cart read 100 000 on the display while checkout
+   * charged 111 000. Same class as KIOSK-PRE-TAX-TOTAL-01, on the hardware display.
+   */
+  const payableTotal: Money | null = useMemo(
+    () => (total && cartTaxExclusive && cartTax > 0 && cartTaxFresh
+      ? { minor_units: total.minor_units + cartTax, currency: total.currency }
+      : total),
+    [total, cartTaxExclusive, cartTax, cartTaxFresh],
+  );
+
+  const { handlePaymentComplete: customerDisplayPaymentComplete } = useCustomerDisplay({
+    sessionToken,
+    lines,
+    total: payableTotal,
+  });
 
   const handlePaymentComplete = useCallback(() => {
     setShowPayment(false);
@@ -1089,9 +1104,9 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         cartLines: lines,
         cartCurrency: subtotal?.currency || activeCurrency,
         subtotal: subtotal ?? { minor_units: 0, currency: activeCurrency },
-        total: total && cartTaxExclusive && cartTax > 0 && cartTaxFresh
-          ? { minor_units: total.minor_units + cartTax, currency: total.currency }
-          : total,
+        // Narrowed by the guard above: with a non-null total this is that total, or
+        // that total plus exclusive tax.
+        total: payableTotal ?? total,
         taxAmount: cartTax > 0 ? { minor_units: cartTax, currency: activeCurrency } : undefined,
         // BILL-DISCOUNT-SERVICE-ROW-ABSENT-01: `total` above already includes the
         // discount and the service charge, so the bill has to print them or it
@@ -1116,7 +1131,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       });
     }
       // orderType gates the table this prints, so it must be listed.
-  }, [lines, total, sessionToken, tableNumber, orderType, customerName, subtotal, activeCurrency, cartTaxExclusive, cartTax, cartTaxFresh, addToast, l10n, discountAmount, serviceChargeAmount, tipAmount]);
+  }, [lines, total, payableTotal, sessionToken, tableNumber, orderType, customerName, subtotal, activeCurrency, cartTax, addToast, l10n, discountAmount, serviceChargeAmount, tipAmount]);
 
   const handleConfirmSplitBill = useCallback(
     async (selectedLines: CartLine[], remainingLines: CartLine[]) => {
@@ -2598,9 +2613,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           cartTaxExclusive={cartTaxExclusive}
           open={showPayment}
           lineItems={lines}
-          total={total && cartTaxExclusive && cartTax > 0 && cartTaxFresh
-            ? { minor_units: total.minor_units + cartTax, currency: total.currency }
-            : total}
+          total={payableTotal ?? total}
           discountPercent={discountPercent}
           discountLabel={discountLabel}
           userId={userId}

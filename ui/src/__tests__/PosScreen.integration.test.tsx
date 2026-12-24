@@ -65,7 +65,10 @@ import * as salesApi from '@/api/sales';
 import * as shiftsApi from '@/api/shifts';
 import * as settingsApi from '@/api/settings';
 import type * as HardwareModule from '@/api/hardware';
+import * as hardwareApi from '@/api/hardware';
 import { mockedBarcode } from '@/__tests__/test-utils/mocks/barcodeScanner';
+import { formatMoney } from '@/types/domain';
+import * as taxApi from '@/api/tax';
 
 // ── Shared mock setup ────────────────────────────────────────────────
 
@@ -91,6 +94,11 @@ vi.mock('@/api/hardware', async () => {
     listDisplays: vi.fn(() => Promise.resolve([])),
     displayShow: vi.fn(() => Promise.resolve()),
     displayClear: vi.fn(() => Promise.resolve()),
+    // The SCOPED trio is what useCustomerDisplay actually calls; registering one
+    // display here is what makes the hook reach its show/clear path at all.
+    listDisplaysScoped: vi.fn(() => Promise.resolve(['display-1'])),
+    displayShowScoped: vi.fn(() => Promise.resolve()),
+    displayClearScoped: vi.fn(() => Promise.resolve()),
   };
 });
 
@@ -2303,6 +2311,58 @@ describe('PosScreen — a draft survives the mount that restores it', () => {
       const raw = localStorage.getItem(key);
       expect(raw, 'the mount autosave deleted the draft it had just restored').not.toBeNull();
       expect(JSON.parse(raw!).tableNumber).toBe('T3');
+    });
+  });
+});
+describe('PosScreen — the customer pole display shows what checkout will charge', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    mockedBarcode.reset();
+  });
+
+  it('adds the exclusive tax to the figure the customer reads', async () => {
+    await renderPosScreenWithShift();
+    const productCards = screen.getAllByTestId('product-card');
+    expect(productCards.length).toBeGreaterThanOrEqual(1);
+    // ITEM-001 is priced 400 (USD) in this file's product mock, and computeCartTax
+    // answers an EXCLUSIVE 1000 (:201), so the till will charge 1400.
+    await userEvent.click(productCards[0]!);
+    await waitFor(() => {
+      expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument();
+    });
+
+    const charged = formatMoney({ minor_units: 1400, currency: 'USD' });
+    // The tax arrives asynchronously, so wait for the display to reach the figure
+    // checkout charges rather than for its first push.
+    await waitFor(() => {
+      const pushes = vi.mocked(hardwareApi.displayShowScoped).mock.calls;
+      const readable = pushes.map(([, args]) => (args as { line1: string }).line1);
+      expect(
+        readable.some((line) => line.includes(charged)),
+        `the pole display never showed ${JSON.stringify(charged)}; the pushes were ${JSON.stringify(readable)}`,
+      ).toBe(true);
+    });
+  });
+
+  it('leaves an INCLUSIVE tax where it is — the price already contains it', async () => {
+    vi.mocked(taxApi.computeCartTax).mockResolvedValueOnce({ taxMinor: 1000, hasExclusive: false });
+    await renderPosScreenWithShift();
+    const productCards = screen.getAllByTestId('product-card');
+    expect(productCards.length).toBeGreaterThanOrEqual(1);
+    await userEvent.click(productCards[0]!);
+    await waitFor(() => {
+      expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument();
+    });
+
+    const charged = formatMoney({ minor_units: 400, currency: 'USD' });
+    await waitFor(() => {
+      const pushes = vi.mocked(hardwareApi.displayShowScoped).mock.calls;
+      const readable = pushes.map(([, args]) => (args as { line1: string }).line1);
+      expect(
+        readable.some((line) => line.includes(charged)),
+        `an inclusive tax was added on top of the price: ${JSON.stringify(readable)}`,
+      ).toBe(true);
     });
   });
 });
