@@ -9374,7 +9374,30 @@ twins (70/70).
 reload), and the read still carries the extra `colour_hover` field the mock always had.
 `pick_logo_file_scoped` resolves through the alias rule to the null base, so the browser
 preview can never actually pick a logo. Remaining unmocked families: stock counts,
-reports, sync settings, hardware, backup/restore, topology templates, pg_sync_*, shift.
+reports, sync settings, hardware, backup/restore, topology templates, shift.
+
+## 2026-12-24 — the PostgreSQL sync panel and its dead-letter badge were null in the browser mock
+
+**Problem:** `ui/src/api/offline.ts:223-240` calls `get_pg_sync_settings_scoped`,
+`update_pg_sync_settings_scoped`, `pg_sync_status_scoped`, `pg_sync_start_scoped` and
+`pg_sync_stop_scoped`; the dead-letter nav badge on `SettingsPage.tsx:196` polls the
+status. `ui/src/dev-mock/handlers/settings.ts` had the unscoped base names only and
+no unscoped `_scoped` twin for applyScopedAliases() to mirror, so each call warned
+"Unhandled command" and resolved null — the badge could never light and the form
+reads came back null. (DEV-MOCK-PG-SYNC-NULL-01)
+
+**Solution:** one module-level `mockPgSyncSettings` + `mockPgStatus` (camelCase
+`PgDaemonStatusDto` shape `{running, lastSyncAt, lastPushed, lastPulled, lastError,
+pendingCount, deadLetterCount}`) drives both the base handlers and the explicit
+`_scoped` twins; update applies `{enabled, host, port, dbname, user}` through
+`applyPgSyncSettingsUpdate` and never stores or echoes `password`; start sets
+`running` true, stop clears it. Tests: `PG_SYNC_CMDS` it.each, camelCase status
+shape, start → running true → update → read-back → restore baseline, guarded-twins
+expectation 12 → 17 (77/77).
+
+**Remaining risks / follow-ups:** pg sync state is module-level; lastSyncAt stays
+null (no simulated sync). Remaining unmocked families: stock counts, reports, sync
+settings, hardware, backup/restore, topology templates, shift.
 
 ## 2026-12-24 — the preview promised a sale the checkout would refuse
 

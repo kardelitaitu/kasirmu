@@ -13132,6 +13132,22 @@ are registered OPEN with their lines.
   (colour/name/logo write → generic read reflects it → restore baseline); the guarded-twins
   expectation moved 9 → 12 explicit settings twins; 70/70 pass, tsc and eslint clean.
 
+- **`DEV-MOCK-PG-SYNC-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 16; test
+  `f070b25f4`, fix `dbeeb9513`). The PostgreSQL sync screen (`ui/src/api/offline.ts:223-240`) and
+  the dead-letter badge on `SettingsPage.tsx:196` call `get_pg_sync_settings_scoped`,
+  `update_pg_sync_settings_scoped`, `pg_sync_status_scoped`, `pg_sync_start_scoped` and
+  `pg_sync_stop_scoped`. `ui/src/dev-mock/handlers/settings.ts` had the unscoped base names only,
+  and with no unscoped `_scoped` twin `applyScopedAliases()` could not mirror them — each call
+  warned "Unhandled command" and resolved `null`, so the badge could never light and the form
+  reads came back null. **Fixed:** one shared module state (`mockPgSyncSettings` +
+  `mockPgStatus` in the camelCase `PgDaemonStatusDto` shape `{running, lastSyncAt, lastPushed,
+  lastPulled, lastError, pendingCount, deadLetterCount}`) drives both the base handlers and new
+  explicit `_scoped` twins; update applies `{enabled, host, port, dbname, user}` through
+  `applyPgSyncSettingsUpdate` and never stores or echoes `password`; start sets `running` true,
+  stop clears it. **Tests:** `PG_SYNC_CMDS` it.each (no unhandled warn, non-null), camelCase
+  status shape, start → running true, update → read-back, restore baseline; guarded-twins
+  expectation 12 → 17; 77/77 pass, tsc and eslint clean.
+
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 
 - **`TAB-LEASE-CROSS-TERMINAL-DEAD-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 7; fixed in
