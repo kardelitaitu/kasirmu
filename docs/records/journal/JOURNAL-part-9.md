@@ -9225,3 +9225,18 @@ Explicit `_scoped` handlers now sit in `ui/src/dev-mock/handlers/system.ts` and
 on the warn + null. The unknown-command warn stays for the 96 other unhandled
 names in the backlog (stock counts, reports, sync settings, hardware,
 backup/restore, …).
+
+## 2026-12-24 — the sync-plan probe got a null fall-through, and that was the last of the offline set
+
+`get_sync_plan_scoped` had no dev-mock handler and no base handler for the alias
+rule to mirror, so the browser mock warned "Unhandled command" and resolved
+`null`; `useDataSyncDraft.ts` read the subscription plan from it and the sync
+plan screen showed null. `list_remote_failures_scoped` and
+`requeue_remote_failure_scoped` were already handled in handlers/sync.ts —
+the initial sweep had missed them, and adding them again tripped the
+"exactly ONE registration site" pin, which caught the duplicate.
+
+Fix `81fe4cb5b`: `'get_sync_plan_scoped': () => ({ ok: true, plan: 'free',
+status: 'ok' })` in handlers/system.ts; pin `f42a2b103` adds the three-name
+`OFFLINE_REMOTE_SCOPED` it.each to dev-mock-scoped-aliases.test.ts (48/48).
+This closes the offline-family gap opened by DEV-MOCK-OFFLINE-SCOPED-NULL-01.

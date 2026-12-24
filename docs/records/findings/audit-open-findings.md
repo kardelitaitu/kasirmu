@@ -12978,6 +12978,18 @@ are registered OPEN with their lines.
   templates, `local_api_*`, `pg_sync_*`, payment gateways, brand, shift); the unknown-command warn
   is deliberately kept for that backlog.
 
+- **`DEV-MOCK-OFFLINE-REMOTE-SCOPED-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 10;
+  fixed in `f42a2b103` + `81fe4cb5b`). Follow-up to `DEV-MOCK-OFFLINE-SCOPED-NULL-01`. The rest of
+  the offline screen's command set had the same fall-through: `get_sync_plan_scoped` (called by
+  `useDataSyncDraft.ts:173` to probe the subscription plan) had no dev-mock handler and no base
+  handler for the alias rule to mirror, so the mock warned "Unhandled command" and resolved null —
+  the sync plan screen showed null. `list_remote_failures_scoped` and
+  `requeue_remote_failure_scoped` were in fact already handled in handlers/sync.ts (the sweep
+  missed them; re-registering them tripped the single-registration pin). **Fix:**
+  `'get_sync_plan_scoped': () => ({ ok: true, plan: 'free', status: 'ok' })` in
+  `ui/src/dev-mock/handlers/system.ts`; **pin:** `OFFLINE_REMOTE_SCOPED` it.each in
+  `ui/src/__tests__/dev-mock-scoped-aliases.test.ts` (48/48 pass).
+
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 
 - **`TAB-LEASE-CROSS-TERMINAL-DEAD-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 7; fixed in
