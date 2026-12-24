@@ -243,7 +243,10 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                         }
                                     }
                                     kasirmu_lan::KdsSyncEvent::OrderReady(ready) => {
-                                        match store.try_apply_remote_kds_status(&ready.kds_order_id, "ready") {
+                                        match store.try_apply_remote_kds_status(
+                                            &ready.kds_order_id,
+                                            "ready",
+                                        ) {
                                             // A refusal is the forward-only machine doing its job on a late
                                             // or replayed event; only a real failure is worth a log.
                                             Ok(_) => {}
@@ -280,14 +283,42 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         ) => {
                             if let Some(state) = lan_app_handle.try_state::<AppState>() {
                                 let db = state.db.lock().await;
-                                // One transaction for the batch, integer priority tier,
-                                // and a failed write is reported rather than dropped.
-                                let store = kasirmu_core::db::Store::new(&db);
-                                if let Err(e) = store.apply_crdt_delta_batch(&delta.batch) {
-                                    tracing::warn!(
-                                        error = %e,
-                                        "failed to apply a replicated CRDT delta batch"
+                                // LAN-DELTA-APPLIED-TO-EVERY-STORE-01: one batch belongs
+                                // to one tenant. The desktop lane has compared the batch's
+                                // tenant with each open store's `license.tenant_id` since
+                                // `ec928a409`; mobile applied every delta to its single
+                                // store regardless, so another tenant's batch landed here
+                                // (and carried the wire's tenant into this store's outbox).
+                                // An unstamped store or batch keeps applying — the legacy
+                                // behaviour — so replication does not stop on installs that
+                                // were never stamped.
+                                let batch_tenant = delta
+                                    .batch
+                                    .first()
+                                    .map(|item| item.tenant_id.clone())
+                                    .filter(|tenant| !tenant.is_empty());
+                                let store_tenant =
+                                    kasirmu_core::Settings::get(&db, "license.tenant_id")
+                                        .ok()
+                                        .flatten()
+                                        .filter(|tenant| !tenant.is_empty());
+                                if !kasirmu_lan::crdt_sync::delta_belongs_to_store(
+                                    store_tenant.as_deref(),
+                                    batch_tenant.as_deref(),
+                                ) {
+                                    tracing::debug!(
+                                        "skipping a replicated CRDT delta for another tenant"
                                     );
+                                } else {
+                                    // One transaction for the batch, integer priority tier,
+                                    // and a failed write is reported rather than dropped.
+                                    let store = kasirmu_core::db::Store::new(&db);
+                                    if let Err(e) = store.apply_crdt_delta_batch(&delta.batch) {
+                                        tracing::warn!(
+                                            error = %e,
+                                            "failed to apply a replicated CRDT delta batch"
+                                        );
+                                    }
                                 }
                             }
                             let _ = lan_app_handle.emit(
