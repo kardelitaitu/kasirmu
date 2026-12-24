@@ -10133,3 +10133,30 @@ function; none of them goes through the socket, because the hello-scoped peer on
 behind a full noise handshake. That gap is written down instead of papered over — the
 register entry says "unit tests, no integration pin" rather than implying the wiring runs
 under test.
+
+### 2026-12-24 — round 144: the neighbour of the clamp bug, and a comment that described the opposite
+
+Round 143's residual said "the same shape may exist wherever a `now`-derived value is compared with a
+stored `now`". Sweeping it closed ONE defect and found a worse neighbour in the same file.
+
+THE SWEEP. Every `to_rfc3339_opts(SecondsFormat::Millis, true)` was re-read: the bridge's twelve sites
+only stamp local writes; the snapshot appliers copy a server stamp verbatim (a tie there is the
+documented "first stamp wins", not a drop); `apply_remote_kds_recall` carries no timestamp. The clamp
+was the only place. Register residual closed with that evidence.
+
+THE NEIGHBOUR (`3a4f64b40`). `apply_discovered_tables_on` substituted `now` for an empty `updated_at`
+and then compared it with the local stamp — so an UNSTAMPED LAN peer snapshot beat every local edit.
+Measured: local row at T, peer snapshot with `updated_at: ""` → `applied=1`, name replaced,
+`updated_at` rewritten to now. The test file's own doc comment said the opposite ("cannot beat a
+stamped local row"), which is why nobody had checked: the prose described the intent and the code did
+the reverse. The guard is now a `stamped` flag — create what is absent, never overwrite what exists.
+
+THE PIN THAT WAS VACUOUS FIRST. My first version compared the peer name against the local name with
+no aging, and the sabotage stayed GREEN: `now` tied the local millisecond and the guard-less code took
+the `<=` branch anyway. Aging the local row by 60 s makes the tie impossible; the sabotage then
+reddens at `tables_tests.rs:788`. This is the second time today a test passed for a reason other than
+the fix, and both were caught only by reverting the fix.
+
+VERIFICATION: tables slice 50 passed; full core lib 4002 passed / 1 ignored; comment-citations 0
+findings; cite-lines no graded drift (10 structural ungraded, unchanged); clippy + fmt clean; ratchet
+sixth raise to 42896 (+1, mine).
