@@ -13021,6 +13021,23 @@ are registered OPEN with their lines.
   `ui/src/__tests__/dev-mock-scoped-aliases.test.ts` (`GATEWAY_STATUS_CMDS` it.each: no
   unhandled-command warn, Stripe entry shape, gateway-name order). Re-ran the file: 49/49.
 
+## 2026-12-24 — the customer screen's scoped commands were a silent null in the browser mock
+
+- **`DEV-MOCK-CUSTOMER-SCOPED-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 12; test
+  `98b9e477b`, fix `743ab8451`). `CustomerManagementScreen.tsx:385,391,423` (through
+  `ui/src/api/customers.ts:111,117,125`) calls `create_customer_scoped` /
+  `update_customer_scoped` / `delete_customer_scoped`. The dev-mock registered only the unscoped
+  base names (`crm.ts`), and `applyScopedAliases()` mirrors only a base handler that exists — the
+  bases existed but their scoped twin did not, so each scoped call logged "Unhandled command" and
+  resolved `null`. The screen showed success while `MOCK_CUSTOMERS` never changed: the preview
+  promised a create/edit/delete the browser would not remember. **Fixed:** the three scoped
+  handlers are now registered in `ui/src/dev-mock/handlers/crm.ts` and commit to the list the
+  screen reads (`create` pushes a new record with a fresh id, `update` edits the named record in
+  place, `delete` splices it out); each accepts the flat payload and the `{args: …}` nesting legacy
+  call sites use. **Tests:** `ui/src/__tests__/dev-mock-scoped-aliases.test.ts` — `CUSTOMER_SCOPED`
+  it.each (no unhandled-command warn) plus one mutation case (create → list grows, update →
+  persisted name/notes, delete → list shrinks back); 53/53 pass, tsc and eslint clean.
+
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 
 - **`TAB-LEASE-CROSS-TERMINAL-DEAD-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 7; fixed in

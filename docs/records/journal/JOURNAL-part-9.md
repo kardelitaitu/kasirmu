@@ -9259,6 +9259,28 @@ browser mock holds no keys. `ui/src/dev-mock/handlers/system.ts`; pin in
 **Remaining risks / follow-ups:** the mock always reports unconfigured, so the pill's
 configured branch is still only exercised by hook tests, not the browser mock.
 
+## 2026-12-24 — the customer screen's scoped commands were a silent null in the browser mock
+
+**Problem:** the customer management screen calls `create_customer_scoped`,
+`update_customer_scoped` and `delete_customer_scoped` (`ui/src/api/customers.ts`, from
+`CustomerManagementScreen.tsx`). The dev-mock had only the unscoped base names in
+`crm.ts`, and applyScopedAliases() mirrors only a base handler that exists. The bases
+existed but their `_scoped` twins did not, so each call warned "Unhandled command" and
+resolved null; the screen showed success while `MOCK_CUSTOMERS` never changed — the
+preview promised a create/edit/delete it would not remember. (DEV-MOCK-CUSTOMER-SCOPED-NULL-01)
+
+**Solution:** explicit `_scoped` handlers in `ui/src/dev-mock/handlers/crm.ts` commit to
+the list the screen reads: create pushes a fresh-id record, update edits the named
+record in place, delete splices it out; payloads accept flat and `{args: …}` nesting.
+Test `98b9e477b` adds `CUSTOMER_SCOPED` it.each plus a mutation case (create grows the
+list, update persists name/notes, delete shrinks it back; 53/53).
+
+**Remaining risks / follow-ups:** `delete_customer_scoped` mutates the module-level
+fixture list; the mutation test snapshots `beforeCount` before creating because the
+list handler returns the live array. Remaining unmocked families are unchanged
+(stock counts, reports, sync settings, hardware, backup/restore, topology templates,
+local_api_*, pg_sync_*, payment gateways, brand, shift).
+
 ## 2026-12-24 — the preview promised a sale the checkout would refuse
 
 The checkout runs the plugin's `validate_order` and refuses when it reports an
