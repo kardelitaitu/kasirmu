@@ -4136,22 +4136,26 @@ fn remote_full_refund_cancels_kds_ticket_partial_does_not() {
     queue.apply_remote_atomic(&store, &remote).unwrap();
     let status: String = store
         .conn()
-        .query_row("SELECT status FROM kds_orders WHERE id = 'kds-1'", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT status FROM kds_orders WHERE id = 'kds-1'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(status, "preparing", "partial return must not cancel KDS");
 
     // Refund the second unit (new refund + line ids): ticket cancels.
-    let payload2 = refund_payload_with_total("refund-kds-2", "sale-kds-1", 350)
-        .replace("rl-1", "rl-2");
+    let payload2 =
+        refund_payload_with_total("refund-kds-2", "sale-kds-1", 350).replace("rl-1", "rl-2");
     let remote2 = OfflineQueueItem::new("refund_sale", payload2);
     queue.apply_remote_atomic(&store, &remote2).unwrap();
     let status: String = store
         .conn()
-        .query_row("SELECT status FROM kds_orders WHERE id = 'kds-1'", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT status FROM kds_orders WHERE id = 'kds-1'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(status, "cancelled", "full return must cancel KDS");
 }
