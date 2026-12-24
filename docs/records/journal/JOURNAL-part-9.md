@@ -13816,3 +13816,16 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** 85/85 TableManagementScreen; full UI suite re-run for the tree.
 
 **Remaining risks / follow-ups:** a concurrently deleted reservation still seats empty by design; the merge display sum remains (display only).
+
+
+## 2026-12-24 — job: the per-store database seed-demo migrated into a foreign file
+
+**Problem:** `seed_store_databases` opens every `store-*.sqlite` beside the main database and runs the whole migration chain on it. The round-58 guard on the main `--db` file did not cover that loop, so a foreign SQLite file that merely shared the naming pattern had 132 kasir tables migrated into it and `seed-demo` printed Done and exited 0.
+
+**Solution:** `preflight_store_databases` now inspects each `store-*.sqlite` before the main database is migrated or seeded: a non-empty file missing any core store table is refused with its path, the missing tables and "Nothing was read, migrated or written". An empty file is a store to populate and still passes. The check also runs at the top of `seed_store_databases` for direct callers.
+
+**Commits:** fix(cli) `refuse seed-demo on a foreign per-store database before writing anything`.
+
+**Test counts:** CLI --lib 293 passed (seed_demo slice 35); clippy and rustfmt clean; binary probe: foreign per-store file exit 1 with 2 tables untouched and main DB unmigrated, clean dir exits 0.
+
+**Remaining risks / follow-ups:** a `store-*.sqlite` with all nine core tables is treated as a real store even if its other tables are foreign; the per-store loop still migrates an empty 0-byte file (intended, a store to populate).

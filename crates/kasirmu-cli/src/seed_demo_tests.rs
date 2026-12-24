@@ -897,6 +897,117 @@ fn seeded_per_store_database_carries_the_opening_stock_ledger() {
     );
 }
 
+/* ── CLI-SEED-DEMO-FOREIGN-PER-STORE-01: a foreign store-*.sqlite beside the
+main DB was migrated and "seeded" with exit 0 ── */
+
+/// `seed_store_databases` opens every `store-*.sqlite` in the main DB's
+/// directory and runs the full migration chain on it. The main-file guard in
+/// `run_seed_demo` never looked at those files: a foreign SQLite file that
+/// merely shared the naming pattern had 132 kasir tables migrated into it and
+/// `seed-demo` printed Done and exited 0. It must be refused before the main
+/// DB is migrated or seeded, so a refused run writes nothing anywhere.
+#[test]
+fn seed_demo_refuses_a_foreign_per_store_database_and_writes_nothing() {
+    let dir = kasirmu_test_support::tempdir();
+    let main_path = dir.path().join("main.db");
+    let conn = Connection::open(&main_path).unwrap();
+    // Deliberately leave the main DB unmigrated: the refusal must happen
+    // before the main DB is migrated too.
+    let foreign_path = dir.path().join("store-foreign.sqlite");
+    {
+        let foreign = Connection::open(&foreign_path).unwrap();
+        foreign
+            .execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO settings VALUES ('store.name', 'Other App');
+                 CREATE TABLE t(x TEXT);",
+            )
+            .unwrap();
+    }
+
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    let err = run_seed_demo(&conn, &args).expect_err("a foreign per-store DB must be refused");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("per-store database")
+            && rendered.contains("not a kasir.mu store")
+            && rendered.contains("missing core table(s)"),
+        "the refusal must name the real problem: {rendered}"
+    );
+    assert!(
+        rendered.contains("store-foreign.sqlite"),
+        "the refusal must name the foreign file: {rendered}"
+    );
+    assert!(
+        !rendered.contains("no such column") && !rendered.contains("no such table"),
+        "the raw SQL chain must not be what the operator sees: {rendered}"
+    );
+
+    // Nothing was written: the foreign file still has its two tables and no
+    // kasir tables, and the main DB was not migrated or seeded.
+    let foreign = Connection::open(&foreign_path).unwrap();
+    let foreign_tables: i64 = foreign
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        foreign_tables, 2,
+        "the foreign per-store file must be untouched"
+    );
+    let main_tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        main_tables, 0,
+        "the main DB must not be migrated when a per-store file is refused"
+    );
+}
+
+/// An unrelated SQLite file whose name does NOT match `store-*.sqlite` is
+/// never opened by the per-store loop and must not block a seed.
+#[test]
+fn seed_demo_ignores_a_foreign_file_not_named_like_a_store() {
+    let dir = kasirmu_test_support::tempdir();
+    let main_path = dir.path().join("main.db");
+    let conn = Connection::open(&main_path).unwrap();
+    {
+        let foreign = Connection::open(dir.path().join("other.db")).unwrap();
+        foreign
+            .execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO settings VALUES ('x', 'y');",
+            )
+            .unwrap();
+    }
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    run_seed_demo(&conn, &args).expect("an unrelated non-store file must not block seed-demo");
+    let tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(tables > 0, "the seed must have migrated the main DB");
+}
+
 /* ── CLI-SEED-DEMO-DAYS-OVERFLOW-01: an unbounded --days panicked in chrono ── */
 
 /// `--days 4000000000` is accepted by clap (u32) and `seed_retail` computed
