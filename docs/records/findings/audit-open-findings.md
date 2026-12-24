@@ -17308,3 +17308,31 @@ Measured: re-importing a one-sale package twice returned `sales_imported` 1 on t
 **Tests.** Two cases appended to ui/src/__tests__/RetailModals.test.tsx under `RetailModals — store calendar stamps`, with '@/api/locations' mocked to answer timezone UTC. RED was `expected '7/8/2026' not to be '7/8/2026'` and `expected 'Opened: 7/8/2026, 12:30:00 AM' not to contain '7/8/2026'`; green 18/18, and the file is registered in check-tz-invariance.py so the store anchoring is replayed in five host zones.
 
 **Follow-ups.** The retail close-shift panel shows no expected-cash figure at all (the round-69 and round-87 remedy is wired only into ShiftManagementScreen and the POS ShiftModals copy). Direct device-zone stamps survive in six inventory sites — StockCountDetail.tsx:289, ShiftBar.tsx:327, StockCountHistory.tsx:182, TransactionLogScreen.tsx:257 and :267, StockCountsScreen.tsx:150 — same class, next round.
+
+## STOCK-TRANSFERS-DATE-COLUMNS-ON-THE-DEVICE-CLOCK-01 — the new audit panel dated a transfer's send and receipt by the tablet's clock (FIXED 2026-12-25 round 241, session)
+
+**Defect.** The stock-transfers screen printed `created_at`, `sent_at` and `received_at` with a bare
+`toLocaleString(locale, {year,month,day,hour,minute})` — `ui/src/features/stock-transfers/StockTransfersScreen.tsx:62`
+before this round. The panel that reads those columns is the in-transit audit view added in
+`feat(stock-transfers): surface the in-transit audit panel`, and its whole job is answering "which
+transfer has sat unsent for longer than a day": the operator compares the printed send time against the
+clock on the wall, and the OVERDUE badge against `sent_at`. On a UTC tablet in a +07:00 store the column
+printed 10:00 for a transfer sent at 10:00Z — seven hours before the event — and a send at 19:00Z printed
+the previous calendar day. The same class as STORE-EVENT-STAMP-DEVICE-ZONE-01 (round 96), in a screen
+that landed after that sweep.
+
+**Severity.** Medium. No money moves on this screen, but the audit question it exists for is answered
+with a wrong instant, and `received_at` is the evidence that a destination location took the stock.
+
+**Repair.** `formatTransferDate(iso, storeTz, locale)` now delegates to `formatStoreTimestamp`
+(`ui/src/features/sales/eodReportRows.ts:174`) with the store zone from
+`useStoreTimezone(sessionToken)`; the instant is shifted by the store's offset and formatted pinned to
+UTC, so the printed stamp is the store's wall clock in the active Fluent locale. Unknown zone falls back
+to the device zone — the pre-fix behaviour, but only when the store's zone is genuinely unknown.
+
+**Evidence.** Red test `ui/src/__tests__/StockTransfersDates.test.tsx` first failed against the old
+formatter; after the repair, the three transfer suites are 33 passed, and the file is registered in the
+zone census (`scripts/checks/check-tz-invariance.py`), where it now passes under all five host zones
+(`864 passed / 0 failed` per zone). The test picks a store offset whose wall clock differs from the
+DEVICE's by neither 0 nor 24 h — the first candidate (`+14:00` vs Honolulu's `-10:00`) was a 24-hour
+difference, i.e. the same clock, and the zone replay caught it as vacuous.

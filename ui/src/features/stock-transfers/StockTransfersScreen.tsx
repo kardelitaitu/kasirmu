@@ -16,6 +16,8 @@ import {
 import { listProductsScoped, type ProductDto } from '@/api/products';
 import { listTerminalsScoped, type TerminalDto } from '@/api/terminals';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useExitAnimation } from '@/hooks/useExitAnimation';
 import { Card } from '@/components/Card';
@@ -59,11 +61,22 @@ function localizedStatusLabel(l10n: RequiredLocalizedL10n, status: string): stri
   return l10n.getString(`stock-transfers-status-${status}`) ?? statusLabel(status);
 }
 
-function formatDate(iso: string | null, locale: string): string {
+/**
+ * A transfer instant on the STORE's wall clock, in the active Fluent locale.
+ *
+ * A transfer's `sent_at`/`received_at` is evidence of when stock left or reached
+ * a location, so it must be read against the store's clock, not the device's:
+ * `toLocaleString` on the bare instant prints the device's offset, which on a
+ * UTC tablet in a +07:00 store is seven hours early and, for a late send, the
+ * previous calendar day. The offset comes from the store profile (the same
+ * `formatStoreTimestamp` the EOD and refund screens use); an unknown zone falls
+ * back to the device zone, which is what this screen rendered before the fix.
+ * Only the shape is local to this screen: the instant is never reformatted
+ * locally.
+ */
+function formatTransferDate(iso: string | null, storeTz: string | null, locale: string): string {
   if (!iso) return '—';
-  // toLocaleString (not toLocaleDateString) so hour/minute options are honored,
-  // formatted in the active Fluent locale rather than the browser default.
-  return new Date(iso).toLocaleString(locale, {
+  return formatStoreTimestamp(iso, storeTz, locale, {
     year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
   });
 }
@@ -80,6 +93,7 @@ export default function StockTransfersScreen() {
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
+  const storeTz = useStoreTimezone(sessionToken);
   // Optional: the POST is mounted inside ToastProvider, but this screen is also
   // rendered by suites that supply no provider. A required hook would make every
   // one of those a crash rather than a screen without a confirmation toast.
@@ -624,7 +638,7 @@ export default function StockTransfersScreen() {
                   </td>
                   <td>{t.source_location ?? t.source_terminal_id ?? '—'}</td>
                   <td>{t.destination_location ?? t.destination_terminal_id ?? '—'}</td>
-                  <td className="stock-transfers-cell-date">{formatDate(t.created_at, numLocale)}</td>
+                  <td className="stock-transfers-cell-date">{formatTransferDate(t.created_at, storeTz, numLocale)}</td>
                   <td className="stock-transfers-cell-actions">
                     <Localized id="stock-transfers-view">
                       <button
@@ -726,7 +740,7 @@ export default function StockTransfersScreen() {
                         <Localized id="inv-transit-col-sent">
                           <span className="stock-transfers-transit-label">Sent At</span>
                         </Localized>
-                        <span>{formatDate(transfer.sent_at, numLocale)}</span>
+                        <span>{formatTransferDate(transfer.sent_at, storeTz, numLocale)}</span>
                       </div>
                       {overdue && (
                         <span className="stock-transfers-transit-overdue">
@@ -856,18 +870,18 @@ export default function StockTransfersScreen() {
                   </div>
                   <div className="stock-transfers-detail-field">
                     <Localized id="stock-transfers-created"><span className="stock-transfers-detail-label">Created</span></Localized>
-                    <span>{formatDate(detail.transfer.created_at, numLocale)}</span>
+                    <span>{formatTransferDate(detail.transfer.created_at, storeTz, numLocale)}</span>
                   </div>
                   {detail.transfer.sent_at && (
                     <div className="stock-transfers-detail-field">
                       <Localized id="stock-transfers-sent-at"><span className="stock-transfers-detail-label">Sent</span></Localized>
-                      <span>{formatDate(detail.transfer.sent_at, numLocale)}</span>
+                      <span>{formatTransferDate(detail.transfer.sent_at, storeTz, numLocale)}</span>
                     </div>
                   )}
                   {detail.transfer.received_at && (
                     <div className="stock-transfers-detail-field">
                       <Localized id="stock-transfers-received-at"><span className="stock-transfers-detail-label">Received</span></Localized>
-                      <span>{formatDate(detail.transfer.received_at, numLocale)}</span>
+                      <span>{formatTransferDate(detail.transfer.received_at, storeTz, numLocale)}</span>
                     </div>
                   )}
                 </div>
