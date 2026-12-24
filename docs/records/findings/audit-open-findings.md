@@ -16,6 +16,31 @@
 
 ---
 
+## `PAY-SALE-RETRY-UNKEYED-CAPTURE-01` — CLOSED round 211 (`d1b39e6b9`)
+
+`ResilientProcessor::sale` took `policy_for_key(request.idempotency_key)` — the
+KEYED retry policy whenever the caller supplied a key — without asking whether the
+driver's `sale` could honour that key. Three of the four drivers (Stripe, Paddle,
+Square) never override `sale`, so `PaymentProcessor::sale`'s default composition
+ran: `authorize` (keyed, deduped) then `capture` (unkeyed). A retry after a
+transient timeout therefore re-issued the unkeyed capture — precisely the second
+charge `capture` is `RetryPolicy::SingleShot` for, and the reduction the
+decorator's own docs at `resilience.rs:571-576` name.
+
+The decorator guarded the door it could see (`capture`) and left the door that
+composes it open.
+
+Fix: `PaymentProcessor::sale_is_keyed()` — default `false`, because the default
+composition ends in an unkeyed capture; the decorator spends the retry budget on
+`sale` only when the driver returns `true`. QRIS overrides it to `true` (its sale
+is one `charge` call under `order_id_for`, which the gateway dedupes); the three
+drivers on the default composition stay single-shot.
+
+Pinned by `a_keyed_sale_is_single_shot_for_a_driver_that_cannot_key_it` (one
+attempt, zero captures) and `a_keyed_sale_retries_when_the_driver_declares_the_sale_is_keyed`
+(two authorize attempts plus one capture). Forcing the policy back to `Keyed`
+fails the first test on `inner.calls()`.
+
 ## `KDS-LINE-REPLAY-RESTAMPS-TIMESTAMP-01` — CLOSED round 209 (`0626278ca`)
 
 A replayed forward `KdsSyncEvent::LineItemBumped` re-stamped the line's workflow
