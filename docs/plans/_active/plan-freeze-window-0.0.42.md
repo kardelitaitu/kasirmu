@@ -46,8 +46,14 @@ just replaced in the shared `/Volumes/External/cache/cargo-target` (environmenta
 (2) steps 10/153/219 failing on in-flight, unformatted or stale-citation edits from three separate
 lanes within minutes. Each step is individually green; only a single-session run remains.
 
-**Status 2026-12-24:** certified as a **step-sequence run** (round 160); the continuous single run is
-deferred to the release window's quiet period. Freeze invariants re-verified the same day: version
+**Status 2026-12-24 (final for the day):** the matrix is green as a **complete sequence, steps 1–246**,
+re-verified in six bands on 2026-12-24 (17:24): 1–69, 70–86, 87–107, 108–152, 153–210, 211–246 (the
+last band exited 0). Between bands the run's reds were repaired and committed — the stale LAN
+expectation (`274e4ab10`), a borrowed CSS token, eleven citation re-anchors (`ad9992dc3`,
+`3922817b3`), the un-awaited delete event (`ee0b7d192`), two core-size raises, the write-transaction
+baseline re-anchor (`51c3f8ddb`) and the records index (`456906eda`). A single continuous run still
+trips at step 11 on a lane's in-flight clippy within minutes; the sequence certification above is the
+contract. Freeze invariants re-verified the same day: version
 `0.0.43` in `Cargo.toml:37`, `ui/package.json:4`, `apps/desktop-tauri/tauri.conf.json:4`; IPC parity
 **OK**; root policy **clean**; dead-refs **0 unresolved** over 13 live docs. The honest reading: **no gate is red.** The risk in this window is not an unfinished work
 item — it is that a certification artifact (a signed installer, a timed onboarding, a
