@@ -12630,6 +12630,24 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — two checkout doors, one plugin
+
+- **`CHECKOUT-SHORTFALL-DOOR-SKIPS-PLUGINS-01` — FIXED.** The register has TWO
+  checkout doors: `complete_sale_scoped` (`crates/kasirmu-bridge/src/pos/checkout.rs:710`)
+  and `complete_sale_with_resolved_shortfalls_scoped` (`:448`), the retry the UI
+  takes after a cashier resolves a stock shortfall. Only the first ran the
+  plugin: `validate_order`, `sale.before_complete`, and the
+  `apply_discount`/`oz.apply_discount` percent. The retry priced the same basket
+  differently and — worse — let a plugin's REFUSAL be bypassed by taking it.
+  **Reproduced:** `shortfall_retry_door_charges_the_plugin_discount_and_honours_validation`
+  with a 20% plugin that refuses baskets over 900 — an 800 basket settled at
+  **800** (main door: 640) and a 1000 basket settled happily (main door:
+  refused).
+  **Shape of the fix:** the retry runs the same three steps in the same order
+  (validate → hook → completion event → drained queue → SALES_DISCOUNT gate →
+  `set_discount`) and applies the plugin percent over the caller's
+  `discount_percent`, exactly as the main door's `cart.set_discount` does.
+
 ## 2026-12-24 — the sales screen's own preview had both gaps
 
 - **`PREVIEW-LINES-TWIN-SKIPS-PLUGINS-01` — FIXED.** The two earlier preview
@@ -13097,6 +13115,22 @@ are registered OPEN with their lines.
   removed. **Tests:** `ui/src/__tests__/dev-mock-scoped-aliases.test.ts` — `PAYMENT_GATEWAY_CMDS`
   it.each (no unhandled-command warn, non-null) plus a row-shape lifecycle (set → get → list →
   overwrite in place → delete → get null); 66/66 pass, tsc and eslint clean.
+
+- **`DEV-MOCK-BRAND-SET-SCOPED-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 15; test
+  `e28b52091`, fix `706d25aa8`). `AppearanceSettings.tsx:88,182,199` and `useSettingsSave.ts:234-235`
+  write the white-label identity through `set_brand_primary_colour_scoped` /
+  `set_brand_logo_path_scoped` / `set_brand_store_name_scoped` (`ui/src/api/branding.ts`). None of
+  the three had a dev-mock handler and no unscoped base existed for `applyScopedAliases()` to
+  mirror, so each call warned "Unhandled command" and resolved `null`; the screen treated the
+  null as a saved write and toasted success, while the next `get_brand_settings_scoped` still
+  returned the hard-coded constants — the browser preview showed a brand change that never took
+  effect. **Fixed:** `brandHandlers` in `ui/src/dev-mock/handlers/settings.ts` now shares one
+  module-level row (`primary_colour`, `logo_path`, `store_name`) between both reads and the three
+  writes (flat payload or `{args}`; empty logo path clears to `null`, matching the Rust door's
+  empty-string clear). **Tests:** `ui/src/__tests__/dev-mock-scoped-aliases.test.ts` —
+  `BRAND_WRITE_CMDS` it.each (no unhandled warn, resolves null) plus a persistence lifecycle
+  (colour/name/logo write → generic read reflects it → restore baseline); the guarded-twins
+  expectation moved 9 → 12 explicit settings twins; 70/70 pass, tsc and eslint clean.
 
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 

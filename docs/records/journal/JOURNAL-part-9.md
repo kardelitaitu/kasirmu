@@ -9351,6 +9351,31 @@ reload), and `configJson` is plaintext in the mock as elsewhere in the dev-mock.
 families: stock counts, reports, sync settings, hardware, backup/restore, topology templates,
 pg_sync_*, brand, shift.
 
+## 2026-12-24 — the brand settings screen toasted success without writing anything
+
+**Problem:** `AppearanceSettings.tsx` (and `useSettingsSave.ts`) saves the white-label
+identity through `set_brand_primary_colour_scoped`, `set_brand_logo_path_scoped` and
+`set_brand_store_name_scoped` (`ui/src/api/branding.ts`). None had a dev-mock handler and
+no unscoped base existed for applyScopedAliases() to mirror, so each call warned
+"Unhandled command" and resolved null. The screen treated the null as a saved write and
+toasted success, while the next `get_brand_settings_scoped` still returned the hard-coded
+constants — the preview showed a brand change that never took effect.
+(DEV-MOCK-BRAND-SET-SCOPED-NULL-01)
+
+**Solution:** `brandHandlers` in `ui/src/dev-mock/handlers/settings.ts` now shares one
+module-level row (`primary_colour`, `logo_path`, `store_name`) between the reads and the
+three writes; the writes accept flat or `{args}` payloads, the empty logo path clears to
+null like the Rust door, and they resolve to null (void). Tests: `BRAND_WRITE_CMDS`
+it.each (no unhandled warn, null result) plus a persistence lifecycle (write → generic
+read → restore baseline), and the guarded-twins expectation moved 9 → 12 explicit settings
+twins (70/70).
+
+**Remaining risks / follow-ups:** brand state is module-level (not persisted across
+reload), and the read still carries the extra `colour_hover` field the mock always had.
+`pick_logo_file_scoped` resolves through the alias rule to the null base, so the browser
+preview can never actually pick a logo. Remaining unmocked families: stock counts,
+reports, sync settings, hardware, backup/restore, topology templates, pg_sync_*, shift.
+
 ## 2026-12-24 — the preview promised a sale the checkout would refuse
 
 The checkout runs the plugin's `validate_order` and refuses when it reports an
@@ -9421,3 +9446,14 @@ rule forbids the first outright. Their work is preserved in that commit; this re
 attribution correction. The guard for next time is cheap and I should have used it: after every
 pathspec commit, read the `insertions(+)/deletions(-)` line — a diff far larger than my own edit is
 someone else's buffer, and the fix is to stop, not to explain it afterwards.
+
+## 2026-12-24 — two checkout doors, one plugin
+
+The register has two checkout doors: the main one, and the retry taken after a
+cashier resolves a stock shortfall. Only the main one ran the plugin — its
+validation hook, the sale.before_complete event, and the discount percent.
+
+So the same basket priced two ways depending on which door the UI picked, and a
+plugin's refusal could be bypassed by taking the other door. The retry now runs
+the same three steps in the same order, and its two tests pin both the price and
+the refusal.
