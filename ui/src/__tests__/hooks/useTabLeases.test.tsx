@@ -221,4 +221,79 @@ describe('useTabLeases hook', () => {
       tabId: 'sale-99',
     });
   });
+
+  it('does not report our own LAN lease echo as a foreign conflict', async () => {
+    const { result } = renderWithWorkspace();
+    await act(async () => {});
+
+    // Claim locally first: the hook marks which lease keys this terminal owns.
+    await act(async () => {
+      await result.current.claimLease('sale-77', 'Table 7');
+    });
+
+    // The desktop bridge answers the claim by publishing a TableLockAcquired
+    // whose terminal_id is the registered terminal row id (or the
+    // "local-terminal" fallback), not the hostname the hook calls
+    // currentTerminalId — so the identity comparison alone cannot tell that
+    // this frame is our own echo.
+    const acquired = tauriListeners.get('tables:lock-acquired');
+    expect(acquired).toBeDefined();
+    act(() => {
+      acquired?.({
+        payload: {
+          table_id: 'Table 7',
+          terminal_id: 'terminal-row-id-7',
+          terminal_label: 'Counter 1',
+          held_cart_id: 'sale-77',
+          lease_ttl_ms: 300_000,
+          acquired_at: new Date().toISOString(),
+        },
+      });
+    });
+
+    // Our own echo must NOT raise a conflict banner on the terminal that
+    // claimed the lease...
+    expect(result.current.getConflict('sale-77')).toBeNull();
+
+    // ...but another terminal's claim on a different tab must still conflict.
+    act(() => {
+      acquired?.({
+        payload: {
+          table_id: 'table-8',
+          terminal_id: 'terminal-row-id-9',
+          terminal_label: 'Waiter iPad',
+          held_cart_id: 'sale-88',
+          lease_ttl_ms: 300_000,
+          acquired_at: new Date().toISOString(),
+        },
+      });
+    });
+    expect(result.current.getConflict('sale-88')?.terminalId).toBe('terminal-row-id-9');
+  });
+
+  it('lets a foreign takeover claim raise a conflict again after the local lease is released', async () => {
+    const { result } = renderWithWorkspace();
+    await act(async () => {});
+    await act(async () => {
+      await result.current.claimLease('sale-77', 'Table 7');
+    });
+    await act(async () => {
+      await result.current.releaseLease('sale-77');
+    });
+
+    const acquired = tauriListeners.get('tables:lock-acquired');
+    act(() => {
+      acquired?.({
+        payload: {
+          table_id: 'Table 7',
+          terminal_id: 'terminal-row-id-9',
+          terminal_label: 'Waiter iPad',
+          held_cart_id: 'sale-77',
+          lease_ttl_ms: 300_000,
+          acquired_at: new Date().toISOString(),
+        },
+      });
+    });
+    expect(result.current.getConflict('sale-77')?.terminalId).toBe('terminal-row-id-9');
+  });
 });
