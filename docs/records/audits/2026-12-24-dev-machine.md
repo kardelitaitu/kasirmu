@@ -204,3 +204,5 @@ cd apps/mobile-tauri && cargo tauri android build --apk --target aarch64
 CI stubs them (`dev-ci.yml:315,409,469`), and the local recipe is documented in
 `docs/operations/ci-pipeline.md:53`. Missing stubs surface as
 `The frontendDist configuration is set to "../../ui/dist" but this path doesn't exist`.
+
+> last audited 24-12-26 by lead
