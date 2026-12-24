@@ -464,7 +464,17 @@ impl Store<'_> {
         // site, which is the opposite of the intent.
         let mut tenders: Vec<&str> = Vec::new();
         if let Some(header_method) = sale.payment_method.as_deref() {
-            tenders.push(header_method);
+            // The split MARKER is not a rail. `PaymentModal` writes "split" on the
+            // header whenever the sale spans rails, and the per-rail truth lives in
+            // `payment_splits`; re-validating the marker against the site surface
+            // refused every split sale at a store that configures rails (measured
+            // 2026-12-24 — `payment rail "split" is not offered at this location`).
+            // The splits themselves are still checked, below.
+            let is_split_marker = header_method.eq_ignore_ascii_case("split")
+                && !payment_splits.is_empty();
+            if !is_split_marker {
+                tenders.push(header_method);
+            }
         }
         for split in payment_splits {
             tenders.push(split.method.as_str());
@@ -952,6 +962,46 @@ impl Store<'_> {
                     &now,
                 )?;
             }
+        }
+
+        // ── Receivable for deferred tenders (same tx as the sale) ──
+        // RECEIVABLE-WRITTEN-AFTER-COMMIT-01: the POS used to raise this with a
+        // SECOND IPC after the sale had committed, and only toasted the failure.
+        // A revoked `receivables:create`, a busy DB or a closed window then left a
+        // completed kasbon sale that nobody owed: absent from the Kasbon screen,
+        // uncollectable, and still counted against the customer by the checkout
+        // credit ceiling. The debt belongs to the sale, so it is written HERE —
+        // the same seat as the outbox and audit rows — and a failure rolls the
+        // sale back instead of losing the debt.
+        let deferred_minor: i64 = payment_splits
+            .iter()
+            .filter(|split| {
+                matches!(
+                    split.method.to_ascii_lowercase().as_str(),
+                    "open_bill" | "pay_later" | "credit"
+                )
+            })
+            .map(|split| split.amount_minor)
+            .sum();
+        if deferred_minor > 0
+            && let Some(customer_id) = sale.customer_id.as_deref()
+        {
+            let receivable = crate::receivable::NewReceivable {
+                // The sales row above is stamped 'default' by this lane; the debt
+                // follows the sale's own tenant rather than inventing one.
+                tenant_id: "default".into(),
+                customer_id: customer_id.to_string(),
+                sale_id: Some(sale.id.clone()),
+                source: "pos".into(),
+                reference: display_code.clone().unwrap_or_else(|| sale.id.clone()),
+                amount: crate::Money {
+                    minor_units: deferred_minor,
+                    currency: sale.currency.clone(),
+                },
+                due_date: None,
+                note: String::new(),
+            };
+            self.create_receivable_in_tx(&receivable)?;
         }
 
         // ── Persist promotion applications (same tx as the sale) ──
