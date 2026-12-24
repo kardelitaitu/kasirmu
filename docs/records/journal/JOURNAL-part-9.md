@@ -10041,3 +10041,32 @@ whole budget; now it sees EOF, and three consecutive full-crate runs stay green 
 first version filled the channel before the peer task was scheduled and passed in 30 ms —
 an exact reproduction of `Lagged`, but too timing-dependent to keep as the only shape,
 so the publisher now keeps refilling under load).
+
+### 2026-12-24 — round 143: a flake that was a defect, and the prune flag's permanent pin
+
+Two things, one of which was hiding behind a retry.
+
+THE FLAKE (`563f15e09`). Step 62 reported `2 test(s) failed and were then rescued by a retry`:
+`tables::tests::apply_remote_table_status_does_not_let_a_future_stamp_freeze_the_table`. Panic:
+`applied.is_some()` at :602. The mechanism: `bounded_remote_timestamp` clamps a >300s-ahead wire
+stamp to `now` at MILLISECOND precision, `create_table` had stored `now` at the same precision, and
+when the two landed in the same millisecond `occurred_at <= updated_at` answered `None` — dropping a
+transition that is itself legitimate. The clamp exists to stop a peer parking freshness in the far
+future; discarding the peer's change was never the intent. The clamp now takes the stored stamp as a
+floor and returns `max(clamp, floor + 1ms)`. Two pins, both sabotage-proven (a disabled floor rule
+reddens them with `got 2026-12-24T05:52:36.912Z vs floor 2026-12-24T07:52:36.911Z`):
+`a_clamped_remote_stamp_stays_strictly_ahead_of_the_stored_one` (floor forced two hours ahead, so it
+cannot pass by clock luck) and `a_future_stamp_applies_every_time_even_within_one_millisecond`
+(eight sequential applies). Register: `TABLE-FUTURE-STAMP-CLAMP-TIES-STORED-MILLISECOND-01`.
+
+THE OWED PIN, PAID. The `--prune-dev-mock` flag from round 142 now has self-test case 9d (four
+assertions: the measured row goes, the surviving reason keeps its em dash, no shape findings, and
+pruning a name the section does not hold is a byte-for-byte no-op). Sabotaging `_entry_name` to
+match nothing reddens the first two and leaves the no-op pair green — which is correct, not a gap:
+a writer that removes nothing is indistinguishable from one that is asked to remove nothing.
+
+VERIFICATION: `CHECK_FROM=108 bash scripts/check.sh` → exit 0, 139 steps, 0 failures;
+`cargo nextest run --workspace --all-features` → 11489 passed / 0 failed / 7 skipped, and
+`verify-pg-tests-ran.py --nextest-junit` → PASS with no flaked test this run. The ratchet took a
+FIFTH raise (+18, `42895`) and this one is mine, not another lane's — the helper and its two doc
+paragraphs are the growth; extraction refuses for the structural reason already recorded.
