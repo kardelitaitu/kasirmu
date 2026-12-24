@@ -14090,7 +14090,7 @@ phase-2 write-failure path re-queues without loss.
 
 ## `SQUARE-PENDING-REFUND-IS-SUCCESS-01`
 
-- **Found:** 2026-12-24, payment audit (subagent). **Status:** FIXED (`2c8b4ded6`).
+- **Found:** 2026-12-24, payment audit (subagent). **Status:** FIXED (`c404800c0`).
 - **Defect:** the refund mapping reported `success: true, phase: Confirmed` for
   `COMPLETED`, `APPROVED` AND `PENDING`. Square refunds start PENDING and may end FAILED,
   so a refund the gateway could still refuse was booked as returned money with no
