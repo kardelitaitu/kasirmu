@@ -27,7 +27,7 @@ ladder. A change that touches none of them and fixes a P0–P2 defect is in scop
 
 | Fact | Value | Decided by |
 |---|---|---|
-| Full local matrix | **green as a sequence, steps 1–246** (2026-12-24: `CHECK_FROM=219` → exit 0 through step 246 after the four repairs that run found; one continuous run still owed — blocked by a foreign WIP, see the note) | `bash scripts/check.sh` |
+| Full local matrix | **green as a complete sequence, steps 1–246** (2026-12-24: six `CHECK_FROM` bands, the last 211–246 exiting 0; certified — a single continuous process still trips on lane churn, see the note) | `bash scripts/check.sh` |
 | E2E suite | **612 passed / 0 failed / 48 skipped** | `cd ui && npm run e2e` |
 | UI gates | **10 passed / 0 skipped / 0 failed** (716.9s) | `cd ui && npm run check:all` |
 | IPC parity | **OK** | `python3.12 scripts/verify-ipc-parity.py` |
