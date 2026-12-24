@@ -534,4 +534,31 @@ describe('InventoryReportScreen', () => {
       expect(screen.getByText('Threshold')).toBeTruthy();
     });
   });
+
+  // ── The printed sheet's money is the currency of the rows it prints ─────
+  //
+  // `printReport` built the receipt wrapper's money as `{ minorUnits: 0, currency: 'USD' }`,
+  // so an IDR store's printed stock sheet carried a USD footer (the HAL receipt prints
+  // SUBTOTAL:/TOTAL: from exactly those values, receipt.rs:773-783). The amounts are
+  // placeholders — this document is not a sale — but a placeholder that names a foreign
+  // currency is still a claim about the money on the paper.
+  it("prints the report's own currency on the sheet footer, not a hardcoded dollar", async () => {
+    mockGetLowStockAlerts.mockResolvedValue([buildSampleAlert({ sku: 'SKU-IDR', name: 'Widget IDR', currency: 'IDR' })]);
+    renderScreen();
+    await waitFor(() => {
+      expect(screen.getByText('Print')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText('Print'));
+    await waitFor(() => {
+      expect(mockPrintSalesReceipt).toHaveBeenCalledTimes(1);
+    });
+    const args = mockPrintSalesReceipt.mock.calls[0]?.[1] as {
+      items: Array<{ unitPrice: { currency: string } }>;
+      subtotal: { currency: string };
+      total: { currency: string };
+    };
+    expect(args.items[0]?.unitPrice.currency).toBe('IDR');
+    expect(args.subtotal.currency).toBe('IDR');
+    expect(args.total.currency).toBe('IDR');
+  });
 });
