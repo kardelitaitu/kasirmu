@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, screen, fireEvent, waitFor } from '@testing-library/react';
 import { renderWithFluent } from '@/__tests__/test-utils/render';
 import { renderInAct } from '@/test-utils/renderInAct';
 import { withFluentLocale } from '@/i18n/test-utils';
@@ -362,5 +362,120 @@ describe('VendorBillsScreen', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('VendorBillsScreen — a double-tapped payment disburses once', () => {
+  it('records one payment when Disburse Payment is tapped twice', async () => {
+    // VENDOR-BILL-DOUBLE-PAYMENT-01. `record_payable_payment_scoped` inserts a
+    // payable_payments row and decrements the payable balance (crates/kasirmu-core/
+    // src/db/payables.rs record_payable_payment). `payingLoading` is React state, so
+    // the button's disabled/loading attributes are only correct on the NEXT render:
+    // two taps dispatched before that re-render reach the handler twice and disburse
+    // the money twice. The guard has to be a ref, like KasbonSettlementModal's.
+    let release: (v: unknown) => void = () => {};
+    const held = new Promise((resolve) => { release = resolve; });
+    vi.spyOn(payablesApi, 'recordPayablePaymentScoped').mockImplementation(() => held as never);
+
+    await renderWithFluent(
+      <ToastProvider>
+        <VendorBillsScreen />
+      </ToastProvider>,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Pay/i })[0]!);
+    const confirm = screen.getByRole('button', { name: /Disburse Payment/i });
+    await act(async () => {
+      fireEvent.click(confirm);
+      // The attribute React set is not authoritative for a live double tap.
+      confirm.removeAttribute('disabled');
+      fireEvent.click(confirm);
+    });
+
+    await waitFor(() => {
+      expect(
+        (payablesApi.recordPayablePaymentScoped as unknown as { mock: { calls: unknown[] } }).mock.calls.length,
+        'a second tap disbursed the supplier twice',
+      ).toBe(1);
+    });
+
+    release({});
+  });
+});
+
+describe('VendorBillsScreen — a double-tapped Add Vendor Bill raises one debt', () => {
+  it('creates one payable when Save Bill is tapped twice', async () => {
+    // Same class as VENDOR-BILL-DOUBLE-PAYMENT-01. `create_payable_scoped` INSERTs a
+    // payable row, so two dispatches invent a second supplier debt out of one bill,
+    // and the modal's `addLoading` is render-deferred state, not a guard.
+    let release: (v: unknown) => void = () => {};
+    const held = new Promise((resolve) => { release = resolve; });
+    vi.spyOn(payablesApi, 'createPayableScoped').mockImplementation(() => held as never);
+
+    await renderWithFluent(
+      <ToastProvider>
+        <VendorBillsScreen />
+      </ToastProvider>,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Vendor Bill/i }));
+    fireEvent.change(screen.getByLabelText(/Supplier \*/i), { target: { value: 'sup-1' } });
+    fireEvent.change(screen.getByLabelText(/Bill Amount/i), { target: { value: '2500000' } });
+
+    const save = screen.getByRole('button', { name: /Save Bill/i });
+    await act(async () => {
+      fireEvent.click(save);
+      save.removeAttribute('disabled');
+      fireEvent.click(save);
+    });
+
+    await waitFor(() => {
+      expect(
+        (payablesApi.createPayableScoped as unknown as { mock: { calls: unknown[] } }).mock.calls.length,
+        'a second tap raised a second supplier debt',
+      ).toBe(1);
+    });
+
+    release({});
+  });
+});
+
+describe('VendorBillsScreen — a double-tapped write-off settles once', () => {
+  it('writes off once when the dialog confirm is tapped twice', async () => {
+    // Completes VENDOR-BILL-DOUBLE-PAYMENT-01's family: `write_off_payable_scoped`
+    // settles the payable, and its second dispatch is a core refusal the operator
+    // sees as a FAILURE toast for an action that actually succeeded.
+    let release: (v: unknown) => void = () => {};
+    const held = new Promise((resolve) => { release = resolve; });
+    vi.spyOn(payablesApi, 'writeOffPayableScoped').mockImplementation(() => held as never);
+
+    await renderWithFluent(
+      <ToastProvider>
+        <VendorBillsScreen />
+      </ToastProvider>,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Write Off/i })[0]!);
+    const confirm = await screen.findByTestId('confirm-dialog-confirm');
+    await act(async () => {
+      fireEvent.click(confirm);
+      confirm.removeAttribute('disabled');
+      fireEvent.click(confirm);
+    });
+
+    await waitFor(() => {
+      expect(
+        (payablesApi.writeOffPayableScoped as unknown as { mock: { calls: unknown[] } }).mock.calls.length,
+        'a second tap re-settled a debt that was already written off',
+      ).toBe(1);
+    });
+
+    release({});
   });
 });

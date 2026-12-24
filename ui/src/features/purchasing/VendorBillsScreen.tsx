@@ -116,6 +116,16 @@ function VendorBillsScreenContent() {
   const [newNote, setNewNote] = useState('');
   const [addLoading, setAddLoading] = useState(false);
 
+  // VENDOR-BILL-DOUBLE-PAYMENT-01. All three writers here are ADDITIVE at the core —
+  // record_payable_payment inserts a payable_payments row and decrements the balance,
+  // create_payable inserts a payable, write_off_payable settles it — and `payingLoading`
+  // / `addLoading` are React state, so their disabled and loading attributes are only
+  // correct on the NEXT render. A double tap dispatches twice before that render and
+  // disburses (or invents) the money twice. The guard has to be synchronous.
+  const payPendingRef = useRef(false);
+  const addPendingRef = useRef(false);
+  const writeOffPendingRef = useRef(false);
+
   const payTrapRef = useRef<HTMLDivElement>(null);
   const addTrapRef = useRef<HTMLDivElement>(null);
 
@@ -199,6 +209,8 @@ function VendorBillsScreenContent() {
 
   const handleConfirmPayment = useCallback(async () => {
     if (!payingPayable) return;
+    if (payPendingRef.current) return;
+    payPendingRef.current = true;
     setPayingLoading(true);
     try {
       const minor = parseMoneyInput(paymentAmountInput, payingPayable.balance.currency);
@@ -223,6 +235,7 @@ function VendorBillsScreenContent() {
     } catch (err) {
       addToast({ message: l10nErrorMessage(err, l10nRef.current, 'vendor-bills-error-pay-failed'), type: 'error' });
     } finally {
+      payPendingRef.current = false;
       setPayingLoading(false);
     }
   }, [payingPayable, paymentAmountInput, paymentMethod, paymentNote, sessionToken, addToast, loadData]);
@@ -231,6 +244,8 @@ function VendorBillsScreenContent() {
   // and this handler runs only on that dialog's onConfirm.
   const handleWriteOffConfirmed = useCallback(async () => {
     if (!writeOffTarget) return;
+    if (writeOffPendingRef.current) return;
+    writeOffPendingRef.current = true;
     setWriteOffLoading(true);
     try {
       // Write-off is desktop-only too: a terminal, audited money-destruction action.
@@ -243,6 +258,7 @@ function VendorBillsScreenContent() {
     } catch (err) {
       addToast({ message: l10nErrorMessage(err, l10nRef.current, 'vendor-bills-error-writeoff-failed'), type: 'error' });
     } finally {
+      writeOffPendingRef.current = false;
       setWriteOffLoading(false);
     }
   }, [writeOffTarget, sessionToken, addToast, loadData]);
@@ -259,6 +275,8 @@ function VendorBillsScreenContent() {
       return;
     }
 
+    if (addPendingRef.current) return;
+    addPendingRef.current = true;
     setAddLoading(true);
     try {
       // Same desktop-only surface: raising a vendor debt is back-office work.
@@ -282,6 +300,7 @@ function VendorBillsScreenContent() {
     } catch (err) {
       addToast({ message: l10nErrorMessage(err, l10nRef.current, 'vendor-bills-error-create-failed'), type: 'error' });
     } finally {
+      addPendingRef.current = false;
       setAddLoading(false);
     }
   }, [newSupplierId, newAmountInput, currency, newRef, newDueDate, newNote, sessionToken, addToast, loadData]);
