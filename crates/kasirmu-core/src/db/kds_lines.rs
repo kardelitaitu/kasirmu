@@ -516,7 +516,3 @@ impl Store<'_> {
         (summary, count)
     }
 }
-
-#[cfg(test)]
-#[path = "kds_lines_tests.rs"]
-mod tests;

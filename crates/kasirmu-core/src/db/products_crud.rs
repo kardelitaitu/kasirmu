@@ -1285,7 +1285,7 @@ impl Store<'_> {
                 format!("it is a component of bundle(s) {}", component_of.join(", "))
             };
             return Err(CoreError::Validation {
-                field: "sku".into(),
+                field: "sku",
                 message: format!(
                     "product {sku} cannot be deleted: {held_by}. The bundle rows reference it, so remove it from the bundle(s) or delete the bundle first"
                 ),
