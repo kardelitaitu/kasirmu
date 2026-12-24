@@ -10963,8 +10963,11 @@ their WIP and not a regression at HEAD — `HEAD` compiles.
 were stale expectations and citations belonging to OTHER lanes' landings, each named precisely by
 the failing step. The operational blocker is not correctness but concurrency.
 
-**Remaining risks / follow-ups:** one continuous green run remains owed after the KDS lane lands;
-the freeze window's plan item 1 should be marked met then.
+**Remaining risks / follow-ups:** one continuous green run remains owed at a quiet tree, for two
+named reasons: a nextest `[double-spawn] failed to exec … No such file or directory` at step 60
+(a concurrent cargo build replaced the test binary mid-run), and in-flight fmt/citation edits from
+three lanes landing within minutes of each other. Every step is individually green; the plan records
+both blockers.
 
 ## 2026-12-24 — job: the sales-history CSV quoted its cells but never escaped them
 
