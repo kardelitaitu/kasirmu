@@ -12175,3 +12175,16 @@ mixed-currency sum. That is the same judgement ADR-74 makes for a reprint, appli
 **Left open.** The split "Remaining" row and the AOV delta row were still open in the committed tree at
 this round (see the plan's §3.6a). The WIP is the lane's to commit; this entry only records that its reds
 are green and its semantics match the plan's recommendation.
+
+## Round 204 — the pay-later pair lands, and the split fix is in the tree (2026-12-24)
+
+**Landed.** `d7371b2ff fix(sales): state a pay-later balance only when one currency can hold it`
+commits the two rows this table had confirmed: `payment/outstanding.ts` (null on no summary or a
+currency mismatch) wired at `PaymentModal.tsx:1833`, and `PayLaterTenderPanel.tsx:72-74`'s
+`projected`/`debtUnknown`/tri-state warning. Plan §3.6a rows 3 and 4 now read CLOSED; the three
+pay-later suites re-ran green (14 tests).
+
+**Seen in the working tree (not mine to claim).** `PaymentModal.tsx` is dirty with the split-Remaining
+fix: two call sites move from `currency={total.currency}` to `currency={cartCurrency}`, with a comment
+naming the guard. Once that commit lands, §3.6a row 2 can close; the table's `file:line` will need
+re-anchoring again — which is the decay this table keeps demonstrating.
