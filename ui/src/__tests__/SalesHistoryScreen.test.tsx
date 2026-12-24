@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 // renderWithProviders* (not renderWithFluentSync): the reprint button now reports a
 // failed print through the toast context, so the screen needs a ToastProvider.
 import { renderWithProvidersSync } from '@/__tests__/test-utils/render';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import salesFtl from '@/locales/sales.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 
@@ -393,11 +394,12 @@ describe('SalesHistoryScreen', () => {
     // these contain a comma or a quote, so none of them is quoted either — the only
     // quoted cell is the locale-formatted date.
     expect(text).toContain(',Alice,SKU-001,Widget,2,Rp 25.000,Rp 15.000,Rp 20.000,40.0%');
-    // The date cell is `new Date(createdAt).toLocaleString()` — the machine's locale and
-    // zone, not a fixed one. A hardcoded literal here read 5:00:00 PM on a +07:00 dev box
-    // and 10:00:00 AM on the UTC CI runner, so the expectation is derived the same way the
-    // screen derives the cell, and the test stays about the quoting, not the zone.
-    const expectedDate = new Date(sampleSales[0]!.createdAt).toLocaleString();
+    // The date cell is `formatStoreTimestamp(createdAt, storeTz, numLocale)` — the STORE's
+    // wall clock at the active Fluent locale, never the device's. Deriving it with a bare
+    // toLocaleString() still read the DEVICE zone: 5:00:00 PM on a +07:00 dev box, 10:00:00 AM
+    // on the UTC CI runner, while the cell stayed 5:00:00 PM in both. So the expectation runs
+    // the helper with the zone this file mocks ('+07:00').
+    const expectedDate = formatStoreTimestamp(sampleSales[0]!.createdAt, '+07:00', 'en-US');
     expect(text).toContain(`"${expectedDate}"`);
     createUrl.mockRestore();
     revokeUrl.mockRestore();
