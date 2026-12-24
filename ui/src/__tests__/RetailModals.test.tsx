@@ -32,6 +32,13 @@ vi.mock('@/hooks/useFocusTrap', () => ({
   useFocusTrap: vi.fn(),
 }));
 
+// STORE-CALENDAR STAMPS (round 123): the modal file now reads the store zone via
+// useStoreTimezone, so the read has to answer here. UTC is the store; this host is
+// +07:00, which is exactly the divergence the stamp must not follow.
+vi.mock('@/api/locations', () => ({
+  getPrimaryLocationScoped: vi.fn(() => Promise.resolve({ timezone: 'UTC' })),
+}));
+
 const makeExitAnim = (overrides: Partial<ExitAnim> = {}): ExitAnim => ({
   shouldRender: false,
   exiting: false,
@@ -461,3 +468,56 @@ describe('RetailModals — Credit reminders table header', () => {
   });
 });
 
+
+describe('RetailModals — store calendar stamps', () => {
+  it('dates a credit reminder on the store day, not the device day', async () => {
+    // RETAIL-MODAL-STAMPS-DEVICE-ZONE-01: the credit table's date column was
+    // `new Date(c.createdAt).toLocaleDateString(numLocale)` — the DEVICE zone. A
+    // sale rung at 17:30Z is still 7 July in a UTC store while this +07:00 host has
+    // already moved to 8 July, so the merchant read the wrong day for the debt.
+    const props = {
+      ...defaultProps,
+      sessionToken: 'mock-token',
+      credit: {
+        ...defaultProps.credit,
+        exit: makeExitAnim({ shouldRender: true }),
+        sales: [{
+          saleId: 'sale-1', customerName: 'John Doe', totalMinor: 125000,
+          currency: 'IDR', createdAt: '2026-07-07T17:30:00Z', settledAt: null, cashierName: 'Owner',
+        }],
+      },
+    };
+    await renderWithFluent(<RetailModals {...props} />);
+
+    const row = screen.getByRole('row', { name: /John Doe/ });
+    const cells = within(row).getAllByRole('cell');
+    expect(cells[2]?.textContent).not.toBe('7/8/2026');
+    expect(cells[2]?.textContent).toBe('Jul 7, 2026');
+  });
+
+  it('stamps the close-shift Opened row on the store clock', async () => {
+    const props = {
+      ...defaultProps,
+      sessionToken: 'mock-token',
+      shift: {
+        ...defaultProps.shift,
+        closeShiftExit: makeExitAnim({ shouldRender: true }),
+        activeShift: {
+          id: 'shift-1', userId: 'owner-1', terminalId: null,
+          openedAt: '2026-07-07T17:30:00Z', closedAt: null,
+          openingBalanceMinor: 100000, closingBalanceMinor: null,
+          expectedCashMinor: null, cashDifferenceMinor: null,
+          totalSalesMinor: 0, totalCashMinor: 0, totalCardMinor: 0,
+          totalOtherMinor: 0, totalVoidsMinor: 0, totalRefundsMinor: 0,
+          totalPayoutsMinor: 0, notes: '', status: 'open',
+          createdAt: '2026-07-07T17:00:00Z', updatedAt: '2026-07-07T17:00:00Z',
+        },
+      },
+    };
+    await renderWithFluent(<RetailModals {...props} />);
+
+    const opened = document.querySelector('.retail-shift-opened-info');
+    expect(opened?.textContent).not.toContain('7/8/2026');
+    expect(opened?.textContent).toContain('7/7/2026');
+  });
+});

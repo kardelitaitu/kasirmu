@@ -60,6 +60,18 @@ TESTS = [
     "src/__tests__/analyticsTimezoneAnchor.test.ts",
     "src/__tests__/DashboardScreen.test.tsx",
     "src/__tests__/SalesReportScreen.test.tsx",
+    # Added 2026-12-25 with SHORTFALL-RECEIPT-DATE-DEVICE-ZONE-01. This file is the
+    # only place the stock-shortfall retry's printed date is read: that path builds
+    # its own PrintSalesReceiptArgs instead of calling completedSale.ts's builders,
+    # so the four other receipt files cannot see it. The case pins 17:30Z, where a
+    # device-zone stamp (this host is +07:00) disagrees with the store's UTC day.
+    "src/__tests__/PaymentModalSaleFlow.test.tsx",
+    # Added 2026-12-25 with RETAIL-MODAL-STAMPS-DEVICE-ZONE-01. The retail modal
+    # file is a SEPARATE copy of the shift "Opened" stamp and the credit-reminder
+    # date that rounds 95/96 had already fixed on the POS side; its store zone is
+    # mocked to UTC because the point is that the stamp follows the store, not
+    # whichever zone the machine running the test happens to be in.
+    "src/__tests__/RetailModals.test.tsx",
     # Added 2026-12-24 with the paper-date repair (PAPER-DATE-NOT-STORE-DAY-01).
     # The date line on a printed receipt, bill and kitchen chit is the STORE's
     # trading day, and every case pins an instant plus a store offset, so a
