@@ -2366,3 +2366,60 @@ describe('PosScreen — the customer pole display shows what checkout will charg
     });
   });
 });
+
+describe('PosScreen — a cart restored on mount still reaches the pole display', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    mockedBarcode.reset();
+  });
+
+  it('pushes the restored draft once the display is detected', async () => {
+    // CUSTOMER-DISPLAY-RACE-01. The restore runs on mount, while display detection
+    // (listDisplaysScoped) is still in flight. Pre-fix the show effect had already
+    // run with a null display id and the detection re-render changed none of
+    // [lines, total, sessionToken], so the display stayed BLANK until the next line
+    // change — a till whose screen showed a total the pole display never did.
+    //
+    // Detection is held open deliberately: with an instantly-resolved list the
+    // restore wins the race anyway (and the case passes even pre-fix), so the
+    // defect is invisible unless the hardware answer arrives AFTER the cart does —
+    // which is the ordinary case on a real till whose serial port is still opening.
+    let releaseDetection: ((ids: string[]) => void) | undefined;
+    vi.mocked(hardwareApi.listDisplaysScoped).mockImplementationOnce(
+      () => new Promise<string[]>((resolve) => { releaseDetection = resolve; }),
+    );
+    localStorage.setItem(
+      `pos-active-draft:${STORE_ID}`,
+      JSON.stringify({
+        lines: [
+          {
+            sku: 'ITEM-RESTORED',
+            name: 'Recovered Draft Item',
+            qty: 2,
+            unit_price: { minor_units: 700, currency: 'IDR' },
+          },
+        ],
+      }),
+    );
+
+    await renderPosScreenWithShift();
+    await waitFor(() => {
+      expect(screen.getByText('Recovered Draft Item')).toBeInTheDocument();
+    });
+    // The cart is on screen and the hardware has still not answered.
+    expect(releaseDetection).toBeDefined();
+    await act(async () => {
+      releaseDetection?.(['display-1']);
+    });
+
+    await waitFor(() => {
+      const pushes = vi.mocked(hardwareApi.displayShowScoped).mock.calls;
+      const readable = pushes.map(([, args]) => args as { displayId: string; line2: string });
+      expect(
+        readable.some((p) => p.displayId === 'display-1' && p.line2.trim() === '2 items'),
+        `the pole display never received the restored cart; pushes were ${JSON.stringify(readable)}`,
+      ).toBe(true);
+    });
+  });
+});

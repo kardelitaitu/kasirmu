@@ -40,6 +40,11 @@ export function useCustomerDisplay({
   // ── Auto-detect display on mount ─────────────────────────────
   useEffect(() => {
     let cancelled = false;
+    // CUSTOMER-DISPLAY-RACE-01: the id belongs to THIS session. Clear it before
+    // re-detecting so a store switch cannot push the new cart to the previous
+    // store's device, and so the show effect below reruns once a real id lands.
+    setDisplayId(null);
+    displayIdRef.current = null;
     if (!sessionToken) return;
 
     (async () => {
@@ -63,8 +68,13 @@ export function useCustomerDisplay({
   }, [sessionToken]);
 
   // ── Update display when cart state changes ──────────────────
+  // Reads the detected `displayId` STATE, not just the ref, and lists it as a
+  // dependency. Detection is async, so a cart restored on mount (or an item rung
+  // up while the hardware list is still in flight) ran this effect with a null id,
+  // and the detection re-render changed none of [lines, total, sessionToken] — the
+  // display then stayed blank until the NEXT line change. CUSTOMER-DISPLAY-RACE-01.
   useEffect(() => {
-    const dId = displayIdRef.current;
+    const dId = displayId;
     if (!dId) return;
 
     const itemCount = lines.reduce((acc, l) => acc + l.qty, 0);
@@ -93,7 +103,7 @@ export function useCustomerDisplay({
       // Display hardware may be disconnected — best-effort.
     });
     lastContentRef.current = content;
-  }, [lines, total, sessionToken]);
+  }, [lines, total, sessionToken, displayId]);
 
   // ── On payment complete, clear the display ──────────────────
   const handlePaymentComplete = useCallback(() => {
