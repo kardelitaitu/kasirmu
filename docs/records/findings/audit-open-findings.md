@@ -530,6 +530,8 @@ bytes), which is why it was silent. **Fixed** in `crates/kasirmu-local-api/src/l
 
 ### `API-SALE-WRITE-NO-PERMISSION-01` — OPEN (legacy tokens only)
 
+**Decision memo:** ADR-75 (`docs/decisions/2026-12-24-adr75-legacy-token-full-access-is-loopback.md`) is the PROPOSED ruling that covers this entry with `API-SALE-VOID-NO-PERMISSION-01`, `API-TOPOLOGY-PUBLISH-NO-PERMISSION-01` and `LOCALAPI-TOKEN-NO-SCOPE-01`.
+
 **Measured 2026-12-24 (round 182): the scoped half is already closed.** A token that
 carries a claim list cannot write at all — `read_gate_middleware`'s not-in-the-map arm
 answers 403 `insufficient_scope` for any non-GET unless it is the terminal memo channel
@@ -566,6 +568,8 @@ stays open as `API-SALE-VOID-NO-PERMISSION-01`.
 
 ### `API-SALE-VOID-NO-PERMISSION-01` — OPEN
 
+**Decision memo:** See ADR-75 (PROPOSED): the mount-declared-tenancy rule covers this entry with its three siblings.
+
 `update_sale_status` (`crates/kasirmu-api/src/routes/sales.rs:449`) calls no gate and
 writes `UPDATE sales SET status = ?, updated_at = ?, version = version + 1`
 (`crates/kasirmu-core/src/db/sales_crud.rs:872`) — no `voided_by`, no reason. The twin
@@ -573,12 +577,16 @@ requires `SALES_VOID` and records both (`crates/kasirmu-bridge/src/void.rs:56`).
 
 ### `API-TOPOLOGY-PUBLISH-NO-PERMISSION-01` — OPEN
 
+**Decision memo:** See ADR-75 (PROPOSED), and TOP-PIN-01 in the freeze plan §3.6: the recommendation is to drop the inert step-up PIN and gate the route on `TOPOLOGY_WRITE`.
+
 `topology/publish` (`crates/kasirmu-api/src/routes/topology.rs:598`) requires no
 `TOPOLOGY_WRITE`; `body.step_up_pin` is rejected only when blank (`:696-699`) and never
 verified, so the control is inert. The twin needs `TOPOLOGY_WRITE` with location scope
 (`crates/kasirmu-bridge/src/topology/commands.rs:547`).
 
 ### `LOCALAPI-TOKEN-NO-SCOPE-01` — OPEN (design)
+
+**Decision memo:** See ADR-75 (PROPOSED): a token minted with no claim keeps full write on loopback and is refused every non-GET on the multi-tenant mount; the mint-door change is the endgame it defers.
 
 Tokens minted for the local API carry no `permissions`, no user and no tenant
 (`crates/kasirmu-local-api/src/lib.rs:418`), and the mint door requires only
@@ -9734,6 +9742,8 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
 
 ## `REPRINT-FABRICATES-TENDER-01` — a reprinted receipt invents one tender for the whole total (OPEN, added 2026-12-22 round 64)
 
+**Decision memo:** ADR-74 (`docs/decisions/2026-12-24-adr74-reprint-prints-the-tenders-it-recorded.md`) is the PROPOSED ruling for this entry; status stays OPEN until D2 ships and D3+ closes it.
+
 **What happens.** The checkout paper and the reprint show different tenders for the same sale. `PaymentModal.tsx:1730-1760` prints one row per tender (`paymentSplits.map(...)`, each with its own method and amount) and, for `pay_later`, the credit block anchored on `outstandingBalance`. `SalesHistoryScreen.tsx:668-700` (`handleReprint`) instead builds `payments: [{ method: detail.paymentMethod ?? <localized label>, amount: { minorUnits: detail.total.minor_units } }]` — ONE row for the FULL total, whatever the tenders actually were.
 
 **Measured consequences.**
@@ -10510,6 +10520,8 @@ FULL workspace `nextest` **11 082 passed / 69 skipped**. UI type gained the two 
 
 ## `SHIFT-DRAWER-CURRENCY-MIX-01` — a shift that rang up two currencies reports one drawer total (OPEN 2026-12-23 round 87)
 
+**Decision memo:** ADR-77 (`docs/decisions/2026-12-24-adr77-a-total-names-one-currency.md`) is the PROPOSED ruling for this entry with `ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01`: group by currency, keep mixed shifts visible.
+
 **Measured.** One open shift, two completed cash sales (USD 5 000 minor, IDR 500 000 minor) with their `payments`
 rows (5 000 USD cash, 500 000 IDR cash) → `get_shift_report(...).payment_breakdown == [("cash", 505000)]` and
 `close_shift`'s drawer expectation sums the same way. `ShiftReport`/`ShiftPaymentBreakdown`
@@ -10621,6 +10633,8 @@ sales-by-hour`, printed once by the shell.
 `cargo test -p kasirmu-cli --lib` -> 207 passed; clippy clean.
 
 ## ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01 — OPEN (policy + schema)
+
+**Decision memo:** See ADR-77 (PROPOSED) for the shared ruling with `SHIFT-DRAWER-CURRENCY-MIX-01`.
 
 **Status:** OPEN (2026-12-23, measured; not fixed — needs a currency decision plus a schema field).
 **Severity:** medium — the Staff Performance card ranks cashiers by a number that is a cross-currency addition.
@@ -12595,6 +12609,8 @@ plus `seed_demo_with_an_overflowing_days_window_refuses_before_opening_a_databas
 
 ## `LOYALTY-POINTS-CROSS-CURRENCY-01` — OPEN: a point has no currency (found round 128, guard reverted)
 
+**Decision memo:** ADR-76 (`docs/decisions/2026-12-24-adr76-a-loyalty-point-is-store-currency.md`) is the PROPOSED ruling for this entry (store-currency denomination, conversion at both doors, additive migration post-freeze).
+
 `loyalty_accounts` (`20260813_init.sql:300-308`) has no currency column, and
 `POINTS_TO_MINOR_RATIO = 1` (`crates/kasirmu-core/src/db/loyalty.rs:25`) makes one point worth one
 MINOR UNIT of whichever sale redeems it. Points earned on a sale in another currency therefore convert
@@ -14205,6 +14221,8 @@ canonical location-aware writer, reason + terminal + user attached.
 row carries `restock`, `term-mobile`, `user-stock` and the resulting quantity.
 
 ### MOBILE-SPLIT-TENDER-MARKER-01 — the tablet stores the raw method where the bridge stores `split` (OPEN, needs a ruling)
+
+**Decision memo:** ADR-73 (`docs/decisions/2026-12-24-adr73-split-sale-payment-method.md`) is the PROPOSED ruling for this entry; status stays OPEN until it is decided and implemented with its parity pin.
 
 `apps/mobile-tauri/src/commands/pos/checkout.rs:512` stamps
 `sales.payment_method = args.payment_method.to_ascii_lowercase()` even when
