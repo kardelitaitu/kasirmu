@@ -691,3 +691,49 @@ describe('MenuEngineeringScreen', () => {
     expect(idrCard?.textContent).not.toEqual(usdCard?.textContent);
   });
 });
+
+// ── Mixed-currency quadrants (MENU-ENGINEERING-QUADRANTS-MIX-CURRENCIES-01) ──
+//
+// The report publishes ONE median margin, in minor units, for a row set that may
+// hold several currencies. Judged against it, a $5.00 contribution is a rounding
+// error next to rupiah rows: it fell into Dog/Dog's recommendation ("re-price or
+// drop it") for being numerically small, and both currencies shared one minor-unit
+// axis on the scatter.
+describe('MenuEngineeringScreen — quadrants per currency', () => {
+  const mixed: MenuEngineeringResult = {
+    median_volume: 15,
+    median_margin: 3_000_000,
+    rows: [
+      { product_id: 'usd-1', sku: 'USD-STEAK', name: 'USD Steak', currency: 'USD', total_volume: 10, unit_price_minor: 900, unit_cost_minor: 400, margin_per_unit: 500, total_margin_minor: 500, total_revenue_minor: 9000 },
+      { product_id: 'usd-2', sku: 'USD-FRIES', name: 'USD Fries', currency: 'USD', total_volume: 20, unit_price_minor: 300, unit_cost_minor: 200, margin_per_unit: 100, total_margin_minor: 100, total_revenue_minor: 6000 },
+      { product_id: 'idr-1', sku: 'IDR-STEAK', name: 'IDR Steak', currency: 'IDR', total_volume: 10, unit_price_minor: 9000, unit_cost_minor: 4000, margin_per_unit: 5_000_000, total_margin_minor: 5_000_000, total_revenue_minor: 90_000 },
+      { product_id: 'idr-2', sku: 'IDR-RICE', name: 'IDR Rice', currency: 'IDR', total_volume: 20, unit_price_minor: 3000, unit_cost_minor: 2000, margin_per_unit: 1_000_000, total_margin_minor: 1_000_000, total_revenue_minor: 60_000 },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.mocked(reportsApi.getMenuEngineering).mockResolvedValue(mixed);
+  });
+
+  it('judges each row against its own currency, not the rupiah-scale median', async () => {
+    renderWithLocales(<MenuEngineeringScreen />);
+
+    // High margin (>= the USD pair's 300 threshold) and low volume (< 15): Puzzle.
+    // Against the published 3,000,000 that same row was a Dog.
+    await waitFor(() => {
+      expect(screen.getByRole('row', { name: /USD Steak: Puzzle/i })).toBeTruthy();
+    });
+    expect(screen.getByRole('row', { name: /USD Fries: Plowhorse/i })).toBeTruthy();
+    expect(screen.getByRole('row', { name: /IDR Steak: Puzzle/i })).toBeTruthy();
+  });
+
+  it('draws one scatter per currency instead of one mixed axis', async () => {
+    renderWithLocales(<MenuEngineeringScreen />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('menu-eng-chart-USD')).toBeTruthy();
+    });
+    expect(screen.getByTestId('menu-eng-chart-IDR')).toBeTruthy();
+  });
+});
+
