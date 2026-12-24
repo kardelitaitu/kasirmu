@@ -1169,6 +1169,87 @@ fn restore_removes_wal_sidecars_and_replaces_database() {
     // No explicit cleanup: `dir` is a ScratchDir and removes itself on drop.
 }
 
+/// CLI-RESTORE-FRESH-SNAPSHOT-01: restoring into a path that did not exist
+/// opens (and so creates) an empty destination first. The pre-restore snapshot
+/// of that empty file used to be kept and announced — `pre-restore snapshot:
+/// <db>.pre-restore.db` — presenting a 4 KiB empty file as an operator's
+/// recovery point. A fresh destination has nothing to preserve, so the empty
+/// snapshot must be removed.
+#[test]
+fn restore_into_a_fresh_destination_leaves_no_empty_pre_restore_snapshot() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-fresh");
+    let backup_path = dir.path().join("backup.db");
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
+            .unwrap();
+    }
+    let db_path = dir.path().join("fresh.db");
+    assert!(!db_path.exists(), "precondition: destination absent");
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+    assert!(db_path.exists(), "precondition: open_db created the file");
+
+    let (_report, destination_was_empty) =
+        super::restore_database(conn, backup_path.to_str().unwrap()).unwrap();
+    assert!(
+        destination_was_empty,
+        "the fresh destination had no schema before the swap"
+    );
+    let snapshot = kasirmu_core::db::pre_restore_snapshot_path(&db_path);
+    assert!(
+        !snapshot.exists(),
+        "an empty snapshot must not be left behind at {}",
+        snapshot.display()
+    );
+    let check = Connection::open(&db_path).unwrap();
+    let value: String = check
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(value, "backup");
+}
+
+/// The live-destination half of CLI-RESTORE-FRESH-SNAPSHOT-01: a store that
+/// DID hold schema keeps its pre-restore snapshot (the operator recovery
+/// point) and the flag tells the CLI to print its path.
+#[test]
+fn restore_over_a_live_destination_keeps_its_pre_restore_snapshot() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-live");
+    let backup_path = dir.path().join("backup.db");
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
+            .unwrap();
+    }
+    let db_path = dir.path().join("live.db");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('live');")
+            .unwrap();
+    }
+
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+    let (_report, destination_was_empty) =
+        super::restore_database(conn, backup_path.to_str().unwrap()).unwrap();
+    assert!(
+        !destination_was_empty,
+        "the live destination held schema and must be treated as live"
+    );
+    let snapshot = kasirmu_core::db::pre_restore_snapshot_path(&db_path);
+    assert!(
+        snapshot.exists(),
+        "the live pre-restore snapshot must survive at {}",
+        snapshot.display()
+    );
+    let snap = Connection::open(&snapshot).unwrap();
+    let value: String = snap
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        value, "live",
+        "the snapshot holds the replaced store's data"
+    );
+}
+
 // ── CLI-READ-GHOST-01: a read lane must not create the database ──────
 
 /// CLI-SEED-DEMO-NO-SLICE-01: a bare `seed-demo` is refused before the

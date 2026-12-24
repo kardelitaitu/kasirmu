@@ -12688,3 +12688,24 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
 - The daily series has no UI consumer today (only `api/analytics.ts` and its contract test), so no per-day
   chart needed a sum guard; noted so the next reader does not go looking for one.
 
+
+## 2026-12-24 — restore into a fresh path announced a snapshot of nothing
+
+- **`CLI-RESTORE-FRESH-SNAPSHOT-01` — FIXED (round 38).** `open_for_command`
+  validator first then `open_db` created an empty destination file when `restore`
+  was pointed at a path that did not exist. `restore_from` saw a file, took a
+  pre-restore snapshot of that just-created empty database, and the CLI printed
+  `pre-restore snapshot: <db>.pre-restore.db` — a 4 KiB empty file presented as an
+  operator recovery point for a store that never existed (measured: fresh
+  destination left `fresh.db.pre-restore.db` at 4096 bytes). `run_restore` now
+  records whether the destination had any user schema before the swap
+  (`destination_has_no_schema`, counting `sqlite_master` tables excluding
+  `sqlite_%`); `restore_database` removes the vacuous snapshot after a successful
+  swap and returns that flag; the CLI prints `pre-restore snapshot: none — the
+  destination held no schema before restore, so there was nothing to preserve`.
+  A live destination keeps its snapshot and prints its path exactly as before.
+  Pins: `restore_into_a_fresh_destination_leaves_no_empty_pre_restore_snapshot`,
+  `restore_over_a_live_destination_keeps_its_pre_restore_snapshot` in
+  `crates/kasirmu-cli/src/commands_tests.rs`. Binary re-probe: fresh destination
+  leaves no `.pre-restore.db`; live destination leaves `a.db.pre-restore.db` and
+  prints its path. CLI lib 261 passed; clippy clean on `kasirmu-cli`.

@@ -8892,3 +8892,16 @@ the place. Delegating the mechanical spread (analytics.rs, two test files, DTO, 
 subagent with an exact file list worked — the only gap it reported was a mobile test it was not allowed to touch,
 which took one edit to fix.
 
+
+## 2026-12-24 — round 38: the recovery point that preserved nothing
+
+`CLI-RESTORE-FRESH-SNAPSHOT-01`. Restoring into a path that did not exist first
+opened (created) an empty destination, then `restore_from` snapshotted that
+empty file and the CLI announced it as `pre-restore snapshot: <db>.pre-restore.db`
+— an operator reading that line would believe a 4 KiB blank database was their
+old store. The CLI now inspects the destination's schema before the swap; a
+destination with no user tables has nothing to preserve, so the vacuous snapshot
+is removed and the line says `none`. A live destination keeps its snapshot and
+its printed path unchanged. Pins: `restore_into_a_fresh_destination_leaves_no_empty_pre_restore_snapshot`
+and `restore_over_a_live_destination_keeps_its_pre_restore_snapshot`. CLI lib
+261 passed; clippy clean.

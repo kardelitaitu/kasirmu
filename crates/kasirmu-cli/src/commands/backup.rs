@@ -102,6 +102,85 @@ fn write_report_rows<T: serde::Serialize>(
     Ok(())
 }
 
+/// Whether the destination database holds no user schema at all.
+///
+/// A destination that `open_db` had to create is an empty WAL-mode file with
+/// zero tables; it is not a live store, so a pre-restore snapshot of it
+/// preserves nothing.
+fn destination_has_no_schema(conn: &Connection) -> Result<bool> {
+    let tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            [],
+            |row| row.get(0),
+        )
+        .context("inspecting the destination database's schema")?;
+    Ok(tables == 0)
+}
+
+/// Checkpoint and restore over `db_path`, reporting whether the destination
+/// had no schema before the swap.
+///
+/// Split out of [`run_restore`] so tests can invoke the same path with a
+/// connection they still hold — the CLI's own stdout/stderr is not captured in
+/// this crate's tests, so the returned flag is the observable.
+pub(crate) fn restore_database(
+    conn: Connection,
+    input: &str,
+) -> Result<(kasirmu_core::db::CandidateReport, bool)> {
+    // Close the existing connection cleanly, then let core perform the swap.
+    let db_path = conn
+        .path()
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "cannot restore an in-memory or temporary database: the connection has no \
+                 database file on disk to replace (open a file-backed database with --db)"
+            )
+        })?;
+
+    // CLI-RESTORE-FRESH-SNAPSHOT-01: `open_for_command` validates the candidate
+    // and then opens the destination, which CREATES an empty file when the
+    // path is new. `restore_from` therefore saw a file, took a pre-restore
+    // snapshot of that empty just-created database, and the CLI printed
+    // `pre-restore snapshot: <db>.pre-restore.db` — presenting a 4 KiB empty
+    // file as a recovery point for a store that never existed. Record whether
+    // the destination had any schema before the swap; after a successful
+    // restore the vacuous snapshot is removed and the message says none was
+    // taken, while a real live store keeps its snapshot and its line.
+    let destination_was_empty = destination_has_no_schema(&conn)?;
+
+    // Fold any WAL frames back into the main file so nothing live is
+    // stranded in the sidecars, then close. Core's pre-restore snapshot reads
+    // through the WAL on its own (REC-01), so this is belt and braces rather
+    // than the only thing that keeps the snapshot complete.
+    if let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+        // In-memory or non-WAL databases return an error here; nothing
+        // to checkpoint is fine — the swap below is the load-bearing step.
+        eprintln!("  note: wal_checkpoint skipped ({e})");
+    }
+    drop(conn);
+
+    let report = restore_from(Path::new(input), &db_path)
+        .with_context(|| format!("restoring from {input}"))?;
+    let snapshot = pre_restore_snapshot_path(&db_path);
+    if destination_was_empty {
+        // The snapshot restore_from took preserves an empty file `open_db`
+        // created moments ago; delete it rather than leave a file an operator
+        // could mistake for a rollback point, and do not name it as one.
+        if let Err(e) = std::fs::remove_file(&snapshot)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "  note: could not remove the empty pre-restore snapshot {} ({e})",
+                snapshot.display()
+            );
+        }
+    }
+    Ok((report, destination_was_empty))
+}
+
 /// Restore the database from a backup file.
 ///
 /// CLI-4 fix: dropping the connection does not remove the `*-wal` /
@@ -124,7 +203,6 @@ fn write_report_rows<T: serde::Serialize>(
 pub(crate) fn run_restore(conn: Connection, input: &str) -> Result<()> {
     eprintln!("restoring from {input}...");
 
-    // Close the existing connection cleanly, then let core perform the swap.
     let db_path = conn
         .path()
         .filter(|path| !path.is_empty())
@@ -136,24 +214,18 @@ pub(crate) fn run_restore(conn: Connection, input: &str) -> Result<()> {
             )
         })?;
 
-    // Fold any WAL frames back into the main file so nothing live is
-    // stranded in the sidecars, then close. Core's pre-restore snapshot reads
-    // through the WAL on its own (REC-01), so this is belt and braces rather
-    // than the only thing that keeps the snapshot complete.
-    if let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
-        // In-memory or non-WAL databases return an error here; nothing
-        // to checkpoint is fine — the swap below is the load-bearing step.
-        eprintln!("  note: wal_checkpoint skipped ({e})");
-    }
-    drop(conn);
-
-    let report = restore_from(Path::new(input), &db_path)
-        .with_context(|| format!("restoring from {input}"))?;
+    let (report, destination_was_empty) = restore_database(conn, input)?;
     eprintln!("  candidate accepted: {}", report.reason);
-    eprintln!(
-        "  pre-restore snapshot: {}",
-        pre_restore_snapshot_path(&db_path).display()
-    );
+    if destination_was_empty {
+        eprintln!(
+            "  pre-restore snapshot: none — the destination held no schema before restore, so there was nothing to preserve"
+        );
+    } else {
+        eprintln!(
+            "  pre-restore snapshot: {}",
+            pre_restore_snapshot_path(&db_path).display()
+        );
+    }
     eprintln!("restore complete — database replaced with backup");
     Ok(())
 }
