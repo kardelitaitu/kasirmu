@@ -11409,3 +11409,41 @@ unresolvable exempt); `check-cite-lines.py` → **0 drifted, 0 symbol-gone**.
 **Lesson.** A one-line insert can drift a comment two files away — the citation walks are the only
 thing that notices, and they run at HEAD, so the re-anchor must be committed before the verdict is
 read. Both walks were green within the same round once it was.
+
+## 2026-12-24 — job: the receipt that showed a subtotal larger than its own total
+
+**Problem:** `Sale.subtotal` is documented as the sum BEFORE discount
+(`foundation/src/sales.rs:121-123`), and both receipt surfaces printed it above `total` with
+nothing in between. The preview (`ReceiptPreview.tsx`) went SUBTOTAL → TAX → TOTAL and the
+Sales History reprint built `PrintSalesReceiptArgs` from subtotal + total alone. A 10% sale of
+100 000 handed the customer 100 000 / 90 000 and left the 10 000 to be guessed at. Triage first
+ruled out three neighbours with measurements rather than reading: `PurchaseOrdersScreen` /
+`PurchaseOrderForm`'s `(minor / 10 ** exp).toFixed(exp)` matched Intl for every value 0..5e6
+across IDR/JPY/USD/EUR/KWD (legibility, not arithmetic); `VendorBillsScreen.handleConfirmPayment`
+already refuses an overpayment server-side (`db/payables.rs:274-284`); `KasbonSettlementModal`
+already clamps and parses with `parseMoneyInput`.
+
+**Solution:** value by subtraction, never by re-rounding the percentage (round 59's lesson):
+`readBackDiscountMinor(detail, totalMinor)` returns `subtotal + tax + tip + service − total`
+clamped to 0, so statutory rounding or a malformed read-back cannot print a negative or
+oversized discount. `PrintSalesReceiptArgs` gained `discount?: MoneyDto`; the completed-sale
+builder and `handleReprint` spread it only when positive; `ReceiptPreview` renders a red
+DISCOUNT row between SUBTOTAL and TAX; `receipt-preview-discount` = DISCOUNT: / DISKON: added
+to `shared-ui/locales/sales.ftl` and `sales.id.ftl`. The paper receipt is deliberately NOT
+half-fixed — the bridge, the HAL struct and four fixtures have no field for it, so that arm is
+registered open as `RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01` instead of shipping a preview that
+disagrees with the paper.
+
+**Commits:** `(this round)` fix(sales) + docs(findings); branch 0.0.43, nothing pushed.
+
+**Test counts:** `receiptDiscountRow.test.tsx` 6 (Red: `Unable to find an element with the
+text: DISCOUNT:`), `SalesHistoryScreen.test.tsx` +1 (Red with the spread disabled:
+`expected undefined to deeply equal { minorUnits: 10000, currency: 'IDR' }`), 569 green across
+the eight receipt / sales-history / no-minor-unit suites, `npm run typecheck` clean, eslint
+clean, `verify-scoped-reads.py` clean for desktop (19 guarded sites).
+
+**Remaining risks / follow-ups:** paper receipts still cannot print the row
+(`RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01`); the preview names no discount label because
+`discountLabel` is not carried either; `${...}`-free `readBackDiscountMinor` treats a
+discount larger than the subtotal as 0, which is right for a display but hides a corrupt
+read-back rather than reporting it.

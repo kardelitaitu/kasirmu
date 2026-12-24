@@ -15373,3 +15373,69 @@ sites).
 **Follow-ups.** The transactional arm of `PO-RECEIVE-PAYABLE-UNATOMIC-01` is still open for
 the desktop path (receipt and payable are two calls); `VendorBillsScreen`'s money handlers
 still lack the synchronous double-submit refs its Kasbon sibling has.
+
+## RECEIPT-DISCOUNT-ROW-ABSENT-01 — a discounted receipt printed a subtotal above a smaller total (FIXED 2026-12-24 round 66, UI lane)
+
+**Defect.** `foundation/src/sales.rs:121-123` documents `Sale.subtotal` as "Subtotal before
+discount (sum of line totals)", while `total` is the grand total after every reduction
+(`tip_minor` / `service_charge_minor` at `:150-157` are inside `total`, not inside
+`subtotal`). Both receipt surfaces printed the pair with nothing in between: the preview
+(`ui/src/features/sales/ReceiptPreview.tsx`) rendered SUBTOTAL then TAX then TOTAL, and the
+reprint on Sales History (`SalesHistoryScreen.handleReprint`) built `PrintSalesReceiptArgs`
+with `subtotal` + `total` and no discount field. On a 10% sale of 100 000 the customer
+document reads 100 000 / 90 000 with 10 000 unexplained — the same reconciliation the cart
+footer had wrong in round 59, one screen later and on the paper the customer keeps. The
+missing field was not an oversight in one component: `PrintSalesReceiptArgs`
+(`ui/src/api/sales.ts:1026`) had no `discount`, and neither did its Rust twins
+(`crates/kasirmu-bridge/src/hardware.rs`, `crates/kasirmu-hal/src/drivers/receipt.rs:313-345`,
+whose totals block at `:770-783` prints only SUBTOTAL / TAX / TOTAL).
+
+**Fix.** The amount is recovered by SUBTRACTION, never by re-rounding `discount_percent`
+(the round-59 lesson): `readBackDiscountMinor(detail, totalMinor)` in
+`ui/src/features/sales/payment/completedSale.ts` returns
+`subtotal + tax + tip + service − total` clamped to 0, so a statutory rounding difference or
+a malformed read-back can never print a negative or oversized discount. `PrintSalesReceiptArgs`
+gained an optional `discount?: MoneyDto`; the completed-sale builder and
+`handleReprint` both spread it only when the value is > 0; `ReceiptPreview` renders a
+DISCOUNT row between SUBTOTAL and TAX in red-negative form
+(`receipt-preview-discount` = DISCOUNT: / DISKON: in `shared-ui/locales/sales.ftl` and
+`sales.id.ftl`). The paper receipt is unchanged — it has no field to carry the row yet.
+
+**Tests.** `ui/src/__tests__/receiptDiscountRow.test.tsx` (6): builder reads 10 000 back from
+100 000 → 90 000; a 500 tip on a 90 500 total still reads 10 000 (tip is inside total, not
+subtotal); no discount → field absent; no read-back → field absent; preview rows are exactly
+`['SUBTOTAL:Rp 100.000','DISCOUNT:-Rp 10.000','TOTAL:Rp 90.000']`; preview prints no row
+without a discount. Red before the preview row existed: `Unable to find an element with the
+text: DISCOUNT:`. `ui/src/__tests__/SalesHistoryScreen.test.tsx` gained "reprints the
+discount instead of printing SUBTOTAL above a smaller TOTAL" (Red with the spread removed:
+`expected undefined to deeply equal { minorUnits: 10000, currency: 'IDR' }`). 569 tests green
+across the eight receipt/sales-history/no-minor-unit suites, `npm run typecheck` clean, eslint
+clean, `verify-scoped-reads.py` clean for desktop (19 sites).
+
+**Follow-ups.** `RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01` (below) covers the printed arm: the
+bridge args, the HAL `SalesReceipt` struct, its renderer and four struct-literal sites need
+the same field before paper receipts can show the row. The preview's discount has no label
+(`discountLabel` is not carried either), so a promotion-named discount prints an anonymous
+amount.
+
+## RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01 — the printed receipt still has no row for a discount (OPEN 2026-12-24, found in round 66)
+
+**Defect.** Round 66 taught the on-screen receipt and the reprint call to carry the discount,
+but the paper path has no field for it in either layer: `PrintSalesReceiptArgs`
+(`crates/kasirmu-bridge/src/hardware.rs:572` and the mobile command struct at
+`apps/mobile-tauri/src/commands/hardware.rs:471`) and HAL `SalesReceipt`
+(`crates/kasirmu-hal/src/drivers/receipt.rs:313-345`) both list subtotal / tax / total and
+print them at `:770-783`. A discounted sale therefore still hands the customer a paper slip
+whose SUBTOTAL is larger than its TOTAL with the difference unprinted, plus the same four
+struct literals in `setup_tests.rs:515` and `receipt_tests.rs:23/:467` to update.
+
+**Why it was not fixed here.** It is a cross-lane change (UI + bridge + HAL + mobile command
+struct + their fixtures), and this round's lane is UI; shipping half of it would leave the
+preview and the paper disagreeing with each other rather than both disagreeing with the
+arithmetic.
+
+**What a fix needs.** Add `discount: Option<Money>` to HAL `SalesReceipt`, print a DISCOUNT
+line between SUBTOTAL and TAX when it is `Some` and positive, thread it through the bridge and
+mobile structs, and extend the four literals. The value must be recovered by subtraction on
+the caller's side (as `readBackDiscountMinor` does in the UI) rather than by re-rounding the
+percentage.
