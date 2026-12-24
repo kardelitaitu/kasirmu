@@ -1518,7 +1518,7 @@ database flag defaulting to `./var/kasir.db` (`crates/kasirmu-cli/src/cli.rs:31-
 `restore --input` takes the backup path (`:68-73`). It checkpoints the WAL, closes the
 connection, then hands the swap to `restore_from` — validate, snapshot, drop the
 `-wal`/`-shm` sidecars, stage and verify, atomic rename, re-verify, roll back on failure
-(`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:258`, with the CLI-4 rationale at `:241-247`). It prints the candidate's verdict reason
+(`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:284`, with the CLI-4 rationale at `:241-247`). It prints the candidate's verdict reason
 and the pre-restore snapshot path. §11 covers the boot-time request path and the rest of the
 recovery surface.
 
@@ -1823,7 +1823,7 @@ kasir --db "$DB" restore --input "/path/to/kasir.db.backup.db"
 ```
 
 It prints the candidate's verdict reason and the pre-restore snapshot path
-(`crates/kasirmu-cli/src/commands/backup.rs:198`). It uses the **same** validator and the
+(`crates/kasirmu-cli/src/commands/backup.rs:226`). It uses the **same** validator and the
 same swap as the boot path — one `validate_candidate`, one `restore_from` — so every verdict in
 §11.4 applies identically. What it does *not* do is use `<db>.restore-request.json`: it performs
 the swap directly, which is why the app must be closed.
