@@ -174,23 +174,34 @@ export const shiftHandlers: Record<string, MockHandler> = {
     saveMockShiftHistory();
     return closed;
   },
-  // ADR #7: the drawer expectation a close WOULD store — derived from the
-  // same in-memory shift the close path reconciles, so a dev preview shows a
-  // figure before the cashier commits. Receivable/refund counters are not
-  // tracked by the mock's shift record and answer 0, the same shape the seed
-  // carries.
-  'get_shift_expected_cash_scoped': () => {
+  // The PREVIEW of `close_shift_with_actor`: the same five terms (opening float +
+  // cash tenders + cash collected against receivables − cash refunds − cash payouts),
+  // without closing anything (SHIFT-EXPECTED-CASH-MISSING-TERMS-01). The mock's
+  // active shift carries the seeded totals, so the preview derives from them; a
+  // shift that is not the open one has no preview, which is the real refusal too.
+  'get_shift_expected_cash_scoped': (payload) => {
+    const raw = (payload ?? {}) as Record<string, unknown> & { args?: Record<string, unknown> };
+    const id = ((raw.args ?? raw) as { id?: string }).id;
     const shift = mockActiveShift;
-    const opening = Number(shift?.['openingBalanceMinor'] ?? 0);
-    const cash = Number(shift?.['totalCashMinor'] ?? 0);
-    const payouts = Number(shift?.['totalPayoutsMinor'] ?? 0);
+    if (shift === null || (id !== undefined && shift['id'] !== id)) {
+      throw new Error('shift is already closed');
+    }
+    const num = (key: string, fallback = 0): number => {
+      const value = shift[key];
+      return typeof value === 'number' ? value : fallback;
+    };
+    const opening = num('openingBalanceMinor', 100000);
+    const cash = num('totalCashMinor');
+    const receivable = num('receivableCashMinor');
+    const refunds = num('totalRefundsMinor');
+    const payouts = num('totalPayoutsMinor');
     return {
       openingBalanceMinor: opening,
       totalCashMinor: cash,
-      receivableCashMinor: 0,
-      cashRefundsMinor: 0,
+      receivableCashMinor: receivable,
+      cashRefundsMinor: refunds,
       totalPayoutsMinor: payouts,
-      expectedCashMinor: opening + cash - payouts,
+      expectedCashMinor: opening + cash + receivable - refunds - payouts,
     };
   },
   'list_shifts': () => mockShiftHistory,

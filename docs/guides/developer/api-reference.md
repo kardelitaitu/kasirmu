@@ -811,6 +811,7 @@ compiled cold-boot market profile.
 - **`close_shift_scoped`** [D+T] — Close a shift in the store resolved from a session token. ADR #7.
 - **`create_cash_payout_scoped`** [D+T] — Scoped variant of `create_cash_payout` (ADR #7).
 - **`get_active_shift_scoped`** [D+T] — Get the active shift for the session user from the store-scoped DB. ADR #7.
+- **`get_shift_expected_cash_scoped`** [D+T] — The drawer expectation a close would store, without closing anything; the same five terms `close_shift_with_actor` uses. Refuses a closed shift.
 - **`get_shift_report_scoped`** [D+T] — Scoped variant of `get_shift_report` (ADR #7).
 - **`get_shift_expected_cash_scoped`** [D+T] — The drawer figure the close will record, from the five terms `close_shift_with_actor` uses; read-only preview, no transaction (SHIFT-EXPECTED-CASH-MISSING-TERMS-01).
 - **`get_shift_scoped`** [D+T] — Scoped variant of `get_shift` (ADR #7).

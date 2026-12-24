@@ -240,12 +240,12 @@ mod debt;
 /// debt ledger row or ceiling — raising the floor is the only thing that sees
 /// them.
 ///
-/// The 511 -> 512 step, 2026-12-24. `2b8be1042` (fix(shifts): count the drawer against
-/// the five terms the close uses) registered `get_shift_expected_cash_scoped` so the shift
-/// close screen can show what the close is about to record. It arrives already session-gated
-/// (`resolve_scope` + the same read path `get_shift_report_scoped` uses), so it moves no
-/// permission ceiling and no generated-ledger row — raising the floor is the only leg that
-/// sees it. `test application shells (nextest)` caught it red at 511/512 on the same day.
+/// The 511 -> 512 step, 2026-12-24. `get_shift_expected_cash_scoped` was
+/// registered on both shells as the drawer PREVIEW a close screen shows before
+/// it commits (`SHIFT-EXPECTED-CASH-MISSING-TERMS-01`). It is gated on
+/// `SHIFTS_CLOSE`, already a key on the `shifts` row, so it moves no permission
+/// ceiling and no generated-ledger row either: the floor and the `gate_audit`
+/// count (6 -> 7 on that row) are the only pins that see it.
 const REGISTERED_FLOOR: usize = 512;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and

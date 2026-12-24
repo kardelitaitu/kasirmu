@@ -753,7 +753,7 @@ fn auto_recover_instances_restores_up_to_limit() {
             .conn
             .execute(
                 "UPDATE workspace_instances SET status = 'quota_suspended' WHERE id = ?1",
-                params![format!("suspended-{}", i)],
+                params![format!("suspended-{i}")],
             )
             .unwrap();
     }

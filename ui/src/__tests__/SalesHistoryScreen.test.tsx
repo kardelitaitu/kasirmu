@@ -393,7 +393,12 @@ describe('SalesHistoryScreen', () => {
     // these contain a comma or a quote, so none of them is quoted either — the only
     // quoted cell is the locale-formatted date.
     expect(text).toContain(',Alice,SKU-001,Widget,2,Rp 25.000,Rp 15.000,Rp 20.000,40.0%');
-    expect(text).toContain('"7/7/2026, 5:00:00 PM"');
+    // The date cell is `new Date(createdAt).toLocaleString()` — the machine's locale and
+    // zone, not a fixed one. A hardcoded literal here read 5:00:00 PM on a +07:00 dev box
+    // and 10:00:00 AM on the UTC CI runner, so the expectation is derived the same way the
+    // screen derives the cell, and the test stays about the quoting, not the zone.
+    const expectedDate = new Date(sampleSales[0]!.createdAt).toLocaleString();
+    expect(text).toContain(`"${expectedDate}"`);
     createUrl.mockRestore();
     revokeUrl.mockRestore();
     clickSpy.mockRestore();
