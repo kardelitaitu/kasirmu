@@ -13519,3 +13519,14 @@ non-kasir file before touching it ("Nothing was read, migrated or written"); fre
 migrated stores still seed. Test `seed_demo_refuses_a_foreign_settings_table_store`; CLI
 `--lib` 289 passed, clippy/rustfmt clean, binary probes confirmed. README seed-demo bullet
 updated.
+## 2026-12-24 — job: the second half of a shipment had nowhere to be received
+
+**Problem:** A stock transfer that arrived in two drops could only ever book the first one. The store receive path claims a transfer whose status is in_transit OR received_partial and writes received_partial itself when a drop is short (crates/kasirmu-core/src/db/stock_transfers.rs:761-767), but the Stock Transfers screen gated its Receive button on in_transit alone (ui/src/features/stock-transfers/StockTransfersScreen.tsx) and had no filter for the partial status. The warehouse console cannot take it either: list_in_transit_transfers_scoped returns only status = in_transit (crates/kasirmu-bridge/src/stock_transfers.rs:240). Cancel refuses a received_partial row (the claim is draft/pending/in_transit), so the transfer and the rest of the goods were stranded for good. The receive field compounded it: it asked for the quantity received but prefilled the ordered quantity, while the payload is the cumulative received_qty.
+
+**Solution:** Receive is offered for in_transit or received_partial; the filter list gained received_partial; the receive field now means "received now", prefills the outstanding remainder, is bounded by it, and converts to the cumulative value at submit (previous + typed). A partial line labels itself with what already arrived and what remains. Receive failures now report in the modal own error slot instead of the banner hidden behind the modal.
+
+**Commits:** fix(stock-transfers): let the second drop of a shipment be received (StockTransfersScreen.tsx, 2 FTL bundles); test(stock-transfers): pin the partial receipt path; docs(findings): register + this journal entry.
+
+**Test counts:** 3 new cases (red first, each failing with the missing Receive button or the missing Received (Partial) filter); 52 across the stock-transfer and API contract suites; 353 across the warehouse console, warehouseShellSplit, screenExtraction and i18nBundle suites; typecheck, eslint, bundle parity, hardcoded-copy budget and verify-scoped-reads all clean.
+
+**Remaining risks / follow-ups:** the warehouse console still lists only in_transit and its scan session sends the full line quantity, so widening that list needs a remaining-quantity field first; a fully received line inside a partial transfer still shows an editable 0 rather than a read-only row.
