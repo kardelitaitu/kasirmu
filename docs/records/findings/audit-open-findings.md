@@ -17110,3 +17110,31 @@ No field in either carries the 50. Split run, same fixture: `paymentSplits` tota
 **Cross-references.** `LOYALTY-POINTS-CROSS-CURRENCY-01` (register: a point has no currency; ADR-76 PROPOSED `docs/decisions/2026-12-24-adr76-a-loyalty-point-is-store-currency.md`) decides WHAT a point is worth; this entry is about whether the till can record what it gave away. Any real repair should land on top of that ADR.
 
 **Honest limits.** The closed-shift overstatement is DEDUCED from `shift_sales_totals` reading `payments.amount_minor` plus the measured payload, not re-measured end to end on a real sale; the EDC charge-then-refuse is likewise established from the call order (`edcSale` at `useEdcTenderPhase.ts:219` before `buildGatewaySale` at `:233`) plus the guard, not from a live terminal.
+
+## KDS-ITEM-ADVANCE-NO-ROLLBACK-01 — a failed dish-status write left the ticket saying Served (FIXED 2026-12-25 round 118, UI lane)
+
+**Defect.** `ui/src/features/kds/components/KdsTicketCard.tsx:282-304` advanced a line item optimistically — `setLineItems` patched `item_status` to the next rung and invented `served_at: new Date().toISOString()` — and then called `onAdvanceItem(item)` WITHOUT awaiting or observing any outcome. Both screens' handlers (`ui/src/features/kds/KdsScreen.tsx:268` `advanceItemStatus`, `ui/src/features/kds/ExpoScreen.tsx:307`, whose comment says "same fix as KdsScreen.advanceItemStatus") caught the rejection internally, raised a banner (`setError(l10nErrorMessage(...))` / `setActionError(...)`) and returned undefined, so the card never learned.
+
+Two harms, and nothing else repaired either:
+
+1. The row kept rendering Served over a write that never landed. A board poll does not fix it — the lines refetch on `[sessionToken, order.id, order.items_summary, fetchKey]` (KdsTicketCard.tsx:204-223) and a failed ITEM write changes none of those.
+2. The retry was consumed. `nextKdsStatus('served')` is null, so `canAdvanceItem` is false and the cook's second tap reported nothing at all — no write, no message. The banner and the row contradicted each other on the same screen.
+
+The ticket-level advance directly above is coherent by contrast: KdsScreen:235-265 wraps it in `wrapUpdate`, which queues on failure and projects the status durably (OFF-03, `ui/src/hooks/useKdsOffline.ts`). That queue is keyed on (orderId, targetStatus) and has no item-level action type, so queueing the item advance is not available — putting the row back is the only honest local state.
+
+**Fix.** Commit 44a9d1845 (5 files, +292/-15).
+
+- New exported contract `KdsItemAdvanceHandler = (item: KdsLineItem) => void | boolean | Promise<void | boolean>`; `false` or a rejection means NOT WRITTEN. `void` stays legal because a caller that cannot report an outcome must not be forced to lie about one (that is exactly the old shape).
+- `handleAdvanceItem` snapshots the item before patching and reverts to that snapshot on `false` or a rejection, restoring `served_at` too. The revert is conditional — `it.id === before.id && it.item_status === next` — so a revert landing after a LATER tap advanced the same row cannot drag it back past that tap's own optimistic state.
+- Both screens answer the outcome: `advanceItemStatus` declares `Promise<boolean>`, returns `true` after a landed write, `false` in the catch (banner unchanged) and `false` when the ladder has no next rung.
+
+**Detector.** The existing `ui/src/__tests__/kdsItemStatusFailureIsReported.test.ts` gained its fifth case, "tells the ticket card whether the write landed, on both arms": it slices each screen's `advanceItemStatus` callback (comments stripped), requires `Promise<boolean>`, requires `return true` between the call and the catch, and `return false` in the catch. Measured RED against `git show HEAD:` of both screens — six findings (declaration + both arms, twice).
+
+**Tests.** New `ui/src/__tests__/KdsTicketCardItemAdvanceRollback.test.tsx` (4 cases, all red first): a handler resolving `false` puts the dish back to Ready AND leaves no `.kds-item-done-time` stamp; a handler that THROWS puts it back too (pre-fix that rejection was unhandled by the card); a handler resolving `true` still leaves the row on Served (the optimistic patch is deliberate — only a failure reverts); and after a failed write a second tap 250 ms later (past the row's own 200 ms cooldown) reaches the handler again, which is the retry the old shape consumed. RED strings captured: `Expected: "Ready" / Received: "Served"` on the first two, and one handler call where two were expected on the last.
+
+Green: 24 across the three KDS card/screen guard suites, 1058 across 90 KDS files, tsc clean, eslint clean, verify-scoped-reads clean for desktop (19 sites).
+
+**Follow-ups.**
+
+- A KDS item advance still cannot be queued offline: the durable projection in `ui/src/hooks/useKdsOffline.ts` needs an item-level action type (orderId + itemId + targetStatus) before a kitchen can work through a network drop the way the ticket path already can. Rollback is the honest ceiling until then.
+- The Expo screen's own banner slot (`setActionError`) is now the only report of an item failure there; a repeated failure re-renders the same sentence, which is acceptable but worth a toast-with-retry if the queue lands.

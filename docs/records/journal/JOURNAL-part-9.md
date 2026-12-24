@@ -13925,3 +13925,15 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** test-tdd.sh -p platform/sync --test image_push: 10 passed.
 
 **Remaining risks / follow-ups:** drain_once HTTP phases and fetch_missing_set remain uncovered; queue.rs/appliers.rs and pg_transport.rs are the next large surfaces.
+
+## 2026-12-25 — job: the dish that said served over a write that never landed
+
+**Problem:** The kitchen display's per-item advance patched the row locally and then called the screen's handler without looking at what came back. Both screens swallowed the rejection into a banner, so a failed write left the ticket showing a served dish, and because the status ladder has no rung above served the second tap did nothing at all — the retry the cook needed was consumed by the row's own optimism. A poll could not repair it either: the structured lines refetch only when the order's `items_summary` or the card's fetch key changes, and a failed ITEM write changes neither.
+
+**Solution:** Made the handler's outcome part of the contract instead of a side effect. `KdsItemAdvanceHandler` may answer true/false (or reject); `handleAdvanceItem` snapshots the item, patches optimistically, and reverts to that snapshot on a refusal, restoring the invented `served_at` with the status. Both screens answer `Promise<boolean>`. The revert is conditional on the row still sitting on the status we set, so a late revert cannot undo a later tap. The source-level guard that already pins these catches gained a fifth case pinning the return values, proven red against HEAD.
+
+**Commits:** 44a9d1845 fix(kds), plus this records commit.
+
+**Test counts:** 4 new cases in KdsTicketCardItemAdvanceRollback.test.tsx, 1 new case in kdsItemStatusFailureIsReported.test.ts (5 in that file); 24 across the three KDS card/screen suites; 1058 across 90 KDS files; tsc and eslint clean; verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** the item advance is still not offline-queueable (OFF-03 has no item-level action type), so rollback is the ceiling: a kitchen loses the tap and must re-tap after the network returns. A failure on ExpoScreen re-renders the same sentence rather than a toast with a retry affordance. The hook (KdsTicketLineItem) still owns a 200 ms cooldown, so the retry the rollback restores is only reachable after that window.
