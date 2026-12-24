@@ -574,3 +574,55 @@ describe('usePosState', () => {
     });
   });
 });
+
+/**
+ * CART-DISCOUNT-ROW-DOES-NOT-RECONCILE-01.
+ *
+ * The cart footer prints three figures a cashier reads together: Subtotal,
+ * `-Discount` and Total. They are computed by two different roundings —
+ * `discounted` is `floor(subtotal * (100 - pct) / 100)` while `discountAmount`
+ * is `floor(subtotal * pct / 100)` — and those two floors do not have to sum
+ * to the subtotal. Any subtotal times a percent that leaves a remainder (the
+ * common case) is off by one minor unit, so the printed rows do not add up.
+ */
+describe('discount row reconciles with the discounted total', () => {
+  it('shows a discount the subtotal minus total actually supports', () => {
+    const { result } = renderHook(() => usePosState());
+
+    act(() => {
+      result.current.addProduct(makeProduct({ price: { minor_units: 335, currency: 'USD' } }), 3);
+    });
+    expect(result.current.subtotal?.minor_units).toBe(1005);
+
+    act(() => { result.current.setDiscount(33, ''); });
+
+    const subtotal = result.current.subtotal!.minor_units;
+    const total = result.current.total!.minor_units;
+    const discount = result.current.discountAmount!.minor_units;
+
+    // 1005 - 332 = 673. The screen said 1005 - 331 = 674 while the total said 673.
+    expect(subtotal - discount).toBe(total);
+  });
+
+  it('keeps the rows reconciled for every whole percent a remainder can hit', () => {
+    const unreconciled: string[] = [];
+
+    for (let percent = 1; percent <= 99; percent += 1) {
+      const { result, unmount } = renderHook(() => usePosState());
+      act(() => {
+        result.current.addProduct(makeProduct({ price: { minor_units: 1001, currency: 'USD' } }), 1);
+      });
+      act(() => { result.current.setDiscount(percent, ''); });
+
+      const subtotal = result.current.subtotal!.minor_units;
+      const total = result.current.total!.minor_units;
+      const discount = result.current.discountAmount!.minor_units;
+      if (subtotal - discount !== total) {
+        unreconciled.push(String(percent) + '%: ' + subtotal + ' - ' + discount + ' != ' + total);
+      }
+      unmount();
+    }
+
+    expect(unreconciled).toEqual([]);
+  });
+});

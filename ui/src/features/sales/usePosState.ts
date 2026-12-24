@@ -309,14 +309,26 @@ export function usePosState() {
     return { minor_units: sum, currency: discounted.currency };
   }, [discounted, serviceChargeEnabled, serviceChargePercent, tipPercent]);
 
-  /** Discount amount in minor units. */
+  /** Discount amount in minor units.
+   *
+   * Derived as the SUBTRACTION the footer prints — `subtotal - discounted` — and
+   * not as a second, independent rounding of the same percentage. Two floors do
+   * not add back up: at 33% off a 1005 subtotal `floor(1005 * 33 / 100)` is 331
+   * while `floor(1005 * 67 / 100)` is 673, so the rows read `1005 - 331 = 674`
+   * under a Total of 673 — off by one minor unit on every percent that leaves a
+   * remainder, which is most of them (CART-DISCOUNT-ROW-DOES-NOT-RECONCILE-01).
+   *
+   * `foundation` derives the recorded figure the same way: `Cart::discount_amount`
+   * (foundation/src/cart.rs:412-443) returns `subtotal - total_after_discount`, so
+   * a subtraction here is also the number the sale and the receipt carry.
+   */
   const discountAmount: Money | null = useMemo(() => {
-    if (!subtotal || discountPercent <= 0) return null;
+    if (!subtotal || !discounted || discountPercent <= 0) return null;
     return {
-      minor_units: Math.floor((subtotal.minor_units * discountPercent) / 100),
+      minor_units: subtotal.minor_units - discounted.minor_units,
       currency: subtotal.currency,
     };
-  }, [subtotal, discountPercent]);
+  }, [subtotal, discounted, discountPercent]);
 
   /** Service charge amount in minor units (null when disabled). */
   const serviceChargeAmount: Money | null = useMemo(() => {
