@@ -3947,6 +3947,63 @@ fn product_created_with_bad_currency_refuses_and_creates_nothing() {
     );
 }
 
+/// A product.created payload without `initial_stock` refuses and creates
+/// nothing: the producer event always carries it, so absence is payload
+/// drift. Defaulting it to 0 is a plausible value no downstream guard can
+/// distinguish from data — the product would land here with silently wrong
+/// stock and the delivery would be receipted as applied.
+#[test]
+fn product_created_without_initial_stock_refuses_and_creates_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"NEW-2","name":"New","price_minor":100,"currency":"USD"}"#,
+    );
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("a product.created without initial_stock must refuse");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "payload"),
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+    assert!(
+        store.product_id_by_sku("NEW-2").unwrap().is_none(),
+        "no product may be created from a refused payload"
+    );
+    assert!(
+        !store.is_remote_item_applied(&remote.id).unwrap(),
+        "a refused item must not carry an applied receipt"
+    );
+}
+
+/// A product.created payload whose optional `barcode` is present but not a
+/// string refuses: the producer sends a string or null, so a number is
+/// drift. Reading it as absent would create the product without its
+/// barcode and receipt the loss as success.
+#[test]
+fn product_created_with_non_string_barcode_refuses_and_creates_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"NEW-3","name":"New","price_minor":100,"currency":"USD","initial_stock":5,"barcode":12345}"#,
+    );
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("a product.created with a non-string barcode must refuse");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "payload"),
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+    assert!(
+        store.product_id_by_sku("NEW-3").unwrap().is_none(),
+        "no product may be created from a refused payload"
+    );
+}
+
 /// An unknown action refuses as a validation error on the action field
 /// (dead-letter for an operator), never a silent skip that receipts the
 /// item as applied.

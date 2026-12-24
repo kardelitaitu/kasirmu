@@ -25,7 +25,9 @@ fn count(conn: &rusqlite::Connection, table: &str) -> i64 {
 }
 
 fn product_payload(sku: &str) -> String {
-    format!(r#"{{"sku":"{sku}","name":"Cola","price_minor":100,"currency":"IDR"}}"#)
+    format!(
+        r#"{{"sku":"{sku}","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":0}}"#
+    )
 }
 
 #[test]
