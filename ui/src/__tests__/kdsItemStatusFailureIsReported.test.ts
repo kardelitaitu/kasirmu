@@ -198,4 +198,55 @@ describe('KDS item-status write failures are reported', () => {
       + 'a permission refusal and a network drop all read the same:\n' + unclassified.join('\n'),
     ).toEqual([]);
   });
+
+  // ── Reporting is still only half: the CARD needs the outcome ────────────
+  //
+  // The ticket card patches a line item optimistically and, before this contract, called
+  // the handler without ever learning whether the write landed. Both screens caught the
+  // rejection and raised a banner, so the render said two contradictory things at once:
+  // the banner said the update failed and the dot said Served — and because
+  // nextKdsStatus('served') is null, the cook's second tap was consumed with no effect.
+  // (A board poll does not repair it either: the lines refetch on items_summary/fetchKey
+  // changes, which a failed ITEM write never makes.)
+  //
+  // A handler that answers `false` lets the card revert its optimistic patch. `void` is
+  // still accepted by the type — a caller that cannot report an outcome must not be made
+  // to lie — so the return value is pinned here rather than left to reviewer attention.
+  it('tells the ticket card whether the write landed, on both arms', () => {
+    const silent: string[] = [];
+    for (const rel of SCREENS) {
+      const source = readFileSync(resolve(REPO, rel), 'utf8');
+      const start = source.indexOf('const advanceItemStatus = useCallback(');
+      if (start === -1) {
+        silent.push(rel + ' :: no advanceItemStatus callback any more — update this guard');
+        continue;
+      }
+      const end = source.indexOf('}, [sessionToken', start);
+      const handler = source
+        .slice(start, end === -1 ? undefined : end)
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/[^\n]*/g, '');
+      if (!/Promise<boolean>/.test(handler)) {
+        silent.push(rel + ' :: advanceItemStatus does not declare Promise<boolean>');
+      }
+      const call = handler.indexOf('updateKdsLineItemStatusScoped(');
+      const catchAt = handler.indexOf('catch', call);
+      if (call === -1 || catchAt === -1) {
+        silent.push(rel + ' :: could not find the write and its catch');
+        continue;
+      }
+      if (!/return true\b/.test(handler.slice(call, catchAt))) {
+        silent.push(rel + ' :: the success arm does not answer true, so the card cannot'
+          + ' distinguish success from a handler that reports nothing');
+      }
+      if (!/return false\b/.test(handler.slice(catchAt))) {
+        silent.push(rel + ' :: the failure arm does not answer false, so the card keeps its'
+          + ' optimistic patch and the row claims a status the backend never took');
+      }
+    }
+    expect(
+      silent,
+      'an item-status handler does not report its outcome to the card:\n' + silent.join('\n'),
+    ).toEqual([]);
+  });
 });
