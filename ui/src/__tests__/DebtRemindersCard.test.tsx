@@ -49,7 +49,9 @@ vi.mock('@/components/Card', () => ({
 const ftlContent = `
 dashboard-debt-reminders = Debt & Credit Reminders
 dashboard-debt-ok = All credit & bills are up to date.
+dashboard-debt-ok-credit-only = All customer credit is up to date.
 dashboard-debt-panel-ok = Up to date
+dashboard-payables-tablet-unavailable = Vendor bills are managed in the desktop app.
 dashboard-receivables-title = Customer Receivables (Piutang)
 dashboard-payables-title = Vendor Bills (Hutang)
 dashboard-overdue-count = { $count } overdue
@@ -422,6 +424,50 @@ describe('DebtRemindersCard', () => {
     // The control that DOES work on the tablet stays, so this case cannot pass by
     // the card having failed to render at all.
     expect(screen.getByText('Export AR Aging')).toBeTruthy();
+  });
+
+  it('withholds the vendor-bill all-clear on the tablet, where the payables read never runs', async () => {
+    // Payables is a desktop-only command module, so `loadDebts` skips the read on a
+    // tablet and leaves `payables` at []. The panel then rendered
+    // "Outstanding: <currency> 0.00" and the affirmative "Up to date" over bills that
+    // were never asked for -- the same false-affirmation class this card already
+    // refuses for a FAILED receivables read, except here the arm was never tried.
+    shell.tablet = true;
+    mockListReceivablesScoped.mockResolvedValue([]);
+    mockListPayablesScoped.mockResolvedValue([
+      { id: 'pay-1', status: 'open', is_overdue: true, due_date: '2026-01-01', balance: { minor_units: 200000, currency: 'IDR' } },
+    ] as Partial<PayableDto>[]);
+
+    renderCard();
+
+    const payBlock = await waitFor(() => {
+      const panel = screen.getByText('Vendor Bills (Hutang)').closest('.dashboard-debt-panel');
+      expect(panel).toBeTruthy();
+      return panel as HTMLElement;
+    });
+    // The read must not even be attempted on this shell.
+    expect(mockListPayablesScoped).not.toHaveBeenCalled();
+    // ...and the panel must not speak for it: no zero total, no all-clear.
+    expect(payBlock.textContent).not.toContain('Up to date');
+    expect(payBlock.textContent).not.toContain('Outstanding');
+    expect(screen.getByTestId('payables-tablet-unavailable')).toBeTruthy();
+  });
+
+  it('does not tell a tablet merchant that bills are up to date in the header badge', async () => {
+    // The badge reads "All credit & bills are up to date." -- the bills half is
+    // unknown on a shell that never read them, and the receivables panel already
+    // states its own half, so the claim narrows to credit there.
+    shell.tablet = true;
+    mockListReceivablesScoped.mockResolvedValue([]);
+    mockListPayablesScoped.mockResolvedValue([]);
+
+    renderCard();
+
+    await waitFor(() => {
+      expect(screen.getByText('Debt & Credit Reminders')).toBeTruthy();
+    });
+    expect(screen.queryByText('All credit & bills are up to date.')).toBeNull();
+    expect(screen.getByText('All customer credit is up to date.')).toBeTruthy();
   });
 });
 
