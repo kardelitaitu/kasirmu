@@ -2052,8 +2052,15 @@ describe('RetailPosScreen — a held cart records what the cart quotes', () => {
 
     const salesApi = await import('@/api/sales');
     await waitFor(() => expect(salesApi.holdCartScoped).toHaveBeenCalled());
-    const args = vi.mocked(salesApi.holdCartScoped).mock.calls.at(-1)![1] as { total_minor: number };
+    const args = vi.mocked(salesApi.holdCartScoped).mock.calls.at(-1)![1] as {
+      total_minor: number;
+      cart_data: string;
+    };
     expect(args.total_minor, 'the hold recorded the pre-discount subtotal').toBe(90000);
+    // No tax estimate is fresh in this render, so no tax was inside that figure and the
+    // stamp must be ABSENT rather than 0 — absent means "this record does not say",
+    // which is what the floor-plan bill checks before printing a tax row.
+    expect(JSON.parse(args.cart_data)).not.toHaveProperty('includedTaxMinor');
   });
 });
 

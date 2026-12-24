@@ -120,6 +120,7 @@ export default function PaymentModal({
   // RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01: the receipt's subtotal fallback is only
   // correct when it knows whether tax is inside the total. Default false = inclusive.
   cartTaxExclusive = false,
+  cartTaxMinor = 0,
   // Omitted = not loaded / never written -> the model's default, which is to print.
   autoPrintKitchen = true,
   selectedCustomer: selectedCustomerProp,
@@ -1582,6 +1583,11 @@ retryCurrencyLoad,
           ...(tipPercent > 0 ? { tipPercent } : {}),
           serviceChargeEnabled,
           ...(serviceChargePercent > 0 ? { serviceChargePercent } : {}),
+          // The exclusive tax already inside `total.minor_units` below. It is stamped
+          // because the resume path can only rebuild tax from the LINES, and the store's
+          // rate is not in cart_data — without this the floor-plan bill either omits the
+          // tax row or invents one from a difference it cannot attribute.
+          ...(cartTaxMinor > 0 ? { includedTaxMinor: cartTaxMinor } : {}),
           ...(trimmedTable ? { tableNumber: trimmedTable } : {}),
           ...(trimmedName ? { customerName: trimmedName } : {}),
           orderType,
@@ -2049,7 +2055,7 @@ retryCurrencyLoad,
     } finally {
       setProcessing(false);
     }
-  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary, giftCardApplied, cartTaxExclusive, tipPercent, serviceChargeEnabled, serviceChargePercent,
+  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary, giftCardApplied, cartTaxExclusive, cartTaxMinor, tipPercent, serviceChargeEnabled, serviceChargePercent,
     // PAPER-DATE-NOT-STORE-DAY-01: the receipt date line reads both.
     storeTz, numLocale]);
 

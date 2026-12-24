@@ -851,7 +851,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   // move without reordering every hook between them. The writers only read it inside
   // event callbacks, which run long after the render, so the effect that fills it has
   // always run by then. (OPEN-BILL-TOTAL-PRE-DISCOUNT-01)
-  const payableTotalRef = useRef<Money | null>(null);
+  const payableTotalRef = useRef<{ total: Money; includedTaxMinor: number } | null>(null);
 
   const {
     activeOpenBillId,
@@ -974,15 +974,19 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
    * the pre-tax cart figure: an 11% PPN cart read 100 000 on the display while checkout
    * charged 111 000. Same class as KIOSK-PRE-TAX-TOTAL-01, on the hardware display.
    */
+  // The exclusive tax inside `payableTotal`, taken once: the tab stamp
+  // (`includedTaxMinor`) and the total must be built from the SAME gate, or a bill
+  // would print a tax row that its total does not contain.
+  const includedTaxMinor = cartTaxExclusive && cartTax > 0 && cartTaxFresh ? cartTax : 0;
   const payableTotal: Money | null = useMemo(
-    () => (total && cartTaxExclusive && cartTax > 0 && cartTaxFresh
-      ? { minor_units: total.minor_units + cartTax, currency: total.currency }
-      : total),
-    [total, cartTaxExclusive, cartTax, cartTaxFresh],
+    () => (total ? { minor_units: total.minor_units + includedTaxMinor, currency: total.currency } : null),
+    [total, includedTaxMinor],
   );
   useEffect(() => {
-    payableTotalRef.current = payableTotal;
-  }, [payableTotal]);
+    payableTotalRef.current = payableTotal
+      ? { total: payableTotal, includedTaxMinor }
+      : null;
+  }, [payableTotal, includedTaxMinor]);
 
   const { handlePaymentComplete: customerDisplayPaymentComplete } = useCustomerDisplay({
     sessionToken,
@@ -1568,6 +1572,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           ...(typeof tipPercent === 'number' && tipPercent > 0 ? { tipPercent } : {}),
           ...(typeof serviceChargeEnabled === 'boolean' ? { serviceChargeEnabled } : {}),
           ...(typeof serviceChargePercent === 'number' && serviceChargePercent > 0 ? { serviceChargePercent } : {}),
+          ...(includedTaxMinor > 0 ? { includedTaxMinor } : {}),
           ...(orderType ? { orderType } : {}),
         });
 
@@ -1581,7 +1586,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         // parked at the figure the footer quotes, not at the pre-discount line sum.
         // `payableTotalRef` carries the discount, service charge, tip and any fresh
         // exclusive tax the footer already added.
-        const parkedTotal = payableTotalRef.current ?? subtotal;
+        const parkedTotal = payableTotalRef.current?.total ?? subtotal;
         const held = await holdCartScoped(sessionToken, {
           label,
           cart_data: cartData,
@@ -1627,7 +1632,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       sendingToKitchenRef.current = false;
       setSendingToKitchen(false);
     }
-  }, [lines, sessionToken, handleDispatchKitchenDelta, setLines, tableNumber, customerName, guestCount, activeOpenBillId, discountPercent, discountLabel, tipPercent, serviceChargeEnabled, serviceChargePercent, orderType, subtotal, activeCurrency, setActiveOpenBillId, loadOpenBills, addToast, l10n, deductionLocationIdRef, autoPrintKitchen]);
+  }, [lines, sessionToken, handleDispatchKitchenDelta, setLines, tableNumber, customerName, guestCount, activeOpenBillId, discountPercent, discountLabel, tipPercent, serviceChargeEnabled, serviceChargePercent, orderType, subtotal, activeCurrency, includedTaxMinor, setActiveOpenBillId, loadOpenBills, addToast, l10n, deductionLocationIdRef, autoPrintKitchen]);
 
   // ── Lock: save cart state to localStorage, then logout ───────────
 
@@ -2658,6 +2663,10 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           serviceChargeEnabled={serviceChargeEnabled}
           serviceChargePercent={serviceChargePercent}
           promotionIds={appliedPromotions.map((p) => p.id)}
+          // The exclusive tax INSIDE `total` above, so a tab parked from the payment
+          // modal's Open Bill tender can stamp it into cart_data and the floor-plan bill
+          // can print the row (instead of a total it cannot decompose).
+          cartTaxMinor={includedTaxMinor}
           taxEstimated={taxEstimated}
           {...(sessionToken ? { sessionToken } : {})}
           tableNumber={tableNumber}

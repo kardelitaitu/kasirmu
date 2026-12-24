@@ -67,15 +67,20 @@ export interface UsePosHeldCartsParams {
   deductionLocationIdRef?: MutableRefObject<string | null>;
   /**
    * The figure the cart footer quotes for this cart — discount, service charge, tip
-   * and any exclusive tax — kept in a ref because the screen computes it AFTER this
-   * hook runs (the tax estimate is its own hook, called lower in the same render).
+   * and any exclusive tax — plus the exclusive-tax part of it, kept in a ref because
+   * the screen computes both AFTER this hook runs (the tax estimate is its own hook,
+   * called lower in the same render).
    *
    * The tab's stored `total_minor` is what the Open Bills row, the tab badge, the
    * floor-plan bill and the merge arithmetic all read, so it must be this figure and
    * not the pre-discount line sum (OPEN-BILL-TOTAL-PRE-DISCOUNT-01). Omitted = the
    * screen has no payable figure yet, and the subtotal is the best available answer.
+   *
+   * `includedTaxMinor` is stamped into `cart_data` as well, because a tab printed
+   * from the floor plan cannot otherwise separate the tax inside its total from the
+   * discount and charges around it.
    */
-  payableTotalRef?: MutableRefObject<Money | null>;
+  payableTotalRef?: MutableRefObject<{ total: Money; includedTaxMinor: number } | null>;
   /** Callback to restore location display state on bill resume. */
   onRestoreDeductionLocation?: (locationId: string | null) => void;
 }
@@ -269,6 +274,13 @@ export function usePosHeldCarts({
       // it does not own. `orderType` is a parameter of this hook (defaulting to
       // dine_in) and the recall path in `handleResumeOpenBill` already restores it, so the
       // rule has everything it needs here.
+      // The parked figure and the exclusive tax inside it, taken ONCE so the stored
+      // total and the stamp in cart_data cannot disagree (OPEN-BILL-TOTAL-PRE-DISCOUNT-01;
+      // the stamp is what lets the floor-plan bill print the tax it contains).
+      const payable = payableTotalRef?.current ?? null;
+      const parkedTotal = payable?.total ?? subtotal;
+      const includedTaxMinor = payable && payable.includedTaxMinor > 0 ? payable.includedTaxMinor : 0;
+
       const trimmedTable = orderType === 'dine_in' ? (tableNumber ?? '').trim() : '';
       const trimmedName = (customerName || openBillName || '').trim();
       // ⚠️ PAX IS DINE-IN ONLY, matching the table line above. The setting reads
@@ -299,6 +311,10 @@ export function usePosHeldCarts({
         ...(typeof tipPercent === 'number' && tipPercent > 0 ? { tipPercent } : {}),
         ...(typeof serviceChargeEnabled === 'boolean' ? { serviceChargeEnabled } : {}),
         ...(typeof serviceChargePercent === 'number' && serviceChargePercent > 0 ? { serviceChargePercent } : {}),
+        // The exclusive tax inside the parked total, so the floor-plan bill can print
+        // the tax row instead of presenting a total it cannot decompose. Omitted when
+        // the tax was not fresh or the store adds none — an omitted key is not a 0.
+        ...(includedTaxMinor > 0 ? { includedTaxMinor } : {}),
         ...(orderType ? { orderType } : {}),
       });
       // `heldCartLabel`, not a hand-built ternary: the stored table names already
@@ -321,11 +337,6 @@ export function usePosHeldCarts({
         await releaseLease(activeOpenBillId);
       }
 
-      // The parked figure is the one the footer quotes, not the pre-discount line sum
-      // (OPEN-BILL-TOTAL-PRE-DISCOUNT-01): the tab badge, the Open Bills row and the
-      // floor-plan bill all read `total_minor`, so a 10% discount used to make every
-      // one of them promise more than the till would charge.
-      const parkedTotal = payableTotalRef?.current ?? subtotal;
       await holdCartScoped(sessionToken, {
         label,
         cart_data: cartData,

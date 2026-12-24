@@ -5,7 +5,7 @@
 // here pin the ROUNDING rules the footer prints and the writers park: floor on
 // integer minor units, and the discount derived once (subtotal - discounted).
 import { describe, expect, it } from 'vitest';
-import { cartTotal, discountedTotal, payableTotalMinor } from '@/features/sales/cartTotals';
+import { cartChargeAmounts, cartTotal, discountedTotal, payableTotalMinor } from '@/features/sales/cartTotals';
 import type { Money } from '@/types/domain';
 
 const money = (minor_units: number, currency = 'IDR'): Money => ({ minor_units, currency });
@@ -41,6 +41,29 @@ describe('cartTotals — cartTotal', () => {
     expect(cartTotal(discounted, { serviceChargeEnabled: false, serviceChargePercent: 10 }).minor_units).toBe(50000);
     expect(cartTotal(discounted, { serviceChargeEnabled: true, serviceChargePercent: 0 }).minor_units).toBe(50000);
     expect(cartTotal(discounted, { tipPercent: 0 }).minor_units).toBe(50000);
+  });
+});
+
+describe('cartTotals — cartChargeAmounts', () => {
+  it('reports the service charge and tip as separate addends', () => {
+    const discounted = money(90000);
+    expect(cartChargeAmounts(discounted, { serviceChargeEnabled: true, serviceChargePercent: 10, tipPercent: 5 }))
+      .toEqual({ serviceChargeMinor: 9000, tipMinor: 4500 });
+  });
+
+  it('sums with cartTotal to the same figure it folds', () => {
+    const discounted = money(33333);
+    const config = { serviceChargeEnabled: true, serviceChargePercent: 7, tipPercent: 3 };
+    const charges = cartChargeAmounts(discounted, config);
+    const folded = cartTotal(discounted, config);
+    expect(discounted.minor_units + charges.serviceChargeMinor + charges.tipMinor).toBe(folded.minor_units);
+  });
+
+  it('reports zeros for a disabled charge or a zero rate', () => {
+    expect(cartChargeAmounts(money(50000), { serviceChargeEnabled: false, serviceChargePercent: 10 }))
+      .toEqual({ serviceChargeMinor: 0, tipMinor: 0 });
+    expect(cartChargeAmounts(money(50000), { serviceChargeEnabled: true, serviceChargePercent: 0 }))
+      .toEqual({ serviceChargeMinor: 0, tipMinor: 0 });
   });
 });
 

@@ -1217,7 +1217,7 @@ describe('usePosHeldCarts — the parked tab carries the quoted total', () => {
           discountPercent: 10,
           discountLabel: 'Staff',
           lines: [{ id: 'line-1' as never, sku: 'ITEM-001' as never, name: 'Test Item', qty: 1, unit_price: { minor_units: 400, currency: 'USD' } }],
-          payableTotalRef: { current: { minor_units: 370, currency: 'USD' } },
+          payableTotalRef: { current: { total: { minor_units: 370, currency: 'USD' }, includedTaxMinor: 10 } },
         } as Partial<UsePosHeldCartsParams>),
       ),
     );
@@ -1226,9 +1226,17 @@ describe('usePosHeldCarts — the parked tab carries the quoted total', () => {
       await result.current.handleOpenBill();
     });
 
-    const args = vi.mocked(holdCartScoped).mock.calls.at(-1)![1] as { total_minor: number; currency: string };
+    const args = vi.mocked(holdCartScoped).mock.calls.at(-1)![1] as {
+      total_minor: number;
+      currency: string;
+      cart_data: string;
+    };
     expect(args.total_minor, 'the tab recorded the pre-discount subtotal').toBe(370);
     expect(args.currency).toBe('USD');
+    // The tax is INSIDE that figure, and it cannot be re-derived from the lines (the
+    // store's rate is not in cart_data), so it has to travel with the record or the
+    // floor-plan bill has no tax row to print.
+    expect(JSON.parse(args.cart_data).includedTaxMinor).toBe(10);
   });
 
   it('falls back to the subtotal when the screen has no payable figure yet', async () => {

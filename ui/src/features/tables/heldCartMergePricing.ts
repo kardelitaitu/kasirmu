@@ -20,6 +20,13 @@ export interface HeldCartPriceSettings {
   tipPercent: number;
   serviceChargeEnabled: boolean;
   serviceChargePercent: number;
+  /**
+   * The exclusive tax ALREADY inside the tab's stored total, stamped by the writer
+   * that parked it (`includedTaxMinor`, 0 when none applied or the stamp predates
+   * the key). It is not a rate — it cannot be replayed, only reported — which is
+   * why it is absent from `mergePriceConflict`.
+   */
+  includedTaxMinor: number;
 }
 
 /** The setting that makes two tabs unmergeable, in the order they are reported. */
@@ -56,6 +63,7 @@ export function readHeldCartPriceSettings(cartData: string): HeldCartPriceSettin
     tipPercent: num('tipPercent'),
     serviceChargeEnabled: parsed['serviceChargeEnabled'] === true,
     serviceChargePercent: num('serviceChargePercent'),
+    includedTaxMinor: num('includedTaxMinor'),
   };
 }
 

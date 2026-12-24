@@ -36,17 +36,38 @@ export function discountedTotal(subtotal: Money, discountPercent: number): Money
   };
 }
 
+/** The two percentage charges, in minor units, against the discounted base. */
+export interface CartChargeAmounts {
+  serviceChargeMinor: number;
+  tipMinor: number;
+}
+
+/**
+ * The service charge and tip amounts, separately — the same two addends
+ * `cartTotal` sums.
+ *
+ * A surface that has to PRINT the rows between subtotal and total cannot use the
+ * folded figure: it needs each addend on its own line, and it must agree with the
+ * total to the minor unit. Both therefore come from this one function.
+ */
+export function cartChargeAmounts(discounted: Money, config: CartChargeConfig = {}): CartChargeAmounts {
+  const { serviceChargeEnabled = false, serviceChargePercent = 0, tipPercent = 0 } = config;
+  return {
+    serviceChargeMinor:
+      serviceChargeEnabled && serviceChargePercent > 0
+        ? Math.floor((discounted.minor_units * serviceChargePercent) / 100)
+        : 0,
+    tipMinor: tipPercent > 0 ? Math.floor((discounted.minor_units * tipPercent) / 100) : 0,
+  };
+}
+
 /** Grand total after discount + service charge + tip. Tax is NOT included here. */
 export function cartTotal(discounted: Money, config: CartChargeConfig = {}): Money {
-  const { serviceChargeEnabled = false, serviceChargePercent = 0, tipPercent = 0 } = config;
-  let sum = discounted.minor_units;
-  if (serviceChargeEnabled && serviceChargePercent > 0) {
-    sum += Math.floor((discounted.minor_units * serviceChargePercent) / 100);
-  }
-  if (tipPercent > 0) {
-    sum += Math.floor((discounted.minor_units * tipPercent) / 100);
-  }
-  return { minor_units: sum, currency: discounted.currency };
+  const { serviceChargeMinor, tipMinor } = cartChargeAmounts(discounted, config);
+  return {
+    minor_units: discounted.minor_units + serviceChargeMinor + tipMinor,
+    currency: discounted.currency,
+  };
 }
 
 /**

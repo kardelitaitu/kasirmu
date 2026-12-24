@@ -3322,7 +3322,12 @@ describe('PaymentModal — a staged gift card is not redeemed on another tender'
 // so the modal has to be given them.
 describe('PaymentModal — an open bill keeps the service charge and tip', () => {
   async function parkAsOpenBill(
-    props: { tipPercent?: number; serviceChargeEnabled?: boolean; serviceChargePercent?: number },
+    props: {
+      tipPercent?: number;
+      serviceChargeEnabled?: boolean;
+      serviceChargePercent?: number;
+      cartTaxMinor?: number;
+    },
   ): Promise<Record<string, unknown>> {
     invokeMock.mockClear();
     const prev = invokeMock.getMockImplementation() as (c: string) => Promise<unknown>;
@@ -3393,5 +3398,16 @@ describe('PaymentModal — an open bill keeps the service charge and tip', () =>
     expect(Object.hasOwn(cart, 'tipPercent')).toBe(false);
     expect(cart['serviceChargeEnabled']).toBe(false);
     expect(Object.hasOwn(cart, 'serviceChargePercent')).toBe(false);
+    // The exclusive tax is stamped the same conditional way: absent means the total
+    // carried none, which is not the same fact as a zero.
+    expect(Object.hasOwn(cart, 'includedTaxMinor')).toBe(false);
+  });
+
+  it('stamps the exclusive tax its total already contains', async () => {
+    // A parked tab stores one figure. The store's tax RATE is not in cart_data, so the
+    // amount has to be recorded or the floor-plan bill cannot print the tax inside the
+    // total it is printing (FLOOR-PLAN-BILL-UNEXPLAINED-TOTAL-01).
+    const cart = await parkAsOpenBill({ cartTaxMinor: 180 });
+    expect(cart['includedTaxMinor'], 'the tax inside the parked total was not recorded').toBe(180);
   });
 });

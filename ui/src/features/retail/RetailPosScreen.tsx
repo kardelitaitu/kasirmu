@@ -1593,22 +1593,22 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     if (holdingRef.current) return;
     holdingRef.current = true;
     try {
+      const parkedTaxMinor = cartTaxExclusive && cartTax > 0 && cartTaxFresh ? cartTax : 0;
       const cartData = JSON.stringify({
         lines: lines.map((l) => ({ sku: l.sku, name: l.name, category: l.category, qty: l.qty, unit_price: l.unit_price })),
         discountPercent,
         discountLabel,
+        // The exclusive tax inside the parked total, stamped so any surface that has to
+        // present the tab's figure can print the row inside it (same key and gate as
+        // PosScreen's hold payload).
+        ...(parkedTaxMinor > 0 ? { includedTaxMinor: parkedTaxMinor } : {}),
       });
       if (!subtotal) return;
       // The figure the cart quotes, not the pre-discount line sum
       // (OPEN-BILL-TOTAL-PRE-DISCOUNT-01). The footer shows the discounted total plus
       // an EXCLUSIVE tax while that estimate is fresh, and resuming this hold charges
       // exactly that — so parking the subtotal made the badge lie.
-      const parkedTotal = payableTotalMinor(
-        subtotal,
-        discountPercent,
-        {},
-        cartTaxExclusive && cartTax > 0 && cartTaxFresh ? cartTax : 0,
-      );
+      const parkedTotal = payableTotalMinor(subtotal, discountPercent, {}, parkedTaxMinor);
       const { id } = await holdCartScoped(sessionToken, {
         label: `Hold #${Date.now()}`,
         cart_data: cartData,

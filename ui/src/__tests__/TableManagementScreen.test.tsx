@@ -881,6 +881,116 @@ describe('TableManagementScreen', () => {
     expect(receiptArg.items).toHaveLength(1);
   });
 
+  // ── The interim bill prints the rows its total was built from ─────────
+  //
+  // A tab's stored total is the payable figure (OPEN-BILL-TOTAL-PRE-DISCOUNT-01),
+  // so a discounted tab used to print SUBTOTAL = TOTAL for a number that had already
+  // had the discount taken off, with nothing to explain the difference. `cart_data`
+  // carries the percentages and, since round 110's follow-up, the exclusive tax the
+  // parked figure included — so the bill can show the rows instead of asking the
+  // guest to trust the total.
+  it('prints the discount and tax rows the tab was priced with', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    mockListTables.mockResolvedValue([table]);
+    mockListOpenBills.mockResolvedValue([
+      {
+        id: 'bill-1',
+        label: 'Table 1',
+        item_count: 2,
+        total_minor: 198000,
+        currency: 'IDR',
+        created_at: '2026-10-12T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ]);
+    // 2 x 100.000 lines = 200.000; 10% staff discount = 20.000 off (180.000);
+    // 10% exclusive PPN on the discounted total = 18.000; the tab was parked at
+    // 198.000, the figure the footer quoted.
+    mockGetHeldCart.mockResolvedValue({
+      id: 'bill-1',
+      label: 'Table 1',
+      cart_data: JSON.stringify({
+        lines: [
+          { sku: 'SKU-1', name: 'Nasi Goreng', qty: 2, unit_price: { minor_units: 100000, currency: 'IDR' } },
+        ],
+        discountPercent: 10,
+        discountLabel: 'Staff',
+        includedTaxMinor: 18000,
+      }),
+      item_count: 2,
+      total_minor: 198000,
+      currency: 'IDR',
+      created_at: '2026-10-12T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: null,
+      deduction_location_id: null,
+    });
+
+    await openTableDetail(table);
+    await waitFor(() => expect(screen.getByTestId('tables-print-bill-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-print-bill-btn'));
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalledTimes(1));
+
+    const receiptArg = mockPrintSalesReceipt.mock.calls[0]![0];
+    expect(receiptArg.subtotal.minorUnits, 'the bill must show the lines before the discount').toBe(200000);
+    expect(receiptArg.discount?.minorUnits, 'the 10% discount had no row').toBe(20000);
+    expect(receiptArg.tax?.minorUnits, 'the inclusive exclusive-tax had no row').toBe(18000);
+    expect(receiptArg.total.minorUnits).toBe(198000);
+    // And the printed rows add up to the printed total, which is the whole point.
+    expect(
+      receiptArg.subtotal.minorUnits - receiptArg.discount.minorUnits + receiptArg.tax.minorUnits,
+    ).toBe(receiptArg.total.minorUnits);
+  });
+
+  it('prints no invented rows for a tab parked before the tax was recorded', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    mockListTables.mockResolvedValue([table]);
+    mockListOpenBills.mockResolvedValue([
+      {
+        id: 'bill-1',
+        label: 'Table 1',
+        item_count: 1,
+        total_minor: 100000,
+        currency: 'IDR',
+        created_at: '2026-10-12T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ]);
+    // This is the LEGACY shape: a discounted cart whose stored total is still the
+    // pre-discount line sum (the round-110 defect), with no tax stamp. Deriving the
+    // discount here would print 90.000 + a 10.000 'tax' that never existed, so the
+    // bill must fall back to the bare total instead of inventing rows.
+    mockGetHeldCart.mockResolvedValue({
+      id: 'bill-1',
+      label: 'Table 1',
+      cart_data: JSON.stringify({
+        lines: [
+          { sku: 'SKU-1', name: 'Nasi Goreng', qty: 1, unit_price: { minor_units: 100000, currency: 'IDR' } },
+        ],
+        discountPercent: 10,
+      }),
+      item_count: 1,
+      total_minor: 100000,
+      currency: 'IDR',
+      created_at: '2026-10-12T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: null,
+      deduction_location_id: null,
+    });
+
+    await openTableDetail(table);
+    await waitFor(() => expect(screen.getByTestId('tables-print-bill-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-print-bill-btn'));
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalledTimes(1));
+
+    const receiptArg = mockPrintSalesReceipt.mock.calls[0]![0];
+    expect(receiptArg.discount, 'a discount row was invented from an unreconcilable record').toBeUndefined();
+    expect(receiptArg.tax).toBeUndefined();
+    expect(receiptArg.subtotal.minorUnits).toBe(100000);
+    expect(receiptArg.total.minorUnits).toBe(100000);
+  });
   it('moves active tab to another available table when Move Table is confirmed', async () => {
     const table1 = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
     const table2 = makeTable({ id: 't-2', name: 'Table 2', status: 'available' });

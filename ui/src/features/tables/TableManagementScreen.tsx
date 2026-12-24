@@ -10,7 +10,7 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { asArray } from '@/utils/ipc-payload';
-import { formatMoney, type CartLine } from '@/types/domain';
+import { formatMoney, type CartLine, type Money } from '@/types/domain';
 import {
   listOpenBillsScoped,
   getHeldCartScoped,
@@ -34,7 +34,8 @@ import { listen } from '@/api/tauri';
 import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
 import { matchesTableBill, bareTableNumber, heldCartLabel } from '@/features/sales/utils/tableLabel';
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
-import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS } from './heldCartMergePricing';
+import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
+import { cartChargeAmounts, discountedTotal } from '@/features/sales/cartTotals';
 import './TableManagementScreen.css';
 
 export interface TableModalState {
@@ -707,18 +708,49 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         parsed = {};
       }
       const cartLines = (Array.isArray(parsed.lines) ? parsed.lines : []) as CartLine[];
-      // ⚠️ No discount / service-charge / tip rows are passed here, and that is a
-      // limitation of this path, not a claim that the cart had none: a held cart
-      // exposes only its stored `total_minor` (ui/src/api/sales.ts HeldCartFull),
-      // so the breakdown that `PosScreen.handlePrintBill` hands over from
-      // usePosState is not available. When it matters, print the bill from the POS
-      // screen, which does pass them.
+      // THE ROWS THE STORED TOTAL WAS BUILT FROM (FLOOR-PLAN-BILL-UNEXPLAINED-TOTAL-01).
+      // A held cart exposes one money field — `total_minor` — so this bill used to print
+      // SUBTOTAL = TOTAL and leave a discounted or service-charged tab looking like a
+      // statement with no arithmetic. The record does carry what it needs: the line
+      // prices, the discount and charge PERCENTS, and (since the writers stamp it) the
+      // exclusive tax that was inside the total. Derive them with the SAME helpers the
+      // POS footer uses, then print a breakdown only when it reconciles to the stored
+      // total to the minor unit; a tab parked by an older build carries no tax stamp, and
+      // there a fabricated tax row would be worse than no rows at all.
+      const currency = full.currency || storeCurrency;
+      const storedTotal: Money = { minor_units: full.total_minor, currency };
+      const settings = readHeldCartPriceSettings(full.cart_data);
+      const linesMinor = cartLines.reduce(
+        (sum, line) => sum + (line.unit_price?.minor_units ?? 0) * (line.qty ?? 0),
+        0,
+      );
+      const linesMoney: Money = { minor_units: linesMinor, currency };
+      const discounted = discountedTotal(linesMoney, settings.discountPercent);
+      const charges = cartChargeAmounts(discounted, settings);
+      const discountMinor = linesMinor - discounted.minor_units;
+      const derivedMinor =
+        discounted.minor_units + charges.serviceChargeMinor + charges.tipMinor + settings.includedTaxMinor;
+      const reconciles = linesMinor > 0 && derivedMinor === full.total_minor;
       const receipt = buildPreCheckoutBillReceipt({
         billNumber: `CHECK-${bareTableNumber(t.name) || t.name}-${Date.now().toString().slice(-4)}`,
         cartLines,
-        cartCurrency: full.currency || storeCurrency,
-        subtotal: { minor_units: full.total_minor, currency: full.currency || storeCurrency },
-        total: { minor_units: full.total_minor, currency: full.currency || storeCurrency },
+        cartCurrency: currency,
+        subtotal: reconciles ? linesMoney : storedTotal,
+        total: storedTotal,
+        ...(reconciles
+          ? {
+              discount: discountMinor > 0 ? { minor_units: discountMinor, currency } : null,
+              serviceCharge:
+                charges.serviceChargeMinor > 0
+                  ? { minor_units: charges.serviceChargeMinor, currency }
+                  : null,
+              tip: charges.tipMinor > 0 ? { minor_units: charges.tipMinor, currency } : null,
+              taxAmount:
+                settings.includedTaxMinor > 0
+                  ? { minor_units: settings.includedTaxMinor, currency }
+                  : null,
+            }
+          : {}),
         tableNumber: t.name,
         customerName: full.customer_name ?? undefined,
         storeTz,
