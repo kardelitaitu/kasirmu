@@ -96,7 +96,6 @@ vi.mock('@fluent/react', () => {
     'data-mgmt-export-title': 'Select data to export',
     'data-mgmt-export-types-aria': 'Data types to export',
     'data-mgmt-export-wizard-aria': 'Export wizard',
-    'data-mgmt-import-analysing': 'Analysing file…',
     'data-mgmt-import-browse': 'Browse files…',
     'data-mgmt-import-cancel': 'Cancel',
     'data-mgmt-import-complete': 'Import complete',

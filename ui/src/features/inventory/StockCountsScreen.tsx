@@ -1,6 +1,8 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import { useToast } from '@/components/Toast';
 import { requiredLocalized } from '@/components';
 import { l10nErrorMessage } from '@/utils/app-error';
@@ -29,9 +31,14 @@ export default function StockCountsScreen() {
   l10nRef.current = l10n;
   // Date formatting follows the active Fluent locale.
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
+  // INVENTORY-STAMPS-DEVICE-ZONE-01: a stock count and an inventory cash movement
+  // are STORE events, so their stamps follow the store calendar (the same rule
+  // rounds 95/96/114 applied to sales, shifts and the EOD sheet). Unknown zone is
+  // UTC, never this machine's.
   const { addToast } = useToast();
   const { sessionToken: rawSessionToken } = useWorkspace();
   const sessionToken = rawSessionToken ?? '';
+  const storeTz = useStoreTimezone(sessionToken);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -147,7 +154,9 @@ export default function StockCountsScreen() {
               </div>
               <div className="sc-card-meta">
                 <span className="sc-card-type">{typeLabel(c.count_type)}</span>
-                <span className="sc-card-date">{new Date(c.created_at).toLocaleDateString(numLocale)}</span>
+                <span className="sc-card-date">{formatStoreTimestamp(c.created_at, storeTz, numLocale, {
+ year: 'numeric', month: 'numeric', day: 'numeric',
+ })}</span>
               </div>
               {c.notes && <p className="sc-card-notes">{c.notes}</p>}
               <div className="sc-card-actions">

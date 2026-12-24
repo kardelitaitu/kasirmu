@@ -17308,3 +17308,53 @@ Measured: re-importing a one-sale package twice returned `sales_imported` 1 on t
 **Tests.** Two cases appended to ui/src/__tests__/RetailModals.test.tsx under `RetailModals — store calendar stamps`, with '@/api/locations' mocked to answer timezone UTC. RED was `expected '7/8/2026' not to be '7/8/2026'` and `expected 'Opened: 7/8/2026, 12:30:00 AM' not to contain '7/8/2026'`; green 18/18, and the file is registered in check-tz-invariance.py so the store anchoring is replayed in five host zones.
 
 **Follow-ups.** The retail close-shift panel shows no expected-cash figure at all (the round-69 and round-87 remedy is wired only into ShiftManagementScreen and the POS ShiftModals copy). Direct device-zone stamps survive in six inventory sites — StockCountDetail.tsx:289, ShiftBar.tsx:327, StockCountHistory.tsx:182, TransactionLogScreen.tsx:257 and :267, StockCountsScreen.tsx:150 — same class, next round.
+
+## STOCK-TRANSFERS-DATE-COLUMNS-ON-THE-DEVICE-CLOCK-01 — the new audit panel dated a transfer's send and receipt by the tablet's clock (FIXED 2026-12-25 round 241, session)
+
+**Defect.** The stock-transfers screen printed `created_at`, `sent_at` and `received_at` with a bare
+`toLocaleString(locale, {year,month,day,hour,minute})` — `ui/src/features/stock-transfers/StockTransfersScreen.tsx:62`
+before this round. The panel that reads those columns is the in-transit audit view added in
+`feat(stock-transfers): surface the in-transit audit panel`, and its whole job is answering "which
+transfer has sat unsent for longer than a day": the operator compares the printed send time against the
+clock on the wall, and the OVERDUE badge against `sent_at`. On a UTC tablet in a +07:00 store the column
+printed 10:00 for a transfer sent at 10:00Z — seven hours before the event — and a send at 19:00Z printed
+the previous calendar day. The same class as STORE-EVENT-STAMP-DEVICE-ZONE-01 (round 96), in a screen
+that landed after that sweep.
+
+**Severity.** Medium. No money moves on this screen, but the audit question it exists for is answered
+with a wrong instant, and `received_at` is the evidence that a destination location took the stock.
+
+**Repair.** `formatTransferDate(iso, storeTz, locale)` now delegates to `formatStoreTimestamp`
+(`ui/src/features/sales/eodReportRows.ts:174`) with the store zone from
+`useStoreTimezone(sessionToken)`; the instant is shifted by the store's offset and formatted pinned to
+UTC, so the printed stamp is the store's wall clock in the active Fluent locale. Unknown zone falls back
+to the device zone — the pre-fix behaviour, but only when the store's zone is genuinely unknown.
+
+**Evidence.** Red test `ui/src/__tests__/StockTransfersDates.test.tsx` first failed against the old
+formatter; after the repair, the three transfer suites are 33 passed, and the file is registered in the
+zone census (`scripts/checks/check-tz-invariance.py`), where it now passes under all five host zones
+(`864 passed / 0 failed` per zone). The test picks a store offset whose wall clock differs from the
+DEVICE's by neither 0 nor 24 h — the first candidate (`+14:00` vs Honolulu's `-10:00`) was a 24-hour
+difference, i.e. the same clock, and the zone replay caught it as vacuous.
+
+## INVENTORY-STAMPS-DEVICE-ZONE-01 — six inventory stamps read the till's clock instead of the store's day (FIXED 2026-12-25 round 124, UI lane)
+
+**Defect.** Six sites in the inventory lane rendered a STORE event through the device zone: StockCountDetail.tsx:289 (count created_at), ShiftBar.tsx:327 (inventory cash movement time), StockCountHistory.tsx:182 (count history date), StockCountsScreen.tsx:150 (count card date), and TransactionLogScreen.tsx:257 (the CSV date cell) and :267 (the row cell). Every one was `new Date(x.created_at).toLocale…(numLocale)` — the form rounds 95/96/114 replaced elsewhere. TransactionLogScreen is the sharpest case: the round-95 date-window repair had already given that screen `storeTz`, and the screen then filtered by the store day while PRINTING the device day, so a movement at 2026-07-07T17:30Z appeared in the 8 July window labelled 7/8/2026 for a +07:00 store but 7/7/2026 for a UTC one.
+
+**Fix.** Each screen reads `const storeTz = useStoreTimezone(sessionToken);` and stamps through `formatStoreTimestamp` from ui/src/features/sales/eodReportRows.ts (store offset applied, zone pinned to UTC, unknown zone = UTC). TransactionLogScreen reuses the storeTz it already had.
+
+**Detector.** New ui/src/__tests__/storeInstantLocaleStamp.test.ts walks every production .ts/.tsx under ui/src and fails any module rendering a listed store-instant field (createdAt, created_at, openedAt, opened_at, closedAt, closed_at, settledAt, settled_at, refundedAt, refunded_at, served_at, requested_at, updated_at) through `new Date(...).toLocale*String`. It named exactly these six sites before the fix. Its HONEST LIMITS are pinned as a passing case: a stamp assembled through a variable is invisible to a source walk, a field name outside the list is not graded, and the live WALL CLOCK (RetailPosScreen.tsx:1874, KdsScreenFooter.tsx:19) is not a store event and correctly matches nothing.
+
+**Tests.** Witness case appended to ui/src/__tests__/TransactionLogScreen.test.tsx (`dates a movement by the store day, not the machine running the till`, store zone mocked +00:00 for a 2026-07-07T17:30Z movement). RED proven by swapping git show HEAD: of the screen in: `expected '7/8/2026, 12:30:00 AMinv-log-type-sal…' not to contain '7/8/2026'`; green 17/17. Sweep: 74 across the six inventory suites and 796 across StockCountsFlow/StockCountsFlowLeak/InventoryAdjustmentScreen/StockCountForm/warehouseShellSplit/screenExtraction/noMinorUnitsInUxCompliance; typecheck clean; eslint clean; verify-scoped-reads clean for desktop; timezone harness 29 files x 5 zones = 864 passed each.
+
+**Follow-ups.** ShiftBar's stamp has no pinned-instant case of its own (the walker is its detector); the inventory screens' own fixtures still build timestamps from `new Date().toISOString()`, which cannot demonstrate anchoring; the retail close-shift expectation from round 123's entry remains open.
+
+## RETAIL-CLOSE-SHIFT-NO-EXPECTATION-01 — the retail till asked for counted cash without showing what it would be compared against (FIXED 2026-12-25 round 125, UI lane)
+
+**Defect.** ui/src/features/retail/RetailModals.tsx is a SEPARATE copy of the close-shift dialog. Its panel showed the opened-at line and then asked for 'Counted cash in drawer' with no expectation, while `close_shift_with_actor` stores `expected = opening + cash tenders + kasbon cash − cash refunds − payouts` and a SIGNED difference against it (rounds 69 and 87). Round 87 wired the scoped expectation read into the POS copy (ui/src/features/sales/components/ShiftModals.tsx) and round 69 into ShiftManagementScreen; the retail till was left asking blind, so the operator typed a drawer count with nothing to compare it to and the phantom shortage was persisted as the shift's fact.
+
+**Fix.** RetailModals reads `getShiftExpectedCashScoped(sessionToken, activeShift.id)` in an effect keyed on [closeShiftOpen, shiftId, sessionToken] (only while the modal is open), renders the five terms and the backend total with testids retail-close-shift-recon / -cash-sales / -receivable-cash / -cash-refunds / -payouts / -expected, and on failure renders NO figure plus a role=alert at retail-close-shift-expected-unavailable — an unreadable expectation is UNKNOWN, never a derived sum. The five labels reuse the existing shift-recon-* Fluent ids from shared-ui/locales/shifts.ftl (and the .id bundle). CSS: .retail-shift-recon / -row / -total / -unavailable in ui/src/features/retail/RetailPosScreen.css with no frozen line-height.
+
+**Tests.** Two cases in ui/src/__tests__/RetailModals.test.tsx under 'RetailModals — the close-shift panel shows the figure it is compared against', with '@/api/shifts' partially mocked via importOriginal and a never-settling default so the other close-modal cases are unaffected. RED was `Unable to find an element by: [data-testid="retail-close-shift-expected"]` and the same for -expected-unavailable; green 20/20, and the first case asserts the read was issued with ('mock-token', 'shift-1'). Gates: themeTokenCompliance + cssDeclarationBalance + the three retail suites 142; typecheck and eslint clean; verify-scoped-reads clean for desktop.
+
+**Follow-ups.** The retail close modal still has no double-submit latch of its own beyond the closingShift state it shares with the POS copy (the round-82/83 lesson: state lands a render late); its counted-cash input is still `type=number` (the KASBON-AMOUNT-GROUPING-01 residual class) and takes minor-ish plain digits; a shift closed BEFORE this fix keeps no stored breakdown beyond expectedCashMinor.

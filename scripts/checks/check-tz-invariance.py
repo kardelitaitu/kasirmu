@@ -180,6 +180,7 @@ TESTS = [
     # 17:00; the table case pins a 20:00Z instant and asserts the store's next day.
     "src/__tests__/KasbonSettlementModal.test.tsx",
     "src/__tests__/CustomerManagementScreen.test.tsx",
+    "src/__tests__/StockTransfersDates.test.tsx",
     # Added 2026-12-24 with GIFT-CARD-DAY-READ-ON-THE-DEVICE-CALENDAR-01 (round 98):
     # a date-only issue/expiry string is already a store DAY, but the screen parsed it
     # as UTC midnight and re-read it on the device calendar, so a host west of UTC

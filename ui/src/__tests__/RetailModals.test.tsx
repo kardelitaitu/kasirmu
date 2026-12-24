@@ -39,6 +39,18 @@ vi.mock('@/api/locations', () => ({
   getPrimaryLocationScoped: vi.fn(() => Promise.resolve({ timezone: 'UTC' })),
 }));
 
+// RETAIL-CLOSE-SHIFT-NO-EXPECTATION-01: the retail close-shift panel now reads the
+// expectation the backend will compare the counted cash against, through the same
+// scoped command the POS copy uses (round 87).
+// Default: never settles. The close-shift panel is rendered by several cases that are
+// not about the expectation, and a bare vi.fn() returns undefined, which the effect
+// would read as a promise and throw on. Cases that care override it explicitly.
+const mockGetShiftExpectedCashScoped = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
+vi.mock('@/api/shifts', async (importOriginal) => ({
+  ...(await importOriginal() as Record<string, unknown>),
+  getShiftExpectedCashScoped: mockGetShiftExpectedCashScoped,
+}));
+
 const makeExitAnim = (overrides: Partial<ExitAnim> = {}): ExitAnim => ({
   shouldRender: false,
   exiting: false,
@@ -519,5 +531,61 @@ describe('RetailModals — store calendar stamps', () => {
     const opened = document.querySelector('.retail-shift-opened-info');
     expect(opened?.textContent).not.toContain('7/8/2026');
     expect(opened?.textContent).toContain('7/7/2026');
+  });
+});
+
+describe('RetailModals — the close-shift panel shows the figure it is compared against', () => {
+  const openShift = {
+    id: 'shift-1', userId: 'owner-1', terminalId: null,
+    openedAt: '2026-07-07T10:00:00Z', closedAt: null,
+    openingBalanceMinor: 100000, closingBalanceMinor: null,
+    expectedCashMinor: null, cashDifferenceMinor: null,
+    totalSalesMinor: 0, totalCashMinor: 0, totalCardMinor: 0,
+    totalOtherMinor: 0, totalVoidsMinor: 0, totalRefundsMinor: 0,
+    totalPayoutsMinor: 0, notes: '', status: 'open',
+    createdAt: '2026-07-07T10:00:00Z', updatedAt: '2026-07-07T10:00:00Z',
+  };
+
+  const closeProps = () => ({
+    ...defaultProps,
+    sessionToken: 'mock-token',
+    shift: {
+      ...defaultProps.shift,
+      closeShiftExit: makeExitAnim({ shouldRender: true }),
+      activeShift: openShift,
+    },
+  });
+
+  beforeEach(() => {
+    mockGetShiftExpectedCashScoped.mockReset();
+  });
+
+  it('shows the expectation, and asks for it by the shift actually open', async () => {
+    // The retail till recorded a signed difference the operator could not see: the
+    // close modal asked for counted cash while close_shift_with_actor stores
+    // expected = opening + cash tenders + kasbon cash - cash refunds - payouts.
+    mockGetShiftExpectedCashScoped.mockResolvedValue({
+      openingBalanceMinor: 100000,
+      totalCashMinor: 500000,
+      receivableCashMinor: 200000,
+      cashRefundsMinor: 50000,
+      totalPayoutsMinor: 0,
+      expectedCashMinor: 750000,
+    });
+    await renderWithFluent(<RetailModals {...closeProps()} />);
+
+    const expected = await screen.findByTestId('retail-close-shift-expected');
+    expect(expected.textContent).toContain('750.000');
+    expect(screen.getByTestId('retail-close-shift-receivable-cash').textContent).toContain('200.000');
+    expect(mockGetShiftExpectedCashScoped).toHaveBeenCalledWith('mock-token', 'shift-1');
+  });
+
+  it('says the expectation is unknown rather than printing a figure it did not read', async () => {
+    mockGetShiftExpectedCashScoped.mockRejectedValue(new Error('ipc down'));
+    await renderWithFluent(<RetailModals {...closeProps()} />);
+
+    const alert = await screen.findByTestId('retail-close-shift-expected-unavailable');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(screen.queryByTestId('retail-close-shift-expected')).toBeNull();
   });
 });

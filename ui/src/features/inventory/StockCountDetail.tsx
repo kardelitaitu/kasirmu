@@ -16,6 +16,8 @@ import {
 import { type ProductDto, listProductsScoped } from '@/api/products';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import { Skeleton } from '@/components/Skeleton';
@@ -58,9 +60,14 @@ export default function StockCountDetail({ countId, onBack }: Props) {
   l10nRef.current = l10n;
   // Date formatting follows the active Fluent locale.
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
+  // INVENTORY-STAMPS-DEVICE-ZONE-01: a stock count and an inventory cash movement
+  // are STORE events, so their stamps follow the store calendar (the same rule
+  // rounds 95/96/114 applied to sales, shifts and the EOD sheet). Unknown zone is
+  // UTC, never this machine's.
   const { addToast } = useToast();
   const { sessionToken: rawSessionToken } = useWorkspace();
   const sessionToken = rawSessionToken ?? '';
+  const storeTz = useStoreTimezone(sessionToken);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -286,7 +293,9 @@ export default function StockCountDetail({ countId, onBack }: Props) {
           <Localized id={`sc-status-${count.status}`}>{count.status}</Localized>
         </span>
         <span><Localized id={`sc-type-${count.count_type}`}>{count.count_type}</Localized></span>
-        <span>{new Date(count.created_at).toLocaleDateString(numLocale)}</span>
+        <span>{formatStoreTimestamp(count.created_at, storeTz, numLocale, {
+ year: 'numeric', month: 'numeric', day: 'numeric',
+ })}</span>
       </div>
 
       {count.notes && <p className="sc-detail-notes">{count.notes}</p>}

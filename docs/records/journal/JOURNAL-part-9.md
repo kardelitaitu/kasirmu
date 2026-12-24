@@ -14136,3 +14136,53 @@ received `1011.890625`.
 **Test counts:** PaymentModalSaleFlow 82; RetailModals 18; six neighbour suites 242; timezone harness 29 files x 5 zones = 862 passed each; typecheck clean apart from two foreign-WIP files; eslint clean; verify-scoped-reads clean for desktop.
 
 **Remaining risks / follow-ups:** six direct device-zone stamps remain in the inventory lane (StockCountDetail.tsx:289, ShiftBar.tsx:327, StockCountHistory.tsx:182, TransactionLogScreen.tsx:257 and :267, StockCountsScreen.tsx:150) and TransactionLogScreen already holds a storeTz it does not use at those two sites; the inventory screens' cases must pin instants the same way or they will be vacuous. The retail close-shift panel still shows no expected-cash figure. Deliberate non-fixes: RetailPosScreen.tsx:1874 is the till's live WALL CLOCK (the current date, not a stored event) and RestaurantReceiptsScreen.tsx:935 is a test-print SAMPLE date.
+
+## 2026-12-25 — job: six inventory stamps on the till clock
+
+**Problem:** Rounds 95/96/114 fixed the device-zone date class on sales, shifts, the EOD sheet and the retail modals. The inventory lane kept six copies, and the sharpest one was self-contradictory: TransactionLogScreen had been given a storeTz by the round-95 date-window repair, filtered its rows by the store day, and then printed each row on the device calendar -- a movement inside the window labelled with the wrong day.
+
+**Solution:** all six sites now call formatStoreTimestamp with the store zone (each screen reads useStoreTimezone(sessionToken); TransactionLogScreen reuses its own). The class detector is a new walker, ui/src/__tests__/storeInstantLocaleStamp.test.ts, which fails any production module that renders a listed store-instant field through new Date(...).toLocale*; it named exactly the six pre-fix sites, and its blind spots (a stamp built through a variable, an unlisted field name, the live wall clock) are pinned as passing cases so a green is not overread.
+
+**Commits:** fix(inventory) 'stamp stock counts and movements on the store calendar'; test(ui) 'fail a store event stamped on the host calendar'.
+
+**Test counts:** TransactionLogScreen 17 (witness case proven red against HEAD); six inventory suites 74; wider sweep 796; timezone harness 29 files x 5 zones = 864 each; typecheck, eslint, verify-scoped-reads clean.
+
+**Remaining risks / follow-ups:** ShiftBar's stamp is covered only by the source walker (no pinned-instant render case); inventory fixtures still build instants from new Date().toISOString(), so they cannot demonstrate anchoring; the retail close-shift panel still shows no expected-cash figure.
+
+## Round 246 — the audit panel dated a transfer by the tablet's clock (2026-12-25)
+
+`STOCK-TRANSFERS-DATE-COLUMNS-ON-THE-DEVICE-CLOCK-01`. The in-transit audit panel added to the
+stock-transfers screen this week prints `created_at`, `sent_at` and `received_at` — the columns an
+operator uses to answer "which transfer has sat unsent too long" — and it printed them with a bare
+`toLocaleString` on the device clock: `Spot the clock, click the page, watch the stamp`. On a UTC
+tablet in a +07:00 store, a transfer sent at 10:00Z printed 10:00; a send at 19:00Z printed the
+previous day. The class is STORE-EVENT-STAMP-DEVICE-ZONE-01 from round 96; the screen landed after that
+sweep, and the census only survives if new screens that touch the calendar are registered in it.
+
+The repair is the house one: `formatStoreTimestamp(iso, storeTz, locale, {year,month:'short',day,
+hour,minute})` with `useStoreTimezone(sessionToken)`, so the instant is shifted by the store's offset
+and formatted pinned to UTC. Unknown zone still falls back to the device zone — but only when the zone
+is genuinely unknown.
+
+The test was the interesting part. Its first red proof picked `+14:00` against the host's `+07:00`, and
+passed. Then the zone census replayed the file under Honolulu: `+14` and `-10` are 24 hours apart, i.e.
+the SAME wall clock, and my own vacuity guard fired (`store and device clocks render the same hour`).
+The fix selects the first candidate offset whose hour difference is neither 0 nor a multiple of 24 —
+a test that fails loudly when its own premise collapses, which is the only kind worth registering in a
+census that replays under five zones.
+
+**Commits:** `fix(ui): print transfer instants on the store clock, not the tablet's` (component, red
+test, census registration, register entry). **Numbers:** three transfer suites 33 passed; typecheck 0;
+lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of five host zones.
+
+## 2026-12-25 — job: the retail till closed blind
+
+**Problem:** close_shift_with_actor has stored an expected drawer figure and a signed difference since round 69, and the POS copy has shown it since round 87. The retail till renders its own close-shift dialog (RetailModals.tsx), which never asked for the read: the operator counted cash against nothing, and a mismatch was recorded as fact with no figure ever shown.
+
+**Solution:** RetailModals now fetches get_shift_expected_cash_scoped while its close modal is open, renders the five terms plus the backend total, and prints no figure at all when the read fails (role=alert, unknown is not derived). Same scoped command and same shift-recon-* Fluent ids as the POS copy, so the two surfaces cannot drift in wording.
+
+**Commits:** fix(retail) 'show the retail till the cash its close will be judged against'; docs(findings).
+
+**Test counts:** RetailModals 20 (two new cases, both red first); the three retail suites plus the theme and CSS gates 142; typecheck, eslint and verify-scoped-reads clean.
+
+**Remaining risks / follow-ups:** the retail close handler still relies on React state for re-entry rather than a synchronous ref; the counted-cash input is type=number; a shift closed before this fix has only expectedCashMinor persisted, not the breakdown.
