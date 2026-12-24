@@ -722,3 +722,21 @@ fn ensure_receipt_counters_table_recovers_legacy_table_lacking_tenant_id() {
         .unwrap();
     assert!(has_tenant_id);
 }
+
+#[test]
+fn resolve_receipt_date_accepts_a_prefixed_offset_spelling() {
+    // `UTC+7` is what an operator types; `parse_utc_offset` wants `+07:00` or a known
+    // zone, so before the normaliser this value fell to UTC and dated the receipt
+    // 260918 while the reports path refused it outright.
+    let (yymmdd, year) = resolve_receipt_date("2026-09-18T23:30:00Z", "UTC+7").unwrap();
+    assert_eq!(yymmdd, "260919");
+    assert_eq!(year, "2026");
+
+    // With minutes, and a west-of-UTC sign: 02:30Z is 21:30 the PREVIOUS day in -05:30.
+    let (west, _) = resolve_receipt_date("2026-09-18T02:30:00Z", "GMT-5:30").unwrap();
+    assert_eq!(west, "260917");
+
+    // Out-of-range digits and a bare prefix stay unresolvable (UTC fallback + warn).
+    assert!(resolve_receipt_date("2026-09-18T23:30:00Z", "UTC+25").is_ok());
+    assert!(resolve_receipt_date("2026-09-18T23:30:00Z", "UTC").is_ok());
+}

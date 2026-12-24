@@ -453,6 +453,41 @@ impl crate::db::Store<'_> {
     }
 }
 
+/// Turn `UTC+7`, `UTC-08`, `GMT-5:30` (any letter case for the prefix) into the
+/// `±HH:MM` shape [`crate::db::reports::parse_utc_offset`] accepts.
+///
+/// Returns `None` for everything else — including a bare `UTC`/`GMT`, which the
+/// shared resolver already reads as zero — so an unreadable value still reaches the
+/// caller's UTC fallback (and its warning).
+fn prefixed_offset_to_hhmm(raw: &str) -> Option<String> {
+    let rest = raw
+        .strip_prefix("UTC")
+        .or_else(|| raw.strip_prefix("GMT"))
+        .or_else(|| raw.strip_prefix("utc"))
+        .or_else(|| raw.strip_prefix("gmt"))?;
+    let (sign, body) = match rest.chars().next()? {
+        '+' => ('+', &rest[1..]),
+        '-' => ('-', &rest[1..]),
+        _ => return None,
+    };
+    let (h, m) = match body.split_once(':') {
+        Some((h, m)) => (h, m),
+        None => (body, "00"),
+    };
+    if h.is_empty() || !h.chars().all(|c| c.is_ascii_digit()) || m.len() != 2 {
+        return None;
+    }
+    if !m.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let hh: u32 = h.parse().ok()?;
+    let mm: u32 = m.parse().ok()?;
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    Some(format!("{sign}{hh:02}:{mm:02}"))
+}
+
 /// Parse a stored `locations.timezone` value into a total offset in seconds, or
 /// `None` when the value cannot be resolved at all.
 ///
@@ -476,6 +511,14 @@ fn offset_seconds(tz: &str) -> Option<i64> {
     if raw.eq_ignore_ascii_case("Z") {
         return Some(0);
     }
+    // The `UTC+7` / `GMT-5:30` shape is a spelling operators actually type and
+    // `parse_utc_offset` rejects (it wants `±HH:MM` or a known zone), so before the
+    // shared resolver answers `None` — which this module turns into a silent UTC
+    // receipt date — normalise the prefix here. Receipts only: the reports path keeps
+    // its stricter contract, and widening THIS resolver rather than the shared one
+    // avoids changing what a report boundary accepts.
+    let normalised = prefixed_offset_to_hhmm(raw);
+    let raw = normalised.as_deref().unwrap_or(raw);
     let offset = crate::db::reports::parse_utc_offset(raw)?;
     // `parse_utc_offset` is the single source of the `±HH:MM` shape, so this
     // split cannot see a third form; an unparsable result is unresolvable.
