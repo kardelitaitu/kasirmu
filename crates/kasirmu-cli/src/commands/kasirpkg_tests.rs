@@ -190,6 +190,29 @@ fn kasirpkg_export_still_carries_ordinary_settings() {
     // Cleanup is `_dir`'s Drop, not a trailing remove_file.
 }
 
+/// CLI-KASIRPKG-APP-VERSION-01: `kasir export` stamped a frozen `0.0.1` into
+/// the package header while the binary reported its own version on
+/// `--version`, so an operator inspecting an export saw a version that never
+/// produced it. The header must carry the running build's version.
+#[test]
+fn kasirpkg_export_header_names_the_running_version() {
+    let conn = seeded_source_db();
+    let (path, _dir) = temp_path("export-version");
+    run_export_kasirpkg(&conn, path.to_str().unwrap(), "settings", PWD).unwrap();
+
+    let bytes = std::fs::read(&path).expect("export file must exist");
+    let (header, _payload) = import_kasirpkg(&bytes, PWD).expect("package must decrypt");
+    assert_eq!(
+        header.app_version,
+        env!("CARGO_PKG_VERSION"),
+        "the header names the build that wrote it"
+    );
+    assert_ne!(
+        header.app_version, "0.0.1",
+        "the frozen pre-release literal must not come back"
+    );
+}
+
 // ── ingress: `kasir import` ────────────────────────────────────────
 
 /// The package import runs the settlement validators, so a sale whose

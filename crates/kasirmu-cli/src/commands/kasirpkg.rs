@@ -392,7 +392,13 @@ pub(crate) fn run_export_kasirpkg(
     let kasirpkg_bytes = export_kasirpkg(
         password,
         &store_name,
-        "0.0.1",
+        // CLI-KASIRPKG-APP-VERSION-01: this literal was frozen at `0.0.1`
+        // long after the workspace moved past it, so every `kasir export`
+        // package told whoever opened it that a `0.0.1` build produced it.
+        // The header's `app_version` is documented as "kasir.mu version
+        // that created this export"; the crate's own compile-time version is
+        // the only truthful source.
+        env!("CARGO_PKG_VERSION"),
         data_types,
         features,
         &payload,

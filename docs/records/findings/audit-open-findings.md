@@ -12988,3 +12988,22 @@ are registered OPEN with their lines.
   `crates/kasirmu-cli/src/commands/stock_variance_tests.rs`. Binary probe:
   `init-db` store → no-history line; after one `inventory adjust` → agreement
   line naming `1 pair(s)`. CLI lib 267 passed; clippy clean.
+
+## 2026-12-24 — kasirpkg header named a version that never wrote it
+
+- **`CLI-KASIRPKG-APP-VERSION-01` — FIXED (round 42).** `kasir --version`
+  reported `kasir 0.0.43`, but every `kasir export` package carried
+  `Version:    0.0.1` in its header: `run_export_kasirpkg` passed the literal
+  `"0.0.1"` to `export_kasirpkg` (≈`crates/kasirmu-cli/src/commands/kasirpkg.rs:395`),
+  a pre-release value frozen long after the workspace moved on. The GUI's
+  `kasirmu-bridge/src/data.rs` carried the same literal. The header field is
+  documented as "kasir.mu version that created this export"
+  (`crates/kasirmu-core/src/kasirpkg.rs:84-85`), so an operator inspecting an
+  export was told a version that never produced it. Both call sites now pass
+  `env!("CARGO_PKG_VERSION")`. Pin:
+  `kasirpkg_export_header_names_the_running_version` in
+  `crates/kasirmu-cli/src/commands/kasirpkg_tests.rs`. CLI lib 268 passed;
+  `cargo clippy -p kasirmu-cli --all-targets -- -D warnings` clean; bridge
+  lib clippy clean; bridge data tests 115 passed. (Bridge all-targets clippy
+  still fails on pre-existing `topology_stress_tests.rs` needless_range_loop,
+  untouched by this change.)

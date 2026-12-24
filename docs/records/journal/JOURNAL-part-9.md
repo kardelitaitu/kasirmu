@@ -9130,3 +9130,11 @@ still be able to rename one.
 
 There is no finite warehouse cap to race: `max_warehouses()` is zero or
 unlimited, so the create path's in-tx armed re-check has no analogue here.
+
+## 2026-12-24 — the export header said 0.0.1 in a 0.0.43 build
+
+`kasir export` wrote a frozen `0.0.1` into the package header while the binary
+printed `kasir 0.0.43` on `--version`. Both the CLI and the GUI bridge passed
+that literal to `export_kasirpkg`; both now pass `env!("CARGO_PKG_VERSION")`.
+Same species as the earlier round's stale default: a constant that was right
+once and nobody moves.

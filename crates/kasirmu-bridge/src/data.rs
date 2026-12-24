@@ -494,7 +494,10 @@ async fn export_data_direct(
     let kasirpkg_bytes = export_kasirpkg(
         &args.password,
         &store_name,
-        "0.0.1",
+        // CLI-KASIRPKG-APP-VERSION-01: the GUI export hardcoded the same
+        // frozen `0.0.1` literal as the CLI; the header names the build that
+        // produced the file.
+        env!("CARGO_PKG_VERSION"),
         data_types,
         features,
         &payload,
