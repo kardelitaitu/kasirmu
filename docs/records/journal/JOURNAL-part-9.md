@@ -11368,3 +11368,21 @@ it would be wrong).
 **Standing evidence this window now has:** Rust shells compile (r168), DB/money invariants (r169),
 UI/i18n static invariants (this round), checker battery (r165), freeze promises (r162). What the
 continuous matrix still uniquely adds is the test run, the citation walks and the UI build freshness.
+
+## Round 171 — the docs battery, and the handbook learns the per-surface stop (2026-12-24)
+
+**Goal.** Re-measure the documentation surface at HEAD (the last surface carrying no compile cost), and
+turn round 167's observation into the handbook's rule.
+
+**Measured (docs-auditor battery, all clean).** `check-ci-claims.py` 0 findings (26 live jobs in 5
+workflows); `check-env-docs.py` all 38 code-read variables named; `check-gate-runners.py` OK (every
+required gate names a reachable runner); `check-audit-stamps.py` OK (no footer under-reports);
+`check-orphans.py` clean; `check-api-surface.py` CLEAN (doc and registries agree).
+
+**Handbook.** `docs/operations/agent-gates.md` shared-checkout section gained one bullet: *quiet is
+per-surface, and the matrix stop is quoted by surface and owner* — a run can pass 69 steps with the
+Rust gates fully green and stop at the font artifact because a UI lane edited a stylesheet without
+rebuilding. "Matrix red" alone sends the next reader hunting the whole tree.
+
+**Matrix.** Still stopped at step 70 (2 stylesheets newer than the build). The UI lane landed
+`e3acd3297` (two stale cross-file citations) in the meantime — the lane is emitting, just not rebuilding.
