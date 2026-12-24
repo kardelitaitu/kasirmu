@@ -136,7 +136,7 @@ Re-derived and unchanged:
   still reads correctly.
 - The earn handler is still subscribed from `init_module_system`, not from this crate, and
   `LoyaltyEarnHandler` still lives at
-  `platform/startup/src/event_handlers.rs:446`.
+  `platform/startup/src/event_handlers.rs:484`.
 - The refund reversal still runs inside the refund transaction via
   `reverse_loyalty_on_refund`
   at `crates/kasirmu-core/src/db/loyalty.rs:848`.

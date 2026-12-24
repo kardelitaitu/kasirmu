@@ -149,7 +149,10 @@ describe('PromotionManagementScreen', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Fixed Amount')).toBeTruthy();
-      expect(screen.getByText('Rp 5,000')).toBeTruthy();
+      // The store currency for this file is mocked to USD (see the CurrencyContext
+      // mock at the end of the file). This used to read 'Rp 5,000' because the screen
+      // hardcoded IDR; 5000 minor units of USD is $50.00.
+      expect(screen.getByText('$ 50.00')).toBeTruthy();
     });
   });
 
@@ -461,3 +464,105 @@ describe('PromotionManagementScreen', () => {
     });
   });
 });
+
+
+// ── PROMO-FIXED-AMOUNT-MINOR-UNIT-01 ────────────────────────────────────────
+// A fixed-amount promotion's `value_minor` is MONEY (crates/kasirmu-core/src/promotion.rs
+// gives FixedAmount no percentage validation; the engine caps it against the base at
+// promotion_engine.rs:152), but this screen rendered it with a HARDCODED 'IDR' and took
+// it — and the always-money minimum order — as raw minor units in a bare number input.
+// On a USD store a $5.00 promotion displayed as 'Rp 5,00', and an operator entering 5
+// meant $0.05. The percentage path is correct and keeps its whole-number rule.
+// Deterministic currency: the real provider reads the default over IPC on mount, which
+// lands mid-test and would race the fallback (measured: the form rendered 'Value (IDR)'
+// a few ticks after a 'USD' fallback was supplied). This screen asks the context for one
+// value, so the mock fixes exactly that value and nothing else.
+vi.mock('@/contexts/CurrencyContext', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    useOptionalCurrency: () => ({ currency: 'USD', setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
+  };
+});
+
+function renderScreenIn() {
+  return renderWithFluentSync(
+    <ToastProvider>
+      <PromotionManagementScreen />
+    </ToastProvider>,
+    promotionsFtl,
+    sharedFtl,
+  );
+}
+
+describe('PromotionManagementScreen — fixed-amount money in the store currency', () => {
+  beforeEach(() => {
+    mockListPromotions.mockReset();
+    mockCreatePromotion.mockReset();
+    mockUpdatePromotion.mockReset();
+    mockDeletePromotion.mockReset();
+  });
+
+  it('lists a fixed-amount discount in the store currency, not a hardcoded one', async () => {
+    mockListPromotions.mockResolvedValue([
+      makePromo({ promo_type: 'fixed_amount', value_minor: 500 }),
+    ]);
+    renderScreenIn();
+
+    await waitFor(() => expect(screen.getByText('Fixed Amount')).toBeTruthy());
+    // $5.00 in the store's own currency — never the rupiah symbol on a dollar store.
+    expect(screen.getByText(/\$\s*5[.,]00/)).toBeTruthy();
+    expect(screen.queryByText(/Rp/)).toBeNull();
+  });
+
+  it('names the unit of each money field in the form', async () => {
+    mockListPromotions.mockResolvedValue([]);
+    renderScreenIn();
+
+    await waitFor(() => expect(screen.getByText('No promotions yet.')).toBeTruthy());
+    const user = userEvent.setup();
+    await user.click(screen.getByText('Add Promotion'));
+
+    // The value field is a PERCENT until the type says otherwise, so it must not
+    // claim a currency; the minimum order is always money and must say which.
+    expect(await screen.findByLabelText('Value')).toBeTruthy();
+    expect(screen.getByLabelText('Min Order (USD)')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'fixed_amount' } });
+
+    // Now the value is an amount of money, and the label has to say so — this is the
+    // field that used to take a bare minor-unit count under the label "Value".
+    expect(await screen.findByLabelText('Value (USD)')).toBeTruthy();
+  });
+
+  it('takes a fixed-amount discount in human units and sends minor units', async () => {
+    mockListPromotions.mockResolvedValue([]);
+    mockCreatePromotion.mockResolvedValue({ id: 'new' });
+    renderScreenIn();
+
+    await waitFor(() => expect(screen.getByText('No promotions yet.')).toBeTruthy());
+    const user = userEvent.setup();
+    await user.click(screen.getByText('Add Promotion'));
+
+    await user.type(await screen.findByLabelText('Name'), 'Five off');
+    fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'fixed_amount' } });
+
+    const valueInput = (await screen.findByLabelText('Value (USD)')) as HTMLInputElement;
+    await user.clear(valueInput);
+    await user.type(valueInput, '7.50');
+    const minOrder = screen.getByLabelText('Min Order (USD)') as HTMLInputElement;
+    await user.clear(minOrder);
+    await user.type(minOrder, '25.50');
+
+    const save = screen.getByText('Save').closest('button')!;
+    expect(save).not.toBeDisabled();
+    await user.click(save);
+
+    await waitFor(() => expect(mockCreatePromotion).toHaveBeenCalled());
+    expect(mockCreatePromotion).toHaveBeenCalledWith(
+      'tok-1',
+      expect.objectContaining({ promo_type: 'fixed_amount', value_minor: 750, min_order_minor: 2550 }),
+    );
+  });
+});
+

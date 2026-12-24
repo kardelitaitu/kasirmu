@@ -7,6 +7,7 @@ import customersFtl from '@/locales/customers.ftl?raw';
 import KasbonSettlementModal from '@/features/customers/KasbonSettlementModal';
 import type { CustomerDto } from '@/api/customers';
 import type { Receivable } from '@/api/receivables';
+import { formatMoney } from '@/types/domain';
 import * as receivablesApi from '@/api/receivables';
 import * as hardwareApi from '@/api/hardware';
 
@@ -84,6 +85,51 @@ describe('KasbonSettlementModal', () => {
     expect(screen.getByText('SALE-1002')).toBeInTheDocument();
     expect(screen.getByText('partial')).toBeInTheDocument();
     expect(screen.getByText('open')).toBeInTheDocument();
+  });
+
+  // ── The "Total Owed" pill may not add currencies together ────────────────
+  //
+  // The header summed every open/partial balance and stamped the FIRST row's
+  // currency on the result: `receivables[0]?.amount.currency ?? 'IDR'`. A customer
+  // whose tab was opened in two currencies (a sale rung in USD beside the store's
+  // IDR ones, or an old tab left over from before a currency switch) saw one
+  // number that exists in no currency — the class `utils/moneyByCurrency` was
+  // written for, and the one the dashboard's category totals already avoid. The
+  // rows themselves were always per-currency correct; only the total was not.
+  it('reports the amount owed per currency instead of stamping one code on a mixed sum', async () => {
+    const usdTab: Receivable = {
+      ...dummy2,
+      id: 'rec-usd',
+      reference: 'SALE-USD',
+      amount: { minor_units: 5000, currency: 'USD' },
+      paid: { minor_units: 0, currency: 'USD' },
+      balance: { minor_units: 5000, currency: 'USD' },
+      dueDate: '2026-11-05',
+    };
+    vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue([usdTab, dummy1]);
+
+    const wrapped = withFluent(
+      <ToastProvider>
+        <KasbonSettlementModal
+          customer={dummyCustomer}
+          sessionToken="mock-token"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      customersFtl,
+    );
+    await renderInAct(wrapped);
+
+    const pill = document.querySelector('.kasbon-modal-total-val');
+    expect(pill, 'the total pill moved — re-point this test at it').not.toBeNull();
+    const text = pill?.textContent ?? '';
+
+    // Each currency's own balance, in its own units.
+    expect(text).toContain(formatMoney({ minor_units: 4_000_000, currency: 'IDR' }));
+    expect(text).toContain(formatMoney({ minor_units: 5_000, currency: 'USD' }));
+    // And NOT the sum of two currencies stamped with the first row's code.
+    expect(text).not.toContain(formatMoney({ minor_units: 4_005_000, currency: 'USD' }));
+    expect(text).not.toContain(formatMoney({ minor_units: 4_005_000, currency: 'IDR' }));
   });
 
   it('opens repayment drawer when Pay is clicked, and records payment on submit', async () => {

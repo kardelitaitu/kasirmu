@@ -330,9 +330,12 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         &["SALES_VIEW", "SETTINGS_EDIT", "SETTINGS_READ"],
     ),
     ("setup", 1, &["STAFF_MANAGE_ROLES"]),
+    // 6 -> 7: `get_shift_expected_cash_scoped` (SHIFT-EXPECTED-CASH-MISSING-TERMS-01)
+    // — the close screen's drawer expectation, gated on SHIFTS_CLOSE, which was
+    // already a key on this row. The count moved; the key set did not.
     (
         "shifts",
-        6,
+        7,
         &[
             "PAYMENTS_CASH",
             "SHIFTS_CLOSE",

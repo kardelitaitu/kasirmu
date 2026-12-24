@@ -87,15 +87,77 @@ pub(crate) fn run_user_get(store: &Store<'_>, id: &str) -> Result<()> {
 /// never verify — `verify_pin` treats unparseable hashes as a clean
 /// mismatch — silently locking the new user out. Fail closed at the CLI
 /// boundary instead.
+///
+/// CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01: the check must name the three
+/// real Argon2 identifiers (`argon2d`, `argon2i`, `argon2id`), not merely a
+/// prefix. `verify_pin` hands the parsed hash to the argon2 crate, whose
+/// `Algorithm` parser accepts exactly those three; a `$argon2x$…` hash used
+/// to pass the prefix match, store, and lock the user out permanently.
+///
+/// The same lockout class covers hashes that parse as PHC but that the
+/// verifier cannot compute: a hash segment-less string (`…$salt` with no
+/// `$<output>`), or a version/params tuple `argon2` refuses (`v=99`, a
+/// missing `m`/`t`/`p`). Run the verifier's own parsing over the candidate —
+/// `argon2::Params::try_from`, version ∈ {none, 16, 19}, salt + hash both
+/// present — so `user create` only stores what `verify_pin` can verify.
 pub(crate) fn validate_phc_pin_hash(pin_hash: &str) -> Result<()> {
     use argon2::password_hash::PasswordHash;
     let parsed = PasswordHash::new(pin_hash)
         .map_err(|e| anyhow::anyhow!("--pin-hash is not a valid PHC string: {e}"))?;
     let alg = parsed.algorithm.as_str();
-    if !alg.starts_with("argon2") {
-        anyhow::bail!("--pin-hash must be an argon2 hash (got algorithm '{alg}')");
+    if !matches!(alg, "argon2d" | "argon2i" | "argon2id") {
+        anyhow::bail!(
+            "--pin-hash must be an argon2 hash (got algorithm '{alg}'; expected argon2d, argon2i or argon2id)"
+        );
     }
+    if parsed.salt.is_none() || parsed.hash.is_none() {
+        anyhow::bail!(
+            "--pin-hash must carry both a salt and a hash output (this PHC string has no {} segment)",
+            if parsed.salt.is_none() {
+                "salt"
+            } else {
+                "hash output"
+            }
+        );
+    }
+    if let Some(version) = parsed.version
+        && !matches!(version, 0x10 | 0x13)
+    {
+        anyhow::bail!(
+            "--pin-hash has unsupported argon2 version {version} (expected v=16 or v=19)"
+        );
+    }
+    argon2::Params::try_from(&parsed).map_err(|e| {
+        anyhow::anyhow!("--pin-hash carries argon2 params this build cannot verify: {e}")
+    })?;
     Ok(())
+}
+
+/// CLI-USER-CREATE-UNSEEDED-ROLES-01: on a migrated-but-never-seeded store
+/// (the state `kasir migrate --db <path>` leaves) the `roles` table is empty,
+/// so `create_user` refuses every role id with `role '<id>' does not exist`.
+/// That message hides the real cause and the remedy, unlike `kasir import`
+/// which names `kasir init-db --db <path>` in the same state. When the role
+/// table is completely empty and the missing role is the reason creation
+/// failed, name the seeding remedy instead; a store that has roles but not
+/// the requested one (a typo or a wrong id) keeps the plain refusal.
+fn explain_empty_roles_store(store: &Store<'_>, role_id: &str) -> Option<anyhow::Error> {
+    let role_count: i64 = store
+        .conn()
+        .query_row("SELECT COUNT(*) FROM roles", [], |row| row.get(0))
+        .ok()?;
+    if role_count != 0 {
+        return None;
+    }
+    let path = store
+        .conn()
+        .path()
+        .filter(|p| !p.is_empty())
+        .unwrap_or("<unknown path>")
+        .to_string();
+    Some(anyhow::anyhow!(
+        "Validation error: role '{role_id}' does not exist — this store has the migrated schema but its roles table is empty (the built-in role presets were never seeded). Seed them by running `kasir init-db --db {path}` on a fresh store (it applies the migrations and seeds the presets), or open the store once in the app so its first-run provisioning runs, then retry. Nothing was created."
+    ))
 }
 
 /// Create a user.
@@ -114,7 +176,14 @@ pub(crate) fn run_user_create(
     let u = store
         .create_user(username, pin_hash, display_name, role_id)
         .map_err(|e| match &e {
-            CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
+            CoreError::Validation { message, .. } => {
+                if *message == format!("role '{role_id}' does not exist")
+                    && let Some(refusal) = explain_empty_roles_store(store, role_id)
+                {
+                    return refusal;
+                }
+                anyhow::anyhow!("Validation error: {message}")
+            }
             CoreError::Conflict { entity, field } => {
                 anyhow::anyhow!("Conflict: {entity} already exists ({field})")
             }

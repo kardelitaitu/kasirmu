@@ -37,3 +37,5 @@ kiosk-auto-reset = Kembali ke menu awal dalam { $seconds }d
 kiosk-done = Selesai
 kiosk-customizing = Kustomisasi
 kiosk-checkout-error = Gagal memproses pesanan
+kiosk-total-before-tax = Total (sebelum pajak)
+kiosk-payable-unavailable = Jumlah pesanan ini belum tersedia. Mohon hubungi petugas.

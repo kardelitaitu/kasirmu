@@ -73,6 +73,7 @@ import {
   normalizeIntensities,
   pctOfPeak,
   periodDelta,
+  periodDeltaByCurrency,
   previousRange,
   rangeForGranularity,
   seriesDelta,
@@ -1043,5 +1044,42 @@ describe('loaders — raw rows mapped to card shapes', () => {
     expect(occ.rate).toBe(0);
     // The hourly activity query is independent of the floor plan snapshot
     expect(occ.peak_hour).toBe(19);
+  });
+});
+
+describe('periodDeltaByCurrency', () => {
+  // The rule the four cards now share (round 224): a period-over-period
+  // percentage is only a number when BOTH operands are money in one and the
+  // same currency. The first three cases are defects that shipped — the first
+  // two in `PaymentsCard`/`RevenueCard`, the third in `TopItemsCard`, which had
+  // no guard at all.
+  it('withholds the delta when the current window mixes currencies', () => {
+    expect(
+      periodDeltaByCurrency([{ currency: 'USD' }, { currency: 'IDR' }], [{ currency: 'USD' }], 300, 100),
+    ).toBeNull();
+  });
+
+  it('withholds the delta when the baseline mixes currencies', () => {
+    expect(
+      periodDeltaByCurrency([{ currency: 'USD' }], [{ currency: 'USD' }, { currency: 'IDR' }], 300, 400),
+    ).toBeNull();
+  });
+
+  it('withholds the delta when each side is single but they differ', () => {
+    expect(periodDeltaByCurrency([{ currency: 'USD' }], [{ currency: 'IDR' }], 300, 100)).toBeNull();
+  });
+
+  it('compares two single-currency totals of the same currency', () => {
+    expect(periodDeltaByCurrency([{ currency: 'USD' }], [{ currency: 'USD' }], 100, 50)).toBe(100);
+  });
+
+  it('keeps the pre-REP-06 behaviour for legacy rows with no currency', () => {
+    // A missing code counts as one code, the empty string, on both sides:
+    // these are workspace aggregates that predate REP-06 and still compare.
+    expect(periodDeltaByCurrency([{}], [{}], 100, 50)).toBe(100);
+  });
+
+  it('does not compare a legacy aggregate against a named currency', () => {
+    expect(periodDeltaByCurrency([{}], [{ currency: 'IDR' }], 100, 50)).toBeNull();
   });
 });

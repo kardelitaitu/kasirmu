@@ -878,6 +878,44 @@ fn run_user_create_and_list() {
     assert!(users.iter().any(|u| u.username == "jdoe"));
 }
 
+/// CLI-USER-CREATE-UNSEEDED-ROLES-01: a migrated-only store (what `kasir
+/// migrate` leaves) has an empty `roles` table, so `user create` used to die
+/// with the bare `Validation error: role 'role-staff' does not exist` and no
+/// remedy. It must name the seeding remedy, and a store that DOES have roles
+/// must keep the plain refusal for a wrong id.
+#[test]
+fn user_create_on_an_unseeded_store_names_the_init_db_remedy() {
+    let conn = setup_in_memory_db();
+    let roles: i64 = conn
+        .query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(roles, 0, "precondition: migrated-only store");
+    let store = make_store(&conn);
+    let hash = kasirmu_core::auth::hash_pin("4321").unwrap();
+
+    let err = run_user_create(&store, "bob", &hash, "Bob", "role-staff")
+        .expect_err("an unseeded store cannot assign a role");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("init-db") && rendered.contains("roles table is empty"),
+        "the refusal must name the remedy and the cause: {rendered}"
+    );
+
+    // Once the presets exist, an unknown id gets the plain refusal (no remedy
+    // prose about an empty table, which would be false).
+    store.seed_default_roles().unwrap();
+    let err = run_user_create(&store, "bob", &hash, "Bob", "role-nope")
+        .expect_err("an unknown role id is still refused");
+    let rendered = format!("{err:#}");
+    assert!(rendered.contains("role 'role-nope' does not exist"));
+    assert!(
+        !rendered.contains("roles table is empty"),
+        "a seeded store must not report an empty roles table: {rendered}"
+    );
+    // And a real preset now works.
+    run_user_create(&store, "bob", &hash, "Bob", "role-staff").unwrap();
+}
+
 // ── Sale status helper logic ──────────────────────────────────────
 
 #[test]
@@ -1186,6 +1224,65 @@ fn cli3_phc_validation_rejects_non_argon2_algorithm() {
     let err = validate_phc_pin_hash("$pbkdf2-sha256$v=19$abc$def").unwrap_err();
     // Either the PHC parse or the algorithm check rejects it; both name --pin-hash.
     assert!(err.to_string().contains("--pin-hash"));
+}
+
+/// CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01: a `$argon2x$…` hash passed the old
+/// prefix check, was stored by `user create`, and could never verify — the
+/// argon2 crate accepts only argon2d/argon2i/argon2id. Each real identifier
+/// still passes; made-up argon2-prefixed names are refused.
+#[test]
+fn cli3_phc_validation_rejects_unknown_argon2_prefixed_algorithm() {
+    let real = kasirmu_core::auth::hash_pin("1234").unwrap();
+    for bogus in ["argon2x", "argon2id2", "argon2"] {
+        let candidate = real.replacen("argon2id", bogus, 1);
+        let err = validate_phc_pin_hash(&candidate).unwrap_err();
+        assert!(
+            err.to_string().contains("--pin-hash"),
+            "bogus algorithm '{bogus}' must fail naming --pin-hash: {err}"
+        );
+    }
+    for valid in ["argon2d", "argon2i", "argon2id"] {
+        let candidate = real.replacen("argon2id", valid, 1);
+        validate_phc_pin_hash(&candidate)
+            .unwrap_or_else(|e| panic!("'{valid}' is a real argon2 identifier: {e}"));
+    }
+}
+
+/// CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01: every remaining PHC shape that a
+/// verifier rejects must be refused at creation, because `verify_pin` treats
+/// an unverifiable hash as a clean mismatch (a permanent lockout). Shapes
+/// measured against the CLI: a salt-only string, an unknown version, and
+/// argon2 parameters the verifier refuses.
+#[test]
+fn cli3_phc_validation_rejects_shapes_the_verifier_cannot_verify() {
+    let real = kasirmu_core::auth::hash_pin("1234").unwrap();
+    let salt_only = format!(
+        "{}$",
+        real.rsplit_once('$')
+            .map(|(head, _)| head)
+            .expect("a real hash has a salt separator")
+    );
+    let cases = [
+        salt_only.trim_end_matches('$').to_string(),
+        real.replacen("$v=19$", "$v=99$", 1),
+        real.replacen(",t=2,p=1", ",t=2,p=99999999", 1),
+    ];
+    for candidate in &cases {
+        let err = validate_phc_pin_hash(candidate)
+            .expect_err(&format!("'{candidate}' must be refused at creation"));
+        assert!(
+            err.to_string().contains("--pin-hash"),
+            "the refusal must name --pin-hash: {err}"
+        );
+    }
+    // A missing version defaults to v=19 at verify time and a missing `m`
+    // falls back to ParamsBuilder's default, so both still verify.
+    for ok in [
+        real.replacen("$v=19$", "$", 1),
+        real.replacen("$m=19456,", "$", 1),
+    ] {
+        validate_phc_pin_hash(&ok).unwrap_or_else(|e| panic!("'{ok}' still verifies: {e}"));
+    }
 }
 
 // ── CLI-4: restore removes WAL sidecars before copy ───────────────

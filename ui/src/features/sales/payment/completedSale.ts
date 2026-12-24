@@ -93,6 +93,43 @@ export function formatReceiptLineNote(
 }
 
 /**
+ * The amount a receipt may print as DISCOUNT, recovered from figures the receipt
+ * already prints: subtotal + tax + tip + service charge - total.
+ *
+ * RECEIPT-DISCOUNT-ROW-ABSENT-01: `Sale.subtotal` is the sum of line totals
+ * BEFORE any discount (foundation/src/sales.rs:121-123) while `Sale.total` is the
+ * grand total after it, so a discounted sale printed SUBTOTAL 100 000 directly
+ * above TOTAL 90 000 with nothing between them. Subtraction rather than a second
+ * rounding of `discount_percent` is deliberate: CART-DISCOUNT-ROW-DOES-NOT-RECONCILE-01
+ * (round 59) measured the two independent roundings disagreeing by one minor unit
+ * on 97 of 99 percentages.
+ *
+ * Tip and service charge are subtracted because `Sale.total` includes them
+ * (foundation/src/sales.rs:150-157) while SUBTOTAL does not; without that a tip
+ * would print as a discount (the conflation PROMO-DISCOUNTS-TIP-AND-SERVICE-01
+ * fixed server-side). Statutory rounding is applied at print time, never stored in
+ * the total, so it cannot leak in here.
+ *
+ * Returns 0 when there is no read-back, when nothing was taken off, or when the
+ * difference cannot be a discount (a surcharge above the total, or a difference
+ * larger than the subtotal itself). Every caller treats 0 as "print no row".
+ */
+export function readBackDiscountMinor(
+  detail: Pick<SaleDetail, 'subtotal' | 'taxTotal' | 'tipMinor' | 'serviceChargeMinor'> | null | undefined,
+  totalMinor: number,
+): number {
+  if (!detail || detail.subtotal == null) return 0;
+  const subtotalMinor = detail.subtotal.minor_units;
+  const difference =
+    subtotalMinor
+    + (detail.taxTotal?.minor_units ?? 0)
+    + (detail.tipMinor ?? 0)
+    + (detail.serviceChargeMinor ?? 0)
+    - totalMinor;
+  return difference > 0 && difference <= subtotalMinor ? difference : 0;
+}
+
+/**
  * Build the receipt preview for a just-completed sale from the ADR #7 read-back.
  *
  * Field-for-field what both call sites did. Two places worth a second look:
@@ -196,6 +233,23 @@ export function buildCompletedSaleReceipt({
     outstandingBalance != null || payments.some((p) => p.method.toLowerCase() === 'pay_later');
   const balanceDueMinor = isCreditSale ? 0 : Math.max(0, receiptTotalMinor - tenderedMinor);
 
+  // RECEIPT-DISCOUNT-ROW-ABSENT-01. A discounted sale printed SUBTOTAL and TOTAL with
+  // nothing between them, so the customer's paper (and the preview the cashier checks
+  // against it) did not add up: 100 000 - 10 000 percent discount = TOTAL 90 000 with
+  // the 10 000 unexplained. The discount is recovered by SUBTRACTION from the numbers
+  // the receipt already prints, never by a second rounding of `discountPercent` — the
+  // same rule CART-DISCOUNT-ROW-DOES-NOT-RECONCILE-01 (round 59) fixed in the cart
+  // footer, and the reason a percent-derived amount would drift by a cent on a
+  // subtotal the percentage does not divide evenly.
+  //
+  // tipMinor/serviceChargeMinor are subtracted because `sale.total` includes them
+  // (foundation/src/sales.rs:150-157) while SUBTOTAL does not; without that the
+  // difference would be a tip shown as a discount (PROMO-DISCOUNTS-TIP-AND-SERVICE-01
+  // saw the same conflation server-side). Statutory rounding is NOT part of the stored
+  // total — it is applied at print time from `statutoryRounding` — so it cannot leak in
+  // here.
+  const printedDiscountMinor = readBackDiscountMinor(completedSale, receiptTotalMinor);
+
   return {
     date: new Date().toLocaleDateString('en-US', {
       year: 'numeric', month: 'short', day: 'numeric',
@@ -253,6 +307,19 @@ export function buildCompletedSaleReceipt({
     ...(completedSale && completedSale.taxTotal && completedSale.taxTotal.minor_units > 0
       ? { tax: { minorUnits: completedSale.taxTotal.minor_units, currency: cartCurrency } }
       : {}),
+    ...(printedDiscountMinor > 0
+      ? { discount: { minorUnits: printedDiscountMinor, currency: cartCurrency } }
+      : {}),
+    // RECEIPT-TIP-SERVICE-ROW-ABSENT-01: both are stored fields of the sale
+    // (`tip_minor` / `service_charge_minor`), so they print as read — no
+    // arithmetic, and they must not be folded into the discount above (that is
+    // the conflation PROMO-DISCOUNTS-TIP-AND-SERVICE-01 fixed server-side).
+    ...((completedSale?.tipMinor ?? 0) > 0
+      ? { tip: { minorUnits: completedSale!.tipMinor!, currency: cartCurrency } }
+      : {}),
+    ...((completedSale?.serviceChargeMinor ?? 0) > 0
+      ? { serviceCharge: { minorUnits: completedSale!.serviceChargeMinor!, currency: cartCurrency } }
+      : {}),
     total: { minorUnits: saleTotal?.minor_units ?? fallbackTotalMinor, currency: cartCurrency },
     // PRINTED-CASH-TENDER-UNDERSTATED-01 (round 100): a caller passes the amount
     // APPLIED to the sale, and the renderer prints `CASH <amount>` directly above
@@ -288,7 +355,19 @@ export interface PreCheckoutBillReceiptInput {
   cartLines: CartLine[];
   cartCurrency: string;
   subtotal: Money;
+  /**
+   * The amount the BILL will collect: after the discount, after the service
+   * charge and the tip, and (in the exclusive tax model) after the tax. The rows
+   * below exist so this number can be reached by reading, not trusting
+   * (BILL-DISCOUNT-SERVICE-ROW-ABSENT-01).
+   */
   total: Money;
+  /** Amount taken off between `subtotal` and `total`; omitted = no row. */
+  discount?: Money | null | undefined;
+  /** Service charge added between `subtotal` and `total`; omitted = no row. */
+  serviceCharge?: Money | null | undefined;
+  /** Tip added between `subtotal` and `total`; omitted = no row. */
+  tip?: Money | null | undefined;
   taxAmount?: Money | null | undefined;
   tableNumber?: string | undefined;
   customerName?: string | undefined;
@@ -305,6 +384,9 @@ export function buildPreCheckoutBillReceipt({
   cartCurrency,
   subtotal,
   total,
+  discount: discountProp,
+  serviceCharge: serviceChargeProp,
+  tip: tipProp,
   taxAmount,
   tableNumber,
   customerName,
@@ -346,8 +428,22 @@ export function buildPreCheckoutBillReceipt({
       };
     }),
     subtotal: { minorUnits: subtotal.minor_units, currency: cartCurrency },
+    ...((discountProp?.minor_units ?? 0) > 0
+      ? { discount: { minorUnits: discountProp!.minor_units, currency: cartCurrency } }
+      : {}),
     ...(taxAmount && taxAmount.minor_units > 0
       ? { tax: { minorUnits: taxAmount.minor_units, currency: cartCurrency } }
+      : {}),
+    // BILL-DISCOUNT-SERVICE-ROW-ABSENT-01: the cart's `total` already contains the
+    // service charge and the tip (`usePosState` adds both to the discounted
+    // subtotal), so a bill that printed neither read SUBTOTAL 100 000 above
+    // TOTAL 110 000 with the 10 % unexplained. Printed from the caller's stored
+    // amounts, never re-derived from the percentages (round 59).
+    ...((serviceChargeProp?.minor_units ?? 0) > 0
+      ? { serviceCharge: { minorUnits: serviceChargeProp!.minor_units, currency: cartCurrency } }
+      : {}),
+    ...((tipProp?.minor_units ?? 0) > 0
+      ? { tip: { minorUnits: tipProp!.minor_units, currency: cartCurrency } }
       : {}),
     total: { minorUnits: total.minor_units, currency: cartCurrency },
     payments: [],

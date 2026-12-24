@@ -4,12 +4,18 @@ import { Localized, useLocalization } from '@fluent/react';
 import { useToast } from '@/components/Toast';
 import { listProductsScoped, listCategoriesScoped } from '@/api/products';
 import type { ProductDto, CategoryDto } from '@/api/products';
-import { startSaleScoped, addLineScoped, completeSaleScoped, type AddLineArgs } from '@/api/sales';
+import {
+  startSaleScoped,
+  addLineScoped,
+  completeSaleScoped,
+  previewPromotedTotalFromLinesScoped,
+  type AddLineArgs,
+} from '@/api/sales';
 import { listTablesScoped, createTableScoped, assignTableOrderScoped } from '@/api/tables';
 import { createKdsOrderFromSaleScoped } from '@/api/kds';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useCurrency } from '@/contexts/CurrencyContext';
-import { formatMoney, getProductModifierGroups, type Product } from '@/types/domain';
+import { formatMoney, getProductModifierGroups, type Money, type Product } from '@/types/domain';
 import ItemModifierModal, { type ModifierSelection } from '@/features/sales/components/ItemModifierModal';
 import QrisQrDisplay from '@/components/QrisQrDisplay';
 import './KioskScreen.css';
@@ -40,6 +46,38 @@ interface OrderSuccessData {
   method: 'counter' | 'qris';
 }
 
+/**
+ * The kiosk's money total.
+ *
+ * The two halves are deliberately separate labels: when `payable` is set the
+ * backend has priced the cart and the figure includes whatever tax and charges
+ * checkout will apply, so it may say "Total". When it is null the screen only
+ * knows its own line sum, which is NOT the payable, so it must not claim the
+ * word "Total" for it (KIOSK-PRE-TAX-TOTAL-01).
+ */
+function PayableTotal({
+  payable,
+  fallback,
+  className,
+}: {
+  payable: Money | null;
+  fallback: Money;
+  className: string;
+}) {
+  return (
+    <div className={className}>
+      <span>
+        {payable ? (
+          <Localized id="kiosk-total">Total</Localized>
+        ) : (
+          <Localized id="kiosk-total-before-tax">Total (before tax)</Localized>
+        )}
+      </span>
+      <span>{formatMoney(payable ?? fallback)}</span>
+    </div>
+  );
+}
+
 /** Self-service kiosk screen — customer-facing product browsing, item modifier customization, cart management, and real checkout / KDS dispatch with idle timeout reset. */
 export default function KioskScreen() {
   const { l10n } = useLocalization();
@@ -61,6 +99,19 @@ export default function KioskScreen() {
   const [orderSuccess, setOrderSuccess] = useState<OrderSuccessData | null>(null);
   const [countdown, setCountdown] = useState(10);
   const [processingOrder, setProcessingOrder] = useState(false);
+  //
+  // KIOSK-PRE-TAX-TOTAL-01: the kiosk used to name its own cart sum as the
+  // "Total" and hand that same number to the QRIS prompt. The sale is priced by
+  // the backend, which adds the store's tax (complete_sale_scoped ->
+  // compute_sale_tax_for_location in crates/kasirmu-bridge/src/pos/checkout.rs:667),
+  // so on a taxed store the screen promised one figure and the sale recorded
+  // another — and the QRIS prompt asked the customer to transfer the short one
+  // (its notification matcher compares the bank amount to that same number).
+  // The payable is therefore PRICED, not summed: the lines-based preview returns
+  // exactly the total checkout will charge. Null means "not priced": the screen
+  // then says the figure excludes tax and refuses to open a QRIS amount it
+  // cannot verify, rather than printing a confident wrong number.
+  const [payable, setPayable] = useState<Money | null>(null);
   const idleTimer = useRef<ReturnType<typeof setTimeout>>();
   //
   // KIOSK-IDLE-01: the idle timeout is the only thing that discards an order, and
@@ -142,6 +193,36 @@ export default function KioskScreen() {
     }, 1000);
     return () => clearInterval(interval);
   }, [orderSuccess, endSession]);
+
+  // Price the cart the way checkout will. Cart mutations are one tap each, so a
+  // re-price per change is affordable; a stale response is dropped by the
+  // cancellation flag rather than by comparing carts.
+  useEffect(() => {
+    if (!sessionToken || cart.length === 0) {
+      setPayable(null);
+      return;
+    }
+    let cancelled = false;
+    previewPromotedTotalFromLinesScoped(sessionToken, {
+      lines: cart.map((c) => ({
+        sku: c.product.sku,
+        qty: c.qty,
+        unitPriceMinor: c.product.price.minor_units,
+        unitPriceCurrency: c.product.price.currency,
+      })),
+      discountPercent: 0,
+      promotionIds: [],
+    })
+      .then((preview) => {
+        if (!cancelled) setPayable({ minor_units: preview.totalMinor, currency });
+      })
+      .catch(() => {
+        if (!cancelled) setPayable(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cart, sessionToken, currency]);
 
   const filtered = activeCategory
     ? products.filter((p) => p.category === activeCategory)
@@ -404,10 +485,11 @@ export default function KioskScreen() {
             </div>
           ))}
         </div>
-        <div className="kiosk-checkout-total">
-          <span><Localized id="kiosk-total">Total</Localized></span>
-          <span>{formatMoney({ minor_units: totalMinor, currency })}</span>
-        </div>
+        <PayableTotal
+          className="kiosk-checkout-total"
+          payable={payable}
+          fallback={{ minor_units: totalMinor, currency }}
+        />
         <div className="kiosk-checkout-actions">
           <button
             type="button"
@@ -422,7 +504,22 @@ export default function KioskScreen() {
             type="button"
             className="kiosk-checkout-qris"
             disabled={processingOrder}
-            onClick={() => setShowQrisModal(true)}
+            onClick={() => {
+              // A QRIS prompt moves real money and its reference is what the
+              // bank-notification matcher compares against
+              // (ui/src/components/QrisQrDisplay.tsx:109). Without a priced
+              // payable the screen would ask for the un-taxed line sum, so it
+              // says why instead (KIOSK-PRE-TAX-TOTAL-01).
+              if (!payable) {
+                addToast({
+                  message: requiredLocalized(l10n, 'kiosk-payable-unavailable'),
+                  type: 'warning',
+                });
+                return;
+              }
+              setShowQrisModal(true);
+              resetIdle();
+            }}
             aria-label={requiredLocalized(l10n, 'kiosk-pay-qris')}
           >
             <Localized id="kiosk-pay-qris">Pay with QRIS</Localized>
@@ -438,11 +535,11 @@ export default function KioskScreen() {
           </button>
         </div>
 
-        {showQrisModal && (
+        {showQrisModal && payable && (
           <QrisQrDisplay
             isOpen={showQrisModal}
-            amount={totalMinor}
-            currency={currency}
+            amount={payable.minor_units}
+            currency={payable.currency}
             reference={`KIOSK-${Date.now().toString(36).toUpperCase()}`}
             onClose={() => setShowQrisModal(false)}
             onPaymentConfirmed={() => {
@@ -578,10 +675,11 @@ export default function KioskScreen() {
               </div>
             ))}
           </div>
-          <div className="kiosk-cart-total">
-            <span><Localized id="kiosk-total">Total</Localized></span>
-            <span>{formatMoney({ minor_units: totalMinor, currency })}</span>
-          </div>
+          <PayableTotal
+            className="kiosk-cart-total"
+            payable={payable}
+            fallback={{ minor_units: totalMinor, currency }}
+          />
           <button type="button" className="kiosk-checkout-btn" onClick={() => setCheckout(true)} aria-label={l10n.getString('kiosk-checkout')}>
             <Localized id="kiosk-checkout">Checkout</Localized>
           </button>

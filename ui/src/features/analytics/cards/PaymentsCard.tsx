@@ -6,7 +6,7 @@
 
 import { useMemo } from 'react';
 import { useLocalization } from '@fluent/react';
-import { periodDelta, type AnalyticsQuery, type PaymentMethodRow } from '../analytics-data';
+import { periodDeltaByCurrency, type AnalyticsQuery, type PaymentMethodRow } from '../analytics-data';
 import { exportPaymentsCsv } from '../utils/analyticsCardCsv';
 import { PaymentMixChart, type PaymentSeg } from '../charts/PaymentMixChart';
 import { PALETTE } from '../charts/chartTheme';
@@ -57,11 +57,24 @@ export function PaymentsCard({ q, title, expanded, compare }: { q: AnalyticsQuer
   const multiCurrency = groups.length > 1;
   const primary = groups.reduce<PaymentCurrencyGroup | null>((best, g) => (!best || g.total > best.total ? g : best), null);
   const totalLabel = multiCurrency ? joinPerCurrency(groups.map((g) => ({ currency: g.currency, total_minor: g.total })), fmtIn) : null;
-  const prevTotal = prevRows ? prevRows.reduce((s, r) => s + r.total_minor, 0) : 0;
+  // REP-06, the baseline side: the currency guard used to look only at the
+  // CURRENT period's groups, so a single-currency current window compared
+  // against a rupiah-plus-dollar baseline divided dollar minor units by a sum
+  // of two denominations. The rule now lives in `periodDeltaByCurrency`, which
+  // demands one currency on BOTH sides (round 224 consolidated three copies).
+  const prevTotal = prevRows ? prevRows.reduce((sum, r) => sum + r.total_minor, 0) : null;
   const topPct = primary && primary.pcts.length ? Math.max(...primary.pcts) : 0;
   const topSeg = primary?.segs[primary.pcts.indexOf(topPct)];
   // A period-over-period percentage between denominations is not a number.
-  const delta = compare && !multiCurrency && primary ? periodDelta(primary.total, prevTotal) : null;
+  const delta =
+    compare && !multiCurrency && primary && prevRows && prevTotal !== null
+      ? periodDeltaByCurrency(
+          rows?.filter((r) => r.currency === primary.currency) ?? [],
+          prevRows,
+          primary.total,
+          prevTotal,
+        )
+      : null;
   if (error) return <CardError error={error} />;
   if (!rows) return <CardLoading />;
   if (rows.length === 0) return <CardEmpty message={l10n.getString('analytics-empty-generic')} />;

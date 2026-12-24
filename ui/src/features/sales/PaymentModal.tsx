@@ -127,6 +127,9 @@ export default function PaymentModal({
   tenderPresets,
   tipMinor = 0,
   serviceChargeMinor = 0,
+  tipPercent = 0,
+  serviceChargeEnabled = false,
+  serviceChargePercent = 0,
   promotionIds,
   taxEstimated,
   deductionLocationId,
@@ -636,6 +639,31 @@ retryCurrencyLoad,
     method,
     splits,
   });
+
+  // MONEY-25: `rateUnknown` is only ONE of the two ways a charge currency can arrive
+  // unconverted. A pair with no rate at all (no CUR-04 row, nothing in the in-memory
+  // list) leaves `effectiveRateInfo` null while `rateUnknown` stays FALSE — and
+  // `convertToChargeCurrency` then returns the base integer unchanged while
+  // `cartCurrency` has already switched. The operator reads "USD" over an IDR total
+  // (1,500,000 becomes "USD 1,500,000.00") and the settle gate only asked about a
+  // FAILED read, so it armed. `tenderSnapshot` keys on `effectiveRateInfo` too, so the
+  // sale would carry the charge currency with no base figures. One flag, both cases.
+  const chargeRateMissing = cartCurrency !== total.currency && !effectiveRateInfo;
+
+  // MONEY-24: the CASH TENDER PANEL is a currency-literal widget — it turns money
+  // into the decimal text a cashier could retype, so its exponent must be the
+  // exponent of the field it writes into. `tendered` is parsed at `cartCurrency`
+  // (useTenderMath), while `total` is the BASE-currency Money. Handing `total` to
+  // the panel meant a base-IDR / charge-USD sale showed Rp notes and wrote "162500"
+  // into a USD field: parsed as $162,500.00, and `tenderedMinor` (persisted on
+  // complete at :1640) was 200,000x the cash collected. The panel now gets the
+  // payable in the charge currency, and no preset list (presets are denominated in
+  // the base currency, so they cannot be reused across currencies — the panel falls
+  // back to `defaultTenderPresets(cartCurrency)`).
+  const tenderPayable = useMemo<Money>(
+    () => ({ minor_units: effectiveTotalInCartCurrency, currency: cartCurrency }),
+    [effectiveTotalInCartCurrency, cartCurrency],
+  );
 
   // TWO values, because the two consumers below need different things and a single
   // variable cannot be both.
@@ -1411,6 +1439,9 @@ retryCurrencyLoad,
     // the charge currency’s label. Refuse here instead: the operator retries or picks
     // the store’s own currency.
     if (rateUnknown) return false;
+    // MONEY-25: no rate at all is the same refusal as a failed read — the numbers
+    // below are the base integers wearing the charge currency's label.
+    if (chargeRateMissing) return false;
     if (splitMode) return splitComplete;
     if (method === 'other' && !otherLabel.trim()) return false;
     if (method === 'open_bill') {
@@ -1474,7 +1505,7 @@ retryCurrencyLoad,
     // bill on a table number. THIRD occurrence of this exact trap in this area
     // (see PosScreen's release guard and PaymentModal's claim guard), which is why
     // the class sweep asserts the rule positively rather than trusting each site.
-  }, [rateUnknown, splitMode, splitComplete, method, otherLabel, sufficient, customerName, tableNumber, orderType, qrReference, creditOffered, creditSettings, total.minor_units, edcTerminalFailed, cashOffered, cardOffered, isRestaurantPos, payLaterOffered, selectedCustomer, giftCardApplied, effectiveTotalInCartCurrency]);
+  }, [rateUnknown, chargeRateMissing, splitMode, splitComplete, method, otherLabel, sufficient, customerName, tableNumber, orderType, qrReference, creditOffered, creditSettings, total.minor_units, edcTerminalFailed, cashOffered, cardOffered, isRestaurantPos, payLaterOffered, selectedCustomer, giftCardApplied, effectiveTotalInCartCurrency]);
 
   /**
    * Print one kitchen chit per KDS order, when the merchant asked for it (F20).
@@ -1522,6 +1553,16 @@ retryCurrencyLoad,
           })),
           discountPercent,
           discountLabel,
+          // THE CHARGES THE TAB WAS TOTALLED WITH. `total_minor` below includes the
+          // tip and service charge (it is built from `total`), but the record a tab
+          // resumes from is `cart_data`'s PERCENTS: usePosHeldCarts.ts:512-517 only
+          // re-arms `tipPercent`/`serviceChargeEnabled`/`serviceChargePercent`, and
+          // recomputes the amounts from them. Writing the amounts here would have
+          // looked right and replayed nothing. Same three keys, same conditional
+          // shape, as PosScreen's own hold payload (PosScreen.tsx:1531-1536).
+          ...(tipPercent > 0 ? { tipPercent } : {}),
+          serviceChargeEnabled,
+          ...(serviceChargePercent > 0 ? { serviceChargePercent } : {}),
           ...(trimmedTable ? { tableNumber: trimmedTable } : {}),
           ...(trimmedName ? { customerName: trimmedName } : {}),
           orderType,
@@ -1975,7 +2016,7 @@ retryCurrencyLoad,
     } finally {
       setProcessing(false);
     }
-  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary?.outstandingTotal.minor_units, giftCardApplied, cartTaxExclusive]);
+  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary?.outstandingTotal.minor_units, giftCardApplied, cartTaxExclusive, tipPercent, serviceChargeEnabled, serviceChargePercent]);
 
   useEffect(() => {
     if (!done || receiptArgs) return;
@@ -2550,7 +2591,7 @@ retryCurrencyLoad,
                 )}
 
                 {selectedCurrency !== total.currency && rateUnknown && (
-                  <div className="payment-rate-unknown" role="alert">
+                  <div className="payment-rate-unknown" data-rate-missing="failed" role="alert">
                     <Localized id="payment-rate-unknown">
                       <span className="payment-rate-unknown-text">
                         Could not load the exchange rate for this pair.
@@ -2566,6 +2607,16 @@ retryCurrencyLoad,
                         <span>Retry</span>
                       </Localized>
                     </button>
+                    </Localized>
+                  </div>
+                )}
+
+                {selectedCurrency !== total.currency && !effectiveRateInfo && !rateUnknown && (
+                  <div className="payment-rate-unknown" data-rate-missing="absent" role="alert">
+                    <Localized id="payment-rate-unavailable">
+                      <span className="payment-rate-unknown-text">
+                        No exchange rate is available for this currency pair.
+                      </span>
                     </Localized>
                   </div>
                 )}
@@ -2897,8 +2948,8 @@ retryCurrencyLoad,
                   <CashTenderPanel
                     tendered={tendered}
                     onTenderedChange={setTendered}
-                    total={total}
-                    tenderPresets={tenderPresets}
+                    total={tenderPayable}
+                    tenderPresets={cartCurrency === total.currency ? tenderPresets : undefined}
                     sufficient={sufficient}
                     change={change}
                     tenderedUnparseable={tenderedUnparseable}

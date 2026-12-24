@@ -79,6 +79,19 @@ impl Store<'_> {
                             })
                         },
                     )?;
+                    // A key is per-sale: reusing one on a DIFFERENT sale used to
+                    // return the other sale's row as this sale's payment, so the
+                    // caller was told sale B was paid with sale A's amount (and the
+                    // row it got back names sale A). Fail closed instead.
+                    if existing_payment.sale_id != sale_id {
+                        return Err(CoreError::Validation {
+                            field: "idempotency_key",
+                            message: format!(
+                                "idempotency key `{key}` already belongs to a payment on sale `{}`, not `{sale_id}`",
+                                existing_payment.sale_id
+                            ),
+                        });
+                    }
                     payments.push(existing_payment);
                     continue;
                 }

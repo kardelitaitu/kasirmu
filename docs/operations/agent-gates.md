@@ -27,6 +27,7 @@ which is why they are separate -- but the entry point should not require reading
 | You are about to build a new measurement | The unrequested-command report already exists |
 | `npm run build` is red but `tsc` and `vitest` are green | The bundle build cannot run in this sandbox |
 | You want to know if a test file is being skipped | `vitest list` vs the files on disk |
+| A `check.sh` step fails on a file you did not touch | A red suite in a shared checkout: check ownership before you believe it |
 
 > If your situation is not in this table, the answer is probably "run `scripts/check.sh` and read
 > its output" -- the gates it runs are declared in `scripts/gates.json` and several already report
@@ -154,6 +155,28 @@ Do not edit another session's in-flight file to turn a suite green: it is a movi
 would sweep their half-finished work. Report it instead, and verify your own change directly — the
 smallest command that covers it (`npm run test -- <file>`) is stronger evidence than a whole-suite run
 you cannot attribute.
+
+**The full matrix is the same problem at step scale.** `scripts/check.sh` numbers its steps and accepts
+`CHECK_FROM=<N>` to skip everything before N without paying for it, so a foreign red at step 10 does not
+force you to re-run steps 1-9. Measured 2026-12-24: four consecutive attempts died at steps 10/11/60/61
+on files three lanes were editing *within the same ten minutes*; certifying the step sequence
+(`CHECK_FROM` past each red, after fixing only the reds that named our own files) took one pass.
+Two rules came out of it:
+
+- **A nextest failure is not always a test result.** `[double-spawn] failed to exec … No such file or
+  directory` (exit 70) at step 60 means a concurrent cargo build replaced the test binary in the shared
+  target directory mid-run — an environment race, not a red test. Re-run; do not "fix" it.
+- **Formatting or linting foreign WIP is a chore, not a repair.** `rustfmt` on someone's unformatted
+  half-edit makes the tree green for minutes and can be overwritten at any save. Prefer landing your own
+  changes and letting the matrix red name the lane that owns the fix.
+- **Quiet is per-surface, and the stop should be quoted by owner.** A run can pass 69 steps with the
+  Rust gates fully green and still stop at the font artifact because a UI lane edited a stylesheet
+  without rebuilding (measured 2026-12-24). Record *which* surface stopped it and whose WIP it is —
+  "matrix red" alone sends the next reader hunting the whole tree.
+- **A stale artifact is a rebuild question, not a WIP question — ask which.** When a freshness gate
+  says STALE, `git status -- '*.css'` decides: dirty stylesheets mean someone is mid-edit (wait), but
+  clean stylesheets that are merely newer than the build mean the artifact is behind HEAD and
+  `cd ui && npm run build` is the repair (measured same day: 3.42 s, verdict CURRENT).
 
 ## The two steps of `check.sh` that cannot pass on a Windows workstation, and why
 
@@ -2963,8 +2986,8 @@ info[tablet-unrequested]: 10 of 440 ... (same shape)
 inventory nobody has acted on. Worse, the ledger already discusses two of the names in detail --
 and corrects itself twice on them. `get_active_cart_scoped` and
 `list_active_carts_scoped` are the two, and their territory is charted in BR-D4's closure note
-(`docs/records/findings/audit-open-findings.md:916`) and the 2026-09-13 addendum
-(`docs/records/findings/audit-open-findings.md:955`) — dead-ref: ok: a register entry, and the
+(`docs/records/findings/audit-open-findings.md:1140`) and the 2026-09-13 addendum
+(`docs/records/findings/audit-open-findings.md:1179`) — dead-ref: ok: a register entry, and the
 register only grows, so its line number is historical.
 
 **My own second pass was wrong in the instructive way.** I filtered the 23 down to five with

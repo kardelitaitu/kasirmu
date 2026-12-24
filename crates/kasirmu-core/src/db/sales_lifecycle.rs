@@ -105,13 +105,29 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
     // The refunds are counted here, in the sale's own currency, and mapped onto the
     // earn basis (base currency) proportionally when the two differ — the same
     // conversion the sale itself used. Half-up, floored at zero.
-    let refunded_charged: i64 = tx
-        .query_row(
-            "SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1 AND currency = ?2",
-            rusqlite::params![sale_id, sale_currency],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
+    // FINALIZE-REFUNDS-READ-FAULT-ACCRUES-GROSS-01: this used `.unwrap_or(0)`,
+    // the shape `crates/kasirmu-core/src/db/refunds.rs:147` records as fixed
+    // ("never be mistaken for 'no refunds yet' via unwrap_or(0)"). Here the
+    // mistake is bigger than the over-refund guard's: an unreadable refunds
+    // table reads as "nothing was refunded", so the award below credits points
+    // and lifetime spend for money the customer already got back. The award is
+    // non-fatal by design, so the honest response to a failed read is to SKIP
+    // it — fabricating a zero baseline is exactly what the guard exists to stop.
+    let refunded_charged: i64 = match tx.query_row(
+        "SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1 AND currency = ?2",
+        rusqlite::params![sale_id, sale_currency],
+        |row| row.get(0),
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                sale_id,
+                "loyalty award: refunds lookup failed, skipping the award (non-fatal)"
+            );
+            return;
+        }
+    };
     let refunded_basis: i64 = if refunded_charged <= 0 {
         0
     } else if refunded_charged >= total_minor || total_minor <= 0 {

@@ -75,6 +75,7 @@ import {
   getSale,
   listSalesScoped,
   getSaleScoped,
+  printSalesReceipt,
   listRefundsScoped,
   stampFakturPajakScoped,
   createFakturPenggantiScoped,
@@ -94,6 +95,7 @@ const mockListSales = listSales as ReturnType<typeof vi.fn>;
 const mockGetSale = getSale as ReturnType<typeof vi.fn>;
 const mockListSalesScoped = listSalesScoped as ReturnType<typeof vi.fn>;
 const mockGetSaleScoped = getSaleScoped as ReturnType<typeof vi.fn>;
+const mockPrintSalesReceipt = printSalesReceipt as ReturnType<typeof vi.fn>;
 const mockListRefunds = listRefundsScoped as ReturnType<typeof vi.fn>;
 const mockStampFakturPajakScoped = stampFakturPajakScoped as ReturnType<typeof vi.fn>;
 const mockVoidSale = voidSaleScoped as ReturnType<typeof vi.fn>;
@@ -141,6 +143,33 @@ const sampleDetail = {
       total_minor: 50000, tax_amount: null },
   ],
 };
+
+/** Minimal RFC 4180 reader: honours quoted fields and doubled quotes. */
+function parseCsvRows(csv: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < csv.length; i++) {
+    const ch = csv[i]!;
+    if (quoted) {
+      if (ch === '"') {
+        if (csv[i + 1] === '"') { cell += '"'; i++; } else { quoted = false; }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+    if (ch === '"') { quoted = true; continue; }
+    if (ch === ',') { row.push(cell); cell = ''; continue; }
+    if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; continue; }
+    if (ch === '\r') continue;
+    cell += ch;
+  }
+  row.push(cell);
+  rows.push(row);
+  return rows;
+}
 
 describe('SalesHistoryScreen', () => {
   beforeEach(() => {
@@ -357,15 +386,74 @@ describe('SalesHistoryScreen', () => {
       reader.onerror = () => reject(reader.error);
       reader.readAsText(blob);
     });
-    // New per-line headers (header line is unquoted, data cells are quoted)
+    // Per-line headers, escaped by the shared RFC 4180 rules: a cell with nothing to
+    // escape is NOT quoted, so the header line stays plain.
     expect(text).toContain('Cashier,SKU,Product,Qty,Unit Price,Unit Cost,Line Margin,Margin %');
-    // Per-line row: sale context + cost/margin (HPP 15000 IDR, margin 40%)
-    expect(text).toContain('"SKU-001"');
-    expect(text).toContain('"Widget"');
-    expect(text).toContain('"Rp 25.000"');
-    expect(text).toContain('"Rp 15.000"');
-    expect(text).toContain('"Rp 20.000"');
-    expect(text).toContain('"40.0%"');
+    // Per-line row: sale context + cost/margin (HPP 15000 IDR, margin 40%). None of
+    // these contain a comma or a quote, so none of them is quoted either — the only
+    // quoted cell is the locale-formatted date.
+    expect(text).toContain(',Alice,SKU-001,Widget,2,Rp 25.000,Rp 15.000,Rp 20.000,40.0%');
+    // The date cell is `new Date(createdAt).toLocaleString()` — the machine's locale and
+    // zone, not a fixed one. A hardcoded literal here read 5:00:00 PM on a +07:00 dev box
+    // and 10:00:00 AM on the UTC CI runner, so the expectation is derived the same way the
+    // screen derives the cell, and the test stays about the quoting, not the zone.
+    const expectedDate = new Date(sampleSales[0]!.createdAt).toLocaleString();
+    expect(text).toContain(`"${expectedDate}"`);
+    createUrl.mockRestore();
+    revokeUrl.mockRestore();
+    clickSpy.mockRestore();
+  });
+
+// ── CSV escaping ──────────────────────────────────────────────
+  // The export used to quote every cell by hand (\`\`\`"${c}"\`\`\`) without doubling the
+  // quotes inside it. A product name carrying an inch mark ("Monitor 24\" FHD") and a
+  // cashier whose display name starts with "=" both reached the file verbatim, so one
+  // closed the cell early and shifted every later column of that row, and the other was
+  // evaluated as a formula by Excel / Sheets (OWASP CSV injection). The repo already
+  // has the correct escaper — ui/src/features/reports/csv.ts escapeCsvField, used by
+  // SalesReportScreen with a comment naming exactly this class.
+  it('escapes quotes and formula characters so one name cannot shift a CSV row', async () => {
+    const user = userEvent.setup();
+    mockListStaff.mockResolvedValue([
+      { id: 'user-1', display_name: '=HYPERLINK("http://x","click")' },
+    ]);
+    mockListSalesScoped.mockResolvedValue({ sales: [sampleSales[0]!], salesHistoryCapped: false });
+    mockGetSaleLineMargins.mockResolvedValue([
+      {
+        sale_line_id: 'line-1', sku: 'MON-24', name: 'Monitor 24" FHD', qty: 1,
+        unit_price_minor: 50000, line_total_minor: 50000,
+        unit_cost_minor: 40000, margin_minor: 10000, margin_percent: 20,
+      },
+    ]);
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fake');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('Export CSV')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Export CSV' }));
+    await waitFor(() => expect(clickSpy).toHaveBeenCalled());
+    const blob = createUrl.mock.calls[0]![0] as Blob;
+    const text = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+
+    // The inch mark is DOUBLED inside the quoted cell, not left to close it.
+    expect(text).toContain('"Monitor 24"" FHD"');
+    expect(text).not.toContain('"Monitor 24" FHD"');
+    // The cashier's leading "=" is neutralised so a spreadsheet treats it as text.
+    expect(text).toContain("'=HYPERLINK(");
+    // And the row still has exactly as many cells as the header line: parse it the
+    // way a reader does, honouring quoted fields.
+    const rows = parseCsvRows(text.replace(/^\uFEFF/, ''));
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toHaveLength(rows[0]!.length);
+    expect(rows[1]![rows[0]!.indexOf('Product')]).toBe('Monitor 24" FHD');
+    // The parser sees the neutralising single quote, i.e. the spreadsheet will read
+    // this cell as text rather than as a formula.
+    expect(rows[1]![rows[0]!.indexOf('Cashier')]).toBe('\'=HYPERLINK("http://x","click")');
     createUrl.mockRestore();
     revokeUrl.mockRestore();
     clickSpy.mockRestore();
@@ -1270,10 +1358,10 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
   // refused for a reason the operator cannot see on screen.
 
   /** Open the detail modal for the first sample sale. */
-  async function openFirstSaleDetail() {
+  async function openFirstSaleDetail(detail: typeof sampleDetail = sampleDetail) {
     const user = userEvent.setup();
     mockListSalesScoped.mockResolvedValue({ sales: [sampleSales[0]!], salesHistoryCapped: false });
-    mockGetSaleScoped.mockResolvedValue(sampleDetail);
+    mockGetSaleScoped.mockResolvedValue(detail);
     renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
 
     await waitFor(() => {
@@ -1308,6 +1396,64 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
     expect(screen.getByRole('button', { name: /reprint/i })).toBeInTheDocument();
   });
 
+  it('reprints the discount instead of printing SUBTOTAL above a smaller TOTAL', async () => {
+    // RECEIPT-DISCOUNT-ROW-ABSENT-01. A reprint is the same customer document as the
+    // original, and it was rebuilt from a read-back whose `subtotal` is the sum BEFORE
+    // any discount (foundation/src/sales.rs:121-123). Printing 100 000 above 90 000
+    // without the 10 000 in between is a receipt that does not add up.
+    const discounted = {
+      ...sampleDetail,
+      subtotal: { minor_units: 100000, currency: 'IDR' },
+      total: { minor_units: 90000, currency: 'IDR' },
+      discountPercent: 10,
+      discountLabel: 'Staff 10%',
+      tipMinor: 0,
+      serviceChargeMinor: 0,
+    };
+    mockPrintSalesReceipt.mockResolvedValue({ printed: true });
+    mockListRefunds.mockResolvedValue([]);
+    await openFirstSaleDetail(discounted);
+
+    fireEvent.click(screen.getByRole('button', { name: /reprint/i }));
+
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalled());
+    const args = mockPrintSalesReceipt.mock.calls[0]![1] as {
+      subtotal: { minorUnits: number };
+      total: { minorUnits: number };
+      discount?: { minorUnits: number };
+    };
+    expect(args.subtotal.minorUnits).toBe(100000);
+    expect(args.total.minorUnits).toBe(90000);
+    expect(args.discount).toEqual({ minorUnits: 10000, currency: 'IDR' });
+  });
+  it('reprints the tip and service charge that make up the total', async () => {
+    // RECEIPT-TIP-SERVICE-ROW-ABSENT-01: total includes both, subtotal includes
+    // neither, so a reprint of this sale printed SUBTOTAL 100 000 above
+    // TOTAL 115 000 with no rows between them.
+    const charged = {
+      ...sampleDetail,
+      subtotal: { minor_units: 100000, currency: 'IDR' },
+      total: { minor_units: 115000, currency: 'IDR' },
+      discountPercent: 0,
+      tipMinor: 5000,
+      serviceChargeMinor: 10000,
+    };
+    mockPrintSalesReceipt.mockResolvedValue({ printed: true });
+    mockListRefunds.mockResolvedValue([]);
+    await openFirstSaleDetail(charged);
+
+    fireEvent.click(screen.getByRole('button', { name: /reprint/i }));
+
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalled());
+    const args = mockPrintSalesReceipt.mock.calls[0]![1] as {
+      tip?: { minorUnits: number };
+      serviceCharge?: { minorUnits: number };
+      discount?: { minorUnits: number };
+    };
+    expect(args.discount).toBeUndefined();
+    expect(args.tip).toEqual({ minorUnits: 5000, currency: 'IDR' });
+    expect(args.serviceCharge).toEqual({ minorUnits: 10000, currency: 'IDR' });
+  });
   it('does not offer a refund once every unit has been refunded', async () => {
     // REFUND-ACTION-ALWAYS-OFFERED-01: the action was gated only on the refund read
     // having answered, so a sale refunded in full still offered "Refund" and the
@@ -1767,3 +1913,46 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
     expect(screen.getByText(/change/i)).toBeInTheDocument();
   });
 });
+
+// ── SALES-HISTORY-EXPORT-NAME-UTC-01 ─────────────────────────────────────────
+// The export filename used to be `new Date().toISOString().split('T')[0]` — the UTC
+// day. For a +07:00 store the file therefore lands dated YESTERDAY until the operator's
+// local clock passes the offset, so a shift exported at 00:30 files itself under the day
+// before the shift ended. Every other day-shaped value on the report surfaces already
+// comes from the store calendar (REP-03); the filename was the last UTC reading.
+const mockStoreTz = vi.hoisted(() => ({ tz: '+07:00' as string | null }));
+vi.mock('@/hooks/useStoreTimezone', () => ({
+  useStoreTimezone: () => mockStoreTz.tz,
+}));
+
+describe('sales history export filename names the store day', () => {
+  it('names the file for the store calendar, not the UTC one', async () => {
+    // 2026-07-07T17:30Z is 2026-07-08 00:30 in the store's +07:00 zone: the two
+    // calendars disagree, which is exactly the window the old code got wrong.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-07-07T17:30:00Z'));
+    try {
+      mockListSalesScoped.mockResolvedValue({ sales: [sampleSales[0]!], salesHistoryCapped: false });
+      mockGetSaleLineMargins.mockResolvedValue([]);
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fake');
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+      const downloads: string[] = [];
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+
+      renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+      await waitFor(() => expect(screen.getByText('Export CSV')).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+      await waitFor(() => expect(downloads.length).toBeGreaterThan(0));
+
+      expect(downloads).toContain('sales-export-2026-07-08.csv');
+      expect(downloads).not.toContain('sales-export-2026-07-07.csv');
+    } finally {
+      vi.useRealTimers();
+      mockStoreTz.tz = '+07:00';
+      vi.restoreAllMocks();
+    }
+  });
+});
+

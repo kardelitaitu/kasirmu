@@ -489,7 +489,7 @@ impl Store<'_> {
         {
             let current: i64 = tx.query_row("SELECT COUNT(*) FROM products", [], |r| r.get(0))?;
             if current > limit {
-                tx.rollback()?;
+                // Rollback belongs to whoever opened the transaction (sync applier or wrapper).
                 return Err(crate::subscription::QuotaError::ProductLimit {
                     tier: tier.as_ref().map(|t| t.name().into()).unwrap_or_default(),
                     limit,
@@ -653,7 +653,6 @@ impl Store<'_> {
 
         let rows = tx.execute(&sql, rusqlite::params_from_iter(values))?;
         if rows == 0 {
-            tx.rollback()?;
             return Err(CoreError::NotFound {
                 entity: "product",
                 id: sku.to_owned(),
@@ -791,7 +790,9 @@ impl Store<'_> {
         ) {
             Ok(row) => row,
             Err(rusqlite::Error::QueryReturnedNoRows) => {
-                tx.rollback()?;
+                // Rollback belongs to whoever opened the transaction: this helper
+                // runs inside the sync applier's receipt transaction as often as it
+                // runs inside its own.
                 return Err(CoreError::NotFound {
                     entity: "product",
                     id: sku.to_owned(),
@@ -851,7 +852,7 @@ impl Store<'_> {
                 if e.code == rusqlite::ErrorCode::ConstraintViolation
                     && e.extended_code == SQLITE_CONSTRAINT_FOREIGNKEY =>
             {
-                tx.rollback()?;
+                // Rollback belongs to whoever opened the transaction (sync applier or wrapper).
                 return Err(CoreError::Validation {
                     field: "category_id",
                     message: "no category exists with that id".into(),
@@ -861,7 +862,7 @@ impl Store<'_> {
                 if e.code == rusqlite::ErrorCode::ConstraintViolation
                     && e.extended_code == SQLITE_CONSTRAINT_UNIQUE =>
             {
-                tx.rollback()?;
+                // Rollback belongs to whoever opened the transaction (sync applier or wrapper).
                 return Err(CoreError::Conflict {
                     entity: "product",
                     field: "sku or barcode",
@@ -880,14 +881,14 @@ impl Store<'_> {
                     |r| r.get(0),
                 )?;
                 if exists {
-                    tx.rollback()?;
+                    // Rollback belongs to whoever opened the transaction (sync applier or wrapper).
                     return Err(CoreError::Conflict {
                         entity: "product",
                         field: "version",
                     });
                 }
             }
-            tx.rollback()?;
+            // Rollback belongs to whoever opened the transaction (sync applier or wrapper).
             return Err(CoreError::NotFound {
                 entity: "product",
                 id: sku.to_owned(),
@@ -931,7 +932,7 @@ impl Store<'_> {
                     |r| r.get(0),
                 )?;
                 if held != 0 {
-                    tx.rollback()?;
+                    // Rollback belongs to whoever opened the transaction (sync applier or wrapper).
                     return Err(CoreError::Validation {
                         field: "product_type",
                         message: format!(
@@ -1067,7 +1068,7 @@ impl Store<'_> {
             params![i64::from(track_serial), sku],
         )?;
         if rows == 0 {
-            tx.rollback()?;
+            // Rollback belongs to whoever opened the transaction (sync applier or wrapper).
             return Err(CoreError::NotFound {
                 entity: "product",
                 id: sku.to_owned(),
@@ -1196,6 +1197,30 @@ impl Store<'_> {
     /// [`CoreError::Db`] on database failure.
     pub fn delete_product(&self, sku: &str) -> Result<(), CoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        self.delete_product_in_tx(&tx, sku)?;
+        tx.commit()?;
+
+        if let Some(cache) = &self.cache {
+            cache.invalidate_product(sku);
+        }
+
+        self.persist_over_quota_markers()?;
+        Ok(())
+    }
+
+    /// Delete a product by SKU inside the caller's transaction.
+    ///
+    /// The body of [`delete_product`](Self::delete_product), split out because the
+    /// sync applier already owns a transaction (SQLite has no nested `BEGIN`) and
+    /// must write the deletion and the queue receipt together. Everything the
+    /// wrapper does *outside* the transaction (cache invalidation, quota markers)
+    /// stays with the wrapper — the applier's receipt is the durable record, and
+    /// the cache is invalidated by the next read.
+    pub fn delete_product_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        sku: &str,
+    ) -> Result<(), CoreError> {
         // CLI-PRODUCT-DELETE-ORPHAN-LEDGER-01: `stock_movements` is the one
         // stock table whose item_id carries NO foreign key to products
         // (stock_summary/inventory both CASCADE, the append-only ledger does
@@ -1217,7 +1242,7 @@ impl Store<'_> {
         ) {
             Ok(id) => id,
             Err(rusqlite::Error::QueryReturnedNoRows) => {
-                tx.rollback()?;
+                // Rollback belongs to whoever opened the transaction (sync applier or wrapper).
                 return Err(CoreError::NotFound {
                     entity: "product",
                     id: sku.to_owned(),
@@ -1225,6 +1250,47 @@ impl Store<'_> {
             }
             Err(e) => return Err(e.into()),
         };
+        // CATFK-02 (COR-23's shape, second door). `bundle_items.sku` and
+        // `product_bundles.bundle_sku` reference `products(sku)` with NO
+        // ACTION, so a product that is a bundle component — or is itself a
+        // bundle — cannot be deleted, and the bare DELETE below reached the
+        // client as `CoreError::Db("FOREIGN KEY constraint failed")`: a storage
+        // fault naming neither the product nor the bundle holding it. Customer
+        // deletion already maps its FK refusal to a named `Validation`
+        // (COR-23); this is the products path it was never applied to here.
+        // Refused rather than auto-unbundled: silently dropping a component
+        // would change what the bundle sells, and a bundle row left without its
+        // product row is the ghost this module's other guards exist to prevent.
+        let component_of: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT b.bundle_sku
+                   FROM bundle_items i
+                   JOIN product_bundles b ON b.id = i.bundle_id
+                  WHERE i.sku = ?1
+                  ORDER BY b.bundle_sku",
+            )?;
+            let rows = stmt.query_map(params![sku], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let is_bundle: Option<String> = {
+            let mut stmt =
+                tx.prepare("SELECT bundle_sku FROM product_bundles WHERE bundle_sku = ?1")?;
+            let mut rows = stmt.query_map(params![sku], |row| row.get::<_, String>(0))?;
+            rows.next().transpose()?
+        };
+        if !component_of.is_empty() || is_bundle.is_some() {
+            let held_by = if let Some(own) = is_bundle.as_deref() {
+                format!("it is the bundle {own} itself; delete that bundle first")
+            } else {
+                format!("it is a component of bundle(s) {}", component_of.join(", "))
+            };
+            return Err(CoreError::Validation {
+                field: "sku",
+                message: format!(
+                    "product {sku} cannot be deleted: {held_by}. The bundle rows reference it, so remove it from the bundle(s) or delete the bundle first"
+                ),
+            });
+        }
         tx.execute(
             "INSERT OR IGNORE INTO stock_movements_archive
                  (id, item_id, delta, reason, source_terminal_id, source_user_id,
@@ -1241,7 +1307,7 @@ impl Store<'_> {
         )?;
         let rows = tx.execute("DELETE FROM products WHERE sku = ?1", params![sku])?;
         if rows == 0 {
-            tx.rollback()?;
+            // Rollback belongs to whoever opened the transaction (sync applier or wrapper).
             return Err(CoreError::NotFound {
                 entity: "product",
                 id: sku.to_owned(),
@@ -1256,14 +1322,7 @@ impl Store<'_> {
             Some(serde_json::json!({ "sku": sku }).to_string()),
             "success",
         );
-        Self::log_audit_in_tx(&tx, &audit)?;
-        tx.commit()?;
-
-        if let Some(cache) = &self.cache {
-            cache.invalidate_product(sku);
-        }
-
-        self.persist_over_quota_markers()?;
+        Self::log_audit_in_tx(tx, &audit)?;
         Ok(())
     }
 

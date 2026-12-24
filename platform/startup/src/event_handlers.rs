@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex};
 use foundation::contracts::{EventHandler, HandlerType, ModuleResult};
 use kasirmu_core::audit::AuditEntry;
 use kasirmu_core::db::Store;
-use kasirmu_core::events::{ProductCreated, SaleCompleted, SettingsUpdated, StockAdjusted};
+use kasirmu_core::events::{
+    ProductCreated, ProductDeleted, SaleCompleted, SettingsUpdated, StockAdjusted,
+};
 use kasirmu_core::offline::SyncPriority;
 use rusqlite::{Connection, OptionalExtension};
 use tracing::{error, info};
@@ -197,6 +199,44 @@ impl EventHandler<ProductCreated> for InventorySyncEnqueuer {
         info!(
             sku = %event.sku,
             "inv sync enqueuer: product creation queued for sync"
+        );
+
+        Ok(())
+    }
+}
+
+impl EventHandler<ProductDeleted> for InventorySyncEnqueuer {
+    fn handler_type(&self) -> HandlerType {
+        HandlerType::ProjectionSubscriber
+    }
+
+    fn handle(&self, event: &ProductDeleted) -> ModuleResult {
+        let conn = self
+            .db
+            .lock()
+            .map_err(|e| anyhow::anyhow!("inv sync enqueuer: db lock failed: {e}"))?;
+        let store = Store::new(&conn);
+
+        // SYNC-DELETE-NEVER-PROPAGATES-01: nothing produced a delete action, so a
+        // product deleted on one terminal stayed sellable on every other. The SKU
+        // is the whole payload — the receiver resolves its own id, and a receiver
+        // that never had the row treats the delete as already satisfied.
+        let payload = serde_json::json!({ "sku": event.sku }).to_string();
+
+        store
+            .enqueue_offline("product.deleted", &payload)
+            .map_err(|e| {
+                error!(
+                    sku = %event.sku,
+                    error = %e,
+                    "inv sync enqueuer: failed to enqueue product.deleted"
+                );
+                anyhow::anyhow!("inv sync enqueuer: enqueue_offline failed: {e}")
+            })?;
+
+        info!(
+            sku = %event.sku,
+            "inv sync enqueuer: product deletion queued for sync"
         );
 
         Ok(())

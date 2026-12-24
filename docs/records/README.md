@@ -79,6 +79,11 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 70 | auth | [ADR-70: PIN length is remembered per device, never asked of the server](../decisions/2026-12-14-adr70-pin-length-remembered-per-device.md) | ACCEPTED — Option D (remember the last verified length per username on this device) |
 | 71 | core | [ADR-71: The merchant's location is the install's primary, and the shell's placeholder defers to it](../decisions/2026-12-14-adr71-merchant-location-is-primary.md) | ACCEPTED — provisioning demotes the untouched install placeholder and promotes the location it creates |
 | 72 | ui | [ADR-72: A licence verdict names where to act, and the shell opens it in the browser](../decisions/2026-12-15-adr72-licence-verdict-opens-the-dashboard.md) | ACCEPTED — the inactive-licence badge, the workspace notice and the Settings empty state all hand off to the merchant web dashboard |
+| 73 | money | [ADR-73: A split sale's sales.payment_method is a marker, and each split carries the rail](../decisions/2026-12-24-adr73-split-sale-payment-method.md) | PROPOSED — awaiting the owner's ruling; nothing implemented under freeze |
+| 74 | receipts | [ADR-74: A reprinted receipt prints the tenders it recorded, or says it cannot](../decisions/2026-12-24-adr74-reprint-prints-the-tenders-it-recorded.md) | PROPOSED — awaiting the owner's ruling; the interim is paper-only, no schema |
+| 75 | api | [ADR-75: A legacy token's full access is a loopback fact, not a cloud one](../decisions/2026-12-24-adr75-legacy-token-full-access-is-loopback.md) | PROPOSED — awaiting the owner's ruling; enforcement is post-freeze |
+| 76 | loyalty | [ADR-76: A loyalty point is a store-currency minor unit, and a redemption names its rate](../decisions/2026-12-24-adr76-a-loyalty-point-is-store-currency.md) | PROPOSED — awaiting the owner's ruling; needs a migration, so post-freeze |
+| 77 | reports | [ADR-77: A total names one currency — aggregates group, they never add across currencies](../decisions/2026-12-24-adr77-a-total-names-one-currency.md) | PROPOSED — awaiting the owner's ruling; DTO changes are post-freeze |
 
 ### Research Notes
 
@@ -286,6 +291,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | release | [A green citation gate that could not see two dead citations — 2026-10-19](audits/2026-10/2026-10-19-ungraded-citations-and-a-guard-that-measured-the-wrong-process.md) | — |
 | general | [Documentation Full Audit — 2026-12-08](audits/2026-12/2026-12-08-documentation-full-audit.md) | — |
 | release | [A stale line cite inside a Rust comment has no checker — 2026-12-10](audits/2026-12/2026-12-10-rust-comment-line-cites-unpoliced.md) | — |
+| general | [Dev-machine audit — macOS, 2026-12-24](audits/2026-12-24-dev-machine.md) | — |
 | general | [49 of the 50 "modified" paths are phantoms, and one is real (round 289)](audits/49-of-50-modified-paths-are-phantoms.md) | — |
 | theming | [Shadow Banding Audit — Task List](audits/TODO-shadow-audit.md) | — |
 | general | [The acceptance spec's clip rule, validated against a probe that lacked it (round 271)](audits/acceptance-clip-rule-validated.md) | — |

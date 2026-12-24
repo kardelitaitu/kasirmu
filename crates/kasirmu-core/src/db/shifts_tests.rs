@@ -1284,3 +1284,147 @@ fn get_shift_report_does_not_double_count_a_line_whose_sku_exists_twice() {
     assert_eq!(report.cogs_minor, 800);
     assert_eq!(report.gross_profit_minor, 200);
 }
+
+/// RED: the drawer expectation a screen shows must be the one the close stores.
+///
+/// `SHIFT-EXPECTED-CASH-MISSING-TERMS-01`. The close modal on the shift-management
+/// screen derived its 'Expected in
+/// drawer' figure as opening + cash sales − payouts, while `close_shift` uses FIVE
+/// terms: opening + cash tenders + cash collected against receivables (kasbon) −
+/// cash refunds − payouts. On a normal shift with a kasbon collection and a cash
+/// refund the two figures differ in BOTH directions, so the cashier counted the
+/// drawer against a number that could not be right and reported a phantom overage.
+///
+/// This pins the preview to the close: same terms, same total, and the preview
+/// itself writes nothing.
+#[test]
+fn expected_cash_preview_matches_the_figure_the_close_stores() {
+    let conn = fresh();
+    seed_user(&conn);
+    let s = store(&conn);
+
+    let shift = s.open_shift("user-1", None, 10000).unwrap();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    // A 5 000 cash sale INSIDE the shift window, plus the line a refund can hang off.
+    conn.execute_batch(&format!(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at, product_type)
+         VALUES ('p-sku', 'SKU', 'Sku', 5000, 'USD', '{now}', '{now}', 'retail');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method,
+                            created_at, updated_at, user_id, version)
+         VALUES ('sale-cash', 5000, 'USD', 1, 'completed', 'cash', '{now}', '{now}', 'user-1', 1);
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+         VALUES ('sl-1', 'sale-cash', 'SKU', 1, 5000, 5000, 'USD', 1);"
+    ))
+    .unwrap();
+
+    // 1 000 of that sale refunded in cash, by this cashier, inside the window.
+    s.create_refund(&crate::Refund::new(
+        "sale-cash",
+        crate::Money {
+            minor_units: 1000,
+            currency: "USD".parse().unwrap(),
+        },
+        "refund",
+        "",
+        "user-1",
+        vec![crate::RefundLine::new(
+            "sl-1",
+            "SKU",
+            1,
+            crate::Money {
+                minor_units: 1000,
+                currency: "USD".parse().unwrap(),
+            },
+            crate::Money {
+                minor_units: 1000,
+                currency: "USD".parse().unwrap(),
+            },
+        )],
+    ))
+    .unwrap();
+
+    // 5 000 of kasbon (piutang) collected in cash — money in the drawer with no sale.
+    let rec_id = uuid::Uuid::now_v7().to_string();
+    conn.execute_batch(&format!(
+        "INSERT INTO customers (id, name, created_at, updated_at)
+         VALUES ('cust-1', 'Alice', '{now}', '{now}');
+         INSERT INTO receivables (id, tenant_id, customer_id, source, reference, amount_minor, paid_minor, currency, status, note, created_at, updated_at)
+         VALUES ('{rec_id}', 'default', 'cust-1', 'pos', 'INV-REC', 5000, 5000, 'USD', 'paid', '', '{now}', '{now}');
+         INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor, currency, method, paid_at, recorded_by, note)
+         VALUES ('pay-rec-1', 'default', '{rec_id}', 5000, 'USD', 'cash', '{now}', 'user-1', 'Kasbon payment');"
+    ))
+    .unwrap();
+
+    // A 2 000 safe drop leaves the drawer.
+    s.create_cash_payout(&shift.id, 2000, "bank drop").unwrap();
+
+    // opening 10 000 + cash 5 000 + kasbon 5 000 − refund 1 000 − payout 2 000 = 17 000.
+    let preview = s
+        .expected_cash_for_shift(&shift.id)
+        .expect("an open shift must be previewable");
+    assert_eq!(preview.opening_balance_minor, 10000);
+    assert_eq!(preview.total_cash_minor, 5000, "cash tenders in the window");
+    assert_eq!(
+        preview.receivable_cash_minor, 5000,
+        "kasbon cash is a term the screen used to omit"
+    );
+    assert_eq!(
+        preview.cash_refunds_minor, 1000,
+        "cash refunds are a term the screen used to omit"
+    );
+    assert_eq!(preview.total_payouts_minor, 2000);
+    assert_eq!(
+        preview.expected_cash_minor, 17000,
+        "opening + cash + kasbon − refunds − payouts"
+    );
+
+    // A preview is a READ: it must not close or otherwise move the shift.
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM shifts WHERE id = ?1",
+            [&shift.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "open", "previewing must not close the shift");
+
+    // And the close must store EXACTLY the figure that was previewed.
+    let closed = s.close_shift(&shift.id, 17000, None).unwrap();
+    assert_eq!(
+        closed.expected_cash_minor,
+        Some(preview.expected_cash_minor),
+        "the preview and the stored expectation must be one number"
+    );
+    assert_eq!(closed.cash_difference_minor, Some(0));
+}
+
+/// A closed shift's expectation is final, so it is refused rather than re-derived
+/// over a window that has since widened.
+#[test]
+fn expected_cash_preview_refuses_a_closed_shift() {
+    let conn = fresh();
+    seed_user(&conn);
+    let s = store(&conn);
+
+    let shift = s.open_shift("user-1", None, 100).unwrap();
+    s.close_shift(&shift.id, 100, None).unwrap();
+
+    let err = s
+        .expected_cash_for_shift(&shift.id)
+        .expect_err("a closed shift has no preview");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "status"),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn expected_cash_preview_reports_a_missing_shift() {
+    let conn = fresh();
+    let s = store(&conn);
+    let err = s
+        .expected_cash_for_shift("not-a-shift")
+        .expect_err("no shift, no expectation");
+    assert!(matches!(err, CoreError::NotFound { .. }), "got {err:?}");
+}

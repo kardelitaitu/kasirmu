@@ -8,6 +8,7 @@
 //! (`validate_tier_config`), so a nonsensical configuration cannot be persisted
 //! and then silently mis-award every subsequent sale.
 
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 
 use crate::db::Store;
@@ -71,6 +72,14 @@ impl Store<'_> {
         earn_multiplier_millionths: i64,
         colour: &str,
     ) -> Result<LoyaltyTier, CoreError> {
+        // LOYALTY-READ-FAULT-AS-NOTFOUND-01: this used `.unwrap_or(false)` on
+        // the raw probe, so every error — missing table, renamed column,
+        // corrupt file — became "tier not found". `NotFound` is
+        // `CoreErrorKind::NotFound` on the wire and a client that reads it as
+        // "gone" may recreate the row, so storage breakage would hide behind a
+        // successful-looking repair. Only `QueryReturnedNoRows` means absence;
+        // the module's other probes already say so with `.optional()?`
+        // (`crates/kasirmu-core/src/db/loyalty.rs:136`, `:697`).
         let tier_exists: bool = self
             .conn
             .query_row(
@@ -78,6 +87,7 @@ impl Store<'_> {
                 params![id],
                 |_| Ok(true),
             )
+            .optional()?
             .unwrap_or(false);
         if !tier_exists {
             return Err(CoreError::NotFound {

@@ -4,6 +4,8 @@ import { Button } from '@/components/Button';
 import { requiredLocalized } from '@/components';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useCurrency } from '@/contexts/CurrencyContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { isoDaysAgo } from '@/features/analytics/analytics-data';
 import { minorUnitExponent } from '@/types/domain';
 import { receivePurchaseOrderScoped, type PurchaseOrderDto } from '@/api/purchasing';
 import { createPayableScoped } from '@/api/payables';
@@ -21,15 +23,31 @@ export default function ReceivePoModal({ po, sessionToken, onClose, onReceived }
   const { l10n } = useLocalization();
   const { currency } = useCurrency();
   const exp = minorUnitExponent(currency);
+  // The tablet build has no payables command (`create_payable_scoped` lives only in
+  // apps/desktop-tauri and is listed under the tablet section of
+  // scripts/ipc-parity-allowlist.json), so an On-Account receipt there recorded the stock
+  // and dropped the supplier debt while the modal closed on a success the operator read as
+  // 'both done'. VENDOR-BILLS-TABLET-WRITE-01 was the same defect on the bills screen; the
+  // honest fix needs no transaction — withdraw the term this shell cannot honour.
+  const tablet = isTabletShell();
   const panelRef = useRef<HTMLDivElement>(null);
 
   const [paymentTerm, setPaymentTerm] = useState<'cash' | 'on_account'>('cash');
   const [invoiceRef, setInvoiceRef] = useState('');
-  const [dueDate, setDueDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 30);
-    return d.toISOString().split('T')[0] ?? '';
-  });
+  // PURCHASING-DUE-DATE-DEVICE-CLOCK-01. The default used to be `new Date()` plus 30
+  // LOCAL days, read back as the UTC day (`toISOString().split('T')[0]`). That pairs a
+  // device-calendar addition with a UTC read, so the date it proposed was neither the
+  // store's day + 30 nor even the device's: for a +07:00 store it is the previous day
+  // until the local clock passes 07:00, and for a -05:00 store it is the next day after
+  // 19:00 local. A due date drives when the payable falls due, so a day of drift is a
+  // payment-schedule error on a document the supplier holds. The anchor is the STORE's
+  // calendar (REP-03, `hooks/useStoreTimezone.ts`), the same one every report surface
+  // uses, and the value is held as a draft so an untouched field re-anchors if the
+  // store offset only arrives after the modal mounted.
+  const storeTz = useStoreTimezone(sessionToken);
+  const defaultDueDate = isoDaysAgo(-30, storeTz);
+  const [dueDateDraft, setDueDateDraft] = useState<string | null>(null);
+  const dueDate = dueDateDraft ?? defaultDueDate;
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   /** Synchronous mirror of `saving` — see the re-entry guard in `handleSubmit`. */
@@ -71,8 +89,9 @@ export default function ReceivePoModal({ po, sessionToken, onClose, onReceived }
 
       // 2. If purchased on account (Beli Tempo), record payable debt
       // `create_payable_scoped` is desktop-only (see apps/desktop-tauri/src/commands/
-      // payables.rs). On the tablet the receipt must still land -- the guard keeps a
-      // missing back-office command from reporting the whole receipt as failed.
+      // payables.rs). The term is no longer OFFERED on the tablet (the notice above says
+      // so), which leaves this guard as defence in depth: keeps a back-office command
+      // missing from any future shell from reporting the whole receipt as failed.
       if (paymentTerm === 'on_account') {
         if (!isTabletShell()) {
           await createPayableScoped(sessionToken, {
@@ -162,25 +181,47 @@ export default function ReceivePoModal({ po, sessionToken, onClose, onReceived }
                 </Localized>
               </div>
 
-              <div
-                className={`receive-po-term-card ${paymentTerm === 'on_account' ? 'receive-po-term-card--selected' : ''}`}
-                onClick={() => setPaymentTerm('on_account')}
-                role="radio"
-                aria-checked={paymentTerm === 'on_account'}
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === ' ' || e.key === 'Enter') setPaymentTerm('on_account');
-                }}
-              >
-                <Localized id="po-receive-term-on-account">
-                  <span className="receive-po-term-title">On Account (Beli Tempo)</span>
-                </Localized>
-                <Localized id="po-receive-term-on-account-desc">
-                  <span className="receive-po-term-desc">Record vendor debt to be paid later</span>
-                </Localized>
-              </div>
+              {!tablet && (
+                <div
+                  className={`receive-po-term-card ${paymentTerm === 'on_account' ? 'receive-po-term-card--selected' : ''}`}
+                  onClick={() => setPaymentTerm('on_account')}
+                  role="radio"
+                  aria-checked={paymentTerm === 'on_account'}
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === ' ' || e.key === 'Enter') setPaymentTerm('on_account');
+                  }}
+                >
+                  <Localized id="po-receive-term-on-account">
+                    <span className="receive-po-term-title">On Account (Beli Tempo)</span>
+                  </Localized>
+                  <Localized id="po-receive-term-on-account-desc">
+                    <span className="receive-po-term-desc">Record vendor debt to be paid later</span>
+                  </Localized>
+                </div>
+              )}
             </div>
           </div>
+
+          {tablet && (
+            <div
+              className="receive-po-tablet-note"
+              data-testid="receive-po-tablet-on-account-unavailable"
+            >
+              <Localized id="po-receive-on-account-tablet-title">
+                <span className="receive-po-tablet-note__title">
+                  Vendor debt is recorded on the desktop app
+                </span>
+              </Localized>
+              <Localized id="po-receive-on-account-tablet-body">
+                <span className="receive-po-tablet-note__body">
+                  This tablet cannot record the payable an On Account receipt would create,
+                  so that term is not offered here. Receive the order now and record it On
+                  Account on the desktop app.
+                </span>
+              </Localized>
+            </div>
+          )}
 
           {paymentTerm === 'on_account' && (
             <div className="receive-po-on-account-fields">
@@ -210,7 +251,7 @@ export default function ReceivePoModal({ po, sessionToken, onClose, onReceived }
                     type="date"
                     className="receive-po-input"
                     value={dueDate}
-                    onChange={(e) => setDueDate(e.target.value)}
+                    onChange={(e) => setDueDateDraft(e.target.value)}
                   />
                 </label>
               </div>

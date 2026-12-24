@@ -45,6 +45,17 @@ vi.mock('@/api/sales', () => ({
   startSaleScoped: (...args: unknown[]) => mockStartSaleScoped(...args),
   addLineScoped: (...args: unknown[]) => mockAddLineScoped(...args),
   completeSaleScoped: (...args: unknown[]) => mockCompleteSaleScoped(...args),
+  // KIOSK-PRE-TAX-TOTAL-01: the kiosk now prices its cart through the
+  // lines-based preview before naming a payable. These fixtures have no tax
+  // configured, so the preview echoes the line sum and every total these cases
+  // already asserted stays the same.
+  previewPromotedTotalFromLinesScoped: (
+    _token: unknown,
+    args: { lines: Array<{ unitPriceMinor: number; qty: number }> },
+  ) => {
+    const sum = args.lines.reduce((s, l) => s + l.unitPriceMinor * l.qty, 0);
+    return Promise.resolve({ baseTotalMinor: sum, totalMinor: sum, discounts: [] });
+  },
 }));
 
 vi.mock('@/api/tables', () => ({

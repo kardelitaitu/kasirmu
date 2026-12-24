@@ -23,6 +23,8 @@ import { listStaffScoped, type StaffMemberDto } from '@/api/staff';
 import { getSaleLineMarginsScoped, type SaleLineMarginDto } from '@/api/reports';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { formatMoney } from '@/types/domain';
+import { buildCsv } from '@/features/reports/csv';
+import { readBackDiscountMinor } from './payment/completedSale';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import { Badge } from '@/components/Badge';
@@ -38,6 +40,8 @@ import { useToast } from '@/components/Toast';
 import Tooltip from '@/app/Tooltip';
 import { NoSalesIcon, NotFoundIcon } from '@/components/EmptyStateIllustrations';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { isoToday } from '@/features/analytics/analytics-data';
 import RefundModal from './RefundModal';
 import './SalesHistoryScreen.css';
 import { isFullyRefunded } from './fullyRefunded';
@@ -315,6 +319,8 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const canVoidSale = hasPermission('sales:void', isManager);
   const canCreatePengganti = hasPermission('sales:process', isManager);
   const { sessionToken } = useWorkspace();
+  // The store's REP-03 calendar for the export's filename — see the day it names below.
+  const storeTz = useStoreTimezone(sessionToken);
   // ── Per-line cost / margin (HPP) for the open sale detail ──
   const [lineMargins, setLineMargins] = useState<SaleLineMarginDto[]>([]);
   // The same three-way split `refundsUnknown` makes above, and the same reason it
@@ -668,6 +674,11 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const handleReprint = useCallback(async () => {
     if (!detail) return;
     setPrinting(true);
+    // RECEIPT-DISCOUNT-ROW-ABSENT-01: a reprint is the same customer document as the
+    // original, so it must reconcile the same way. `detail.subtotal` is the pre-discount
+    // sum, so without this row a reprint of a discounted sale printed SUBTOTAL above a
+    // smaller TOTAL with the difference unexplained.
+    const reprintDiscountMinor = readBackDiscountMinor(detail, detail.total.minor_units);
     try {
       await printSalesReceipt(sessionToken!, {
         date: detail.createdAt,
@@ -690,6 +701,16 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
         subtotal: { minorUnits: detail.subtotal?.minor_units ?? detail.total.minor_units, currency: detail.total.currency },
         ...((detail.taxTotal?.minor_units ?? 0) > 0
           ? { tax: { minorUnits: detail.taxTotal!.minor_units, currency: detail.total.currency } }
+          : {}),
+        ...(reprintDiscountMinor > 0
+          ? { discount: { minorUnits: reprintDiscountMinor, currency: detail.total.currency } }
+          : {}),
+        // RECEIPT-TIP-SERVICE-ROW-ABSENT-01: read-back fields, printed as stored.
+        ...((detail.tipMinor ?? 0) > 0
+          ? { tip: { minorUnits: detail.tipMinor!, currency: detail.total.currency } }
+          : {}),
+        ...((detail.serviceChargeMinor ?? 0) > 0
+          ? { serviceCharge: { minorUnits: detail.serviceChargeMinor!, currency: detail.total.currency } }
           : {}),
         total: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
         payments: [
@@ -1049,13 +1070,22 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
           ]);
         }
       }
-      const bom = '\uFEFF';
-      const csv = [headers.join(','), ...rows.map((r) => r.map((c) => `"${c}"`).join(','))].join('\n');
-      const blob = new Blob([bom + csv], { type: 'text/csv;charset=utf-8;' });
+      // Delegate to the shared RFC 4180 escaper. The private copy wrapped each cell in
+      // quotes but never DOUBLED a quote inside it, so a product named 'Monitor 24" FHD'
+      // closed its cell early and shifted every later column of that row; it also let a
+      // leading '=' through to be evaluated as a formula (OWASP CSV injection). buildCsv
+      // owns the UTF-8 BOM too, which this screen used to prepend by hand.
+      const csv = buildCsv(headers, rows);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `sales-export-${new Date().toISOString().split('T')[0]}.csv`;
+      // SALES-HISTORY-EXPORT-NAME-UTC-01: this named the UTC day. For a +07:00 store the
+      // file lands dated YESTERDAY until the operator's local clock passes the offset, so a
+      // shift's export files itself under the day before the shift ended — the same class
+      // EOD-REPORT-DAY-THREE-CALENDARS-01 and PRINTED-REPORT-DATE-UTC-01 fixed on the
+      // report surfaces. The day a store files a shift's sales under is the STORE's (REP-03).
+      a.download = `sales-export-${isoToday(storeTz)}.csv`;
       a.click();
       URL.revokeObjectURL(url);
       a.remove();
@@ -1063,7 +1093,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       csvExportExportingRef.current = false;
       setCsvExporting(false);
     }
-  }, [filteredSales, cashierName, l10n, sessionToken, addToast]);
+  }, [filteredSales, cashierName, l10n, sessionToken, addToast, storeTz]);
 
   // ── Focus trap refs ───────────────────────────────
   const voidPanelRef = useRef<HTMLDivElement>(null);

@@ -31,7 +31,11 @@
 //! * A candidate with no applied migrations (or no `schema_migrations` table
 //!   at all) is the oldest possible state and therefore
 //!   `CandidateVerdict::OlderButAcceptable` — the forward runner brings it up
-//!   to date. This is what keeps a pre-migration snapshot restorable.
+//!   to date. This is what keeps a pre-migration snapshot restorable. It
+//!   still has to carry the store's pre-migration TABLES: a zero-byte file (or
+//!   any SQLite file with no user tables) is an empty database, not a snapshot
+//!   of any store, and is refused as `CandidateVerdict::Corrupt`
+//!   (RESTORE-EMPTY-CANDIDATE-01).
 
 use std::path::{Path, PathBuf};
 
@@ -163,7 +167,9 @@ fn verify_file(path: &Path) -> Result<(), CoreError> {
 /// newest date-shaped `schema_migrations` id it carries against this build's
 /// registry. A file that cannot be opened or fails the integrity check is
 /// `CandidateVerdict::Corrupt`; a schema ahead of this build is
-/// `CandidateVerdict::NewerThanThisBuild`.
+/// `CandidateVerdict::NewerThanThisBuild`. A file with no user tables at all
+/// (zero-byte, or an empty SQLite database) is also `Corrupt`: it is not a
+/// snapshot of any store.
 ///
 /// Never writes, never deletes, never opens the live database.
 pub fn validate_candidate(path: &Path) -> CandidateReport {
@@ -199,6 +205,38 @@ pub fn validate_candidate(path: &Path) -> CandidateReport {
             return report(
                 CandidateVerdict::Corrupt,
                 format!("'{}' failed integrity_check: {e}", path.display()),
+                None,
+            );
+        }
+        // RESTORE-EMPTY-CANDIDATE-01: a zero-byte file (or any SQLite file with
+        // no user tables at all) opens cleanly and answers ok to
+        // `PRAGMA integrity_check`, so it used to fall into the "no applied
+        // migrations — the oldest state" arm and replace a live store, which
+        // the forward runner then rebuilt as a 84-migration empty database
+        // (measured: 33 seeded sales -> 0, exit 0). A genuine pre-migration
+        // snapshot still carries the store's pre-migration TABLES; a file with
+        // no user table is not a backup of anything.
+        let user_tables: i64 = match conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            [],
+            |row| row.get(0),
+        ) {
+            Ok(count) => count,
+            Err(e) => {
+                return report(
+                    CandidateVerdict::Corrupt,
+                    format!("cannot read '{}' schema: {e}", path.display()),
+                    None,
+                );
+            }
+        };
+        if user_tables == 0 {
+            return report(
+                CandidateVerdict::Corrupt,
+                format!(
+                    "'{}' contains no tables — an empty database, not a backup snapshot of a store",
+                    path.display()
+                ),
                 None,
             );
         }

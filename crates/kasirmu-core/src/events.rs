@@ -13,7 +13,9 @@ next: none | perf: N/A
 
 use foundation::contracts::DomainEvent;
 
-pub use foundation::events::{ProductCreated, SaleCompleted, SaleCompletedLine, StockAdjusted};
+pub use foundation::events::{
+    ProductCreated, ProductDeleted, SaleCompleted, SaleCompletedLine, StockAdjusted,
+};
 
 /// Published when a course is fired from the Resto POS to the kitchen.
 ///

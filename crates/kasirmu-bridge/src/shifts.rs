@@ -487,6 +487,83 @@ pub async fn get_shift_report_scoped(
     Ok(ShiftReportDto::from(report))
 }
 
+// ── Drawer expectation (close preview) ────────────────────────────────
+
+/// The five terms a close uses for `expected_cash_minor`, and the total they
+/// produce — the same code path the close itself runs
+/// (`Store::expected_cash_for_shift`), so a screen shows the figure that is about
+/// to be recorded rather than re-deriving it from a subset of the terms.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShiftExpectedCashDto {
+    /// The float the shift opened with.
+    pub opening_balance_minor: i64,
+    /// Cash tenders rung up during the shift window.
+    pub total_cash_minor: i64,
+    /// Cash collected against customer receivables (kasbon / piutang).
+    pub receivable_cash_minor: i64,
+    /// Refunds of cash sales processed by this cashier.
+    pub cash_refunds_minor: i64,
+    /// Cash payouts (safe drops) recorded against this shift.
+    pub total_payouts_minor: i64,
+    /// opening + cash + receivable cash − cash refunds − payouts.
+    pub expected_cash_minor: i64,
+}
+
+impl From<kasirmu_core::db::ShiftExpectedCash> for ShiftExpectedCashDto {
+    fn from(v: kasirmu_core::db::ShiftExpectedCash) -> Self {
+        Self {
+            opening_balance_minor: v.opening_balance_minor,
+            total_cash_minor: v.total_cash_minor,
+            receivable_cash_minor: v.receivable_cash_minor,
+            cash_refunds_minor: v.cash_refunds_minor,
+            total_payouts_minor: v.total_payouts_minor,
+            expected_cash_minor: v.expected_cash_minor,
+        }
+    }
+}
+
+/// Args for `get_shift_expected_cash_scoped`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetShiftExpectedCashArgs {
+    /// Shift id.
+    pub id: String,
+}
+
+/// The drawer expectation a close WOULD store, without closing anything (ADR #7).
+///
+/// Gated on `shifts:close` rather than `shifts:view_any`: this is the number the
+/// operator counts the drawer against and signs the close with, which is the
+/// close action itself, not a report read.
+///
+/// # Errors
+///
+/// [`BridgeError::Invalid`] for an empty id, [`BridgeError::InvalidSession`],
+/// [`BridgeError::PermissionDenied`] without `shifts:close`,
+/// [`BridgeError::Core`] on store errors — including a shift that is already
+/// closed, whose stored figure is final.
+pub async fn get_shift_expected_cash_scoped(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    args: &GetShiftExpectedCashArgs,
+) -> Result<ShiftExpectedCashDto, BridgeError> {
+    validate_not_empty("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+
+    let (session, conn) = ctx.resolve_scope(session_token)?;
+    ctx.require_session_permission(&session, permissions::SHIFTS_CLOSE)
+        .await?;
+
+    let db = conn
+        .lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let store = Store::new(&db);
+    let expectation = store.expected_cash_for_shift(&args.id)?;
+    drop(db);
+
+    Ok(ShiftExpectedCashDto::from(expectation))
+}
+
 #[cfg(test)]
 #[path = "shifts_tests.rs"]
 mod shifts_tests;

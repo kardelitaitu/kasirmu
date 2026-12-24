@@ -188,11 +188,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && cp /build/target/release/kasirmu-cloud /usr/local/bin/kasirmu-cloud
 
 # ── Stage 2: Runtime ────────────────────────────────────────────────
-# debian:bookworm-slim tag — multi-arch index digest. The "refreshed 2026-09-17"
-# date was false: the pinned digest was created 2026-08-24 (re-measured 2026-10-24),
-# and Dockerfile.unified:194 pins the SAME digest claiming 2026-08-17 -- an earlier
-# date than the artifact it pins. Both dates were wrong; the pin is ~2 months stale.
-FROM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS runtime
+# DOCKER-02: refreshed 2026-12-24 to the current Debian Bookworm multi-arch index digest.
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 # Install CA certificates for outbound HTTPS and gosu for dropping privileges.
 # libudev1 is the runtime half of the builder's libudev-dev: the cloud

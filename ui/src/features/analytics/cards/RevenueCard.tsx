@@ -5,7 +5,7 @@
 //! the peak/low insights.
 
 import { useLocalization } from '@fluent/react';
-import { periodDelta, seriesDelta, type AnalyticsQuery, type Bucket } from '../analytics-data';
+import { periodDeltaByCurrency, seriesDelta, type AnalyticsQuery, type Bucket } from '../analytics-data';
 import { exportTrendCsv } from '../utils/analyticsCardCsv';
 import { RevenueTrendChart } from '../charts/RevenueTrendChart';
 import { NO_BUCKETS } from './shared/constants';
@@ -47,6 +47,12 @@ export function RevenueCard({ q, title, expanded, compare }: { q: AnalyticsQuery
   // the full breakdown.
   const primary = multiCurrency ? (data ?? []).filter((b) => b.currency === totalsByCurrency[0]?.currency) : (data ?? []);
   const primaryTotal = primary.reduce((s, b) => s + b.value, 0);
+  // REP-06, the baseline side (round 223's `PaymentsCard` defect repeated):
+  // `multiCurrency` looks only at the CURRENT buckets, so a USD-only window
+  // compared against a baseline holding a second denomination summed every
+  // previous bucket into `prevTotal` and drew a % true in no currency. The
+  // rule lives in `periodDeltaByCurrency` (round 224 consolidated the three
+  // copies): one currency on BOTH sides, and the same one.
   const prevTotal = prevData.reduce((s, b) => s + b.value, 0);
   const peak = primary.length ? primary.reduce((a, b) => (b.value > a.value ? b : a)) : null;
   const low = primary.length ? primary.reduce((a, b) => (b.value < a.value ? b : a)) : null;
@@ -56,7 +62,7 @@ export function RevenueCard({ q, title, expanded, compare }: { q: AnalyticsQuery
   const delta = multiCurrency
     ? null
     : compare
-      ? periodDelta(primaryTotal, prevTotal)
+      ? periodDeltaByCurrency(primary, prevData, primaryTotal, prevTotal)
       : data
         ? seriesDelta(primary)
         : null;

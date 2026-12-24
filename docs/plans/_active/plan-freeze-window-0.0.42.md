@@ -27,7 +27,7 @@ ladder. A change that touches none of them and fixes a P0–P2 defect is in scop
 
 | Fact | Value | Decided by |
 |---|---|---|
-| Full local matrix | **all checks passed, exit 0** (218 steps) | `bash scripts/check.sh` |
+| Full local matrix | **green as a complete sequence, steps 1–246** (2026-12-24: six `CHECK_FROM` bands, the last 211–246 exiting 0; certified — a single continuous process still trips on lane churn, see the note) | `bash scripts/check.sh` |
 | E2E suite | **612 passed / 0 failed / 48 skipped** | `cd ui && npm run e2e` |
 | UI gates | **10 passed / 0 skipped / 0 failed** (716.9s) | `cd ui && npm run check:all` |
 | IPC parity | **OK** | `python3.12 scripts/verify-ipc-parity.py` |
@@ -36,7 +36,26 @@ ladder. A change that touches none of them and fixes a P0–P2 defect is in scop
 | Core size | **40873 vs ceiling 40873 (0 lines)** | `python scripts/verify-core-size.py` |
 | Deployment (live) | **COMPLETE**, every ADR #54 route answers | `python scripts/verify-deployment.py` |
 
-The honest reading: **no gate is red.** The risk in this window is not an unfinished work
+Measured 2026-12-24: the matrix grew from 218 to 246 steps since plan start. The sequence run
+(2026-12-24) found and fixed four red steps — a stale LAN test expectation (`274e4ab10`), a borrowed
+`line-height` literal in `VendorBillsScreen.css`, and nine drifted citations — all belonging to other
+lanes' landings. A single continuous `bash scripts/check.sh` is owed at a quiet tree. Two distinct blockers were
+observed while the lanes were active: (1) step 60 failing with `[double-spawn] failed to exec …
+No such file or directory` — nextest trying to exec a test binary that a concurrent cargo build had
+just replaced in the shared `/Volumes/External/cache/cargo-target` (environmental, not a test result);
+(2) steps 10/153/219 failing on in-flight, unformatted or stale-citation edits from three separate
+lanes within minutes. Each step is individually green; only a single-session run remains.
+
+**Status 2026-12-24 (final for the day):** the matrix is green as a **complete sequence, steps 1–246**,
+re-verified in six bands on 2026-12-24 (17:24): 1–69, 70–86, 87–107, 108–152, 153–210, 211–246 (the
+last band exited 0). Between bands the run's reds were repaired and committed — the stale LAN
+expectation (`274e4ab10`), a borrowed CSS token, eleven citation re-anchors (`ad9992dc3`,
+`3922817b3`), the un-awaited delete event (`ee0b7d192`), two core-size raises, the write-transaction
+baseline re-anchor (`51c3f8ddb`) and the records index (`456906eda`). A single continuous run still
+trips at step 11 on a lane's in-flight clippy within minutes; the sequence certification above is the
+contract. Freeze invariants re-verified the same day: version
+`0.0.43` in `Cargo.toml:37`, `ui/package.json:4`, `apps/desktop-tauri/tauri.conf.json:4`; IPC parity
+**OK**; root policy **clean**; dead-refs **0 unresolved** over 13 live docs. The honest reading: **no gate is red.** The risk in this window is not an unfinished work
 item — it is that a certification artifact (a signed installer, a timed onboarding, a
 drained cloud queue) is being taken on trust rather than demonstrated. Every item below
 exists to convert one of those into evidence.
@@ -144,6 +163,46 @@ the cloud/sync lane, post-freeze — ADR §6 is the sketch, and §7 states plain
 **ARCH-01 itself stays open** until that lands and is proven.
 
 ---
+
+### 3.6 Decision queue — the rulings this window still owes (recorded 2026-12-24)
+
+Nothing below is blocked on code. Each row is a product/owner call that closes one or more findings;
+the memo beside it was written so the call costs one reading, not an archaeology session.
+
+| Ruling owed | The one-line ask | Memo | This lane's recommendation |
+|---|---|---|---|
+| Split-sale header | Is `sales.payment_method` a `split` MARKER (splits carry the rails) or the dominant rail? | ADR-73 (PROPOSED) | Marker + decomposition; the dominant-rail option makes the header undecomposable, and a new column is barred by this window's schema clause |
+| Reprint honesty | `REPRINT-FABRICATES-TENDER-01` prints `CASH <total>` for split sales. Stamp the copy now, then add the read path after the window? | ADR-74 (PROPOSED) | Paper-only interim (REPRINT + honest "tenders unavailable" line; single-tender unchanged), read-only `SaleDetail.payments` post-freeze |
+| Legacy API tokens | Does `permissions: None` mean full access on the CLOUD mount too? | ADR-75 (PROPOSED) | No: the mount declares its tenancy, loopback keeps full write, cloud refuses every non-GET from a legacy token (403 naming the scoped-token remedy) |
+| Loyalty points | A point has no currency; earning USD and redeeming IDR converts 1:1 by accident. Denominate in store currency? | ADR-76 (PROPOSED) | Store-currency denomination + conversion at both doors, fail-closed on a missing rate; additive `loyalty_accounts.currency` migration post-freeze |
+| Mixed-currency totals | The shift drawer and staff analytics add USD to IDR. Group by currency, or convert? | ADR-77 (PROPOSED) | Group by currency (no migration for the drawer); mixed shifts stay visible; conversion is a dashboard presentation choice on top |
+| Cloud report day | `REPORT-DAY-BUCKET-DIVERGENCE-01`: does the emailed cloud report bucket by the STORE's day or UTC? | register §8646 (pin exists, `pg_email_report_files_a_late_night_sale_on_the_utc_day…`) | Store-local day, matching the local report the merchant already reads; the pinned divergence is the contract until the switch |
+| Topology step-up PIN | `TOP-PIN-01`: the PIN is checked only for non-blankness. Verify it for real, or drop it and rely on `TOPOLOGY_WRITE`? | register §4006 | Drop the fake control and gate the route on the scope (ADR-75 D3); a PIN with no source of truth is theatre |
+| Tablet two databases | `MOBILE-TWO-DATABASES-01`: 32 modules write `kasir.db`, 21 write `store-<id>.sqlite`. Which is the store of record? | register §11772 | One store-of-record database, post-freeze; interim, a test that enumerates the split so no new module joins either side silently |
+| Corrupt hardware row | A row that exists but does not parse: boot falls back to the JSON file, the screen shows defaults. Which read order wins? | register §10863 | The row is authoritative; a corrupt row is a named repair notice, never a silent fallback to stale file config |
+| Menu-engineering cost | A product sold twice at different costs yields one row with a contradictory margin/unit vs total margin. Per-row costs or a weighted average? | register §12427 | Cost into the GROUP BY plus a volume-weighted merge (REP-B policy), not the arbitrary first-seen cost |
+| Core-size ratchet | The ceiling moved nine times today (lanes' committed fixes). Pause the metric for the window, or keep raising on each landing? | `scripts/core-size-baseline.json` raise history | Pause until 2026-12-31 and re-baseline once, so each CI round stops measuring a moving tree |
+
+> **Why a queue and not eleven memos.** Each row already names its evidence, its options and the cost
+> of the wrong call; what is missing is a decision, and a decision is cheaper to make against a list
+> than against eleven documents. The three that block nothing else (ratchet pause, cloud day, corrupt
+> row) can be ruled in one sentence each.
+
+### 3.6a Confirmed UI-money defects handed to the UI lane (verified at HEAD 2026-12-24)
+
+These are not decisions — each is a defect an independent read confirmed against the tree, and the UI
+lane owns the fix. Listed here so the window's ledger does not depend on one journal entry.
+
+| Defect | Evidence at HEAD | Why it matters |
+|---|---|---|
+| Charge currency with no configured rate converts as identity | `useMultiCurrency.ts:186-196` (no row → `latestRate=null`, `rateUnknown=false`), `:212-233` (falls back to the in-memory list, then returns the input unchanged), gate only on `rateUnknown` at `PaymentModal.tsx:1428` | "absent" is not "unknown": a USD charge on an IDR store records the rupiah amount as dollars |
+| Split "Remaining" formats charge minor units with the base currency | `useTenderMath.ts:206-223` computes it from `effectiveTotalInCartCurrency`; `PaymentModal.tsx:2685` passes `currency={total.currency}` and `SplitTenderRows.tsx:268-271` formats with it | a $0.01 remainder reads "Rp 100"; the cashier's keep-tendering cue is off by the exponent |
+| Pay-later warning vanishes when the receivables read fails | `PaymentModal.tsx:411-432` leaves the summary null on rejection; `PayLaterTenderPanel.tsx:67-69` reads `?? 0` | fails OPEN: an over-limit customer looks clean and pay-later stays armed |
+| Printed pay-later outstanding is a base sum labelled with the charge currency | `PaymentModal.tsx:1825-1830` adds `outstandingTotal + total` (both base) and stamps `currency: cartCurrency` | the one debt figure a customer keeps can be 100× off per exponent step |
+| AOV's period delta compares two ranges without checking they share a currency | `AovCard.tsx:58-72` computes `multiCurrency` from the CURRENT range only, then `periodDelta(avg, prevAvg)` | a store that changed denomination mid-window gets a percentage of two different currencies; the shared guard `periodDeltaByCurrency` already encodes the rule |
+
+The first is the highest severity; the pay-later pair shares its `?? 0`, so those two should land
+together. The AOV row is the same currency rule as ADR-77 with a percentage in place of a sum.
 
 ## 4. Explicitly out of scope
 

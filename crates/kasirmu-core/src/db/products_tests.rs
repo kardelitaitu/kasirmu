@@ -3789,3 +3789,119 @@ fn create_product_variant_refuses_a_negative_price() {
         "stored value unchanged"
     );
 }
+
+#[test]
+fn delete_product_refuses_a_bundle_component_with_a_named_reason() {
+    // CATFK-02 (COR-23's shape, second door). `delete_product` deletes
+    // `stock_movements` and then the product row, but `bundle_items.sku`
+    // references `products(sku)` with NO ACTION — so a product that is a
+    // component of any bundle cannot be deleted, and the bare DELETE reaches
+    // the client as `CoreError::Db("FOREIGN KEY constraint failed")`: a
+    // storage fault that names neither the product nor the bundle holding it.
+    // The customers delete path already draws this line (COR-23); the
+    // products path is the door it was never applied to.
+    use crate::{BundleItem, ProductBundle};
+    let conn = fresh();
+    seed_everything(&conn);
+    let s = store(&conn);
+    // `create_bundle` requires the bundle's OWN sku to be a product row
+    // (`bundle_items`/`product_bundles` reference `products(sku)`), so the
+    // bundle is a product of type bundle plus its component rows.
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('prod-bundle', 'B-GIFT', 'Gift Box', 0, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let bundle = ProductBundle {
+        id: "bundle-gift".into(),
+        bundle_sku: "B-GIFT".into(),
+        name: "Gift Box".into(),
+        description: String::new(),
+        bundle_price_minor: Some(500),
+        currency: "USD".into(),
+        active: true,
+        created_at: "2025-01-01T00:00:00.000Z".into(),
+        updated_at: "2025-01-01T00:00:00.000Z".into(),
+    };
+    let item = BundleItem {
+        id: "bundle-item-1".into(),
+        bundle_id: bundle.id.clone(),
+        sku: "DRINK-001".into(),
+        qty: 1,
+        unit_price_minor: None,
+    };
+    s.create_bundle(&bundle, &[item]).unwrap();
+
+    match s.delete_product("DRINK-001") {
+        Ok(()) => panic!("deleting a bundle component must be refused, not silently unbundled"),
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(field, "sku");
+            assert!(
+                message.contains("bundle"),
+                "the refusal must name the bundle holding the product: {message}"
+            );
+            assert!(
+                message.contains("B-GIFT"),
+                "the refusal must name WHICH bundle: {message}"
+            );
+        }
+        Err(other) => panic!("expected a named refusal, got {other:?}"),
+    }
+
+    // The product is still there — a refused delete must not half-apply.
+    assert!(s.get_product("DRINK-001").unwrap().is_some());
+}
+
+#[test]
+fn delete_product_refuses_a_bundle_row_and_names_it() {
+    // The other half of CATFK-02: `product_bundles.bundle_sku` references
+    // `products(sku)` with NO ACTION too, so deleting the product row behind a
+    // bundle fails the same FK — and used to surface as the same raw
+    // `FOREIGN KEY constraint failed`. The refusal has to name the bundle and
+    // point at `delete_bundle`, not at "remove it from the bundle(s)".
+    use crate::{BundleItem, ProductBundle};
+    let conn = fresh();
+    seed_everything(&conn);
+    let s = store(&conn);
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('prod-bundle', 'B-GIFT', 'Gift Box', 0, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let bundle = ProductBundle {
+        id: "bundle-gift".into(),
+        bundle_sku: "B-GIFT".into(),
+        name: "Gift Box".into(),
+        description: String::new(),
+        bundle_price_minor: Some(500),
+        currency: "USD".into(),
+        active: true,
+        created_at: "2025-01-01T00:00:00.000Z".into(),
+        updated_at: "2025-01-01T00:00:00.000Z".into(),
+    };
+    let item = BundleItem {
+        id: "bundle-item-1".into(),
+        bundle_id: bundle.id.clone(),
+        sku: "DRINK-001".into(),
+        qty: 1,
+        unit_price_minor: None,
+    };
+    s.create_bundle(&bundle, &[item]).unwrap();
+
+    match s.delete_product("B-GIFT") {
+        Ok(()) => panic!("deleting a bundle's product row must be refused"),
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(field, "sku");
+            assert!(message.contains("the bundle B-GIFT itself"), "{message}");
+            assert!(message.contains("delete that bundle first"), "{message}");
+        }
+        Err(other) => panic!("expected a named refusal, got {other:?}"),
+    }
+    assert!(s.get_product("B-GIFT").unwrap().is_some());
+
+    // Deleting the bundle properly then frees both rows.
+    s.delete_bundle("bundle-gift").unwrap();
+    s.delete_product("B-GIFT").unwrap();
+}

@@ -5,6 +5,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useToast } from '@/components/Toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { formatMoney, minorUnitExponent, parseMoneyInput, type Money } from '@/types/domain';
+import { joinPerCurrency, sumRowsByCurrency } from '@/utils/moneyByCurrency';
 import {
   listCustomerReceivablesScoped,
   recordReceivablePaymentScoped,
@@ -65,11 +66,21 @@ export default function KasbonSettlementModal({
     void loadReceivables();
   }, [loadReceivables]);
 
-  const totalOwedMinor = receivables
-    .filter((r) => r.status === 'open' || r.status === 'partial')
-    .reduce((sum, r) => sum + r.balance.minor_units, 0);
-
-  const currency = receivables[0]?.amount.currency ?? 'IDR';
+  // ── The total is PER CURRENCY ────────────────────────────────────────
+  //
+  // KASBON-TOTAL-MIXES-CURRENCIES-01: this used to reduce every open/partial
+  // balance into one number and stamp it with `receivables[0]?.amount.currency`,
+  // so a customer holding a USD tab beside IDR ones read "$ 40.050,00" — the two
+  // currencies added together, presented as one. The rows below were always
+  // correct (each prints its own code); only the total was not, and it is the
+  // figure the cashier quotes out loud. `utils/moneyByCurrency` exists for this:
+  // it groups against each row's own code and joins one amount per currency, the
+  // same shape the dashboard's category totals use.
+  const owedPerCurrency = sumRowsByCurrency(
+    receivables
+      .filter((r) => r.status === 'open' || r.status === 'partial')
+      .map((r) => ({ total_minor: r.balance.minor_units, currency: r.balance.currency })),
+  );
 
   // Re-entry guard. `submitting` is React state and commits on the NEXT render, so the
   // second dispatch of a real double tap still enters `handlePaymentSubmit`. This is the
@@ -239,7 +250,11 @@ export default function KasbonSettlementModal({
                 <span className="kasbon-modal-total-label">Total Owed:</span>
               </Localized>
               <span className="kasbon-modal-total-val">
-                {formatMoney({ minor_units: totalOwedMinor, currency } as Money)}
+                {owedPerCurrency.length === 0
+                  ? formatMoney({ minor_units: 0, currency: 'IDR' } as Money)
+                  : joinPerCurrency(owedPerCurrency, (minor, code) =>
+                      formatMoney({ minor_units: minor, currency: code } as Money),
+                    )}
               </span>
             </div>
             <button

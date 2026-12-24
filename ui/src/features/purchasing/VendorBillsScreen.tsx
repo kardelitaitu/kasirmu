@@ -7,6 +7,8 @@ import { requiredLocalized, EmptyState } from '@/components';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useCurrency } from '@/contexts/CurrencyContext';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { isoDaysAgo } from '@/features/analytics/analytics-data';
 import { minorUnitExponent, parseMoneyInput } from '@/types/domain';
 import {
   listPayablesScoped,
@@ -17,6 +19,7 @@ import {
 } from '@/api/payables';
 import { listSuppliers, type SupplierDto } from '@/api/purchasing';
 import { l10nErrorMessage } from '@/utils/app-error';
+import { joinPerCurrency, sumRowsByCurrency } from '@/utils/moneyByCurrency';
 import { isTabletShell } from '@/utils/shellKind';
 import './VendorBillsScreen.css';
 
@@ -100,11 +103,16 @@ function VendorBillsScreenContent() {
   const [newSupplierId, setNewSupplierId] = useState('');
   const [newRef, setNewRef] = useState('');
   const [newAmountInput, setNewAmountInput] = useState('');
-  const [newDueDate, setNewDueDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 30);
-    return d.toISOString().split('T')[0] ?? '';
-  });
+  // PURCHASING-DUE-DATE-DEVICE-CLOCK-01 (twin of the ReceivePoModal default). The due
+  // date proposed here was `new Date()` plus 30 LOCAL days read back as the UTC day, so
+  // it named the previous day for an eastern store until the local clock passed the
+  // offset, and the next day for a western one after it — a payment-schedule error on
+  // the bill the supplier holds. Anchored to the STORE's calendar (REP-03) instead, and
+  // held as a draft so an untouched field re-anchors when the offset arrives late.
+  const storeTz = useStoreTimezone(sessionToken);
+  const defaultDueDate = isoDaysAgo(-30, storeTz);
+  const [newDueDateDraft, setNewDueDateDraft] = useState<string | null>(null);
+  const newDueDate = newDueDateDraft ?? defaultDueDate;
   const [newNote, setNewNote] = useState('');
   const [addLoading, setAddLoading] = useState(false);
 
@@ -148,14 +156,22 @@ function VendorBillsScreenContent() {
   }, [suppliers]);
 
   // Derived stats
+  //
+  // MIXED-CURRENCY-TOTALS-01: the outstanding figure used to be one running
+  // `+= p.balance.minor_units` across every open/partial bill, rendered with the
+  // STORE's code (`{currency} {formatMinor(total, currency)}`). A USD supplier
+  // bill beside the store's IDR ones therefore produced "IDR 2,005,000" — two
+  // currencies added together and labelled with one of them. The table rows below
+  // were always per-currency correct. sumRowsByCurrency keeps each code's own
+  // minor units so the headline can print one amount per currency.
   const stats = useMemo(() => {
-    let totalOutstandingMinor = 0;
     let overdueCount = 0;
     let openCount = 0;
+    const outstanding: Array<{ total_minor: number; currency: string }> = [];
 
     for (const p of payables) {
       if (p.status === 'open' || p.status === 'partial') {
-        totalOutstandingMinor += p.balance.minor_units;
+        outstanding.push({ total_minor: p.balance.minor_units, currency: p.balance.currency });
         openCount++;
         if (p.is_overdue) {
           overdueCount++;
@@ -163,7 +179,7 @@ function VendorBillsScreenContent() {
       }
     }
 
-    return { totalOutstandingMinor, overdueCount, openCount };
+    return { outstandingPerCurrency: sumRowsByCurrency(outstanding), overdueCount, openCount };
   }, [payables]);
 
   const filteredPayables = useMemo(() => {
@@ -276,7 +292,7 @@ function VendorBillsScreenContent() {
         <Localized id="vendor-bills-title">
           <h1 className="vendor-bills-title">Vendor Bills (Hutang Supplier)</h1>
         </Localized>
-        <Button variant="primary" onClick={() => setShowAddModal(true)}>
+        <Button variant="primary" onClick={() => { setNewDueDateDraft(null); setShowAddModal(true); }}>
           <Localized id="vendor-bills-add-btn">
             <span>+ Add Vendor Bill</span>
           </Localized>
@@ -289,7 +305,9 @@ function VendorBillsScreenContent() {
             <span className="vendor-bill-stat-label">Total Outstanding Debt</span>
           </Localized>
           <span className="vendor-bill-stat-val">
-            {currency} {formatMinor(stats.totalOutstandingMinor, currency)}
+            {stats.outstandingPerCurrency.length === 0
+              ? `${currency} ${formatMinor(0, currency)}`
+              : joinPerCurrency(stats.outstandingPerCurrency, (minor, code) => `${code} ${formatMinor(minor, code)}`)}
           </span>
         </div>
 
@@ -586,7 +604,7 @@ function VendorBillsScreenContent() {
                     type="date"
                     className="receive-po-input"
                     value={newDueDate}
-                    onChange={(e) => setNewDueDate(e.target.value)}
+                    onChange={(e) => setNewDueDateDraft(e.target.value)}
                   />
                 </label>
               </div>

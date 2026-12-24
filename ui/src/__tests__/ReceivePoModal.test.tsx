@@ -11,6 +11,25 @@ vi.mock('@/contexts/CurrencyContext', () => ({
   useCurrency: () => ({ currency: 'IDR', setCurrency: vi.fn(), loading: false }),
 }));
 
+// The store's REP-03 offset, pinned so the default-date cases below do not depend on
+// where the test host sits.
+const storeTz = vi.hoisted(() => ({ value: '+07:00' as string | null }));
+vi.mock('@/hooks/useStoreTimezone', () => ({
+  useStoreTimezone: () => storeTz.value,
+}));
+
+// Which shell is rendering. create_payable_scoped is desktop-only (its command module
+// exists in apps/desktop-tauri only, and scripts/ipc-parity-allowlist.json lists it under
+// the tablet section), so the tablet build was offering an On-Account term whose debt it
+// could never record: the receipt landed, the payable was skipped, and the modal reported
+// success. These cases pin the term to the shell that can honour it.
+const shell = vi.hoisted(() => ({ tablet: false }));
+vi.mock('@/utils/shellKind', () => ({
+  isTabletShell: () => shell.tablet,
+  getShellKind: () => (shell.tablet ? 'tablet' : 'desktop'),
+  setShellKind: vi.fn(),
+}));
+
 const samplePo: purchasingApi.PurchaseOrderDto = {
   id: 'po-101',
   po_number: 'PO-2026-101',
@@ -33,6 +52,7 @@ const samplePo: purchasingApi.PurchaseOrderDto = {
 describe('ReceivePoModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    shell.tablet = false;
     vi.spyOn(purchasingApi, 'receivePurchaseOrderScoped').mockResolvedValue(samplePo);
     vi.spyOn(payablesApi, 'createPayableScoped').mockResolvedValue({
       id: 'pay-1',
@@ -199,4 +219,98 @@ describe('ReceivePoModal', () => {
     expect(onReceived).not.toHaveBeenCalled();
   });
 
+  // PURCHASING-DUE-DATE-DEVICE-CLOCK-01. The default due date was built by adding 30
+  // LOCAL days to `new Date()` and then reading the UTC day (`toISOString().split('T')[0]`),
+  // so for any store that is not on UTC it named a different day than the store's own
+  // calendar — the REP-03 anchor every report surface already uses.
+  it("defaults the due date to the STORE's day plus thirty, not the UTC day", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // 2026-12-23T23:00Z is 2026-12-24 06:00 in a +07:00 store, so the store has already
+    // crossed midnight while UTC has not.
+    vi.setSystemTime(new Date('2026-12-23T23:00:00Z'));
+    try {
+      const { container } = await renderWithFluent(
+        <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={vi.fn()} onReceived={vi.fn()} />,
+        purchasingFtl,
+        sharedFtl,
+      );
+      fireEvent.click(screen.getByRole('radio', { name: /On Account/i }));
+      const due = container.querySelector('input[type="date"]') as HTMLInputElement | null;
+      expect(due).not.toBeNull();
+      expect(due!.value).toBe('2027-01-23');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("defaults the due date to the store's day west of UTC too", async () => {
+    storeTz.value = '-05:00';
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // 2026-12-24T02:00Z is still 2026-12-23 (21:00) for a -05:00 store.
+    vi.setSystemTime(new Date('2026-12-24T02:00:00Z'));
+    try {
+      const { container } = await renderWithFluent(
+        <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={vi.fn()} onReceived={vi.fn()} />,
+        purchasingFtl,
+        sharedFtl,
+      );
+      fireEvent.click(screen.getByRole('radio', { name: /On Account/i }));
+      const due = container.querySelector('input[type="date"]') as HTMLInputElement | null;
+      expect(due).not.toBeNull();
+      expect(due!.value).toBe('2027-01-22');
+    } finally {
+      vi.useRealTimers();
+      storeTz.value = '+07:00';
+    }
+  });
+
+  // VENDOR-BILLS-TABLET-WRITE-01 was the screen; this is its modal sibling. The tablet
+  // build has no payables command, so an On-Account receipt there recorded the stock and
+  // dropped the supplier debt, then closed the modal with a success the operator read as
+  // 'both done'. Withdrawing the term is the fix that needs no transaction: the only term
+  // the shell can honour is Cash, and the note says where the debt can be recorded.
+  it('does not offer the tablet a supplier-debt term it cannot record', async () => {
+    shell.tablet = true;
+    await renderWithFluent(
+      <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={vi.fn()} onReceived={vi.fn()} />,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    expect(screen.queryByRole('radio', { name: /On Account \(Beli Tempo\)/i })).toBeNull();
+    expect(screen.getByTestId('receive-po-tablet-on-account-unavailable')).toHaveTextContent(
+      /desktop/i,
+    );
+    // The fields that only exist to describe the missing payable must go with it.
+    expect(screen.queryByText(/Payment Due Date/i)).toBeNull();
+  });
+
+  it('still receives on the tablet, as cash, and books no payable', async () => {
+    shell.tablet = true;
+    const onReceived = vi.fn();
+    await renderWithFluent(
+      <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={vi.fn()} onReceived={onReceived} />,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Receipt/i }));
+
+    await waitFor(() => {
+      expect(purchasingApi.receivePurchaseOrderScoped).toHaveBeenCalledWith('tok-test', 'po-101');
+      expect(payablesApi.createPayableScoped).not.toHaveBeenCalled();
+      expect(onReceived).toHaveBeenCalled();
+    });
+  });
+
+  it('keeps the On-Account term on the desktop, where the payable can be recorded', async () => {
+    await renderWithFluent(
+      <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={vi.fn()} onReceived={vi.fn()} />,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    expect(screen.getByRole('radio', { name: /On Account \(Beli Tempo\)/i })).toBeInTheDocument();
+    expect(screen.queryByTestId('receive-po-tablet-on-account-unavailable')).toBeNull();
+  });
 });

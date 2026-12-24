@@ -712,6 +712,34 @@ impl Store<'_> {
             });
         }
 
+        // PO-RECEIVE-UNKNOWN-LINE-SILENTLY-DROPPED-01: the input is indexed by
+        // line id and then only THIS order's lines are walked, so a `line_id`
+        // that names another order — or nothing — matched no line and vanished
+        // without a word: Ok, header `received`, every quantity reported short,
+        // and the stock the operator counted never adjusted. A duplicate id is
+        // the same shape (the HashMap keeps the last entry and drops the rest).
+        // Both are untrusted IPC input, so refuse them instead of dropping.
+        let known: std::collections::HashSet<&str> =
+            po.lines.iter().map(|l| l.id.as_str()).collect();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for input in lines {
+            if !known.contains(input.line_id.as_str()) {
+                return Err(CoreError::Validation {
+                    field: "line_id",
+                    message: format!(
+                        "line '{}' does not belong to purchase order '{id}'",
+                        input.line_id
+                    ),
+                });
+            }
+            if !seen.insert(input.line_id.as_str()) {
+                return Err(CoreError::Validation {
+                    field: "line_id",
+                    message: format!("line '{}' appears more than once", input.line_id),
+                });
+            }
+        }
+
         // Index the input by line id for O(1) lookup.
         let by_line: std::collections::HashMap<&str, &ReceivePoLineInput> =
             lines.iter().map(|l| (l.line_id.as_str(), l)).collect();

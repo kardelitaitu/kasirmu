@@ -1346,3 +1346,26 @@ fn finalize_sale_records_sale_completed_once() {
         .unwrap();
     assert_eq!(after, 1, "a retry must not duplicate the audit row");
 }
+
+#[test]
+fn a_tier_read_fault_is_not_reported_as_a_missing_tier() {
+    // LOYALTY-READ-FAULT-AS-NOTFOUND-01. `update_tier` probed the tier with
+    // `.unwrap_or(false)` on the raw `query_row`, so EVERY error — a missing
+    // table, a renamed column, a corrupt file — became "tier not found".
+    // `NotFound` is `CoreErrorKind::NotFound` on the wire, and a client that
+    // reads it as "gone" may recreate the row, masking storage breakage behind
+    // a successful-looking repair. Its two siblings in this module already draw
+    // the line correctly with `.optional()?` (loyalty.rs:136, :697): only
+    // `QueryReturnedNoRows` means absence.
+    let conn = migrations::fresh_db();
+    // The baseline seeds `tier-bronze`; the probe below only needs it to exist.
+    let store = Store::new(&conn);
+    conn.execute_batch("ALTER TABLE loyalty_tiers RENAME TO loyalty_tiers_moved;")
+        .unwrap();
+
+    match store.update_tier("tier-bronze", "Bronze", 0, 10, 1_000_000, "#000") {
+        Err(CoreError::Db(_)) => {}
+        Err(other) => panic!("a read fault must stay a storage error, got {other:?}"),
+        Ok(tier) => panic!("a read fault must not succeed: {tier:?}"),
+    }
+}

@@ -459,8 +459,31 @@ impl Store<'_> {
                 id: id.to_owned(),
             });
         }
-        self.conn
-            .execute("DELETE FROM locations WHERE id = ?1", params![id])?;
+        // LOC-DELETE-RAW-FK-REFUSAL-01: the RESTRICT constraints that protect
+        // a location in use are correct — `workspace_instances`, user access
+        // grants, memos, inventory, stock movements and tax scopes all pin it —
+        // but the bare DELETE surfaced their refusal as
+        // `CoreError::Db("FOREIGN KEY constraint failed")`, a storage fault that
+        // names neither the location nor the remedy. COR-23 closed exactly this
+        // shape for customers; this is the locations door, and two tests had
+        // been PINNING the raw error as expected behaviour, which is how it
+        // survived.
+        let deleted = self
+            .conn
+            .execute("DELETE FROM locations WHERE id = ?1", params![id]);
+        if let Err(rusqlite::Error::SqliteFailure(e, _)) = &deleted
+            && e.code == rusqlite::ErrorCode::ConstraintViolation
+        {
+            return Err(CoreError::Validation {
+                field: "id",
+                message: format!(
+                    "location {id} is still referenced and cannot be deleted; workspace \
+                     instances, user access grants, memos, inventory or tax scopes pin it. \
+                     Remove or reassign those rows first"
+                ),
+            });
+        }
+        deleted?;
         self.persist_over_quota_markers()?;
         Ok(())
     }

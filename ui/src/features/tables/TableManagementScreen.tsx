@@ -33,6 +33,7 @@ import { listen } from '@/api/tauri';
 import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
 import { matchesTableBill, bareTableNumber, heldCartLabel } from '@/features/sales/utils/tableLabel';
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
+import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS } from './heldCartMergePricing';
 import './TableManagementScreen.css';
 
 export interface TableModalState {
@@ -701,6 +702,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         parsed = {};
       }
       const cartLines = (Array.isArray(parsed.lines) ? parsed.lines : []) as CartLine[];
+      // ⚠️ No discount / service-charge / tip rows are passed here, and that is a
+      // limitation of this path, not a claim that the cart had none: a held cart
+      // exposes only its stored `total_minor` (ui/src/api/sales.ts HeldCartFull),
+      // so the breakdown that `PosScreen.handlePrintBill` hands over from
+      // usePosState is not available. When it matters, print the bill from the POS
+      // screen, which does pass them.
       const receipt = buildPreCheckoutBillReceipt({
         billNumber: `CHECK-${bareTableNumber(t.name) || t.name}-${Date.now().toString().slice(-4)}`,
         cartLines,
@@ -873,6 +880,28 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         getHeldCartScoped(sessionToken, destBill.id),
       ]);
       if (!srcFull || !destFull) throw new Error('Held carts not found');
+
+      // PRICE FIRST, BEFORE ANY WRITE. A merge keeps only the DESTINATION tab's
+      // percentage configuration (destParsed below), so two tabs that price
+      // differently cannot become one honestly: the source's 10 % discount would
+      // vanish, or a service charge it never ran would appear on its lines. There is
+      // no field for two configurations, so refuse and name the setting — the source
+      // tab stays untouched and the cashier can settle one side first. Placed before
+      // the parse/write block so a refusal cannot leave a half-built payload behind.
+      const priceConflict = mergePriceConflict(
+        { currency: destFull.currency, cartData: destFull.cart_data },
+        { currency: srcFull.currency, cartData: srcFull.cart_data },
+      );
+      if (priceConflict) {
+        addToast({
+          message: l10n.getString(MERGE_PRICE_CONFLICT_IDS[priceConflict], {
+            from: mergeTableModal.name,
+            to: destTable.name,
+          }),
+          type: 'warning',
+        });
+        return;
+      }
 
       let srcParsed: { lines?: unknown[]; customerName?: string; tableNumber?: string; guestCount?: string } = {};
       let destParsed: { lines?: unknown[]; customerName?: string; tableNumber?: string; guestCount?: string } = {};

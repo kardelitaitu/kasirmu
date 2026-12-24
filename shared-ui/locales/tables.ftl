@@ -62,6 +62,12 @@ tables-toast-moved = Moved Tab from { $from } to { $to }
 tables-toast-move-failed = Failed to move table
 tables-toast-merged = Merged Table { $from } into { $to }
 tables-toast-merge-failed = Failed to merge tables
+# Refusals, not failures: two tabs whose money settings differ cannot become one tab
+# without changing what one of them costs. The source tab is left exactly as it was.
+tables-toast-merge-refused-currency = { $from } and { $to } were rung up in different currencies, so they cannot share one tab. Settle one tab, then merge.
+tables-toast-merge-refused-discount = { $from } and { $to } have different discounts, so merging them would drop one. Settle one tab, then merge.
+tables-toast-merge-refused-service = { $from } and { $to } have different service charges, so merging them would drop one. Settle one tab, then merge.
+tables-toast-merge-refused-tip = { $from } and { $to } have different tips, so merging them would drop one. Settle one tab, then merge.
 tables-toast-bill-printed = Bill printed for { $table }
 tables-toast-bill-print-failed = Failed to print bill
 tables-tab-conflict-warning = { $terminal } is currently editing this tab

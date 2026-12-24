@@ -1,0 +1,136 @@
+//! A merge keeps ONE tab's money settings, so two tabs that differ cannot merge.
+//!
+//! `TableManagementScreen.handleConfirmMergeTable` concatenates the source tab's
+//! lines into the destination's cart record and keeps the destination's
+//! `discountPercent` / `tipPercent` / `serviceChargeEnabled` / `serviceChargePercent`.
+//! One record cannot hold two configurations, so the decision was silent before this
+//! module existed: the source's discount disappeared and its lines took on the
+//! destination's service charge. These cases pin the refusal and what it reports.
+
+import { describe, expect, it } from 'vitest';
+import {
+  MERGE_PRICE_CONFLICT_IDS,
+  mergePriceConflict,
+  readHeldCartPriceSettings,
+} from '@/features/tables/heldCartMergePricing';
+
+const cart = (extra: Record<string, unknown> = {}): string =>
+  JSON.stringify({ lines: [], ...extra });
+
+describe('mergePriceConflict', () => {
+  it('allows a merge when both tabs price identically', () => {
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ discountPercent: 10, serviceChargeEnabled: true, serviceChargePercent: 5 }) },
+        { currency: 'IDR', cartData: cart({ discountPercent: 10, serviceChargeEnabled: true, serviceChargePercent: 5 }) },
+      ),
+    ).toBeNull();
+  });
+
+  it('allows a merge between two tabs that carry no charges at all', () => {
+    // The common case: a plain held cart writes no money keys. If this refused,
+    // the floor plan would lose its primary action.
+    expect(
+      mergePriceConflict({ currency: 'IDR', cartData: cart() }, { currency: 'IDR', cartData: cart() }),
+    ).toBeNull();
+  });
+
+  it('refuses on a discount difference and says discount', () => {
+    // Measured shape: a 10 % staff discount on the source, none on the destination.
+    // Merged, the destination's 0 % applies to the source's lines.
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ discountPercent: 0 }) },
+        { currency: 'IDR', cartData: cart({ discountPercent: 10, discountLabel: 'Staff' }) },
+      ),
+    ).toBe('discount');
+  });
+
+  it('refuses when the destination carries the discount and the source does not', () => {
+    // The other direction is a discount the source never earned, which undercharges.
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ discountPercent: 15 }) },
+        { currency: 'IDR', cartData: cart() },
+      ),
+    ).toBe('discount');
+  });
+
+  it('refuses on a service charge enabled on one side only', () => {
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart() },
+        { currency: 'IDR', cartData: cart({ serviceChargeEnabled: true, serviceChargePercent: 10 }) },
+      ),
+    ).toBe('service');
+  });
+
+  it('refuses when the service RATE differs even though both are enabled', () => {
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ serviceChargeEnabled: true, serviceChargePercent: 5 }) },
+        { currency: 'IDR', cartData: cart({ serviceChargeEnabled: true, serviceChargePercent: 10 }) },
+      ),
+    ).toBe('service');
+  });
+
+  it('refuses on a tip difference', () => {
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ tipPercent: 0 }) },
+        { currency: 'IDR', cartData: cart({ tipPercent: 5 }) },
+      ),
+    ).toBe('tip');
+  });
+
+  it('refuses across currencies and reports that before any charge', () => {
+    // Summing minor units across two currencies produces a total that is true in
+    // neither, so the currency is the first thing checked and the first reported.
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ discountPercent: 10 }) },
+        { currency: 'USD', cartData: cart() },
+      ),
+    ).toBe('currency');
+  });
+
+  it('treats an unparsable record as carrying no charges', () => {
+    // `cart_data` is written by more than one screen across releases. A record the
+    // resume path cannot read must not throw inside a merge — and two such records
+    // are mergeable, because neither claims a charge.
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: 'not json' },
+        { currency: 'IDR', cartData: '' },
+      ),
+    ).toBeNull();
+  });
+
+  it('has a message id for every refusal it can report', () => {
+    expect(Object.values(MERGE_PRICE_CONFLICT_IDS)).toEqual([
+      'tables-toast-merge-refused-currency',
+      'tables-toast-merge-refused-discount',
+      'tables-toast-merge-refused-service',
+      'tables-toast-merge-refused-tip',
+    ]);
+  });
+});
+
+describe('readHeldCartPriceSettings', () => {
+  it('defaults every setting a record does not carry', () => {
+    expect(readHeldCartPriceSettings(cart())).toEqual({
+      discountPercent: 0,
+      tipPercent: 0,
+      serviceChargeEnabled: false,
+      serviceChargePercent: 0,
+    });
+  });
+
+  it('ignores a value of the wrong type instead of coercing it', () => {
+    // A string '10' is not a percent this code can use; coercing it would make a
+    // malformed record look like a 10 % discount and silently change a bill.
+    expect(
+      readHeldCartPriceSettings(cart({ discountPercent: '10', tipPercent: null, serviceChargePercent: 'x', serviceChargeEnabled: 'true' })),
+    ).toEqual({ discountPercent: 0, tipPercent: 0, serviceChargeEnabled: false, serviceChargePercent: 0 });
+  });
+});

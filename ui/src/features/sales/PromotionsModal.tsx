@@ -5,6 +5,7 @@ import { animDuration } from '@/utils/animation';
 import { listPromotionsScoped, type Promotion } from '@/api/promotions';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { l10nErrorMessage } from '@/utils/app-error';
+import { formatMoney } from '@/types/domain';
 import { evaluatePromotionEligibility } from './promotionEligibility';
 import './PromotionsModal.css';
 
@@ -16,6 +17,16 @@ export interface PromotionsModalProps {
   subtotalMinor: number;
   /** Promotion ids already applied to the cart (seeds the selection). */
   initiallySelectedIds?: string[];
+  /**
+   * Currency the sale is priced in.
+   *
+   * A fixed-amount promotion's `value_minor` is money and `min_order_minor` always is, so
+   * both must be rendered in the sale's own currency. They used to be printed as raw
+   * integers ('500 off'), which a cashier reads as $500 against a real $5.00 discount.
+   * Optional only so a renderer outside the app shell still type-checks; PosScreen always
+   * passes the active sale currency.
+   */
+  currency?: string;
   /** Called with the full promotion selection when the cashier confirms. */
   onApply: (selected: Promotion[]) => void;
   onClose: () => void;
@@ -31,11 +42,16 @@ export default function PromotionsModal({
   open,
   sessionToken,
   subtotalMinor,
+  currency = 'IDR',
   initiallySelectedIds = [],
   onApply,
   onClose,
 }: PromotionsModalProps) {
   const { l10n } = useLocalization();
+  // Dates and money follow the active Fluent locale, the same way the management screen
+  // resolves it. `bundles` is absent from a test double, hence the guard.
+  const numLocale =
+    Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   const ANIM_MS = animDuration(300);
   const [exiting, setExiting] = useState(false);
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -170,7 +186,9 @@ export default function PromotionsModal({
                         {promo.promo_type === 'percentage'
                           ? requiredLocalized(l10n, 'pos-promotions-value-percent', { value: String(promo.value_minor) })
                           : promo.promo_type === 'fixed_amount'
-                            ? requiredLocalized(l10n, 'pos-promotions-value-fixed', { value: String(promo.value_minor) })
+                            ? requiredLocalized(l10n, 'pos-promotions-value-fixed', {
+                                value: formatMoney({ minor_units: promo.value_minor, currency }, numLocale),
+                              })
                             : requiredLocalized(l10n, 'pos-promotions-value-bxgy')}
                       </span>
                       <span className="promo-picker-item-hint">
@@ -178,7 +196,7 @@ export default function PromotionsModal({
                           ? (promo.description || promo.name)
                           : kind === 'below-min-order'
                             ? requiredLocalized(l10n, 'pos-promotions-min-order', {
-                                min: String(promo.min_order_minor),
+                                min: formatMoney({ minor_units: promo.min_order_minor, currency }, numLocale),
                               })
                             : requiredLocalized(l10n, 'pos-promotions-not-applicable')}
                       </span>

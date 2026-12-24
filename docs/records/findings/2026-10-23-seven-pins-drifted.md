@@ -1,6 +1,6 @@
 # Seven pinned base-image digests have drifted, unnoticed
 
-**Date:** 2026-10-23 · **Severity:** high · **Status:** open (needs an owner decision)
+**Date:** 2026-10-23 · **Severity:** high · **Status:** pins refreshed and builds verified 2026-12-24; registry gate intermittently rate-limited, vulnerability review open.
 
 ## What was found
 
@@ -250,3 +250,55 @@ false reading was worth chasing down rather than accepting.
 - Detected: 2026-10-23, running the gate by hand while writing its self-test.
 - Related: `docs/records/findings/` sibling finding on the retracted `--self-test`
   placement is in the commit message of the self-test commit.
+
+## Pin refresh 2026-12-24 — builds verified; security review open
+
+The weekly alert was reproduced locally. A live gate scan identified changed pins for five
+images: Debian (two Dockerfiles), Caddy, Alpine, Redis (two Compose files plus the E2E pre-pull),
+and Postgres. Registry requests through Docker Hub were intermittently rate-limited (HTTP 429),
+so the refresh was not based on a green gate alone. Each resulting index digest was independently
+checked against a registry: Docker Official Image indexes via `mirror.gcr.io` (including
+`Docker-Content-Digest` headers) and Redis via public ECR's authenticated registry endpoint.
+The same refs were pulled as images. The candidate pins were refreshed together:
+
+| image | current digest observed 2026-12-24 |
+|---|---|
+| `debian:bookworm-slim` | `sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c` |
+| `caddy:2-alpine` | `sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0` |
+| `alpine:3.22` | `sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f` |
+| `postgres:16-alpine` | `sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93` |
+| `public.ecr.aws/docker/library/redis:7-alpine` | `sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe` |
+
+The two Rust and two Go builder references still matched. The eight-case gate self-test passes;
+`docker buildx build --check` passes for all three Dockerfiles; both production Compose profiles
+and the E2E Compose config parse. Three actual ARM64 images also built successfully:
+`Dockerfile.server` completed its release Rust build; `Dockerfile.unified` completed its Rust and
+Go builds; and `apps/license-server/Dockerfile` completed its CGO Go build. All three images are
+`linux/arm64`, matching this host, so this does not prove an amd64 build.
+
+The full digest gate is **not currently green**: repeated `docker buildx imagetools inspect`
+requests to Docker Hub were rate-limited, including the E2E Redis reference. Direct authenticated
+public-ECR inspection and image pull did confirm Redis's exact digest, but this does not change
+the gate's fail-closed behavior. Retry the gate after the upstream rate limit clears.
+
+The Trivy 0.61.0 scan used a freshly downloaded vulnerability DB and the current `.trivyignore`;
+no entries were added or removed. On the refreshed Debian cloud image it found three HIGH IDs
+not in the accepted list: `CVE-2026-146838` (`libc6`, affected; Debian bookworm `2.36-9+deb12u15`
+remains vulnerable), `CVE-2026-16742` (`libsystemd0`/`libudev1`, fix deferred), and
+`CVE-2026-91094` (`dpkg`, fix deferred). Debian's tracker marks the latter two postponed for
+bookworm. The scanner also found a CRITICAL `CVE-2025-7458` in the distro `libsqlite3-0` pulled
+into the unified image, plus additional HIGH findings there (including KRB5 dependencies from
+`supervisor` and Go application dependencies). The license image scan reported HIGH findings
+that Trivy classified `fixed` by newer Alpine packages or Go module/toolchain versions; these
+still need a deliberate dependency/package refresh rather than treating the digest alone as a
+security fix. The current ignore list hides none of those new IDs: each was absent from the 17
+CVE entries, and the scanner reported them as `affected` or `fix_deferred`, not `suppressed`.
+No new vulnerability was silently accepted in `.trivyignore`.
+
+**Disposition:** The digest update is mechanically evidenced and all three affected Dockerfiles
+build on native ARM64, but this finding remains **open**. Do not treat the refresh as security
+approval, merge-ready proof, or a clean gate: (1) rerun `bash scripts/verify-docker-digests.sh`
+after Docker Hub's 429 clears, (2) have a maintainer review the new Debian HIGH findings and the
+unified-image CRITICAL/HIGH scan, and (3) decide whether to update the component/dependency
+versions and re-scan. Any accepted exceptions need a reason and the policy's review; none were
+added here.

@@ -345,12 +345,22 @@ fn delete_store_with_workspace_instances_rejected() {
         rusqlite::params!["wi-branch-pos", "store-branch"],
     ).unwrap();
 
-    // Attempt to delete the store — must fail due to FK RESTRICT.
+    // LOC-DELETE-RAW-FK-REFUSAL-01: the FK RESTRICT correctly refuses the
+    // delete, but the refusal used to reach the client as
+    // `CoreError::Db("FOREIGN KEY constraint failed")` — a storage fault that
+    // names neither the location nor what holds it. COR-23 mapped exactly this
+    // shape for customers; this is the locations door.
     let err = store.delete_location_profile("store-branch").unwrap_err();
-    assert!(
-        matches!(err, CoreError::Db(_)),
-        "expected DB error from FK constraint, got: {err:?}"
-    );
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "id");
+            assert!(
+                message.contains("referenced"),
+                "the refusal must say the location is still referenced: {message}"
+            );
+        }
+        other => panic!("expected a named refusal, got {other:?}"),
+    }
 
     // Clean up the workspace instance first, then deletion works.
     store
@@ -388,12 +398,16 @@ fn delete_store_with_user_access_rejected() {
          INSERT INTO user_location_access (user_id, location_id, access_level) VALUES ('u-cashier', 'store-b2', 'operator');"
     ).unwrap();
 
-    // Attempt to delete the store — must fail due to FK RESTRICT.
+    // Same door, different referrer (ADR #6's `user_location_access`), and the
+    // same named refusal.
     let err = store.delete_location_profile("store-b2").unwrap_err();
-    assert!(
-        matches!(err, CoreError::Db(_)),
-        "expected DB error from FK constraint, got: {err:?}"
-    );
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "id");
+            assert!(message.contains("referenced"), "{message}");
+        }
+        other => panic!("expected a named refusal, got {other:?}"),
+    }
 
     // Clean up the user access, then deletion works.
     store

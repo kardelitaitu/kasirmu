@@ -5,7 +5,7 @@
 
 import { useLocalization } from '@fluent/react';
 import type { MenuEngineeringRow } from '@/api/reports';
-import { periodDelta, type AnalyticsQuery, type RankRow, type TopProductRow } from '../analytics-data';
+import { periodDeltaByCurrency, type AnalyticsQuery, type RankRow, type TopProductRow } from '../analytics-data';
 import { exportTopItemsCsv } from '../utils/analyticsCardCsv';
 import { CardEmpty, CardError, CardLoading } from './shared/CardStates';
 import { DeltaChip } from './shared/DeltaChip';
@@ -35,9 +35,16 @@ export function TopItemsCard({ q, title, expanded, compare }: { q: AnalyticsQuer
   });
   const rows = rowDeltas(buildRows(raw), prevRaw ? buildRows(prevRaw) : null);
   const total = rows.reduce((s, r) => s + r.value, 0);
-  const prevTotal = prevRaw ? prevRaw.reduce((s, r) => s + ('total_qty' in r ? r.total_minor : r.total_revenue_minor), 0) : 0;
+  // REP-06, the delta side: rows are per (product, currency), so `total` is a
+  // sum across denominations and comparing it to the baseline's sum is a
+  // percentage of two numbers that are not money in any one currency. The rule
+  // lives in `periodDeltaByCurrency` (round 224): one currency on BOTH sides,
+  // and the same one.
+  const prevTotal = prevRaw
+    ? prevRaw.reduce((s, r) => s + ('total_qty' in r ? r.total_minor : r.total_revenue_minor), 0)
+    : 0;
   const topName = rows[0]?.name;
-  const delta = compare ? periodDelta(total, prevTotal) : null;
+  const delta = compare ? periodDeltaByCurrency(raw, prevRaw ?? [], total, prevTotal) : null;
   return (
     <Visual>
       <div className="analytics-kpi-row">

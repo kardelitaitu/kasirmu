@@ -60,6 +60,12 @@ tables-toast-moved = Tagihan dipindahkan dari { $from } ke { $to }
 tables-toast-move-failed = Gagal memindahkan meja
 tables-toast-merged = Menggabungkan Meja { $from } ke { $to }
 tables-toast-merge-failed = Gagal menggabungkan meja
+# Penolakan, bukan kegagalan: dua tagihan dengan pengaturan biaya berbeda tidak dapat
+# menjadi satu tanpa mengubah harga salah satunya. Tagihan asal dibiarkan apa adanya.
+tables-toast-merge-refused-currency = { $from } dan { $to } dibuat dengan mata uang berbeda, jadi tidak bisa digabung dalam satu tagihan. Selesaikan salah satu, lalu gabungkan.
+tables-toast-merge-refused-discount = { $from } dan { $to } memiliki diskon berbeda, sehingga penggabungan akan menghilangkan salah satunya. Selesaikan salah satu, lalu gabungkan.
+tables-toast-merge-refused-service = { $from } dan { $to } memiliki biaya layanan berbeda, sehingga penggabungan akan menghilangkan salah satunya. Selesaikan salah satu, lalu gabungkan.
+tables-toast-merge-refused-tip = { $from } dan { $to } memiliki tip berbeda, sehingga penggabungan akan menghilangkan salah satunya. Selesaikan salah satu, lalu gabungkan.
 tables-toast-bill-printed = Bill dicetak untuk { $table }
 tables-toast-bill-print-failed = Gagal mencetak bill
 tables-tab-conflict-warning = { $terminal } sedang mengedit tagihan ini

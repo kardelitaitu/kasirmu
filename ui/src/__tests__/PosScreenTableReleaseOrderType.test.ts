@@ -88,7 +88,11 @@ describe('PosScreen table release is dine-in only', () => {
     // branch. react-hooks/exhaustive-deps flags it, and this pins it independently.
     const cbIdx = SRC.indexOf('const handlePaymentComplete = useCallback(() => {');
     expect(cbIdx, 'the completion callback must exist').toBeGreaterThan(-1);
-    const tail = SRC.slice(cbIdx, cbIdx + 6000);
+    // No fixed window: the callback grew past a 6000-char slice once already (a
+    // comment inside the release guard pushed its dependency array beyond it, and
+    // this guard then reported a dependency list that existed). Slice to the end
+    // and anchor on the array itself.
+    const tail = SRC.slice(cbIdx);
     const depsIdx = tail.indexOf('}, [resetCart');
     expect(depsIdx, 'the callback must declare a dependency array').toBeGreaterThan(-1);
     const deps = tail.slice(depsIdx, tail.indexOf(']);', depsIdx) + 3);

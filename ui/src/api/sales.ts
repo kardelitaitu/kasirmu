@@ -1028,6 +1028,25 @@ export interface PrintSalesReceiptArgs {
   receiptNumber: string;
   items: LineItemDto[];
   subtotal: MoneyDto;
+  /**
+   * Total taken off the sale (percent discount, promotions, loyalty) when the sale
+   * carried one. Printed as its own DISCOUNT line: SUBTOTAL must reconcile with
+   * TOTAL on the customer's paper, and before this field existed a discounted sale
+   * printed SUBTOTAL 100 000 / TOTAL 90 000 with nothing in between
+   * (RECEIPT-DISCOUNT-ROW-ABSENT-01).
+   */
+  discount?: MoneyDto | undefined;
+  /**
+   * Tip collected at checkout, when the sale carried one.
+   *
+   * RECEIPT-TIP-SERVICE-ROW-ABSENT-01: `Sale.total` includes the tip
+   * (`compute_sale_tax_for_location` adds `total + tip + service`) while
+   * `Sale.subtotal` does not, so without a row of its own a tipped sale printed a
+   * TOTAL LARGER than SUBTOTAL + TAX with the difference unexplained.
+   */
+  tip?: MoneyDto | undefined;
+  /** Service charge collected at checkout, when the sale carried one. See `tip`. */
+  serviceCharge?: MoneyDto | undefined;
   tax?: MoneyDto;
   total: MoneyDto;
   payments: PaymentDto[];

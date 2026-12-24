@@ -20,6 +20,11 @@ vi.mock('@/contexts/CurrencyContext', () => ({
   useCurrency: () => ({ currency: 'IDR', setCurrency: vi.fn(), loading: false }),
 }));
 
+// The store's REP-03 offset, pinned so the default-date case does not depend on the host.
+vi.mock('@/hooks/useStoreTimezone', () => ({
+  useStoreTimezone: () => '+07:00',
+}));
+
 // The shell is a module-level fact, not React state (utils/shellKind.ts), so it is
 // mocked here as a mutable flag: the desktop cases leave it false and the tablet
 // case flips it for the length of one test.
@@ -109,6 +114,43 @@ describe('VendorBillsScreen', () => {
     expect(screen.getByText('INV-102')).toBeInTheDocument();
     expect(screen.getAllByText('PT Kopi Nusantara')[0]).toBeInTheDocument();
     expect(screen.getByText('OVERDUE')).toBeInTheDocument();
+  });
+
+  // ── The outstanding total may not add currencies together ────────────────
+  //
+  // The stat card summed every open/partial balance and stamped the STORE's
+  // currency on the result ({currency} {formatMinor(total, currency)} at
+  // VendorBillsScreen.tsx:299), so a USD supplier bill beside the store's IDR
+  // ones produced one number that exists in no currency. Rows below the stat are
+  // per-currency correct; only the headline was not.
+  it('reports the outstanding debt per currency instead of adding codes together', async () => {
+    const usdBill: payablesApi.PayableDto = {
+      ...samplePayable2,
+      id: 'pay-usd',
+      reference: 'INV-USD',
+      amount: { minor_units: 5000, currency: 'USD' },
+      paid: { minor_units: 0, currency: 'USD' },
+      balance: { minor_units: 5000, currency: 'USD' },
+    };
+    vi.spyOn(payablesApi, 'listPayablesScoped').mockResolvedValue([samplePayable1, usdBill]);
+
+    await renderWithFluent(
+      <ToastProvider>
+        <VendorBillsScreen />
+      </ToastProvider>,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    const stat = document.querySelectorAll('.vendor-bill-stat-val')[0];
+    expect(stat, 'the outstanding stat card moved — re-point this test').toBeTruthy();
+    const text = stat?.textContent ?? '';
+    // formatMinor groups with the HOST locale (toLocaleString(undefined, …)), which is
+    // a separate display quirk; match either grouping so the case is about the CODE.
+    expect(text).toMatch(/IDR 2[.,]000[.,]000/);
+    expect(text).toContain('USD 50.00');
+    // Two currencies summed and stamped with the store's code.
+    expect(text).not.toContain('IDR 2.005.000');
   });
 
   it('records payment when Pay button is clicked and confirmed', async () => {
@@ -297,5 +339,28 @@ describe('VendorBillsScreen', () => {
     expect(
       Array.from(supplierSelect.querySelectorAll('option')).map((o) => o.textContent),
     ).not.toContain('-- Select Supplier --');
+  });
+
+  // PURCHASING-DUE-DATE-DEVICE-CLOCK-01 — same defect as ReceivePoModal's default:
+  // 30 LOCAL days added to `new Date()`, then read back as the UTC day.
+  it("defaults a new bill's due date to the STORE's day plus thirty, not the UTC day", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // 2026-12-23T23:00Z is already 2026-12-24 in a +07:00 store.
+    vi.setSystemTime(new Date('2026-12-23T23:00:00Z'));
+    try {
+      const { container } = await renderWithFluent(
+        <ToastProvider>
+          <VendorBillsScreen />
+        </ToastProvider>,
+        purchasingFtl,
+        sharedFtl,
+      );
+      fireEvent.click(await screen.findByRole('button', { name: /Add Vendor Bill/i }));
+      const due = container.querySelector('input[type="date"]') as HTMLInputElement | null;
+      expect(due).not.toBeNull();
+      expect(due!.value).toBe('2027-01-23');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

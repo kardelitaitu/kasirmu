@@ -486,6 +486,7 @@ pub(crate) fn build_app() -> Result<(), AppError> {
             commands::shifts::get_shift_scoped,
             commands::shifts::create_cash_payout_scoped,
             commands::shifts::get_shift_report_scoped,
+            commands::shifts::get_shift_expected_cash_scoped,
             commands::legal_entities::list_legal_entities_scoped,
             commands::legal_entities::get_legal_entity_scoped,
             commands::legal_entities::create_legal_entity_scoped,

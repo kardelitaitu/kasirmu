@@ -4431,3 +4431,33 @@ fn a_remote_line_bump_reports_refusal_separately_from_failure() {
             .expect("a forward bump lands")
     );
 }
+
+/// The `OrderReady` twin: a replicated forward status move classifies a refusal
+/// (`Ok(false)`) apart from a real failure, so the LAN arm can log the failure and
+/// ignore the replay instead of discarding both with `let _ =`.
+#[test]
+fn a_remote_order_status_move_reports_refusal_separately_from_failure() {
+    let conn = fresh();
+    let s = store(&conn);
+    let mut served = replicated_order("kds-status-classify", "served");
+    served.served_at = Some("2026-10-06T09:05:00Z".to_string());
+    s.ingest_kds_order(&served, &[], &[]).unwrap();
+
+    assert!(
+        !s.try_apply_remote_kds_status("kds-status-classify", "ready")
+            .expect("a refusal is not a failure"),
+        "a late ready on a served ticket must report refusal"
+    );
+    let err = s
+        .try_apply_remote_kds_status("kds-status-classify-missing", "ready")
+        .expect_err("a missing order is a real failure");
+    assert!(matches!(err, CoreError::NotFound { .. }), "{err:?}");
+
+    let mut pending = replicated_order("kds-status-forward", "pending");
+    pending.served_at = None;
+    s.ingest_kds_order(&pending, &[], &[]).unwrap();
+    assert!(
+        s.try_apply_remote_kds_status("kds-status-forward", "preparing")
+            .expect("a forward move lands")
+    );
+}

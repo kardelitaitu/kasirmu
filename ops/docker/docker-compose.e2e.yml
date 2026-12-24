@@ -96,7 +96,7 @@ services:
   # on registry rate limits. runners pre-pull this digest (scripts/run-e2e.mjs
   # and CI workflows) before `compose up --pull=missing`.
   e2e-redis:
-    image: public.ecr.aws/docker/library/redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
+    image: public.ecr.aws/docker/library/redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     ports:
       # Host side only, same reason and shape as E2E_CLOUD_PORT above: a local
       # stack already publishing 6379 would otherwise fail the whole E2E setup.

@@ -4,7 +4,7 @@ import { loginAs, selectWorkspace, WORKSPACES } from './helpers';
 // WHY THIS FILE EXISTS
 // Round 192 wrote this spec and could not make it pass: the seeded floor plan
 // marks five tables occupied but carries NO bills, so the release CONFIRMATION
-// at TableManagementScreen.tsx:2119 — the guard that stops a live tab being
+// at TableManagementScreen.tsx:2129 (`showReleaseConfirm`) — the guard that stops a live tab being
 // released on one click — was unreachable. A spec altered to pass would have
 // asserted the one-click path while claiming to test the guarded one.
 //

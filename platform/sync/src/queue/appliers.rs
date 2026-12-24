@@ -578,6 +578,7 @@ pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
         "payment.recorded" => Some(format!("payment:{}", field("id")?)),
         "stock.movement" if !is_crdt_envelope => Some(format!("stock_movement:{}", field("id")?)),
         "product.created" => Some(format!("product:{}:create", field("sku")?)),
+        "product.deleted" => Some(format!("product:{}:delete", field("sku")?)),
         // NOT keyed by the setting's NAME. The arm writes the VALUE
         // (`set_with_policy` overwrites the row), so each update is a distinct
         // effect on that value, not a repeat of the first write: two terminals

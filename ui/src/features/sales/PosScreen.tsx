@@ -1018,7 +1018,13 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     if (tableNumber && sessionToken && orderType === 'dine_in') {
       void listTablesScoped(sessionToken)
         .then(async (tables) => {
-          const remainingBills = await listOpenBillsScoped(sessionToken).catch(() => []);
+          // ⚠️ NO `catch(() => [])` HERE. An unreadable open-bills list is UNKNOWN,
+          // not empty, and the two answers must not be collapsed: swallowing the
+          // failure made `some(...)` false, so the release below freed a table whose
+          // tab was still open and the floor plan offered it to the next guest. The
+          // rejection now falls to the warning path on the chain, which is where this
+          // file already sends a failed floor-plan write.
+          const remainingBills = await listOpenBillsScoped(sessionToken);
           const stillHasOpenBill = remainingBills.some((b) => matchesTableBill(b, tableNumber));
           if (stillHasOpenBill) {
             return;
@@ -1087,6 +1093,14 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           ? { minor_units: total.minor_units + cartTax, currency: total.currency }
           : total,
         taxAmount: cartTax > 0 ? { minor_units: cartTax, currency: activeCurrency } : undefined,
+        // BILL-DISCOUNT-SERVICE-ROW-ABSENT-01: `total` above already includes the
+        // discount and the service charge, so the bill has to print them or it
+        // cannot add up on paper. The figures come from the cart's own derived
+        // amounts (usePosState: discount by SUBTRACTION, service by its floor),
+        // never from a second rounding here.
+        discount: discountAmount ?? undefined,
+        serviceCharge: serviceChargeAmount ?? undefined,
+        tip: tipAmount ?? undefined,
         tableNumber: billTable || undefined,
         customerName: customerName || undefined,
       });
@@ -1102,7 +1116,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       });
     }
       // orderType gates the table this prints, so it must be listed.
-  }, [lines, total, sessionToken, tableNumber, orderType, customerName, subtotal, activeCurrency, cartTaxExclusive, cartTax, cartTaxFresh, addToast, l10n]);
+  }, [lines, total, sessionToken, tableNumber, orderType, customerName, subtotal, activeCurrency, cartTaxExclusive, cartTax, cartTaxFresh, addToast, l10n, discountAmount, serviceChargeAmount, tipAmount]);
 
   const handleConfirmSplitBill = useCallback(
     async (selectedLines: CartLine[], remainingLines: CartLine[]) => {
@@ -2592,6 +2606,13 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           userId={userId}
           tipMinor={tipAmount?.minor_units ?? 0}
           serviceChargeMinor={serviceChargeAmount?.minor_units ?? 0}
+          // The CONFIGURATION beside the amounts above: an open bill saves the cart, and
+          // its resume path re-arms the charges from these percents. Without them a tab
+          // parked from this screen reopened charging the lines alone — see
+          // "an open bill keeps the service charge and tip" in PaymentModalSaleFlow.test.tsx.
+          tipPercent={tipPercent}
+          serviceChargeEnabled={serviceChargeEnabled}
+          serviceChargePercent={serviceChargePercent}
           promotionIds={appliedPromotions.map((p) => p.id)}
           taxEstimated={taxEstimated}
           {...(sessionToken ? { sessionToken } : {})}
@@ -2632,6 +2653,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         open={showPromotions}
         sessionToken={sessionToken}
         subtotalMinor={subtotal?.minor_units ?? 0}
+        currency={activeCurrency}
         initiallySelectedIds={appliedPromotions.map((p) => p.id)}
         onApply={handleSelectPromotions}
         onClose={() => setShowPromotions(false)}

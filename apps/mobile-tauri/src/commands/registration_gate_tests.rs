@@ -291,7 +291,7 @@ mod debt;
 // cross-terminal edit lease (ADR #7) has a real claim/release door instead of
 // the dead `tabs:lease-acquired` Tauri event. Both arrive already session-gated
 // on TABLES_EDIT, so they move no debt ledger row or ceiling.
-const REGISTERED_FLOOR: usize = 438;
+const REGISTERED_FLOOR: usize = 439;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.
