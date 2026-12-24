@@ -164,6 +164,30 @@ the cloud/sync lane, post-freeze — ADR §6 is the sketch, and §7 states plain
 
 ---
 
+### 3.6 Decision queue — the rulings this window still owes (recorded 2026-12-24)
+
+Nothing below is blocked on code. Each row is a product/owner call that closes one or more findings;
+the memo beside it was written so the call costs one reading, not an archaeology session.
+
+| Ruling owed | The one-line ask | Memo | This lane's recommendation |
+|---|---|---|---|
+| Split-sale header | Is `sales.payment_method` a `split` MARKER (splits carry the rails) or the dominant rail? | ADR-73 (PROPOSED) | Marker + decomposition; the dominant-rail option makes the header undecomposable, and a new column is barred by this window's schema clause |
+| Reprint honesty | `REPRINT-FABRICATES-TENDER-01` prints `CASH <total>` for split sales. Stamp the copy now, then add the read path after the window? | ADR-74 (PROPOSED) | Paper-only interim (REPRINT + honest "tenders unavailable" line; single-tender unchanged), read-only `SaleDetail.payments` post-freeze |
+| Legacy API tokens | Does `permissions: None` mean full access on the CLOUD mount too? | ADR-75 (PROPOSED) | No: the mount declares its tenancy, loopback keeps full write, cloud refuses every non-GET from a legacy token (403 naming the scoped-token remedy) |
+| Loyalty points | A point has no currency; earning USD and redeeming IDR converts 1:1 by accident. Denominate in store currency? | ADR-76 (PROPOSED) | Store-currency denomination + conversion at both doors, fail-closed on a missing rate; additive `loyalty_accounts.currency` migration post-freeze |
+| Mixed-currency totals | The shift drawer and staff analytics add USD to IDR. Group by currency, or convert? | ADR-77 (PROPOSED) | Group by currency (no migration for the drawer); mixed shifts stay visible; conversion is a dashboard presentation choice on top |
+| Cloud report day | `REPORT-DAY-BUCKET-DIVERGENCE-01`: does the emailed cloud report bucket by the STORE's day or UTC? | register §8646 (pin exists, `pg_email_report_files_a_late_night_sale_on_the_utc_day…`) | Store-local day, matching the local report the merchant already reads; the pinned divergence is the contract until the switch |
+| Topology step-up PIN | `TOP-PIN-01`: the PIN is checked only for non-blankness. Verify it for real, or drop it and rely on `TOPOLOGY_WRITE`? | register §4006 | Drop the fake control and gate the route on the scope (ADR-75 D3); a PIN with no source of truth is theatre |
+| Tablet two databases | `MOBILE-TWO-DATABASES-01`: 32 modules write `kasir.db`, 21 write `store-<id>.sqlite`. Which is the store of record? | register §11772 | One store-of-record database, post-freeze; interim, a test that enumerates the split so no new module joins either side silently |
+| Corrupt hardware row | A row that exists but does not parse: boot falls back to the JSON file, the screen shows defaults. Which read order wins? | register §10863 | The row is authoritative; a corrupt row is a named repair notice, never a silent fallback to stale file config |
+| Menu-engineering cost | A product sold twice at different costs yields one row with a contradictory margin/unit vs total margin. Per-row costs or a weighted average? | register §12427 | Cost into the GROUP BY plus a volume-weighted merge (REP-B policy), not the arbitrary first-seen cost |
+| Core-size ratchet | The ceiling moved nine times today (lanes' committed fixes). Pause the metric for the window, or keep raising on each landing? | `scripts/core-size-baseline.json` raise history | Pause until 2026-12-31 and re-baseline once, so each CI round stops measuring a moving tree |
+
+> **Why a queue and not eleven memos.** Each row already names its evidence, its options and the cost
+> of the wrong call; what is missing is a decision, and a decision is cheaper to make against a list
+> than against eleven documents. The three that block nothing else (ratchet pause, cloud day, corrupt
+> row) can be ruled in one sentence each.
+
 ## 4. Explicitly out of scope
 
 Stated so it cannot be smuggled in later:
