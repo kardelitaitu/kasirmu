@@ -13937,3 +13937,15 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** 4 new cases in KdsTicketCardItemAdvanceRollback.test.tsx, 1 new case in kdsItemStatusFailureIsReported.test.ts (5 in that file); 24 across the three KDS card/screen suites; 1058 across 90 KDS files; tsc and eslint clean; verify-scoped-reads clean for desktop.
 
 **Remaining risks / follow-ups:** the item advance is still not offline-queueable (OFF-03 has no item-level action type), so rollback is the ceiling: a kitchen loses the tap and must re-tap after the network returns. A failure on ExpoScreen re-renders the same sentence rather than a toast with a retry affordance. The hook (KdsTicketLineItem) still owns a 200 ms cooldown, so the retry the rollback restores is only reachable after that window.
+
+## 2026-12-25 — TDD slice: successive remote settings updates all land
+
+**Problem:** SETTINGS-SYNC-LAST-WRITE-LOST-01 was fixed by giving settings updates no effect key (delivery-level dedup only), but no test pinned the behaviour end-to-end: reintroducing a `setting:<key>` effect key would silently drop every value after the first again.
+
+**Solution:** One behaviour test applies three successive remote `settings.update` items for the same key (First → Second → First) through `apply_remote_atomic`, asserting each applies and the newest value lands. Mutation-proven: keying the effect by setting name reddened it; restored green.
+
+**Commits:** `test(sync): pin successive remote settings updates landing`.
+
+**Test counts:** test-tdd.sh -p platform/sync --test successive_remote_settings: 1 passed; mutation failed as required.
+
+**Remaining risks / follow-ups:** refund/void/payment applier arms in queue/appliers.rs remain the largest uncovered block; pg_transport.rs needs a Postgres-backed run.

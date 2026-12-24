@@ -3811,3 +3811,39 @@ fn a_remote_product_deletion_removes_the_row_and_tolerates_an_absent_one() {
         "an absent product must not fail the pull"
     );
 }
+
+/// SETTINGS-SYNC-LAST-WRITE-LOST-01: successive remote updates to the
+/// SAME key are distinct effects, not repeats of the first. Keying the
+/// effect receipt by setting name made the pull apply only the first
+/// value and silently drop every later one — including a change back
+/// to an earlier value, which is a third effect.
+#[test]
+fn successive_remote_settings_updates_all_land() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    for (id, value) in [
+        ("remote-setting-a", "First"),
+        ("remote-setting-b", "Second"),
+        ("remote-setting-c", "First"),
+    ] {
+        let mut item = OfflineQueueItem::new(
+            "settings.update",
+            &format!(
+                r#"{{"key":"store.name","value":"{value}","terminal_id":"term-remote"}}"#
+            ),
+        );
+        item.id = id.into();
+        assert!(
+            queue.apply_remote_atomic(&store, &item).unwrap(),
+            "update {id} ({value}) must apply, not be deduped as a repeat"
+        );
+        assert_eq!(
+            kasirmu_core::settings::Settings::get(store.conn(), "store.name")
+                .unwrap()
+                .as_deref(),
+            Some(value),
+            "the newest value must be the one that landed"
+        );
+    }
+}
