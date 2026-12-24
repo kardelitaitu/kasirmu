@@ -10245,3 +10245,12 @@ The guard is a small function so it can be tested without a mocked endpoint, and
 through the same classifier the HTTP error path already used — the body code and the HTTP
 code now mean the same thing in one place. The wiring into `poll_status` is not pinned by an
 integration test, and the register says so.
+
+## 201 — the parser's own doc said "must be .00", the code truncated
+
+`parse_amount` documented that a fraction must be `.00` and then cut the string at the dot and
+parsed the integer part — so the doc described the check nobody wrote. The builder only asks
+"does it parse", so a fractional amount became a QRIS payload with a decimal separator on a
+currency that has none, while the payment driver rejected the same string on the way back in.
+
+Two sides of one boundary, disagreeing. The fix makes the documented rule the implemented one.

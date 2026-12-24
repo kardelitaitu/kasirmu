@@ -14118,3 +14118,16 @@ phase-2 write-failure path re-queues without loss.
   `a 404 body must fail the poll, not look pending`.
 - **Not pinned:** the wiring inside `poll_status` has no integration test (the poll loop needs
   a mocked status endpoint). Stated, not implied.
+
+## `QRIS-AMOUNT-FRACTION-TRUNCATED-01`
+
+- **Found:** 2026-12-24, payment/QRIS audit (subagent). **Status:** FIXED (`c33c70a41`).
+- **Defect:** `parse_amount` cut the string at the dot and parsed the integer part, so
+  `"50000.99"` parsed as `50000` and `"5.1"` as `5` — its own doc said the fraction "must be
+  .00". `builder.amount` only checks parseability, so `540850000.99` was written into tag 54
+  verbatim: a decimal separator on IDR, which `QrisPaymentProcessor::parse_amount` rejects on
+  the other side of the boundary.
+- **Fix:** the fraction, when present, must be exactly `"00"`; `""` and anything else is
+  `InvalidAmount`.
+- **Proof:** `a_fractional_amount_is_refused_not_truncated` and `the_canonical_forms_still_parse`;
+  removing the check fails with `fractional rupiah is invalid`. qris-core 50 + 9 + 14 green.
