@@ -12890,3 +12890,24 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   `sale get 01a2a559-...` now prints `4000 IDR`, `25000 IDR`, `8500 IDR` under
   `Unit`. CLI lib 263 passed; clippy clean (also dropped the now-unused
   `format_minor` import in `commands/sale.rs`).
+
+## 2026-12-24 — `kasir migrate` called a first-run provision "up to date"
+
+- **`CLI-MIGRATE-UP-TO-DATE-LIE-01` — FIXED (round 40).** `run_migrate` printed
+  `migrations up to date` after EVERY successful run, including the first run
+  against a fresh database where it had just applied every migration in the
+  registry (measured: a zero-byte file became 2,162,688 bytes with 84 rows in
+  `schema_migrations`, stderr `applying migrations...` / `migrations up to date`).
+  An operator could not distinguish a fresh provision from a no-op rerun, and the
+  CI/check.sh idempotency step's second-pass assertion was the only reason anyone
+  looked. `run_migrate` now counts `schema_migrations` before and after
+  (`applied_migration_count`, 0 when the table does not yet exist) and prints
+  `applied N migration(s)` when N > 0, keeping `migrations up to date` only for a
+  genuine no-op (`migrate_outcome_line`). Pins:
+  `migrate_outcome_line_distinguishes_applied_from_up_to_date` and
+  `applied_migration_count_tracks_the_registry_from_zero` in
+  `crates/kasirmu-cli/src/commands_tests.rs`. Binary probe: fresh DB prints
+  `applied 84 migration(s)`, second run prints `migrations up to date`. CLI lib
+  265 passed; clippy clean. Docs updated where they asserted the old two-run
+  output: `scripts/check.sh:624-631`, `docs/operations/agent-gates.md` heavy-step
+  table, and `crates/kasirmu-cli/README.md` migrate row.

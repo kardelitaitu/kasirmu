@@ -9049,3 +9049,14 @@ The fix answers `NotFound { entity: "bundle" }` before any item write. The test
 that stood behind the bug was `update_nonexistent_bundle_is_noop`, which asserted
 `.unwrap()` with the comment "(0 rows affected, no error)"; it is rewritten in
 place. Two rounds, two tests pinning the weird behaviour as the contract.
+
+## 2026-12-24 — round 40: a fresh provision reported as a no-op
+
+`CLI-MIGRATE-UP-TO-DATE-LIE-01`. `kasir migrate` printed `migrations up to
+date` even on the first run, when it had just applied all 84 migrations to a
+fresh database — the same line a no-op rerun prints. `run_migrate` now counts
+`schema_migrations` before and after and prints `applied N migration(s)` when
+it changed anything, keeping `migrations up to date` for a true no-op. Two pins
+in `commands_tests.rs`; the CI/check.sh idempotency step still asserts the
+second run. CLI lib 265 passed; clippy clean; README, `scripts/check.sh` comment
+and the stale agent-gates verdict line corrected with it.

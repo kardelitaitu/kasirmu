@@ -284,7 +284,7 @@ measured. Measured 2026-10-23:
 | `go vet ./...` | clean |
 | `go test -short ./...` | `ok github.com/kasirmu/license-server` — 280s when forced with `-count=1` |
 | `cargo test --doc --workspace` | **14 doctests, 0 failed** |
-| `migration smoke test` + `idempotency` | `migrations up to date` on BOTH runs, exit 0 |
+| `migration smoke test` + `idempotency` | first run `applied N migration(s)`, second `migrations up to date`, exit 0 (re-measured 2026-12-24; the first run's old `migrations up to date` text was `CLI-MIGRATE-UP-TO-DATE-LIE-01`) |
 | `test application shells` | **900 passed, 0 skipped** |
 | `ui lint` / `ui typecheck` / `ui test` | exit 0 / exit 0 / 13127 passed |
 

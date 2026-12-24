@@ -13,11 +13,50 @@ use kasirmu_core::db::Store;
 
 use crate::cli::InitDbArgs;
 
+/// Count the migrations this database has recorded as applied.
+///
+/// `schema_migrations` does not exist on a fresh database; that is zero
+/// applied, not an error.
+pub(crate) fn applied_migration_count(conn: &Connection) -> Result<i64> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+        [],
+        |row| row.get(0),
+    )?;
+    if exists == 0 {
+        return Ok(0);
+    }
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
+        row.get(0)
+    })?;
+    Ok(count)
+}
+
+/// The line `migrate` prints after the run.
+///
+/// CLI-MIGRATE-UP-TO-DATE-LIE-01: the command printed `migrations up to date`
+/// after EVERY successful run — including the first run against a fresh
+/// database, where it had just applied every migration in the registry
+/// (measured: 84 applied, message `migrations up to date`). An operator could
+/// not tell a fresh provision from a no-op rerun. Compare the count before and
+/// after: a non-zero delta names how many migrations were applied, and only a
+/// genuine no-op keeps the up-to-date wording.
+pub(crate) fn migrate_outcome_line(applied_before: i64, applied_after: i64) -> String {
+    let applied = applied_after - applied_before;
+    if applied > 0 {
+        format!("applied {applied} migration(s)")
+    } else {
+        "migrations up to date".to_string()
+    }
+}
+
 /// Apply pending database migrations.
 pub(crate) fn run_migrate(mut conn: Connection) -> Result<()> {
     eprintln!("applying migrations...");
+    let before = applied_migration_count(&conn)?;
     kasirmu_core::migrations::run(&mut conn).context("applying migrations")?;
-    eprintln!("migrations up to date");
+    let after = applied_migration_count(&conn)?;
+    eprintln!("{}", migrate_outcome_line(before, after));
     Ok(())
 }
 

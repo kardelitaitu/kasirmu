@@ -8,7 +8,7 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 
 | Command | Description |
 |---------|-------------|
-| `kasir migrate` | Apply pending SQL migrations |
+| `kasir migrate` | Apply pending SQL migrations; the closing line names how many were applied (`applied N migration(s)`) and only a run with nothing pending prints `migrations up to date` (CLI-MIGRATE-UP-TO-DATE-LIE-01) |
 | `kasir init-db [--preset <preset>]` | Seed DB with settings, feature presets (simple-retail, restaurant, full-store, cafe, franchise, custom — any other `--preset` value is refused before anything is written; CLI-INITDB-PRESET-DRIFT-01), 39 currencies, the built-in role presets (`Store::seed_default_roles`), and an admin user, applying pending migrations first when the database is empty (CLI-INIT-DB-NEEDS-MIGRATE-01) |
 | `kasir product list\|get\|create\|update\|delete` | Full product CRUD (SKU, name, price in minor units, category, barcode, product type `retail`/`restaurant`/`service`); `create` without `--currency` uses the store's `currency.default` (USD when unset) instead of pinning USD (CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01) |
 | `kasir category list\|get\|create\|delete` | Category CRUD (id, name, hex colour) |

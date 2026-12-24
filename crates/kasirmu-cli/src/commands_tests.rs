@@ -1120,6 +1120,49 @@ fn run_migrate_on_fresh_db() {
     assert!(result.is_ok());
 }
 
+/// CLI-MIGRATE-UP-TO-DATE-LIE-01: the first migrate over a fresh database
+/// applied every migration and then printed `migrations up to date` — a
+/// no-op message about a run that changed the schema. The outcome line must
+/// name the applied count when there was one and keep the up-to-date wording
+/// only for a genuine no-op.
+#[test]
+fn migrate_outcome_line_distinguishes_applied_from_up_to_date() {
+    assert_eq!(
+        migrate_outcome_line(0, 84),
+        "applied 84 migration(s)",
+        "a first run names what it applied"
+    );
+    assert_eq!(
+        migrate_outcome_line(84, 84),
+        "migrations up to date",
+        "a rerun with nothing pending keeps the up-to-date wording"
+    );
+}
+
+/// The counter the outcome line is built from: on a fresh database
+/// `schema_migrations` does not exist yet (zero applied), and after
+/// `migrations::run` the count equals the registry length.
+#[test]
+fn applied_migration_count_tracks_the_registry_from_zero() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    assert_eq!(
+        applied_migration_count(&conn).unwrap(),
+        0,
+        "no schema_migrations table means zero applied"
+    );
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let after = applied_migration_count(&conn).unwrap();
+    assert_eq!(
+        after,
+        kasirmu_core::migrations::ALL.len() as i64,
+        "every registered migration is recorded after a fresh run"
+    );
+    assert!(
+        migrate_outcome_line(0, after).starts_with("applied "),
+        "the first pass must not claim it was already up to date"
+    );
+}
+
 // ── CLI-3: PHC pin-hash validation ────────────────────────────────
 
 #[test]
