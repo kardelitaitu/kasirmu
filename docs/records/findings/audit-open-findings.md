@@ -12670,3 +12670,21 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   store prints an array whose entries lack `lines` and keep `line_count: 3`;
   `sale get <id> --format json` still has 3 lines; `sale list` text unchanged (182-row
   store: 182 lines); `sale list --format yaml` exit 1 with the unknown-format message.
+
+## 2026-12-24 — the staff report added minor units of different currencies
+
+- **`ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01`** — **closed by co-change** (core + bridge + UI, one commit).
+  `staff_analytics_summary` grouped completed sales by `user_id` alone, so `SUM(sales.total_minor)` put
+  5,000 USD cents and 75,000 IDR rupiah into one 80,000 figure; `staff_analytics_daily` had the same defect
+  per day. Both queries now `GROUP BY … , s.currency`, and `StaffAnalyticsSummary` / `StaffAnalyticsDaily`
+  carry `sale_totals_by_currency: Vec<SaleCurrencyTotal>` instead of a scalar — the trap is gone from the
+  type, not just from the display. The bridge DTO mirrors it (`SaleCurrencyTotalDto` + `map_currency_totals`),
+  `StaffCard` ranks one row per (staff, currency) with `name · CCY` when the card spans currencies, and the
+  KPI never adds across currencies (it joins per-currency totals, e.g. `Rp 75.000 + $50`). The staff CSV gains
+  a `currency` column and one row per (staff, currency). Pins: core `sale_totals_split_by_currency` (IDR 75,000
+  and USD 40,000 stay distinct; three USD sales collapse to one entry; a shift-only user gets `[]`; the daily
+  series splits identically) plus the bridge fixture that now carries an IDR sale for the same staff member.
+  Core analytics 21, bridge analytics 6, mobile analytics 3, UI 110 across the two analytics suites.
+- The daily series has no UI consumer today (only `api/analytics.ts` and its contract test), so no per-day
+  chart needed a sum guard; noted so the next reader does not go looking for one.
+
