@@ -169,6 +169,10 @@ Two rules came out of it:
 - **Formatting or linting foreign WIP is a chore, not a repair.** `rustfmt` on someone's unformatted
   half-edit makes the tree green for minutes and can be overwritten at any save. Prefer landing your own
   changes and letting the matrix red name the lane that owns the fix.
+- **Quiet is per-surface, and the stop should be quoted by owner.** A run can pass 69 steps with the
+  Rust gates fully green and still stop at the font artifact because a UI lane edited a stylesheet
+  without rebuilding (measured 2026-12-24). Record *which* surface stopped it and whose WIP it is —
+  "matrix red" alone sends the next reader hunting the whole tree.
 
 ## The two steps of `check.sh` that cannot pass on a Windows workstation, and why
 
