@@ -297,7 +297,13 @@ fn set_terminal_override_nonexistent_terminal_fails() {
         .set_terminal_override("no-such-terminal", "card-payment", true)
         .unwrap_err();
     assert!(
-        matches!(&err, kasirmu_core::CoreError::Validation { field: "terminal_id", .. }),
+        matches!(
+            &err,
+            kasirmu_core::CoreError::Validation {
+                field: "terminal_id",
+                ..
+            }
+        ),
         "expected a named refusal, got {err:?}",
     );
 }

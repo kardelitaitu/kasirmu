@@ -183,7 +183,7 @@ export const shiftHandlers: Record<string, MockHandler> = {
     const raw = (payload ?? {}) as Record<string, unknown> & { args?: Record<string, unknown> };
     const id = ((raw.args ?? raw) as { id?: string }).id;
     const shift = mockActiveShift;
-    if (shift === null || (id !== undefined && shift.id !== id)) {
+    if (shift === null || (id !== undefined && shift['id'] !== id)) {
       throw new Error('shift is already closed');
     }
     const num = (key: string, fallback = 0): number => {
