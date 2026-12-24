@@ -10869,3 +10869,35 @@ before `store.backup` and by `run_export_kasirpkg` before `std::fs::write`
 Pin `backup_and_export_create_a_missing_output_parent_directory`; CLI `--lib`
 279 passed; binary probe confirms both nested writes exit 0 and a parent that
 is a file is refused (`Not a directory`). README notes updated.
+## 2026-12-24 — job: the price override field held cents while the price beside it held dollars
+
+**Problem:** `PRICE-OVERRIDE-MINOR-UNIT-ENTRY-01`. `PriceOverrideModal` showed the
+current price as money (`$ 15,00`) and bound the new-price field to raw minor units
+(`1500`), integer-only. Measured on USD: typing `12.50` was ignored by the integer
+handler while the DOM kept displaying it, so Next submitted 1500 — the field showed a
+price it never carried; typing `200` became 200 minor units ($ 2,00) and passed the
+10x ceiling, a manager-PIN-authorised 100x undercharge; the ceiling message printed
+`Maximum allowed is 15000`. Every suite in the folder is IDR (exponent 0), where the
+two units coincide, which is exactly why it survived.
+
+**Solution:** currency-aware entry, the pattern already used by `KASBON-AMOUNT-GROUPING-01`
+and `PurchaseOrderForm`: `formatMoneyInput` prefills, `parseMoneyInput` parses edits
+into the existing `newPriceMinor` state, `formatMoney` renders the ceiling, and the
+input is `type="text" inputMode="decimal"` so a decimal (or a grouped `50.000`) can be
+typed at all. Unparsable text disables Next instead of reusing the previous amount.
+
+**Commits:** ec5c02394 — `fix(sales): read the price override field in the currency's
+units, not raw minor units` (modal + new suite, +140/-15).
+
+**Test counts:** 4 new cases, all red first (`expected '1500' to be '15'`; `onConfirm`
+called with 1500 where 1250 was typed; no ceiling alert for a typed 200; message read
+`15000`); green 50 across the six price-override suites, 334 across the
+compliance/extraction suites; typecheck, eslint, and `verify-scoped-reads.py` (desktop
+and tablet) clean.
+
+**Remaining risks / follow-ups:** other `type="number"` money inputs deserve the same
+sweep — the kasbon settlement modal's field is a known one (recorded in
+KASBON-AMOUNT-GROUPING-01). And because the backend accepts any positive override
+price, this entry path is the only guard against a mistyped amount;
+`SALES_OVERRIDE_PRICE` records who approved, not what they meant.
+

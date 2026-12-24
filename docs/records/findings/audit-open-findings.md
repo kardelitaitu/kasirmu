@@ -14780,3 +14780,62 @@ is created.
 `crates/kasirmu-cli/src/commands_tests.rs`; CLI `--lib` 279 passed; clippy
 `-p kasirmu-cli --lib` clean (only pre-existing workspace-level warnings);
 changed files rustfmt clean. README notes updated.
+## PRICE-OVERRIDE-MINOR-UNIT-ENTRY-01 — the price override field spoke raw minor units beside a money label (FIXED 2026-12-24 round 56, UI lane)
+
+**Defect.** `ui/src/features/sales/PriceOverrideModal.tsx` (the manager-PIN price
+override step) renders the CURRENT price through `formatMoney` — major units, e.g.
+`$ 15,00` — but bound the NEW price input straight to the minor-unit integer
+(`value={newPriceMinor}`, `:292-306`) and validated it with
+`Number.isInteger(v) && v >= 0`. For any currency whose minor-unit exponent is not
+zero those are different numbers, and nothing in the copy said which one the field
+held: the label is `price-override-new-label = New price`, the aria
+`Enter new price`, and the ceiling message interpolated the raw minor count.
+
+Measured, USD `currentPrice = { minor_units: 1500, currency: 'USD' }` (`$ 15,00`):
+
+- the field prefilled **"1500"** beside a `$ 15,00` label — the number reads as one
+  thousand five hundred to the operator looking at the price above it;
+- typing **"12.50"** (twelve fifty, the way every other money field on the till is
+  typed) was REJECTED by the integer handler, so the DOM kept showing `12.50` while
+  `newPriceMinor` stayed 1500 — and Next submitted `onConfirm(1500, …)`. The operator
+  sees 12.50 and the sale records 15.00: the field displayed a price it never carried.
+- typing **"200"** (two hundred dollars) was read as **200 minor units = $ 2.00** and
+  passed the 10x ceiling untested (200 < 15000), so a manager's own PIN authorised a
+  100x undercharge with no warning.
+- the ceiling refusal printed `Maximum allowed is 15000` — a minor-unit count as the
+  only unit-bearing number in a dialog whose other numbers are money.
+
+Why no test caught it: every suite in the folder (`PriceOverrideModal`,
+`PriceOverridePriceStep`, `PriceOverrideKeyboardEdgeCases`, `PriceOverrideModalSync`,
+`priceOverrideDoubleSubmit`) uses **IDR**, exponent 0, where major and minor units are
+the same integer — the mismatch is invisible there. Sibling money-entry surfaces had
+already been fixed this way (`KASBON-AMOUNT-GROUPING-01`: `parseMoneyInput`;
+`PurchaseOrderForm`: `formatMoneyInput`/`parseMoneyInput`); this modal was the
+remaining one.
+
+**Fix.** The field now holds the currency's units on both sides:
+`formatMoneyInput(currentPrice.minor_units, currentPrice.currency)` prefills it,
+`parseMoneyInput(raw, currency)` parses every edit into minor units for the existing
+`newPriceMinor` state, and the ceiling is rendered with `formatMoney`
+(`Maximum allowed is $ 150,00`). The input became `type="text"` with
+`inputMode="decimal"` because `type="number"` cannot hold `12.50` at all and, on an
+exponent-0 currency, rejects the grouped `50.000` an Indonesian operator types —
+the same limitation `KASBON-AMOUNT-GROUPING-01` recorded as a follow-up. Unparsable
+text maps to 0, which disables Next, so the field can never fall back to the amount
+it held before a bad edit.
+
+**Tests.** `ui/src/__tests__/PriceOverrideCurrencyUnits.test.tsx`, four cases, all red
+first with the measurements above: the prefill equals the money the current-price line
+shows; `12.50` reaches `onConfirm(1250, 'u-manager')`; `200` is REFUSED by the 10x
+ceiling and leaves the dialog on the price step; the refusal message carries
+`150,00`, not `15000`. Green: 50 passed across the six price-override suites;
+`npm run typecheck` clean; eslint clean; `verify-scoped-reads.py` clean for desktop and
+tablet; `screenExtraction`/`focusVisibleCompliance`/`popupBackgroundCompliance`
+334 passed. Commit ec5c02394.
+
+**Follow-ups.** The same class is worth a sweep of the remaining `type="number"` money
+inputs (the kasbon follow-up already names one); and the backend still accepts any
+positive override price, so a correct entry path is the only thing standing between a
+mistyped amount and a 100x error — `SALES_OVERRIDE_PRICE` proves WHO approved, not
+WHAT they meant.
+
