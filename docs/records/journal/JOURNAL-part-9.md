@@ -11936,3 +11936,22 @@ throws that distinction away instead of surfacing it (and, unlike the tender pan
 red are theirs. The confirmation here names the two lines that must change: the `?? 0` in
 `isOverLimit` must be a tri-state (unknown → refuse or warn), and the receipt-side :1814/:2006 must not
 write 0 as if it were measured.
+
+## Round 197 — the receipt's pay-later outstanding is a base sum wearing the charge currency (2026-12-24)
+
+**Confirmed at HEAD (UI lane's shortlist item 2).** `PaymentModal.tsx:1825-1830` builds the printed
+`outstandingBalance` as `minorUnits: (customerReceivablesSummary?.outstandingTotal.minor_units ?? 0) +
+total.minor_units, currency: cartCurrency`. Both addends are BASE-currency minor units — `total` is the
+base Money, and the receivables summary is the customer's kasbon ledger in the store's currency — but
+the sum is labelled with `cartCurrency`, the CHARGE currency. On a base-IDR / charge-USD sale the
+receipt prints the sum of rupiah as dollars, one hundred-fold off per exponent step, in the one field a
+customer keeps for a debt they are expected to settle.
+
+**Same `?? 0` as Round 196.** The expression also substitutes zero for an unreadable summary, so the
+printed debt can understate by the entire outstanding. The two defects sit on one line and should be
+fixed together: carry the summary's currency with the amount, convert (or refuse the line) when it
+differs from the sale's, and make "unread" distinct from "zero".
+
+**Cross-references.** This is the printed twin of the panel confirmation (Round 196) and the same class
+as the mixed-currency totals ruling in ADR-77 (a total names one currency). The lane owns the fix and
+the register entry.
