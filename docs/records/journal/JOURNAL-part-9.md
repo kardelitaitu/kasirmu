@@ -12436,3 +12436,23 @@ double cash refund refused, collected refund allowed. Core lib 4,032 green.
 reconstructed and a re-submitted refund cannot be deduplicated. Both need schema changes; the ledger
 records them rather than smuggling a column into this fix.
 
+## Round 215 — the money surface certified as one set, and the suite green again (2026-12-24)
+
+**Money UI certification.** All 34 `ui/src/__tests__` files whose names carry money/currency/tender/
+rounding/split ran as ONE vitest invocation: **34 files passed, 246 passed / 1 skipped**. That is the
+whole UI money surface the §3.6a sweep touched — cards (AOV, payments, revenue, top-items) in both
+currency and prev-currency forms, the four tender-currency suites, split state/balance, pay-later,
+bundle/product currency entry, the money parser and the two literal guards
+(`zeroMoneyCurrencyLiteral`, `tenderValueSingleSource`).
+
+**Full suite re-certified after the dev-mock handler landed:** **883 files passed, 13848 passed /
+3 skipped / 1 todo / 0 failed.**
+
+**Why run them together.** The money set is the one population where a shared helper's contract can
+rot under a green per-file run: each file mocks its own `Money`, so a helper that changed shape
+(sharedCurrencyStep, tenderValueSingleSource) is only proven when the callers run in the same store
+state. No new defect surfaced.
+
+**State.** Lane has not reached AOV yet (`AovCard.tsx` still the raw `periodDelta` in the plan's
+bookkeeping, though the card itself was closed earlier — row 5 status kept as closed with the commit
+recorded). Plan §3.6's 11 decisions still pending; continuous matrix still owed a quiet window.
