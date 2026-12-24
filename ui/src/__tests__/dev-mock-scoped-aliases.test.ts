@@ -97,6 +97,17 @@ const OFFLINE_SCOPED = [
   'retry_offline_sync_scoped',
 ];
 
+// DEV-MOCK-OFFLINE-REMOTE-SCOPED-NULL-01 (round 10, 2026-12-24). The rest of the
+// offline screen's command set: `list_remote_failures_scoped` and
+// `requeue_remote_failure_scoped` already lived in handlers/sync.ts, but the
+// sync-plan probe (useDataSyncDraft.ts:173) fell through to warn + null. One pin
+// now covers it; the other two names stay in the list to document the command set.
+const OFFLINE_REMOTE_SCOPED = [
+  'list_remote_failures_scoped',
+  'requeue_remote_failure_scoped',
+  'get_sync_plan_scoped',
+];
+
 async function resolvesToData(cmd: string) {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -162,6 +173,14 @@ describe('dev-mock scoped command aliasing', () => {
     const { unhandled } = await resolvesToData(cmd);
     expect(unhandled).toBe(false);
   });
+
+  it.each(OFFLINE_REMOTE_SCOPED)(
+    'offline/remote %s has an explicit handler, not a fall-through null',
+    async (cmd) => {
+      const { unhandled } = await resolvesToData(cmd);
+      expect(unhandled).toBe(false);
+    },
+  );
 });
 
 // ── Registry integrity over the REAL registry (moved-set review) ───────────
