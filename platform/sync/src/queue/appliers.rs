@@ -244,6 +244,36 @@ pub(super) struct StockMovementPayload {
     pub(super) created_at: String,
 }
 
+/// Refuse a stock movement whose identity fields are empty.
+///
+/// The producer always mints `id`/`item_id`/`store_id`, so an empty one
+/// is payload drift. An empty `id` is worse than malformed:
+/// `remote_effect_key` keys the receipt on it, so every empty-id
+/// movement shares the effect key `stock_movement:` and the SECOND
+/// distinct movement is suppressed as an already-applied redelivery —
+/// its delta silently lost (measured 2026-12-25: the first empty-id
+/// movement applied `Ok(true)`). Permanent Validation, before any
+/// ledger row or receipt is written.
+pub(super) fn refuse_empty_stock_movement_identity(
+    payload: &StockMovementPayload,
+) -> Result<(), CoreError> {
+    for (field, value) in [
+        ("id", payload.id.as_str()),
+        ("item_id", payload.item_id.as_str()),
+        ("store_id", payload.store_id.as_str()),
+    ] {
+        if value.trim().is_empty() {
+            return Err(CoreError::Validation {
+                field: "payload",
+                message: format!(
+                    "invalid pull payload: stock.movement requires a non-empty {field}"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Default originating terminal for remote settings items whose payload
 /// omits `terminal_id` (older servers / relay terminals).
 pub(super) fn default_sync_terminal() -> String {
@@ -583,7 +613,17 @@ pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
     // The CRDT merge envelope carries two sub-effects in one item — see the
     // module note above on why it cannot carry one key.
     let is_crdt_envelope = value.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta");
-    let field = |name: &str| -> Option<&str> { value.get(name).and_then(|v| v.as_str()) };
+    // An EMPTY identity field names no effect: keying the receipt on it
+    // would make every such item share one effect key (`stock_movement:`,
+    // `refund:`), suppressing later distinct effects as redeliveries.
+    // The arms refuse empty identities themselves; this keeps the receipt
+    // honest even for an arm that does not.
+    let field = |name: &str| -> Option<&str> {
+        value
+            .get(name)
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.trim().is_empty())
+    };
     match action {
         "complete_sale" => Some(format!("sale:{}:deduct", field("sale_id")?)),
         "finalize_sale" => Some(format!("sale:{}:finalize", field("sale_id")?)),

@@ -4620,3 +4620,62 @@ fn a_remote_refund_with_negative_line_money_is_refused_on_both_paths() {
         assert_eq!(refunds_row_count(&store, "refund-negline-present"), 0);
     }
 }
+
+/// A `stock.movement` whose identity fields are empty strings is drift,
+/// not a movement. The producer always mints `id`/`item_id`/`store_id`;
+/// an empty `id` is worse than malformed — `remote_effect_key` keys the
+/// receipt on it, so every empty-id movement shares the effect key
+/// `stock_movement:` and the SECOND distinct movement is suppressed as
+/// an already-applied redelivery, silently losing its delta. Refuse
+/// empty identity fields as permanent Validation before any ledger row
+/// or receipt is written.
+#[test]
+fn a_stock_movement_with_empty_identity_fields_refuses_instead_of_sharing_a_receipt() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for (id, field) in [
+        ("movement-empty-id", "id"),
+        ("movement-empty-item", "item_id"),
+        ("movement-empty-store", "store_id"),
+    ] {
+        let mut payload = serde_json::json!({
+            "id": "sm-identity-1",
+            "item_id": "prod-coffee",
+            "delta": 10,
+            "reason": "cross-store-transfer",
+            "source_terminal_id": "term-store-b",
+            "source_user_id": "user-store-b",
+            "store_id": "store-b",
+            "created_at": "2026-01-15T00:00:00Z"
+        });
+        payload[field] = serde_json::json!("");
+        let mut remote = OfflineQueueItem::new("stock.movement", &payload.to_string());
+        remote.id = id.into();
+        let result = queue.apply_remote_atomic(&store, &remote);
+        assert!(
+            matches!(
+                result,
+                Err(CoreError::Validation {
+                    field: "payload",
+                    ..
+                })
+            ),
+            "empty {field} must refuse as malformed, got {result:?}"
+        );
+        assert!(
+            !store.is_remote_item_applied(id).unwrap(),
+            "a refused movement must not be receipted as applied"
+        );
+    }
+    assert!(
+        store
+            .list_stock_movements("prod-coffee", 10, 0)
+            .unwrap()
+            .iter()
+            .all(|m| m.id != "sm-identity-1" && !m.id.is_empty()),
+        "no refused movement may reach the ledger"
+    );
+}
