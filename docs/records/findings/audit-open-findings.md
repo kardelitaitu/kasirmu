@@ -16,6 +16,66 @@
 
 ---
 
+## Sync lane (`platform/sync` — AUDITED 2026-12-24)
+
+Read-only audit of the SQLite↔Postgres lane. The envelope applier is transaction-per-item
+with a receipt per item, and the sale/refund/payment effect keys are ledgered — those were
+cleared. What follows is what was not.
+
+### `SYNC-LEGACY-SNAPSHOT-VERSION-01` — FIXED: absence means v1, not "the current version"
+
+`default_snapshot_version()` returned `SNAPSHOT_SCHEMA_VERSION`
+(`platform/sync/src/transport.rs:67-69`), so a payload WITHOUT a `version` field was
+labelled with whatever this binary implements. The constant is 1 today, which made the
+doc comment "treat them as schema v1" true by coincidence and the defect invisible. Bump
+the constant and every legacy payload is relabelled as the new version and imported
+through code paths whose new fields default silently — the failure the newer-peer refusal
+(`platform/sync/src/lib.rs:539`) exists to prevent. **Fixed**: `LEGACY_SNAPSHOT_SCHEMA_VERSION`
+(`transport.rs:67`) is now the serde default. Pin
+`an_unversioned_snapshot_is_treated_as_v1_not_as_the_current_schema`
+(`platform/sync/src/transport_tests.rs`); mutation with the constant at 2 and the old
+default fails `left: 2, right: 1`.
+
+### `SYNC-APPLY-IGNORES-ITEM-TENANT-01` — OPEN
+
+`apply_remote_atomic_full` (`platform/sync/src/queue.rs:297-344`) opens its transaction,
+probes the receipt, and applies — and never compares `item.tenant_id` with the local
+store, although the pull decodes it (`pg_transport.rs:874`) and the push validates it
+(`pg_transport.rs:556-564`). Products resolve by bare SKU
+(`crates/kasirmu-core/src/db/products_stock_query.rs:48`) and `product.created` inserts
+`ON CONFLICT (tenant_id, sku) DO NOTHING` while omitting `tenant_id`
+(`products_stock_query.rs:380-385`), so a foreign row lands on the local tenant. The
+local tenant itself is unauthenticated: `pg_daemon.rs:363-367` falls back through
+`license.tenant_id` → first pending item → `"default"`.
+
+### `SYNC-REMOTE-WINS-DROPS-THE-WINNER-01` — OPEN
+
+`apply_resolution` (`platform/sync/src/queue.rs:165-181`) re-enqueues the winner only for
+the merged (CRDT) case; the `_ => true` arm is false for both pure winners, so a
+remote-won conflict is recorded as the marker string "resolved: conflict (remote won)"
+(`crates/kasirmu-core/src/db/offline.rs:535-561`) and the winning row is never applied —
+the terminal keeps the losing value indefinitely, and only a status string says otherwise.
+`platform/sync/tests/integration_test.rs:1421-1540` pins the status and the string, never
+the stored value.
+
+### `SYNC-DELTA-NO-EFFECT-KEY-01` — OPEN
+
+`remote_effect_key` returns `None` for `stock.adjusted` (`platform/sync/src/queue/appliers.rs:592`)
+and the arm applies sub-deltas relatively (`queue.rs:431`). A replay under the same item
+id is caught by the receipt, but `resolve_stock_crdt` mints a fresh id
+(`platform/sync/src/conflict.rs:291`) for the union of local+remote deltas, so the
+originating peer receives its own deltas back under an unknown id and adds them again.
+
+### `SYNC-DELETE-NEVER-PROPAGATES-01` — OPEN
+
+The applier's catch-all rejects unknown actions (`platform/sync/src/queue.rs:637-640`) and
+`is_permanent` dead-letters on the first attempt; nothing produces a delete action in the
+first place (`crates/kasirmu-core/src/db/products_crud.rs:1242` deletes with no enqueue,
+`crates/kasirmu-bridge/src/products.rs:883` only logs). A product deleted on one terminal
+stays sellable everywhere else, and a stale `product.created` re-creates it.
+
+---
+
 ## Local API / shared HTTP surface (AUDITED 2026-12-24)
 
 `crates/kasirmu-local-api` mounts `kasirmu_api::router` on `127.0.0.1`; the cloud

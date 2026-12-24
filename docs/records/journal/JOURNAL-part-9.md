@@ -9766,3 +9766,23 @@ a separate `kasir migrate`. `run_restore` now reopens the restored file, runs
 `restore_migrates_an_unmigrated_candidate_forward`; CLI `--lib` 272 passed;
 clippy clean; binary probe restored a marker-only .bak (84 migrations applied)
 and `sale list` answered `No sales found.` rc 0.
+
+## Round 182 — the fallback that was right by coincidence
+
+`default_snapshot_version()` existed for one purpose: an old server that predates the
+version field. It returned `SNAPSHOT_SCHEMA_VERSION` — the version THIS binary
+implements. Both are 1, so the function was correct, the comment was true, and no test
+noticed. The first bump turns it into a lie: an unversioned payload would be labelled as
+the new schema and imported through code paths whose new fields default silently, which
+is precisely what the newer-peer refusal on the next line is there to stop.
+
+The fix is a constant with a name that says what it means. The pin is worth more than
+usual because it discriminates only in the future: with 1/1 it passes against the old
+code, so the mutation proof deliberately bumps the constant to 2 and shows
+`left: 2, right: 1`. A test that cannot fail today but must fail on the day someone
+touches the constant is exactly what a latent defect needs.
+
+Also measured this round: the scoped-token half of the API write finding is already
+closed — `read_gate_middleware`'s not-in-map arm answers 403 for any non-GET, so only
+legacy `permissions: None` tokens can still write without a permission. That is the
+ruling, and the register now says so instead of implying a larger hole.
