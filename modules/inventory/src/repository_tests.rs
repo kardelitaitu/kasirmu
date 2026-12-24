@@ -252,3 +252,35 @@ fn the_repository_is_scoped_to_its_own_namespace() {
 // NOTE: the get_stock/adjust_stock_tx pair
 // `inventory.sku` and `inventory.low_stock_threshold`, columns the migrations do not
 // carry, and had no caller left once InventoryService's wrappers went.
+
+/// A stored row whose currency does not parse must refuse, naming the field:
+/// silently defaulting the currency would misprice every sale of the product.
+#[test]
+fn get_product_refuses_an_unparseable_currency() {
+    let conn = fresh();
+    seed_product(&conn, "p-bad-cur", "SKU-BADCUR", "Widget", 1500, "US");
+    let repo = InventoryRepository::new(&conn);
+    let err = repo
+        .get_product("p-bad-cur")
+        .expect_err("an unparseable currency must refuse");
+    assert!(
+        format!("{err:?}").contains("currency"),
+        "the refusal must name the currency field, got: {err:?}"
+    );
+}
+
+/// Same fail-closed rule for the SKU: an invalid stored SKU is a data
+/// integrity problem to surface, not a product to sell under a repaired code.
+#[test]
+fn get_product_refuses_an_invalid_sku() {
+    let conn = fresh();
+    seed_product(&conn, "p-bad-sku", "   ", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+    let err = repo
+        .get_product("p-bad-sku")
+        .expect_err("an invalid SKU must refuse");
+    assert!(
+        format!("{err:?}").contains("sku"),
+        "the refusal must name the sku field, got: {err:?}"
+    );
+}
