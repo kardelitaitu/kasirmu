@@ -12675,3 +12675,23 @@ entries are holding their anchors, and the miss was in a record from 2026-12-10,
 **Test counts:** 2 hook cases (push after late detection, clear after late detection) and 1 POS integration case with a deferred display list; 151 passed across the display/POS suites; typecheck, eslint and scoped-reads clean.
 
 **Remaining risks / follow-ups:** the POS case only fails if the display list is held open, so a future `Promise.resolve` stub would restore the blind spot; `enabledRef` is dead; retail POS mounts no display hook.
+
+## Round 223 — sweeping the gate handbook's citations, and what a "broken cite" can mean (2026-12-24)
+
+**Sweep.** Path-qualified `.rs`/`.ts`/`.tsx` citations in `docs/operations/agent-gates.md`: 26 found,
+13 flagged by a naive resolver. Read each before editing — most flags were the doc *recording* stale
+coordinates on purpose (`CRITICAL_PATH_INVARIANTS.md:29,173` → `modules/inventory/src/models.rs:368` is
+the dead-ref table's own repaired-note entry; `desktop-tauri/src/lib.rs:1421-1424` sits inside prose
+about a deletion that happened *before* the shell split). A sweep that "fixes" those would destroy the
+record.
+
+**One live cite had genuinely drifted:** `commands/offline.rs:47,60` for
+`enqueue_offline_scoped` / `list_pending_offline_scoped`. The commands are at `:28` and `:41`; the cited
+lines now hold `.await` and `.map_err(Into::into)` from the middle of the bodies — the file grew a
+locale/menu line above them. Re-anchored to `:28,41`. The rest resolved: `db/loyalty.rs:59` =
+`compute_points`; `db/audit.rs:358` = the `write_u64` closure; `scale.rs:31`, `subscription.rs:90`,
+`api/subscription.ts:287`, `OverQuotaCard.tsx:94`, `useRestore.ts:143/:148`, `useBackupStatus.ts:140`
+all hold their claim.
+
+**Method lesson.** A citation sweep needs three outcomes, not two: current / drifted / deliberately
+historical. The third is invisible to a file-exists check and is the one an eager sweep breaks.

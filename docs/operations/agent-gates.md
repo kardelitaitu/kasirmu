@@ -3034,7 +3034,7 @@ is not on screen.
 invokes `pending_offline_count_scoped`, and `OfflineQueueScreen` imports it --
 `import { pendingOfflineCountScoped }` at `ui/src/features/offline/OfflineQueueScreen.tsx:7`.
 The other four are named by no shipped file at all: `enqueue_offline_scoped`, `list_pending_offline_scoped`
-(`commands/offline.rs:47,60`), `list_scale_devices_scoped` (`commands/scale.rs:31`), and
+(`commands/offline.rs:28,41`), `list_scale_devices_scoped` (`commands/scale.rs:31`), and
 `get_over_quota_report` (`commands/subscription.rs:90`), whose wrapper is `getOverQuotaReport`
 (`api/subscription.ts:287`) mounted at `features/settings/OverQuotaCard.tsx:94` -- but `OverQuotaCard`
 imports it and nothing mounts `OverQuotaCard` except `LicenseSettings.tsx:689`, which no `ui/src`
