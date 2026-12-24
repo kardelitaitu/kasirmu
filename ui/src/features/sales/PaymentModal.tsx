@@ -1288,10 +1288,17 @@ retryCurrencyLoad,
           }
         } catch (redeemErr) {
           console.error('redeemGiftCard failed', redeemErr);
-          addToast({
-            message: requiredLocalized(l10nRef.current, 'payment-toast-gift-card-redeem-failed'),
-            type: 'warning',
-          });
+          // GIFT-CARD-TENDER-AFTER-COMMIT-01: same compensation as the main
+          // checkout door — the sale is committed, so a card that cannot be
+          // debited voids it rather than leaving paper that says paid.
+          const toast = sessionToken
+            ? await voidSaleAfterGiftCardFailure(
+                sessionToken,
+                saleResult.saleId,
+                requiredLocalized(l10nRef.current, 'payment-toast-gift-card-void-reason'),
+              )
+            : 'payment-toast-gift-card-redeem-failed';
+          addToast({ message: requiredLocalized(l10nRef.current, toast), type: 'warning' });
         }
       }
 
