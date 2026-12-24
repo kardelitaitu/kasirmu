@@ -483,6 +483,25 @@ const { sessionToken: rawToken } = useWorkspace();
     ? ((totalOrders - prevTotalOrders) / prevTotalOrders) * 100
     : null;
 
+  // Rows are per (product, currency) and arrive in ONE cross-currency order, so
+  // grouping preserves the backend's ranking INSIDE each denomination while the
+  // screen stops comparing minor units between them.
+  // Computed inline, not memoised: this component returns early on its loading
+  // and error branches, so a hook added here would run on some renders and not
+  // others ('Rendered more hooks than during the previous render').
+  const topProductGroups = (() => {
+    const byCurrency = new Map<string, TopProductRow[]>();
+    for (const row of topProducts) {
+      const code = row.currency ?? currency;
+      const bucket = byCurrency.get(code);
+      if (bucket) bucket.push(row);
+      else byCurrency.set(code, [row]);
+    }
+    return Array.from(byCurrency.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([code, rows]) => ({ currency: code, rows }));
+  })();
+
   return (
     <div className="sales-report" role="region" aria-label={requiredLocalized(l10n, 'sales-report-region-aria')}>
       <div className="sales-report-header">
@@ -698,34 +717,45 @@ const { sessionToken: rawToken } = useWorkspace();
             </Localized>
           </p>
         ) : (
-          <div className="sales-report-top-products-table">
-            <table>
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th><Localized id="top-products-name"><span>Name</span></Localized></th>
-                  <th><Localized id="top-products-quantity"><span>Qty</span></Localized></th>
-                  <th><Localized id="top-products-revenue"><span>Revenue</span></Localized></th>
-                  <th><Localized id="top-products-gross-profit"><span>Gross Profit</span></Localized></th>
-                  <th><Localized id="top-products-margin"><span>Margin</span></Localized></th>
-                </tr>
-              </thead>
-              <tbody>
-                {topProducts.map((p, i) => (
-                  <tr key={p.product_id ?? i}>
-                    <td>{i + 1}</td>
-                    <td>{p.name}</td>
-                    <td>{p.total_qty}</td>
-                    <td>{fmtCurrency(p.total_minor, p.currency ?? currency, numLocale)}</td>
-                    <td className={p.gross_profit_minor < 0 ? 'sales-report-top-negative' : ''}>
-                      {fmtCurrency(p.gross_profit_minor, p.currency ?? currency, numLocale)}
-                    </td>
-                    <td>{p.gross_margin_percent.toFixed(1)}%</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          // One table per currency. The rows are per (product, currency) and the
+          // backend orders them by minor value ACROSS denominations, so a shared
+          // table numbered Rp 1.000.000 above $5.000,00 and called the rupiah row
+          // '#1'. The print sheets already split per currency
+          // (salesReportPrint.ts), so the screen now matches its own paper.
+          topProductGroups.map((group) => {
+            const multi = topProductGroups.length > 1;
+            return (
+              <div className="sales-report-top-products-table" key={group.currency}>
+                <table aria-label={multi ? `${requiredLocalized(l10n, 'sales-report-top-products')} (${group.currency})` : undefined}>
+                  {multi && <caption className="sales-report-top-currency">{group.currency}</caption>}
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th><Localized id="top-products-name"><span>Name</span></Localized></th>
+                      <th><Localized id="top-products-quantity"><span>Qty</span></Localized></th>
+                      <th><Localized id="top-products-revenue"><span>Revenue</span></Localized></th>
+                      <th><Localized id="top-products-gross-profit"><span>Gross Profit</span></Localized></th>
+                      <th><Localized id="top-products-margin"><span>Margin</span></Localized></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {group.rows.map((p, i) => (
+                      <tr key={`${group.currency}-${p.product_id ?? i}`}>
+                        <td>{i + 1}</td>
+                        <td>{p.name}</td>
+                        <td>{p.total_qty}</td>
+                        <td>{fmtCurrency(p.total_minor, p.currency ?? currency, numLocale)}</td>
+                        <td className={p.gross_profit_minor < 0 ? 'sales-report-top-negative' : ''}>
+                          {fmtCurrency(p.gross_profit_minor, p.currency ?? currency, numLocale)}
+                        </td>
+                        <td>{p.gross_margin_percent.toFixed(1)}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })
         )}
       </Card>
 

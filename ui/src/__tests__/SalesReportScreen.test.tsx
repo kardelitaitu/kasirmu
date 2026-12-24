@@ -1367,4 +1367,31 @@ describe('SalesReportScreen', () => {
   // fired mid-flight, which is a UX change tracked separately.
   // Was `expect(true).toBe(true); // Placeholder - logic verified by code review`.
   it.todo('generation counter ignores stale responses (concurrent fetches)');
+
+  // Top-product rows are per (product, currency) (REP-06) and the backend orders
+  // them by minor value ACROSS currencies, so one shared table numbers Rp
+  // 1.000.000 above $5.000,00 and calls the rupiah row '#1'. The print sheets
+  // already split per currency (salesReportPrint.ts: 'ONE sheet per currency');
+  // this pins the SCREEN to the same decision.
+  it('gives each top-product currency its own table and its own numbering', async () => {
+    mockGetDailyRevenue.mockResolvedValue([buildDailyRevenue()]);
+    mockGetHourlyHeatmap.mockResolvedValue([]);
+    mockGetCategoryBreakdown.mockResolvedValue([]);
+    mockGetTopProducts.mockResolvedValue([
+      buildTopProduct({ sku: 'KOPI', name: 'Kopi Susu', currency: 'IDR', total_minor: 1000000 }),
+      buildTopProduct({ sku: 'BEANS', name: 'Beans', currency: 'USD', total_minor: 500000 }),
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Kopi Susu')).toBeTruthy());
+
+    const idr = screen.getByRole('table', { name: /Top Products \(IDR\)/ });
+    const usd = screen.getByRole('table', { name: /Top Products \(USD\)/ });
+    expect(within(idr).getByText('Kopi Susu')).toBeTruthy();
+    expect(within(idr).queryByText('Beans')).toBeNull();
+    expect(within(usd).getByText('Beans')).toBeTruthy();
+    // Numbering restarts: each table's first data row is rank 1.
+    const firstDataRow = (table: HTMLElement) => within(table).getAllByRole('row')[1]!;
+    expect(firstDataRow(idr).textContent).toMatch(/^1/);
+    expect(firstDataRow(usd).textContent).toMatch(/^1/);
+  });
 });
