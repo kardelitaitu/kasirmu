@@ -37,7 +37,7 @@ fn sub_for_tier(tier: SubscriptionTier) -> TenantSubscription {
         allowed_types_json: "[]".into(),
         signature: "test-sig".into(),
         signed_payload: "{}".into(),
-        api_key: "".into(),
+        api_key: String::new(),
         updated_at: "2026-01-01T00:00:00Z".into(),
     }
 }
@@ -276,7 +276,7 @@ fn create_workspace_instance_with_purpose_validates_empty_purpose_key() {
         name: "Test Instance".to_string(),
         description: "Description".to_string(),
         colour: None,
-        purpose_key: "".to_string(),
+        purpose_key: String::new(),
     });
     match result {
         Err(CoreError::Validation { field, .. }) => {
@@ -724,10 +724,10 @@ fn auto_recover_instances_restores_up_to_limit() {
     for i in 1..=3 {
         let _ = store
             .create_workspace_instance(
-                &format!("active-{}", i),
+                &format!("active-{i}"),
                 "store-pos",
                 "store-1",
-                &format!("Active Cashier {}", i),
+                &format!("Active Cashier {i}"),
                 "",
                 None,
             )
@@ -737,10 +737,10 @@ fn auto_recover_instances_restores_up_to_limit() {
     for i in 1..=3 {
         let _ = store
             .create_workspace_instance(
-                &format!("suspended-{}", i),
+                &format!("suspended-{i}"),
                 "store-pos",
                 "store-1",
-                &format!("Suspended Cashier {}", i),
+                &format!("Suspended Cashier {i}"),
                 "",
                 None,
             )
@@ -753,7 +753,7 @@ fn auto_recover_instances_restores_up_to_limit() {
             .conn
             .execute(
                 "UPDATE workspace_instances SET status = 'quota_suspended' WHERE id = ?1",
-                params![format!("suspended-{}", i)],
+                params![format!("suspended-{i}")],
             )
             .unwrap();
     }
@@ -795,10 +795,10 @@ fn auto_recover_instances_returns_zero_when_at_limit() {
     for i in 1..=5 {
         let _ = store
             .create_workspace_instance(
-                &format!("instance-{}", i),
+                &format!("instance-{i}"),
                 "store-pos",
                 "store-1",
-                &format!("Cashier {}", i),
+                &format!("Cashier {i}"),
                 "",
                 None,
             )
@@ -842,10 +842,10 @@ fn suspend_surplus_instances_suspends_excess() {
     for i in 1..=7 {
         let _ = store
             .create_workspace_instance(
-                &format!("instance-{}", i),
+                &format!("instance-{i}"),
                 "store-pos",
                 "store-1",
-                &format!("Cashier {}", i),
+                &format!("Cashier {i}"),
                 "",
                 None,
             )
@@ -948,10 +948,10 @@ fn suspend_surplus_instances_returns_zero_when_at_limit() {
     for i in 1..=5 {
         let _ = store
             .create_workspace_instance(
-                &format!("instance-{}", i),
+                &format!("instance-{i}"),
                 "store-pos",
                 "store-1",
-                &format!("Cashier {}", i),
+                &format!("Cashier {i}"),
                 "",
                 None,
             )
@@ -979,10 +979,10 @@ fn suspend_surplus_instances_no_op_on_unlimited() {
     for i in 1..=10 {
         let _ = store
             .create_workspace_instance(
-                &format!("instance-{}", i),
+                &format!("instance-{i}"),
                 "store-pos",
                 "store-1",
-                &format!("Cashier {}", i),
+                &format!("Cashier {i}"),
                 "",
                 None,
             )
