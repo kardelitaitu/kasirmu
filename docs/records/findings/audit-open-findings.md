@@ -16,6 +16,12 @@
 
 ---
 
+## `PAYMENTS-DELTA-MIXED-BASELINE-01` — CLOSED round 223
+- Measured: `PaymentsCard` guarded the comparison delta with `!multiCurrency`, but `multiCurrency` is derived from the CURRENT period's currency groups only. A single-currency current window (USD) compared against a baseline carrying USD **and** IDR summed every previous row into `prevTotal`, so the chip divided dollar minor units by a rupiah-plus-dollar total — the REP-06 cross-currency defect, one period later. `StaffCard.singleCurrencyTotal` already refused a mixed pair on both sides; this card checked one.
+- Reachable in production: the compare chip is shown whenever `compare` is on and the previous window had any foreign-currency tender, which a multi-rail store produces routinely.
+- Fix: the baseline is grouped by currency too and the delta requires exactly one baseline currency equal to the current one; the baseline total is summed from that group (`groupRowsByCurrency` yields `{currency, rows}`, not the card's `{currency, total}` — the first attempt compared against `undefined` and the positive control caught it).
+- Tests: `ui/src/__tests__/paymentsCardPrevCurrency.test.tsx` — no chip for a mixed baseline, chip present when both periods are USD (the control that proved the fix actually computes).
+
 ## Round 222 — two latent hazards measured, neither live (2026-12-24)
 Swept eight money modules this round (`purchase_orders`, `payables`, `receivables`,
 `cash_payouts`, `stock_transfers`, `promotions`, `refunds`, `loyalty`) and found no

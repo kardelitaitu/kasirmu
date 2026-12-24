@@ -57,11 +57,26 @@ export function PaymentsCard({ q, title, expanded, compare }: { q: AnalyticsQuer
   const multiCurrency = groups.length > 1;
   const primary = groups.reduce<PaymentCurrencyGroup | null>((best, g) => (!best || g.total > best.total ? g : best), null);
   const totalLabel = multiCurrency ? joinPerCurrency(groups.map((g) => ({ currency: g.currency, total_minor: g.total })), fmtIn) : null;
-  const prevTotal = prevRows ? prevRows.reduce((s, r) => s + r.total_minor, 0) : 0;
+  // REP-06, the baseline side: the currency guard used to look only at the
+  // CURRENT period's groups, so a single-currency current window compared
+  // against a rupiah-plus-dollar baseline divided dollar minor units by a sum
+  // of two denominations and drew a % true in no currency. Take the delta only
+  // when the baseline is one currency too — and the same one — which is what
+  // `StaffCard.singleCurrencyTotal` already does for both periods.
+  const prevGroups = useMemo(() => (prevRows ? groupRowsByCurrency(prevRows) : []), [prevRows]);
+  const prevPrimary = prevGroups.length === 1 ? prevGroups[0]! : null;
+  // `groupRowsByCurrency` yields {currency, rows}; the card's own `groups` carry
+  // the per-currency total, the baseline has to sum its one group here.
+  const prevTotal = prevPrimary
+    ? prevPrimary.rows.reduce((sum, r) => sum + r.total_minor, 0)
+    : null;
   const topPct = primary && primary.pcts.length ? Math.max(...primary.pcts) : 0;
   const topSeg = primary?.segs[primary.pcts.indexOf(topPct)];
   // A period-over-period percentage between denominations is not a number.
-  const delta = compare && !multiCurrency && primary ? periodDelta(primary.total, prevTotal) : null;
+  const delta =
+    compare && !multiCurrency && primary && prevPrimary && prevPrimary.currency === primary.currency
+      ? periodDelta(primary.total, prevTotal ?? 0)
+      : null;
   if (error) return <CardError error={error} />;
   if (!rows) return <CardLoading />;
   if (rows.length === 0) return <CardEmpty message={l10n.getString('analytics-empty-generic')} />;
