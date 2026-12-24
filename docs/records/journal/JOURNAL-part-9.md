@@ -12663,3 +12663,15 @@ Dated correction note added so the record shows both the drift and the re-check.
 **What the sweep found that is NOT drift.** The other OPEN headings cite live lines
 (`read_tiers.rs:283-296`, `routes/sales.rs:449`, `pg/sales.rs:651-700`, …) — the register's recent
 entries are holding their anchors, and the miss was in a record from 2026-12-10, before the shell split.
+
+## 2026-12-24 — job: the pole display that never heard the first cart
+
+**Problem:** `useCustomerDisplay` pushed to the pole display from an effect depending on `[lines, total, sessionToken]` while the display id arrived asynchronously in a different effect. A cart restored on mount — or any item rung up before the hardware answered — was therefore pushed to no display, and the detection re-render changed nothing, so the display stayed blank until the next line change. Measured at the POS surface with detection held open: `pushes were []`. A store switch could also reuse the previous store's display id.
+
+**Solution:** the show effect reads the `displayId` state and depends on it; detection clears the id at the start of each session. The redundant-push guard still prevents extra writes.
+
+**Commits:** fix(sales) + docs(findings) on branch 0.0.43; nothing pushed.
+
+**Test counts:** 2 hook cases (push after late detection, clear after late detection) and 1 POS integration case with a deferred display list; 151 passed across the display/POS suites; typecheck, eslint and scoped-reads clean.
+
+**Remaining risks / follow-ups:** the POS case only fails if the display list is held open, so a future `Promise.resolve` stub would restore the blind spot; `enabledRef` is dead; retail POS mounts no display hook.
