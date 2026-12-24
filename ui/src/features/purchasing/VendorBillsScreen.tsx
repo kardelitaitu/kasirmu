@@ -19,6 +19,7 @@ import {
 } from '@/api/payables';
 import { listSuppliers, type SupplierDto } from '@/api/purchasing';
 import { l10nErrorMessage } from '@/utils/app-error';
+import { joinPerCurrency, sumRowsByCurrency } from '@/utils/moneyByCurrency';
 import { isTabletShell } from '@/utils/shellKind';
 import './VendorBillsScreen.css';
 
@@ -155,14 +156,22 @@ function VendorBillsScreenContent() {
   }, [suppliers]);
 
   // Derived stats
+  //
+  // MIXED-CURRENCY-TOTALS-01: the outstanding figure used to be one running
+  // `+= p.balance.minor_units` across every open/partial bill, rendered with the
+  // STORE's code (`{currency} {formatMinor(total, currency)}`). A USD supplier
+  // bill beside the store's IDR ones therefore produced "IDR 2,005,000" — two
+  // currencies added together and labelled with one of them. The table rows below
+  // were always per-currency correct. sumRowsByCurrency keeps each code's own
+  // minor units so the headline can print one amount per currency.
   const stats = useMemo(() => {
-    let totalOutstandingMinor = 0;
     let overdueCount = 0;
     let openCount = 0;
+    const outstanding: Array<{ total_minor: number; currency: string }> = [];
 
     for (const p of payables) {
       if (p.status === 'open' || p.status === 'partial') {
-        totalOutstandingMinor += p.balance.minor_units;
+        outstanding.push({ total_minor: p.balance.minor_units, currency: p.balance.currency });
         openCount++;
         if (p.is_overdue) {
           overdueCount++;
@@ -170,7 +179,7 @@ function VendorBillsScreenContent() {
       }
     }
 
-    return { totalOutstandingMinor, overdueCount, openCount };
+    return { outstandingPerCurrency: sumRowsByCurrency(outstanding), overdueCount, openCount };
   }, [payables]);
 
   const filteredPayables = useMemo(() => {
@@ -296,7 +305,9 @@ function VendorBillsScreenContent() {
             <span className="vendor-bill-stat-label">Total Outstanding Debt</span>
           </Localized>
           <span className="vendor-bill-stat-val">
-            {currency} {formatMinor(stats.totalOutstandingMinor, currency)}
+            {stats.outstandingPerCurrency.length === 0
+              ? `${currency} ${formatMinor(0, currency)}`
+              : joinPerCurrency(stats.outstandingPerCurrency, (minor, code) => `${code} ${formatMinor(minor, code)}`)}
           </span>
         </div>
 

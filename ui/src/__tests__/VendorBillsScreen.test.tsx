@@ -116,6 +116,43 @@ describe('VendorBillsScreen', () => {
     expect(screen.getByText('OVERDUE')).toBeInTheDocument();
   });
 
+  // ── The outstanding total may not add currencies together ────────────────
+  //
+  // The stat card summed every open/partial balance and stamped the STORE's
+  // currency on the result ({currency} {formatMinor(total, currency)} at
+  // VendorBillsScreen.tsx:299), so a USD supplier bill beside the store's IDR
+  // ones produced one number that exists in no currency. Rows below the stat are
+  // per-currency correct; only the headline was not.
+  it('reports the outstanding debt per currency instead of adding codes together', async () => {
+    const usdBill: payablesApi.PayableDto = {
+      ...samplePayable2,
+      id: 'pay-usd',
+      reference: 'INV-USD',
+      amount: { minor_units: 5000, currency: 'USD' },
+      paid: { minor_units: 0, currency: 'USD' },
+      balance: { minor_units: 5000, currency: 'USD' },
+    };
+    vi.spyOn(payablesApi, 'listPayablesScoped').mockResolvedValue([samplePayable1, usdBill]);
+
+    await renderWithFluent(
+      <ToastProvider>
+        <VendorBillsScreen />
+      </ToastProvider>,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    const stat = document.querySelectorAll('.vendor-bill-stat-val')[0];
+    expect(stat, 'the outstanding stat card moved — re-point this test').toBeTruthy();
+    const text = stat?.textContent ?? '';
+    // formatMinor groups with the HOST locale (toLocaleString(undefined, …)), which is
+    // a separate display quirk; match either grouping so the case is about the CODE.
+    expect(text).toMatch(/IDR 2[.,]000[.,]000/);
+    expect(text).toContain('USD 50.00');
+    // Two currencies summed and stamped with the store's code.
+    expect(text).not.toContain('IDR 2.005.000');
+  });
+
   it('records payment when Pay button is clicked and confirmed', async () => {
     await renderWithFluent(
       <ToastProvider>
