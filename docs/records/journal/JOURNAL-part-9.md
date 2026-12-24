@@ -13647,3 +13647,14 @@ provable on CI (it parses the real registration list), which is where the number
 
 **Remaining risks / follow-ups:** a multi-currency period now shows two tables (taller, same trade the print sheets make); the screen's CSV exports revenue over time, not top products, so nothing there needed a currency column.
 **Commits (named):** 7af6a4334 fix(reports) 'number the sales report's top products inside one currency' (3 files, +97/-28) + this docs commit.
+## 2026-12-24 — job: the analytics exports that named no currency
+
+**Problem:** Two money surfaces still assumed one currency after rounds 102-105 split the dashboard, the sales report and the analytics ranking per code. The low-stock card summed `reorder * cost_minor` across every alert and formatted the total with the workspace code, so a USD restock and an IDR restock became one rupiah figure ("IDR 82,400" for $24.00 + Rp 80.000). Its CSV — and the top-products CSV — had no currency column at all while formatting each row with the workspace code, so both files invited the cross-currency sum the screens had just been taught to refuse.
+
+**Solution:** `LowStockCard` builds one restock figure per currency and renders the code-labelled join; both exporters take `fmtIn(minor, currency)` instead of `fmt(minor)` and emit a `currency` column, with `TopItemsCard` passing the `fmtIn` it already used on screen.
+
+**Commits:** code + tests in one `fix(analytics)` commit; records in one `docs(findings)` commit (see below).
+
+**Test counts:** 3 new cases (1 low-stock KPI, 2 CSV column/format), all red first; 462 across the analytics suites; typecheck, eslint and `verify-scoped-reads` clean.
+
+**Remaining risks / follow-ups:** no walker yet ties an exporter's `currency` field to its column — the two files were fixed by reading them, not by a gate. The low-stock KPI now prints one segment per currency, which is wide on a three-currency store but honest.

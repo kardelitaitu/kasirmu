@@ -16806,3 +16806,24 @@ The same list is consumed by ui/src/features/reports/SalesReportScreen.tsx, whic
 **Follow-ups.** (1) The CSV export of this screen carries revenue over time, not top products, so it needed no change; a top-products export would need its own currency column. (2) The screen now shows up to two tables where it showed one, so a multi-currency period is taller by one table — the same trade the print sheets already make. (3) The print path was already correct and is untouched.
 
 **Lesson (hook order).** The first implementation used `useMemo` for the grouping and broke 50+ tests with `Error: Rendered more hooks than during the previous render` / a body rendering `<div />`: this component has early loading/error RETURNS above the JSX, so a hook placed below them runs on some renders and not others. The grouping is now a plain IIFE, with a comment saying why it must not become a hook.
+## LOW-STOCK-RESTOCK-MIXED-CURRENCY-01 — the restock total summed dollars into rupiah (FIXED 2026-12-24 round 106, UI lane)
+
+**Defect.** `ui/src/features/analytics/cards/LowStockCard.tsx` mapped each alert to `{ name, stock, reorder, cost }`, summed `reorder * cost` across the whole list and rendered the KPI as `fmt(restockCost)` — `fmt` from `useMoney()` formats in the WORKSPACE currency. `LowStockAlert` (`ui/src/api/reports.ts:82-93`) carries `currency` per product, so a store selling in two currencies got one number that exists in no denomination, labelled as one: measured on a USD cost 300 (8 short) beside an IDR cost 20.000 (4 short) the KPI read "IDR 82,400" instead of $24.00 and Rp 80.000.
+
+The card's own CSV, `exportLowStockCsv` (`ui/src/features/analytics/utils/analyticsCardCsv.ts`), had the matching gap: columns were name/sku/stock/reorder/cost with no currency column, and each row's restock cost was formatted with the same workspace `fmt`, so a USD product's cost left the file looking like rupiah.
+
+**Fix.** The KPI takes `{ fmtIn }` from `useMoney()` and builds one figure per currency (`Map<code, minor>` over `reorder * a.cost_minor`, sorted by code) rendered as the code-labelled join `fmtIn(minor, code)` — "$24.00 · IDR 80,000" — never a single workspace total. `exportLowStockCsv` now takes `fmtIn: (minor, currency) => string`, emits a `currency` column (`analytics-export-col-currency`, already in both bundles) and prices each row as `fmtIn(reorder * a.cost_minor, a.currency)`.
+
+**Tests.** New `ui/src/__tests__/lowStockCardRestockCurrency.test.tsx` (1 case, red first: `expected 'IDR 82,400' to match /\$24\.00/`) renders two alerts in two currencies and demands both code-labelled figures with the mixed total absent. New `ui/src/__tests__/analyticsCsvCurrencyColumns.test.ts` (2 cases, red: `expected [ 'name', 'sku', 'stock', …(2) ] to include 'currency'`) captures the `downloadCsv` call and asserts the currency column plus the row's own-code cost.
+
+**Follow-ups.** The alert rows themselves show no money (name, stock left, units to order), so the list needed no change; the CSV filename still names only the range.
+
+## TOP-ITEMS-CSV-UNLABELLED-CURRENCY-01 — the top-products export priced every row in the store's currency (FIXED 2026-12-24 round 106, UI lane)
+
+**Defect.** `exportTopItemsCsv` (`ui/src/features/analytics/utils/analyticsCardCsv.ts:89`) wrote columns name/sku/units/revenue and formatted revenue with `fmt(r.total_minor)` / `fmt(r.total_revenue_minor)`. The rows are per (product, currency) (REP-06 — the same fact rounds 102-105 fixed on the dashboard, the sales report and the card ranking itself), so a USD row exported from an IDR workspace carried a rupiah-formatted figure and the file offered no column to tell the two apart — the exported file invited exactly the cross-currency sum the on-screen ranking had just been fixed to refuse.
+
+**Fix.** The exporter takes `fmtIn: (minor, currency) => string`, adds the `currency` column and prices each row as `fmtIn(r.total_minor, r.currency)` (TopProductRow) or `fmtIn(r.total_revenue_minor, r.currency)` (MenuEngineeringRow). `ui/src/features/analytics/cards/TopItemsCard.tsx` passes the `fmtIn` it already had for the on-screen rows; the now-unused `fmt` left its destructure.
+
+**Tests.** The two cases in `ui/src/__tests__/analyticsCsvCurrencyColumns.test.ts` above (red: `expected [ 'name', 'sku', 'units', 'revenue' ] to include 'currency'`).
+
+**Follow-ups.** Honest limit: nothing walks the CSV exporters yet — the guard that would catch the next unlabelled export is a walker asserting that an exporter whose rows carry a `currency` field also emits a `currency` column. Both exports are small and their row types are per-currency by construction, so the walker is worth building only when a third such exporter appears.
