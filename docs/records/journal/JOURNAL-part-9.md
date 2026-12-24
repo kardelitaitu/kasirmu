@@ -12481,3 +12481,26 @@ those are the ones that rot last.
 
 **State.** §3.6a: four defects closed by the lane, row 5 retracted → no open rows. §3.6's eleven
 decisions still pending; money UI set (34 files / 246 tests) green; full UI suite green at 13848.
+
+## Round 217 — the analytics population certified as one set (2026-12-24)
+
+**Ran every analytics/card test file together** — the 48 `ui/src/__tests__` files whose names contain
+`analytics` or `card` (includes `AnalyticsScreen`, the card conventions/states suites, the card-content
+suite, the timezone anchor, and every settings/screen card): **48 files passed, 772 passed / 0 failed**.
+
+**Register accuracy spot-check on the one OPEN AOV sub-item.** The register (`audit-open-findings.md`
+around :9606) records: AOV buckets/totals are per currency (`c3ecfbd3c`), the KPI joins each code's own
+weighted average, "the delta chip is withheld when multi", and the multi-series trend line is genuinely
+**still open** with the round-120 journal's reason (several `ReactEChartsCore` instances in one card spun
+the `AnalyticsScreen` suite; doing it needs a stable per-series formatter + colour key). That is
+consistent with the code today (`AovCard.tsx:72` withholds on `multiCurrency`; the chart is bound to
+`primaryCode`) — the row is accurate, not stale.
+
+**Deprecated-field check.** `AovTrend.total_minor`/`total_orders` are marked `@deprecated` in
+`analytics-data.ts:771` and no card reads them; the `r.total_minor` reads elsewhere are row totals in
+other loaders (`byKey` aggregation at `:747`, piutang `:44`), not the AOV convenience fields — no
+accidental cross-currency sum on that path.
+
+**State.** §3.6a has no open rows (four closed, AOV row retracted in Round 216). §3.6's eleven ADR
+decisions remain owner-pending. Money set (34/246) green; analytics/card set (48/772) green; full UI
+suite last green at 13 848.
