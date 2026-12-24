@@ -115,7 +115,7 @@ peer task and taken at accept; a peer beyond the cap is refused with a warning i
 of spawning. Pin `the_accept_loop_hands_out_no_more_slots_than_the_cap`; mutation that
 returns a fresh one-slot semaphore per call fails with "a third peer must be refused".
 
-### `LAN-BROADCAST-LAG-DROPS-EVENTS-01` — OPEN
+### `LAN-BROADCAST-LAG-DROPS-EVENTS-01` — FIXED (`d3509740c`)
 
 `crates/kasirmu-lan/src/peer.rs:487-489` logs `Lagged` and the skipped events are gone, so
 a slow peer can silently miss `sale.completed`; only write failures reach the replay buffer.
@@ -127,6 +127,16 @@ a slow peer can silently miss `sale.completed`; only write failures reach the re
 Read-only audit of the SQLite↔Postgres lane. The envelope applier is transaction-per-item
 with a receipt per item, and the sale/refund/payment effect keys are ledgered — those were
 cleared. What follows is what was not.
+
+FIXED: a `Lagged` receiver now warns and CLOSES the peer, so it reconnects and the
+discover path re-snapshots (queue + tables) — the ring has already overwritten the
+missed events, so streaming on was a silent lie. A peer that stops reading is also
+bounded now: each event write has `PEER_SEND_TIMEOUT` (8 s), after which the line is
+buffered and the peer dropped (previously `write_all` could pin the task forever).
+Pin `crates/kasirmu-lan/tests/lag_disconnect_tests.rs`
+(`a_lagged_peer_is_disconnected_so_it_can_re_snapshot`): a client that never reads while
+200k events are published must see EOF within the budget — green under three consecutive
+full-crate runs.
 
 ### `SYNC-LEGACY-SNAPSHOT-VERSION-01` — FIXED: absence means v1, not "the current version"
 

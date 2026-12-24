@@ -10020,3 +10020,24 @@ skip.
 The pin covers those five combinations; the mutation (`true` unconditionally) fails on
 the mismatched pair. Mobile keeps the identical gap at
 `apps/mobile-tauri/src/setup_lan.rs:200` — recorded OPEN in the register.
+
+## 191 — a lagging peer kept its connection and lost its events
+
+`LAN-BROADCAST-LAG-DROPS-EVENTS-01` is the quietest of the LAN findings: when a peer's
+broadcast receiver fell behind, the arm logged the skip count and kept streaming. The
+peer then held a live-looking connection while being arbitrarily out of date — KDS
+tickets and table transitions included. The ring buffer has already overwritten what it
+missed, so there is nothing to replay; the only honest recovery is a reconnect, and this
+crate already re-snapshots on reconnect (queue + tables).
+
+Two changes, because the audit's sentence named one hazard and the code had two:
+`Lagged` now warns and returns, closing the peer so it reconnects; and each event write
+has an 8-second deadline, because a peer that stops reading made `write_all` block
+forever, which both pinned its task and starved the receiver behind it into lagging.
+
+The pin builds the worst case from the outside: a bare TCP client that never reads while
+a publisher saturates the channel. On the pre-fix tree the socket stays open for the
+whole budget; now it sees EOF, and three consecutive full-crate runs stay green (the
+first version filled the channel before the peer task was scheduled and passed in 30 ms —
+an exact reproduction of `Lagged`, but too timing-dependent to keep as the only shape,
+so the publisher now keeps refilling under load).
