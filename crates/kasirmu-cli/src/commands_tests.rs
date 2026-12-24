@@ -1309,6 +1309,53 @@ fn restore_migrates_an_unmigrated_candidate_forward() {
     assert_eq!(value, "old", "the candidate's own data is what remains");
 }
 
+/// CLI-BACKUP-EXPORT-OUTPUT-PARENT-01: `kasir backup --output backups/live.db`
+/// against a missing directory died with `internal error: failed to open
+/// backup temporary file '<path>.tmp-<uuid>': unable to open database file`,
+/// while `--db` and the GUI export already create the missing parent. Both
+/// write lanes now create the output directory first.
+#[test]
+fn backup_and_export_create_a_missing_output_parent_directory() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-output-parent");
+    let db_path = dir.path().join("live.db");
+    {
+        let mut conn = Connection::open(&db_path).unwrap();
+        kasirmu_core::migrations::run(&mut conn).unwrap();
+    }
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+
+    // backup: nested parent two levels deep.
+    let backup = dir.path().join("backups").join("2026").join("live.db");
+    assert!(
+        !backup.parent().unwrap().exists(),
+        "precondition: backup parent is absent"
+    );
+    super::run_backup(&conn, backup.to_str().unwrap())
+        .expect("backup must create its output directory");
+    assert!(
+        backup.is_file(),
+        "backup file must exist under the created directory"
+    );
+
+    // export: same shape.
+    let export = dir.path().join("exports").join("pkg.kasirpkg");
+    assert!(
+        !export.parent().unwrap().exists(),
+        "precondition: export parent is absent"
+    );
+    super::run_export_kasirpkg(
+        &conn,
+        export.to_str().unwrap(),
+        "settings",
+        "correct-horse-battery-staple",
+    )
+    .expect("export must create its output directory");
+    assert!(
+        export.is_file(),
+        "package file must exist under the created directory"
+    );
+}
+
 /// CLI-RESTORE-FRESH-SNAPSHOT-01: restoring into a path that did not exist
 /// opens (and so creates) an empty destination first. The pre-restore snapshot
 /// of that empty file used to be kept and announced — `pre-restore snapshot:

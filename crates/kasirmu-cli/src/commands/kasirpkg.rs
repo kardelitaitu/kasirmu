@@ -405,6 +405,12 @@ pub(crate) fn run_export_kasirpkg(
     )
     .context("encrypting export")?;
 
+    // CLI-BACKUP-EXPORT-OUTPUT-PARENT-01: the parent directory of the output
+    // path may not exist yet; `std::fs::write` used to fail with a raw
+    // `No such file or directory (os error 2)`. Create it like the GUI export
+    // does. The self-target guard above already ran, so creating a directory
+    // can never race a live store here.
+    super::ensure_output_parent(output)?;
     std::fs::write(output, &kasirpkg_bytes).with_context(|| format!("writing {output}"))?;
 
     eprintln!("exported to {output} ({} bytes)", kasirpkg_bytes.len());

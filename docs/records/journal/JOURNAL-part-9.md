@@ -10854,3 +10854,18 @@ register entry for EOD-REPORT-DAY-THREE-CALENDARS-01 keeps its now-historical fo
 paragraph; this entry discharges it. The tablet debt panel's redundant "View Vendor Bills"
 button and the paren-balance-only CSS walker remain open from round 2.
 
+
+## 2026-12-24 — round 51: backup and export create their missing output directory
+
+`CLI-BACKUP-EXPORT-OUTPUT-PARENT-01`. `kasir backup -o backups/2026/live.db`
+and `kasir export -o exports/pkg.kasirpkg` against a missing parent directory
+died with raw errors — core's `failed to open backup temporary file
+'…tmp-<uuid>': unable to open database file`, and `writing …: No such file or
+directory (os error 2)` — even though `open_db` creates the `--db` parent
+(`var/kasir.db`) and the GUI export creates its output directory. Added
+`ensure_output_parent(path)` in `commands/backup.rs`, called by `run_backup`
+before `store.backup` and by `run_export_kasirpkg` before `std::fs::write`
+(after the self-target guard); failure names `creating output directory <dir>`.
+Pin `backup_and_export_create_a_missing_output_parent_directory`; CLI `--lib`
+279 passed; binary probe confirms both nested writes exit 0 and a parent that
+is a file is refused (`Not a directory`). README notes updated.

@@ -14750,3 +14750,33 @@ which stamp CSV filenames only (cosmetic — the audit export's rows carry their
 timestamps). Still open from round 2: the tablet debt panel's redundant "View Vendor
 Bills" button, and the CSS walker still checks paren balance only.
 
+
+## CLI-BACKUP-EXPORT-OUTPUT-PARENT-01 — backup/export failed raw when the output's parent directory was missing (FIXED 2026-12-24 round 51)
+
+**Defect.** `kasir --db live.db backup --output backups/2026/live.db` (a
+parent directory that does not exist yet) failed with
+`Error: backup to backups/2026/live.db / Caused by: internal error: failed to
+open backup temporary file 'backups/2026/live.db.tmp-<uuid>': unable to open
+database file`, and `kasir --db live.db export --output exports/pkg.kasirpkg
+--password secret` failed with `Error: writing exports/pkg.kasirpkg / Caused by:
+No such file or directory (os error 2)`. Meanwhile `open_db` creates a missing
+parent directory for `--db` (the default `var/kasir.db` relies on it) and the
+GUI export creates its output directory in `crates/kasirmu-bridge/src/data.rs`.
+
+**Fix.** New `ensure_output_parent(path)` in
+`crates/kasirmu-cli/src/commands/backup.rs` creates the output's parent
+directory with a clear `creating output directory <dir>` context; `run_backup`
+calls it before taking the snapshot and `run_export_kasirpkg` calls it just
+before `std::fs::write`, after the self-target/sidecar guard. A bare filename
+has no parent component and is untouched; an existing directory output keeps
+its own refusals (core "backup destination … exists and is not a file", export
+`std::fs::write` EISDIR). Measured on the rebuilt binary: both nested writes
+exit 0 and produce the files; a parent that is a file gives `Error: creating
+output directory live.db/sub / Caused by: Not a directory (os error 20)` on
+both lanes; `backup --output live.db` is still refused before any directory
+is created.
+
+**Tests.** `backup_and_export_create_a_missing_output_parent_directory` in
+`crates/kasirmu-cli/src/commands_tests.rs`; CLI `--lib` 279 passed; clippy
+`-p kasirmu-cli --lib` clean (only pre-existing workspace-level warnings);
+changed files rustfmt clean. README notes updated.
