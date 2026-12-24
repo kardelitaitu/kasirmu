@@ -82,3 +82,31 @@ describe('PriceOverrideModal — price step', () => {
     expect(alert.tagName.toLowerCase()).toBe('div');
   });
 });
+
+describe('PriceOverrideModal — a zero-priced line can still be priced', () => {
+  // PRICE-OVERRIDE-ZERO-CEILING-01. The ceiling is `current * 10`, which degenerates
+  // to 0 when the catalog price is 0: "Price must be greater than 0" AND "Maximum
+  // allowed is $ 0.00" — no amount could satisfy both, so a line the catalog leaves
+  // at zero (a legal price: the core only refuses negatives, products_crud.rs:385)
+  // could never be given a price at the till.
+  const zeroProps: PriceOverrideModalProps = {
+    ...defaultProps,
+    currentPrice: { minor_units: 0, currency: 'USD' },
+  };
+
+  it('moves on to the manager step once a real amount is typed', () => {
+    render(withFluent(<PriceOverrideModal {...zeroProps} />, salesFtl));
+    const input = screen.getByLabelText('Enter new price') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '5.00' } });
+
+    fireEvent.click(screen.getByText('Next'));
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Username')).toBeInTheDocument();
+  });
+
+  it('still refuses a typed zero without a manager', () => {
+    render(withFluent(<PriceOverrideModal {...zeroProps} />, salesFtl));
+    expect(screen.getByText('Next')).toBeDisabled();
+  });
+});
