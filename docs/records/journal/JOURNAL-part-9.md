@@ -13296,3 +13296,45 @@ certificate therefore needs one quiet tree, not more repairs — with this round
 **Test counts:** 65 in SalesHistoryScreen.test.tsx, red first (`expected 1 to be 2`); tz-invariance 510 identical under 5 host zones; tsc/eslint/scoped-reads clean.
 
 **Remaining risks / follow-ups:** census found no other instant-compared date filter in production UI code (KdsCompletedView's pair is a duration label). The new case is only meaningful when the file runs whole: under -t the renders come up empty — a pre-existing harness trait of that file.
+
+## Round 237 — eleven committed clippy errors, two dead fallbacks, and 116–246 in one process (2026-12-24)
+
+The lane committed its `timezone.rs`, so HEAD's fmt passed and clippy could speak again — and it spoke
+with **eleven committed errors in `kasirmu-core`**, none of them mine: six `useless_conversion` on
+`field: "…".into()` where the field is `&str` (`inventory.rs:490`, `locations.rs:478`,
+`products_crud.rs:1288`, `refunds.rs:186/:216`, `terminal_overrides.rs:90`), a `map(…).unwrap_or(true)`
+(`refunds.rs:210` → `is_none_or`), a `Currency` clone (`sales_checkout.rs:999`), a single-pattern
+`match` (`email_sender.rs:388` → `if let`), and two collapsible `if`s in the timezone parser
+(`timezone.rs:168`). Fixed in one commit (`fix(lint): clear eleven committed clippy errors in core`);
+workspace clippy then exit 0.
+
+Then the full matrix, attempted as one process:
+
+- **step 1** found a stray root `x.pre-migration.bak` (a 12 KB SQLite DB a CLI migration test left
+  behind). It is a runner artifact, not a document — deleted, as `48458fe00` did for a stray
+  `drift.log`; root policy 0.
+- **step 60** nextest failed on `scoped_create_accepts_an_active_location_and_terminal`: the test
+  passes `Some("loc-main")` twice, and `490b6bc56` now refuses a transfer whose two ends are one
+  location. The guard is right, the fixture was stale — seeded a second location (`loc-other`/`term-2`)
+  and made the seed helper's `name` unique per id (`Main {loc}`; the fixed `'Main'` collided on
+  `UNIQUE inventory_locations.name`). 15/15 in the suite (`test(bridge): give the transfer positive
+  case a second location`).
+- **step 70** font artifact stale again after the CSS below; rebuilt, then the theme-token guard named
+  **two dead fallbacks** on value-varying tokens: `var(--color-danger, var(--color-fg-secondary))` in
+  `widgets.css:114` and `var(--color-warning, var(--color-text))` in `PosScreen.css:869`. A literal
+  tail on a token whose blocks disagree can never render; removed both (`fix(ui): drop two fallback
+  tails that can never render`), rebuilt, 16/16 rows.
+- **step 116** first failed on a new bare-sessionToken file the lane had just committed —
+  `features/sales/components/ShiftModals.tsx`, whose guard returns early in a LOAD (the close-shift
+  drawer read `getShiftExpectedCashScoped`). Declared in the token ledger with the reason
+  (`test(ui): declare the close-shift drawer load in the token ledger`).
+- **step 116** then hit `GiftCardsSearchRace.test.tsx` — green isolated and on retry, red only under a
+  full parallel suite (the screen showed its Retry error state, meaning a read rejected under load
+  timing). Classified a load-flake for now; the retry was green.
+- **`CHECK_FROM=116` → all checks passed, exit 0 (488 s)**: steps **116–246 green in one process**.
+
+**The one continuous 1–246 run was attempted twice more and stopped on churn, not on defects**:
+the lane's untracked `dateFilterStoreDay.test.ts` mid-write (`EXEMPT is not defined`) — it defined it
+90 s later and the test passed 5/5 — and then a fresh 29-path wave of lane edits across workflows,
+README and `ARCHITECTURE.md` started before the next attempt. The sequence certificate now stands
+with **every band green in one process at some point today**, and 116–246 as this round's tail.
