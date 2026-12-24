@@ -13841,3 +13841,15 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** 3 useRestore (2 new), 44 across the four restore/data-management suites, 860 files / 13430 passed full suite; typecheck/eslint/scoped-reads/parity/copy/FTL-attrs clean.
 
 **Remaining risks / follow-ups:** the neutral copy covers corrupt-candidate and permission refusals alike (detail carries the cause); the read-failure copy stays separate.
+
+## 2026-12-24 — job: the EOD sheet that clocked its shifts on the device calendar
+
+**Problem:** `STORE-EVENT-STAMP-DEVICE-ZONE-01` was closed on four surfaces in round 96, but the EOD report — the document that exists to name ONE trading day — still formatted every shift clock with `toLocaleTimeString`, and its printed sheet used the device locale as well. The refund modal dated the sale on the device calendar too. On a +08:00 store read from a +07:00 terminal the EOD 'Active shift since' said 01:30 for a 02:30 open; the refund for a sale rung after store midnight named the previous day.
+
+**Solution:** Every one of those stamps now goes through `formatStoreTimestamp(instant, storeTz, locale, options)`, which shifts by the store offset and reads the result on UTC. The refund row keeps its numeric date shape, so the visual change is the zone only.
+
+**Commits:** e9b9a88f2 fix(sales) `stamp the EOD shift clocks and the refund date on the store calendar` (5 files, +123/-10).
+
+**Test counts:** 3 new cases (EOD screen + EOD print + refund), 72 in the two files, 754 across 27 files x 5 zones in the tz matrix, 864 files / 13470 passed full suite; tsc/eslint/scoped-reads/parity clean.
+
+**Remaining risks / follow-ups:** licence expiry still renders in the device zone (deliberate: not a store event); current wall clocks and a backup file's own instant are device-zone by definition.
