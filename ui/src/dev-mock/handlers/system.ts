@@ -551,6 +551,68 @@ const localApiHandlers: Record<string, MockHandler> = {
   },
 };
 
+// ── Payment gateway configurations (Settings → Restaurant payments) ───────
+//
+// `ui/src/api/payment-gateways.ts` calls four `_scoped` commands whose base
+// names never existed in this mock: get/list/set/delete_payment_gateway*.
+// `RestaurantPaymentsScreen.tsx:503-531` loads the midtrans + stripe rows with
+// `getPaymentGatewayConfigScoped(...).catch(() => { setLoadFailed(true); return null; })`
+// — the dev-mock warned "Unhandled command" and resolved null, and the screen
+// then flipped `loadFailed`, so the browser preview could never open the
+// payments screen cleanly. The Rust door (kasirmu_bridge::local_payment) returns
+// a camelCase `PaymentGatewayConfig` row and `bool` from delete; mirror that.
+interface MockPaymentGatewayConfig {
+  id: string;
+  tenantId: string;
+  name: string;
+  isActive: boolean;
+  configJson: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const MOCK_TENANT_ID = 'default';
+const mockPaymentGateways = new Map<string, MockPaymentGatewayConfig>();
+
+function paymentGatewayArgs<T extends Record<string, unknown>>(args: unknown): T {
+  return mockHandlerPayload<T>(args);
+}
+
+export const paymentGatewayHandlers: Record<string, MockHandler> = {
+  'get_payment_gateway_config_scoped': (args) => {
+    const { gatewayName } = paymentGatewayArgs<{ gatewayName?: string }>(args);
+    return gatewayName ? mockPaymentGateways.get(gatewayName) ?? null : null;
+  },
+  'list_payment_gateways_scoped': () => [...mockPaymentGateways.values()],
+  'set_payment_gateway_config_scoped': (args) => {
+    const { gatewayName, isActive, configJson } = paymentGatewayArgs<{
+      gatewayName?: string;
+      isActive?: boolean;
+      configJson?: string;
+    }>(args);
+    const name = gatewayName ?? '';
+    const now = new Date().toISOString();
+    const existing = mockPaymentGateways.get(name);
+    const row: MockPaymentGatewayConfig = {
+      id: existing?.id ?? `pgw-${name || 'unnamed'}`,
+      tenantId: MOCK_TENANT_ID,
+      name,
+      isActive: Boolean(isActive),
+      configJson: configJson ?? '',
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    mockPaymentGateways.set(name, row);
+    return row;
+  },
+  'delete_payment_gateway_scoped': (args) => {
+    const { gatewayName } = paymentGatewayArgs<{ gatewayName?: string }>(args);
+    if (!gatewayName) return false;
+    return mockPaymentGateways.delete(gatewayName);
+  },
+};
+
+
 export const systemHandlers: Record<string, MockHandler> = {
 
   // Local-IP banner for the boot/setup screen — moved verbatim from
@@ -1171,6 +1233,9 @@ export const systemHandlers: Record<string, MockHandler> = {
   // `store_exists` rejects it. State is module-scoped so the preview survives a
   // remount for the page's lifetime.
   ...localApiHandlers,
+
+  // Payment gateway configurations (Settings → Restaurant payments).
+  ...paymentGatewayHandlers,
 };
 
 export { MOCK_ROLE_PERMISSIONS, mockHandlerPayload };
