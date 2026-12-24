@@ -101,7 +101,7 @@ import {
   type Declaration,
   type MarkupDeclaration,
   type OpaqueWrite,
-} from './script-controls-declarations';
+} from './script-controls-declarations.ts';
 
 export {
   NOT_OPERABLE,
@@ -112,7 +112,7 @@ export {
   type MarkupDeclaration,
   type OpaqueWrite,
   type ShapeSource,
-} from './script-controls-declarations';
+} from './script-controls-declarations.ts';
 
 /**
  * The coverage boundary, in one place because two callers enforce it: the gate

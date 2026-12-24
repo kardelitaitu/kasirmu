@@ -1225,7 +1225,7 @@ The marketing site (Astro, `website/`) deploys to Cloudflare Workers static asse
 ("Website Deploy")**, which runs on a push to main touching `website/**`,
 `prototypes/**` or `scripts/release/wrangler-deploy.sh` (and on manual dispatch): it
 gates the build, then calls `scripts/release/wrangler-deploy.sh`. **A manual deploy
-still works** — `npm run deploy` from `website/` (`website/package.json:17`)
+still works** — `npm run deploy` from `website/` (`website/package.json:26`)
 shells out to the same script.
 
 > ✅ **A workflow deploys the website again — since 2026-09-24.** This section

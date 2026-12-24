@@ -10,6 +10,12 @@ import { makeSubscriptionCaps } from '@/__tests__/test-utils/mocks/subscriptionC
 import { clearWidgets, getDeniedWidgets, getWidgets } from '@/registries/widget-registry';
 import { registerSalesWidgets } from '@/features/sales/widgets';
 
+// The tile rolls at the STORE's midnight, and the store's zone comes from
+// `get_primary_location_scoped` — whose dev-mock answer is `+07:00` (mockSeedData.ts:158).
+// Pinned: with the zone null at mount the hook seeds a UTC day and the fetch then moves it,
+// so a refetch could fire for the ZONE CHANGE instead of the midnight this test is about.
+vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => '+07:00' }));
+
 vi.mock('@/contexts/SubscriptionContext', () => ({
   useSubscription: vi.fn(),
 }));
@@ -163,7 +169,12 @@ describe('DailyTotalWidget', () => {
   // live store day and refetches when it changes; pre-fix this measured ONE call.
   it('refetches when the store day turns over instead of reporting yesterday as today', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.setSystemTime(new Date('2026-07-07T23:59:50Z'));
+    // Ten seconds before the STORE's midnight. With the zone pinned to `+07:00` the boundary
+    // is 17:00:00Z, so 23:59:50Z (UTC's midnight) would be 06:59 the NEXT store day — ten
+    // hours from the roll — and the only refetch it could observe was the zone resolving at
+    // mount. That race is what failed under the full suite's parallel load: "expected 2,
+    // got 1" (run 51626739832), while isolated runs stayed green.
+    vi.setSystemTime(new Date('2026-07-07T16:59:50Z'));
     try {
       mockExportDailySummary.mockResolvedValue([createRow({ date: '2026-07-07', total_minor: 100000 })]);
       renderWithFluentSync(<DailyTotalWidget />, salesFtl);
