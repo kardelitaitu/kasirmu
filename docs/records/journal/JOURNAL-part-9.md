@@ -13186,3 +13186,15 @@ opens at the real path).
 **Test counts:** 3 in `posCloseShiftExpectation.test.tsx`, 202 across the eight shift/POS suites; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop; CSS walker clean.
 
 **Remaining risks / follow-ups:** preview and close remain two reads at two instants; a closed shift still cannot be re-shown with its breakdown because `ShiftDto` does not carry receivable-cash or cash-refund amounts.
+
+## 2026-12-24 — job: the dashboard that greeted every morning in dollars
+
+**Problem:** the daily-total widget's empty branch was `formatTotal(0, 'USD')`, so a store with no sales yet — the normal state at open — read `$ 0,00` as the day's takings. Found by auditing the hardcoded-copy budget list down to a money surface rather than by a random grep; the widget's own test asserted the `$`, which is why 15 rounds of sweeps never questioned it.
+
+**Solution:** the zero now formats in the store's currency (`useOptionalCurrency()?.currency ?? 'IDR'`), the pinned test was rewritten to demand the store's code, and the round-73 zero-money walker learned the CALL form (`formatX(0, 'USD')`) that let this slip past it.
+
+**Commits:** `f1259982a` fix(sales), `a9b2dd27c` test(ui).
+
+**Test counts:** 13 in `DailyTotalWidget.test.tsx`, 4 in the walker, 462 across the four-suite sweep; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop.
+
+**Remaining risks / follow-ups:** blank-currency rows still inherit the first code the day used; the Free-tier teaser's literal rupiah figure stays by design. A later sweep of settings error banners that LOOKED like hardcoded English turned out to be `<Localized>` fallbacks — checked before writing a finding, not filed.

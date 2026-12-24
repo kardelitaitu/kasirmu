@@ -16341,3 +16341,19 @@ created at the real location and cwd untouched. README `--db` bullet updated.
 **Tests.** New `ui/src/__tests__/posCloseShiftExpectation.test.tsx` (3 cases, red first): asks the backend with `('tok','shift-1')`; shows the five terms and the total (200.000 / 50.000 / 750.000); prints no figure and shows `role="alert"` when the read fails. RED: `Unable to find an element by: [data-testid="pos-close-shift-expected"]` and `Unable to find role="alert"`. GREEN 3/3; 202 passed across `ShiftManagementScreen`/`shiftModalFocus`/`closeShiftEnterHazard`/`ShiftBar`/`usePosShiftsStoreSwitch`/`PosScreen`/`PosScreen.integration`/`PosScreenCoreFlow`; `tsc --noEmit` clean; eslint clean; `verify-scoped-reads.py` clean for desktop; CSS walker (`cssDeclarationBalance`) clean.
 
 **Follow-ups.** Preview and close are two reads at two instants, so a sale recorded in another window between them is still invisible to the preview. `ShiftDto` carries no receivable-cash or cash-refund field, so a CLOSED shift's five-term breakdown cannot be redisplayed — it would need them persisted on the shift row.
+
+## DASHBOARD-ZERO-DAY-USD-01 — every store opened the day to a dollar zero (FIXED 2026-12-24 round 88, UI lane)
+
+**Defect.** `ui/src/features/sales/widgets/DailyTotalWidget.tsx:150` read
+
+`{dailyTotals.length > 0 ? joinPerCurrency(dailyTotals, formatTotal) : formatTotal(0, 'USD')}`
+
+so the successful-but-EMPTY branch — the state of every dashboard before the day's first sale — stamped a hardcoded **USD** on the zero. An IDR till (the default store currency) therefore opened each morning to `Daily Total: $ 0,00`, the single most load-bearing KPI on the dashboard, in a currency the store does not take. The same file already documents why per-currency totals are mandatory one screen up (the round that stopped multi-currency rows being summed into one figure); the placeholder simply invented a code where there was nothing to read. Its own suite PINNED the defect: `shows zero values when no rows returned` asserted `/^\$/`.
+
+**Fix.** `storeCurrency = useOptionalCurrency()?.currency ?? 'IDR'` (optional context, so a preview outside the provider still renders) feeds the empty branch: `formatTotal(0, storeCurrency)`. The test was rewritten to assert the store's currency is used and that no `$` appears — a zero day is still this store's money.
+
+**Detector (extended).** `ui/src/__tests__/zeroMoneyCurrencyLiteral.test.ts` gained the CALL form of the round-73 rule: `ZERO_MONEY_CALL = /\bformat\w*\(\s*0\s*,\s*['"][A-Za-z]{3}['"]/` — `formatTotal(0, 'USD')` is the same claim as `{ minor_units: 0, currency: 'USD' }`, and the object-literal pattern could not see it. Proof on the real file: `git show HEAD:ui/src/features/sales/widgets/DailyTotalWidget.tsx` carries the literal at `:150`. The fixed shape (`formatTotal(0, storeCurrency)`) stays green, pinned by a self-test.
+
+**Tests.** `DailyTotalWidget.test.tsx` 13/13 (zero-day case red first); 462 across the widget, the walker, `noMinorUnitsInUxCompliance` and `SalesDashboardScreen`; `tsc --noEmit` clean; eslint clean; `verify-scoped-reads.py` clean for desktop.
+
+**Follow-ups.** The Free-tier teaser keeps its literal `Rp 1.250.000` deliberately (`TierLockedFeature` renders it `aria-hidden` and blurred as sample content, documented in the file) — a localization sweep should not key it. A row whose currency is blank is still attributed to the first code the day used (USD when it used none): that is the empty-string fallback, unchanged by this fix and tracked with the multi-currency dashboard work.
