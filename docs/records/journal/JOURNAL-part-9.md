@@ -13131,3 +13131,15 @@ half-built here.
 **Test counts:** 18 in the two EDC hook suites, 96 across the payment sweep; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop.
 
 **Remaining risks / follow-ups:** QRIS Auto's Dynamic QR Pay still has no latch (shared idempotency key expected to dedupe — unmeasured). Warehouse `completeSend` lacks a guard but is unreachable until the destination picker ships.
+
+## 2026-12-24 — job: the kiosk and the QRIS auto tender that ran their start twice
+
+**Problem:** the double-submit sweep reached the last two additive starters. `KioskScreen.processOrder` and `useAutoQr.handleDynamicQrPay` both guarded on React state (`processingOrder`, the panel's `disabled`) and both begin by CREATING something: the kiosk a cart and a sale, the QRIS auto a pending sale. Two taps inside the first await therefore created two of each; for the kiosk that is two orders with two stock deductions and two kitchen tickets, and for QRIS auto it is a phantom pending sale behind a charge the gateway correctly deduped.
+
+**Solution:** synchronous refs (`orderingRef` in the kiosk, reset by `endSession` and released under `sessionIsCurrent()`; `startingRef` in the hook, released in `finally` so a failed charge stays retryable). Each is pinned by a deferred-promise test that dispatches twice inside one `act` and asserts one create.
+
+**Commits:** `055aa0869` fix(kiosk), `c0b78c664` fix(payment).
+
+**Test counts:** 22 in `KioskScreen.test.tsx` (28 with the two kiosk siblings), 16 across the auto-QR suites, 95 with `PaymentModalSaleFlow` and `PaymentModalSplitTenderCurrency`; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop.
+
+**Remaining risks / follow-ups:** the kiosk still sends no `attemptId`, so a retried-after-timeout order is a new sale; QRIS auto's confirm/cancel paths stay unlatched by design (idempotent downstream). This closes the measured additive-starter class: every remaining `await *Scoped(` handler either holds a ref or is refused/ideduped by the core.
