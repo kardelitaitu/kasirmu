@@ -552,6 +552,36 @@ export function createSalesHandlers(deps: SalesDeps): Record<string, MockHandler
     const { totalMinor, discounts } = applyMockPromotionDiscounts(ids, baseTotal);
     return { baseTotalMinor: baseTotal, totalMinor, discounts };
   },
+  // Round 20 (DEV-MOCK-PREVIEW-LINES-NULL-01): PaymentModal.tsx:800 previews the
+  // promoted payable from raw cart lines before any backend cart exists. The mock
+  // had no handler and no base of this name, so the modal's `.catch` always fell
+  // back to the un-promoted total and the promo rows never rendered in preview.
+  // Same engine mirror as the cart-based door: lines → base total, discountPercent
+  // off the base, then the promotion engine over that, then tip/service added.
+  'preview_promoted_total_from_lines_scoped': (args) => {
+    const raw = (args ?? {}) as {
+      lines?: { sku: string; qty: number; unitPriceMinor: number }[];
+      discountPercent?: number;
+      promotionIds?: string[];
+      tipMinor?: number;
+      serviceChargeMinor?: number;
+      args?: Record<string, unknown>;
+    };
+    const p = (raw.args ?? raw) as typeof raw;
+    const lines = p.lines ?? [];
+    const discountPercent = Number(p.discountPercent ?? 0);
+    const ids = p.promotionIds ?? [];
+    const tip = Number(p.tipMinor ?? 0);
+    const service = Number(p.serviceChargeMinor ?? 0);
+    const gross = lines.reduce((sum, l) => sum + l.unitPriceMinor * l.qty, 0);
+    const afterDiscount = Math.round(gross * (1 - Math.min(100, Math.max(0, discountPercent)) / 100));
+    const { totalMinor, discounts } = applyMockPromotionDiscounts(ids, afterDiscount);
+    return {
+      baseTotalMinor: afterDiscount,
+      totalMinor: Math.max(0, totalMinor) + tip + service,
+      discounts,
+    };
+  },
 
   'complete_sale_scoped': (args) => {
     // PROMO-3: honor promotionIds so E2E preview → complete totals match.

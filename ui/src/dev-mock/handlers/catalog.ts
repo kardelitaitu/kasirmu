@@ -513,6 +513,52 @@ function deleteMockTaxRate(unwrapArgs: UnwrapArgs, args: unknown): null {
 // Re-exported for the entry router's remaining product readers.
 export { MOCK_PRODUCTS };
 
+// Product image assignments (spec 0046b): productId → slot → { hash, position }.
+// Mirrors the Rust store's slot 1..=5 + content hash ("first 16 hex chars of
+// sha-256") shape ProductImageDto declares (api/products.ts:237-244).
+interface MockProductImage {
+  slot: number;
+  hash: string;
+  position: number;
+}
+const mockProductImages = new Map<string, Map<number, MockProductImage>>();
+
+function mockImageHash(seed: string): string {
+  // Deterministic 16-hex digest — the shape matters, the algorithm does not.
+  let h = 0x811c9dc5;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0').repeat(2).slice(0, 16);
+}
+
+function listMockProductImages(productId: string | undefined): MockProductImage[] {
+  if (!productId) return [];
+  const slots = mockProductImages.get(productId);
+  if (!slots) return [];
+  return [...slots.values()].sort((a, b) => a.position - b.position || a.slot - b.slot);
+}
+
+function setMockProductImage(productId: string | undefined, slot: number, sourcePath: string): string {
+  if (!productId) throw new Error('productId is required');
+  if (!Number.isInteger(slot) || slot < 1 || slot > 5) {
+    throw new Error('slot must be between 1 and 5');
+  }
+  const slots = mockProductImages.get(productId) ?? new Map<number, MockProductImage>();
+  const existing = slots.get(slot);
+  const hash = mockImageHash(`${productId}:${slot}:${sourcePath}`);
+  const position = existing?.position ?? listMockProductImages(productId).length;
+  slots.set(slot, { slot, hash, position });
+  mockProductImages.set(productId, slots);
+  return hash;
+}
+
+function clearMockProductImage(productId: string | undefined, slot: number): void {
+  if (!productId) return;
+  mockProductImages.get(productId)?.delete(slot);
+}
+
 const catalogHandlers: Record<string, MockHandler> = {
 
   // ═══════════════════════════════════════════════════════════════
@@ -539,6 +585,25 @@ const catalogHandlers: Record<string, MockHandler> = {
   // direction needs an explicit key (the same reason the scanner trio keeps its
   // unscoped entries: see the T21 note in scripts/ipc-parity-allowlist.json).
   'open_product_images': () => null,
+
+  // Round 20 (DEV-MOCK-PRODUCT-IMAGE-NULL-01): product image assignment
+  // (spec 0046b; api/products.ts:250-275, EditProductModal.tsx:72,114,144). No base
+  // or handler existed, so list resolved null (asArray hid it as "no images") and
+  // set/clear resolved null — a save that never happened in the preview. State is
+  // module-level and keyed by product id; slot 1..=5, each slot one assignment.
+  'products_list_images_scoped': (raw) => {
+    const { productId } = (raw as { productId?: string }) ?? {};
+    return listMockProductImages(productId);
+  },
+  'products_set_image_scoped': (raw) => {
+    const { productId, slot, sourcePath } = (raw as { productId?: string; slot?: number; sourcePath?: string }) ?? {};
+    return setMockProductImage(productId, Number(slot), sourcePath ?? '');
+  },
+  'products_clear_image_scoped': (raw) => {
+    const { productId, slot } = (raw as { productId?: string; slot?: number }) ?? {};
+    clearMockProductImage(productId, Number(slot));
+    return null;
+  },
 
   'lookup_product_by_sku': (args) => {
     const { sku } = args as { sku: string };
