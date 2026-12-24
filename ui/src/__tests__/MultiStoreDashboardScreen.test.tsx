@@ -36,6 +36,17 @@ vi.mock('@/api/terminals', () => ({
   listTerminalsScoped: () => mockListTerminals(),
 }));
 
+// Defaults to desktop. Topology authoring is desktop-only -- TopologyScreen renders
+// TopologyTabletNotice on a tablet while PROMISING read-only Locations -- so this
+// dashboard must not offer Add location / Configure topology on that shell.
+const shell = vi.hoisted(() => ({ tablet: false }));
+vi.mock('@/utils/shellKind', () => ({
+  isTabletShell: () => shell.tablet,
+  isDesktopShell: () => !shell.tablet,
+  getShellKind: () => (shell.tablet ? 'tablet' : 'desktop'),
+  setShellKind: () => {},
+}));
+
 const mockL10n = { getString: (id: string) => id };
 
 vi.mock('@fluent/react', () => ({
@@ -116,6 +127,7 @@ describe('MultiStoreDashboardScreen', () => {
     mockListTerminals.mockResolvedValue(sampleTerminals);
     mockGetPrefix.mockResolvedValue(null);
     mockSetPrefix.mockResolvedValue(null);
+    shell.tablet = false;
   });
 
   it('shows loading skeleton while data is being fetched', () => {
@@ -448,6 +460,39 @@ describe('MultiStoreDashboardScreen', () => {
       await waitFor(() => {
         expect(mockSetPrefix).toHaveBeenCalledTimes(1);
       });
+    });
+
+    it('withholds both topology doors on the tablet, and says where setup runs', async () => {
+      // Measured 2026-12-24: on a tablet TopologyScreen renders
+      // TopologyTabletNotice ("Topology authoring needs the desktop") at both
+      // #/topology and the #/settings/topology alias, and TabletAppShell maps
+      // settings/topology onto that route -- yet this screen kept Add location,
+      // the per-location Configure topology and the details-modal twin, each of
+      // which deep-linked a manager into the notice.
+      shell.tablet = true;
+      render(<MultiStoreDashboardScreen />);
+      await waitFor(() => {
+        expect(screen.getByText('Main Street')).toBeInTheDocument();
+      }, { timeout: 3000 });
+
+      expect(screen.queryByRole('button', { name: 'multi-store-btn-add-location-aria' })).toBeNull();
+      expect(screen.queryAllByRole('button', { name: 'multi-store-btn-configure-topology-label' })).toHaveLength(0);
+      expect(screen.getByTestId('multi-store-topology-desktop-only')).toBeInTheDocument();
+      // Reading the estate still works on the tablet, so the card actions and the
+      // read-only details modal stay -- this case cannot pass by the screen having
+      // rendered nothing.
+      expect(screen.getAllByRole('button', { name: 'multi-store-btn-details-label' })).toHaveLength(2);
+    });
+
+    it('keeps the topology doors on the desktop, where the editor opens', async () => {
+      render(<MultiStoreDashboardScreen />);
+      await waitFor(() => {
+        expect(screen.getByText('Main Street')).toBeInTheDocument();
+      }, { timeout: 3000 });
+
+      expect(screen.getByRole('button', { name: 'multi-store-btn-add-location-aria' })).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'multi-store-btn-configure-topology-label' })).toHaveLength(2);
+      expect(screen.queryByTestId('multi-store-topology-desktop-only')).toBeNull();
     });
   });
 });

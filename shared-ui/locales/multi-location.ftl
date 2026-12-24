@@ -32,6 +32,9 @@ multi-store-btn-details = View details
 multi-store-btn-details-label = View details of { $name }
 multi-store-btn-configure-topology = Configure topology
 multi-store-btn-configure-topology-label = Configure topology for { $name }
+# The tablet reaches this dashboard (read-only Locations) but not the topology
+# editor, so it says where authoring lives instead of offering a dead door.
+multi-store-topology-desktop-only = Location setup needs the desktop app.
 multi-store-details-close = Close
 multi-store-details-close-aria = Close location details
 
