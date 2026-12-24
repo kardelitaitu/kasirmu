@@ -13415,3 +13415,23 @@ non-kasir file before migrating/seeding. Tests:
 `init_db_refuses_a_foreign_settings_table_store`; CLI `--lib` 288 passed, clippy/rustfmt
 clean; binary probes confirmed the refusals and that fresh `init-db` still works. README
 guard bullet updated.
+
+## Round 239 — a date-only gift-card day parsed as an instant (2026-12-24)
+
+The next sibling of the device-clock class, and a different shape of the same bug: gift-card
+`issue_date`/`expiry_date` arrive as date-only strings (`'2026-06-01'`), which is already a store DAY.
+`new Date('2026-06-01')` is UTC midnight; `toLocaleDateString()` then re-reads it in the DEVICE zone, so a
+host west of UTC printed **May 31** on every card row — a card shown expiring a day earlier than the ledger
+says. The ledger's `created_at` instant was device-zoned too.
+
+The fix names the two shapes explicitly: `/^\d{4}-\d{2}-\d{2}$/` goes straight to `formatStoreDayShort`
+(rendered at UTC, so the day cannot shift anywhere); anything else is parsed as an instant and shifted
+through `storeDayOf` with `useStoreTimezone(sessionToken)` before the same short formatter.
+
+**Red first**: old body restored, `TZ=America/Los_Angeles npx vitest run GiftCardsScreen.test.tsx` → 1
+failed / 26 passed, the failure being exactly the new case (`Jun 1, 2026` expected, `May 31, 2026` found).
+Restored 27/27; suite registered in the tz census → **PASS under 5 zones, 694 passed**.
+
+**Lesson.** The class has two shapes, not one: an INSTANT must be shifted into the store zone; a DAY must
+never be shifted at all. `new Date(dayString)` silently converts the second shape into the first, which is
+why the guard belongs at the parse, not only at the formatter.
