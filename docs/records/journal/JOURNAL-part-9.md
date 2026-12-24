@@ -9317,6 +9317,27 @@ matching the Rust door's message, not the AppError envelope. Remaining unmocked
 families: stock counts, reports, sync settings, hardware, backup/restore, topology
 templates, pg_sync_*, payment gateways, brand, shift.
 
+## 2026-12-24 — the restaurant payments settings screen lost its saved gateway credentials in the browser mock
+
+**Problem:** `RestaurantPaymentsScreen` loads the saved Midtrans/Stripe configuration through
+`get_payment_gateway_config_scoped` and saves through `set_payment_gateway_config_scoped`
+(`ui/src/api/payment-gateways.ts`), and the family also carries list/delete. No dev-mock handler
+existed for any of the four and no base existed for applyScopedAliases() to mirror, so each call
+warned "Unhandled command" and resolved null. The load's `.catch(() => { setLoadFailed(true); return
+null; })` caught the guaranteed failure: the screen showed "load failed" and blank credential
+fields, and a save was silently dropped. (DEV-MOCK-PAYMENT-GATEWAY-NULL-01)
+
+**Solution:** `paymentGatewayHandlers` in `ui/src/dev-mock/handlers/system.ts` keeps an in-memory
+Map of gateway rows in the camelCase `PaymentGatewayConfig` wire shape; get returns the row or
+null, list all rows, set upserts preserving id/createdAt (accepts flat or `args` nested payload),
+delete returns whether one was removed. Tests: `PAYMENT_GATEWAY_CMDS` it.each plus a
+set → get → list → overwrite → delete → get-null lifecycle (66/66).
+
+**Remaining risks / follow-ups:** the mock stores rows in module state (not persisted across
+reload), and `configJson` is plaintext in the mock as elsewhere in the dev-mock. Remaining unmocked
+families: stock counts, reports, sync settings, hardware, backup/restore, topology templates,
+pg_sync_*, brand, shift.
+
 ## 2026-12-24 — the preview promised a sale the checkout would refuse
 
 The checkout runs the plugin's `validate_order` and refuses when it reports an

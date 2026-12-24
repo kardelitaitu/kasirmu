@@ -13078,6 +13078,26 @@ are registered OPEN with their lines.
   camelCase status shape, full lifecycle (disable → enable → port 4123 → reject 80 → store-1 →
   reject store-nope → primary → rotate → mint → disable). 61/61 pass, tsc and eslint clean.
 
+## 2026-12-24 — the restaurant payments settings screen lost its saved gateway credentials in the browser mock
+
+- **`DEV-MOCK-PAYMENT-GATEWAY-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 14; test
+  `487a1f3cb`, fix `45de02da4`). `RestaurantPaymentsScreen.tsx:503-531` loads the saved Midtrans and
+  Stripe credentials through `get_payment_gateway_config_scoped` (`ui/src/api/payment-gateways.ts`,
+  wrapped in `.catch(() => { setLoadFailed(true); return null; })`) and saves them through
+  `set_payment_gateway_config_scoped` (:803,:816); `list_payment_gateways_scoped` /
+  `delete_payment_gateway_scoped` complete the family. None of the four had a dev-mock handler (no
+  base either, so the alias rule had nothing to mirror): each warned "Unhandled command" and
+  resolved `null` — the load always landed in the catch (permanently "load failed", credentials
+  blank) and a save was silently discarded, so the browser preview could never remember a gateway
+  configuration. **Fixed:** `paymentGatewayHandlers` in `ui/src/dev-mock/handlers/system.ts` holds
+  an in-memory `Map` of gateway rows in the `PaymentGatewayConfig` camelCase wire shape
+  (`{id, tenantId, name, isActive, configJson, createdAt, updatedAt}`): get returns the row or
+  `null`, list returns all rows, set upserts preserving `id`/`createdAt` (args accepted flat or
+  nested under `args`, `gatewayName`/`isActive`/`configJson`), delete returns whether a row was
+  removed. **Tests:** `ui/src/__tests__/dev-mock-scoped-aliases.test.ts` — `PAYMENT_GATEWAY_CMDS`
+  it.each (no unhandled-command warn, non-null) plus a row-shape lifecycle (set → get → list →
+  overwrite in place → delete → get null); 66/66 pass, tsc and eslint clean.
+
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 
 - **`TAB-LEASE-CROSS-TERMINAL-DEAD-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 7; fixed in
