@@ -1842,3 +1842,39 @@ fn set_stock_threshold_refuses_a_negative_threshold() {
     // Nothing was written, global or per-location.
     assert!(s.get_stock_thresholds(None).unwrap().is_empty());
 }
+
+#[test]
+fn start_shift_with_a_stale_location_id_is_a_named_refusal() {
+    // INV-SHIFT-STALE-LOCATION-01. `start_inventory_shift` takes `location_id`
+    // from the caller (bridge `crates/kasirmu-bridge/src/inventory.rs:403`
+    // passes it straight to the core INSERT), and `inventory_shifts.location_id`
+    // references `inventory_locations(id)` — so a location deleted in another
+    // session left the operator facing `CoreError::Db("FOREIGN KEY constraint
+    // failed")` from a registered IPC command, naming neither the field nor the
+    // fix. The user_id arm beside it stays a raw `Db`: the bridge revalidates
+    // the session account before this call, so it is not reachable with a stale
+    // id, and a data fault is not a caller error.
+    let conn = fresh();
+    let s = store(&conn);
+    let valid = s.create_inventory_location("Front", "store", "").unwrap();
+    // A user must exist so the ONLY failing reference is the location.
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions) VALUES ('r-inv', 'Inventory', '', '[]');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id)
+             VALUES ('u-inv', 'inv', 'hash', 'Inv', 'r-inv');",
+    )
+    .unwrap();
+    let _ = valid;
+
+    match s.start_inventory_shift("u-inv", "no-such-location", None, "") {
+        Ok(shift) => panic!("a nonexistent location must not open a shift: {shift:?}"),
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(field, "location_id");
+            assert!(
+                message.contains("no-such-location"),
+                "the refusal must name the id that failed: {message}"
+            );
+        }
+        Err(other) => panic!("expected a named refusal, got {other:?}"),
+    }
+}

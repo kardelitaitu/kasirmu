@@ -472,6 +472,28 @@ impl Store<'_> {
             });
         }
 
+        // INV-SHIFT-STALE-LOCATION-01: `location_id` comes from the caller
+        // (`crates/kasirmu-bridge/src/inventory.rs:403` passes it straight to
+        // this INSERT) and `inventory_shifts.location_id` references
+        // `inventory_locations(id)`. A location deleted in another session
+        // therefore surfaced as `Db("FOREIGN KEY constraint failed")` — a
+        // storage fault for a stale picker value. Checked up front so the
+        // refusal can name the id; the `user_id` arm stays a raw `Db` because
+        // the bridge revalidates the session account before this call.
+        let location_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inventory_locations WHERE id = ?1)",
+            params![location_id],
+            |row| row.get(0),
+        )?;
+        if !location_exists {
+            return Err(CoreError::Validation {
+                field: "location_id".into(),
+                message: format!(
+                    "no inventory location {location_id}; reload the locations list before starting a shift"
+                ),
+            });
+        }
+
         let id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
