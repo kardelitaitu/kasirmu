@@ -36,9 +36,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 go build -o /pb/healthcheck -ldflags="-s -w" healthcheck.go
 
 # ── Stage 2: Runtime ──────────────────────────────────────────────────
-# alpine:3.22 tag — multi-arch index digest (refreshed 2026-08-03). Bumped
-# from 3.20 (EOL per Trivy, no security updates) to a supported release.
-FROM alpine:3.22@sha256:14358309a308569c32bdc37e2e0e9694be33a9d99e68afb0f5ff33cc1f695dce
+# alpine:3.22 multi-arch index digest; refreshed 2026-12-24 per DOCKER-02.
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
 # DOCKER-01: non-root runtime. su-exec is Alpine's gosu equivalent and is
 # used by the entrypoint to drop from root (which only fixes volume

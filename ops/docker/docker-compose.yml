@@ -135,9 +135,9 @@ services:
   #
   # In-memory cache for product lookups, inventory pub/sub, and
   # rate-limiting token buckets. Always starts with the default profile.
-  # DOCKER-02: pinned to an immutable digest (refreshed 2026-09-17).
+  # DOCKER-02: pinned to the current immutable index digest (refreshed 2026-12-24).
   redis:
-    image: public.ecr.aws/docker/library/redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
+    image: public.ecr.aws/docker/library/redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     ports:
       - "6379:6379"
     volumes:

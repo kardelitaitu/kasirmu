@@ -204,7 +204,7 @@ let cleanupDone = false;
 // (the observed `toomanyrequests` CI failures). Keep in sync with the
 // digest in docker-compose.e2e.yml.
 const E2E_REDIS_IMAGE =
-  'public.ecr.aws/docker/library/redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf';
+  'public.ecr.aws/docker/library/redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe';
 
 /** Synchronous cross-platform sleep (Node has no sync sleep built in). */
 function sleepSync(ms) {
