@@ -12280,3 +12280,20 @@ one afternoon — every close moved the numbers under the rows below it.
 **Process note.** All five defects were confirmed by this session at HEAD before the lane fixed them; the
 lane's fixes cite the same lines and its reds re-run green. That is the shape the freeze window's bug
 ledger was built for: independent confirmation, lane-owned fix, verified red, table row closed.
+
+## Round 208 — the full UI suite is red on one file, and that file is a lane's WIP (2026-12-24)
+
+**Measured.** `npm run test` → 113 failed / 13726 passed / 3 skipped / 1 todo (13843). The single
+`FAIL` line names `src/__tests__/DashboardScreen.test.tsx`; run alone it is **29 passed**. The file is
+`M` in `git status` — a lane is editing it right now, so the full-suite red is that edit, not the day's
+five landed fixes.
+
+**Context that matters before calling it a flake.** `vite.config.ts:133-215` records that this pool
+(`threads`, maxWorkers capped at 16, `fileParallelism`) produces contention failures under a loaded box
+and that every such failure passes alone — but "passes alone" is not proof of starvation here: a red
+that is 113 tests in one file while its neighbours pass is much more likely a half-written test file
+than CPU starvation. The distinction is worth keeping: starvation shows as timeouts spread across guard
+suites (the config names mockFactorySurface, focusVisible, errorPopup), not as one file failing wholesale.
+
+**State.** The UI suite was green at 17:49 (13798/0 failed) and is red now only through this WIP; re-run
+after the lane commits to certify it again. Nothing in the five money fixes has produced a red.
