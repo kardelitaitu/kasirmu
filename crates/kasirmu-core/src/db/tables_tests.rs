@@ -901,3 +901,42 @@ fn apply_discovered_tables_rejects_an_invalid_row_without_partial_apply() {
     let applied = s.apply_discovered_tables(&[good]).unwrap();
     assert_eq!(applied, 1);
 }
+
+/// `TBL-ASSIGN-STEALS-OCCUPIED-TABLE-01`: the UPDATE set `status='occupied'`
+/// and `active_sale_id` unconditionally, so seating a second party at a table
+/// another sale already holds silently re-pointed the link. Sale A stayed open
+/// with no table, sale B inherited A's table, and releasing it cleared B —
+/// three tables' worth of confusion from one unguarded write, with no error
+/// anywhere. A table already held by a DIFFERENT sale must be released first.
+#[test]
+fn assign_table_order_refuses_a_table_another_sale_holds() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_table(&dummy_table("t1")).unwrap();
+    let cart = crate::Cart::new("USD".parse().unwrap());
+    let first = crate::Sale::from_cart(&cart).unwrap();
+    let second = crate::Sale::from_cart(&cart).unwrap();
+    s.create_sale(&first).unwrap();
+    s.create_sale(&second).unwrap();
+
+    s.assign_table_order("t1", &first.id).unwrap();
+
+    let err = s.assign_table_order("t1", &second.id).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "active_sale_id"),
+        "seating a second sale at an occupied table must be refused, got {err:?}"
+    );
+
+    let table = s.get_table("t1").unwrap().unwrap();
+    assert_eq!(table.status, "occupied");
+    assert_eq!(
+        table.active_sale_id.as_deref(),
+        Some(first.id.as_str()),
+        "the first sale must keep the table"
+    );
+
+    // Releasing frees it for the second sale — the documented way to move it.
+    s.release_table("t1").unwrap();
+    let table = s.assign_table_order("t1", &second.id).unwrap();
+    assert_eq!(table.active_sale_id.as_deref(), Some(second.id.as_str()));
+}

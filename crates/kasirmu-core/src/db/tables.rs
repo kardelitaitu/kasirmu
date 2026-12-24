@@ -335,15 +335,40 @@ impl Store<'_> {
         sale_id: &str,
     ) -> Result<Table, CoreError> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        // TBL-ASSIGN-STEALS-OCCUPIED-TABLE-01: seating a sale at a table another
+        // sale already holds re-pointed the link with no error, leaving the first
+        // sale open and unattached and the second owning a table it never took.
+        // Releasing first is the documented way to move a party, so a holder that
+        // is not THIS sale refuses here. The predicate sits in the UPDATE, so a
+        // claim landing between any earlier read and this write is still caught.
         let rows = conn.execute(
-            "UPDATE tables SET status = 'occupied', active_sale_id = ?1, updated_at = ?2 WHERE id = ?3",
+            "UPDATE tables SET status = 'occupied', active_sale_id = ?1, updated_at = ?2
+             WHERE id = ?3 AND (active_sale_id IS NULL OR active_sale_id = ?1)",
             params![sale_id, now, table_id],
         )?;
         if rows == 0 {
-            return Err(CoreError::NotFound {
-                entity: "table",
-                id: table_id.to_owned(),
-            });
+            let holder: Option<String> = match conn.query_row(
+                "SELECT active_sale_id FROM tables WHERE id = ?1",
+                params![table_id],
+                |row| row.get::<_, Option<String>>(0),
+            ) {
+                Ok(holder) => holder,
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(error) => return Err(error.into()),
+            };
+            return match holder {
+                None => Err(CoreError::NotFound {
+                    entity: "table",
+                    id: table_id.to_owned(),
+                }),
+                Some(other) if other == sale_id => Err(CoreError::Internal(
+                    "table assignment changed under this sale; retry".into(),
+                )),
+                Some(_) => Err(CoreError::Validation {
+                    field: "active_sale_id",
+                    message: "table is held by another sale; release it first".into(),
+                }),
+            };
         }
         read_table(conn, table_id)?.ok_or_else(|| CoreError::NotFound {
             entity: "table",

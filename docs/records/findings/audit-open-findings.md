@@ -16,6 +16,12 @@
 
 ---
 
+## `TBL-ASSIGN-STEALS-OCCUPIED-TABLE-01` — CLOSED round 220
+- Measured: `Store::assign_table_order` set `status='occupied'` and `active_sale_id` unconditionally, so seating sale B at a table sale A already held silently re-pointed the link. A stayed open and unattached, B owned a table it never took, and releasing it cleared B — no error anywhere. `release_table` has no owning-sale parameter, so nothing downstream could recover the linkage.
+- Reachable from IPC: `assign_table_order_scoped` (`crates/kasirmu-bridge/src/tables.rs:166-185`) passes the ids straight to the core method; the UI assigns a freshly created sale on a table match (`ui/src/features/sales/PaymentModal.tsx:1136`) and already handles a rejection there (it warns and continues).
+- Fix: the UPDATE carries `AND (active_sale_id IS NULL OR active_sale_id = ?1)`, and zero rows is disambiguated into `Validation { field: "active_sale_id" }` when a foreign sale holds the table (or `NotFound` when no such table). Releasing first is the documented move.
+- Test: `assign_table_order_refuses_a_table_another_sale_holds` (Red: `Ok` with the second sale's id on the table). The same test then releases and proves the second assignment succeeds.
+
 ## `PO-RECEIVE-UNKNOWN-LINE-SILENTLY-DROPPED-01` — CLOSED round 219
 - Measured: `Store::receive_purchase_order_with_lines` indexed the input by `line_id` and then walked only the PO's own lines, so a `line_id` naming another order — or nothing — matched no line and was discarded without a word. The receive returned **Ok**, set the header to `received`, reported every quantity short, and never adjusted the stock the operator counted. A duplicate id was the same shape: the HashMap kept the last entry and dropped the rest.
 - Reachable from IPC: the bridge passes the DTO straight through, and qty/costs are untrusted.
