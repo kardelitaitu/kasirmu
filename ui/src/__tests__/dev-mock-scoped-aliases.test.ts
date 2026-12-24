@@ -269,6 +269,18 @@ const PRODUCT_IMAGE_CMDS: Array<[string, Record<string, unknown>]> = [
   ['products_clear_image_scoped', { productId: 'P-001', slot: 1 }],
 ];
 
+// DEV-MOCK-RESTORE-NULL-01 (round 21, 2026-12-24). Settings → Data Management →
+// Restore (useRestore.ts:156-181, DataManagementScreen.tsx:201) reads
+// `list_restore_candidates` and `restore_status` through api/data.ts:440-459, and
+// submits through `restore_prepare`. None of the three had a dev-mock handler or a
+// base, so `Promise.allSettled` recorded two rejections (the mock resolves null,
+// not rejects — but useRestore treats a fulfilled null as `value.candidates` →
+// TypeError, and the mock's null for restore_status became `status = null`), so
+// the Restore tab could never list a generation or show a pending request.
+// Verdict wire names (crates/kasirmu-bridge/src/data/restore.rs:81-84):
+// Acceptable, OlderButAcceptable, NewerThanThisBuild, Corrupt.
+const RESTORE_READ_CMDS = ['list_restore_candidates', 'restore_status'];
+
 // The pins run in file order; the line/status ones need a real count (and for the
 // count guard a draft one), so the workflow case below leaves `count-1` and a line.
 async function stockCountPinArgs(cmd: string): Promise<Record<string, unknown>> {
@@ -415,6 +427,109 @@ describe('dev-mock scoped command aliasing', () => {
     await invoke('products_clear_image_scoped', { sessionToken: 'tok', productId: 'P-IMG', slot: 1 });
     const after = await invoke<{ slot: number; hash: string; position: number }[]>('products_list_images_scoped', { sessionToken: 'tok', productId: 'P-IMG' });
     expect(after).toEqual([]);
+  });
+
+  it.each(RESTORE_READ_CMDS)('restore read %s answers the declared DTO shape', async (cmd) => {
+    const { unhandled } = await resolvesToData(cmd);
+    expect(unhandled).toBe(false);
+    if (cmd === 'list_restore_candidates') {
+      const value = await invoke<{
+        candidates: Record<string, unknown>[];
+        generations_examined: number;
+      }>(cmd, { sessionToken: 'tok' });
+      expect(value).not.toBeNull();
+      expect(Array.isArray(value.candidates)).toBe(true);
+      expect(typeof value.generations_examined).toBe('number');
+      for (const c of value.candidates) {
+        for (const key of [
+          'generation',
+          'path',
+          'size_bytes',
+          'modified',
+          'verdict',
+          'restorable',
+          'reason',
+          'candidate_schema',
+          'build_schema',
+        ]) {
+          expect(key in c).toBe(true);
+        }
+        expect(['Acceptable', 'OlderButAcceptable', 'NewerThanThisBuild', 'Corrupt']).toContain(
+          c['verdict'],
+        );
+      }
+    } else {
+      const value = await invoke<{
+        pending: boolean;
+        candidate_path: string | null;
+        requested_at: string | null;
+        verdict: string | null;
+        error: string | null;
+      }>(cmd, { sessionToken: 'tok' });
+      expect(value).not.toBeNull();
+      expect(typeof value.pending).toBe('boolean');
+      expect('candidate_path' in value).toBe(true);
+      expect('requested_at' in value).toBe(true);
+      expect('verdict' in value).toBe(true);
+      expect('error' in value).toBe(true);
+    }
+  });
+
+  it('restore_prepare writes a pending request that restore_status reports', async () => {
+    const { unhandled } = await resolvesToData('restore_prepare', {
+      args: { candidate_path: '/data/kasirmu.backup.db', confirm_store_name: 'Kasir Demo' },
+    });
+    expect(unhandled).toBe(false);
+    const prepared = await invoke<{
+      candidate_path: string;
+      request_path: string;
+      requested_at: string;
+      verdict: string;
+      candidate_schema: string | null;
+    }>('restore_prepare', {
+      sessionToken: 'tok',
+      args: { candidate_path: '/data/kasirmu.backup.db', confirm_store_name: 'Kasir Demo' },
+    });
+    expect(prepared).not.toBeNull();
+    expect(prepared.candidate_path).toBe('/data/kasirmu.backup.db');
+    expect(typeof prepared.request_path).toBe('string');
+    expect(typeof prepared.requested_at).toBe('string');
+    expect(prepared.verdict).toBe('Acceptable');
+    const status = await invoke<{
+      pending: boolean;
+      candidate_path: string | null;
+      requested_at: string | null;
+      verdict: string | null;
+      error: string | null;
+    }>('restore_status', { sessionToken: 'tok' });
+    expect(status.pending).toBe(true);
+    expect(status.candidate_path).toBe('/data/kasirmu.backup.db');
+    expect(status.verdict).toBe('Acceptable');
+  });
+
+  it('restore_prepare refuses an unknown candidate and a wrong store name', async () => {
+    await expect(
+      invoke('restore_prepare', {
+        sessionToken: 'tok',
+        args: { candidate_path: '/nope/none.db', confirm_store_name: 'Kasir Demo' },
+      }),
+    ).rejects.toThrow(/unknown restore candidate/i);
+    await expect(
+      invoke('restore_prepare', {
+        sessionToken: 'tok',
+        args: { candidate_path: '/data/kasirmu.backup.db', confirm_store_name: 'Wrong Store' },
+      }),
+    ).rejects.toThrow(/does not match/i);
+  });
+
+  it('create_backup_to (tablet) answers the BackupResult shape', async () => {
+    const value = await invoke<{ path: string; size_bytes: number }>('create_backup_to', {
+      sessionToken: 'tok',
+      targetPath: '/sdcard/Download/kasirmu-backup.db',
+    });
+    expect(value).not.toBeNull();
+    expect(value.path).toBe('/sdcard/Download/kasirmu-backup.db');
+    expect(typeof value.size_bytes).toBe('number');
   });
 
   it.each(FORMERLY_CURATED.filter((c) => !STOCK_COUNT_SCOPED.includes(c as never)))(
