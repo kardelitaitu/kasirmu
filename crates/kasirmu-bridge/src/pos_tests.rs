@@ -3873,3 +3873,80 @@ async fn lines_preview_charges_the_plugin_discount_and_honours_validation() {
         "the preview must repeat the plugin's refusal, got: {err}"
     );
 }
+
+#[tokio::test]
+async fn shortfall_retry_door_charges_the_plugin_discount_and_honours_validation() {
+    // CHECKOUT-SHORTFALL-DOOR-SKIPS-PLUGINS-01: the register has TWO checkout
+    // doors. `complete_sale_scoped` runs the plugin's `validate_order`, offers
+    // it `sale.before_complete`, and applies the `apply_discount` /
+    // `oz.apply_discount` percent; `complete_sale_with_resolved_shortfalls_scoped`
+    // — the retry the UI takes after the cashier resolves a shortfall — ran none
+    // of them. Same basket, two prices, and a plugin's refusal (age gate, house
+    // rule) silently bypassed by choosing the other door.
+    let dir = plugin_dir(
+        "shortfall-doorkeeper",
+        "function validate_order(lines, total_minor, currency)\n    if total_minor > 900 then\n        return {\"basket over the house limit\"}\n    end\n    return {}\nend\n\nfunction apply_discount(lines, total_minor, currency)\n    return { percent = 20, label = \"House rule\" }\nend\n",
+        &["cart:read"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-shortfall",
+        "user-plugin-shortfall",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+
+    let line = |unit_price_minor: i64| CartLineData {
+        sku: "PLUGIN-COFFEE".into(),
+        qty: 1,
+        unit_price_minor,
+        unit_price_currency: Some("USD".into()),
+        course: None,
+        modifiers_json: None,
+        note: None,
+    };
+    let args = |unit_price_minor: i64| CompleteSaleWithResolvedShortfallsArgs {
+        cart_id: CartId::new(),
+        payment_method: "cash".into(),
+        tendered_minor: Some(5000),
+        customer_id: None,
+        payment_splits: None,
+        customer_name: None,
+        serial_numbers: None,
+        lines: vec![line(unit_price_minor)],
+        total_minor: unit_price_minor,
+        currency: "USD".into(),
+        discount_percent: 0,
+        discount_label: None,
+        resolutions: vec![],
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: None,
+        service_charge_minor: None,
+        promotion_ids: None,
+        attempt_id: None,
+    };
+
+    // 800 is under the plugin's limit: the retry must charge the same 640 the
+    // main door charges.
+    let settled = complete_sale_with_resolved_shortfalls_scoped(&ctx, "plugin-tok", args(800))
+        .await
+        .expect("800 is under the plugin's limit");
+    assert_eq!(
+        settled.total.map(|t| t.minor_units),
+        Some(640),
+        "the shortfall retry must charge the plugin's 20%, like the main door"
+    );
+
+    // 1000 trips the plugin's own limit: the main door refuses it, so must the retry.
+    let err = complete_sale_with_resolved_shortfalls_scoped(&ctx, "plugin-tok", args(1000))
+        .await
+        .expect_err("the main door refuses a 1000 basket, so the retry must too");
+    assert!(
+        err.to_string().contains("basket over the house limit"),
+        "the retry must repeat the plugin's refusal, got: {err}"
+    );
+}

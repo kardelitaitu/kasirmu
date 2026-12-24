@@ -554,6 +554,47 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         cart.set_discount(pct, args.discount_label.clone());
     }
 
+    // CHECKOUT-SHORTFALL-DOOR-SKIPS-PLUGINS-01: the register has two checkout
+    // doors, and only `complete_sale_scoped` ran the plugin. This one is the
+    // retry taken after the cashier resolves a shortfall — so the SAME basket
+    // priced two ways depending on which door the UI picked, and a plugin's
+    // refusal (an age gate, a house rule) could be bypassed by taking this door.
+    // Same three steps as the main door, in the same order.
+    let plugin_discount = {
+        let plugins = ctx.plugins.lock().await;
+        match *plugins {
+            Some(ref plugins) => {
+                let lines: Vec<kasirmu_lua::CartLineData> = cart
+                    .lines()
+                    .iter()
+                    .map(|cl| kasirmu_lua::CartLineData {
+                        sku: cl.sku.as_str().to_owned(),
+                        qty: cl.qty,
+                        unit_price_minor: cl.unit_price.minor_units,
+                        currency: String::from_utf8_lossy(&cl.unit_price.currency.0).into_owned(),
+                    })
+                    .collect();
+                let currency = String::from_utf8_lossy(&cart.currency().0).into_owned();
+                let total_minor = cart.total().map(|m| m.minor_units).unwrap_or(0);
+                validate_plugin_order(plugins, &lines, total_minor, &currency)?;
+                let hook = plugins
+                    .apply_discount(&lines)
+                    .map_err(|e| BridgeError::Internal(e.to_string()))?;
+                plugins
+                    .fire_sale_before_complete(&lines, total_minor, &currency, &session.user_id)
+                    .map_err(|e| BridgeError::Internal(e.to_string()))?;
+                resolve_plugin_discount(hook, plugins.drain_pending_discounts())?
+            }
+            None => None,
+        }
+    };
+    if let Some((percent, label)) = plugin_discount {
+        ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_DISCOUNT)
+            .await?;
+        // SAFETY: `resolve_plugin_discount` validates 0..=100 on both doors.
+        cart.set_discount(foundation::Percentage::new(percent).unwrap(), Some(label));
+    }
+
     let line_count = cart.line_count();
 
     // ── Plugin tax overrides (no DB lock held) ────────────────────
