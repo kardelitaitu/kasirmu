@@ -49,7 +49,32 @@ NC='\033[0m'
 name_in_list() {
     local name="$1" list="$2"
     [ -n "$name" ] && [ -n "$list" ] || return 1
-    printf '%s' "$list" | tr '|' '\n' | grep -qxF "$name"
+    # A `case` match on the '|'-delimited list, NOT `printf | tr | grep -qxF`.
+    #
+    # MEASURED 2026-12-24 on the ubuntu runner (PR #146, run 51614588409): the pipeline
+    # reported `get_inventory_transaction` as NOT allowlisted even though the shared list
+    # has it, and the log carried `tr: write error: Broken pipe` on the line before the
+    # violation. `grep -q` exits at its first match while `tr` is still writing, so tr
+    # dies of EPIPE; with `set -o pipefail` the pipeline then returns 141 and the
+    # allowlist test reads FAIL. It is data-dependent -- the entry must be early enough
+    # in the list for grep to exit before tr finishes, and BSD grep on the macOS dev host
+    # happens to consume all input first, so this gate was green locally and red in CI.
+    # Same lesson as the BSD/GNU regex note above, one layer down: the shared mechanism
+    # must not depend on which grep is installed.
+    case "|$list|" in
+        *"|$name|"*) return 0 ;;
+    esac
+    return 1
+}
+
+# Whole-line membership in a newline-separated list, for the same reason name_in_list no
+# longer pipes: `printf | grep -qxF` kills the writer at grep's first match. A here-string
+# hands grep a temp file instead of a pipe, so an early match cannot EPIPE the producer
+# under `set -o pipefail` and read as "no twin".
+line_in_list() {
+    local name="$1" list="$2"
+    [ -n "$name" ] && [ -n "$list" ] || return 1
+    grep -qxF "$name" <<< "$list"
 }
 
 # registry_holder <lib_rel> <cmd_rel> -- the file that holds the shell's registry.
@@ -136,7 +161,7 @@ run_shell() {
         fn_name=$(echo "$cmd" | awk -F:: '{print $NF}')
 
         # Check if it has a _scoped counterpart
-        if printf '%s\n' "$scoped_funcs" | grep -qxF "${fn_name}_scoped"; then
+        if line_in_list "${fn_name}_scoped" "$scoped_funcs"; then
             continue
         fi
 
@@ -157,7 +182,7 @@ self_test() {
 
     classify() {
         local fn_name="$1" scoped="$2" allow="$3"
-        if [ -n "$scoped" ] && printf '%s\n' "$scoped" | grep -qxF "${fn_name}_scoped"; then
+        if [ -n "$scoped" ] && line_in_list "${fn_name}_scoped" "$scoped"; then
             echo twin; return
         fi
         if name_in_list "$fn_name" "$allow"; then
@@ -188,6 +213,16 @@ self_test() {
     c "another command twin does not cover it" violation list_product "list_products_scoped" ""
     # an empty twin set covers nothing
     c "an empty twin set covers nothing" violation anything "" ""
+    # EPIPE, both branches. `grep -q` exits at its first match while the producer is still
+    # writing; `tr`/`printf` then dies of SIGPIPE and `set -o pipefail` reports 141, which
+    # every caller reads as "not in the list" -- a false VIOLATION. Measured on this host:
+    # 20,000 entries with the match FIRST reproduce it; the ubuntu runner reproduced it at
+    # the real allowlist's length (PR #146, run 51614588409, `tr: write error: Broken pipe`).
+    # Both rungs pass only because neither branch pipes any more.
+    long_allow="get_inventory_transaction|$(printf 'x|%.0s' $(seq 1 20000))x"
+    c "an early entry in a long allowlist is covered" allow get_inventory_transaction "" "$long_allow"
+    long_twins="$(printf 'list_products_scoped\n%.0s' $(seq 1 20000))"
+    c "an early twin in a long twin list covers" twin list_products "$long_twins" ""
 
     # run_shell() -- the derivation, the two floors and the loop. Every case above grades a
     # COPY of the classifier (`classify` is a re-implementation, deliberately kept out of the
