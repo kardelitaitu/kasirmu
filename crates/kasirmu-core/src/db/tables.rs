@@ -394,8 +394,11 @@ impl Store<'_> {
     /// monotonic rule as [`Self::apply_remote_table_status`]: an unknown table
     /// is created, a known table is replaced only when the snapshot's
     /// `updated_at` is strictly newer than the local one, and the local
-    /// `created_at` is never moved. A snapshot with an empty `updated_at` is
-    /// treated as "now" so it cannot win over a stamped local row.
+    /// `created_at` is never moved. A snapshot with an EMPTY `updated_at` may
+    /// create a table this store has never seen, but it can never update one:
+    /// with no stamp there is nothing the freshness comparison can trust, and
+    /// substituting "now" for it made a peer's unstamped guess beat every local
+    /// edit (measured 2026-12-24, `3a4f64b40`).
     ///
     /// Validation (name, capacity, geometry, status) runs before any write,
     /// so one malformed row rejects the whole batch and nothing is applied.
