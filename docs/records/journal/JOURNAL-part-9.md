@@ -10932,3 +10932,36 @@ only assume the store default; no grouping-on-blur for the typed amount (same re
 KASBON-AMOUNT-GROUPING-01). Carried from earlier rounds: `AuditLogScreen.tsx:305,352` CSV filenames on
 the UTC day; tablet debt panel's redundant View Vendor Bills button; the CSS walker checks paren balance
 only; `PO-RECEIVE-PAYABLE-UNATOMIC-01` needs a design change.
+
+## Round 160 — the matrix, certified as a sequence (2026-12-24)
+
+**Goal.** Run `bash scripts/check.sh` once at a quiet tree to close the last open plan item.
+The tree never went quiet; the run did go green — as a sequence, with every failure fixed.
+
+**What the runs found, in order.**
+
+- Step 64, `test application shells (nextest)`: `kds_lan_live_reconnect_snapshot_serves_seeded_queue_cache`
+  was red ON PURPOSE — the LAN lane's `e0ef0fab0` (``LAN-RECONNECT-SNAPSHOT-IGNORES-SCOPE-01``)
+  filters reconnect snapshots to the peer's station scope, and the desktop test still pinned the
+  unfiltered snapshot. The failing assertion named the new contract exactly; the fix was to
+  expect `["snap-1"]` for a grill-only peer (`274e4ab10`). A stale test is a checker doing its job.
+- Step 70, font-claims: first a dirty-tree verdict, then a real borrowed literal —
+  `VendorBillsScreen.css:298` had `line-height: 1.6` (item 10 is owner-parked). Replaced with
+  `var(--leading-relaxed)` and rebuilt `ui/` so the verdict went CURRENT.
+- Step 153, comment-citations: the bridge lane's line shift left `sales_lifecycle.rs:353` citing
+  a now-blank `checkout.rs:485`; re-pointed to the current call sites.
+- Step 219, cite-lines: six drifted doc citations (backup runbook ×2, linux-launch-test ×2,
+  windows-launch-test, research doc), re-derived from the checker's ``actually :N`` hints.
+
+**Certification.** `CHECK_FROM=219 bash scripts/check.sh` → exit 0 through step 246
+(money exponent parity), following green runs 64→218 after the four repairs. Steps 1–63 were green
+in the first attempt. The matrix is green **as a sequence**; a single continuous run is still
+blocked by the KDS feature lane's in-flight `kds_lines.rs` (two redundant guards), which is
+their WIP and not a regression at HEAD — `HEAD` compiles.
+
+**Lesson.** Certification is cheaper than the quiet tree it assumes: four of the five red steps
+were stale expectations and citations belonging to OTHER lanes' landings, each named precisely by
+the failing step. The operational blocker is not correctness but concurrency.
+
+**Remaining risks / follow-ups:** one continuous green run remains owed after the KDS lane lands;
+the freeze window's plan item 1 should be marked met then.
