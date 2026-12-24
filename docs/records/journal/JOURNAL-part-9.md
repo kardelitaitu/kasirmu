@@ -13890,3 +13890,15 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** CLI --lib 295 passed; clippy and rustfmt clean. Binary probe: seed-demo store exit 1 with currency=IDR and no store name; migrate-only and fresh exit 0; migrate + product create exit 1 naming occupied tables.
 
 **Remaining risks / follow-ups:** the occupied-table list is a fixed list; a future business table would need adding to it. A migrated-only store whose only rows are in settings (e.g. audit rate-limit keys from a product create that was rolled back) still counts as occupied only via the other tables.
+
+## 2026-12-25 — job: the till charged the card and then refused the sale
+
+**Problem:** A points redemption was subtracted from what the modal asks for and never reached the sale. `complete_sale_scoped` has no field for it, so the bridge recorded one tender for the FULL total while the gateway/EDC/split payload was built from the DISCOUNTED due. Measured: total 700, 50 of points, a cash payload carrying `tenderedMinor: 1000` and nothing else; a split payload of 300 + 350 against a 700 sale. The core refuses `sum < total` (`validate_payment_splits_cover_total`), and on the card route the terminal had already been charged by then, with no void. On cash the sale completed with a tender 50 higher than the money taken, so every redemption read as a drawer shortage at close.
+
+**Solution:** Shipped the fail-fast half, not the money decision. New `pointsTenderPolicy.ts` names the two tenders a redemption cannot ride on yet (any split, and the card/qris gateway routes); `PaymentModal` folds it into `canComplete`, shows a localized alert above the actions row, and wraps the terminal charge, QR pay and dynamic-QR handlers so a stale render cannot move money either. Root cause filed OPEN as `LOYALTY-TENDER-NOT-IN-SALE-01` with three repair options, because the fix is a change to the sale's money contract (and sits under the proposed ADR-76 on what a point is worth).
+
+**Commits:** `fix(sales): refuse a points tender the checkout cannot record`; `docs(findings): record the points tender the sale never hears about`.
+
+**Test counts:** `pointsTenderPolicy` 5; `PaymentModalSaleFlow` 81 (3 new render cases, all red first against the HEAD blob — the card case really reached `edc_sale` for 650); payment suites 113; token/compliance sweep 577; tsc and eslint clean; `verify-scoped-reads` clean for desktop; bundle parity 0 missing; copy budget 48/48.
+
+**Remaining risks / follow-ups:** A points sale paid in CASH still records the full total (drawer shorts by the discount), and a gift-card tender still does too — only the routes that cannot complete are blocked. The gateway redemption-warning case was retired (the journey is unreachable now) and its warning remains in code as defence. The `points` argument carries a money amount and is only right while `POINTS_TO_MINOR_RATIO` is 1. Any real repair needs the owner: the strongest is debiting points and inserting the tender row inside the sale transaction.
