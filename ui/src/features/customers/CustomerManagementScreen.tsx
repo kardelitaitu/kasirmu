@@ -26,6 +26,8 @@ import { formatMoney } from '@/types/domain';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { asArray } from '@/utils/ipc-payload';
 import KasbonSettlementModal from './KasbonSettlementModal';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import './CustomerManagementScreen.css';
 
 // ── Form state ──────────────────────────────────────────────────────
@@ -98,6 +100,9 @@ export default function CustomerManagementScreen() {
   const { l10n } = useLocalization();
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
+  // The history list's date column is a STORE event, so it must not be read on the
+  // device's calendar (STORE-EVENT-STAMP-DEVICE-ZONE-01).
+  const storeTz = useStoreTimezone(sessionToken);
   const { addToast } = useToast();
   // Currency/date/number formatting follows the active Fluent locale (matching
   // the DashboardScreen pattern) instead of a hardcoded 'en-US'.
@@ -903,7 +908,7 @@ export default function CustomerManagementScreen() {
                         {history.sales.map((sale) => (
                           <li key={sale.id} className="customer-mgmt-history-sale">
                             <div className="customer-mgmt-history-sale-meta">
-                              <span className="customer-mgmt-history-sale-date">{formatDate(sale.created_at, numLocale)}</span>
+                              <span className="customer-mgmt-history-sale-date">{formatDate(sale.created_at, numLocale, storeTz)}</span>
                               <span className="customer-mgmt-history-sale-status">{sale.status}</span>
                             </div>
                             <div className="customer-mgmt-history-sale-amount">
@@ -946,11 +951,14 @@ function formatSaleTotal(sale: CustomerSaleSummary, locale: string): string {
   }
 }
 
-/** CUST-05: short readable date for the sales list, in the active locale. */
-function formatDate(iso: string, locale: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(locale, {
+/** CUST-05: short readable date for the sales list, on the STORE's clock. */
+function formatDate(iso: string, locale: string, storeTz: string | null): string {
+  // A sale's `created_at` is a store event; reading it with a bare
+  // toLocaleString() used the DEVICE zone (STORE-EVENT-STAMP-DEVICE-ZONE-01),
+  // so the same sale showed a different date on a till set to another zone.
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  return formatStoreTimestamp(ms, storeTz, locale, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',

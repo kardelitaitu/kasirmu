@@ -15,6 +15,10 @@ import * as hardwareApi from '@/api/hardware';
 // screen must never name a currency of its own: this module is read for the ONE case
 // where the screen has no money row to take a code from.
 const currencyState = vi.hoisted(() => ({ code: 'IDR' }));
+// The store's zone, as <WorkspaceProvider> would publish it. Fixed +07:00 so the
+// two STORE-EVENT-STAMP tests below can name the wall clock a +07:00 store reads.
+const storeTzState = vi.hoisted(() => ({ tz: '+07:00' as string | null }));
+vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => storeTzState.tz }));
 vi.mock('@/contexts/CurrencyContext', () => ({
   useOptionalCurrency: () => ({ currency: currencyState.code, setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
   useCurrency: () => ({ currency: currencyState.code, setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
@@ -396,6 +400,71 @@ describe('KasbonSettlementModal', () => {
       expect(pill?.textContent).toBe(formatMoney({ minor_units: 0, currency: 'USD' }));
     });
     expect(pill?.textContent).not.toContain(formatMoney({ minor_units: 0, currency: 'IDR' }));
+  });
+
+  // ── STORE-EVENT-STAMP-DEVICE-ZONE-01, the two sites this file owned ──────
+  //
+  // The settlement slip is a document of record and the receivables table lists when
+  // the debt was taken; both printed a bare `new Date().toLocaleString()`, which reads
+  // the DEVICE zone. A +07:00 store printing from a UTC tablet dated the slip seven
+  // hours early (and the wrong DAY across midnight), and the table's day came from the
+  // host calendar. The assertions below pin the STORE clock, so they fail on a UTC host
+  // against the old code and pass under every host zone.
+  it('stamps the printed settlement slip on the store clock, not the machine clock', async () => {
+    storeTzState.tz = '+07:00';
+    // Only the clock the slip reads is pinned; real timers keep act() and waitFor()
+    // behaving, so the modal's own async loads still resolve normally.
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-07T10:00:00.000Z')); // 17:00 in the store
+    const printSpy = vi.spyOn(hardwareApi, 'printKasbonSettlementSlipScoped').mockResolvedValue({ printed: true });
+    const wrapped = withFluent(
+      <ToastProvider>
+        <KasbonSettlementModal
+          customer={dummyCustomer}
+          sessionToken="mock-token"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      customersFtl,
+    );
+    try {
+      await renderInAct(wrapped);
+
+      fireEvent.click(screen.getAllByRole('button', { name: /Pay/i })[0]!);
+      fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+
+      await waitFor(() => {
+        expect(printSpy).toHaveBeenCalledWith(
+          'mock-token',
+          expect.objectContaining({ date: expect.stringContaining('5:00:00 PM') }),
+        );
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('prints the receivables table day on the store calendar', async () => {
+    storeTzState.tz = '+07:00';
+    // 20:00Z on 07-05 is 03:00 on 07-06 in the store: the device in UTC would print
+    // "Jul 5" while every other store-day surface prints "Jul 6".
+    vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue([
+      { ...dummy1, id: 'rec-cross', createdAt: '2026-07-05T20:00:00.000Z' },
+    ]);
+    const wrapped = withFluent(
+      <ToastProvider>
+        <KasbonSettlementModal
+          customer={dummyCustomer}
+          sessionToken="mock-token"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      customersFtl,
+    );
+    await renderInAct(wrapped);
+
+    await waitFor(() => {
+      expect(screen.getByText('Jul 6, 2026')).toBeInTheDocument();
+    });
   });
 });
 

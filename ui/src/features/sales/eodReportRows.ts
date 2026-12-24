@@ -175,10 +175,32 @@ export function formatStoreTimestamp(
   instant: string | number | Date,
   storeTz: string | null | undefined,
   locale: string,
+  options: Intl.DateTimeFormatOptions = {},
 ): string {
   const ms = typeof instant === 'number' ? instant : new Date(instant).getTime();
   if (!Number.isFinite(ms)) return '\u2014';
   const offset = storeOffsetMs(storeTz ?? FALLBACK_STORE_TZ);
-  return new Date(ms + offset).toLocaleString(locale, { timeZone: 'UTC' });
+  // `options` lets a table ask for a date-and-minute shape instead of seconds
+  // (the customers history). The zone stays pinned to UTC either way: the shift
+  // above is what makes the printed instant the STORE's wall clock.
+  return new Date(ms + offset).toLocaleString(locale, { timeZone: 'UTC', ...options });
+}
+
+/**
+ * A `YYYY-MM-DD` store day as a SHORT localized date ("Dec 24, 2026").
+ *
+ * The compact sibling of [`formatStoreDay`] for tables: same UTC-midnight trick,
+ * so the printed day belongs to the store calendar instead of being re-read in
+ * the device's zone.
+ */
+export function formatStoreDayShort(isoDay: string, locale: string): string {
+  const d = new Date(`${isoDay}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return isoDay;
+  return d.toLocaleDateString(locale, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
 }
 

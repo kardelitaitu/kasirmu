@@ -154,6 +154,13 @@ TESTS = [
     # calendar reddens in every zone except +07:00, which is this machine.
     "src/__tests__/VoidOrdersScreen.test.tsx",
     "src/__tests__/shiftModalFocus.test.tsx",
+    # Added 2026-12-24 with KASBON-SETTLEMENT-SLIP-STAMP-01 (round 97): the printed
+    # settlement slip stamped `new Date().toLocaleString()` and the receivables table
+    # printed `new Date(r.createdAt).toLocaleDateString()` -- both store events on the
+    # DEVICE calendar. The slip case pins Date.now() at 10:00Z and asserts the store's
+    # 17:00; the table case pins a 20:00Z instant and asserts the store's next day.
+    "src/__tests__/KasbonSettlementModal.test.tsx",
+    "src/__tests__/CustomerManagementScreen.test.tsx",
 ]
 
 # Chosen to straddle the date line and both sides of UTC, and to include the

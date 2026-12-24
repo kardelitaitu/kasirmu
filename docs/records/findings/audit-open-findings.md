@@ -16489,6 +16489,38 @@ On the screen whose rows are stored value the store owes a customer, either arm 
 
 **Follow-ups.** Display-only device-zone stamps remain in ui/src/features/sales/VoidOrdersScreen.tsx, ui/src/features/sales/components/ShiftModals.tsx, ui/src/features/sales/components/OpenBillModals.tsx and ui/src/features/reports/MenuEngineeringScreen.tsx (same call shape, on-screen only). They are the same class but were not filed: the exported and printed surfaces are what leave the machine, and each of those screens would need its own store-zone read to fix properly.
 
+## KASBON-SETTLEMENT-SLIP-STAMP-01 — the settlement slip and the receivables table read the device clock (FIXED 2026-12-24 round 97, this session)
+
+**Defect.** The two STORE-EVENT-STAMP-DEVICE-ZONE-01 sites the round-96 sweep did not name (it listed
+its remaining hits as *deliberate* non-fixes; these were not among them):
+- `KasbonSettlementModal` — `date: new Date().toLocaleString(numLocale)`
+  in the `printKasbonSettlementSlipScoped` payload. The slip is a DOCUMENT OF RECORD: a +07:00 store
+  printing from a UTC tablet dated the slip seven hours early, and across midnight printed the wrong DAY
+  on a customer's receipt.
+- the same file's receivables table `Created` column,
+  `new Date(r.createdAt).toLocaleDateString(numLocale)`: when the debt was taken, on the host calendar.
+- `CustomerManagementScreen.formatDate()` behind the history list's
+  sale-date column, the same bare `toLocaleString(locale, {...})` on `sale.created_at`.
+
+**Mechanism.** A bare `toLocaleString`/`toLocaleDateString` reads the PROCESS zone. The store's zone is
+`useStoreTimezone(sessionToken)` and the one formatter that shifts an instant into that zone is
+`formatStoreTimestamp` (ui/src/features/sales/eodReportRows.ts), which the receipt, export and shift
+surfaces already use. The table's day column needed the compact sibling, `formatStoreDayShort`, added
+here next to `formatStoreDay`; it takes a `YYYY-MM-DD` store day from `storeDayOf`, so the printed day
+and the day the filters bucket agree by construction.
+
+**Fix.** The slip stamps `formatStoreTimestamp(Date.now(), storeTz, numLocale)`; the receivables cell
+renders `formatStoreDayShort(storeDayOf(Date.parse(r.createdAt), storeTz), numLocale)`; the customers
+history column calls the same timestamp formatter with the `{year, month, day, hour, minute}` options
+`formatStoreTimestamp` now accepts (the default seconds shape is unchanged for the sale rows).
+
+**Test.** Red first, measured: with the old expressions restored, `TZ=UTC npx vitest run KasbonSettlementModal.test.tsx`
+returned **2 failed / 11 passed**, and the two failures were exactly the two new cases — the slip case
+asserted the store's `5:00:00 PM` at a pinned 10:00Z and got `10:00:00 AM`, and the table case asserted
+`Jul 6, 2026` for a 20:00Z instant and got `Jul 5, 2026`. Restored, 13/13 pass; both files are now
+registered in scripts/checks/check-tz-invariance.py, and the census is **PASS: identical result under 5
+host zones -> 667 passed, 0 failed**.
+
 ## STORE-EVENT-STAMP-DEVICE-ZONE-01 — four screens stamped store events with the machine clock (FIXED 2026-12-24 round 96, UI lane)
 
 **Defect.** Four operator-facing surfaces printed a STORE EVENT with `new Date(x).toLocaleString()`, which reads the process's device zone, so the same event read differently on every machine while the rest of the app names the store calendar (REP-03):

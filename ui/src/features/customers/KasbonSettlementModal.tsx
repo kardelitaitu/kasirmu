@@ -14,6 +14,8 @@ import {
   type Receivable,
 } from '@/api/receivables';
 import { printKasbonSettlementSlipScoped } from '@/api/hardware';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreDayShort, formatStoreTimestamp, storeDayOf } from '@/features/sales/eodReportRows';
 import type { CustomerDto } from '@/api/customers';
 import './KasbonSettlementModal.css';
 
@@ -40,6 +42,11 @@ export default function KasbonSettlementModal({
   // invent a code -- 'IDR' -- so a USD store's customer with no receivables read
   // 'Total Owed: Rp 0'. A zero still has a currency: the store's.
   const storeCurrency = useOptionalCurrency()?.currency ?? 'IDR';
+  // Both stamps below are STORE events: the settlement slip is a document of record
+  // and the receivables table lists when the debt was taken. `new Date().toLocaleString()`
+  // read the DEVICE zone, so a +07:00 store printed from a UTC tablet dated the slip
+  // seven hours early (and the wrong DAY across midnight). STORE-EVENT-STAMP-DEVICE-ZONE-01.
+  const storeTz = useStoreTimezone(sessionToken);
 
   const [receivables, setReceivables] = useState<Receivable[]>([]);
   const [loading, setLoading] = useState(true);
@@ -173,7 +180,7 @@ export default function KasbonSettlementModal({
       if (printReceipt) {
         try {
           await printKasbonSettlementSlipScoped(sessionToken, {
-            date: new Date().toLocaleString(numLocale),
+            date: formatStoreTimestamp(Date.now(), storeTz, numLocale),
             settlementNumber: `PAY-${Date.now().toString().slice(-6)}`,
             customerName: customer.name,
             customerPhone: customer.phone,
@@ -371,7 +378,7 @@ export default function KasbonSettlementModal({
                     const isOwed = r.status === 'open' || r.status === 'partial';
                     return (
                       <tr key={r.id} className={r.isOverdue ? 'kasbon-row--overdue' : ''}>
-                        <td>{new Date(r.createdAt).toLocaleDateString(numLocale)}</td>
+                        <td>{formatStoreDayShort(storeDayOf(Date.parse(r.createdAt), storeTz), numLocale)}</td>
                         <td>
                           <span className="kasbon-ref-tag">{r.reference || r.source}</span>
                         </td>
