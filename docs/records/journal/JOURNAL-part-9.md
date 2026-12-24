@@ -13612,3 +13612,14 @@ provable on CI (it parses the real registration list), which is where the number
 **Test counts:** DashboardScreen.test.tsx 31 (2 new, red first as `one line plotted IDR and USD minor units together` and `one pie per currency: expected 1 to be 2`); 37 across DashboardScreen + SalesDashboardScreen; typecheck, eslint, scoped-reads (desktop), bundle parity, copy gate 48/48.
 
 **Remaining risks / follow-ups:** Nothing else on the dashboard mixes denominations. The chart's per-currency naming only appears when more than one currency is present, so single-currency stores see the same legend as before. The tooltip formatter returns HTML joined with <br/>; a renderer without HTML support would need an array form. The CSV column is an output-format change with no other consumer.
+## 2026-12-24 — job: the top-product card that compared rupiah to dollars
+
+**Problem:** The dashboard's Top Product KPI and its horizontal bar chart both assumed one denomination. top_products returns a row per product and currency ordered by minor value, so the KPI named whichever product had the larger integer (Rp 1.000.000 beat $5,000.00) and the chart drew rupiah and dollar lengths on one scale under the workspace code. Round 102 had fixed the trend chart and the category donut for the same reason but its follow-up claimed this widget was single-currency by construction — an assertion that was written, not measured, and the row type disproves it.
+
+**Solution:** Split the rows per currency; give the bar chart one series per currency (named with the code when there is more than one), union product names with null where a currency has no sale, price each tooltip bar in its own currency and leave the axis unitless once two scales share it. rangeKPIs now returns the winning row per currency and the KPI renders each winner with its code when there is more than one.
+
+**Commits:** 53109e50b fix(reports) 'rank and plot top products inside one currency' (2 files, +114/-12) + this docs commit.
+
+**Test counts:** DashboardScreen.test.tsx 32 (1 new, red first as `expected 'Top Product' to contain 'Kopi Susu (IDR)'`); typecheck, eslint, scoped-reads (desktop), bundle parity, copy gate 48/48.
+
+**Remaining risks / follow-ups:** A product sold in both currencies carries one bar per currency on a shared category axis, by design. The KPI joins per-currency winners with ' · ', which can wrap on a narrow card (the existing value class ellipsises). The round-102 follow-up that called this widget single-currency is corrected by an addendum on that register entry — the lesson repeated here is that a follow-up line is still a claim and needs the same evidence as a defect.
