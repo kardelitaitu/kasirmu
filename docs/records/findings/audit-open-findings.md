@@ -14417,3 +14417,25 @@ message; `kasir migrate --db foreign.db` then succeeds (84 migrations) and
 `a_non_sqlite_file_is_refused_with_a_named_error_not_a_wal_chain` in
 `crates/kasirmu-cli/src/commands_tests.rs`; CLI `--lib` 276 passed; clippy
 `-p kasirmu-cli --lib` clean; changed files rustfmt clean.
+
+## CLI-SEED-SALE-SUBTOTAL-ZERO-01 — seeded demo sales left `subtotal_minor` at the column default 0 (FIXED 2026-12-24 round 50)
+
+**Defect.** `seed-demo` wrote every demo sale (retail and restaurant) with an
+INSERT that omitted `subtotal_minor`, which the schema defaults to 0. Every line
+it had just written summed to `total_minor`, so `kasir sale list --format json`
+and `sale get` reported `"subtotal": {"minor_units": 0}` against a real total
+(e.g. total 277000 IDR with subtotal 0), and the desktop Sales History detail
+rendered "Subtotal: 0" for every seeded sale. Measured on the built binary:
+`select count(*) from sales where subtotal_minor<>total_minor` = all seeded
+sales before the fix.
+
+**Fix.** Both seed INSERTs (`seed_retail` and `seed_restaurant`) now carry
+`subtotal_minor` bound to the computed `total_minor` (the demo sales have no
+tax/discount, so subtotal is the sum of the lines). Pins in
+`crates/kasirmu-cli/src/seed_demo_tests.rs`:
+`seed_retail_sales_carry_a_subtotal_matching_their_total` and
+`seed_restaurant_sales_carry_a_subtotal_matching_their_total`, asserting
+`subtotal_minor == SUM(sale_lines.line_minor)` and `total_minor == subtotal_minor`.
+CLI `--lib` 278 passed; clippy clean; seeded binary probe:
+`select count(*) from sales where subtotal_minor<>total_minor` = 0 and every
+`sale list --format json` row has `subtotal == total`.

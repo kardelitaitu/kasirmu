@@ -10586,3 +10586,15 @@ existing unmigrated file. Pins: `read_lanes_refuse_an_existing_unmigrated_sqlite
 `a_non_sqlite_file_is_refused_with_a_named_error_not_a_wal_chain`. CLI `--lib`
 276 passed; clippy clean; binary probes confirm the message and the
 `migrate` → `product list` repair path. README notes updated.
+
+## 2026-12-24 — round 50: demo sales stopped claiming a zero subtotal
+
+`CLI-SEED-SALE-SUBTOTAL-ZERO-01`. Both `seed_retail` and `seed_restaurant`
+INSERTed `sales` without `subtotal_minor`, so the column's DEFAULT 0 stuck even
+though the demo lines summed exactly to `total_minor`. `sale list --format json`
+and `sale get` showed `subtotal: 0` against a real total, and the desktop Sales
+History rendered "Subtotal: 0" for every seeded sale. Both INSERTs now bind
+`subtotal_minor` to the computed total (demo sales carry no tax). Pins:
+`seed_retail_sales_carry_a_subtotal_matching_their_total`,
+`seed_restaurant_sales_carry_a_subtotal_matching_their_total`; CLI `--lib` 278
+passed; binary probe: zero rows where `subtotal_minor<>total_minor`.
