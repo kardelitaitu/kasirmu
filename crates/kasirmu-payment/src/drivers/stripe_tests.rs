@@ -338,3 +338,24 @@ fn stripe_new_with_endpoint_uses_custom_base() {
     let debug = format!("{proc:?}");
     assert!(debug.contains("localhost:9999"));
 }
+
+#[test]
+fn stripe_authorize_reports_the_authorized_amount_before_capture() {
+    // Manual-capture intents carry `amount_received: 0` until captured. The
+    // authorization is still for `amount`, and reporting 0 as "charged" makes
+    // every pre-capture receipt read zero.
+    let json = r#"{"id":"pi_auth_zero","amount":5000,"amount_received":0,"currency":"usd","status":"requires_capture"}"#;
+    let intent = StripePaymentProcessor::parse_intent(json).unwrap();
+    let (success, amount) = StripePaymentProcessor::intent_result(&intent).unwrap();
+    assert!(success, "requires_capture is a successful authorization");
+    assert_eq!(amount.minor_units, 5000);
+}
+
+#[test]
+fn stripe_capture_reports_the_received_amount_once_it_is_non_zero() {
+    let json = r#"{"id":"pi_captured","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded"}"#;
+    let intent = StripePaymentProcessor::parse_intent(json).unwrap();
+    let (success, amount) = StripePaymentProcessor::intent_result(&intent).unwrap();
+    assert!(success);
+    assert_eq!(amount.minor_units, 5000);
+}
