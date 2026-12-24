@@ -13119,3 +13119,15 @@ half-built here.
 **Test counts:** 12 in `VendorBillsScreen.test.tsx`, 481 across the purchasing sweep plus the UX-compliance walker; tsc/eslint clean; `verify-scoped-reads` clean for desktop and tablet.
 
 **Remaining risks / follow-ups:** the round-51 note that judged this unreachable because 'the Button disables' is superseded — the disabled attribute lands on the next render, so it never saw the second tap. The rest of the additive money writers (PaymentModal complete, ReceivePoModal receive, PurchaseOrderForm save, retail tenders) still need the same measurement.
+
+## 2026-12-24 — job: the card terminal that charged a double tap twice
+
+**Problem:** `useEdcTenderPhase.handleTerminalPay` relied on the card panel's `disabled` attribute, which is React state and therefore one render late. Two taps inside that window dispatched `edcSale` twice — two charges on a physical terminal for one sale.
+
+**Solution:** a synchronous `payPendingRef` taken before the first await, released in `finally` so a declined card stays retryable. Red proven with a deferred `edcSale` and two dispatches in one `act`.
+
+**Commits:** `a58fda77a` fix(payment).
+
+**Test counts:** 18 in the two EDC hook suites, 96 across the payment sweep; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop.
+
+**Remaining risks / follow-ups:** QRIS Auto's Dynamic QR Pay still has no latch (shared idempotency key expected to dedupe — unmeasured). Warehouse `completeSend` lacks a guard but is unreachable until the destination picker ships.
