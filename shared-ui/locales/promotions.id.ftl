@@ -31,6 +31,8 @@ promotions-delete-confirm = Apakah Anda yakin ingin menghapus "{ $name }"?
 promotions-field-name = Nama
 promotions-field-type = Tipe
 promotions-field-value = Nilai
+# Nilai promosi potongan tetap adalah UANG, bukan persentase.
+promotions-field-value-money = Nilai ({ $currency })
 promotions-field-min-qty = Jml Min.
 promotions-field-trigger-sku = SKU Pemicu
 promotions-field-reward-sku = SKU Hadiah
@@ -38,6 +40,7 @@ promotions-field-reward-qty = Jml Hadiah
 promotions-field-starts-at = Mulai Pada
 promotions-field-ends-at = Berakhir Pada
 promotions-field-min-order = Min. Pesanan
+promotions-field-min-order-money = Min. Pesanan ({ $currency })
 promotions-field-category = Kategori
 
 # Error toasts

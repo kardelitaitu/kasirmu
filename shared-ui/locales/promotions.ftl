@@ -33,6 +33,9 @@ promotions-delete-confirm = Are you sure you want to delete &quot;{ $name }&quot
 promotions-field-name = Name
 promotions-field-type = Type
 promotions-field-value = Value
+# A fixed-amount promotion's value is MONEY, not a percentage: the label names the
+# currency so the amount cannot be read as a count of minor units.
+promotions-field-value-money = Value ({ $currency })
 promotions-field-min-qty = Min Qty
 promotions-field-trigger-sku = Trigger SKU
 promotions-field-reward-sku = Reward SKU
@@ -40,6 +43,7 @@ promotions-field-reward-qty = Reward Qty
 promotions-field-starts-at = Starts At
 promotions-field-ends-at = Ends At
 promotions-field-min-order = Min Order
+promotions-field-min-order-money = Min Order ({ $currency })
 promotions-field-category = Category
 
 # Error toasts

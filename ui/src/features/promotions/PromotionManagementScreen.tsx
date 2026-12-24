@@ -21,7 +21,8 @@ import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import { Skeleton } from '@/components/Skeleton';
-import { formatMoney } from '@/types/domain';
+import { formatMoney, formatMoneyInput, parseBalanceInput, parseMoneyInput } from '@/types/domain';
+import { useOptionalCurrency } from '@/contexts/CurrencyContext';
 import './PromotionManagementScreen.css';
 
 type ModalMode = 'add' | 'edit' | null;
@@ -88,10 +89,22 @@ function PromotionManagementScreenContent() {
   const promoModalRef = useRef<HTMLDivElement>(null);
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
+  // The store's own currency. PROMO-FIXED-AMOUNT-MINOR-UNIT-01: a fixed-amount
+  // promotion's `value_minor` is money (promotion_engine.rs:152 caps it against the
+  // base), but this screen printed it with a hardcoded 'IDR' and took it as a bare
+  // minor-unit count. On a USD store a $5.00 discount listed as 'Rp 5' and an operator
+  // typing 5 got $0.05. The currency context is the only correct source; the 'IDR'
+  // fallback matches the app default for a render outside a provider (as
+  // IssueGiftCardModal does) and is never reached inside the app shell.
+  const currency = useOptionalCurrency()?.currency ?? 'IDR';
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalMode, setModalMode] = useState<ModalMode>(null);
   const [form, setForm] = useState<Promotion>(emptyForm());
+  /** What the operator typed for the fixed-amount VALUE — see updateValueInput. */
+  const [valueInput, setValueInput] = useState('');
+  /** What the operator typed for the minimum order (always money). */
+  const [minOrderInput, setMinOrderInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
@@ -124,14 +137,19 @@ function PromotionManagementScreenContent() {
   useEffect(() => { load(); }, [load]);
 
   const openAdd = useCallback(() => {
-    setForm(emptyForm());
+    const blank = emptyForm();
+    setForm(blank);
+    setValueInput(formatMoneyInput(blank.value_minor, currency));
+    setMinOrderInput(formatMoneyInput(blank.min_order_minor, currency));
     setModalMode('add');
-  }, []);
+  }, [currency]);
 
   const openEdit = useCallback((p: Promotion) => {
     setForm({ ...p });
+    setValueInput(formatMoneyInput(p.value_minor, currency));
+    setMinOrderInput(formatMoneyInput(p.min_order_minor, currency));
     setModalMode('edit');
-  }, []);
+  }, [currency]);
 
   const closeModal = useCallback(() => {
     setModalMode(null);
@@ -155,6 +173,46 @@ function PromotionManagementScreenContent() {
     form.promo_type === 'fixed_amount'
       ? form.value_minor > 0
       : form.value_minor >= 1 && form.value_minor <= 100;
+
+  /**
+   * Accept a fixed-amount discount as the operator types it.
+   *
+   * The RAW text is kept so a half-typed "7." is not rewritten under the cursor, and the
+   * canonical minor value advances only when the text parses — the same only-commit-valid
+   * rule PurchaseOrderForm's cost field follows. An unparsable entry leaves the last good
+   * value standing, so Save stays disabled rather than storing a number nobody chose.
+   */
+  const updateValueInput = useCallback((raw: string) => {
+    setValueInput(raw);
+    const parsed = parseMoneyInput(raw, currency);
+    if (parsed !== null) setForm((prev) => ({ ...prev, value_minor: parsed }));
+  }, [currency]);
+
+  /** The minimum order is money in every promotion type (it is a cart subtotal). */
+  const updateMinOrderInput = useCallback((raw: string) => {
+    setMinOrderInput(raw);
+    const parsed = parseBalanceInput(raw, currency);
+    if (parsed !== null) setForm((prev) => ({ ...prev, min_order_minor: parsed }));
+  }, [currency]);
+
+  /**
+   * Switching the type changes what the value field MEANS.
+   *
+   * A percentage and a fixed amount are different units stored in the same
+   * `value_minor` column, so the text field has to be re-seeded from the value the new
+   * type will actually save: switching to Fixed Amount seeded with a leftover "25"
+   * percent would read as $0.25, and switching back would read as 25%.
+   */
+  const changeType = useCallback((next: string) => {
+    // Computed from the rendered form rather than inside a setForm updater: a setter
+    // called from an updater runs during React's render phase, where StrictMode invokes
+    // it twice and the input text is written twice as a side effect.
+    const value = next === 'fixed_amount'
+      ? (form.promo_type === 'fixed_amount' ? form.value_minor : 10)
+      : (form.promo_type === 'fixed_amount' ? 10 : form.value_minor);
+    setForm({ ...form, promo_type: next, value_minor: value });
+    setValueInput(formatMoneyInput(value, currency));
+  }, [form, currency]);
 
   const handleSave = useCallback(async () => {
     if (!form.name.trim() || !isValueValid) return;
@@ -301,7 +359,7 @@ function PromotionManagementScreenContent() {
                     {p.promo_type === 'percentage' || p.promo_type === 'buy_x_get_y'
                       ? `${p.value_minor}%`
                       : p.promo_type === 'fixed_amount'
-                        ? formatMoney({ minor_units: p.value_minor, currency: 'IDR' }, numLocale)
+                        ? formatMoney({ minor_units: p.value_minor, currency }, numLocale)
                         : p.value_minor}
                   </td>
                   <td>
@@ -380,7 +438,7 @@ function PromotionManagementScreenContent() {
                 <div className="promo-mgmt-field promo-mgmt-field--horizontal">
                   {/* eslint-disable-next-line jsx-a11y/label-has-associated-control */}
                   <label htmlFor="promo-field-type"><Localized id="promotions-type"><span>Type</span></Localized></label>
-                  <select id="promo-field-type" value={form.promo_type} onChange={(e) => setForm((prev) => ({ ...prev, promo_type: e.target.value }))} aria-label={l10n.getString('promotions-field-type')}>
+                  <select id="promo-field-type" value={form.promo_type} onChange={(e) => changeType(e.target.value)} aria-label={l10n.getString('promotions-field-type')}>
                     {PROMO_TYPES.map((t) => (
                       <option key={t} value={t}>
                         {requiredLocalized(l10n, PROMO_TYPE_LABELS[t] ?? 'promotions-percentage')}
@@ -390,25 +448,50 @@ function PromotionManagementScreenContent() {
                 </div>
 
                 <div className="promo-mgmt-field promo-mgmt-field--horizontal">
-                  {/* eslint-disable-next-line jsx-a11y/label-has-associated-control */}
-                  <label htmlFor="promo-field-value"><Localized id="promotions-value"><span>Value</span></Localized></label>
-                  <input
-                    id="promo-field-value"
-                    type="number"
-                    min={1}
-                    max={form.promo_type === 'fixed_amount' ? undefined : 100}
-                    value={form.value_minor}
-                    aria-invalid={!isValueValid}
-                    onChange={(e) => {
-                      // Whole number only — ignore fractional in-progress input
-                      // instead of silently truncating it via parseInt.
-                      const v = Number(e.target.value);
-                      if (e.target.value === '' || (Number.isInteger(v) && v >= 0)) {
-                        setForm((prev) => ({ ...prev, value_minor: e.target.value === '' ? 0 : v }));
-                      }
-                    }}
-                    aria-label={l10n.getString('promotions-field-value')}
-                  />
+                  {/* A fixed amount is MONEY and a percentage is not, so the label and the
+                      control both switch with the type. The money branch is a text field with
+                      `inputMode="decimal"`: a native number input cannot hold "7.50" for a
+                      currency with an exponent and coerces its value to a JS number, so the
+                      operator cannot type a trailing zero (measured on PriceOverrideModal in
+                      round 56, same class). */}
+                  <label htmlFor="promo-field-value">
+                    {form.promo_type === 'fixed_amount' ? (
+                      <Localized id="promotions-field-value-money" vars={{ currency }}>
+                        <span>{'Value (' + currency + ')'}</span>
+                      </Localized>
+                    ) : (
+                      <Localized id="promotions-field-value"><span>Value</span></Localized>
+                    )}
+                  </label>
+                  {form.promo_type === 'fixed_amount' ? (
+                    <input
+                      id="promo-field-value"
+                      type="text"
+                      inputMode="decimal"
+                      value={valueInput}
+                      aria-invalid={!isValueValid}
+                      onChange={(e) => updateValueInput(e.target.value)}
+                      aria-label={l10n.getString('promotions-field-value-money', { currency })}
+                    />
+                  ) : (
+                    <input
+                      id="promo-field-value"
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={form.value_minor}
+                      aria-invalid={!isValueValid}
+                      onChange={(e) => {
+                        // Whole number only — ignore fractional in-progress input
+                        // instead of silently truncating it via parseInt.
+                        const v = Number(e.target.value);
+                        if (e.target.value === '' || (Number.isInteger(v) && v >= 0)) {
+                          setForm((prev) => ({ ...prev, value_minor: e.target.value === '' ? 0 : v }));
+                        }
+                      }}
+                      aria-label={l10n.getString('promotions-field-value')}
+                    />
+                  )}
                 </div>
 
                 {form.promo_type === 'buy_x_get_y' && (
@@ -463,15 +546,21 @@ function PromotionManagementScreenContent() {
 
                 <div className="promo-mgmt-field promo-mgmt-field--horizontal">
                   {/* eslint-disable-next-line jsx-a11y/label-has-associated-control */}
-                  <label htmlFor="promo-field-min-order"><Localized id="promotions-min-order"><span>Min Order</span></Localized></label>
-                  <input id="promo-field-min-order" type="number" min={0} value={form.min_order_minor} onChange={(e) => {
-                    // Whole number only — ignore fractional in-progress input
-                    // instead of silently truncating it via parseInt.
-                    const v = Number(e.target.value);
-                    if (e.target.value === '' || (Number.isInteger(v) && v >= 0)) {
-                      setForm((prev) => ({ ...prev, min_order_minor: e.target.value === '' ? 0 : v }));
-                    }
-                  }} aria-label={l10n.getString('promotions-field-min-order')} />
+                  <label htmlFor="promo-field-min-order">
+                    <Localized id="promotions-field-min-order-money" vars={{ currency }}>
+                      <span>{'Min Order (' + currency + ')'}</span>
+                    </Localized>
+                  </label>
+                  {/* The minimum order is a cart SUBTOTAL, so it is money in every promotion
+                      type — the same raw-minor-unit defect the fixed-amount value had. */}
+                  <input
+                    id="promo-field-min-order"
+                    type="text"
+                    inputMode="decimal"
+                    value={minOrderInput}
+                    onChange={(e) => updateMinOrderInput(e.target.value)}
+                    aria-label={l10n.getString('promotions-field-min-order-money', { currency })}
+                  />
                 </div>
 
                 <div className="promo-mgmt-field promo-mgmt-field--horizontal">
