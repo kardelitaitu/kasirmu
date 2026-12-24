@@ -39,9 +39,12 @@ ladder. A change that touches none of them and fixes a P0–P2 defect is in scop
 Measured 2026-12-24: the matrix grew from 218 to 246 steps since plan start. The sequence run
 (2026-12-24) found and fixed four red steps — a stale LAN test expectation (`274e4ab10`), a borrowed
 `line-height` literal in `VendorBillsScreen.css`, and nine drifted citations — all belonging to other
-lanes' landings. A single continuous `bash scripts/check.sh` is owed once the KDS feature lane's
-in-flight `kds_lines.rs` (two redundant guards) lands; `HEAD` compiles and every step is individually
-green. The honest reading: **no gate is red.** The risk in this window is not an unfinished work
+lanes' landings. A single continuous `bash scripts/check.sh` is owed at a quiet tree. Two distinct blockers were
+observed while the lanes were active: (1) step 60 failing with `[double-spawn] failed to exec …
+No such file or directory` — nextest trying to exec a test binary that a concurrent cargo build had
+just replaced in the shared `/Volumes/External/cache/cargo-target` (environmental, not a test result);
+(2) steps 10/153/219 failing on in-flight, unformatted or stale-citation edits from three separate
+lanes within minutes. Each step is individually green; only a single-session run remains. The honest reading: **no gate is red.** The risk in this window is not an unfinished work
 item — it is that a certification artifact (a signed installer, a timed onboarding, a
 drained cloud queue) is being taken on trust rather than demonstrated. Every item below
 exists to convert one of those into evidence.
