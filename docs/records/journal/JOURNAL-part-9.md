@@ -12721,3 +12721,15 @@ adjudication stays the owner's) is unchanged.
 **Method.** For a doc I authored, the sweep's right outcome is still "read the cited line" — shorthand
 paths are fine when the prefix is in the same clause, but a path that resolves to a *different kind of
 code* is a false claim wearing a citation's clothes.
+
+## 2026-12-24 — job: the custom report that asked the next dataset for page two
+
+**Problem:** `CustomReportScreen` carried its `page` cursor into every new query. Paging to 2, then switching dataset (or editing a date) and running, requested `offset: 1000` from rows the new query never had — an empty table, and because the pager only renders for truncated answers, no Prev button to escape with. Measured: `expected 1000 to be +0` on both paths.
+
+**Solution:** a query change resets `page` to 1 (dataset switch and both date inputs), and a new `pageMovedByPagerRef` distinguishes a pager move from that reset so only real paging fetches. The pager now calls `gotoPage`.
+
+**Commits:** fix(reports) + docs(findings) on branch 0.0.43; nothing pushed.
+
+**Test counts:** 3 cases added (baseline paging, dataset reset, date reset) to a suite that had no paging coverage; 24 in the file, 137 across the report suites; typecheck, eslint and scoped-reads clean.
+
+**Remaining risks / follow-ups:** column selection intentionally does not reset the cursor (it changes cells, not rows); a full-but-not-truncated response keeps the pager hidden by the backend contract.
