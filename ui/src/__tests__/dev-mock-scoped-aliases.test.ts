@@ -145,20 +145,24 @@ const CUSTOMER_SCOPED = [
 // The pins below mirror the Rust door's lifecycle (commands/local_api.rs): status
 // shapes use camelCase on the wire (`baseUrl`, `storeId`), the token DTO is
 // snake_case (`expires_at`, `token_id`), and only an enabled server is running.
-const LOCAL_API_CMDS = [
-  'local_api_status_scoped',
-  'local_api_set_enabled_scoped',
-  'local_api_set_port_scoped',
-  'local_api_set_store_scoped',
-  'local_api_rotate_secret_scoped',
-  'local_api_mint_token_scoped',
+// The Local API family (ui/src/api/localApi.ts, LocalApiSection.tsx). Two of the
+// six take a required scalar the Rust command demands (enabled / port / storeId /
+// label); `local_api_set_port_scoped` throws on a bare call exactly as the Rust
+// door does, so the presence pin hands each command a valid payload.
+const LOCAL_API_CMDS: Array<[string, Record<string, unknown>]> = [
+  ['local_api_status_scoped', {}],
+  ['local_api_set_enabled_scoped', { enabled: false }],
+  ['local_api_set_port_scoped', { port: 3099 }],
+  ['local_api_set_store_scoped', { storeId: 'store-1' }],
+  ['local_api_rotate_secret_scoped', {}],
+  ['local_api_mint_token_scoped', { label: 'preview' }],
 ];
 
-async function resolvesToData(cmd: string) {
+async function resolvesToData(cmd: string, args: Record<string, unknown> = {}) {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
   try {
-    const value = await invoke(cmd, { sessionToken: 'preview-token' });
+    const value = await invoke(cmd, { sessionToken: 'preview-token', ...args });
     const unhandled = warn.mock.calls.some((c) =>
       String(c[0] ?? '').includes('Unhandled command'));
     return { value, unhandled };
@@ -250,13 +254,20 @@ describe('dev-mock scoped command aliasing', () => {
     expect(unhandled).toBe(false);
   });
 
-  it.each(LOCAL_API_CMDS)('local API %s has an explicit handler, not a fall-through null', async (cmd) => {
-    const { unhandled } = await resolvesToData(cmd);
+  it.each(LOCAL_API_CMDS)('local API %s has an explicit handler, not a fall-through null', async (cmd, args) => {
+    const { value, unhandled } = await resolvesToData(cmd, args);
     expect(unhandled).toBe(false);
+    expect(value).not.toBeNull();
   });
 
   it('local API status has the camelCase wire shape the panel reads', async () => {
-    const status = await invoke<Record<string, unknown>>('local_api_status_scoped', { sessionToken: 'tok' });
+    const status = await invoke<{
+      enabled: boolean;
+      running: boolean;
+      port: number;
+      baseUrl: string | null;
+      storeId: string;
+    }>('local_api_status_scoped', { sessionToken: 'tok' });
     // LocalApiSection reads status.enabled, status.running, status.port, status.storeId
     // and (only while running) status.baseUrl. A null here crashed the panel's
     // status.port compare and left the toggle permanently "off".
