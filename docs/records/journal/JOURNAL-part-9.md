@@ -9672,3 +9672,21 @@ grader greps `\b<symbol>\b` in the target file, so a citation pointing at a call
 forever or gets fake-anchored to a function's first line (which would be a different claim). Marking
 them `dead-ref: ok:` would be a lie too: they are LIVE, just ungradable. The honest answer is the
 number 10 and this note.
+
+## 2026-12-24 — round 46: refusals spoke a different status language
+
+`CLI-SALE-TRANSITION-SPELLING-02`. After round 12 made every read lane print
+the stored status word (`pending` / `active` / `completed` / `voided`), the
+error paths still formatted `SaleStatus` with `{:?}`. Probed:
+`sale update-status <completed-sale> pending` → `Error: Validation error:
+cannot transition from Completed to Pending`, and `void_sale` on a completed
+sale → `only active sales can be voided (current: Completed)`. Both leaked the
+Debug spelling the list no longer prints. Fixed the four producers to
+`as_stored_str()` — SQLite `update_sale_status`, SQLite `void_sale`, PG
+`update_sale_status`, and the PG CAS-loser re-read — and pinned them: core
+`invalid_transition_message_uses_the_stored_status_spelling` asserting
+`from pending to completed` with no Debug spelling, the lifecycle test now
+also asserting `(current: completed)`, and the PG integration assertion
+checking the same wording. `foundation`'s `InvalidTransition` Display keeps
+its PascalCase contract because `foundation/src/enums_tests.rs` pins it.
+CLI lib 271 passed; core lifecycle tests 17 passed; API 422 test passed.

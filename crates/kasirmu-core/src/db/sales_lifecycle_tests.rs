@@ -964,6 +964,10 @@ fn voiding_a_completed_sale_is_refused_so_its_loyalty_award_stays() {
         err.to_string().contains("only active sales can be voided"),
         "got: {err}"
     );
+    assert!(
+        err.to_string().contains("(current: completed)"),
+        "the error must name the status in stored spelling, got: {err}"
+    );
 
     let spent: i64 = conn
         .query_row(

@@ -629,3 +629,37 @@ fn customer_history_pages_are_stable_when_created_at_ties() {
         "ties must be broken by id descending, so the order is a total one"
     );
 }
+
+/// CLI-SALE-TRANSITION-SPELLING-02: a refused transition must name the
+/// statuses in the stored spelling (`pending`, `completed`) that the list and
+/// export print, not the enum's Debug spelling (`Pending`, `Completed`) the
+/// engine happened to format. The state machine's validation message is user
+/// visible (CLI stderr, API 422 body), and it disagreed with every read lane.
+#[test]
+fn invalid_transition_message_uses_the_stored_status_spelling() {
+    let conn = migrations::fresh_db();
+    let sale_id = seed_pending_sale(&conn);
+
+    let err = store(&conn)
+        .update_sale_status(&sale_id, SaleStatus::Completed)
+        .expect_err("pending -> completed is not a legal transition");
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "status",
+                ..
+            }
+        ),
+        "expected a status validation error, got {err:?}"
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains("from pending to completed"),
+        "the message must use the stored spelling, got: {msg}"
+    );
+    assert!(
+        !msg.contains("Pending") && !msg.contains("Completed"),
+        "the Debug spelling must not leak into the message, got: {msg}"
+    );
+}

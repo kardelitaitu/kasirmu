@@ -13391,3 +13391,93 @@ are registered OPEN with their lines.
   Pin: `import_data_fresh_customer_carries_the_package_balance` in
   `crates/kasirmu-bridge/src/data_tests.rs`; bridge `data::` tests 76 passed;
   clippy `-p kasirmu-bridge --lib` clean.
+
+## 2026-12-24 — refused sale transitions printed Debug status spellings
+
+- **`CLI-SALE-TRANSITION-SPELLING-02` — FIXED (round 46).**
+  The read lanes (`sale list`, `sale get`, `sales export`) print the stored
+  spelling (`pending`, `active`, `completed`, `voided`) since
+  CLI-SALE-STATUS-SPELLINGS-01, but the refusal paths formatted the enum with
+  `{:?}`: `sale update-status` on a completed sale printed
+  `Validation error: cannot transition from Completed to Pending`, and
+  `void_sale` printed `only active sales can be voided (current: Completed)`.
+  A user copying the printed state back into `update-status` was given a word
+  the validator only accepts by case-insensitive coincidence, and the message
+  contradicted the canonical vocabulary. Fixed at all four producers to use
+  `as_stored_str()`: `crates/kasirmu-core/src/db/sales_crud.rs:854`,
+  `crates/kasirmu-core/src/db/sales_lifecycle.rs:1136`,
+  `crates/kasirmu-api/src/pg/sales.rs:686`, `:716` (the PG CAS re-read keeps
+  the stored col string `s`). Pins:
+  `invalid_transition_message_uses_the_stored_status_spelling`
+  (`crates/kasirmu-core/src/db/sales_crud_tests.rs`), a stored-spelling
+  assertion on `only active sales can be voided (current: completed)`
+  (`crates/kasirmu-core/src/db/sales_lifecycle_tests.rs`), and the PG twin in
+  `pg_integration_rest_roundtrip` (`crates/kasirmu-api/src/pg_tests.rs`,
+  feature `pg-tests`). `Foundation`'s `InvalidTransition` Display is unchanged
+  and still pinned to PascalCase by `foundation/src/enums_tests.rs`, which
+  keeps its own contract.
+
+### MOBILE-ADD-LINE-SKIPS-PRICE-OVERRIDE-01 — the tablet took any price the client sent (FIXED, round 178)
+
+`apps/mobile-tauri/src/commands/pos.rs::add_line_scoped` authorised `SALES_PROCESS`
+and nothing else, then built the line from `args.unit_price_minor` with no
+negative-price refusal and no catalog comparison. The desktop bridge closed this
+exact bypass (`POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01`,
+`crates/kasirmu-bridge/src/pos/cart.rs:273-322`): it refuses a negative unit price
+and demands `SALES_OVERRIDE_PRICE` whenever the price differs from the catalog
+(variant price when the SKU is a variant, product price otherwise). This fork
+never received that fix, so a tablet cashier without the override privilege could
+ring any SKU at one minor unit, and nothing downstream re-checks the catalog —
+core refuses only a negative total.
+
+**Fix:** the door decides `(unit_price, needs_override)` in a first pass with the
+store lock released, refuses a negative price, then requires
+`SALES_OVERRIDE_PRICE` when the price differs from the catalog. The catalog
+lookup is the SAME function both shells now call — `catalog_unit_price` is public
+and re-exported from `kasirmu_bridge::pos` — so the two doors cannot drift apart
+again.
+
+**Pin:** `an_add_line_below_the_catalog_price_needs_the_override_privilege`
+(`apps/mobile-tauri/src/commands/pos_tests.rs`) — catalog 500: price 500 needs no
+override, price 1 does, price −1 is refused, an unknown SKU (free-text line)
+needs none.
+
+### MOBILE-ADJUST-STOCK-SKIPS-PERMISSION-01 — the tablet could move stock with no gate and no trail (FIXED, round 178)
+
+`apps/mobile-tauri/src/commands/products.rs::adjust_stock_scoped` resolved the
+session and never authorised it, then wrote through the DEPRECATED
+`store.adjust_stock(sku, delta)` — which funnels to
+`adjust_stock_with_reason(sku, delta, None, None, None)`, discarding the reason
+the command had just validated along with the terminal and the user. The bridge's
+twin requires `inventory:adjust` and writes
+`adjust_stock_at_location_with_reason` inside a transaction with `Some(reason)`,
+terminal and user (`crates/kasirmu-bridge/src/products/stock.rs:45-95`). Impact:
+any authenticated tablet session — a waiter, a kiosk role — could move stock, and
+`stock_movements` recorded `reason = NULL` with no `source_user_id`, so the move
+could not be attributed to anyone.
+
+**Fix:** `require_permission_for_session(..., INVENTORY_ADJUST)`, and the write
+goes through the extracted `apply_stock_adjustment` helper: one transaction, the
+canonical location-aware writer, reason + terminal + user attached.
+
+**Pin:** `a_stock_adjustment_records_its_reason_and_actor`
+(`apps/mobile-tauri/src/commands/products_tests.rs`) asserts the `stock_movements`
+row carries `restock`, `term-mobile`, `user-stock` and the resulting quantity.
+
+### MOBILE-SPLIT-TENDER-MARKER-01 — the tablet stores the raw method where the bridge stores `split` (OPEN, needs a ruling)
+
+`apps/mobile-tauri/src/commands/pos/checkout.rs:512` stamps
+`sales.payment_method = args.payment_method.to_ascii_lowercase()` even when
+`payment_splits` is non-empty, while the bridge stamps `PaymentKind::Split`'s
+canonical marker (`crates/kasirmu-bridge/src/pos/checkout.rs:925-931`). The
+payment-method breakdown groups on that column
+(`crates/kasirmu-core/src/db/reports/sales_summary.rs:85`), so one split sale is a
+`split` bucket on desktop and a `cash`/`card` bucket on the tablet.
+
+Blame is not one-sided: core re-validates the header against the location's rail
+surface (`crates/kasirmu-core/src/db/sales_checkout.rs:463-495`,
+`refuse_unoffered_tender`) and `"split"` is not a rail code — so the bridge's
+marker is refused on a store that configures a payment-method surface while the
+tablet's raw value completes. Copying either side changes behaviour on the other,
+so this needs a product ruling on what `sales.payment_method` means for a split
+sale (a marker, or the dominant rail), not a repair.

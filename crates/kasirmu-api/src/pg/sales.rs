@@ -683,7 +683,9 @@ pub async fn update_sale_status(
         .ok_or_else(|| PgError::Validation(format!("invalid stored status: {current_str}")))?;
     if !SaleStatus::can_transition_to(current, to) {
         return Err(PgError::Validation(format!(
-            "cannot transition from {current:?} to {to:?}"
+            "cannot transition from {} to {}",
+            current.as_stored_str(),
+            to.as_stored_str()
         )));
     }
 
@@ -711,7 +713,8 @@ pub async fn update_sale_status(
         return match now_str {
             None => Err(PgError::NotFound),
             Some(s) => Err(PgError::Validation(format!(
-                "cannot transition from {s:?} to {to:?}"
+                "cannot transition from {s} to {}",
+                to.as_stored_str()
             ))),
         };
     }

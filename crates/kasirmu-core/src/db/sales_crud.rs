@@ -850,7 +850,11 @@ impl Store<'_> {
         if !SaleStatus::can_transition_to(current, to) {
             return Err(CoreError::Validation {
                 field: "status",
-                message: format!("cannot transition from {current:?} to {to:?}"),
+                message: format!(
+                    "cannot transition from {} to {}",
+                    current.as_stored_str(),
+                    to.as_stored_str()
+                ),
             });
         }
 
