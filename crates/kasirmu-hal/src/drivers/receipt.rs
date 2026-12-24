@@ -702,8 +702,16 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
     let gap = " ".repeat(w.saturating_sub(cell_width(left_text) + cell_width(&right_text) + 1));
     b.text(&format!("{left_text}{gap}{right_text}"));
 
-    // ── Table number (optional) ────────────────────────
-    if config.show_table_number
+    // ── Table number ───────────────────────────────────
+    //
+    // KITCHEN-CHIT-TABLE-SETTING-01 (round 99): a production ticket prints its table
+    // UNCONDITIONALLY. `show_table_number` is a receipt layout option ("Show table
+    // number", shared-ui/locales/settings.ftl:1108) that DEFAULTS TO FALSE, so on
+    // shipped defaults every kitchen and bar ticket named its items and no table and
+    // the pass had nothing to route by. The flag keeps its meaning on customer paper,
+    // where the table number is a privacy choice; a station ticket has no customer to
+    // protect and only one reason to exist.
+    if (ticket || config.show_table_number)
         && let Some(ref tn) = r.table_number
     {
         let table_line = format!("Table: {tn}");

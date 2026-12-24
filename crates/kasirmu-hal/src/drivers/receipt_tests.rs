@@ -1205,8 +1205,9 @@ fn a_kitchen_chit_prints_no_prices_and_no_totals() {
     // printer), so the formatter can honour it instead of printing the zeroes.
     let cfg = ReceiptConfig {
         show_currency: true,
-        // The table line is gated on this flag, and a kitchen ticket without its
-        // table tells the pass nothing, so the case enables it and asserts the line.
+        // Explicit even though a production ticket now prints its table regardless of
+        // this flag: this case is about the money lines, and
+        // a_kitchen_chit_names_its_table_even_when_receipts_hide_it covers the flag.
         show_table_number: true,
         ..default_config()
     };
@@ -1288,5 +1289,55 @@ fn a_bar_chit_prints_no_prices_and_no_totals() {
     assert!(
         !data.contains("TOTAL:"),
         "a bar chit must not print a total:\n{data}"
+    );
+}
+
+#[test]
+fn a_kitchen_chit_names_its_table_even_when_receipts_hide_it() {
+    // KITCHEN-CHIT-TABLE-SETTING-01 (round 99): `show_table_number` is a RECEIPT
+    // layout option ("Show table number" under Receipt format, settings.ftl:1108)
+    // and it DEFAULTS TO FALSE - ReceiptConfig::default at receipt.rs:208, the bridge's
+    // unwrap_or(false) at hardware.rs:479, pinned by settings_tests.rs:47. The table
+    // line honoured it for every document, so a restaurant on shipped defaults sent
+    // kitchen and bar tickets that named their items and no table, with nothing for the
+    // pass to route by. A production ticket has no privacy to protect: its only job is
+    // to say what to make and where it goes.
+    let cfg = default_config();
+    assert!(
+        !cfg.show_table_number,
+        "this case is only meaningful while the flag defaults to false"
+    );
+    let mut r = sample_receipt();
+    r.document_kind = Some("kitchen".into());
+    r.table_number = Some("T4".into());
+
+    let data = String::from_utf8_lossy(&format_sales_receipt(&r, &cfg)).into_owned();
+    assert!(
+        data.contains("Table: T4"),
+        "a kitchen ticket must name its table even when receipts hide theirs:\n{data}"
+    );
+}
+
+#[test]
+fn a_customer_receipt_still_honours_the_table_number_flag() {
+    // The other half of KITCHEN-CHIT-TABLE-SETTING-01: the flag keeps its meaning on
+    // customer paper, where the table number is a privacy choice rather than routing.
+    let mut r = sample_receipt();
+    r.table_number = Some("T4".into());
+
+    let hidden = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).into_owned();
+    assert!(
+        !hidden.contains("Table: T4"),
+        "a receipt must still hide the table when the store asked it to:\n{hidden}"
+    );
+
+    let shown = ReceiptConfig {
+        show_table_number: true,
+        ..default_config()
+    };
+    let visible = String::from_utf8_lossy(&format_sales_receipt(&r, &shown)).into_owned();
+    assert!(
+        visible.contains("Table: T4"),
+        "a receipt must print the table when the store asked it to:\n{visible}"
     );
 }
