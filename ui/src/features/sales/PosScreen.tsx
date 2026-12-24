@@ -2606,6 +2606,13 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           userId={userId}
           tipMinor={tipAmount?.minor_units ?? 0}
           serviceChargeMinor={serviceChargeAmount?.minor_units ?? 0}
+          // The CONFIGURATION beside the amounts above: an open bill saves the cart, and
+          // its resume path re-arms the charges from these percents. Without them a tab
+          // parked from this screen reopened charging the lines alone — see
+          // "an open bill keeps the service charge and tip" in PaymentModalSaleFlow.test.tsx.
+          tipPercent={tipPercent}
+          serviceChargeEnabled={serviceChargeEnabled}
+          serviceChargePercent={serviceChargePercent}
           promotionIds={appliedPromotions.map((p) => p.id)}
           taxEstimated={taxEstimated}
           {...(sessionToken ? { sessionToken } : {})}

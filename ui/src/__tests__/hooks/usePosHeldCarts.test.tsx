@@ -632,6 +632,55 @@ describe('usePosHeldCarts — open-bills workspace gate', () => {
     );
   });
 
+  it('re-arms the tip and service charge a parked tab recorded', async () => {
+    // The other half of the open-bill charge contract. `cart_data` carries the
+    // PERCENTS (not the amounts): a resumed cart recomputes the charge from them,
+    // so a writer that saves only `tipMinor`/`serviceChargeMinor` — which is what
+    // PaymentModal used to do, by saving neither — cannot be replayed at all.
+    // The keys asserted here are the ones PaymentModal's open-bill payload writes
+    // (see "an open bill keeps the service charge and tip" in
+    // PaymentModalSaleFlow.test.tsx).
+    setScope({ storeId: 's', instanceId: 'i', typeKey: 'restaurant-pos' });
+    const { getHeldCartScoped } = await import('@/api/sales');
+    const setTipPercent = vi.fn();
+    const setServiceCharge = vi.fn();
+    vi.mocked(getHeldCartScoped).mockResolvedValueOnce({
+      id: 'held-2',
+      label: 'Table 7',
+      item_count: 1,
+      total_minor: 115000,
+      currency: 'IDR',
+      created_at: '2026-10-01T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: 'Walk-in',
+      deduction_location_id: null,
+      cart_data: JSON.stringify({
+        lines: [
+          {
+            sku: 'COFFEE',
+            name: 'Coffee',
+            qty: 1,
+            unit_price: { minor_units: 100000, currency: 'IDR' },
+          },
+        ],
+        discountPercent: 0,
+        tipPercent: 5,
+        serviceChargeEnabled: true,
+        serviceChargePercent: 10,
+      }),
+    });
+
+    const { result } = renderHook(() =>
+      usePosHeldCarts(params({ setTipPercent, setServiceCharge })),
+    );
+
+    await act(async () => {
+      await result.current.handleResumeOpenBill('held-2');
+    });
+
+    expect(setTipPercent, 'the tip percent the tab recorded must be re-armed').toHaveBeenCalledWith(5);
+    expect(setServiceCharge, 'the service charge must be re-armed, rate and all').toHaveBeenCalledWith(true, 10);
+  });
   it('preserves customerName and tableNumber in cart_data and label when holding an open bill', async () => {
     setScope({ storeId: 's', instanceId: 'i', typeKey: 'restaurant-pos' });
     const { holdCartScoped } = await import('@/api/sales');

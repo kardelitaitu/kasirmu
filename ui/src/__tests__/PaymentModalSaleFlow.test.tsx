@@ -3305,3 +3305,93 @@ describe('PaymentModal — a staged gift card is not redeemed on another tender'
     expect(callsOf('redeem_gift_card_scoped')).toHaveLength(0);
   });
 });
+
+// ── An open bill must carry the charges it was quoting ───────────────
+//
+// The Open Bill tender saves the cart as a running tab. `PosScreen`'s own hold
+// path (PosScreen.tsx:1519-1541) serialises `tipPercent`,
+// `serviceChargeEnabled` and `serviceChargePercent` into `cart_data` -- and the
+// RESUME path reads exactly those three keys back (usePosHeldCarts.ts:512-517) to
+// re-arm the charges. This modal's open-bill payload carried only the lines,
+// `discountPercent`, `discountLabel`, the table and the order type, so a tab
+// parked from the payment screen came back with tip 0 and the service charge OFF:
+// the tab's stored `total_minor` (which DOES include both, from the `total` prop)
+// and the amount the resumed cart charges disagreed by the whole service charge.
+//
+// The amounts alone cannot be replayed -- resume recomputes from the percents --
+// so the modal has to be given them.
+describe('PaymentModal — an open bill keeps the service charge and tip', () => {
+  async function parkAsOpenBill(
+    props: { tipPercent?: number; serviceChargeEnabled?: boolean; serviceChargePercent?: number },
+  ): Promise<Record<string, unknown>> {
+    invokeMock.mockClear();
+    const prev = invokeMock.getMockImplementation() as (c: string) => Promise<unknown>;
+    let heldPayload: Record<string, unknown> | null = null;
+    invokeMock.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'hold_cart_scoped') {
+        const envelope = args as { args?: Record<string, unknown> };
+        heldPayload = envelope?.args ?? (args as Record<string, unknown>);
+        return Promise.resolve({ id: 'tab-1' });
+      }
+      return prev(cmd);
+    });
+
+    try {
+      await renderWithFluent(
+        <PaymentModal
+          open
+          lineItems={[lineItem()]}
+          total={usd(1150)}
+          tipMinor={50}
+          serviceChargeMinor={100}
+          userId="test-user-id"
+          sessionToken="mock-token"
+          tableNumber="Table 7"
+          orderType="dine_in"
+          {...props}
+          onComplete={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      const openBill = await screen.findByRole('radio', { name: /open bill/i });
+      await userEvent.click(openBill);
+      const nameField = document.querySelector<HTMLInputElement>('.payment-customer-input');
+      expect(nameField, 'the open-bill customer field must render').not.toBeNull();
+      await userEvent.type(nameField!, 'Walk-in');
+      await waitFor(() => expect(screen.getByTestId('settle-button')).not.toBeDisabled());
+      await userEvent.click(screen.getByTestId('settle-button'));
+      await waitFor(() => expect(heldPayload).not.toBeNull());
+      const payload = heldPayload as unknown as Record<string, unknown>;
+      return JSON.parse(String(payload['cart_data'] ?? '{}')) as Record<string, unknown>;
+    } finally {
+      invokeMock.mockImplementation(prev);
+    }
+  }
+
+  it('writes the tip and service charge the tab was totalled with', async () => {
+    const cart = await parkAsOpenBill({
+      tipPercent: 5,
+      serviceChargeEnabled: true,
+      serviceChargePercent: 10,
+    });
+
+    // Resume reads these three keys (usePosHeldCarts.ts:512-517). Without them the
+    // tab reopens charging the lines alone: the service charge and the tip — which
+    // the modal's own total already included — are silently dropped.
+    expect(cart['tipPercent'], 'the tip percent must survive the park').toBe(5);
+    expect(cart['serviceChargeEnabled'], 'a service charge must still be enabled').toBe(true);
+    expect(cart['serviceChargePercent'], 'the service rate must survive').toBe(10);
+  });
+
+  it('records no charge when the caller has neither', async () => {
+    // Retail passes no percents at all and runs no service charge. The percents are
+    // written conditionally, exactly as PosScreen's hold payload writes them: a
+    // `tipPercent: 0` key would be indistinguishable from a deliberate clear on
+    // resume. `serviceChargeEnabled` is written on every record (Boolean, never
+    // absent) because that is the shape PosScreen produces.
+    const cart = await parkAsOpenBill({});
+    expect(Object.hasOwn(cart, 'tipPercent')).toBe(false);
+    expect(cart['serviceChargeEnabled']).toBe(false);
+    expect(Object.hasOwn(cart, 'serviceChargePercent')).toBe(false);
+  });
+});

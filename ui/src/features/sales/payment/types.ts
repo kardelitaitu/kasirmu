@@ -62,6 +62,22 @@ export interface PaymentModalProps {
   /** Service-charge amount in minor units collected at checkout (default 0). Persisted on the sale. */
   serviceChargeMinor?: number;
   /**
+   * The cart's charge CONFIGURATION, not its amounts.
+   *
+   * `tipMinor`/`serviceChargeMinor` above are what the SALE records. An open bill
+   * records the CART, and its resume path (usePosHeldCarts.ts:512-517) re-arms the
+   * charges from these three keys — an amount cannot be replayed, because resume
+   * recomputes it from the percent. Omitting them (as this boundary did) reopened a
+   * parked tab with no tip and no service charge while the tab's stored
+   * `total_minor`, built from `total`, still included both.
+   *
+   * Optional: retail passes no percent at all and runs no service charge, and an
+   * omitted key is not the same record as a deliberate 0.
+   */
+  tipPercent?: number;
+  serviceChargeEnabled?: boolean;
+  serviceChargePercent?: number;
+  /**
    * PROMO-3: promotion ids selected in the picker. The backend engine
    * applies them against the post-tax sale at checkout; this modal previews
    * the reduced total so the displayed amount and the payment splits cover
