@@ -13435,3 +13435,21 @@ Restored 27/27; suite registered in the tz census → **PASS under 5 zones, 694 
 **Lesson.** The class has two shapes, not one: an INSTANT must be shifted into the store zone; a DAY must
 never be shifted at all. `new Date(dayString)` silently converts the second shape into the first, which is
 why the guard belongs at the parse, not only at the formatter.
+
+## Round 240 — terminal heartbeats read on the host clock, and the class's remaining list written down (2026-12-24)
+
+The grep for bare `toLocale*` on dates had four survivors after the kasbon and gift-card repairs. Three
+were on the deliberate non-fix list (KOT preview, restaurant test print, settings/KDS clocks, backup file
+instant, licence window). The fourth was not: `TerminalManagementScreen.formatDate` printed `lastSeenAt`
+and `createdAt` — a terminal's heartbeat INTO the store and its registration event — with a bare
+`toLocaleString(locale, {…})`. On a laptop set to another zone the table showed a device last seen hours
+away from the shift it was in.
+
+**Fix**: `formatStoreTimestamp(ms, useStoreTimezone(sessionToken), locale, {year, month, day, hour,
+minute})` for both cells. **Red first**: old body restored, `TZ=UTC` → 1 failed / 22 passed, the failure
+the new case (`Jul 1, 2026, 07:00 PM` expected for a 12:00Z fixture in +07:00, got `12:00 PM`); restored
+23/23, census registered → **PASS under 5 zones, 717 passed**.
+
+The register entry now carries the **remaining deliberate non-fixes as a list**, so the next sweep reads
+a claim it can re-verify instead of re-deriving it from a grep — which is what this round's first move
+was, and what the previous two rounds' mistakes were made of.
