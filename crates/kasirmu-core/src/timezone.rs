@@ -168,18 +168,16 @@ pub(crate) fn resolve_offset(raw: &str) -> Option<FixedOffset> {
     if let Some(hours) = lowered
         .strip_prefix("utc+")
         .or_else(|| lowered.strip_prefix("gmt+"))
+        && let Ok(n) = hours.parse::<i32>()
     {
-        if let Ok(n) = hours.parse::<i32>() {
-            return FixedOffset::east_opt(n * 3600);
-        }
+        return FixedOffset::east_opt(n * 3600);
     }
     if let Some(hours) = lowered
         .strip_prefix("utc-")
         .or_else(|| lowered.strip_prefix("gmt-"))
+        && let Ok(n) = hours.parse::<i32>()
     {
-        if let Ok(n) = hours.parse::<i32>() {
-            return FixedOffset::east_opt(-n * 3600);
-        }
+        return FixedOffset::east_opt(-n * 3600);
     }
     is_known_zone(name).then(|| offset_for_zone(name))
 }

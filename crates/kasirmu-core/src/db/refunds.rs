@@ -183,7 +183,7 @@ impl Store<'_> {
         // cumulative read above: corrupt rows must block a payout, not widen it.
         let collected = sale_total.checked_sub(uncollected).ok_or_else(|| {
             CoreError::Validation {
-                field: "total".into(),
+                field: "total",
                 message: format!(
                     "sale {} records {uncollected} uncollected but totals {sale_total}; refusing to refund",
                     refund.sale_id
@@ -209,11 +209,10 @@ impl Store<'_> {
         let cash_ceiling = collected;
         if cash_already_out
             .checked_add(cash_out)
-            .map(|total| total > cash_ceiling)
-            .unwrap_or(true)
+            .is_none_or(|total| total > cash_ceiling)
         {
             return Err(CoreError::Validation {
-                field: "total".into(),
+                field: "total",
                 message: format!(
                     "refund total {} would pay out {} in cash, but sale {} collected {} (already paid out {}); {} of its {} is kasbon and can only be cancelled",
                     refund.total.minor_units,

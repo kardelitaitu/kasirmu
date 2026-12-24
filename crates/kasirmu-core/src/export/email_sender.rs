@@ -385,12 +385,11 @@ fn resolve_time_in_timezone(
     // the mismatch surfaced as a warn line, not as a refusal. Both engines now
     // resolve through `crate::timezone`, so every spelling either side accepts
     // means the same offset to both.
-    match crate::timezone::resolve_offset(tz_name) {
-        Some(offset) => now.with_timezone(&offset),
-        None => {
-            warn!("Unrecognised timezone '{tz_name}', falling back to UTC");
-            now.into()
-        }
+    if let Some(offset) = crate::timezone::resolve_offset(tz_name) {
+        now.with_timezone(&offset)
+    } else {
+        warn!("Unrecognised timezone '{tz_name}', falling back to UTC");
+        now.into()
     }
 }
 

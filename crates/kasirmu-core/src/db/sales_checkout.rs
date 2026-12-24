@@ -996,7 +996,7 @@ impl Store<'_> {
                 reference: display_code.clone().unwrap_or_else(|| sale.id.clone()),
                 amount: crate::Money {
                     minor_units: deferred_minor,
-                    currency: sale.currency.clone(),
+                    currency: sale.currency,
                 },
                 due_date: None,
                 note: String::new(),

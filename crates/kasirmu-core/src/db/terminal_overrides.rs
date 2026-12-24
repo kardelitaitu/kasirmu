@@ -87,7 +87,7 @@ impl Store<'_> {
         )?;
         if !terminal_exists {
             return Err(CoreError::Validation {
-                field: "terminal_id".into(),
+                field: "terminal_id",
                 message: format!("no terminal {terminal_id}; reload the terminals list and retry"),
             });
         }

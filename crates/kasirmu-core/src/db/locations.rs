@@ -475,7 +475,7 @@ impl Store<'_> {
             && e.code == rusqlite::ErrorCode::ConstraintViolation
         {
             return Err(CoreError::Validation {
-                field: "id".into(),
+                field: "id",
                 message: format!(
                     "location {id} is still referenced and cannot be deleted; workspace \
                      instances, user access grants, memos, inventory or tax scopes pin it. \
