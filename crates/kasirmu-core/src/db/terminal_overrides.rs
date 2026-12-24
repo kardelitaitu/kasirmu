@@ -73,6 +73,24 @@ impl Store<'_> {
         feature: &str,
         enabled: bool,
     ) -> Result<(), CoreError> {
+        // TERMINAL-OVERRIDE-RAW-FK-01: `terminal_feature_overrides.terminal_id`
+        // references `terminals(id)` (ON DELETE CASCADE), so an override for a
+        // terminal that was deleted in another session — or a stale id from a
+        // form — surfaced as `Db("FOREIGN KEY constraint failed")` from a
+        // registered IPC command. The named doors are customers (COR-23),
+        // location delete, inventory shifts and product bundles; this is the
+        // fourth, and it is checked up front so the refusal can name the id.
+        let terminal_exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM terminals WHERE id = ?1)",
+            params![terminal_id],
+            |row| row.get(0),
+        )?;
+        if !terminal_exists {
+            return Err(CoreError::Validation {
+                field: "terminal_id".into(),
+                message: format!("no terminal {terminal_id}; reload the terminals list and retry"),
+            });
+        }
         let now = format_now();
         self.conn.execute(
             "INSERT INTO terminal_feature_overrides

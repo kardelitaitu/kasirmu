@@ -16,6 +16,12 @@
 
 ---
 
+## `TERMINAL-OVERRIDE-RAW-FK-01` — CLOSED round 233 (2026-12-24) — plus a UI money shortlist handed to the next round
+- `set_terminal_override` (`crates/kasirmu-core/src/db/terminal_overrides.rs`) wrote the override straight into `terminal_feature_overrides`, whose `terminal_id` references `terminals(id)`. A terminal deleted in another session — the exact scenario rows 228/229 built the class around — surfaced as `Db(SqliteFailure(ConstraintViolation, 787, "FOREIGN KEY constraint failed"))` from a registered IPC command.
+- Red: `set_override_on_a_missing_terminal_is_a_named_refusal` panicked with that error; fix adds the up-front `EXISTS` check and refuses with `Validation { field: "terminal_id" }` naming the id. 19 `db::terminal_overrides` tests green. This is the fourth named door (customers, locations, inventory shifts, bundles).
+- SEPARATE FINDING, recorded not fixed — **the override surface is decorative**: `terminal_feature_overrides` is written by `set_terminal_override_scoped`, listed by `list_terminal_overrides_scoped`, and toggled in `ui/src/features/terminals/TerminalManagementScreen.tsx:472`, but NOTHING consults it when deciding whether a feature is on. `ui/src/hooks/useFeatures.ts` resolves from plan/workspace features only, and no Rust or TS code reads the overrides for gating. An operator who disables a feature for one terminal changes a row and the terminal keeps the feature. OPEN: needs an owner decision — enforce (a real gating change, which must fail CLOSED and be designed) or remove the surface (a lie is worse than an absent control). Do not "fix" this by wiring gating blind.
+- `set_terminal_override` still accepts any `feature` string: no CHECK, no enum, and no reader to reject a typo. Follows from the finding above; recorded with it.
+
 ## `FINALIZE-REFUNDS-READ-FAULT-ACCRUES-GROSS-01` — CLOSED round 232 (2026-12-24)
 - `apply_customer_stats_on_completion` (`crates/kasirmu-core/src/db/sales_lifecycle.rs`) counts the refunded amount so `finalize_sale` does not accrue money the customer already got back (FINALIZE-ACCRUES-THE-REFUNDED-AMOUNT-01). That read used `.unwrap_or(0)`.
 - This is the exact shape `crates/kasirmu-core/src/db/refunds.rs:147` records as fixed — "never be mistaken for 'no refunds yet' via unwrap_or(0)" — reintroduced one module over. The consequence here is bigger than the over-refund guard's: an unreadable `refunds` table means "nothing was refunded", so the finalize path credited loyalty points AND lifetime spend (`total_spent_minor`) for refunded money.

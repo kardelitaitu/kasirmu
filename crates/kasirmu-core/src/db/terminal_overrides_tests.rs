@@ -371,3 +371,25 @@ fn override_timestamps_match_the_sqlite_column_shape() {
         .unwrap();
     assert_eq!(reparsed, stored, "the stamp is not in the column's format");
 }
+
+#[test]
+fn set_override_on_a_missing_terminal_is_a_named_refusal() {
+    // TERMINAL-OVERRIDE-RAW-FK-01, fourth door of the named-refusal class.
+    // `terminal_feature_overrides.terminal_id` references `terminals(id)`, so a
+    // terminal deleted in another session (or a stale id from a form) surfaced
+    // as `CoreError::Db("FOREIGN KEY constraint failed")` from a registered IPC
+    // command — naming neither the field nor the terminal.
+    let conn = fresh();
+    seed_terminal(&conn);
+    match store(&conn).set_terminal_override("term-ghost", "loyalty_program", true) {
+        Ok(()) => panic!("an override on a nonexistent terminal must be refused"),
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(field, "terminal_id");
+            assert!(
+                message.contains("term-ghost"),
+                "the refusal must name the id that failed: {message}"
+            );
+        }
+        Err(other) => panic!("expected a named refusal, got {other:?}"),
+    }
+}
