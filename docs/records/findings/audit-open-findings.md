@@ -16867,3 +16867,33 @@ Rounds 106-107 fixed four analytics CSV exports by reading them, and the follow-
 **Honest limits, recorded so a green is not overread.** Rule 2 cannot see the pre-fix payments exporter at all: it emitted no row currency, so there was nothing to match — that shape is caught by rule 1 instead. Neither rule knows about a per-currency endpoint that a NEW exporter is wired to; a new exporter must be added to `PER_CURRENCY_EXPORTERS` (the ratchet) and a new call site must use `fmtIn`.
 
 **Tests.** 3 cases (call-site walk, source walk, pre-fix shapes named); the exporter list is exported so the ratchet is visible.
+
+
+## CLI-MIGRATE-FOREIGN-FILE-01 — `migrate` applied the whole migration chain into a foreign SQLite file and failed half-way (FIXED 2026-12-24 round 59)
+
+**Defect.** `run_migrate` (crates/kasirmu-cli/src/commands/db.rs) had no schema guard: it ran
+`kasirmu_core::migrations::run` on whatever `--db` named. Measured on a foreign SQLite file:
+`kasir --db f.db migrate` applied **84 migrations** and returned 0, creating 132 kasir
+tables in another application's database. With a foreign `products(id TEXT PRIMARY KEY, name
+TEXT)` table the run failed half-way — `Error: applying migrations / no such column:
+category_id in CREATE INDEX …` — leaving `products`, an empty `schema_migrations` ledger and a
+`<db>.pre-migration.bak` snapshot behind; every later `migrate` failed identically. The
+runner creates `schema_migrations` before applying anything, so a failed run still leaves its
+bookkeeping table in the foreign file. `init-db` and `seed-demo` were hardened in rounds
+57/58; `migrate` was the last provisioning lane.
+
+**Fix.** `require_migratable_target` runs before `eprintln!("applying migrations...")`: it
+counts tables other than `schema_migrations`; a file with none (fresh/empty) migrates; one
+whose core tables are all present migrates; one with a `schema_migrations` ledger (an
+interrupted real migration) migrates; anything else — tables, missing core tables, no ledger
+— is refused with the path, the missing core tables and "Nothing was migrated or written by
+this command", naming a fresh path or a real store as the remedy.
+
+**Tests.** `migrate_refuses_a_foreign_sqlite_file_and_writes_nothing` (foreign
+`products`+`settings` file; refusal names the problem and the file, no `no such column`, no
+ledger, no new table, foreign rows intact, no pre-migration snapshot) and
+`migrate_still_runs_on_a_store_with_a_ledger` in
+`crates/kasirmu-cli/src/commands_tests.rs`. CLI `--lib` **291 passed**; clippy and rustfmt
+clean. Binary probes: foreign `settings`+`products` file → exit 1 named refusal, tables=2,
+ledger=0; fresh path → applied 84 then `migrations up to date`; `init-db` path still exits 0;
+a ledger-only (interrupted `schema_migrations`) file still resumes (84 applied).

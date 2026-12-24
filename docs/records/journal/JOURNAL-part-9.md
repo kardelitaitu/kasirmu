@@ -13691,3 +13691,27 @@ provable on CI (it parses the real registration list), which is where the number
 **Test counts:** 3 new cases; full-suite result recorded on the commit.
 
 **Remaining risks / follow-ups:** the check is name-based at the call site, so an exporter called through an alias would slip; and the walker knows nothing about which endpoints are per-currency, so adding a new exporter still needs a human edit to the list.
+
+## 2026-12-24 — CLI round 59: `migrate` was the last provisioning lane that would migrate a foreign file
+
+**Problem.** `kasir migrate --db f.db` on an unrelated SQLite file applied 84 migrations and
+created 132 kasir tables in it; with a foreign `products` table it died inside
+`20260813_init.sql` (`no such column: category_id in CREATE INDEX …`) after leaving partial
+tables, an empty ledger and a `.pre-migration.bak` snapshot. `init-db`/`seed-demo` had been
+guarded in rounds 57/58; the runner itself creates `schema_migrations` first, so even a failed
+run writes to the foreign file.
+
+**Solution.** `require_migratable_target` before any output: allow fresh/empty files, complete
+stores and ledgers (interrupted-migration resume); refuse non-empty files with missing core
+tables and no ledger. Two tests; CLI `--lib` 291 passed; clippy/rustfmt clean; binary probes
+confirm foreign refusal (exit 1, tables=2, ledger=0), fresh migrate (84 applied), init-db and
+ledger-only resume all healthy. README notes extended.
+
+**Commits:** one `fix(cli)` commit for db.rs, the two tests and the README; this ledger entry
+and journal in a `docs(findings)` commit.
+
+**Remaining risks / follow-ups:** the guard is a heuristic — a foreign file that happens to
+satisfy every core table name AND has a ledger row would pass; a foreign file whose tables
+coincidentally match all nine names is the only false negative. `restore` still accepts an
+older candidate and migrates it forward (round 47); no other lane runs migrations on an
+existing file.
