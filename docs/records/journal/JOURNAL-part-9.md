@@ -12504,3 +12504,15 @@ accidental cross-currency sum on that path.
 **State.** §3.6a has no open rows (four closed, AOV row retracted in Round 216). §3.6's eleven ADR
 decisions remain owner-pending. Money set (34/246) green; analytics/card set (48/772) green; full UI
 suite last green at 13 848.
+
+## 2026-12-24 — job: the refund modal asked for the pre-discount price
+
+**Problem:** `RefundModal` composed every refund claim from the GROSS line totals while the backend derives the refund from a sum of claims and bounds it by `sales.total_minor` — the amount actually paid. Discount moves the paid total BELOW the line sum and tax/tip/service move it ABOVE, so the two arms disagreed in opposite directions: a discounted sale's full-line refund exceeded the paid total and was refused by the core (a discounted sale could not be fully refunded at all), while a taxed sale's refund quietly fell short by the charges. Measured red: `expected 1000 to be 900` and `expected 500 to be 450`.
+
+**Solution:** a pure `refundProration.ts` (`paidShareMinor` + `prorateRefundClaims`) scales the selected gross shares to their share of the paid total, distributes by largest remainder so the claims sum exactly, and never exceeds a line's own gross share (the core's per-line ceiling). The modal prices both the figure on screen and the payload from those claims and, where the charges cannot travel, discloses the excluded amount beside the total. The regression case (subtotal == total) proves the flat path did not move.
+
+**Commits:** fix(sales) + docs(findings) on branch 0.0.43; nothing pushed.
+
+**Test counts:** 4 new modal cases, 8 new proration cases; 32 in the three refund suites, 536 across SalesHistory/nonMinimalUnits/i18n, 261 across refund+POS suites; typecheck, eslint, scoped-reads (desktop, 19 sites), bundle parity (0 missing) and FTL orphans all clean.
+
+**Remaining risks / follow-ups:** returning tax/tip/service requires an explicit total on the refund IPC — a design change, recorded on the register entry. `refundPendingRef` remains per-mount (the register's round-240 entry already asks for a request id). A refund of a deferred sale is bounded by the collected amount in the core, so the modal's paid-share figure is an upper bound there, not a guarantee.
