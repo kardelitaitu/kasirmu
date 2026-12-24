@@ -25,6 +25,7 @@ import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { formatMoney } from '@/types/domain';
 import { buildCsv } from '@/features/reports/csv';
 import { readBackDiscountMinor } from './payment/completedSale';
+import { storeDayOf } from './eodReportRows';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import { Badge } from '@/components/Badge';
@@ -532,18 +533,18 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       // Cashier filter.
       if (cashierFilter && s.userId !== cashierFilter) return false;
 
-      // Date range filter.
+      // Date range filter, on the STORE's calendar. Both bounds are YYYY-MM-DD days
+      // picked in the filter, so the comparison belongs on the store's day rather
+      // than on an instant: 'new Date('2026-07-08')' is UTC midnight, which in a
+      // +07:00 store is 07:00 local, so every sale rung between the store's midnight
+      // and 07:00 fell outside a range that named its own day (and the upper bound,
+      // pushed to the LOCAL end of day, was already store-anchored: the two halves
+      // disagreed about which calendar they were on). 'storeDayOf' is the helper the
+      // printed report and the export filename were pinned to in rounds 54/55.
       if (dateFrom || dateTo) {
-        const saleDate = new Date(s.createdAt);
-        if (dateFrom) {
-          const from = new Date(dateFrom);
-          if (saleDate < from) return false;
-        }
-        if (dateTo) {
-          const to = new Date(dateTo);
-          to.setHours(23, 59, 59, 999);
-          if (saleDate > to) return false;
-        }
+        const saleDay = storeDayOf(new Date(s.createdAt), storeTz);
+        if (dateFrom && saleDay < dateFrom) return false;
+        if (dateTo && saleDay > dateTo) return false;
       }
 
       return true;
@@ -564,7 +565,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
     });
 
     return filtered;
-  }, [sales, searchQuery, statusFilter, cashierFilter, dateFrom, dateTo, sortKey, sortAsc]);
+  }, [sales, searchQuery, statusFilter, cashierFilter, dateFrom, dateTo, sortKey, sortAsc, storeTz]);
 
   // ── Pagination slice ────────────────────────────────────────────
   const totalPages = Math.max(1, Math.ceil(filteredSales.length / pageSize));

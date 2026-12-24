@@ -1951,3 +1951,56 @@ describe('sales history export filename names the store day', () => {
   });
 });
 
+
+// Rounds 53/63/75 pinned the store calendar on the due-soon window, the export
+// filename and the pole display. The date RANGE filter was left on instants: the
+// `from` bound was `new Date('YYYY-MM-DD')`, which JS parses as UTC midnight, while
+// the `to` bound was that same instant pushed to the LOCAL end of day. In a +07:00
+// store the lower bound therefore sat at 07:00 local, and every sale rung between
+// the store's midnight and 07:00 fell outside a range that named its own day.
+describe('sales history date range follows the store calendar', () => {
+  it('includes a sale rung before the UTC day started but on the store day', async () => {
+    mockStoreTz.tz = '+07:00';
+    const earlyMorning = {
+      ...sampleSales[0]!,
+      id: 'sale-early-0000-bbbb-cccc-ddddeeee',
+      // 2026-07-07T19:00Z is 2026-07-08 02:00 in a +07:00 store.
+      createdAt: '2026-07-07T19:00:00.000Z',
+    };
+    const afternoon = {
+      ...sampleSales[0]!,
+      id: 'sale-afternoon-000-bbbb-cccc-ddddeeee',
+      createdAt: '2026-07-08T10:00:00.000Z',
+    };
+    const nextMorning = {
+      ...sampleSales[0]!,
+      id: 'sale-nextmorning-00-bbbb-cccc-ddddeeee',
+      // 2026-07-08T23:30Z is 2026-07-09 06:30 in the store: a DIFFERENT day.
+      createdAt: '2026-07-08T23:30:00.000Z',
+    };
+    mockListSalesScoped.mockResolvedValue({
+      sales: [earlyMorning, afternoon, nextMorning],
+      salesHistoryCapped: false,
+    });
+
+    const { container } = renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(container.querySelectorAll('tbody tr').length).toBe(3));
+
+    const dates = Array.from(
+      container.querySelectorAll('input.sales-history-filter-date'),
+    ) as HTMLInputElement[];
+    const from = dates[0];
+    const to = dates[1];
+    if (!from || !to) throw new Error('the date range inputs were not rendered');
+    fireEvent.change(from, { target: { value: '2026-07-08' } });
+    fireEvent.change(to, { target: { value: '2026-07-08' } });
+
+    // Both of the store's 2026-07-08 rows stay; the 07-09 one leaves.
+    await waitFor(() => expect(container.querySelectorAll('tbody tr').length).toBe(2));
+    // The rows are identified by the receipt cell: displayCode, else the first 8 id chars.
+    expect(screen.getByText(/sale-ear/)).toBeInTheDocument();
+    expect(screen.getByText(/sale-aft/)).toBeInTheDocument();
+    expect(screen.queryByText(/sale-nex/)).toBeNull();
+  });
+});
+
