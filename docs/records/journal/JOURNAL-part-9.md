@@ -13588,3 +13588,15 @@ active shift with the same five terms the real close uses; the API reference gai
 edits are what remove the IPC-parity and Docs Drift failures. The floor leg itself is only
 provable on CI (it parses the real registration list), which is where the number was measured.
 
+
+## 2026-12-24 — job: the tablet kept doors into rooms it cannot open
+
+**Problem:** Two screens are deliberately withdrawn on a tablet — VendorBillsScreen renders VendorBillsTabletNotice (round 51) and TopologyScreen renders TopologyTabletNotice — but their routes stay registered, so anything that links them on a tablet lands on a page whose whole content is a refusal. Two panels did exactly that. The dashboard's debt card, which had just replaced its payables figure with 'Vendor bills are managed in the desktop app.', still offered 'View Vendor Bills' right underneath; the multi-store dashboard offered Add location and two Configure topology buttons that both deep-link #/settings/topology, which TabletAppShell resolves to route 'topology'. Neither was a broken command — the doors opened, the rooms were empty.
+
+**Solution:** Gate the doors with the shell flag each file already had (DebtRemindersCard's canReadPayables) or a named one (MultiStoreDashboardScreen's canAuthorTopology), and where a control disappears, say where the work lives: the multi-store header now renders a muted note keyed multi-store-topology-desktop-only in both bundles. Read-only browsing stays on the tablet, which is what the topology notice promises it keeps. A new walker, ui/src/__tests__/withdrawnRouteDoor.test.ts, fails any production module that assigns a hash to a withdrawn route without naming the shell at all — and records its own limit in a passing case, because the debt card HAD named the shell (for a different control) and slipped through it.
+
+**Commits:** fix(reports) for the debt-card door; fix(locations) for the three multi-store doors, the note, its FTL keys (EN/ID) and the CSS; test(ui) for the walker; docs(findings) for the register and this entry.
+
+**Test counts:** 43 across the three touched suites (DebtRemindersCard 19, MultiStoreDashboardScreen 20, withdrawnRouteDoor 4); 496 across five neighbouring suites; typecheck, eslint, verify-scoped-reads (desktop), bundle parity, FTL attrs, fixture FTL keys and the hardcoded-copy budget (48/48) all clean. Both Red states were captured before each fix, and the walker was proven against the two pre-fix blobs.
+
+**Remaining risks / follow-ups:** the sidebar entry is a registry capability, not a screen fix — NavItemRegistration has no shell field, so the tablet still lists Vendor Bills and opens the notice from there; the walker only catches modules that never read the shell; and a future withdrawn screen has to be added to the walker's list by hand, which is the ratchet to remember when another desktop-only screen ships.
