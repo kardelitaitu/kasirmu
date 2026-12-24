@@ -12578,3 +12578,22 @@ for charge-currency sales.
 **Residue.** Tenant is still the hardcoded `'default'` this lane already uses for the sales row; plumbing a
 real tenant through checkout is a separate change.
 
+## Round 219 — the two split doors agree; it is the stored history that disagrees (2026-12-24)
+
+**Checked the tablet's write site against its own acceptance test.** `pos_tests.rs:939`
+(`scoped_args_accept_every_field_the_shipped_ui_sends`) is pinned as "the union of what the two
+PaymentModal senders actually put on the wire", and its payload carries `"paymentMethod":"SPLIT"` plus a
+`paymentSplits` array. Both shells load the same `ui/` bundle, and `PaymentModal.tsx`'s `storedMethod`
+is `'split'` in split mode, so `apps/mobile-tauri/src/commands/pos/checkout.rs:512`
+(`args.payment_method.to_ascii_lowercase()`) stores `split` — the marker — on the tablet too.
+
+**So `MOBILE-SPLIT-TENDER-MARKER-01`'s live-path premise is stale.** Nothing in either shell can now
+write a rail into the header of a split sale; with Round 218's core fix the marker is also accepted
+instead of refused. What remains is (a) **historical rows** written before the marker, which the
+payment-method breakdown still groups by that column, and (b) ADR-73's product ruling (marker vs
+dominant rail). Register entry amended in place with that reframing rather than closed — a data-history
+question is not a code question, and the ruling is still owed.
+
+**Method note.** The correction came from reading the *test* the door ships with, not the door's prose:
+the test is the closest thing to a wire capture this repo has, and it contradicted the entry. Same shape
+as the AOV retraction — a claim about intent where an executed artifact was available.

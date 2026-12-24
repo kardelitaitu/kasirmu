@@ -14325,6 +14325,21 @@ names: does `sales.payment_method` mean the marker (`split`, both doors) or the 
 today)? ADR-73 proposes the marker with per-rail decomposition; its §Context paragraph should read
 "the marker used to be refused and now is not" rather than "is refused". The entry stays OPEN.
 
+### Amendment (later same day) — the two DOORS agree; what disagrees is the STORED HISTORY
+
+Reading the tablet's own acceptance test reframes the entry: `pos_tests.rs`
+`scoped_args_accept_every_field_the_shipped_ui_sends` pins the payload as "the union of what the two
+PaymentModal senders actually put on the wire", and it carries `"paymentMethod":"SPLIT"` with a
+`paymentSplits` list. The shared `ui/` bundle sends the marker on both shells (`storedMethod`), and
+`apps/mobile-tauri/src/commands/pos/checkout.rs:512` lowercases whatever it is given — so a split sale
+from the tablet today also stamps `split`. The entry's premise ("the tablet stores the raw method where
+the bridge stores `split`") holds for **rows written before the shared UI sent the marker**, not for a
+live path: nothing in either shell can now write a rail into the header of a split sale.
+
+What remains real is (a) the historical rows in shops' databases, which the payment-method breakdown
+still groups by that column, and (b) the product ruling ADR-73 asks for. Both keep the entry OPEN; its
+wording should say "stored history differs" rather than "the tablet stores".
+
 ### DESKTOP-TABLE-LEASE-UNGATED-01 — the tab lease was gated by an explicitly ungated read (FIXED, round 179)
 
 `apps/desktop-tauri/src/commands/tables.rs::claim_table_lease_scoped` and
