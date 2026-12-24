@@ -12123,3 +12123,21 @@ A screen-level case is cheap: two seeded bills with different `discountPercent`,
 
 **Not a defect.** The helper's tolerant read treats an unparsable `cart_data` as "no charges", matching
 resume, so a legacy tab cannot be *refused* by accident; it can only be merged with defaults.
+
+## Round 202 — correction: the merge refusal IS screen-tested (2026-12-24)
+
+**Correction to Round 201.** That entry claimed "only the pure helper is graded … no test asserts a
+refused merge". False: `TableManagementScreen.test.tsx:1371` already holds
+`it('refuses to merge two tabs that price differently')` — it seeds `discountPercent: 10` +
+`discountLabel: 'Staff'` on the source tab, drives Merge, and asserts `await screen.findByText(/different
+discount/i)` plus `mockHoldCart`/`mockDeleteHeldCart` **not called**. It passes: 1 passed, 81 skipped.
+
+**Why the claim was wrong.** The round-201 search was `grep -rln "mergePriceConflict\|MERGE_PRICE"`,
+i.e. for the helper's SYMBOL. The screen test never names the symbol; it asserts the user-visible copy,
+so the grep returned only the unit file and the entry inferred absence from a symbol search. That is the
+same error the repo already names in two places: a zero-reference claim needs a search for what the
+code IS (the copy, the call, the id), not merely for the name it was given. Recorded here so the
+inference is not repeated.
+
+**Left standing.** The guard's verification in Round 201 is unaffected: 12 helper tests green, guard
+placed before the parse/write block, conflict toasts wired. No action items remain from it.
