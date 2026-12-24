@@ -11348,3 +11348,23 @@ continuous matrix still has to certify to: compilation, tests, citations and the
 
 **Matrix.** Still stopped at step 70 (font artifact STALE; promotions lane's stylesheet newer than the
 build). Tree at 32 dirty files, no cargo process running.
+
+## Round 170 — the UI/i18n static surface, re-measured (2026-12-24)
+
+**Goal.** The same discipline as round 169, one surface over: prove the static UI/i18n gates at HEAD
+while the matrix waits on the promotions lane's font artifact.
+
+**Measured (all green).**
+- `verify-bundle-parity.py` → 0 missing key(s).
+- `verify-component-docs.py` → clean, 43 components, every one documented.
+- `check-fixture-ftl-keys.py` → clean, 41 fixture files, every stubbed key resolves.
+- `check-ftl-attrs.py` → 1639 files against 5855 EN messages, 0 unresolvable attr sites.
+- `dedupe-ftl.py --dry-run` → no duplicates in any `.ftl` file.
+
+**Matrix.** Still stopped at step 70; the font artifact is STALE with **2** stylesheets newer than the
+build (one more than round 169 — the promotions lane is still editing, which is exactly why rebuilding
+it would be wrong).
+
+**Standing evidence this window now has:** Rust shells compile (r168), DB/money invariants (r169),
+UI/i18n static invariants (this round), checker battery (r165), freeze promises (r162). What the
+continuous matrix still uniquely adds is the test run, the citation walks and the UI build freshness.
