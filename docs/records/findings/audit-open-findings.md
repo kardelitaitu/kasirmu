@@ -16,6 +16,13 @@
 
 ---
 
+## `TENDER-UNREADABLE-VERDICT-BASE-CURRENCY-01` — CLOSED round 239 (2026-12-24)
+- `tenderedUnparseable` in `ui/src/features/sales/payment/useTenderMath.ts` asked `isUnparseable(tendered, total.currency)` — the BASE currency — while the tender itself is parsed at `cartCurrency`. In a USD store charging in IDR, `"5.000"` is a readable IDR 5,000 (and simply insufficient against IDR 162,500), but the USD exponent-2 parser reads it as over-precision and refuses: the cashier got "Check the amount — use the store's usual thousands and decimal separators" about a number that parsed perfectly, and never saw the true "Insufficient amount".
+- The same file's own module doc states the rule this broke — one predicate, in one place, judged in the field's currency (a previous round fixed the split rows for exactly this reason).
+- Fix: `isUnparseable(tendered, cartCurrency)`.
+- Red: `ui/src/__tests__/PaymentModalTenderParseCurrency.test.tsx` (reverse pairing: base USD / charge IDR, `"5.000"`); green after the fix. Tender-related suites 258 tests pass; `tsc`/`eslint` clean.
+- Also checked and CLEAN in this pass: the forward pairing's message is already correct (`parseMoneyInput('5.00','IDR')` returns 5, so no false "unreadable"), and `tenderedMinor`'s base-currency parse is reachable only in the same-currency branch.
+
 ## `DASHBOARD-PREV-PERIOD-MIXED-CURRENCY-01` — CLOSED round 238 (2026-12-24)
 - `DashboardScreen`'s period-over-period delta gated the CURRENT period on single-currency (`multiCurrency = revenueTotals.length > 1`) but summed the PREVIOUS period across every currency (`prevRevenueTotals.reduce(...)`). A USD-only today against a USD+IDR yesterday subtracted a mixed total: USD 100 vs (USD 50 + IDR 500,000) printed "▼ 98.0%" where the truth was "+100% vs $50.00" — and the card even took the `--down` class from that comparison.
 - Fix: `comparableSingleCurrency(current, previous, pick)` in `ui/src/features/analytics/analytics-data.ts` — `null` unless both periods hold at most one currency and (when both are non-empty) the same code; an EMPTY previous period stays comparable with 0 so a genuinely new metric keeps its localized "New" badge. Revenue and Gross Profit deltas now render from that verdict; Orders is untouched (currency-free).
@@ -15893,3 +15900,20 @@ are priced in another currency the bridge refuses the create outright
 `+ Add Item` row's qty field is still `type="number"` (a count, not money). Grouping
 on blur are not added — the value is parsed at submit, which is what the boundary
 requires.
+
+## ZERO-MONEY-HARDCODED-CURRENCY-01 — a zero money figure named a currency of its own (FIXED 2026-12-24 round 73, UI lane)
+
+**Defect.** Two production surfaces built a zero-literal `Money` out of a hardcoded ISO code, so each named a currency the store may not price in:
+
+- `ui/src/features/customers/KasbonSettlementModal.tsx:254` — the "Total Owed" pill's empty branch was `formatMoney({ minor_units: 0, currency: 'IDR' } as Money)`. Measured on a USD store with no open receivables, the pill read `Total Owed: Rp 0` (Red: expected `$ 0,00`, received `Rp 0`) while every populated branch of the SAME pill was per-currency (round 12 fixed the mixed-sum stamp there). The rows below it were priced in the store's money; only the empty total invented a code.
+- `ui/src/features/reports/InventoryReportScreen.tsx:128-133` — `printReport` wrapped the report in a sales-receipt print (the only print shape the printer speaks) with `{ minorUnits: 0, currency: 'USD' }` for every item price, the subtotal, the total and the payment row. The HAL formatter prints `SUBTOTAL:`/`TOTAL:` straight from those values (`crates/kasirmu-hal/src/drivers/receipt.rs:773-783`), so an IDR store's printed stock sheet carried a USD footer under rupiah rows. Red: `expected 'USD' to be 'IDR'`.
+
+Both are the same mistake in different clothes: a placeholder that had the right code for every populated row and invented one only where there was nothing to read. Both survived because a hardcoded code LOOKS like a fallback.
+
+**Fix.** `KasbonSettlementModal` reads the store's currency through `useOptionalCurrency()` (`ui/src/contexts/CurrencyContext.tsx:145`, the house pattern from `IssueGiftCardModal`) and formats the empty total in it. `InventoryReportScreen` derives one `sheetCurrency = items[0]?.currency ?? storeCurrency ?? 'IDR'` for the wrapper's subtotal/total/payment, and stamps each item's placeholder with that item's OWN `currency` — the report's rows are the authority, the store is the fallback.
+
+**Detector.** `ui/src/__tests__/zeroMoneyCurrencyLiteral.test.ts` walks every production `.ts`/`.tsx` (skipping `__tests__` and `dev-mock`) and fails a money literal shaped `minor_units: 0, currency: '<CODE>'` / `minorUnits: 0, currency: '<CODE>'`. Proven both ways: it listed exactly these two files before the fix (`git show HEAD~3:` blobs), and it carries two synthetic positives plus the two corrected shapes as negatives.
+
+**Tests.** `ui/src/__tests__/KasbonSettlementModal.test.tsx` (9, new case pins the USD empty pill and asserts the rupiah literal is gone), `ui/src/__tests__/InventoryReportScreen.test.tsx` (23, new case pins `items[0].unitPrice.currency`, `subtotal.currency` and `total.currency` to the row currency on an IDR report), `ui/src/__tests__/zeroMoneyCurrencyLiteral.test.ts` (3). Neighbour sweep green: 571 across `SalesReportScreen` (53), `EodReportScreen`, `CustomersScreen`, `noMinorUnitsInUxCompliance` and the three above. `npx eslint` clean on all five files; `npm run typecheck` clean apart from a FOREIGN untracked `ui/src/__tests__/PaymentModalTenderParseCurrency.test.tsx` (TS6133 at :128/:132 — another lane's WIP, not touched); `python3.12 scripts/verify/verify-scoped-reads.py` clean for desktop.
+
+**Follow-ups.** The print wrapper is still a sales receipt: an inventory sheet prints `SUBTOTAL:`/`TOTAL:` of zero, which reconciles with its zero-priced lines but has no business being on a stock document — that needs a print shape that is not a receipt (the same seam `RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01` needs). `KasbonSettlementModal` still renders the print slip's `previousBalance`/`amountPaid` from the receivable row itself, so a mixed-currency repayment slip names each figure in its own code while the modal's summary is per-currency; not measured as a defect.

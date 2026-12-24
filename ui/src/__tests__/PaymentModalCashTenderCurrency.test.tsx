@@ -165,4 +165,20 @@ describe('cash tender in the charge currency', () => {
       expect(preview!.textContent).toMatch(/\$\s?10[.,]00/);
     });
   });
+
+  it('does not call a valid charge-currency tender unreadable', async () => {
+    // Base IDR (exponent 0) / charge USD (exponent 2): "5.00" parses as 500
+    // cents at USD but is REFUSED at IDR, which rejects fractional decimals.
+    // The flag that drives the message ("Check the amount…" vs "Insufficient")
+    // was computed at the base currency, so a perfectly readable dollar tender
+    // was reported as unreadable — and "insufficient" was never shown.
+    await openCash();
+    fireEvent.change(tenderInput(), { target: { value: '5.00' } });
+    await waitFor(() => {
+      const preview = document.querySelector('.payment-change-amount');
+      expect(preview, 'change preview must render').not.toBeNull();
+      expect(preview!.textContent).toContain('Insufficient amount');
+      expect(preview!.textContent).not.toContain('Check the amount');
+    });
+  });
 });

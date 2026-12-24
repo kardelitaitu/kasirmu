@@ -12330,3 +12330,31 @@ the timeout-shaped flakes the config describes.
 
 **Kept from Round 208.** The green-at-17:49 baseline and the fact that the five money fixes did not
 produce it both still hold. Number 209–210 are the file's own campaign entries, so this one takes 211.
+
+## 2026-12-24 — job: the zero that named a currency of its own
+
+**Problem:** Two money figures that had nothing to read invented a currency code instead of asking the store. `KasbonSettlementModal`'s empty "Total Owed" pill hardcoded `'IDR'`, so a USD store's customer with no receivables read `Total Owed: Rp 0` under rows priced in dollars. `InventoryReportScreen`'s print wrapper hardcoded `'USD'` for the zero placeholders it feeds a sales-receipt print, so an IDR store's stock sheet printed a dollar footer — the HAL formatter takes `SUBTOTAL:`/`TOTAL:` straight from those values (`crates/kasirmu-hal/src/drivers/receipt.rs:773-783`).
+
+**Solution:** Empty and placeholder money now names a real currency. The kasbon pill reads the store's code through `useOptionalCurrency()` (the `IssueGiftCardModal` pattern); the inventory print derives `sheetCurrency` from its own rows (`items[0]?.currency`) and falls back to the store, and each item's placeholder is stamped with that item's own code. Because both defects share one shape — a literal code on a zero — the round also lands a walker, `ui/src/__tests__/zeroMoneyCurrencyLiteral.test.ts`, that fails any production `minor_units: 0, currency: '<CODE>'` money literal; it listed exactly the two files before the fix and covers two synthetic positives plus the corrected shapes as negatives.
+
+**Commits:** `014df0069` fix(customers), `e15812551` fix(reports), `fb3225b94` test(ui) detector, plus this records commit. Nothing pushed.
+
+**Test counts:** `KasbonSettlementModal` 9, `InventoryReportScreen` 23, `zeroMoneyCurrencyLiteral` 3 → 571 across the six-suite neighbour sweep (SalesReportScreen 53, EodReportScreen, CustomersScreen, noMinorUnitsInUxCompliance). eslint exit 0 on all five touched files; `verify-scoped-reads.py` clean for desktop (19 sites); typecheck clean except a foreign untracked `PaymentModalTenderParseCurrency.test.tsx` (TS6133, another lane).
+
+**Remaining risks / follow-ups:** The inventory print is still a sales-receipt wrapper, so its `SUBTOTAL:`/`TOTAL:` zero lines stay on the paper (arithmetically consistent, semantically wrong) until a non-receipt print shape exists. The kasbon settlement SLIP prints the receivable row's own currencies while the modal summary is per-currency — consistent, but worth a look if a mixed-currency repayment ever prints. Red evidence kept: `expected '$ 0,00' to be 'Rp 0'` (well: `Expected: "$ 0,00" / Received: "Rp 0"`) and `expected 'USD' to be 'IDR'`.
+
+## Round 197 — the unreadable-amount verdict was taken in the wrong currency (2026-12-24)
+
+**Found.** After the tender field learned to parse at the charge currency (Round 192/234), the flag that
+says "the parser REFUSED this" still asked the BASE currency. In a USD store charging rupiah, `"5.000"`
+is a readable IDR 5,000 — the charge parser accepts it and it is merely insufficient — but the USD
+exponent-2 parser calls it over-precision, so the cashier was told to fix their separators and never saw
+"Insufficient amount".
+
+**Evidence.** A reverse-pairing harness (base USD / charge IDR) went red first with the literal
+`Check the amount — use the store's usual u…` where `Insufficient amount` belonged. The forward pairing
+was checked too and is correct, which is why the defect needed a new fixture rather than a new assertion.
+
+**Lesson.** The parser and the verdict about the parser must share one currency argument; when one moves,
+grep for the other.
+

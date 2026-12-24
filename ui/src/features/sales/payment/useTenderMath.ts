@@ -136,8 +136,12 @@ export function useTenderMath({
    * cashier to retype a larger number into a field that will reject it again.
    */
   const tenderedUnparseable = useMemo(
-    () => isUnparseable(tendered, total.currency),
-    [tendered, total.currency],
+    // MONEY-28: the verdict must use the currency the field is actually parsed in
+    // — `tenderedMinorInCartCurrency` below parses at `cartCurrency`. At the base
+    // currency a USD store charging in IDR called "5.000" (a readable 5,000 IDR)
+    // unreadable, because the USD exponent-2 parser sees over-precision in it.
+    () => isUnparseable(tendered, cartCurrency),
+    [tendered, cartCurrency],
   );
 
   // PROMO-3: the charge total when promotions are selected — the engine
