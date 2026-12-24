@@ -1068,3 +1068,33 @@ fn right_line_exact_fit_holds_for_a_narrow_page() {
     let line = right_line("DUE:", "Rp 1.234.567", 16);
     assert_eq!(cell_width(&line), 16, "{line:?} overflowed a 16-cell page");
 }
+
+#[test]
+fn receipt_neutralises_control_bytes_in_user_text() {
+    // A catalogue name is caller data. ESC/POS commands are built from control
+    // bytes, so a name carrying `GS V 0` (cut) or a newline must not reach the
+    // buffer verbatim — RECEIPT-USER-TEXT-INJECTS-ESC-POS-01.
+    let mut receipt = sample_receipt();
+    receipt.items[0].name = "Tea\x1d\x56\x00\nLatte".to_string();
+    let bytes = format_sales_receipt(&receipt, &default_config());
+
+    let cut_commands = bytes.windows(2).filter(|w| **w == [0x1d, 0x56]).count();
+    assert_eq!(
+        cut_commands,
+        1,
+        "the receipt should contain exactly its own cut command; the name injected \
+         {extra}",
+        extra = cut_commands - 1
+    );
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        text.contains("TeaVLatte"),
+        "the name's visible characters should survive sanitisation: {text}"
+    );
+    // The stream legitimately carries ESC/POS commands (0x1B, the real cut), so the
+    // check above is scoped to the name's own sequence rather than "no controls".
+    assert!(
+        text.contains("TeaVLatte"),
+        "the visible characters of the name survive"
+    );
+}

@@ -444,6 +444,24 @@ struct ReceiptBuilder {
     width: usize,
 }
 
+/// Write user-supplied text, dropping control characters.
+///
+/// Every ESC/POS command this module emits starts with `0x1B` or `0x1D`, and those
+/// bytes are legal inside a UTF-8 string a caller hands in — a product named
+/// `Tea\x1d\x56\x00` used to be copied verbatim (`RECEIPT-USER-TEXT-INJECTS-
+/// ESC/POS-01`), i.e. a name in the catalogue could cut the paper, open the
+/// cash drawer or switch the alignment mid-receipt. Commands reach the buffer
+/// through their own `extend_from_slice` calls, never through here, so filtering
+/// control characters cannot break formatting.
+fn write_text(buf: &mut Vec<u8>, s: &str) {
+    for c in s.chars() {
+        if !c.is_control() {
+            let mut tmp = [0u8; 4];
+            buf.extend_from_slice(c.encode_utf8(&mut tmp).as_bytes());
+        }
+    }
+}
+
 impl ReceiptBuilder {
     fn new(width: usize) -> Self {
         Self {
@@ -463,13 +481,13 @@ impl ReceiptBuilder {
     }
 
     fn text(&mut self, s: &str) {
-        self.buf.extend_from_slice(s.as_bytes());
+        write_text(&mut self.buf, s);
         self.buf.extend_from_slice(escpos::LF);
     }
 
     fn center(&mut self, s: &str) {
         self.buf.extend_from_slice(escpos::ALIGN_CENTER);
-        self.buf.extend_from_slice(s.as_bytes());
+        write_text(&mut self.buf, s);
         self.buf.extend_from_slice(escpos::LF);
         self.left();
     }
