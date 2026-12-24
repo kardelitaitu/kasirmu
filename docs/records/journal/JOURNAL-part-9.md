@@ -10522,3 +10522,19 @@ Three clippy round-trips this round, all cosmetic and all mine: a `match` that s
 `empty line after doc comment` that rustdoc denies under `-D warnings`. The pattern from the
 day's other lanes holds in this direction too: the lint is one edit away, and nothing local
 names it until the matrix reaches the lint step.
+
+### 2026-12-24 — round 155: my own doc comment was the defect
+
+Round 153's helper doc said the `UTC`/`GMT` prefix matches "any letter case"; the code stripped
+the four literals `UTC`/`GMT`/`utc`/`gmt`, so `Utc+7` fell through to the UTC warn path and dated
+the receipt a day early. One round old, caught by re-reading my own comment against my own code —
+the same "claim vs code" seam this session has been hunting in other lanes, this time in mine.
+
+Fixed by comparing the three-byte head case-insensitively (`eq_ignore_ascii_case`, `get(..3)` so a
+multi-byte prefix cannot panic the slice). Pin
+`resolve_receipt_date_prefixed_offset_prefix_is_case_insensitive` reddens on the literal form with
+`left "260918"`; receipt rules 43 passed, `clippy -p kasirmu-core --all-targets -- -D warnings` 0.
+
+Worth stating plainly: the round-153 commit shipped a comment that promised more than the code did,
+and no gate catches that — rustdoc checks links and code blocks, not prose claims. The only thing
+that caught it was reading the comment again next to the implementation.
