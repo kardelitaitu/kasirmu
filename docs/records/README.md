@@ -80,6 +80,11 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 71 | core | [ADR-71: The merchant's location is the install's primary, and the shell's placeholder defers to it](../decisions/2026-12-14-adr71-merchant-location-is-primary.md) | ACCEPTED — provisioning demotes the untouched install placeholder and promotes the location it creates |
 | 72 | ui | [ADR-72: A licence verdict names where to act, and the shell opens it in the browser](../decisions/2026-12-15-adr72-licence-verdict-opens-the-dashboard.md) | ACCEPTED — the inactive-licence badge, the workspace notice and the Settings empty state all hand off to the merchant web dashboard |
 | 73 | money | [ADR-73: A split sale's sales.payment_method is a marker, and each split carries the rail](../decisions/2026-12-24-adr73-split-sale-payment-method.md) | PROPOSED — awaiting the owner's ruling; nothing implemented under freeze |
+| 74 | receipts | [ADR-74: A reprinted receipt prints the tenders it recorded, or says it cannot](../decisions/2026-12-24-adr74-reprint-prints-the-tenders-it-recorded.md) | PROPOSED — awaiting the owner's ruling; the interim is paper-only, no schema |
+| 75 | api | [ADR-75: A legacy token's full access is a loopback fact, not a cloud one](../decisions/2026-12-24-adr75-legacy-token-full-access-is-loopback.md) | PROPOSED — awaiting the owner's ruling; enforcement is post-freeze |
+| 76 | loyalty | [ADR-76: A loyalty point is a store-currency minor unit, and a redemption names its rate](../decisions/2026-12-24-adr76-a-loyalty-point-is-store-currency.md) | PROPOSED — awaiting the owner's ruling; needs a migration, so post-freeze |
+| 77 | reports | [ADR-77: A total names one currency — aggregates group, they never add across currencies](../decisions/2026-12-24-adr77-a-total-names-one-currency.md) | PROPOSED — awaiting the owner's ruling; DTO changes are post-freeze |
+| 78 | sync | [ADR-78: A merged stock delta is deduped by its payload, not by its winner id](../decisions/2026-12-24-adr78-stock-delta-effect-keys.md) | PROPOSED — recommendation for owner; nothing implemented under freeze |
 
 ### Research Notes
 

@@ -12816,3 +12816,30 @@ tests only the tag, never the sender; `terminal_id` is still self-declared; the 
 accepts plain peers without a PSK. So the entry stays OPEN with a corrected mechanism cite rather than
 being closed by drift. The legacy cleartext hello (`peer.rs` around `:218-235`) and the cleartext PSK
 (`:32`) were re-read and remain as recorded.
+
+## Round 229 — ADR-78 proposes the receiving-side ledger for merged stock deltas (2026-12-24)
+
+The register's `SYNC-DELTA-NO-EFFECT-KEY-01` records both the defect and the refuted fix (a deterministic
+merge id breaks `crdt_merge_mints_a_fresh_winner_id_each_call`). What it lacked was the design that
+replaces the refuted one; `docs/decisions/2026-12-24-adr78-stock-delta-effect-keys.md` now carries it as
+**PROPOSED**:
+
+- **A (recommended)** — a *payload-hash effect key*: `stock-merge:<sku>:<sha256(canonical merged deltas)>`.
+  Redelivery dedupes by effect, not by id; genuine re-merges (a different union) get a new key; the winner
+  id stays fresh, so the pin is untouched. Receiving-side only — no wire, no schema.
+- **C (follow-up)** — per-origin sequence watermarks defeat redelivery of any old delta, but change the
+  wire contract on both shells.
+- **B (post-freeze)** — a mutation-id ledger is correct and general, and is exactly what the freeze
+  forbids.
+
+Verification named in the ADR: a merged delta delivered twice under different ids must leave the net
+unchanged on the second apply; disabling the payload key doubles it (`left: 2×, right: 1×`).
+
+**Checked while drafting:** the anchors hold — `remote_effect_key` None for `stock.adjusted`
+(`appliers.rs:592`), relative apply (`queue.rs:431`), fresh merge id (`conflict.rs:291`), the pin
+(`conflict_proptests.rs:355-361`).
+
+**Also verified this round:** `SYNC-APPLY-IGNORES-ITEM-TENANT-01` is accurate as recorded — the PG/HTTP
+pull paths quarantine foreign-tenant items and the applier itself still has no tenant check
+(`queue.rs:300`, `pg_transport.rs:874`, `products_stock_query.rs:48,393` with `ON CONFLICT (tenant_id, sku)
+DO NOTHING` omitting `tenant_id`); `SYNC-DELTA-NO-EFFECT-KEY-01`'s refutation section is accurate.
