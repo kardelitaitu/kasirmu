@@ -12630,6 +12630,35 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — the preview did not know a plugin was discounting
+
+- **`PREVIEW-SKIPS-PLUGIN-DISCOUNT-01` — FIXED.** `complete_sale_scoped`
+  resolves the plugin's cart discount — legacy `apply_discount` hook, then the
+  `oz.apply_discount` queue — and applies it to the cart with
+  `cart.set_discount(...)` **before** `Sale::from_cart_with_user`
+  (`crates/kasirmu-bridge/src/pos/checkout.rs:753-845`).
+  `preview_promoted_total_scoped` called no plugin at all, so the payable it
+  showed was the undiscounted one, and the checkout then charged a different
+  number than the operator confirmed. The `preview_promoted_total_from_lines_scoped`
+  twin had the same gap.
+  **Reproduced:** `preview_charges_the_plugin_discount_the_checkout_will_apply`
+  loads a plugin that queues `oz.apply_discount("cart", 20)` on a 1000 cart —
+  the preview returned **1000** pre-fix and **800** post-fix, which is what the
+  checkout settles.
+  **Shape of the fix:** the decision moved into one `resolve_plugin_discount`
+  that both doors call (the legacy hook result plus the queue: >1 entry,
+  out-of-range percent, non-`cart` target and hook-plus-queue all still refuse).
+  The preview reads the queue through a new non-destructive
+  `pending_discounts_snapshot` — draining it from a read-only preview would make
+  the checkout apply nothing — and `preview_does_not_consume_the_plugin_discount`
+  pins that (preview, then complete: the sale still settles at 800).
+  A plugin discount also moves `base_total_minor`, because the discount lands on
+  the cart before tax, exactly as on the checkout path.
+  **Not covered, registered separately:** the preview does not run
+  `validate_order` or `fire_sale_before_complete`, so an order the checkout would
+  REFUSE on validation still previews. That is a refusal-parity gap, not a wrong
+  number.
+
 ## 2026-12-24 — a preview that promised what the import would refuse
 
 - **`IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01` — FIXED.** `import_data` ran
@@ -12913,6 +12942,23 @@ are registered OPEN with their lines.
   leaves no `.pre-restore.db`; live destination leaves `a.db.pre-restore.db` and
   prints its path. CLI lib 261 passed; clippy clean on `kasirmu-cli`.
 
+## 2026-12-24 — a terminal's own LAN lease echo read as a foreign conflict (CLOSED)
+
+- **`TAB-LEASE-OWN-ECHO-CONFLICT-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 8; fixed in
+  `066fd5b38`, test `c1f176517`). With the LAN wire live (round 7), the desktop bridge answers a
+  claim with a `TableLockAcquired` whose `terminal_id` is the registered terminal row id
+  (`store.get_terminal_by_device_id(hostname)`, `apps/desktop-tauri/src/state.rs:398-410`) or the
+  `"local-terminal"` fallback, while the hook compares against the raw hostname from
+  `useWorkspace().terminalId` (`ui/src/contexts/WorkspaceContext.tsx:441,684`, device id from
+  `crates/kasirmu-bridge/src/health.rs:76-84`). So a terminal's own announced lock came back as a
+  conflict banner on the terminal that claimed it — the exact failure the multi-terminal lease was
+  meant to prevent. **Fix:** `useTabLeases` now keeps a module-level set of the lease keys this
+  window has claimed (`ownHeldKeys`, added in `claimLease`, removed in `releaseLease` and on
+  `tables:lock-released`, reset by `resetMemoryLeasesForTest`), and `getConflict` returns null for
+  those keys before comparing terminal ids. A foreign takeover after release still conflicts.
+  **Tests:** `ui/src/__tests__/hooks/useTabLeases.test.tsx` (8 cases; two new: own echo does not
+  conflict while another terminal's claim on a different tab does; release clears the ownership
+  latch so a later foreign claim conflicts).
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 
 - **`TAB-LEASE-CROSS-TERMINAL-DEAD-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 7; fixed in

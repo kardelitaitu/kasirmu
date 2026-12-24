@@ -9177,3 +9177,33 @@ refused. Registration ratchets moved 509→511 and 436→438.
 Tests: 6 hook cases (`ui/src/__tests__/hooks/useTabLeases.test.tsx`) and 3 Rust
 command cases (`apps/desktop-tauri/src/commands/tables_tests.rs`). The e2e specs
 still use the DOM event — no e2e over a real LAN wire yet.
+
+## 2026-12-24 — the preview did not know a plugin was discounting
+
+The checkout resolves the plugin's cart discount and folds it into the cart
+before pricing the sale; the preview never called a plugin. On a 1000 cart with
+a plugin queueing 20%, the preview said 1000 and the checkout settled 800.
+
+The decision now lives in one `resolve_plugin_discount` both doors call, and the
+preview peeks the queue instead of draining it — draining from a read-only door
+would have made the checkout apply nothing. The second test pins exactly that:
+preview, then complete, and the sale still settles at 800.
+
+What the preview still does not do is fire `validate_order`, so an order the
+checkout would refuse can still preview; that is a refusal gap, not a total, and
+it is recorded as such.
+
+## 2026-12-24 — a terminal's own lease echo looked like a foreign conflict
+
+Once the LAN lease wire went live (round 7), the desktop bridge answered a
+claim with a `TableLockAcquired` whose `terminal_id` is the registered terminal
+row id, or the `local-terminal` fallback — but the hook compared it against
+`useWorkspace().terminalId`, which is the raw hostname. So the claiming
+terminal saw its own lock returned as a conflict banner.
+
+`useTabLeases` now tracks the lease keys this window claimed (`ownHeldKeys`,
+added on claim, cleared on release and on `tables:lock-released`, reset by
+`resetMemoryLeasesForTest`); `getConflict` ignores those keys before the
+terminal-id comparison. A foreign takeover after release still conflicts.
+
+Tests: 8 hook cases (two new for the echo and the release latch).
