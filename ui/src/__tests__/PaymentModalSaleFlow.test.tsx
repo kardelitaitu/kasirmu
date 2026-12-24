@@ -1373,21 +1373,17 @@ describe('PaymentModal — sale flow', () => {
     await waitFor(() => expect(onComplete).toHaveBeenCalled(), { timeout: 5000 });
   });
 
-  it('warns on the GATEWAY path too when a loyalty redemption fails (the second copy of the same catch)', async () => {
-    // `settleGatewaySale` (PaymentModal.tsx:940) is the SHARED QRIS tail — manual QRIS and
-    // Auto gateway settlement both run through it — and it carried its own copy of the
-    // loyalty-redemption try/catch at :1061-1076, with an EMPTY body (`// non-blocking`).
-    //
-    // The identical block on the direct-checkout path had already been fixed (:1621-1632)
-    // with a comment spelling out the stakes: the customer's total was reduced by
-    // `loyaltyDiscount`, so a failed redemption gives away the discount while the points
-    // stay in the account — a money leak the cashier has to settle by hand. The gateway
-    // copy was never updated, so a QRIS sale leaked exactly the same amount and said
-    // nothing.
-    //
-    // This is the SAME defect on the SAME screen, found by reading the two catches side by
-    // side rather than by a behaviour report: the direct path's own test above would pass
-    // while the QRIS path leaked.
+  it('refuses the QRIS route for a points redemption instead of presenting a QR it cannot settle', async () => {
+    // HISTORY, because this case used to assert the opposite. It drove points + manual
+    // QRIS all the way through `settleGatewaySale` to pin the loyalty-redemption WARNING
+    // on the gateway tail (the second copy of the catch, fixed after the direct path's).
+    // Since LOYALTY-TENDER-NOT-IN-SALE-01 that journey is UNREACHABLE BY DESIGN: the
+    // gateway split is built from the DISCOUNTED payable while the sale records the full
+    // total, so `validate_payment_splits_cover_total`
+    // (crates/kasirmu-core/src/db/sales.rs:365-370) refuses the settlement -- after the
+    // customer may already have paid at the gateway. The modal now refuses the
+    // combination BEFORE a QR is shown, which is what this case pins. The tail's warning
+    // remains in the code as defence for the day the sale contract carries points.
     invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
       if (cmd === 'get_enabled_features') {
         return Promise.resolve({ features: ['loyalty-program'] });
@@ -1404,9 +1400,8 @@ describe('PaymentModal — sale flow', () => {
       if (cmd === 'get_points_value' || cmd === 'get_points_value_scoped') {
         return Promise.resolve(50);
       }
-      // The gateway settlement itself succeeds; only the points write fails.
       if (cmd === 'redeem_loyalty_points_scoped') {
-        return Promise.reject(new Error('loyalty service unavailable'));
+        return Promise.resolve({ transaction: { id: 't1' }, discount_minor: 50 });
       }
       return defaultInvokeImpl(cmd) as Promise<unknown>;
     });
@@ -1424,42 +1419,22 @@ describe('PaymentModal — sale flow', () => {
       />,
     );
 
-    const redeemBtn = await screen.findByRole('button', { name: /Use Points/i });
-    await userEvent.click(redeemBtn);
+    await userEvent.click(await screen.findByRole('button', { name: /Use Points/i }));
     const pointsInput = document.querySelector('.payment-loyalty-input') as HTMLInputElement;
+    await userEvent.clear(pointsInput);
     await userEvent.type(pointsInput, '100');
+    await waitFor(() => expect(pointsInput.value).toBe('100'));
 
-    // Drive the manual-QRIS tender exactly as the gateway-path tests at :681-688 do: the
-    // method radio, then the QRIS pay button (which opens the dialog), then the dialog's
-    // confirm. `settleGatewaySale` runs from `handleQrConfirmed` (payment/useGatewayQr.ts:104),
-    // so skipping the confirm leaves the tail — and this defect — entirely unexercised.
     await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    expect(await screen.findByTestId('points-tender-blocked')).toBeInTheDocument();
     await userEvent.click(
       await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }),
     );
-    await userEvent.click(
-      await screen.findByRole('button', { name: /qris-poll-double-confirm/i }),
-    );
 
-    // Proof the redemption was actually ATTEMPTED: without this the test could pass or
-       // fail on a redemption that never ran (e.g. loyaltyDiscount still 0n), which is the
-       // failure mode the neighbouring test's own comment warns about at :1168-1171.
-    const redeemAttempted = invokeMock.mock.calls.some(
-      (c) => c[0] === 'redeem_loyalty_points_scoped',
-    );
-    expect(redeemAttempted, 'the gateway tail never attempted the redemption').toBe(true);
-
-    // The toast, not the modal: `settleGatewaySale` sets `done` right after, so the
-       // modal swaps to the done state and unmounts its own body. Searching the whole
-       // document rather than a modal-scoped container is what makes this assertion
-       // survive that transition.
-    await waitFor(() => {
-      const shown = Array.from(document.querySelectorAll('.toast, [role="alert"]'))
-        .map((n) => n.textContent ?? '')
-        .join(' | ');
-      expect(shown, 'the gateway tail reported nothing about the failed redemption')
-        .toMatch(/loyalty points were NOT deducted/i);
-    }, { timeout: 6000 });
+    // No QR was presented: the double-confirm control only exists inside the dialog.
+    expect(screen.queryByRole('button', { name: /qris-poll-double-confirm/i })).toBeNull();
+    const settled = invokeMock.mock.calls.find((c) => c[0] === 'complete_sale_scoped');
+    expect(settled, 'a QRIS settlement the core must refuse was attempted anyway').toBeUndefined();
   });
 
   it('shows change due in done state for cash', async () => {
@@ -3411,3 +3386,120 @@ describe('PaymentModal — an open bill keeps the service charge and tip', () =>
     expect(cart['includedTaxMinor'], 'the tax inside the parked total was not recorded').toBe(180);
   });
 });
+
+// ── LOYALTY-TENDER-NOT-IN-SALE-01 (round 117) ──────────────────────────
+// A points redemption only shrinks the amount the modal ASKS FOR; the
+// checkout contract has no field for it (`ui/src/api/sales.ts:216-250`), so the
+// bridge records ONE tender for the FULL sale total
+// (`crates/kasirmu-bridge/src/pos/checkout.rs:683-700`) while a split or gateway
+// payload is built from the DISCOUNTED payable. It therefore sums short and
+// `validate_payment_splits_cover_total`
+// (`crates/kasirmu-core/src/db/sales.rs:365-370`) refuses it. On the card path the
+// terminal has already been charged by then, so the refusal costs a real charge
+// with no sale. These cases pin the fail-fast guard: the combination is refused
+// BEFORE anything moves. The root repair is filed OPEN on the register.
+describe('PaymentModal — a points redemption cannot ride on a split or gateway tender', () => {
+  /** 100 points worth 50 minor - a $0.50 discount on the $7.00 fixture total. */
+  const withPoints = (extra: Record<string, unknown> = {}) => {
+    const original = (invokeMock.getMockImplementation() ??
+      (() => Promise.resolve({}))) as (c: string, a?: unknown) => Promise<unknown>;
+    invokeMock.mockImplementation((c: string, a?: unknown) => {
+      if (c === 'get_primary_location_scoped') return Promise.resolve({ id: 'loc-1' });
+      // A rail row makes the Card tab and its on-terminal button render.
+      if (c === 'get_local_payment_methods_scoped') {
+        return Promise.resolve([
+          { rail_code: 'card', label: 'Card', is_enabled: true, scope: 'location', parameters: '{}' },
+          { rail_code: 'edc', label: 'EDC', is_enabled: true, scope: 'location', parameters: '{}' },
+        ]);
+      }
+      if (c === 'get_enabled_features') return Promise.resolve({ features: ['loyalty-program'] });
+      if (c === 'get_loyalty_account_scoped') {
+        return Promise.resolve({
+          account: { id: 'la-1', customer_id: 'cust-1', points: 500, lifetime_points: 500, tier_id: null, updated_at: '', created_at: '' },
+          tier: null, recent_transactions: [], next_tier: null, points_to_next_tier: 0,
+        });
+      }
+      if (c === 'get_points_value' || c === 'get_points_value_scoped') return Promise.resolve(50);
+      if (c === 'redeem_loyalty_points_scoped') return Promise.resolve({ transaction: { id: 't1' }, discount_minor: 50 });
+      // A READY terminal: without this the card path stops at preflight and the
+      // charge never happens, which would make case 2 pass for the wrong reason.
+      if (c === 'edc_terminal_status_scoped') return Promise.resolve({ status: 'ready', message: '' });
+      if (c === 'edc_sale') return Promise.resolve({ success: false, message: 'declined', transactionId: null });
+      if (c in extra) return Promise.resolve(extra[c]);
+      return original(c, a);
+    });
+    return () => invokeMock.mockImplementation(original);
+  };
+
+  const mount = (onComplete = vi.fn()) =>
+    renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        selectedCustomer={{ id: 'cust-1', name: 'Ada', phone: null, email: null, notes: '', created_at: '', updated_at: '' }}
+        onComplete={onComplete}
+        onClose={vi.fn()}
+      />,
+    );
+
+  const redeemFifty = async () => {
+    await userEvent.click(await screen.findByRole('button', { name: /Use Points/i }));
+    const pointsInput = document.querySelector('.payment-loyalty-input') as HTMLInputElement;
+    // The field is seeded with the account's whole balance, so type() alone would
+    // append to it ('500100'). Clear first, then enter 100 points.
+    await userEvent.clear(pointsInput);
+    await userEvent.type(pointsInput, '100');
+    await waitFor(() => expect(pointsInput.value).toBe('100'));
+  };
+
+  it('keeps Complete off for a split tender that would sum short of the sale', async () => {
+    const restore = withPoints();
+    try {
+      const view = await mount();
+      await redeemFifty();
+      await userEvent.click(screen.getByLabelText(/split payment across methods/i));
+      const amountInputs = () =>
+        Array.from(document.querySelectorAll<HTMLInputElement>('.payment-split-amount-input'));
+      await waitFor(() => expect(amountInputs().length).toBeGreaterThanOrEqual(2));
+      // 6.50 is the DISCOUNTED due - exactly what the split row validation wants,
+      // and exactly what the core refuses, because the sale records 7.00.
+      await userEvent.type(amountInputs()[0]!, '3');
+      await userEvent.type(amountInputs()[1]!, '3.50');
+      expect(
+        await screen.findByTestId('points-tender-blocked'),
+        'the cashier was offered a checkout the core must refuse',
+      ).toBeInTheDocument();
+      expect(screen.getByTestId('settle-button')).toBeDisabled();
+      const complete = invokeMock.mock.calls.find((c) => c[0] === 'complete_sale_scoped');
+      expect(complete, 'a refused combination must never reach the checkout').toBeUndefined();
+      view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  it('never charges the card terminal for a sale the checkout would refuse', async () => {
+    const restore = withPoints();
+    try {
+      const view = await mount();
+      await redeemFifty();
+      // Card tab -> the read card rail row is what renders it.
+      await userEvent.click(screen.getByRole('radio', { name: /^card$/i }));
+      const charge = await screen.findByRole('button', { name: /pay on card terminal/i });
+      expect(await screen.findByTestId('points-tender-blocked')).toBeInTheDocument();
+      await userEvent.click(charge);
+      const edcCall = invokeMock.mock.calls.find((c) => c[0] === 'edc_sale');
+      expect(
+        edcCall,
+        'the terminal was charged for a checkout that cannot record the points discount',
+      ).toBeUndefined();
+      view.unmount();
+    } finally {
+      restore();
+    }
+  });
+});
+

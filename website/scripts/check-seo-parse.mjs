@@ -7,7 +7,7 @@
  */
 
 import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
+import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
 
 // ── Head parsing ────────────────────────────────────────────────────────────
 export const attr = (tag, name) => tag.match(new RegExp(`${name}="([^"]*)"`))?.[1];
@@ -171,5 +171,5 @@ function selfTest() {
   return failed === 0;
 }
 
-const invokedDirectly = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+const invokedDirectly = invokedAsMain(process.argv[1], import.meta.url);
 if (invokedDirectly && process.argv.includes('--self-test')) process.exitCode = selfTest() ? 0 : 1;

@@ -199,6 +199,9 @@ payment-customer-remove-aria = Remove customer
 payment-loyalty-use-points = Use Points
 payment-loyalty-points-label = Points
 payment-loyalty-discount-label = Discount: -{ $amount }
+# LOYALTY-TENDER-NOT-IN-SALE-01: a redemption cannot ride on a split or gateway
+# tender yet - the checkout records the full total, so the split sums short.
+payment-points-cash-only = Loyalty points can only be used with a cash tender for now. Choose cash, or remove the points.
 payment-customer-search-heading = Select Customer
 payment-customer-search-empty = No customers found
 payment-complete = Complete

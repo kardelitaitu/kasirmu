@@ -245,3 +245,46 @@ fn push_client_is_bounded_by_a_timeout() {
         "the bare Client::new() in the constructor is the COR-31 defect; it must not come back",
     );
 }
+
+/// The cloud's missing set is pushed first, queue order preserved within
+/// each group, and nothing is dropped or duplicated.
+#[test]
+fn missing_hashes_are_reordered_first_without_loss() {
+    let pending: Vec<(String, i64, i32)> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|h| (h.to_string(), 10, 0))
+        .collect();
+    let missing: std::collections::HashSet<String> =
+        ["c".to_string(), "a".to_string()].into_iter().collect();
+    let ordered = reorder_missing_first(&pending, Some(&missing));
+    let hashes: Vec<&str> = ordered.iter().map(|(h, _, _)| h.as_str()).collect();
+    assert_eq!(hashes, ["a", "c", "b", "d"]);
+    // No missing set (fetch failed) keeps queue order.
+    let ordered = reorder_missing_first(&pending, None);
+    let hashes: Vec<&str> = ordered.iter().map(|(h, _, _)| h.as_str()).collect();
+    assert_eq!(hashes, ["a", "b", "c", "d"]);
+}
+
+/// A garbled batch response must fail closed: only an explicit
+/// stored/duplicate for that exact hash counts as success; a missing
+/// hash, unknown status, or absent entry retries.
+#[test]
+fn batch_outcomes_fail_closed_on_garbled_response() {
+    let json: serde_json::Value = serde_json::json!({
+        "results": [
+            {"hash": "h1", "status": "stored"},
+            {"hash": "h2", "status": "duplicate"},
+            {"hash": "h3", "status": "rejected"},
+            {"hash": "h4", "status": "mystery"},
+            {"status": "stored"},
+            {"hash": "h6"}
+        ]
+    });
+    let outcomes = parse_batch_outcomes(&json);
+    assert!(outcome_is_success(&outcomes, "h1"));
+    assert!(outcome_is_success(&outcomes, "h2"));
+    assert!(!outcome_is_success(&outcomes, "h3"));
+    assert!(!outcome_is_success(&outcomes, "h4"));
+    assert!(!outcome_is_success(&outcomes, "h6"));
+    assert!(!outcome_is_success(&outcomes, "absent"));
+}

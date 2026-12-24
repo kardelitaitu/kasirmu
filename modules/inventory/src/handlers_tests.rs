@@ -697,9 +697,11 @@ fn handler_refuses_a_sale_beyond_available_stock() {
     assert!(r.is_err(), "overselling must refuse, got: {r:?}");
     let conn = db.lock().unwrap();
     let qty: i64 = conn
-        .query_row("SELECT qty FROM inventory WHERE product_id = 'p1'", [], |x| {
-            x.get(0)
-        })
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = 'p1'",
+            [],
+            |x| x.get(0),
+        )
         .unwrap();
     assert_eq!(qty, 10, "a refused sale must not move stock");
 }
@@ -749,9 +751,11 @@ fn handler_deducts_despite_an_unmapped_product_type() {
         .expect("unmapped type deducts anyway");
     let conn = db.lock().unwrap();
     let qty: i64 = conn
-        .query_row("SELECT qty FROM inventory WHERE product_id = 'p1'", [], |x| {
-            x.get(0)
-        })
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = 'p1'",
+            [],
+            |x| x.get(0),
+        )
         .unwrap();
     assert_eq!(qty, 7);
 }

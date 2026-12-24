@@ -751,6 +751,8 @@ payment-customer-remove-aria = Hapus pelanggan
 payment-loyalty-use-points = Gunakan Poin
 payment-loyalty-points-label = Poin
 payment-loyalty-discount-label = Diskon: -{ $amount }
+# LOYALTY-TENDER-NOT-IN-SALE-01: poin hanya bisa dipakai bersama pembayaran tunai.
+payment-points-cash-only = Poin loyalti baru bisa dipakai dengan pembayaran tunai. Pilih tunai, atau hapus poinnya.
 payment-customer-search-heading = Pilih Pelanggan
 payment-customer-search-empty = Tidak ada pelanggan
 payment-complete = Selesaikan

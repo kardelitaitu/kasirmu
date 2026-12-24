@@ -30,6 +30,7 @@ import { animDuration } from '@/utils/animation';
 import StockShortfallDialog from '@/features/sales/StockShortfallDialog';
 import ReceiptPreview from '@/features/sales/ReceiptPreview';
 import type { PrintSalesReceiptArgs } from '@/api/sales';
+import { pointsTenderBlock } from './payment/pointsTenderPolicy';
 import { useAutoQr } from './payment/useAutoQr';
 import { useGatewayQr } from './payment/useGatewayQr';
 import { useEdcTenderPhase } from './payment/useEdcTenderPhase';
@@ -1449,6 +1450,22 @@ retryCurrencyLoad,
     splitWays(ways, literals);
   }, [effectiveTotalInCartCurrency, cartCurrency, splitWays]);
 
+  // LOYALTY-TENDER-NOT-IN-SALE-01: a points discount never reaches the sale.
+  // The checkout records ONE tender for the full sale total, while the split or
+  // gateway payload is built from the DISCOUNTED payable - so it sums short and
+  // `validate_payment_splits_cover_total` refuses it. On the card path the
+  // terminal has already been charged by then, with no void. Refuse the
+  // combination here, before anything moves; the root repair is filed OPEN on
+  // the register (docs/records/findings/audit-open-findings.md).
+  const pointsBlock = useMemo(
+    () => pointsTenderBlock(loyaltyDiscount, splitMode, method),
+    [loyaltyDiscount, splitMode, method],
+  );
+
+  const refusePointsTender = useCallback(() => {
+    addToast({ message: requiredLocalized(l10nRef.current, 'payment-points-cash-only'), type: 'warning' });
+  }, [addToast]);
+
   const canComplete = useMemo(() => {
     // CUR-02: settling in a charge currency records `tender_rate_millionths`
     // against the sale. With the rate read failed we do not know that number,
@@ -1462,6 +1479,9 @@ retryCurrencyLoad,
     // MONEY-25: no rate at all is the same refusal as a failed read — the numbers
     // below are the base integers wearing the charge currency's label.
     if (chargeRateMissing) return false;
+    // LOYALTY-TENDER-NOT-IN-SALE-01: see the pointsBlock memo above - the
+    // payload this settle would send cannot be recorded, so Complete stays off.
+    if (pointsBlock) return false;
     if (splitMode) return splitComplete;
     if (method === 'other' && !otherLabel.trim()) return false;
     if (method === 'open_bill') {
@@ -1525,7 +1545,7 @@ retryCurrencyLoad,
     // bill on a table number. THIRD occurrence of this exact trap in this area
     // (see PosScreen's release guard and PaymentModal's claim guard), which is why
     // the class sweep asserts the rule positively rather than trusting each site.
-  }, [rateUnknown, chargeRateMissing, splitMode, splitComplete, method, otherLabel, sufficient, customerName, tableNumber, orderType, qrReference, creditOffered, creditSettings, total.minor_units, edcTerminalFailed, cashOffered, cardOffered, isRestaurantPos, payLaterOffered, selectedCustomer, giftCardApplied, effectiveTotalInCartCurrency]);
+  }, [rateUnknown, chargeRateMissing, pointsBlock, splitMode, splitComplete, method, otherLabel, sufficient, customerName, tableNumber, orderType, qrReference, creditOffered, creditSettings, total.minor_units, edcTerminalFailed, cashOffered, cardOffered, isRestaurantPos, payLaterOffered, selectedCustomer, giftCardApplied, effectiveTotalInCartCurrency]);
 
   /**
    * Print one kitchen chit per KDS order, when the merchant asked for it (F20).
@@ -2757,6 +2777,14 @@ retryCurrencyLoad,
                   onRemove={() => notifyCustomerChange(null)}
                 />
 
+                {pointsBlock && (
+                  <p className="payment-points-tender-note" role="alert" data-testid="points-tender-blocked">
+                    <Localized id="payment-points-cash-only">
+                      <span>Loyalty points can only be used with a cash tender for now. Choose cash, or remove the points.</span>
+                    </Localized>
+                  </p>
+                )}
+
                 <footer className="payment-actions">
                   <Localized id="payment-cancel">
                     <Button variant="ghost" onClick={() => animateLeave(onClose)} disabled={processing}>
@@ -3009,7 +3037,10 @@ retryCurrencyLoad,
                     processing={processing}
                     terminalPending={edc !== null}
                     autoQrPending={autoQr !== null}
-                    onTerminalPay={handleTerminalPay}
+                    onTerminalPay={() => {
+                      if (pointsBlock) { refusePointsTender(); return; }
+                      void handleTerminalPay();
+                    }}
                     terminals={edcTerminals}
                     selectedTerminalId={edcSelectedTerminalId}
                     onSelectTerminal={setEdcSelectedTerminalId}
@@ -3022,8 +3053,14 @@ retryCurrencyLoad,
                     locale={locale}
                     processing={processing}
                     autoQrPending={autoQr !== null}
-                    onQrPay={handleQrPay}
-                    onDynamicQrPay={handleDynamicQrPay}
+                    onQrPay={() => {
+                      if (pointsBlock) { refusePointsTender(); return; }
+                      handleQrPay();
+                    }}
+                    onDynamicQrPay={() => {
+                      if (pointsBlock) { refusePointsTender(); return; }
+                      void handleDynamicQrPay();
+                    }}
                   />
                 )}
 

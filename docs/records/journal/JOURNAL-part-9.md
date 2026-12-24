@@ -13890,3 +13890,62 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** CLI --lib 295 passed; clippy and rustfmt clean. Binary probe: seed-demo store exit 1 with currency=IDR and no store name; migrate-only and fresh exit 0; migrate + product create exit 1 naming occupied tables.
 
 **Remaining risks / follow-ups:** the occupied-table list is a fixed list; a future business table would need adding to it. A migrated-only store whose only rows are in settings (e.g. audit rate-limit keys from a product create that was rolled back) still counts as occupied only via the other tables.
+
+## 2026-12-25 — job: the till charged the card and then refused the sale
+
+**Problem:** A points redemption was subtracted from what the modal asks for and never reached the sale. `complete_sale_scoped` has no field for it, so the bridge recorded one tender for the FULL total while the gateway/EDC/split payload was built from the DISCOUNTED due. Measured: total 700, 50 of points, a cash payload carrying `tenderedMinor: 1000` and nothing else; a split payload of 300 + 350 against a 700 sale. The core refuses `sum < total` (`validate_payment_splits_cover_total`), and on the card route the terminal had already been charged by then, with no void. On cash the sale completed with a tender 50 higher than the money taken, so every redemption read as a drawer shortage at close.
+
+**Solution:** Shipped the fail-fast half, not the money decision. New `pointsTenderPolicy.ts` names the two tenders a redemption cannot ride on yet (any split, and the card/qris gateway routes); `PaymentModal` folds it into `canComplete`, shows a localized alert above the actions row, and wraps the terminal charge, QR pay and dynamic-QR handlers so a stale render cannot move money either. Root cause filed OPEN as `LOYALTY-TENDER-NOT-IN-SALE-01` with three repair options, because the fix is a change to the sale's money contract (and sits under the proposed ADR-76 on what a point is worth).
+
+**Commits:** `fix(sales): refuse a points tender the checkout cannot record`; `docs(findings): record the points tender the sale never hears about`.
+
+**Test counts:** `pointsTenderPolicy` 5; `PaymentModalSaleFlow` 81 (3 new render cases, all red first against the HEAD blob — the card case really reached `edc_sale` for 650); payment suites 113; token/compliance sweep 577; tsc and eslint clean; `verify-scoped-reads` clean for desktop; bundle parity 0 missing; copy budget 48/48.
+
+**Remaining risks / follow-ups:** A points sale paid in CASH still records the full total (drawer shorts by the discount), and a gift-card tender still does too — only the routes that cannot complete are blocked. The gateway redemption-warning case was retired (the journey is unreachable now) and its warning remains in code as defence. The `points` argument carries a money amount and is only right while `POINTS_TO_MINOR_RATIO` is 1. Any real repair needs the owner: the strongest is debiting points and inserting the tender row inside the sale transaction.
+## 2026-12-25 — TDD coverage slice: CRDT re-merge legacy and nested envelopes
+
+**Problem:** platform-sync measured 61.9% crate-only line coverage (cargo llvm-cov -p platform-sync); in conflict.rs the uncovered lines were exactly the two re-merge defences — legacy `local_extra`/`remote_extra` keys and a nested-envelope side — so a regression dropping those deltas would have shipped silently.
+
+**Solution:** Two tests in conflict_tests.rs pin that a re-merge keeps all five deltas across local/remote/legacy-extra keys, and that a nested envelope side flattens to leaf deltas one level deep. Each was mutation-proven red (legacy loop emptied; nested check disabled) and green after restore, per the TDD skill's coverage rule.
+
+**Commits:** `test(sync): pin CRDT re-merge legacy and nested envelope deltas`.
+
+**Test counts:** test-tdd.sh -p platform/sync --test crdt_remerge: 2 passed; both mutations failed as required.
+
+**Remaining risks / follow-ups:** queue.rs (44.2%), queue/appliers.rs (55.1%), pg_transport.rs (34.8%, needs Postgres) and image_push.rs (48.9%, async loop) remain the large uncovered surfaces; modules-inventory measured 93.6% the same night after refusal-path tests (460beccab).
+
+## 2026-12-25 — TDD slice: image-push pure decisions extracted and pinned
+
+**Problem:** image_push.rs measured 48.9% line coverage; the missing-set reorder and the fail-closed batch-outcome parsing were inline in the async drain loop, so neither decision could be tested without HTTP — the exact "untestable because infrastructure" pitfall.
+
+**Solution:** Extracted `reorder_missing_first`, `parse_batch_outcomes`, and `outcome_is_success` as pure functions (behaviour unchanged, comments carried over), with tests written first (red: unresolved functions) pinning missing-first ordering without loss and fail-closed outcomes on garbled responses. Mutation-proven: accepting a "mystery" status as success reddened the outcome test.
+
+**Commits:** `refactor(sync): extract image-push reorder and outcome decisions`.
+
+**Test counts:** test-tdd.sh -p platform/sync --test image_push: 10 passed.
+
+**Remaining risks / follow-ups:** drain_once HTTP phases and fetch_missing_set remain uncovered; queue.rs/appliers.rs and pg_transport.rs are the next large surfaces.
+
+## 2026-12-25 — job: the dish that said served over a write that never landed
+
+**Problem:** The kitchen display's per-item advance patched the row locally and then called the screen's handler without looking at what came back. Both screens swallowed the rejection into a banner, so a failed write left the ticket showing a served dish, and because the status ladder has no rung above served the second tap did nothing at all — the retry the cook needed was consumed by the row's own optimism. A poll could not repair it either: the structured lines refetch only when the order's `items_summary` or the card's fetch key changes, and a failed ITEM write changes neither.
+
+**Solution:** Made the handler's outcome part of the contract instead of a side effect. `KdsItemAdvanceHandler` may answer true/false (or reject); `handleAdvanceItem` snapshots the item, patches optimistically, and reverts to that snapshot on a refusal, restoring the invented `served_at` with the status. Both screens answer `Promise<boolean>`. The revert is conditional on the row still sitting on the status we set, so a late revert cannot undo a later tap. The source-level guard that already pins these catches gained a fifth case pinning the return values, proven red against HEAD.
+
+**Commits:** 44a9d1845 fix(kds), plus this records commit.
+
+**Test counts:** 4 new cases in KdsTicketCardItemAdvanceRollback.test.tsx, 1 new case in kdsItemStatusFailureIsReported.test.ts (5 in that file); 24 across the three KDS card/screen suites; 1058 across 90 KDS files; tsc and eslint clean; verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** the item advance is still not offline-queueable (OFF-03 has no item-level action type), so rollback is the ceiling: a kitchen loses the tap and must re-tap after the network returns. A failure on ExpoScreen re-renders the same sentence rather than a toast with a retry affordance. The hook (KdsTicketLineItem) still owns a 200 ms cooldown, so the retry the rollback restores is only reachable after that window.
+
+## 2026-12-25 — TDD slice: successive remote settings updates all land
+
+**Problem:** SETTINGS-SYNC-LAST-WRITE-LOST-01 was fixed by giving settings updates no effect key (delivery-level dedup only), but no test pinned the behaviour end-to-end: reintroducing a `setting:<key>` effect key would silently drop every value after the first again.
+
+**Solution:** One behaviour test applies three successive remote `settings.update` items for the same key (First → Second → First) through `apply_remote_atomic`, asserting each applies and the newest value lands. Mutation-proven: keying the effect by setting name reddened it; restored green.
+
+**Commits:** `test(sync): pin successive remote settings updates landing`.
+
+**Test counts:** test-tdd.sh -p platform/sync --test successive_remote_settings: 1 passed; mutation failed as required.
+
+**Remaining risks / follow-ups:** refund/void/payment applier arms in queue/appliers.rs remain the largest uncovered block; pg_transport.rs needs a Postgres-backed run.

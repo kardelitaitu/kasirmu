@@ -928,3 +928,58 @@ fn crdt_merge_of_two_identical_payloads_stays_consumable() {
     // the payload is a valid envelope - see the end-to-end apply pin in
     // queue_tests.rs.
 }
+
+fn stock_item(payload: &str) -> OfflineQueueItem {
+    let mut item = make_item("2025-01-01T00:00:00.000Z", "stock.adjusted");
+    item.payload = payload.to_owned();
+    item
+}
+
+/// A legacy envelope carrying `local_extra`/`remote_extra` (rows written
+/// before the `extra` array existed) must keep those deltas on re-merge:
+/// dropping one silently loses a stock movement.
+#[test]
+fn crdt_remerge_keeps_legacy_extra_deltas() {
+    let local = stock_item(
+        r#"{"merge_type":"crdt_delta","local":{"sku":"A","delta":1},"remote":{"sku":"B","delta":2},"local_extra":{"sku":"C","delta":3},"remote_extra":{"sku":"D","delta":4}}"#,
+    );
+    let remote = stock_item(r#"{"sku":"E","delta":5}"#);
+    let resolved = resolve_stock_crdt(&local, &remote);
+    let payload: Value = serde_json::from_str(&resolved.winner.payload).unwrap();
+    let mut skus: Vec<&str> = Vec::new();
+    for key in ["local", "remote"] {
+        skus.push(payload[key]["sku"].as_str().unwrap());
+    }
+    for extra in payload["extra"].as_array().unwrap() {
+        skus.push(extra["sku"].as_str().unwrap());
+    }
+    skus.sort_unstable();
+    assert_eq!(skus, ["A", "B", "C", "D", "E"], "no delta may be dropped");
+}
+
+/// A side that is itself an envelope (old rows from before the depth
+/// guard) flattens to leaf deltas instead of nesting, so the appliers
+/// never receive an envelope where a delta belongs.
+#[test]
+fn crdt_remerge_flattens_a_nested_envelope_side() {
+    let local = stock_item(
+        r#"{"merge_type":"crdt_delta","local":{"merge_type":"crdt_delta","local":{"sku":"A","delta":1},"remote":{"sku":"B","delta":2}},"remote":{"sku":"C","delta":3}}"#,
+    );
+    let remote = stock_item(r#"{"sku":"D","delta":4}"#);
+    let resolved = resolve_stock_crdt(&local, &remote);
+    let payload: Value = serde_json::from_str(&resolved.winner.payload).unwrap();
+    assert_ne!(
+        payload["local"].get("merge_type").and_then(|m| m.as_str()),
+        Some("crdt_delta"),
+        "the winner must be one level deep"
+    );
+    let mut skus: Vec<&str> = vec![
+        payload["local"]["sku"].as_str().unwrap(),
+        payload["remote"]["sku"].as_str().unwrap(),
+    ];
+    for extra in payload["extra"].as_array().unwrap() {
+        skus.push(extra["sku"].as_str().unwrap());
+    }
+    skus.sort_unstable();
+    assert_eq!(skus, ["A", "B", "C", "D"]);
+}

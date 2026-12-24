@@ -10,6 +10,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const THRESHOLD_BYTES = 25_000;
@@ -65,6 +66,6 @@ function main() {
   for (const f of large) console.log(`  ${(f.bytes / 1000).toFixed(1)} KB  ${f.path}`);
 }
 
-const invokedDirectly = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+const invokedDirectly = invokedAsMain(process.argv[1], import.meta.url);
 if (invokedDirectly && process.argv.includes('--self-test')) process.exitCode = selfTest() ? 0 : 1;
 else if (invokedDirectly) main();

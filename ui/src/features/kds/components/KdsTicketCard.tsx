@@ -20,6 +20,18 @@ import { canAdvanceKdsStatus, nextKdsStatus } from '@/features/kds/kdsStatus';
 import { useKdsCardColors } from '@/features/kds/KdsCardColorsContext';
 import { asArray } from '@/utils/ipc-payload';
 
+/**
+ * Outcome-aware per-item advance.
+ *
+ * `false` — or a rejection — means the write did NOT land, and the card puts the row back
+ * so the cook can tap again. `void` is still accepted: a caller that cannot report an
+ * outcome must not be forced to lie about one, and before this contract both KDS screens
+ * returned `void` (they caught the rejection, reported it in a banner, and told this card
+ * nothing). The screens now answer `true`/`false`; `KdsTicketCardItemAdvanceRollback.test`
+ * and `kdsItemStatusFailureIsReported.test` pin both halves.
+ */
+export type KdsItemAdvanceHandler = (item: KdsLineItem) => void | boolean | Promise<void | boolean>;
+
 /** Props for the KdsTicketCard component. */
 export interface KdsTicketCardProps {
   /** The KDS order data to display. */
@@ -36,8 +48,8 @@ export interface KdsTicketCardProps {
   onSaveItems?: (orderId: string, itemsSummary: string, itemCount: number) => void;
   /** Session token for scoped API calls (e.g., fetching line items). */
   sessionToken: string;
-  /** Called when a single line item is tapped to advance its status. */
-  onAdvanceItem?: (item: KdsLineItem) => void;
+  /** Called when a single line item is tapped to advance its status. See {@link KdsItemAdvanceHandler}. */
+  onAdvanceItem?: KdsItemAdvanceHandler;
   /** Called to open the product picker for adding items to this order. */
   onAddItems?: (orderId: string) => void;
   /** Whether this ticket just arrived (brief highlight animation). */
@@ -280,26 +292,70 @@ export const KdsTicketCard = memo(function KdsTicketCard({
   );
 
   // ── Per-item advance with optimistic local update ──────────────────
+  // The patch is optimistic on purpose — the kitchen cannot wait a round trip to see its
+  // own tap — but the patch alone was the whole contract, and that shape has two harms
+  // worth naming because neither is repaired by anything else:
+  //
+  //   1. A poll does not fix it. The lines refetch on [sessionToken, order.id,
+  //      order.items_summary, fetchKey]; a failed ITEM write changes none of them, so the
+  //      row keeps saying Served over a write that never happened.
+  //   2. The retry is consumed. nextKdsStatus('served') is null, so the cook's second tap
+  //      reported nothing at all.
+  //
+  // Both screens catch the rejection and raise a banner (kds-error-update-failed, or the
+  // classified session/permission/offline copy) — they simply had no way to tell THIS card,
+  // so the dot and the banner contradicted each other. A handler now answers true/false (or
+  // rejects) and a failed write puts the row back, which is the only honest local state for
+  // an action the offline queue cannot carry: OFF-03 queues the ticket-level update, and the
+  // queue is keyed on (orderId, targetStatus) with no item-level action type.
   const handleAdvanceItem = useMemo(() => {
     if (!onAdvanceItem) return undefined;
     return (item: KdsLineItem) => {
       const next = nextKdsStatus(item.item_status);
-      if (next) {
+      if (!next) return;
+      // Snapshot BEFORE the patch: served_at is part of what the patch invents.
+      const before = item;
+      setLineItems((prev) =>
+        prev
+          ? prev.map((it) =>
+              it.id === item.id
+                ? {
+                    ...it,
+                    item_status: next,
+                    served_at: next === 'served' ? new Date().toISOString() : it.served_at,
+                  }
+                : it,
+            )
+          : prev,
+      );
+      const revert = () => {
+        // Undo only OUR patch. If a later tap already moved this row on, restoring the
+        // snapshot now would drag it back past that tap's own optimistic state.
         setLineItems((prev) =>
           prev
             ? prev.map((it) =>
-                it.id === item.id
-                  ? {
-                      ...it,
-                      item_status: next,
-                      served_at: next === 'served' ? new Date().toISOString() : it.served_at,
-                    }
-                  : it,
+                it.id === before.id && it.item_status === next ? before : it,
               )
             : prev,
         );
+      };
+      let outcome: void | boolean | Promise<void | boolean>;
+      try {
+        outcome = onAdvanceItem(item);
+      } catch {
+        revert();
+        return;
       }
-      onAdvanceItem(item);
+      if (outcome && typeof (outcome as Promise<void | boolean>).then === 'function') {
+        void (outcome as Promise<void | boolean>).then(
+          (ok) => {
+            if (ok === false) revert();
+          },
+          revert,
+        );
+      } else if (outcome === false) {
+        revert();
+      }
     };
   }, [onAdvanceItem]);
 
