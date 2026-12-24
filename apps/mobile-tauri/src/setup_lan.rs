@@ -243,8 +243,16 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                         }
                                     }
                                     kasirmu_lan::KdsSyncEvent::OrderReady(ready) => {
-                                        let _ =
-                                            store.update_kds_status(&ready.kds_order_id, "ready");
+                                        match store.try_apply_remote_kds_status(&ready.kds_order_id, "ready") {
+                                            // A refusal is the forward-only machine doing its job on a late
+                                            // or replayed event; only a real failure is worth a log.
+                                            Ok(_) => {}
+                                            Err(e) => tracing::warn!(
+                                                error = %e,
+                                                order = %ready.kds_order_id,
+                                                "failed to apply a replicated KDS ready"
+                                            ),
+                                        }
                                     }
                                     kasirmu_lan::KdsSyncEvent::Recalled(recalled) => {
                                         // KDS-03: a served ticket must take

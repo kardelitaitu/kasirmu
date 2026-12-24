@@ -689,6 +689,26 @@ impl Store<'_> {
         }
     }
 
+    /// Apply a replicated forward status move, reporting whether the state machine
+    /// accepted it.
+    ///
+    /// The twin of [`try_apply_remote_kds_line_bump`](Self::try_apply_remote_kds_line_bump)
+    /// for the `OrderReady` arm: `Ok(false)` is the expected answer for a replayed
+    /// or late event the forward-only machine refused, `Err` is a real failure. The
+    /// LAN receive arms discarded the `Result` with `let _ =`, so the two were
+    /// indistinguishable and neither left a trace.
+    pub fn try_apply_remote_kds_status(
+        &self,
+        id: &str,
+        to_status: &str,
+    ) -> Result<bool, CoreError> {
+        match self.update_kds_status(id, to_status) {
+            Ok(_) => Ok(true),
+            Err(CoreError::Validation { field, .. }) if field == "status" => Ok(false),
+            Err(other) => Err(other),
+        }
+    }
+
     /// Apply a replicated recall only when the event is not older than the local
     /// `served_at` stamp.
     ///
