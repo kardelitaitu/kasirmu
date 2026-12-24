@@ -12530,6 +12530,21 @@ variance" line. `cargo test -p kasirmu-cli --lib` → **241 passed**; fmt + clip
 
 **Commit:** `fix(cli): stop calling consistent stock pairs divergent in the variance header`.
 
+## `STOCK-TRANSFER-SAME-LOCATION-01` — CLOSED round 244 (2026-12-24)
+- A transfer whose source and destination pickers resolve to the SAME location moved nothing — the send
+  deducted that shelf and the receive credited it back — but it still minted a numbered document and two
+  `stock_movements` rows, so the ledger reported a movement that never happened and the receive path
+  reconciled a phantom.
+- Fix: `create_transfer` (`crates/kasirmu-core/src/db/stock_transfers.rs`) refuses a transfer whose two
+  ends are the same EXPLICITLY NAMED location with `Validation { field: "destination_location" }`. The
+  `None`/`None` pair is deliberately still allowed: it is the legacy canonical-location default older
+  callers rely on, and refusing it would be a behaviour change dressed as a guard (recorded in the code
+  comment).
+- Evidence: `a_transfer_between_one_location_and_itself_is_refused` — RED by neutralising the guard
+  (`unwrap_err` received a `StockTransfer`), GREEN after; `db::stock_transfers` 48 passed. The test also
+  had to seed real `inventory_locations` rows first: the FK refuses a bogus pair before the guard is
+  reached, which is how it announced itself.
+
 ## `MENU-ENGINEERING-UNIT-COST-UNGROUPED-01` — OPEN (found round 123, not patched by choice)
 
 `MENU_ENGINEERING_SQL` (`crates/kasirmu-reporting/src/menu_engineering.rs:209-225`) groups by

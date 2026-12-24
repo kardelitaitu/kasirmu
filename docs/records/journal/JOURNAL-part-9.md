@@ -13071,3 +13071,20 @@ while the whole save is held, worth revisiting if the three keys ever save indep
 **Test counts:** 26 in `GiftCardsScreen.test.tsx`, 68 across the four gift-card suites; `tsc`/eslint clean, `verify-scoped-reads` clean for desktop.
 
 **Remaining risks / follow-ups:** `VendorBillsScreen`'s three money handlers still lack the synchronous refs their Kasbon sibling has (recorded earlier).
+
+## Round 202 — a transfer that moved nothing still wrote a movement (2026-12-24)
+
+**Found.** `create_transfer` accepted the same location on both ends. Send deducted that shelf, receive
+credited it back, stock unchanged — but the transfer got a number and the movements ledger got two rows, so
+a report showed stock moving between warehouses that are the same warehouse.
+
+**Fix.** Refuse it, but only when both ends are explicitly named. `None`/`None` maps to the canonical
+default on both sides and older callers rely on that; refusing it would be a behaviour change wearing a
+guard's clothes. The guard therefore fires on the reachable case — an operator picking the same location
+twice — and leaves the legacy default alone.
+
+**Evidence.** `a_transfer_between_one_location_and_itself_is_refused`: red with the guard neutralised
+(`unwrap_err` got an `Ok`), green with it; `db::stock_transfers` 48 passed. The test also had to seed real
+`inventory_locations` rows — the FK refuses a bogus pair before the guard runs, which is how the first
+attempt failed.
+

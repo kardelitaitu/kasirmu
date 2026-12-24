@@ -959,3 +959,57 @@ fn send_transfer_writes_canonical_stock_summary_and_movement() {
     );
     assert_eq!(movement.1, "stock_transfer_out");
 }
+
+#[test]
+fn a_transfer_between_one_location_and_itself_is_refused() {
+    // STOCK-TRANSFER-SAME-LOCATION-01: send deducts the source, receive credits
+    // the destination — the same shelf twice — so the ledger reports a movement
+    // that never happened while the stock is unchanged.
+    let conn = fresh();
+    let s = store(&conn);
+    seed_user(&conn, "user-1");
+    seed_product(&conn, "SKU-001", "Widget");
+    seed_inventory(&conn, "SKU-001", 100);
+    // Both ends must be REAL locations or the FK refuses the row before the
+    // same-location guard is even reached (which is how this test first failed).
+    for loc in ["loc-a", "loc-b"] {
+        conn.execute(
+            "INSERT INTO inventory_locations (id, name, type, description) VALUES (?1, ?1, 'store', '')",
+            rusqlite::params![loc],
+        )
+        .unwrap();
+    }
+    let lines = vec![make_line("SKU-001", "Widget", 10)];
+
+    let err = s
+        .create_transfer(
+            Some("loc-a"),
+            Some("loc-a"),
+            None,
+            None,
+            "nowhere",
+            "user-1",
+            &lines,
+        )
+        .unwrap_err();
+    match err {
+        crate::error::CoreError::Validation { field, .. } => {
+            assert_eq!(field, "destination_location");
+        }
+        other => panic!("expected a named refusal, got {other:?}"),
+    }
+
+    // Two different ends still create the transfer.
+    let ok = s
+        .create_transfer(
+            Some("loc-a"),
+            Some("loc-b"),
+            None,
+            None,
+            "real move",
+            "user-1",
+            &lines,
+        )
+        .unwrap();
+    assert_eq!(ok.status, "draft");
+}
