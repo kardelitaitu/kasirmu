@@ -16856,3 +16856,14 @@ Recorded after the fix and its records were committed: the per-suite runs were g
 **Tests.** New case in `ui/src/__tests__/analyticsCsvCurrencyColumns.test.ts` ('prices a staff sale total in the code its row names', red first: `expected 'undefined 2000000' to be 'IDR 2000000'`), asserting both currency rows carry their own code and their own amount.
 
 **Follow-ups.** `shift_sales` still shows a store-currency figure on a per-currency row — documented in the exporter, but a reader of the file can still misread it; dropping the column on split rows or naming the store currency in its header would settle it.
+## Detector (round 108) — the exporter currency walker
+
+Rounds 106-107 fixed four analytics CSV exports by reading them, and the follow-up recorded on all four was the same: nothing walks the exporters, so the next unlabelled export would be found by hand. `ui/src/__tests__/exporterCurrencyColumns.test.ts` is that gate, in two rules.
+
+**Rule 1 — the call site.** Every call to a per-currency exporter (`exportStaffCsv`, `exportTopItemsCsv`, `exportPaymentsCsv`, `exportPiutangCollectionsCsv`, `exportCategoryCsv`, `exportRefundsCsv`, `exportLowStockCsv`) must pass an argument named `fmtIn`. A call handed the workspace `fmt` fails. Proven against the REAL pre-fix blob: with `9a60d7af1^`'s `PaymentsCard.tsx` swapped in, the walker reported `PaymentsCard.tsx: exportPaymentsCsv without a code-aware formatter`; restored afterwards and the tree verified clean.
+
+**Rule 2 — the exporter body.** A function that emits a row's currency (`currency: r.currency`, `a.`, `t.`) must also emit `key: 'currency'`, either itself or through a column helper whose own body carries the key (the staff export builds its headers in `staffCsvColumns`).
+
+**Honest limits, recorded so a green is not overread.** Rule 2 cannot see the pre-fix payments exporter at all: it emitted no row currency, so there was nothing to match — that shape is caught by rule 1 instead. Neither rule knows about a per-currency endpoint that a NEW exporter is wired to; a new exporter must be added to `PER_CURRENCY_EXPORTERS` (the ratchet) and a new call site must use `fmtIn`.
+
+**Tests.** 3 cases (call-site walk, source walk, pre-fix shapes named); the exporter list is exported so the ratchet is visible.

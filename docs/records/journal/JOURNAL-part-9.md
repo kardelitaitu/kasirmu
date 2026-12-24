@@ -13680,3 +13680,14 @@ provable on CI (it parses the real registration list), which is where the number
 **Test counts:** 2 new cases in the exporter suite (red first), 4 in that file; the pinned AnalyticsScreen payments case updated; full-suite result recorded on the commit.
 
 **Remaining risks / follow-ups:** no walker ties an exporter's per-currency rows to a currency column — with four instances fixed by reading, the gate is overdue. `shift_sales` on a split row is still a store-currency figure.
+## 2026-12-24 — addendum: the gate the four export findings earned
+
+**Problem:** four analytics exports were fixed by reading them, each leaving the same follow-up — no walker, so the next unlabelled export would ship the same way.
+
+**Solution:** `ui/src/__tests__/exporterCurrencyColumns.test.ts` walks every production call site of a per-currency exporter and fails one passed the workspace `fmt`, and walks `analyticsCardCsv.ts` blocks for a row currency without a currency column (directly or through a column helper). The exporter list is the ratchet.
+
+**Commits:** one `test(analytics)` commit, records in one `docs(findings)` commit.
+
+**Test counts:** 3 new cases; full-suite result recorded on the commit.
+
+**Remaining risks / follow-ups:** the check is name-based at the call site, so an exporter called through an alias would slip; and the walker knows nothing about which endpoints are per-currency, so adding a new exporter still needs a human edit to the list.
