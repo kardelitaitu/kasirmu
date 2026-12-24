@@ -11740,3 +11740,21 @@ title is the identifier that matters.
 **Lesson.** A decision memo reachable only from a plan section is discoverable by the planner, not by
 the next debugger. The register is where the defect is found; the memo has to be one hop away from the
 defect too.
+
+## Round 188 — the UI suite found a committed citation the shell-side walk could not (2026-12-24)
+
+**Measured.** `cd ui && npm run lint` and `npm run typecheck` → clean. `npm run test` →
+**13796 passed / 3 skipped / 1 todo, 2 failed**; both failures named: `featureCommentPaths.test.ts`
+(cross-file comment citation) and `mockFactorySurface.test.ts` (gap set changed for `@/api/shifts`).
+
+**Fixed (mine to fix).** `ui/src/features/inventory/ShiftBar.tsx:206` cited
+`crates/kasirmu-core/src/db/inventory.rs:913` — the cited file shrank and 913 is now a blank line. The
+SQL it describes (`WHERE staff_id = ?1 AND location_id = ?2 AND created_at >= ?3`) lives at
+`inventory.rs:946` inside `list_inventory_transactions_for_shift` (`:937`); re-anchored.
+`featureCommentPaths.test.ts` → 5 passed. The shell-side walks never saw this one because
+`check-comment-citations.mjs` scans `.rs` and spec files, not feature comments — the UI suite is the
+only walk that grades those, which is why it is worth running even when the Rust matrix is certified.
+
+**Left to its lane.** `mockFactorySurface.test.ts` failed on `ui/src/api/shifts.ts`, which is dirty with
+the shifts lane's in-flight export (`getShiftExpectedCashScoped`); the factory's `KNOWN_GAPS` is the
+lane's to update when the export lands.
