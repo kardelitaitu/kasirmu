@@ -20,6 +20,16 @@ vi.mock('@/contexts/CurrencyContext', () => ({
   useCurrency: () => ({ currency: 'IDR', setCurrency: vi.fn(), loading: false }),
 }));
 
+// The shell is a module-level fact, not React state (utils/shellKind.ts), so it is
+// mocked here as a mutable flag: the desktop cases leave it false and the tablet
+// case flips it for the length of one test.
+const shell = vi.hoisted(() => ({ tablet: false }));
+vi.mock('@/utils/shellKind', () => ({
+  isTabletShell: () => shell.tablet,
+  getShellKind: () => (shell.tablet ? 'tablet' : 'desktop'),
+  setShellKind: vi.fn(),
+}));
+
 const sampleSuppliers: purchasingApi.SupplierDto[] = [
   {
     id: 'sup-1',
@@ -76,6 +86,7 @@ const samplePayable2: payablesApi.PayableDto = {
 
 describe('VendorBillsScreen', () => {
   beforeEach(() => {
+    shell.tablet = false;
     vi.clearAllMocks();
     vi.spyOn(purchasingApi, 'listSuppliers').mockResolvedValue(sampleSuppliers);
     vi.spyOn(payablesApi, 'listPayablesScoped').mockResolvedValue([samplePayable1, samplePayable2]);
@@ -192,6 +203,66 @@ describe('VendorBillsScreen', () => {
           amount: { minor_units: 2500000, currency: 'IDR' },
         }),
       );
+    });
+  });
+
+  // VENDOR-BILLS-TABLET-WRITE-01. Payables is a desktop-only command module:
+  // apps/mobile-tauri registers none of the five names (the tablet section of
+  // scripts/ipc-parity-allowlist.json lists create_payable_scoped,
+  // list_payables_scoped, record_payable_payment_scoped, write_off_payable_scoped
+  // and get_ap_aging_report_scoped). This screen is nevertheless registered on
+  // every shell (features/index.ts:141 <- main.mobile.tsx:16) with no shell gate,
+  // so on a tablet the operator reached the header's "+ Add Vendor Bill", filled
+  // the form, and handleCreateBill skipped the IPC under `if (!isTabletShell())`
+  // (VendorBillsScreen.tsx:208) and then toasted "Vendor bill recorded
+  // successfully" (:218) and closed the modal. Nothing was written: the bill the
+  // operator just entered does not exist and no error ever mentions it. The same
+  // shape sits on the payment and write-off handlers (:155, :180); those two are
+  // unreachable only because the list above them never loads on the tablet.
+  describe('on the tablet shell', () => {
+    it('withdraws the screen rather than offer a bill it cannot create', async () => {
+      shell.tablet = true;
+      await renderWithFluent(
+        <ToastProvider>
+          <VendorBillsScreen />
+        </ToastProvider>,
+        purchasingFtl,
+        sharedFtl,
+      );
+
+      expect(screen.getByTestId('vendor-bills-tablet-unavailable')).toBeInTheDocument();
+      // No authoring affordance: the command behind it does not exist here.
+      expect(screen.queryByRole('button', { name: /Add Vendor Bill/i })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Save Bill/i })).toBeNull();
+      expect(payablesApi.createPayableScoped).not.toHaveBeenCalled();
+    });
+
+    it('never reports a recorded bill, even if the old affordance is driven', async () => {
+      shell.tablet = true;
+      await renderWithFluent(
+        <ToastProvider>
+          <VendorBillsScreen />
+        </ToastProvider>,
+        purchasingFtl,
+        sharedFtl,
+      );
+
+      // Before the withdrawal the create path was reachable and lied. Step through
+      // it if it is still there, so this assertion measures the lie itself and not
+      // the shape of the fix.
+      const addBtn = screen.queryByRole('button', { name: /Add Vendor Bill/i });
+      if (addBtn) {
+        fireEvent.click(addBtn);
+        fireEvent.change(screen.getByLabelText(/Supplier \*/i), { target: { value: 'sup-1' } });
+        fireEvent.change(screen.getByLabelText(/Bill Amount/i), { target: { value: '2500000' } });
+        fireEvent.click(screen.getByRole('button', { name: /Save Bill/i }));
+        await waitFor(() => {
+          expect(screen.queryByText('Vendor bill recorded successfully')).toBeNull();
+        });
+      }
+
+      expect(payablesApi.createPayableScoped).not.toHaveBeenCalled();
+      expect(screen.queryByText('Vendor bill recorded successfully')).toBeNull();
     });
   });
 

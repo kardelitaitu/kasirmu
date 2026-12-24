@@ -191,6 +191,8 @@ vendor-bills-create-success = Tagihan pemasok berhasil dicatat
 vendor-bills-error-pay-failed = Pembayaran ke pemasok gagal dicatat
 vendor-bills-error-writeoff-failed = Hutang pemasok gagal dihapuskan
 vendor-bills-error-create-failed = Tagihan pemasok gagal dicatat
+vendor-bills-tablet-unavailable-title = Tagihan pemasok butuh desktop
+vendor-bills-tablet-unavailable-body = Hutang pemasok dicatat dan dilunasi di aplikasi desktop. Tablet ini tidak memiliki perintah payables, jadi tidak ada tagihan yang bisa dibuat atau dibayar di sini.
 vendor-bills-title-writeoff = Hapus hutang?
 
 
