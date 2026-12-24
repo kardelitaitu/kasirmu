@@ -583,11 +583,11 @@ fn extract_status_from_invalid_payload() {
 
 #[test]
 fn sale_status_rank_ordering() {
-    assert_eq!(sale_status_rank("active"), 0);
-    assert_eq!(sale_status_rank("pending"), 1);
-    assert_eq!(sale_status_rank("completed"), 2);
-    assert_eq!(sale_status_rank("voided"), 3);
-    assert_eq!(sale_status_rank("refunded"), 4);
+    assert_eq!(sale_status_rank("active"), 1);
+    assert_eq!(sale_status_rank("pending"), 2);
+    assert_eq!(sale_status_rank("completed"), 3);
+    assert_eq!(sale_status_rank("voided"), 4);
+    assert_eq!(sale_status_rank("refunded"), 5);
     assert_eq!(sale_status_rank("unknown"), 0);
 }
 
@@ -982,4 +982,18 @@ fn crdt_remerge_flattens_a_nested_envelope_side() {
     }
     skus.sort_unstable();
     assert_eq!(skus, ["A", "B", "C", "D"]);
+}
+
+/// An unknown status must rank BELOW active, not tie with it: with a
+/// higher version the unknown side currently wins the version fallback,
+/// letting a garbled status override a real active sale.
+#[test]
+fn sale_lww_unknown_status_loses_to_active_even_with_higher_version() {
+    let local = make_sale_item("2025-06-01T12:00:00.000Z", "complete_sale", "unknown", 9);
+    let remote = make_sale_item("2025-06-01T10:00:00.000Z", "complete_sale", "active", 1);
+    let resolved = resolve_sale_lww(&local, &remote);
+    assert_eq!(
+        resolved.winner.id, remote.id,
+        "unknown status must lose to active regardless of version"
+    );
 }
