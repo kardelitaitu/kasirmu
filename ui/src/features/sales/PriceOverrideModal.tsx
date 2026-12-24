@@ -3,7 +3,7 @@ import { Localized, useLocalization } from '@fluent/react';
 import { requiredLocalized } from '@/components';
 import { animDuration } from '@/utils/animation';
 import { staffLogin } from '@/api/staff';
-import { formatMoney, type Money } from '@/types/domain';
+import { formatMoney, formatMoneyInput, parseMoneyInput, type Money } from '@/types/domain';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { PIN_MAX_LENGTH, PIN_MIN_LENGTH, pinDotCount, shouldAutoSubmit } from '@/utils/pin-length';
@@ -53,6 +53,18 @@ export default function PriceOverrideModal({
   }, [onClose, ANIM_MS]);
 
   const [step, setStep] = useState<'price' | 'username' | 'pin'>('price');
+  // TWO representations, because this step speaks two units to the operator and
+  // must not confuse them. The CURRENT price is shown through `formatMoney` --
+  // major units, "$ 15,00" for USD -- so the NEW price field has to be in the
+  // same units: it is prefilled with `formatMoneyInput` and parsed back with
+  // `parseMoneyInput`, both exponent-aware. It used to bind the input straight
+  // to minor units (prefilled "1500" beside a "$ 15,00" label, integer-only),
+  // which made a typed "12.50" unreachable and a typed "12" mean one cent.
+  // Every existing test in this folder is IDR (exponent 0), where the two units
+  // coincide, so nothing caught it.
+  const [priceInput, setPriceInput] = useState<string>(
+    () => formatMoneyInput(currentPrice.minor_units, currentPrice.currency),
+  );
   const [newPriceMinor, setNewPriceMinor] = useState<number>(currentPrice.minor_units);
   const [username, setUsername] = useState('');
   const [pin, setPin] = useState<string[]>([]);
@@ -129,6 +141,14 @@ export default function PriceOverrideModal({
   }, [pin, loading, attemptVerify, expectedPinLength]);
 
 
+  const handlePriceChange = useCallback((raw: string) => {
+    setPriceInput(raw);
+    // Unparsable text yields 0, which disables Next: a field the operator can see
+    // as "1.2.3" must never fall back to the value it held before the edit.
+    setNewPriceMinor(parseMoneyInput(raw, currentPrice.currency) ?? 0);
+    setPriceError(null);
+  }, [currentPrice.currency]);
+
   const handlePriceConfirm = useCallback(() => {
     if (newPriceMinor <= 0) {
       setPriceError(requiredLocalized(l10n, 'price-override-error-zero'));
@@ -136,13 +156,18 @@ export default function PriceOverrideModal({
     }
     const maxPrice = currentPrice.minor_units * 10;
     if (newPriceMinor > maxPrice) {
-      setPriceError(requiredLocalized(l10n, 'price-override-error-max', { max: String(maxPrice) }));
+      // The ceiling is a MONEY amount, so it is shown as money: this message
+      // interpolated raw minor units ("Maximum allowed is 15000") beside a
+      // "$ 15,00" current price.
+      setPriceError(requiredLocalized(l10n, 'price-override-error-max', {
+        max: formatMoney({ minor_units: maxPrice, currency: currentPrice.currency }),
+      }));
       return;
     }
     setStep('username');
     setError(null);
     setPriceError(null);
-  }, [newPriceMinor, currentPrice.minor_units, l10n]);
+  }, [newPriceMinor, currentPrice.minor_units, currentPrice.currency, l10n]);
 
   const handleUsernameSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault();
@@ -292,18 +317,15 @@ export default function PriceOverrideModal({
             <input
               id="price-override-input"
               className="price-override-input"
-              type="number"
-              min="1"
-              value={newPriceMinor}
-              onChange={(e) => {
-                // Whole number only — ignore fractional in-progress input
-                // instead of silently truncating it via parseInt.
-                const v = Number(e.target.value);
-                if (e.target.value === '' || (Number.isInteger(v) && v >= 0)) {
-                  setNewPriceMinor(e.target.value === '' ? 0 : v);
-                  setPriceError(null);
-                }
-              }}
+              /* TEXT, not number. A price field in the currency's units has to hold
+               * a decimal separator ("12.50") and, on an exponent-0 currency, a
+               * thousands grouping ("50.000"); `type="number"` rejects both, which
+               * is why the previous integer handler only ever saw whole numbers. */
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              value={priceInput}
+              onChange={(e) => handlePriceChange(e.target.value)}
               aria-label={requiredLocalized(l10n, 'price-override-new-aria')}
             />
             {priceError && <div className="price-override-error" role="alert">{priceError}</div>}
