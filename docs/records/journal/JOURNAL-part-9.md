@@ -13350,3 +13350,15 @@ with **every band green in one process at some point today**, and 116–246 as t
 **Test counts:** TransactionLogScreen 16/16 (the new case red before the fix: 'expected ... not to contain late-staff'); dateFilterStoreDay 5/5; storeTimestamp 4/4; SalesHistoryScreen 65/65; 116 across the five inventory/history suites; check-tz-invariance 591 passed / 0 failed in each of 5 host zones; typecheck clean; eslint clean; verify-scoped-reads clean for desktop.
 
 **Remaining risks / follow-ups:** Display-only device-zone stamps remain in VoidOrdersScreen, ShiftModals, OpenBillModals and MenuEngineeringScreen (on-screen only, not exported). The new walker sees unparsed day inputs, not bounds that arrive as instants from a caller (none today). The transaction log row cell still prints without a locale argument; it is part of the display-only family above. Register hygiene re-run after the append.
+
+## 2026-12-24 — job: four screens showed the machine's clock for the store's events
+
+**Problem:** Round 95 closed the device-zone class on the exported and printed surfaces and recorded four display-only sites as follow-ups. They were the same defect with a smaller blast radius: the void-request queue, the close-shift dialog's Opened row, the open-bills list and the Settings backup stamp all printed a store event with a bare toLocaleString(), which reads the zone the process happens to run in. Measured on the void queue with the store at UTC and this host at +07:00, a request at 2026-07-05T10:00Z read 5:00:00 PM — the manager matching it against a printed receipt was comparing two different clocks.
+
+**Solution:** All four now call formatStoreTimestamp(instant, storeTz, locale) from ui/src/features/sales/eodReportRows.ts with storeTz from useStoreTimezone; the locale comes from the Fluent bundles through the defensive Array.from(l10n.bundles ?? []) shape that a bundles-less test double forced. Both new cases pin the instant and stub the store zone, and both test files are registered in check-tz-invariance so a regression to the device calendar reddens away from +07:00.
+
+**Commits:** 5ed80c937 fix(sales): stamp store events on the store clock, not the machine clock.
+
+**Test counts:** VoidOrdersScreen 19/19; shiftModalFocus, openBillModalFocus, DataManagementBackup, posCloseShiftExpectation 50 together; check-tz-invariance 617 passed / 0 failed in each of 5 host zones; typecheck clean; eslint clean; verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** Deliberate non-fixes, each a different question: the two test-print SAMPLE dates (RestaurantReceiptsScreen, WorkspaceStorePosSettings) are a preview rather than a document of record; ImportSection shows a backup file's own instant; KdsScreenFooter is the current wall clock, where device time is honest; MenuEngineeringScreen's n.toLocaleString() formats a number. The transaction log's per-row stamp is still display-only device-zoned.
