@@ -3968,3 +3968,30 @@ fn unknown_remote_action_refuses_instead_of_silent_skip() {
         "a refused item must not carry an applied receipt"
     );
 }
+
+/// A void for a sale this terminal never had is consumed, not an error:
+/// the effect is impossible here, and dead-lettering it would wedge the
+/// queue behind a sale that will never arrive.
+#[test]
+fn void_of_absent_sale_is_consumed() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new("void_sale", r#"{"sale_id":"sale-not-here"}"#);
+    let applied = queue.apply_remote_atomic(&store, &remote).unwrap();
+    assert!(applied);
+    assert_eq!(sales_row_count(&store), 0, "no sale row may be fabricated");
+}
+
+/// A void of a PENDING sale conflicts like a completed one: only active
+/// sales void, everything else surfaces instead of silently consuming.
+#[test]
+fn void_of_pending_sale_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_sale_row(&store, "sale-pending-1", "pending");
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new("void_sale", r#"{"sale_id":"sale-pending-1"}"#);
+    assert!(queue.apply_remote_atomic(&store, &remote).is_err());
+    assert_eq!(sale_status(&store, "sale-pending-1"), "pending");
+}
