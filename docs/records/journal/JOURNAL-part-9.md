@@ -13973,3 +13973,15 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** each round verified scoped via test-tdd.sh -p platform/sync; conflict filter 98/98 after the rank fix.
 
 **Remaining risks / follow-ups:** pg_transport.rs (34.8%) still needs a Postgres-backed coverage run; refund/void/payment applier arms remain the largest uncovered block in queue/appliers.rs.
+
+## 2026-12-25 — pg_transport TDD against OrbStack Postgres
+
+**Problem:** The ignored pg_integration suite had drifted from the transport: its disposable schema lacked columns the snapshot/pull queries now select (products brand/rack_location/notes/unit/is_active, tax_rates scope/window/rounding columns, offline_queue origin_terminal_id/sale_id, BIGINT retry_count, created_at default), so fetch_snapshot failed against real Postgres and push/pull had no round-trip coverage at all. The running OrbStack container (oz-pg-test-15432) uses postgres/postgres, not the ozsync credentials in the README.
+
+**Solution:** Brought the test schema up to the query surface and added a push/pull round-trip test: accepted items round-trip, foreign-tenant items reject per-item, duplicate ids accept without overwriting.
+
+**Commits:** `test(sync): pg integration schema drift and push/pull roundtrip`.
+
+**Test counts:** PG_SYNC_TEST_URL=postgresql://postgres:postgres@127.0.0.1:15432/postgres cargo test -p platform-sync --test pg_integration -- --ignored: 3 passed. pg_transport alone measured 43.7% from the integration binary before the round-trip test.
+
+**Remaining risks / follow-ups:** README still documents ozsync credentials and a throwaway container; the suite is ignored by default so schema drift recurs silently — a CI job with a Postgres service would close it.
