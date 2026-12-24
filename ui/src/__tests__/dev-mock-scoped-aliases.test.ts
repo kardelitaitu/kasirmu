@@ -186,6 +186,24 @@ const BRAND_WRITE_CMDS: Array<[string, Record<string, unknown>]> = [
   ['set_brand_store_name_scoped', { name: 'Toko Aisyah' }],
 ];
 
+// DEV-MOCK-PG-SYNC-NULL-01 (round 16, 2026-12-24). The five PostgreSQL-sync
+// `_scoped` commands (`pg_sync_status_scoped`, `pg_sync_start_scoped`,
+// `pg_sync_stop_scoped`, `get_pg_sync_settings_scoped`,
+// `update_pg_sync_settings_scoped`; ui/src/api/offline.ts:223-240) had no
+// `_scoped` handler and no unscoped base for applyScopedAliases to mirror. Every
+// call warned "Unhandled command" and resolved null: SettingsPage.tsx:196 reads
+// `pg_sync_status_scoped` for the nav's dead-letter badge and only the unscoped
+// `pg_sync_status` stub existed, whose shape also lacks the camelCase
+// `deadLetterCount` the client DTO reads. The status DTO below mirrors
+// PgDaemonStatus (platform/sync/src/pg_daemon.rs, serde camelCase).
+const PG_SYNC_CMDS: Array<[string, Record<string, unknown>]> = [
+  ['get_pg_sync_settings_scoped', {}],
+  ['update_pg_sync_settings_scoped', { args: { enabled: false } }],
+  ['pg_sync_status_scoped', {}],
+  ['pg_sync_start_scoped', {}],
+  ['pg_sync_stop_scoped', {}],
+];
+
 async function resolvesToData(cmd: string, args: Record<string, unknown> = {}) {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -429,6 +447,61 @@ describe('dev-mock scoped command aliasing', () => {
     expect(
       await invoke<boolean>('delete_payment_gateway_scoped', { sessionToken: 'tok', gatewayName: 'nope' }),
     ).toBe(false);
+  });
+
+  it.each(PG_SYNC_CMDS)('pg sync %s has an explicit handler, not a fall-through null', async (cmd, args) => {
+    const { value, unhandled } = await resolvesToData(cmd, args);
+    expect(unhandled).toBe(false);
+    expect(value).not.toBeNull();
+  });
+
+  it('pg sync status has the camelCase PgDaemonStatus shape the badge reads', async () => {
+    const status = await invoke<{
+      running: boolean;
+      lastSyncAt: string | null;
+      lastPushed: number;
+      lastPulled: number;
+      lastError: string | null;
+      pendingCount: number;
+      deadLetterCount: number;
+    }>('pg_sync_status_scoped', { sessionToken: 'tok' });
+    // SettingsPage.tsx:196 reads status.deadLetterCount; the unscoped stub only
+    // carried running/last_error/last_sync_at, so a status from there would read
+    // undefined > 0 === false and never light the badge.
+    expect(typeof status.running).toBe('boolean');
+    expect(status.running).toBe(false);
+    expect(typeof status.pendingCount).toBe('number');
+    expect(typeof status.deadLetterCount).toBe('number');
+    expect(status.lastSyncAt).toBeNull();
+    expect(status.lastError).toBeNull();
+  });
+
+  it('pg sync start/stop flip the running flag and settings round-trip', async () => {
+    const api = <T,>(cmd: string, args: Record<string, unknown> = {}) =>
+      invoke<T>(cmd, { sessionToken: 'tok', ...args });
+
+    // Settings round-trip: update persists the camelCase args and the read returns
+    // them; the password must never come back on the read.
+    await api('update_pg_sync_settings_scoped', {
+      args: { enabled: true, host: 'db.example', port: '5433', dbname: 'kasirmu', user: 'u', password: 'pw' },
+    });
+    const settings = await api<Record<string, unknown>>('get_pg_sync_settings_scoped');
+    expect(settings.enabled).toBe(true);
+    expect(settings.host).toBe('db.example');
+    expect(settings.port).toBe('5433');
+    expect(settings.dbname).toBe('kasirmu');
+    expect(settings.user).toBe('u');
+    expect(settings.password).toBeUndefined();
+
+    await api('pg_sync_start_scoped');
+    expect((await api<{ running: boolean }>('pg_sync_status_scoped')).running).toBe(true);
+    await api('pg_sync_stop_scoped');
+    expect((await api<{ running: boolean }>('pg_sync_status_scoped')).running).toBe(false);
+
+    // Restore the baseline so no later case reads the written config.
+    await api('update_pg_sync_settings_scoped', { args: { enabled: false } });
+    const restored = await api<Record<string, unknown>>('get_pg_sync_settings_scoped');
+    expect(restored.enabled).toBe(false);
   });
 
   it.each(BRAND_WRITE_CMDS)('brand %s has an explicit handler, not a fall-through null', async (cmd, args) => {
