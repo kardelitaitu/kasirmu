@@ -14228,9 +14228,16 @@ or normalising `UTC±N` spellings, is a product decision and was not taken here.
 installs a tracing subscriber; the change is observability and claiming it "tested" would
 be a claim without a gate.
 
-**Open decision for the owner:** refuse an unresolvable `locations.timezone` at the receipt
-door (loud, but blocks a sale until the setting is fixed) versus normalise `UTC±N` in the
-shared resolver (quiet, changes the report path's error contract too).
+**Update, round 153 (`87c19a738`):** the `UTC±N` / `GMT±N` half was normalised in the RECEIPT
+resolver only (`prefixed_offset_to_hhmm` -> `±HH:MM`), so a store set to `UTC+7` now dates its
+receipts on its own day instead of UTC's. The shared resolver was left alone on purpose: widening
+it would change what a report boundary accepts. Pin
+`resolve_receipt_date_accepts_a_prefixed_offset_spelling` reddens without the normaliser
+(`left "260918" right "260919"`); rule tests 42 passed, clippy 0.
+
+**Still open for the owner:** refuse a value that is neither an offset nor a known zone at the
+receipt door (loud, but blocks a sale until the setting is fixed) — the warn now exists, the
+refusal does not.
 
 ## `RECEIPT-NO-SEPARATOR-TRUNCATES-EACH-FIELD-01`
 
