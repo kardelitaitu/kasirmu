@@ -17157,3 +17157,117 @@ New Fluent ids `sales-history-truncated-note` / `void-orders-truncated-note` in 
 **Tests.** Two cases in each suite — 500 rows shows the note, 499 stays silent (so the notice cannot become permanent furniture). Red first: "Unable to find an element by: [data-testid="sales-history-truncated"]" and its void twin. 88 across the two files; full suite 867 files / 13502 passed; tsc and eslint clean; bundle parity 0 missing; check-ftl-attrs 0 unresolvable; FTL census 5904/5904 with 0 candidates; hardcoded-copy 48/48; theme-token + cssDeclarationBalance + noMinorUnits 494; verify-scoped-reads clean for desktop.
 
 **Follow-ups.** (1) The bridge could answer exactly rather than MAYBE: fetch `limit + 1` (or a COUNT) and return a real `truncated` flag, so the note appears only when rows were truly dropped. (2) The date range is a client-side filter over the capped page; pushing it into `list_sales_with_history_cap_bounded` would let an older range actually be read. (3) VoidOrders has no export path yet — when it gains one it must carry this same caveat.
+## QRIS-MDR-FIELD-INERT-01 — the MDR field recorded a fee nothing in the app ever charged (FIXED 2026-12-25 round 120, UI lane)
+
+**Defect.** The Midtrans card on `ui/src/features/restaurant/screens/RestaurantPaymentsScreen.tsx` asks for an
+`MDR Fee (%)` (`shared-ui/locales/products.ftl:515`, placeholder 0.7) and stores the typed value into the qris rail's
+`parameters` JSON bag under the key `surcharge` (the input at :1225-1243 wrote it on every keystroke; the hydration
+effect at :451 reads it back). NOTHING in this repository reads that key:
+
+- `grep -rn surcharge crates apps modules platform` returns no consumer — only unrelated tax-fixture and
+  promotion-comment hits (`crates/kasirmu-core/tests/integration/refund_tax.rs:416`, `crates/kasirmu-core/src/promotion_tests.rs:447`).
+- `grep -rni` for `mdr` as a word finds only the product's own "Zero-MDR" prose (bridge/shell doc comments, `crates/qris-core/src/notification.rs:5`).
+- The bridge keeps rail parameters as an opaque String (`crates/kasirmu-bridge/src/local_payment.rs:42`, `:98`), and the
+  only UI reader of any parameter key is `readStaticQrPayload` (`ui/src/api/local-payment.ts:77-92`), which reads
+  `static_qr_payload`. The QRIS charge path (`ui/src/features/sales/payment/useAutoQr.ts` ->
+  `qris_auto_charge_scoped`, `crates/kasirmu-bridge/src/qris_auto.rs`) sends the payable amount with no fee at all.
+
+So the card promised a merchant-discount surcharge, stored it, echoed it back, and changed no figure anywhere — not
+the QRIS amount, not a receipt line, not a report. The operator's mental model ("QRIS carries my 0.7% MDR") could not
+be reconciled against any figure the app shows.
+
+Two sibling defects sat in the same card. Both money/identity fields were SEEDED with example values, so a store that
+had configured neither was shown a fee rate it never agreed to (`useState('0.7')`) and a merchant NMID it does not own
+(`useState('ID1020030040050')`, the very string `products.ftl:514` uses as the input's own placeholder) — while the
+stored bag held neither key. And the rate accepted ANY text: the engine that will eventually apply it is strict
+(`crates/qris-core/src/amount.rs` `calculate_percentage_fee`, whose `amount_tests.rs` cases reject `abc`, `-0.5`, `1e3`,
+`0.00001` and `1.2.3`), so the bag could hold a value documented as unreadable.
+
+**Fix.** New module `ui/src/features/restaurant/screens/mdrPercent.ts` states the one grammar —
+`MDR_PERCENT_RE = /^\d+(?:\.\d{0,4})?$/` (digits, optional dot, at most four fractional digits; a trailing dot is legal
+because the engine accepts it) — and `parseMdrPercent(raw)` trims and validates, returning TEXT rather than a number,
+because the fee engine parses the string itself and a float would reintroduce what the currency rules forbid.
+
+In the screen: both seeds are now empty, so the example values live only in the placeholders; typing a valid rate
+writes the trimmed text into the bag, and typing an unreadable one writes NOTHING and instead renders
+`role="alert"` with `data-testid="qris-surcharge-error"` plus `aria-invalid`/`aria-describedby`; a hint
+(`data-testid="qris-surcharge-hint"`) sits under the field in every state and says the rate is saved for the record
+and is not charged on QRIS sales. Save is disabled while the rate is unreadable (`disabled={... || mdrInvalid}`) and
+`handleSave` refuses at its top with `mdrInvalid` in its dependency list — otherwise a screen dirtied by another edit
+would have saved everything while silently dropping the rate the operator had just typed. New Fluent ids
+`restaurant-payment-midtrans-mdr-hint` and `restaurant-payment-midtrans-mdr-invalid` in `shared-ui/locales/products.ftl`
+and `products.id.ftl`; `.resto-compact-hint` / `.resto-compact-error` appended to
+`ui/src/features/restaurant/screens/RestaurantSettingsScreens.css` (no `line-height` literal — the leading-token freeze
+refuses a new one, so the rules inherit).
+
+**Tests.** Four cases appended to `ui/src/__tests__/RestaurantPaymentsScreen.test.tsx` under
+`RestaurantPaymentsScreen — the MDR field`, all red first against `git show HEAD:` of the screen (4 failed / 52 passed):
+the field is empty for a store whose bag has no rate (`expect(element).toHaveValue()`, it read `0.7`); `abc` shows the
+error, marks the input `aria-invalid`, keeps Save disabled even after another edit dirties the screen, and never calls
+`setLocalPaymentMethodsScoped` (`Unable to find an element by: [data-testid="qris-surcharge-error"]`); `0.75` shows no
+error, renders the hint's own FTL line, and saves `surcharge: '0.75'`; the NMID field is empty too
+(`Unable to find ...`, `toHaveValue`). Green 56/56 in the file; full UI suite 868 files / 13513 tests passed;
+`npm run typecheck` clean, eslint clean on the three changed files, `verify-scoped-reads.py` clean for desktop (19 sites),
+`verify-bundle-parity --include-getstring` 0 missing, `check-ftl-attrs.py` 0 unresolvable, `check-hardcoded-copy.py` 48/48,
+`themeTokenCompliance` + `cssDeclarationBalance` + `noMinorUnitsInUxCompliance` 494 passed.
+
+**Follow-ups.** (1) The rate is still applied nowhere: charging the customer an MDR on QRIS is a money-semantics
+decision the owner has to make (surcharge vs merchant cost), and it needs the charge path to take a fee —
+`calculate_percentage_fee` has NO production caller today (only its own tests and
+`crates/qris-core/examples/web_inspector.rs:919`). (2) The NMID is likewise stored and never read; `qris-core` reads the
+NMID out of the merchant's own EMVCo payload (`crates/qris-core/tests/integration.rs:81-86`), so the field may be
+redundant configuration rather than a missing wire. (3) A bag written by an older build can still hold an arbitrary
+`surcharge` string; the field now displays it as invalid and refuses to save, which is the honest ceiling until
+someone decides what the key means.
+## MODIFIER-MIN-UNREACHABLE-01 — a modifier group could demand more choices than it offered, and the dish could never be ordered (FIXED 2026-12-25 round 121, UI lane)
+
+**Defect.** `ui/src/features/restaurant/screens/RestaurantMenuEditorScreen.tsx` let the three numbers of a
+modifier group drift apart. The Min/Max inputs each clamped only themselves (`minSelections:
+Math.max(0, parseInt(...) || 0)`, `maxSelections: Math.max(1, parseInt(...) || 1)`),
+`handleUpdateModifierGroup` applied any patch it was handed, and `handleRemoveModifierOption` shrank the option
+pool without touching either bound. Nothing downstream validates the pair: groups round-trip through the product's
+`notes` text (`serializeDraftMenuNotes` / `parseDraftModifierGroups`) rather than a typed column, and a grep of
+`crates/` for `modifier_groups` finds only the table names in `migrations_tests.rs`.
+
+The POS then decides whether a dish may be ordered in `ui/src/features/sales/components/ItemModifierModal.tsx`:
+`isGroupValid` = `count >= minSelections && count <= maxSelections` (:66-72), `allGroupsValid = groups.every(...)`
+(:138), and the Add button is `disabled={!allGroupsValid}` (:442). A group with `min 2 / max 1`, or `min 3` over two
+options, therefore describes a selection NO click can produce — the dish is unorderable, the count chip reads `2/1`,
+and nothing on screen says the configuration is the reason.
+
+Measured on the pre-fix build (cases appended to the editor suite): a fresh group (one option, max 1) accepted `3`
+as the minimum and rendered the hint `between 3 and 1`; three options with min 3 then removed down to one left
+`min 3` over a single option. The modal case failed with
+`Unable to find an element by: [data-testid="modifier-group-impossible-grp-impossible"]` on a group of
+`min 2 / max 1 / one option`, with Add disabled and no explanation.
+
+**Fix.** New module `ui/src/utils/modifierBounds.ts` owns the rule for both surfaces:
+`clampModifierBounds({minSelections, maxSelections, optionCount})` returns the nearest satisfiable pair — a maximum is
+at least 1 and never exceeds the options on offer, a minimum is at least 0 and never exceeds the maximum, and a
+zero-option group can only be satisfied at 0 (so its minimum becomes 0, which is the truthful reading of "remove every
+choice from a required group"); non-finite and negative input is repaired, never propagated. The editor applies it in
+`clampDraftGroup` on every mutation — group edit, option add, option remove — and again when a draft is opened from
+stored notes, so a record written by an older build is shown (and, on the next save, healed) as a satisfiable pair.
+`modifierGroupUnsatisfiable` serves the other direction: the cashier-facing modal now renders a `role="alert"`
+paragraph naming the group, its minimum and how many options exist
+(`data-testid="modifier-group-impossible-<groupId>"`), and keeps Add disabled because the rule genuinely cannot be met.
+New Fluent id `modifier-group-impossible` in `shared-ui/locales/sales.ftl` and `sales.id.ftl`;
+`.modifier-group-impossible` appended to `ui/src/features/sales/components/ItemModifierModal.css`.
+
+**Tests.** `ui/src/__tests__/modifierGroupBounds.test.ts` (new, 9 cases: satisfiable pairs untouched, minimum above
+maximum lowered, minimum above option count lowered, maximum above option count lowered, the zero-option rule, and
+non-finite/negative repair, plus three `modifierGroupUnsatisfiable` cases including a quiet satisfiable group).
+Two cases in `ui/src/__tests__/RestaurantMenuEditorScreen.test.tsx` (min 3 over max 1 keeps the field at 1 and never
+prints `between 3 and 1`; min 3 over three options collapses to 1 when two options are removed). Two in
+`ui/src/__tests__/ItemModifierModal.test.tsx` (the impossible group names itself and keeps Add disabled; a satisfiable
+pair stays quiet). Red first: 3 failed / 63 passed, with `expect(element).toHaveValue(1)` and the missing-testid error,
+plus the pure suite failing on the absent module. Green 75/75 across the three files; full UI suite 869 files /
+13522 tests passed; `npm run typecheck` clean, eslint clean, `verify-scoped-reads.py` clean for desktop,
+`verify-bundle-parity --include-getstring` 0 missing, `check-ftl-attrs.py` 0 unresolvable,
+`check-hardcoded-copy.py` within budget, theme/CSS walkers green.
+
+**Follow-ups.** (1) The bounds still live in free-text `notes`, so a hand-edited record can reintroduce an impossible
+group; the modal now explains it, but a typed column (or a bridge-side validation of the serialised menu) is the
+structural fix. (2) `ItemModifierModal` sorts `group.modifiers` in place (`.sort(...)` on the prop array), a mutation
+of a caller-owned list that no test pins. (3) A group whose maximum exceeds its option count is clamped in the editor
+but not in the modal's display, so a legacy record shows `0/5` beside five choices it does not have.

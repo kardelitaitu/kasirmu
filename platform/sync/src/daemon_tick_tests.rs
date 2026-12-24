@@ -407,3 +407,55 @@ fn expected_tenant_prefers_licence_then_pending() {
         "the licence tenant wins over the pending item"
     );
 }
+
+/// A clean page advances the durable anchor to the page watermark and
+/// collects the settings event for re-emission.
+#[test]
+fn apply_pulled_page_advances_anchor_and_collects_settings_event() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+    let mut events = Vec::new();
+    let mut settings_item = OfflineQueueItem::new(
+        "settings.update",
+        r#"{"key":"store.name","value":"Pulled","terminal_id":"term-remote"}"#,
+    );
+    settings_item.id = "settings-1".into();
+    settings_item.created_at = "2026-01-03T00:00:00.000Z".into();
+    let page = [settings_item];
+    let err = apply_pulled_page(&store, &page, None, None, None, None, &mut events);
+    assert!(err.is_none(), "clean page reports no anchor error: {err:?}");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].changed_keys, vec!["store.name".to_string()]);
+    assert_eq!(events[0].terminal_id, "term-remote");
+    let state = store.get_sync_pull_state().unwrap();
+    assert_eq!(state.since.as_deref(), Some("2026-01-03T00:00:00.000Z"));
+}
+
+#[test]
+fn apply_pulled_page_validation_failure_quarantines_and_advances() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+    let mut events = Vec::new();
+    let mut bad = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"NEW-9","name":"New","price_minor":100,"currency":"US"}"#,
+    );
+    bad.id = "bad-1".into();
+    bad.created_at = "2026-01-04T00:00:00.000Z".into();
+    let page = [bad];
+    let err = apply_pulled_page(&store, &page, None, None, None, None, &mut events);
+    // A validation refusal can never succeed on retry, so it dead-letters
+    // immediately: the anchor advances past it (the queue must not stall)
+    // and the quarantine is surfaced as the page error.
+    assert!(
+        store.is_remote_failure_dead_lettered("bad-1").unwrap(),
+        "validation failure must be quarantined"
+    );
+    let state = store.get_sync_pull_state().unwrap();
+    assert_eq!(state.since.as_deref(), Some("2026-01-04T00:00:00.000Z"));
+    assert!(
+        err.as_deref().is_some_and(|e| e.contains("dead-lettered")),
+        "quarantine must surface in daemon status, got {err:?}"
+    );
+    assert!(events.is_empty());
+}

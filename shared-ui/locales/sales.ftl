@@ -613,6 +613,7 @@ sales-history-export-margins-unknown = Cost and margin could not be read for { $
 
 # Item Modifier Modal
 modifier-no-options = No options available
+modifier-group-impossible = { $group } asks for { $min } choices but only { $available } are offered — ask a manager to fix this option group.
 modifier-free = Free
 modifier-base-price = Base price
 modifier-addons = Add-ons

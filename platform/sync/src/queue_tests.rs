@@ -4159,3 +4159,43 @@ fn remote_full_refund_cancels_kds_ticket_partial_does_not() {
         .unwrap();
     assert_eq!(status, "cancelled", "full return must cancel KDS");
 }
+
+/// SYNC-REMOTE-WINS-DROPS-THE-WINNER-01: when the server row wins a
+/// conflict, its value must land locally, not just be marked resolved.
+#[test]
+fn apply_resolution_remote_winner_value_lands_locally() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let local = queue
+        .enqueue(
+            &store,
+            "settings.update",
+            r#"{"key":"store.name","value":"Local","terminal_id":"term-local"}"#,
+        )
+        .unwrap();
+    let mut remote = OfflineQueueItem::new(
+        "settings.update",
+        r#"{"key":"store.name","value":"Server","terminal_id":"term-remote"}"#,
+    );
+    remote.id = "remote-winner-1".into();
+    let resolved = ResolvedItem {
+        local: Some(local),
+        remote: Some(remote.clone()),
+        winner: remote,
+    };
+    queue.apply_resolution(&store, &resolved).unwrap();
+    let value: String = store
+        .conn()
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(value, "Server", "the winning remote value must land");
+    assert!(
+        store.is_remote_item_applied("remote-winner-1").unwrap(),
+        "the winner carries an applied receipt"
+    );
+}
