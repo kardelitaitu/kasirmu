@@ -181,11 +181,12 @@ the memo beside it was written so the call costs one reading, not an archaeology
 | Tablet two databases | `MOBILE-TWO-DATABASES-01`: 32 modules write `kasir.db`, 21 write `store-<id>.sqlite`. Which is the store of record? | register §11772 | One store-of-record database, post-freeze; interim, a test that enumerates the split so no new module joins either side silently |
 | Corrupt hardware row | A row that exists but does not parse: boot falls back to the JSON file, the screen shows defaults. Which read order wins? | register §10863 | The row is authoritative; a corrupt row is a named repair notice, never a silent fallback to stale file config |
 | Menu-engineering cost | A product sold twice at different costs yields one row with a contradictory margin/unit vs total margin. Per-row costs or a weighted average? | register §12427 | Cost into the GROUP BY plus a volume-weighted merge (REP-B policy), not the arbitrary first-seen cost |
+| Merged stock deltas | `SYNC-DELTA-NO-EFFECT-KEY-01`: a peer re-adds its own deltas when the merge mints a fresh id. Dedupe by payload hash now, or wait for a mutation-id ledger post-freeze? | ADR-78 (PROPOSED) | Payload-hash effect key now (receiving-side only, no wire/schema change); per-origin watermarks as the follow-up; the ledger is what the freeze forbids |
 | Core-size ratchet | The ceiling moved nine times today (lanes' committed fixes). Pause the metric for the window, or keep raising on each landing? | `scripts/core-size-baseline.json` raise history | Pause until 2026-12-31 and re-baseline once, so each CI round stops measuring a moving tree |
 
-> **Why a queue and not eleven memos.** Each row already names its evidence, its options and the cost
+> **Why a queue and not twelve memos.** Each row already names its evidence, its options and the cost
 > of the wrong call; what is missing is a decision, and a decision is cheaper to make against a list
-> than against eleven documents. The three that block nothing else (ratchet pause, cloud day, corrupt
+> than against twelve documents. The three that block nothing else (ratchet pause, cloud day, corrupt
 > row) can be ruled in one sentence each.
 
 ### 3.6a Confirmed UI-money defects handed to the UI lane (verified at HEAD 2026-12-24)

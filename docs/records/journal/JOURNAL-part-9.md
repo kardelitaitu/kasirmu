@@ -12843,3 +12843,18 @@ unchanged on the second apply; disabling the payload key doubles it (`left: 2×,
 pull paths quarantine foreign-tenant items and the applier itself still has no tenant check
 (`queue.rs:300`, `pg_transport.rs:874`, `products_stock_query.rs:48,393` with `ON CONFLICT (tenant_id, sku)
 DO NOTHING` omitting `tenant_id`); `SYNC-DELTA-NO-EFFECT-KEY-01`'s refutation section is accurate.
+
+## Round 230 — the decision queue gains its twelfth row, and the index generator's own guards are green (2026-12-24)
+
+ADR-78 was written outside the plan's decision queue; a memo the owner is never shown is archaeology.
+The plan's §3.6 table now carries **"Merged stock deltas"** (ask: payload-hash dedupe now or a
+mutation-id ledger post-freeze; recommendation: the payload key, receiving-side only) between the
+topology row and the ratchet row, and the note below the table reads "twelve memos" to match.
+
+**Also this round**: the two guards around the tool I used to land ADR-78 both pass —
+`bash scripts/tests/test-records-index-escaping.sh` → `passed=7 failed=0 red_reproduced=1` (the red
+half proves the escaping guard still catches a hostile filename), and
+`node --test scripts/__tests__/generate-records-index.test.mjs` → all pass, 0 cancelled/skipped/todo.
+
+**State**: twelve rulings owed (ADR-73…78 plus six register rows); ADR-78's row is the only one whose
+memo was written after the queue, and it is the only one whose recommendation needs no wire change.
