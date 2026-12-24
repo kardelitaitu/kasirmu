@@ -9060,3 +9060,20 @@ it changed anything, keeping `migrations up to date` for a true no-op. Two pins
 in `commands_tests.rs`; the CI/check.sh idempotency step still asserts the
 second run. CLI lib 265 passed; clippy clean; README, `scripts/check.sh` comment
 and the stale agent-gates verdict line corrected with it.
+
+## 2026-12-24 — three writers of one column, two of them gated
+
+A subagent diffed every bridge door pair looking for a guard that exists on one
+sibling and not the other. `locations.currency` had three writers and only two
+gate it: the update door parses it as a `Currency` (MSL-42), provisioning parses
+it (MSL-43), and the create door wrote the caller's string into an unconstrained
+TEXT column — with the bridge defaulting it to "USD" when absent, which reads
+like a guard and is not one. A location created as "US" becomes the money
+context every report for that site reads.
+
+The create door now parses and stores the canonical code. The audit's other
+three asymmetries are registered OPEN with their exact lines: the bundle update
+that can strip every item (its create sibling refuses an empty list), the
+inventory location retype that bypasses the warehouse quota (create gates by
+type, update does not), and the import preview that runs none of the import's
+gates.

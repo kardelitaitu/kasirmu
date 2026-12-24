@@ -222,6 +222,25 @@ impl Store<'_> {
         &self,
         profile: &LocationProfile,
     ) -> Result<LocationProfile, CoreError> {
+        // LOCATION-CREATE-CURRENCY-UNGATED-01: the third writer of
+        // `locations.currency` — after `update_location_profile` (MSL-42) and
+        // `provision_device` (MSL-43) — and the only one that skipped the
+        // parser. The column is `TEXT NOT NULL` with no CHECK, so "US" was
+        // persisted as the money context every report for that location reads.
+        // Same parser as the other two doors so all three agree on the
+        // vocabulary; a blank value is refused too, because this flat column
+        // has no lower layer to inherit from (unlike the regional overrides).
+        let currency = profile
+            .currency
+            .trim()
+            .parse::<crate::Currency>()
+            .map_err(|_| CoreError::Validation {
+                field: "currency",
+                message: format!(
+                    "currency must be a 3-letter ISO-4217 code, got {:?}",
+                    profile.currency.trim()
+                ),
+            })?;
         let tx = self.conn.unchecked_transaction()?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let index_id =
@@ -234,7 +253,7 @@ impl Store<'_> {
                 profile.name,
                 profile.address,
                 profile.tax_id,
-                profile.currency,
+                currency.to_string(),
                 profile.timezone,
                 i32::from(profile.is_primary),
                 profile.created_at,

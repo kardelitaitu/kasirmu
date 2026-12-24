@@ -1084,3 +1084,41 @@ fn update_location_profile_currency_and_timezone_blocked_by_open_shift() {
     assert_eq!(final_profile.currency, "IDR");
     assert_eq!(final_profile.timezone, "Asia/Jakarta");
 }
+
+#[test]
+fn creating_a_location_refuses_a_malformed_currency() {
+    // LOCATION-CREATE-CURRENCY-UNGATED-01: the THREE writers of
+    // `locations.currency` disagree. `update_location_profile` parses it as a
+    // `Currency` (MSL-42) and `provision_device` does too (MSL-43), but
+    // `create_location_profile` wrote whatever the caller passed into an
+    // unconstrained `TEXT NOT NULL` column — and the bridge's create door
+    // defaults it (`unwrap_or_else(|| "USD")`) without validating either. A
+    // location created as "US" then becomes the money context every report for
+    // that site reads, and the operator learns it from totals rather than from
+    // a field-named error.
+    let store_db = migrations::fresh_db();
+    let (store, _) = setup(&store_db);
+    let bad = LocationProfile {
+        id: uuid::Uuid::now_v7().to_string(),
+        name: "Branch Bad Currency".into(),
+        address: String::new(),
+        tax_id: String::new(),
+        currency: "US".into(),
+        timezone: "UTC".into(),
+        is_primary: false,
+        created_at: "2026-06-30T13:00:00Z".into(),
+        updated_at: "2026-06-30T13:00:00Z".into(),
+    };
+    let err = store
+        .create_location_profile(&bad)
+        .expect_err("a two-letter currency must not be persisted");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "currency"),
+        other => panic!("expected a Validation on `currency`, got {other:?}"),
+    }
+    assert_eq!(
+        store.list_locations().unwrap().len(),
+        1,
+        "the refused location must not be written"
+    );
+}

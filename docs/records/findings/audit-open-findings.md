@@ -12630,6 +12630,44 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — three writers of one column, two of them gated
+
+A read-only door-parity audit of `crates/kasirmu-bridge/src` (subagent
+`bridge-door-auditor`) diffed every create/update, scoped/plain, preview/apply
+pair. Four asymmetries survived refutation; the first is fixed here and the rest
+are registered OPEN with their lines.
+
+- **`LOCATION-CREATE-CURRENCY-UNGATED-01` — FIXED.** `locations.currency` has
+  three writers. `update_location_profile` parses it as a `Currency` (MSL-42,
+  `db/locations.rs:335`), `provision_device` parses it (MSL-43,
+  `db/provisioning.rs:843`), and `create_location_profile` wrote it raw
+  (`db/locations.rs:221-265`) — the bridge's create door defaults it
+  (`unwrap_or_else(|| "USD")`, `bridge/src/locations.rs:344-345`) without
+  validating either. The column is unconstrained `TEXT NOT NULL`, so a location
+  created as "US" persisted as the money context every report for that site
+  reads.
+  **Reproduced:** `creating_a_location_refuses_a_malformed_currency` — pre-fix
+  the profile is written and returned; post-fix a `Validation` on `currency`,
+  and the row is not written. The create door now uses the same parser as its
+  two siblings and stores the canonicalised code.
+- **Registered OPEN — `BUNDLE-UPDATE-EMPTY-ITEMS-01`:** the bridge's create
+  door refuses an empty item list
+  (`bridge/src/bundles.rs:149-151`, "a bundle needs at least one item to take
+  its currency from") but `update_bundle` passes the wire struct straight
+  through (`:96`) and core's loop (`db/product_bundles.rs:358-360`) deletes
+  every row for an empty list, leaving a priced bundle with no components.
+- **Registered OPEN — `INVENTORY-LOCATION-TYPE-SWITCH-BYPASSES-QUOTA-01`:**
+  create gates `enforce_warehouse_quota` (`bridge/src/inventory.rs:130`), which
+  counts `type = 'warehouse'` rows only; update
+  (`bridge/src/inventory.rs:177-201`) writes an arbitrary `location_type` via
+  `core db/inventory.rs:248-251` with no re-check, so a Free tier (1 warehouse)
+  can create-as-`store` then retype — unlimited warehouses.
+- **Registered OPEN — `IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01`:** `import_data`
+  runs `gate_import_product_batch` (`bridge/src/data.rs:619`),
+  `gate_import_user_batch` (`:626`) and per-row
+  `check_imported_product_money` (`:740`); `import_preview` (`:521-547`)
+  runs none, so a package with a negative cost or an over-quota catalog
+  previews as clean and fails on import.
 ## 2026-12-24 — a save that persists nothing and says it worked
 
 - **`BUNDLE-UPDATE-MISSING-ID-01` — FIXED.** `update_bundle` ran
