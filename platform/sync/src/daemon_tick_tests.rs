@@ -323,3 +323,55 @@ fn the_pull_tenant_falls_back_to_the_installs_own_queued_work() {
         "an empty licence value is not a tenant"
     );
 }
+
+/// CRL polling: never-checked and unparseable timestamps poll now
+/// (fail toward checking revocation), fresh checks wait, stale poll.
+#[test]
+fn should_poll_crl_matrix() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-01-01T12:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert!(super::should_poll_crl(None, now, 900));
+    assert!(super::should_poll_crl(Some("not-a-date"), now, 900));
+    assert!(!super::should_poll_crl(
+        Some("2026-01-01T11:50:00Z"),
+        now,
+        900
+    ));
+    assert!(super::should_poll_crl(
+        Some("2026-01-01T11:45:00Z"),
+        now,
+        900
+    ));
+    assert!(super::should_poll_crl(
+        Some("2026-01-01T11:00:00Z"),
+        now,
+        900
+    ));
+}
+
+/// The pull anchor never moves backwards, even when a page arrives
+/// out of order or older than the stored anchor.
+#[test]
+fn monotonic_anchor_never_rewinds() {
+    let item = |ts: &str| {
+        let mut i = kasirmu_core::offline::OfflineQueueItem::new("test", "{}");
+        i.created_at = ts.into();
+        i
+    };
+    let page = vec![
+        item("2026-01-01T10:00:00.000Z"),
+        item("2026-01-01T12:00:00.000Z"),
+        item("2026-01-01T11:00:00.000Z"),
+    ];
+    assert_eq!(
+        super::monotonic_anchor(Some("2026-01-01T09:00:00.000Z"), &page).as_deref(),
+        Some("2026-01-01T12:00:00.000Z")
+    );
+    assert_eq!(
+        super::monotonic_anchor(Some("2026-01-01T13:00:00.000Z"), &page).as_deref(),
+        Some("2026-01-01T13:00:00.000Z"),
+        "an older page must not rewind the anchor"
+    );
+    assert_eq!(super::monotonic_anchor(None, &[]), None);
+}
