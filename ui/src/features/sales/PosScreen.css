@@ -866,6 +866,6 @@
 
 .pos-close-shift-recon-unavailable {
   margin: 0 0 var(--space-2);
-  color: var(--color-warning, var(--color-text));
+  color: var(--color-warning);
   font-size: var(--text-sm);
 }
