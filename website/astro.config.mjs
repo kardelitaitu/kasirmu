@@ -15,15 +15,17 @@ import { SITE, createSitemapOptions } from './scripts/sitemap-options.mjs';
 // Canonical, og:url, sitemap, and hreflang all derive from `site`.
 export default defineConfig({
   site: SITE,
-  // Inline global.css into every page's <head> instead of emitting a
-  // render-blocking <link rel="stylesheet">. A worker-side hack that
-  // deferred the link (media="print" onload swap) caused a flash of
-  // UNSTYLED content on mobile reloads (giant nav icons + UA-default
-  // purple visited-link colors for a split second) — see git history,
-  // 3b505842 (reverted). Inlining removes the external request entirely:
-  // nothing render-blocking, no FOUC, no worker rewrite. Cost: each HTML
-  // page grows ~14 KB gzip; acceptable for a static marketing site.
-  build: { inlineStylesheets: 'always' },
+  // External, content-hashed stylesheet (Astro 'auto': small sheets still
+  // inline, global.css is emitted to /_astro/*.css). Measured 2026-12-24:
+  // inlining cost ~14.6 KB gzip on EVERY page (homepage 32.0 KB gzip,
+  // 3.66 MB gzip across 127 pages); externalising halves total HTML gzip
+  // to 1.87 MB and the sheet is cached immutable for a year (public/_headers
+  // /_astro/*), so only the first page pays for it. The FOUC in git history
+  // (3b505842, reverted) came from a worker hack that DEFERRED the link
+  // (media="print" onload swap) — a plain render-blocking <link> in <head>
+  // does not flash unstyled content; it just waits for the sheet, same
+  // origin, before first paint.
+  build: { inlineStylesheets: 'auto' },
   integrations: [
     react(),
     // Sitemap rules (per-URL <lastmod>, x-default, the excluded root, the
