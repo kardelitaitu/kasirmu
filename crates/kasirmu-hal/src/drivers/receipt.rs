@@ -410,24 +410,24 @@ fn format_money(m: &Money, config: &ReceiptConfig) -> String {
     // printed total was truncated by the same rule, so the lines stopped summing to
     // the total — a receipt whose arithmetic does not check out
     // (`RECEIPT-NO-SEPARATOR-TRUNCATES-EACH-FIELD-01`).
-    if config.decimal_separator == DecimalSeparator::None {
-        if let Some(fr) = frac {
-            // Truncating the fraction printed USD 12.99 as "12" on every line and the
-            // total by the same rule, so the visible lines stopped summing to the
-            // visible total (`RECEIPT-NO-SEPARATOR-TRUNCATES-EACH-FIELD-01`). Round
-            // half-up instead: the nearest whole amount is the honest one.
-            let round_up = fr.as_bytes().first().is_some_and(|d| *d >= b'5');
-            let rounded = if round_up {
-                increment_decimal_string(&major)
-            } else {
-                major.clone()
-            };
-            let digits = match config.grouping.separator() {
-                Some(sep) => group_thousands(&rounded, sep),
-                None => rounded,
-            };
-            return format!("{sign}{prefix}{digits}");
-        }
+    if config.decimal_separator == DecimalSeparator::None
+        && let Some(fr) = frac
+    {
+        // Truncating the fraction printed USD 12.99 as "12" on every line and the
+        // total by the same rule, so the visible lines stopped summing to the
+        // visible total (`RECEIPT-NO-SEPARATOR-TRUNCATES-EACH-FIELD-01`). Round
+        // half-up instead: the nearest whole amount is the honest one.
+        let round_up = fr.as_bytes().first().is_some_and(|d| *d >= b'5');
+        let rounded = if round_up {
+            increment_decimal_string(&major)
+        } else {
+            major.clone()
+        };
+        let digits = match config.grouping.separator() {
+            Some(sep) => group_thousands(&rounded, sep),
+            None => rounded,
+        };
+        return format!("{sign}{prefix}{digits}");
     }
 
     match (config.decimal_separator, frac) {
