@@ -511,11 +511,23 @@ rather than trusting the pre-push shape.
 | `coverage-floors` | `cargo llvm-cov nextest … --exclude kasirmu-app --exclude kasirmu-mobile --exclude kasirmu-bridge --json` + `verify-coverage-floors.py` | 9831 passed, 0 failed; floors OK (workspace total 82.8%) |
 | `cargo-nextest` | `cargo nextest run --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --no-fail-fast` + `verify-pg-tests-ran.py --nextest-junit` | 11489 passed, 0 failed, 7 skipped; flake receipt PASS |
 | `ui-test` (Vitest) | `cd ui && npx vitest run` | 875 passed (71 files) |
+| `ui` lint / typecheck / build | `cd ui && npm run lint && npm run typecheck && npm run build` | all exit 0 |
+| `website` (the job's own steps) | `cd website && npm run check && npm run build && npm run check:links && npm run check:seo` | astro check 0 errors / 0 warnings (33 hints); build 0 (121 HTML); no broken internal links; external release URL 200; SEO/HEAD OK |
+| CLI backup → restore round-trip | seed-demo 3 days, `kasir backup --output`, `kasir restore --input`, then count and money comparison | sales 83, sale_lines 259, payments 80, stock_movements/summary/inventory 35/35/35, customers 30, products 35 — identical on both sides; `sum(sales.total_minor)` 12 081 500 = 12 081 500; restoring over a populated DB writes a `*.pre-restore.db` snapshot first |
 
-**Not runnable here, and named rather than implied green:** `website` (needs `CLOUDFLARE_API_TOKEN`),
+**Not runnable here, and named rather than implied green:** the website job's DEPLOY half (needs
+`CLOUDFLARE_API_TOKEN`; its check/build/link/SEO steps are in the table above and green),
 `android.yml` / `ios.yml` (tag or dispatch gated, and the Android SDK lives on the external volume),
 `release.yml` (tag gated), and the Windows installer digests (§3.2 above, still open). The `E2E` suite
 is not a `dev-ci.yml` job; its acceptance run is recorded in the round-126 log entry above.
+
+**Round 147 addendum:** the first version of the paragraph above said the whole `website` job was
+"not runnable here", which was true of its deploy step and false of the four steps that run before it.
+Corrected with the measured results rather than reworded: `npm run check` → 210 files, 0 errors,
+0 warnings, 33 hints; `npm run build` → 121 HTML files (and it rewrote `website/dist`, which is
+gitignored); `npm run check:links` → no broken internal links, the one external release URL answered
+200; `npm run check:seo` → SEO/HEAD OK. The two post-build auditors had never been run on this machine
+because both walk `dist/`.
 
 **What this pass found:** exactly one red gate — `kasirmu-lan` under `-D warnings` (three lints;
 `LAN-CRATE-CLIPPY-RED-AT-HEAD-01`, fixed `ae436f591`). Everything else was already green, which is the
