@@ -11717,3 +11717,26 @@ work is decisions, not implementation.
 **Measured context kept.** The queue cites the pins that make each ask checkable — e.g. the cloud-day
 divergence has a reproducible PG test; the drawer's 505000 and staff's 512000 are the measured
 numbers; the ratchet's nine raises are in the baseline's own history.
+
+## Round 187 — the register now points at its decisions (2026-12-24)
+
+**Goal.** The five PROPOSED memos were linked from the plan's queue, but a reader arriving from the
+register (the natural entry point) saw only "OPEN". Close the loop at the other end.
+
+**Changed.** Nine register headings gained a **Decision memo** line: `MOBILE-SPLIT-TENDER-MARKER-01`
+→ ADR-73; `REPRINT-FABRICATES-TENDER-01` → ADR-74; the four API token findings
+(`API-SALE-WRITE-…`, `API-SALE-VOID-…`, `API-TOPOLOGY-PUBLISH-…`, `LOCALAPI-TOKEN-NO-SCOPE-01`) →
+ADR-75, with the topology one also naming the TOP-PIN remedy; `LOYALTY-POINTS-CROSS-CURRENCY-01` →
+ADR-76; `SHIFT-DRAWER-CURRENCY-MIX-01` and `ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01` → ADR-77. Each line
+says the status stays OPEN until the ruling lands, so the pointer cannot be read as a fix.
+
+**Verified.** check-dead-refs 0 unresolved; check-cite-lines 0 drifted / 0 symbol-gone.
+
+**Note on numbering.** This file's own round counter already owns 180–186 (a blank-secret entry at
+`JOURNAL-part-9.md:9743` is Round 180 of an earlier campaign); the session's entries had been consuming
+free numbers 160–179 and this one takes the next free number rather than colliding. The date in the
+title is the identifier that matters.
+
+**Lesson.** A decision memo reachable only from a plan section is discoverable by the planner, not by
+the next debugger. The register is where the defect is found; the memo has to be one hop away from the
+defect too.
