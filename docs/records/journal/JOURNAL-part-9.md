@@ -13985,3 +13985,52 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** PG_SYNC_TEST_URL=postgresql://postgres:postgres@127.0.0.1:15432/postgres cargo test -p platform-sync --test pg_integration -- --ignored: 3 passed. pg_transport alone measured 43.7% from the integration binary before the round-trip test.
 
 **Remaining risks / follow-ups:** README still documents ozsync credentials and a throwaway container; the suite is ignored by default so schema drift recurs silently — a CI job with a Postgres service would close it.
+
+## Round 244 — the website's split-out checkers grew real self-tests, and HEAD got its own continuous run (2026-12-25)
+
+Round 243 certified the sequence in a worktree pinned at `34d53b1b5`. This round asked the harder
+question — **is HEAD itself green?** — and the answer took three refreshes, because every red the
+pristine tree found was a lane's fresh landing:
+
+- `2ea7c2a81`: steps 1–115 green, then two committed reds in the UI suite — a QRIS edge case whose
+  click targeted a button label the panel never renders (the lane fixed it in `a22b57664` while I was
+  reading it) and `useAutoQr`'s `PaymentModal.tsx:977` cite, which the tab-parking fix had moved.
+- `53b5e103a`: steps 1–132 green, then steps 133/152 — the CLI README's "132 kasir tables" read as a
+  phantom `kasirmu-cli tables`, and the restaurant e2e spec cited `CartActionBar.tsx:210` for a table
+  input that now lives in `CartPanel.tsx:968`. Fixed both (`docs(cli): reword…`, `docs(e2e): re-anchor…`).
+- `18c3e7367`: steps 1–100 green, then step 151 — **my own** three new website checkers used a raw
+  `fileURLToPath(...) === resolve(...)` entry-point compare, which the shared guard forbids
+  (`TOOLING-SYMLINKGUARD-01`). Centralised on `invokedAsMain` from `scripts/lib/entry-point.mjs`.
+- then step 101 red, because three new `check.sh` steps had no `gates.json` roster row — added
+  (`test(ci): roster the three website checker self-tests`), `verify-gate-completeness` and
+  `check-gate-runners` green again (138/138 reachable).
+
+**The website self-tests.** `check-budgets.mjs`, `check-file-sizes.mjs` and `check-seo-parse.mjs` landed
+2026-12-24 with the `check-` prefix — the census convention — and no `--self-test`, which reddened the
+census enumeration at step 177. Each now grades its pure verdict (`evaluate()` over synthetic entries,
+`classify()` ordering/threshold, and thirteen parser cases for `attr`/`all`/`decode`/`collapse`/
+`parseHeadersText`/`pathMatches`/`headerValue`/`parsePage`), all wired in `scripts/check.sh` beside the
+link checker and in `dev-ci.yml`'s website job. The SEO suite module itself is not a checker, so it was
+renamed `check-seo-self-test.mjs` → `seo-self-test.mjs` and the convention no longer misreads it.
+
+**The certificate.** Refreshed worktree at `18c3e7367` + the snapshot commit `f124e2198`
+(`chore(verify): snapshot the doc re-anchors and readme wording`):
+`bash scripts/check.sh` → **all checks passed, exit 0, 1222 s, steps 1–246 in one process**. Same command
+that certified `34d53b1b5` last round — this time on HEAD's own tree. Refresh recipe unchanged:
+`git checkout --detach $(git -C /Users/mac/Developer/kasirmu rev-parse HEAD)`, `cd ui && npm run build`,
+then `bash scripts/check.sh`.
+
+**Test counts.** The website checkers: budgets 4/4, sizes 3/3, parser 13/13; check-seo 27/27 unchanged;
+`verify-selftests-wired` 119/121 declared-and-invoked; the census self-test 140 cases OK.
+
+## 2026-12-25 — Applier coverage: void, kasbon, KDS
+
+**Problem:** Refund/void applier arms with money and kitchen side effects lacked direct pins: void of absent/pending sales, receivable shrink + credit settlement, KDS cancellation on full return.
+
+**Solution:** Four behaviour tests, each mutation-proven: void absent consumed without fabricating a sale; void pending conflicts; full remote refund zeroes the receivable, marks it paid, settles the credit payment (partial refund leaves it open at the reduced amount, unsettled); full-quantity refund cancels the KDS ticket, partial does not.
+
+**Commits:** 868bfa601, 5a01e9df5, c95d10953 (plus 6a8e6745c pull-tenant order).
+
+**Test counts:** scoped test-tdd.sh runs green; mutations (pending-void accepted, receivable not shrunk, KDS cancel disabled) each failed the new test before restore.
+
+**Remaining risks / follow-ups:** platform-sync unit total remains ~60% because pg_daemon/daemon_tick async paths dominate the denominator; the 90 critical tier needs integration-counted measurement plus daemon-level tests.

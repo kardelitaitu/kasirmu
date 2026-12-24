@@ -82,6 +82,15 @@ failed as "expected 2, got 1" exactly once under the full suite's parallel load 
 every time. Refresh the worktree with `git checkout --detach $(git -C /Users/mac/Developer/kasirmu rev-parse
 HEAD)` before reusing it — the snapshot is a detached commit, not HEAD.
 
+**Status 2026-12-25 (fifth certification, 01:17) — HEAD's own tree, one process.**
+Refreshed worktree at `18c3e7367` + snapshot `f124e2198`; `bash scripts/check.sh` → **all checks passed,
+exit 0, 1222 s, steps 1–246 in one process**. Four reds repaired en route, each found only because the
+pristine tree could see it: two UI reds a lane fixed concurrently (QRIS edge-case click, `useAutoQr` cite);
+the CLI README's phantom `kasirmu-cli tables`; the restaurant e2e's moved table-input cite; my own three
+website checkers using a raw entry-point compare (now `invokedAsMain`); and the three new `check.sh`
+steps' missing `gates.json` rows (166 gates, 138/138 reachable). The budgets/sizes/SEO-parser checkers
+gained graded `--self-test`s and CI wiring; the SEO suite module was renamed off the checker convention.
+
 **Re-verified 2026-12-24 (21:27, round 236)**: with the crates dirty from three lanes, another full run
 stopped at **step 10 fmt** on their unformatted test files (`receipt_tests.rs` among them), so the
 sequence was measured piecewise instead. The head gates all pass: root policy clean, bundle parity 0

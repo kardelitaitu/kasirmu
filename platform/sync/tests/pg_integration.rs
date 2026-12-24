@@ -228,7 +228,11 @@ async fn push_pull_roundtrip_and_tenant_rejection() {
         .push_items(&[item.clone(), foreign])
         .await
         .expect("push batch");
-    assert!(matches!(outcomes[0], PushOutcome::Accepted), "{:?}", outcomes[0]);
+    assert!(
+        matches!(outcomes[0], PushOutcome::Accepted),
+        "{:?}",
+        outcomes[0]
+    );
     assert!(
         matches!(outcomes[1], PushOutcome::Rejected { .. }),
         "foreign tenant item must be rejected per-item"
@@ -238,7 +242,11 @@ async fn push_pull_roundtrip_and_tenant_rejection() {
     let mut dupe = item.clone();
     dupe.payload = r#"{"key":"store.name","value":"Overwrite attempt"}"#.into();
     let outcomes = transport.push_items(&[dupe]).await.expect("push dupe");
-    assert!(matches!(outcomes[0], PushOutcome::Accepted), "{:?}", outcomes[0]);
+    assert!(
+        matches!(outcomes[0], PushOutcome::Accepted),
+        "{:?}",
+        outcomes[0]
+    );
 
     let pulled = transport
         .pull_updates(None, None)

@@ -3829,7 +3829,7 @@ fn successive_remote_settings_updates_all_land() {
     ] {
         let mut item = OfflineQueueItem::new(
             "settings.update",
-            &format!(r#"{{"key":"store.name","value":"{value}","terminal_id":"term-remote"}}"#),
+            format!(r#"{{"key":"store.name","value":"{value}","terminal_id":"term-remote"}}"#),
         );
         item.id = id.into();
         assert!(
@@ -3967,4 +3967,195 @@ fn unknown_remote_action_refuses_instead_of_silent_skip() {
         !store.is_remote_item_applied(&remote.id).unwrap(),
         "a refused item must not carry an applied receipt"
     );
+}
+
+/// A void for a sale this terminal never had is consumed, not an error:
+/// the effect is impossible here, and dead-lettering it would wedge the
+/// queue behind a sale that will never arrive.
+#[test]
+fn void_of_absent_sale_is_consumed() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new("void_sale", r#"{"sale_id":"sale-not-here"}"#);
+    let applied = queue.apply_remote_atomic(&store, &remote).unwrap();
+    assert!(applied);
+    assert_eq!(sales_row_count(&store), 0, "no sale row may be fabricated");
+}
+
+/// A void of a PENDING sale conflicts like a completed one: only active
+/// sales void, everything else surfaces instead of silently consuming.
+#[test]
+fn void_of_pending_sale_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_sale_row(&store, "sale-pending-1", "pending");
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new("void_sale", r#"{"sale_id":"sale-pending-1"}"#);
+    assert!(queue.apply_remote_atomic(&store, &remote).is_err());
+    assert_eq!(sale_status(&store, "sale-pending-1"), "pending");
+}
+
+/// REFUND-DOES-NOT-REDUCE-KASBON-01 sync half: a remote refund against a
+/// credit sale shrinks the receivable to paid and settles the credit
+/// payment, so the receiving terminal stops charging for returned goods.
+#[test]
+fn remote_refund_shrinks_receivable_and_settles_credit_payment() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-kasbon-1", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO receivables (id, tenant_id, customer_id, sale_id, amount_minor,
+                                      paid_minor, currency, status)
+             VALUES ('recv-1', 'default', 'cust-1', 'sale-kasbon-1', 1000, 0, 'USD', 'open')",
+            [],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+             VALUES ('pay-kasbon-1', 'sale-kasbon-1', 'credit', 1000, 'USD',
+                     '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-kasbon-1", "sale-kasbon-1"),
+    );
+    queue.apply_remote_atomic(&store, &remote).unwrap();
+
+    let (amount, status): (i64, String) = store
+        .conn()
+        .query_row(
+            "SELECT amount_minor, status FROM receivables WHERE id = 'recv-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(amount, 0, "full refund zeroes the receivable");
+    assert_eq!(status, "paid");
+    let settled: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE id = 'pay-kasbon-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(settled.is_some(), "credit payment must be settled");
+}
+
+/// A partial remote refund leaves the receivable open at the reduced
+/// amount and does not settle the credit payment early.
+#[test]
+fn remote_partial_refund_keeps_receivable_open() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-kasbon-2", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO receivables (id, tenant_id, customer_id, sale_id, amount_minor,
+                                      paid_minor, currency, status)
+             VALUES ('recv-2', 'default', 'cust-1', 'sale-kasbon-2', 1000, 0, 'USD', 'open')",
+            [],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+             VALUES ('pay-kasbon-2', 'sale-kasbon-2', 'credit', 1000, 'USD',
+                     '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-kasbon-2", "sale-kasbon-2", 400),
+    );
+    queue.apply_remote_atomic(&store, &remote).unwrap();
+
+    let (amount, status): (i64, String) = store
+        .conn()
+        .query_row(
+            "SELECT amount_minor, status FROM receivables WHERE id = 'recv-2'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(amount, 600);
+    assert_eq!(status, "open");
+    let settled: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE id = 'pay-kasbon-2'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(settled.is_none(), "partial refund must not settle credit");
+}
+
+/// KDS-SYNC-NEVER-CANCELLED-01: when every line comes back, the remote
+/// refund cancels the kitchen ticket; a partial-quantity refund leaves
+/// the kitchen cooking.
+#[test]
+fn remote_full_refund_cancels_kds_ticket_partial_does_not() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-kds-1", 2);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO kds_orders (id, sale_id, status) VALUES ('kds-1', 'sale-kds-1', 'preparing')",
+            [],
+        )
+        .unwrap();
+
+    let queue = SyncQueue::new();
+    // Refund 1 of 2 units: kitchen keeps cooking.
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-kds-1", "sale-kds-1", 350),
+    );
+    queue.apply_remote_atomic(&store, &remote).unwrap();
+    let status: String = store
+        .conn()
+        .query_row(
+            "SELECT status FROM kds_orders WHERE id = 'kds-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "preparing", "partial return must not cancel KDS");
+
+    // Refund the second unit (new refund + line ids): ticket cancels.
+    let payload2 =
+        refund_payload_with_total("refund-kds-2", "sale-kds-1", 350).replace("rl-1", "rl-2");
+    let remote2 = OfflineQueueItem::new("refund_sale", payload2);
+    queue.apply_remote_atomic(&store, &remote2).unwrap();
+    let status: String = store
+        .conn()
+        .query_row(
+            "SELECT status FROM kds_orders WHERE id = 'kds-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "cancelled", "full return must cancel KDS");
 }

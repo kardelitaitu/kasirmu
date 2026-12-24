@@ -375,3 +375,35 @@ fn monotonic_anchor_never_rewinds() {
     );
     assert_eq!(super::monotonic_anchor(None, &[]), None);
 }
+
+/// The pull tenant comes from the licence first; an empty licence value
+/// falls back to the oldest pending item's tenant, and no signal at all
+/// is None (the pull must not guess a tenant).
+#[test]
+fn expected_tenant_prefers_licence_then_pending() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = kasirmu_core::Store::new(&conn);
+    assert_eq!(expected_tenant_for_pull(&store), None);
+
+    conn.execute(
+        "INSERT INTO offline_queue (id, action, payload, status, tenant_id, created_at)
+         VALUES ('q1', 'test', '{}', 'pending', 'tenant-pending', '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store).as_deref(),
+        Some("tenant-pending")
+    );
+
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('license.tenant_id', 'tenant-licensed')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store).as_deref(),
+        Some("tenant-licensed"),
+        "the licence tenant wins over the pending item"
+    );
+}
