@@ -174,6 +174,25 @@ export const shiftHandlers: Record<string, MockHandler> = {
     saveMockShiftHistory();
     return closed;
   },
+  // ADR #7: the drawer expectation a close WOULD store — derived from the
+  // same in-memory shift the close path reconciles, so a dev preview shows a
+  // figure before the cashier commits. Receivable/refund counters are not
+  // tracked by the mock's shift record and answer 0, the same shape the seed
+  // carries.
+  'get_shift_expected_cash_scoped': () => {
+    const shift = mockActiveShift;
+    const opening = Number(shift?.['openingBalanceMinor'] ?? 0);
+    const cash = Number(shift?.['totalCashMinor'] ?? 0);
+    const payouts = Number(shift?.['totalPayoutsMinor'] ?? 0);
+    return {
+      openingBalanceMinor: opening,
+      totalCashMinor: cash,
+      receivableCashMinor: 0,
+      cashRefundsMinor: 0,
+      totalPayoutsMinor: payouts,
+      expectedCashMinor: opening + cash - payouts,
+    };
+  },
   'list_shifts': () => mockShiftHistory,
   'list_shifts_scoped': () => mockShiftHistory,
   'get_shift': () => null,
