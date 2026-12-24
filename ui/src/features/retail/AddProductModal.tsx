@@ -4,7 +4,13 @@ import { useState, useEffect, useRef } from 'react';
 import { useLocalization, Localized } from '@fluent/react';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import type { ProductDto, CategoryDto } from '@/api/products';
-import { DEFAULT_LOW_STOCK_THRESHOLD, DEFAULT_HIGH_STOCK_THRESHOLD } from '@/types/domain';
+import {
+  DEFAULT_LOW_STOCK_THRESHOLD,
+  DEFAULT_HIGH_STOCK_THRESHOLD,
+  formatMoneyInput,
+  parseMoneyInput,
+} from '@/types/domain';
+import { useOptionalCurrency } from '@/contexts/CurrencyContext';
 
 export interface AddProductModalProps {
   categories: CategoryDto[];
@@ -23,15 +29,21 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
   canEditCost = true,
 }) => {
   const { l10n } = useLocalization();
+  // The store's currency, for BOTH halves of the money contract: it names and reads
+  // the Price and Cost fields (major units in, minor units at the boundary) and it
+  // becomes the new product's `price.currency`. This used to hardcode 'IDR', so a USD
+  // store's new products were created priced in rupiah whatever the operator typed.
+  const currencyCtx = useOptionalCurrency();
+  const currency = currencyCtx?.currency ?? 'IDR';
   const [sku, setSku] = useState('');
   const [name, setName] = useState('');
   const [category, setCategory] = useState('');
-  const [priceMinor, setPriceMinor] = useState<number | ''>(0);
+  const [priceInput, setPriceInput] = useState('');
   const [stockQty, setStockQty] = useState<number | ''>(10);
   const [lowThreshold, setLowThreshold] = useState<number | ''>(DEFAULT_LOW_STOCK_THRESHOLD);
   const [highThreshold, setHighThreshold] = useState<number | ''>(DEFAULT_HIGH_STOCK_THRESHOLD);
   // ADR #36: cost, brand, rack, notes, unit (all optional at create time).
-  const [costMinor, setCostMinor] = useState<number | ''>(0);
+  const [costInput, setCostInput] = useState('');
   const [brand, setBrand] = useState('');
   const [rackLocation, setRackLocation] = useState('');
   const [notes, setNotes] = useState('');
@@ -46,11 +58,11 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       setSku(generatedSku);
       setName('');
       setCategory(categories[0]?.name || '');
-      setPriceMinor(0);
+      setPriceInput(formatMoneyInput(0, currency));
       setStockQty(10);
       setLowThreshold(DEFAULT_LOW_STOCK_THRESHOLD);
       setHighThreshold(DEFAULT_HIGH_STOCK_THRESHOLD);
-      setCostMinor(0);
+      setCostInput(formatMoneyInput(0, currency));
       setBrand('');
       setRackLocation('');
       setNotes('');
@@ -59,7 +71,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       hasInitialized.current = true;
     }
     if (!isOpen) hasInitialized.current = false;
-  }, [isOpen, categories]);
+  }, [isOpen, categories, currency]);
 
   const panelRef = useRef<HTMLDivElement>(null);
   useFocusTrap(panelRef, isOpen, onClose);
@@ -71,17 +83,28 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
   if (!isOpen) return null;
 
+  // A typed string is not yet a number. "1850.5" on a 0-exponent currency is not a
+  // storable rupiah amount, and parseMoneyInput returns null for it — binding that
+  // null to 0 would save a product priced at zero after the operator typed a price.
+  // So the primary button stays disabled until every non-empty amount parses, the
+  // same shape PriceOverrideModal uses for its Next step.
+  const priceValue = priceInput.trim() === '' ? null : parseMoneyInput(priceInput, currency);
+  const costValue = costInput.trim() === '' ? null : parseMoneyInput(costInput, currency);
+  const priceUnparsable = priceInput.trim() !== '' && priceValue === null;
+  const costUnparsable = costInput.trim() !== '' && costValue === null;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !sku.trim()) return;
+    if (priceUnparsable || costUnparsable) return;
 
     const newProduct: ProductDto = {
       sku: sku.trim().toUpperCase(),
       name: name.trim(),
       category: category || categories[0]?.name || 'General',
       price: {
-        minor_units: Math.max(0, priceMinor === '' ? 0 : priceMinor),
-        currency: 'IDR',
+        minor_units: priceValue ?? 0,
+        currency,
       },
       barcode: null,
       in_stock: (stockQty === '' ? 0 : Math.max(0, stockQty)) > 0,
@@ -92,7 +115,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
       product_type: 'retail',
       low_stock_threshold: Math.max(0, lowThreshold === '' ? 0 : lowThreshold),
       high_stock_threshold: Math.max(0, highThreshold === '' ? 0 : highThreshold),
-      cost_minor: canEditCost ? Math.max(0, costMinor === '' ? 0 : costMinor) : 0,
+      cost_minor: canEditCost ? (costValue ?? 0) : 0,
       brand: brand.trim() || null,
       rack_location: rackLocation.trim() || null,
       notes: notes.trim() || null,
@@ -193,27 +216,21 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
 
           <div className="retail-edit-form-row">
             <div className="retail-edit-form-group">
-              <Localized id="retail-edit-field-price">
+              <Localized id="retail-edit-field-price" vars={{ currency }}>
                 <label htmlFor="add-product-price" className="retail-edit-label">
-                  Price (IDR)
+                  Price ({currency})
                 </label>
               </Localized>
               <input
                 id="add-product-price"
-                type="number"
-                min="0"
-                step="1"
+                // TEXT, not `type="number"` — same reason as EditProductModal: a decimal
+                // currency needs "7.50" and the native number input rejects it.
+                type="text"
+                inputMode="decimal"
                 className="retail-edit-input"
-                value={priceMinor}
-                onChange={(e) => {
-                  // Whole number only — ignore fractional in-progress input
-                  // instead of silently truncating it via parseInt.
-                  const v = e.target.value;
-                  const n = Number(v);
-                  if (v === '' || (Number.isInteger(n) && n >= 0)) {
-                    setPriceMinor(v === '' ? '' : n);
-                  }
-                }}
+                value={priceInput}
+                onChange={(e) => setPriceInput(e.target.value)}
+                aria-invalid={priceUnparsable || undefined}
                 required
               />
             </div>
@@ -303,27 +320,19 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
           <div className="retail-edit-form-row">
             {canEditCost && (
             <div className="retail-edit-form-group">
-              <Localized id="retail-edit-field-cost">
+              <Localized id="retail-edit-field-cost" vars={{ currency }}>
                 <label htmlFor="add-product-cost" className="retail-edit-label">
-                  Cost (IDR)
+                  Cost ({currency})
                 </label>
               </Localized>
               <input
                 id="add-product-cost"
-                type="number"
-                min="0"
-                step="1"
+                type="text"
+                inputMode="decimal"
                 className="retail-edit-input"
-                value={costMinor}
-                onChange={(e) => {
-                  // Whole number only — ignore fractional in-progress input
-                  // instead of silently truncating it via parseInt.
-                  const v = e.target.value;
-                  const n = Number(v);
-                  if (v === '' || (Number.isInteger(n) && n >= 0)) {
-                    setCostMinor(v === '' ? '' : n);
-                  }
-                }}
+                value={costInput}
+                onChange={(e) => setCostInput(e.target.value)}
+                aria-invalid={costUnparsable || undefined}
               />
             </div>
             )}
@@ -423,6 +432,7 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
               <button
                 type="submit"
                 className="retail-edit-modal-btn retail-edit-modal-btn--primary"
+                disabled={priceUnparsable || costUnparsable}
               >
                 Create Product
               </button>

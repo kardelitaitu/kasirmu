@@ -1041,7 +1041,9 @@ retail-edit-modal-close-aria =
 retail-edit-product-title = Edit Product
 retail-edit-field-sku = SKU / Code
 retail-edit-field-name = Product Name
-retail-edit-field-price = Price (IDR)
+# The currency is a variable because a product carries its own price.currency and the
+# cost field is denominated in the STORE's default currency — neither is always IDR.
+retail-edit-field-price = Price ({ $currency })
 retail-edit-field-stock = Stock Quantity
 retail-edit-field-low-stock = Low Stock Threshold
 retail-edit-field-high-stock = High Stock Threshold
@@ -1086,7 +1088,7 @@ retail-view-grid-title = Show products as an image grid
 retail-view-text-title = Show products as a text table
 
 # ── Retail product attributes (ADR #36 D5) ──
-retail-edit-field-cost = Cost (IDR)
+retail-edit-field-cost = Cost ({ $currency })
 retail-edit-field-unit = Unit
 retail-edit-field-brand = Brand
 retail-edit-field-rack = Rack
