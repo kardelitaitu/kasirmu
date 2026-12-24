@@ -13792,3 +13792,15 @@ to stamp the inclusive tax in `cart_data` before a bill can separate tax from a 
 merge sums two stored totals instead of deriving over combined lines (one minor unit, display only);
 the partial-payment split still stores the remaining subtotal because charges must be prorated
 there; tabs parked by older builds keep the pre-discount figure until re-saved.
+
+## 2026-12-24 — job: the tab bill that printed a total with nothing to explain it
+
+**Problem:** The floor-plan print path passed a held cart's stored `total_minor` as BOTH the bill's subtotal and its total and no breakdown rows, so a tab parked with a staff discount and exclusive PPN printed 198.000 twice and showed neither the 20.000 discount nor the 18.000 tax. It was a limitation that had become a defect: after the round-20/110 fixes the stored total is the PAYABLE figure, which is exactly the number that CANNOT be used as a subtotal.
+
+**Solution:** Made the record say what its total contains. The writers stamp the exclusive tax they folded in (`includedTaxMinor`) beside the percents they already stored; the bill derives subtotal, discount, service charge and tip from those percents with the footer's own helpers (`discountedTotal` / `cartChargeAmounts`, the latter extracted so the printed addends and the folded total come from one function) and prints the rows only when they reconcile to the stored total. A legacy tab without the stamp prints the honest bare pair instead of a fabricated tax row.
+
+**Commits:** 4ce27ca11 fix(tables) `print the rows a tab total was built from` (14 files, +321/-50).
+
+**Test counts:** TableManagementScreen 110-line block added (2 new cases); 147 across the two edited retail/table suites; 315 across the five POS/payment suites; 860 files / 13427 passed for the full UI suite (3 skipped, 1 todo); typecheck, eslint, verify-scoped-reads (desktop 19 sites), bundle parity (0 missing), hardcoded-copy (48/48) all clean.
+
+**Remaining risks / follow-ups:** the discount row is anonymous (no label is stored on a tab); the split-payment hold still parks the remaining subtotal; legacy tabs keep their pre-discount figure until re-saved; a merge still displays the sum of two stored totals rather than a derived one. Retail's positive stamp path shares the POS gate but has no test of its own with a fresh tax estimate — the hook and PaymentModal cases cover the same helper and gate.
