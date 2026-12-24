@@ -195,14 +195,17 @@ lane owns the fix. Listed here so the window's ledger does not depend on one jou
 
 | Defect | Evidence at HEAD | Why it matters |
 |---|---|---|
-| Charge currency with no configured rate converts as identity — **CLOSED 2026-12-24** (`22f6da2f8`) | `useMultiCurrency.ts:186-196` (no row → `latestRate=null`, `rateUnknown=false`), `:212-233` (falls back to the in-memory list, then returns the input unchanged); the settle gate now refuses on `chargeRateMissing` (`PaymentModal.tsx:652`, `:1444`) and the absent-rate notice carries `data-rate-missing="absent"` | "absent" is not "unknown": without the gate a USD charge on an IDR store records the rupiah amount as dollars; 2 tests green (`PaymentModalNoRateCurrency.test.tsx`) |
-| Split "Remaining" formats charge minor units with the base currency | `useTenderMath.ts:206-223` computes it from `effectiveTotalInCartCurrency`; `PaymentModal.tsx:2685` passes `currency={total.currency}` and `SplitTenderRows.tsx:268-271` formats with it | a $0.01 remainder reads "Rp 100"; the cashier's keep-tendering cue is off by the exponent |
-| Pay-later warning vanishes when the receivables read fails | `PaymentModal.tsx:411-432` leaves the summary null on rejection; `PayLaterTenderPanel.tsx:67-69` reads `?? 0` | fails OPEN: an over-limit customer looks clean and pay-later stays armed |
-| Printed pay-later outstanding is a base sum labelled with the charge currency | `PaymentModal.tsx:1825-1830` adds `outstandingTotal + total` (both base) and stamps `currency: cartCurrency` | the one debt figure a customer keeps can be 100× off per exponent step |
+| Charge currency with no configured rate converts as identity — **CLOSED 2026-12-24** (`22f6da2f8`) | `useMultiCurrency.ts:186-196` (no row → `latestRate=null`, `rateUnknown=false`), `:212-233` (falls back to the in-memory list, then returns the input unchanged); the settle gate now refuses on `chargeRateMissing` (`PaymentModal.tsx:652`, `:1445`) and the absent-rate notice carries `data-rate-missing="absent"` | "absent" is not "unknown": without the gate a USD charge on an IDR store records the rupiah amount as dollars; 2 tests green (`PaymentModalNoRateCurrency.test.tsx`) |
+| Split "Remaining" formats charge minor units with the base currency | `useTenderMath.ts:206-223` computes it from `effectiveTotalInCartCurrency`; `PaymentModal.tsx:2698-2702` still passes `currency={total.currency}` and `SplitTenderRows.tsx:268-271` formats with it | a $0.01 remainder reads "Rp 100"; the cashier's keep-tendering cue is off by the exponent |
+| Pay-later warning vanishes when the receivables read fails — **fix in working tree, uncommitted at 18:10** | `PaymentModal.tsx:411-432` leaves the summary null on rejection; the WIP adds `outstandingAfterSale()` and a tri-state `isOverLimit` (`PayLaterTenderPanel.tsx:72-74`) | fails OPEN: an over-limit customer looks clean and pay-later stays armed; verify the red before counting it closed |
+| Printed pay-later outstanding is a base sum labelled with the charge currency — **same WIP** | the committed `:1825-1830` added `outstandingTotal + total` and stamped `currency: cartCurrency`; the tree now calls `outstandingAfterSale(customerReceivablesSummary, total) ?? undefined` (`PaymentModal.tsx:1831-1834`) | the one debt figure a customer keeps can be 100× off per exponent step |
 | AOV's period delta compares two ranges without checking they share a currency | `AovCard.tsx:58-72` computes `multiCurrency` from the CURRENT range only, then `periodDelta(avg, prevAvg)` | a store that changed denomination mid-window gets a percentage of two different currencies; the shared guard `periodDeltaByCurrency` already encodes the rule |
 
-The first is the highest severity; the pay-later pair shares its `?? 0`, so those two should land
-together. The AOV row is the same currency rule as ADR-77 with a percentage in place of a sum.
+The pay-later pair shares its `?? 0`, so the lane landed the two together — and the fix arrived while
+this table was being written, which moved every line number below it: a table of `file:line` evidence
+for live code decays as the code moves, so re-anchor it when a row closes rather than trusting the
+numbers past that day. The AOV row is the same currency rule as ADR-77 with a percentage in place of
+a sum.
 
 ## 4. Explicitly out of scope
 
