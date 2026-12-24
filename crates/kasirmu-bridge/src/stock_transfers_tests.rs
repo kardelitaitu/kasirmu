@@ -289,8 +289,8 @@ fn seed_active_location_and_terminal(bridge: &TestBridge, loc: &str, term: &str)
     let (_, conn) = bridge.ctx().resolve_scope("transfer-token").unwrap();
     let db = conn.lock().unwrap();
     db.execute(
-        "INSERT INTO inventory_locations (id, name, type, is_active) VALUES (?1, 'Main', 'store', 1)",
-        [loc],
+        "INSERT INTO inventory_locations (id, name, type, is_active) VALUES (?1, ?2, 'store', 1)",
+        rusqlite::params![loc, format!("Main {loc}")],
     )
     .unwrap();
     db.execute(
@@ -369,12 +369,15 @@ async fn scoped_create_rejects_a_foreign_or_inactive_source_location() {
 async fn scoped_create_accepts_an_active_location_and_terminal() {
     let bridge = scoped_test_bridge();
     seed_active_location_and_terminal(&bridge, "loc-main", "term-1");
+    // TWO locations: 490b6bc56 refuses a transfer whose two ends are one location,
+    // so the positive case must move stock somewhere else to prove the lookup.
+    seed_active_location_and_terminal(&bridge, "loc-other", "term-2");
 
     let transfer = create_stock_transfer_scoped(
         &bridge.ctx(),
         "transfer-token",
         Some("loc-main"),
-        Some("loc-main"),
+        Some("loc-other"),
         Some("term-1"),
         None,
         "valid",
