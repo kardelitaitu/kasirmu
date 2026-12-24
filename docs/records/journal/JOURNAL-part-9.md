@@ -9690,3 +9690,24 @@ also asserting `(current: completed)`, and the PG integration assertion
 checking the same wording. `foundation`'s `InvalidTransition` Display keeps
 its PascalCase contract because `foundation/src/enums_tests.rs` pins it.
 CLI lib 271 passed; core lifecycle tests 17 passed; API 422 test passed.
+
+## 2026-12-24 — the desktop shell gated a write with a read the bridge marks ungated
+
+The twin audit of the desktop IPC layer (74 files, 510 `pub async fn`) found one structural
+fact that shaped everything: no command in `apps/desktop-tauri/src/commands/` opens a
+transaction or issues SQL — 487 of 510 delegate to `kasirmu_bridge`. So desktop drift cannot
+corrupt a row from the shell. It appears where a door replaced a PERMISSION GATE with an
+ungated read, and that is exactly what both tab-lease doors did:
+`list_tables_scoped` is marked `ungated-ok` in the bridge, which makes it the wrong thing to
+call as a gate. The marker exists to say "this read needs no permission"; using it as proof
+that a WRITE is allowed inverts its meaning without changing a character.
+
+The tablet's twins had the gate all along (`TABLES_EDIT`), which is how the asymmetry was
+findable: when one shell has a permission constant on the same door and the other has none,
+the one with none is the suspect — no judgment call needed.
+
+Operational note that cost two follow-up fixes: a guard call is COUNTED by
+`apps/desktop-tauri/tests/gate_audit.rs`, and adding one while leaving the pin stale turns the
+census red for every module except the one you touched. Re-pinning the row you changed exposes
+the rows other lanes left stale (desktop `pos` 18 → 21, tablet `tables` 6 → 8), which is the
+pin doing its job — bump them in the same deliberate pass, with the reason in a comment.

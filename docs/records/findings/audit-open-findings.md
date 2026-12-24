@@ -13481,3 +13481,42 @@ marker is refused on a store that configures a payment-method surface while the
 tablet's raw value completes. Copying either side changes behaviour on the other,
 so this needs a product ruling on what `sales.payment_method` means for a split
 sale (a marker, or the dominant rail), not a repair.
+
+### DESKTOP-TABLE-LEASE-UNGATED-01 — the tab lease was gated by an explicitly ungated read (FIXED, round 179)
+
+`apps/desktop-tauri/src/commands/tables.rs::claim_table_lease_scoped` and
+`release_table_lease_scoped` guarded themselves with
+`let _ = kasirmu_bridge::tables::list_tables_scoped(&ctx, &session_token, None)`, and
+that bridge function is marked `ungated-ok` (`crates/kasirmu-bridge/src/tables.rs:22`,
+"read by design — floor-plan data, not tenant secrets"). It proves the token is a live
+session and opens the store; it asks nobody whether the caller may hold or clear a lease.
+No permission constant appeared anywhere in the desktop file.
+
+Both write twins are gated: the bridge's table write path requires `TABLES_ASSIGN`
+(`crates/kasirmu-bridge/src/tables.rs:173`) and the tablet's same two doors require
+`TABLES_EDIT` (`apps/mobile-tauri/src/commands/tables.rs:191-192`, `:221-222`). The
+desktop shell substituted a read for the gate and inherited neither.
+
+**Impact is an outcome, not a number.** A role with no table permission could claim any
+tab: the lease enters the shared tracker and every peer terminal refuses that tab as
+"tab is being edited by X" for the full `DEFAULT_TABLE_LEASE_TTL_MS` (300 000 ms,
+`crates/kasirmu-lan/src/table_sync.rs:29`). The release door is worse — it can clear a
+lease another terminal holds and broadcast `LockReleased`, erasing exactly the
+tab-conflict warning that stops two waiters from overwriting one bill.
+
+**Fix:** both doors resolve the session and require `TABLES_EDIT` — the privilege the
+tablet's twins use and the one that names editing a tab — before touching the tracker or
+publishing an event.
+
+**Pin:** `a_role_without_tables_edit_can_neither_claim_nor_release_a_lease`
+(`apps/desktop-tauri/src/commands/tables_tests.rs`), a real `mock_builder` invocation with
+a `role-no-tables` session; it asserts both doors are refused AND that no lease was
+recorded. Mutation check: restoring the `list_tables_scoped` call returns
+`Ok(())` for that role and the pin fails with "a role without tables:edit must not hold a
+lease, got Ok(())".
+
+**Census:** the change grew the `tables` module by two gate calls and the desktop `pos`
+row was already stale; `apps/desktop-tauri/tests/gate_audit.rs` pins were re-measured —
+tables 6 → 8 (desktop and tablet; the tablet's own count went stale when `5406870f7` added
+its lease doors), desktop pos 18 → 21, tablet pos 20 → 21 and products 8 → 9 (the round-178
+gates). 26 gate-audit tests pass.

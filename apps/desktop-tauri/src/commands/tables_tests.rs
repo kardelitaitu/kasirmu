@@ -144,3 +144,79 @@ async fn claim_is_refused_while_another_terminal_holds_the_table() {
         Some("terminal-ipad-waiter")
     );
 }
+
+/// DESKTOP-TABLE-LEASE-UNGATED-01: both lease doors used to gate with a call to
+/// `tables::list_tables_scoped`, which the bridge marks `ungated-ok` — it proves
+/// the token is a live session and opens the store, nothing more. A role with no
+/// table permission could therefore claim a tab for the full lease TTL (peers
+/// refuse it as "being edited") or release a manager's lease and erase their
+/// tab-conflict warning. The tablet's twin doors have always required
+/// `TABLES_EDIT`; these now do too.
+#[tokio::test]
+async fn a_role_without_tables_edit_can_neither_claim_nor_release_a_lease() {
+    let conn = migrations::fresh_db();
+    {
+        let store = Store::new(&conn);
+        store.seed_default_roles().unwrap();
+        conn.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-no-tables', 'No Tables', 'no table rights', '[\"sales:process\"]',
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+             INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                ('user-no-tables', 'waiter', 'hash', 'Waiter', 'role-no-tables', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let state = AppState::for_test_with_conn(conn);
+    let token = "token-no-tables".to_string();
+    state.session_store.write().unwrap().insert(
+        token.clone(),
+        SessionContext::new(
+            "user-no-tables".into(),
+            "role-no-tables".into(),
+            "term-waiter".into(),
+            "store-1".into(),
+            "inst-1".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            claim_table_lease_scoped,
+            release_table_lease_scoped
+        ])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let state = app.state::<AppState>();
+
+    let claim = claim_table_lease_scoped(
+        token.clone(),
+        "sale-99".into(),
+        Some("Table 9".into()),
+        state.clone(),
+    )
+    .await;
+    assert!(
+        claim.is_err(),
+        "a role without tables:edit must not hold a lease, got {claim:?}"
+    );
+    assert!(
+        state
+            .inner()
+            .table_lease_tracker
+            .read()
+            .unwrap()
+            .get_lease("Table 9", now_epoch_ms())
+            .is_none(),
+        "a refused claim must not record a lease"
+    );
+
+    let release = release_table_lease_scoped(token, "sale-99".into(), state.clone()).await;
+    assert!(
+        release.is_err(),
+        "a role without tables:edit must not clear a lease, got {release:?}"
+    );
+}

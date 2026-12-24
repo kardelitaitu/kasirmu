@@ -14,6 +14,7 @@ use kasirmu_core::Table;
 use kasirmu_core::db::Store;
 use tauri::State;
 
+use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
 use crate::state::AppState;
 use kasirmu_bridge::error::BridgeError;
@@ -218,13 +219,17 @@ pub async fn claim_table_lease_scoped(
     table_number: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    // Session + store gate first; then record and publish.
-    let ctx = state.bridge_ctx();
-    // Reuse the read path to validate the session and resolve the store —
-    // a lease claim never writes the table row itself.
-    let _ = kasirmu_bridge::tables::list_tables_scoped(&ctx, &session_token, None)
-        .await
-        .map_err(AppError::from)?;
+    // DESKTOP-TABLE-LEASE-UNGATED-01: the gate here used to be a call to
+    // `tables::list_tables_scoped`, which is marked `ungated-ok` in the bridge —
+    // it proves the token is a live session and opens the store, and asks nobody
+    // whether the caller may HOLD a lease. The write twin is gated
+    // (`crates/kasirmu-bridge/src/tables.rs:173`, TABLES_ASSIGN) and the tablet's
+    // same door requires TABLES_EDIT, so a cashier could squat a tab for the full
+    // 300_000 ms TTL and every peer terminal would refuse it as "being edited".
+    // A lease is opened for EDITING, which is what TABLES_EDIT names.
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_EDIT)
+        .await?;
 
     let terminal_id = local_terminal_id(&state).await;
     let terminal_label = local_terminal_label(&state).await;
@@ -268,10 +273,14 @@ pub async fn release_table_lease_scoped(
     tab_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    let ctx = state.bridge_ctx();
-    let _ = kasirmu_bridge::tables::list_tables_scoped(&ctx, &session_token, None)
-        .await
-        .map_err(AppError::from)?;
+    // DESKTOP-TABLE-LEASE-UNGATED-01, release half: this door cleared ANY held
+    // lease and broadcast `LockReleased` to every peer, with the same ungated read
+    // as its gate. A low-privilege session could cancel a manager's tab-conflict
+    // warning — the warning that stops two waiters overwriting one bill. Same gate
+    // as the claim and as the tablet door (apps/mobile-tauri/src/commands/tables.rs:221).
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_EDIT)
+        .await?;
 
     let terminal_id = local_terminal_id(&state).await;
     // A claim is keyed by the table id while release only carries the cart id
