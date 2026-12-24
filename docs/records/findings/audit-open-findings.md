@@ -12630,6 +12630,26 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — the sales screen's own preview had both gaps
+
+- **`PREVIEW-LINES-TWIN-SKIPS-PLUGINS-01` — FIXED.** The two earlier preview
+  fixes covered `preview_promoted_total_scoped` (the stored-cart door). The one
+  the sales screen actually calls before the cart exists —
+  `preview_promoted_total_from_lines_scoped`, wired at
+  `ui/src/api/sales.ts:372` — builds an in-memory cart and had the SAME two gaps:
+  no plugin discount and no `validate_order`.
+  **Reproduced:** `lines_preview_charges_the_plugin_discount_and_honours_validation`
+  with a plugin that discounts 10% and refuses baskets over 900 — an 800 basket
+  previewed **800** (checkout: 720) and a 1000 basket previewed fine (checkout:
+  refused).
+  **Shape of the fix:** both preview doors now call one
+  `apply_plugin_gates_to_cart` (validate → hook → queue snapshot → SALES_DISCOUNT
+  gate → `set_discount`), so a third preview door cannot be added with the gap.
+  **Behaviour note:** a plugin percent REPLACES the caller's `discount_percent`,
+  exactly as `cart.set_discount` replaces it on the checkout's persisted cart. A
+  caller without SALES_DISCOUNT now gets the checkout's refusal at preview time
+  instead of a total the checkout would not honour.
+
 ## 2026-12-24 — the preview promised a sale the checkout would refuse
 
 - **`PREVIEW-SKIPS-ORDER-VALIDATION-01` — FIXED.** `complete_sale_scoped` runs
@@ -13037,6 +13057,26 @@ are registered OPEN with their lines.
   call sites use. **Tests:** `ui/src/__tests__/dev-mock-scoped-aliases.test.ts` — `CUSTOMER_SCOPED`
   it.each (no unhandled-command warn) plus one mutation case (create → list grows, update →
   persisted name/notes, delete → list shrinks back); 53/53 pass, tsc and eslint clean.
+
+## 2026-12-24 — the Local API settings panel was a dead screen in the browser mock
+
+- **`DEV-MOCK-LOCAL-API-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 13; tests
+  `e4c583565` + `a649ac694`, fix `aa78db6f0`). `LocalApiSection.tsx` loads through
+  `ui/src/api/localApi.ts:28` (`local_api_status_scoped`) and writes through the other five
+  `local_api_*_scoped` commands. The dev-mock had no handler for any of the six (bases absent, so
+  the alias rule had nothing to mirror). `local_api_status_scoped` warned "Unhandled command" and
+  resolved `null`; the panel's `status.port` comparison ran against `null` (a render-time crash
+  guarded only by the ref guard at :124) and the toggle/port/store/rotate/mint buttons were dead.
+  **Fixed:** `localApiHandlers` in `ui/src/dev-mock/handlers/system.ts` mirrors the desktop
+  `commands/local_api.rs` lifecycle and wire shapes — `local_api_status_scoped` returns camelCase
+  `{enabled, running, port, baseUrl, storeId}` (off by default, store-1); enable starts it on
+  3099 with `http://127.0.0.1:3099/api/v1`; port accepts 1024–65535 and throws the Rust message
+  outside it, restarting the base URL; store accepts a known store id or `''` (primary), unknown
+  throws `unknown store: <id>`; rotate keeps the running port; mint returns snake_case
+  `{token, expires_at, token_id}`. **Tests:** `ui/src/__tests__/dev-mock-scoped-aliases.test.ts`
+  — `LOCAL_API_CMDS` it.each (valid per-command payload; no unhandled-command warn, non-null),
+  camelCase status shape, full lifecycle (disable → enable → port 4123 → reject 80 → store-1 →
+  reject store-nope → primary → rotate → mint → disable). 61/61 pass, tsc and eslint clean.
 
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 

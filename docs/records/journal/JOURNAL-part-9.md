@@ -9290,7 +9290,32 @@ list, update persists name/notes, delete shrinks it back; 53/53).
 fixture list; the mutation test snapshots `beforeCount` before creating because the
 list handler returns the live array. Remaining unmocked families are unchanged
 (stock counts, reports, sync settings, hardware, backup/restore, topology templates,
-local_api_*, pg_sync_*, payment gateways, brand, shift).
+pg_sync_*, payment gateways, brand, shift).
+
+## 2026-12-24 — the Local API settings panel was a dead screen in the browser mock
+
+**Problem:** `LocalApiSection.tsx` loads through `getLocalApiStatusScoped`
+(`local_api_status_scoped`) and writes through the other five `local_api_*_scoped`
+commands (`ui/src/api/localApi.ts:28-60`). None of the six had a dev-mock handler —
+and unlike the customer family, no base handler existed for applyScopedAliases to
+mirror. `local_api_status_scoped` warned "Unhandled command" and resolved null; the
+panel's `status.port` comparison ran against null and the enable/port/store/rotate/
+mint controls could not do anything in the browser preview.
+(DEV-MOCK-LOCAL-API-NULL-01)
+
+**Solution:** `localApiHandlers` in `ui/src/dev-mock/handlers/system.ts` mirrors the
+desktop `commands/local_api.rs` lifecycle: status is camelCase `{enabled, running,
+port, baseUrl, storeId}` (off by default), enable starts on 3099, port validates
+1024-65535 with the Rust error message and moves the base URL, store takes a known id
+or empty-for-primary (unknown throws), rotate keeps the running port, mint returns
+snake_case `{token, expires_at, token_id}`. Tests: `LOCAL_API_CMDS` it.each with a
+valid payload per command, camelCase shape pin and the full lifecycle (61/61).
+
+**Remaining risks / follow-ups:** test state is module-level and the lifecycle case
+leaves the mock disabled on port 4123; the two validation throws are plain `Error`
+matching the Rust door's message, not the AppError envelope. Remaining unmocked
+families: stock counts, reports, sync settings, hardware, backup/restore, topology
+templates, pg_sync_*, payment gateways, brand, shift.
 
 ## 2026-12-24 — the preview promised a sale the checkout would refuse
 
