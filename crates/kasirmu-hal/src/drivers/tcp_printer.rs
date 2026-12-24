@@ -83,32 +83,60 @@ impl TcpReceiptPrinter {
         let mut guard = self.stream.lock().await;
 
         // First attempt: write to the cached stream (if any).
+        //
+        // A failure reports WHICH chunk stopped, so the retry can resume there
+        // instead of replaying a payload whose earlier chunks already reached the
+        // device. The old code retried from byte zero and dropped the first error,
+        // so a half-delivered receipt was duplicated and the real cause lost
+        // (`TCP-PARTIAL-WRITE-REPLAYS-PAYLOAD-01`).
+        let mut retry_from_chunk = 0usize;
+        let mut first_error: Option<HalError> = None;
         if let Some(stream) = guard.as_mut() {
-            match tcp::write_all(stream, data).await {
+            match tcp::write_chunks(stream, data, 0).await {
                 Ok(()) => return Ok(()),
                 // A write error likely means the cached connection is
                 // dead. Drop it and fall through to reconnect + retry.
-                Err(_e) => {
+                Err((e, failed_chunk)) => {
+                    first_error = Some(e);
+                    retry_from_chunk = resume_chunk(failed_chunk);
                     *guard = None;
                 }
             }
         }
 
-        // Reconnect and retry once. This also covers the first-ever
-        // write when no stream is cached (though ensure_connected
-        // normally handles that in the caller).
+        // Reconnect and retry once from the chunk that failed. A chunk can be
+        // partially delivered, so at most one chunk's bytes may repeat — never the
+        // whole receipt.
         let mut stream = tcp::connect(&self.addr).await?;
-        match tcp::write_all(&mut stream, data).await {
+        match tcp::write_chunks(&mut stream, data, resume_chunk(retry_from_chunk)).await {
             Ok(()) => {
                 // Cache the healthy stream for future writes.
                 *guard = Some(stream);
                 Ok(())
             }
-            // If the retry also failed, `guard` stays None so the next
-            // call tries a fresh connect rather than reusing a bad stream.
-            Err(e) => Err(e),
+            // The retry's error is a consequence of the first; report the cause.
+            Err((retry_error, _)) => Err(report_cause(first_error, retry_error)),
         }
     }
+}
+
+/// The chunk a retry must resume from, given the chunk the first attempt failed on.
+///
+/// Extracted so the decision is testable without a socket: returning `failed_chunk`
+/// is the whole point of the fix — the previous driver called `write_all(data)`
+/// again, i.e. resumed from 0, duplicating everything the printer had received
+/// (`TCP-PARTIAL-WRITE-REPLAYS-PAYLOAD-01`).
+fn resume_chunk(failed_chunk: usize) -> usize {
+    failed_chunk
+}
+
+/// Which error a failed retry reports: the first one, the retry's, or the retry's.
+///
+/// When both attempts fail, the first failure is the cause and the second is a
+/// consequence (a dead cached socket, then a connection that could not be
+/// re-established). The old code discarded the first error entirely.
+fn report_cause(first: Option<HalError>, retry: HalError) -> HalError {
+    first.unwrap_or(retry)
 }
 
 #[async_trait]
@@ -148,3 +176,31 @@ impl ReceiptPrinter for TcpReceiptPrinter {
 #[cfg(test)]
 #[path = "tcp_printer_tests.rs"]
 mod tests;
+
+#[test]
+fn a_retry_resumes_at_the_chunk_that_failed() {
+    // The bug was "resume from zero"; these assertions make zero the wrong answer
+    // for every index and name the reason.
+    for failed in 1..4usize {
+        assert_eq!(resume_chunk(failed), failed);
+    }
+    assert_ne!(
+        resume_chunk(2),
+        0,
+        "replaying the payload from byte zero duplicates the receipt the printer already got"
+    );
+}
+
+#[test]
+fn a_failed_retry_reports_the_first_error_not_the_last() {
+    let first = HalError::Disconnected;
+    let retry = HalError::Timeout(5_000);
+    let cause = report_cause(Some(first), retry);
+    assert!(
+        matches!(cause, HalError::Disconnected),
+        "the first failure is the cause; the retry error is a consequence, got {cause:?}"
+    );
+    // With no first error (a bare first-ever write) the retry error is all there is.
+    let only = report_cause(None, HalError::Timeout(5_000));
+    assert!(matches!(only, HalError::Timeout(5_000)));
+}
