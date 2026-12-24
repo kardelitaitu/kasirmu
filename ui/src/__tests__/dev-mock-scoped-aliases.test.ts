@@ -171,6 +171,21 @@ const LOCAL_API_CMDS: Array<[string, Record<string, unknown>]> = [
   ['local_api_mint_token_scoped', { label: 'preview' }],
 ];
 
+// DEV-MOCK-BRAND-SET-SCOPED-NULL-01 (round 15, 2026-12-24). The brand
+// write commands (`set_brand_primary_colour_scoped`, `set_brand_logo_path_scoped`,
+// `set_brand_store_name_scoped`, called from AppearanceSettings.tsx and
+// useSettingsSave.ts through api/branding.ts) had no dev-mock handler and no
+// unscoped base for applyScopedAliases to mirror — every call warned "Unhandled
+// command" and resolved null. The screen treated the falsy/null return as a
+// successful save and toasted success, and the generic `get_brand_settings_scoped`
+// stub kept answering the OLD constants on the next load: the preview showed the
+// operator a brand change that never took effect.
+const BRAND_WRITE_CMDS: Array<[string, Record<string, unknown>]> = [
+  ['set_brand_primary_colour_scoped', { colour: '#147EFB' }],
+  ['set_brand_logo_path_scoped', { path: '' }],
+  ['set_brand_store_name_scoped', { name: 'Toko Aisyah' }],
+];
+
 async function resolvesToData(cmd: string, args: Record<string, unknown> = {}) {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -414,6 +429,47 @@ describe('dev-mock scoped command aliasing', () => {
     expect(
       await invoke<boolean>('delete_payment_gateway_scoped', { sessionToken: 'tok', gatewayName: 'nope' }),
     ).toBe(false);
+  });
+
+  it.each(BRAND_WRITE_CMDS)('brand %s has an explicit handler, not a fall-through null', async (cmd, args) => {
+    const { value, unhandled } = await resolvesToData(cmd, args);
+    expect(unhandled).toBe(false);
+    expect(value).toBeNull();
+  });
+
+  it('brand writes persist into the brand settings the generic read returns', async () => {
+    const api = <T,>(cmd: string, args: Record<string, unknown> = {}) =>
+      invoke<T>(cmd, { sessionToken: 'tok', ...args });
+    const read = () =>
+      api<{ primary_colour: string; logo_path: string | null; store_name: string }>(
+        'get_brand_settings_scoped');
+
+    const before = await read();
+    expect(before.store_name).toBe('kasir.mu Demo');
+
+    // The three writes are flat-payload commands (colour / path / name at top level,
+    // not under `args`) and resolve to void/null like the Rust door.
+    const colourRes = await api('set_brand_primary_colour_scoped', { colour: '#ff0000' });
+    expect(colourRes).toBeNull();
+    expect((await read()).primary_colour).toBe('#ff0000');
+
+    const nameRes = await api('set_brand_store_name_scoped', { name: 'Toko Aisyah' });
+    expect(nameRes).toBeNull();
+    expect((await read()).store_name).toBe('Toko Aisyah');
+
+    // Logos: a non-empty path is persisted; the empty clear persists as null.
+    await api('set_brand_logo_path_scoped', { path: '/data/logos/toko.png' });
+    expect((await read()).logo_path).toBe('/data/logos/toko.png');
+    await api('set_brand_logo_path_scoped', { path: '' });
+    expect((await read()).logo_path).toBeNull();
+
+    // Restore the placeholder brand so later cases see the initial fixture.
+    await api('set_brand_primary_colour_scoped', { colour: '#147EFB' });
+    await api('set_brand_store_name_scoped', { name: 'kasir.mu Demo' });
+    const restored = await read();
+    expect(restored.primary_colour).toBe('#147EFB');
+    expect(restored.store_name).toBe('kasir.mu Demo');
+    expect(restored.logo_path).toBeNull();
   });
 
   it('scoped customer commands mutate the customer list the screen reads', async () => {
