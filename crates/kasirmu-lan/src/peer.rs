@@ -204,29 +204,42 @@ pub(crate) async fn handle_peer(
                 // so rebuild the line and parse the rest of the hello.
                 // The shared reader keeps any bytes that arrived after
                 // the hello newline alive for phase 1.
-                let mut line = String::from("{");
-                let read_result =
-                    tokio::time::timeout(timeout_dur, reader.read_line(&mut line)).await;
+                let read_result = tokio::time::timeout(timeout_dur, async {
+                    match crate::noise::read_bounded_line(&mut reader).await? {
+                        // The selector byte was consumed as the `{` we seeded.
+                        Some(rest) => Ok::<_, std::io::Error>(format!("{{{rest}")),
+                        None => Ok(String::new()),
+                    }
+                })
+                .await;
                 match read_result {
-                    Ok(Ok(_)) => match serde_json::from_str::<HelloMsg>(line.trim()) {
-                        // DC-1 fix: constant-time comparison (see
-                        // `psk_matches`) instead of plain string equality.
-                        Ok(msg) if msg.op == "hello" && psk_matches(&msg.psk, expected_psk) => {
-                            // kds-sync: honor optional subscription
-                            // fields; a legacy hello yields None and the
-                            // peer keeps receiving everything.
-                            subscription =
-                                kds_sync::subscription_from_wire(msg.station_ids, msg.device_id);
-                            tracing::debug!(peer = %peer_addr, "LAN legacy-psk-v1 handshake accepted");
-                            PeerTx::Plain(reader)
+                    Ok(Ok(line)) if !line.is_empty() => {
+                        match serde_json::from_str::<HelloMsg>(line.trim()) {
+                            // DC-1 fix: constant-time comparison (see
+                            // `psk_matches`) instead of plain string equality.
+                            Ok(msg) if msg.op == "hello" && psk_matches(&msg.psk, expected_psk) => {
+                                // kds-sync: honor optional subscription
+                                // fields; a legacy hello yields None and the
+                                // peer keeps receiving everything.
+                                subscription = kds_sync::subscription_from_wire(
+                                    msg.station_ids,
+                                    msg.device_id,
+                                );
+                                tracing::debug!(peer = %peer_addr, "LAN legacy-psk-v1 handshake accepted");
+                                PeerTx::Plain(reader)
+                            }
+                            _ => {
+                                tracing::warn!(peer = %peer_addr, "LAN PSK handshake rejected — bad credentials");
+                                return;
+                            }
                         }
-                        _ => {
-                            tracing::warn!(peer = %peer_addr, "LAN PSK handshake rejected — bad credentials");
-                            return;
-                        }
-                    },
+                    }
                     Ok(Err(e)) => {
                         tracing::warn!(peer = %peer_addr, error = %e, "LAN PSK handshake failed — read error");
+                        return;
+                    }
+                    Ok(Ok(_)) => {
+                        tracing::warn!(peer = %peer_addr, "LAN PSK handshake closed before a hello arrived");
                         return;
                     }
                     Err(_elapsed) => {
