@@ -16063,3 +16063,40 @@ crate; rustfmt clean. Binary probe confirms the text output. README sale row upd
 **Tests.** Two cases appended to `ui/src/__tests__/PriceOverridePriceStep.test.tsx`: typing `5.00` on a USD-0 current price reaches the Username step with NO alert (RED was the ceiling alert), and the untouched mount state still disables Next (the prefilled 0 is not a price). 52 passed across the six PriceOverride suites, 489 across POS/override/compliance; `tsc` clean, `eslint` clean, `verify-scoped-reads.py` clean for desktop.
 
 **Follow-ups.** The mount-time alert for a zero-priced line still reads "Price must be greater than 0" (it describes the prefilled new price); a clearer message ("this line has no catalog price — enter one") would need a new Fluent key and is not required by this defect. The ceiling itself is a typo guard, not a policy: a line priced 1.00 can be raised to 10.00 without any further check by a PIN holder.
+
+## COUNT-CLEAR-RECORDS-ZERO-01 — an emptied count field recorded a physical zero (FIXED 2026-12-24 round 79, UI lane)
+
+**Defect.** Clearing a counted-quantity field recorded "counted 0" in both stock-count
+surfaces. `ui/src/features/inventory/StockCountDetail.tsx:403-409` read
+`const v = e.target.value === '' ? 0 : Number(e.target.value);` and wrote it through
+`handleRecordCount` (:150-158); `ui/src/features/warehouse/WarehouseCountFlow.tsx:373`
+read `void handleRecord(line.id, parseInt(e.target.value, 10) || 0);` (which also silently
+truncated a fractional keystroke). The API can express "uncounted" — the bridge validates
+`counted_qty` only when Some and passes the Option through
+(`crates/kasirmu-bridge/src/inventory_counts.rs:457-458`, `UpdateCountLineArgs.counted_qty:
+Option<i64>` at :176) — and `complete_stock_count` skips only a NULL count
+(`crates/kasirmu-core/src/db/stock_counts.rs:499-650`, the STOCK-COUNT-UNCOUNTED-LINE-01
+arm) while a recorded 0 adjusts by `0 - expected` and posts a shrink of the whole expected
+quantity. So backspacing over a wrong count to retype it queued the entire shelf as missing,
+and completing the count wrote that off.
+
+**Fix.** An empty field now writes `countedQty: null` (uncounted) from both inputs;
+`handleRecordCount` / `handleRecord` take `number | null`; the warehouse handler uses
+`Number()` + `Number.isInteger(v) && v >= 0` instead of `parseInt(...) || 0`, so a
+fractional keystroke is ignored rather than truncated.
+
+**Tests.** RED captured in `ui/src/__tests__/StockCountDetail.test.tsx`
+(`expected last "vi.fn()" call to have been called with [ Anything, ObjectContaining{…} ]`,
+the clearing write absent entirely) and RED pre-fix in the new
+`ui/src/__tests__/WarehouseCountFlowCountedInput.test.tsx` — that screen had no suite of
+its own, so this file is its first: it mocks `@/api/inventoryCounts` and
+`@/api/products`, opens the draft count from the list and drives the
+`Counted SKU-002` input. The StockCountDetail mock had to start forwarding arguments
+(`(...args: unknown[]) => mockUpdateCountLine(...args)`) or no counted-qty assertion could
+see what was written. 19 across the two suites, 26 with StockCountsFlow/warehouseShellSplit/
+screenExtraction, 3 in warehouseConsole*; `npm run typecheck` and eslint clean;
+`verify-scoped-reads.py` clean for desktop and tablet.
+
+**Follow-ups.** Both counted inputs are still `type="number"`, which drops a grouped or
+decimal keystroke rather than explaining it; the row list does not distinguish "uncounted"
+from a recorded 0 visually, so the operator must trust the empty field.

@@ -12858,3 +12858,33 @@ half proves the escaping guard still catches a hostile filename), and
 
 **State**: twelve rulings owed (ADR-73…78 plus six register rows); ADR-78's row is the only one whose
 memo was written after the queue, and it is the only one whose recommendation needs no wire change.
+
+## 2026-12-24 — job: the count sheet that turned a cleared field into a written-off shelf
+
+**Problem:** Both stock-count surfaces read an emptied counted-quantity field as the
+number 0 and wrote it (`StockCountDetail.tsx:403-409`,
+`WarehouseCountFlow.tsx:373`'s `parseInt(e.target.value, 10) || 0`). "Counted 0" is a
+fact about the shelf, and `complete_stock_count` adjusts by `counted - expected`, so a
+field cleared to retype a number queued a shrink of the entire expected quantity. The
+bridge already models the honest value: `counted_qty` is an `Option`, and the core's
+complete loop skips only the NULL case.
+
+**Solution:** An empty field now sends `countedQty: null` from both inputs, the two
+handlers take `number | null`, and the warehouse handler sanitises with
+`Number.isInteger` instead of `parseInt` (which had also truncated fractions).
+`WarehouseCountFlow` gained its first test file, wired against mocked
+`@/api/inventoryCounts` / `@/api/products` and driving the real input through the count
+picker; the StockCountDetail module mock now forwards its arguments so a write assertion can
+see the payload.
+
+**Commits:** cafe3f2f4 fix(inventory), ce1502285 test(inventory), and this documentation
+commit.
+
+**Test counts:** 19 across the two count suites; 26 with StockCountsFlow,
+warehouseShellSplit and screenExtraction; 3 in warehouseConsole*; typecheck and eslint
+clean; verify-scoped-reads clean for desktop and tablet.
+
+**Remaining risks / follow-ups:** Both inputs are still `type="number"` (a grouped or
+decimal keystroke is dropped with no explanation), and nothing in either row list marks a
+line as "uncounted" versus counted-zero, so the operator reads the blank as an absence
+rather than a state. The stock-count round trip is otherwise now pinned end to end.
