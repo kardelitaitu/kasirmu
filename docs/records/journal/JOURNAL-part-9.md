@@ -10642,3 +10642,39 @@ ref guard (the `KasbonSettlementModal` pattern) is still absent from all three
 money handlers, but the create path it would protect is unreachable behind the
 notice and the other two cannot be reached while the list does not load, so that
 remains a latent item rather than a finding.
+
+### 2026-12-24 — round 159: the tenant column was there all along
+
+For two rounds the register said the same-SKU COGS join could not be attributed correctly because
+"`sales` has no `tenant_id` column", so `MIN(p2.id)` was "the most a repair can do without a schema
+change". It was pinned as an attribution limit rather than a defect. It is false:
+`crates/kasirmu-core/migrations/20260814_sales_tenant.sql:8` added `sales.tenant_id TEXT NOT NULL
+DEFAULT 'default'` — and `refunds.tenant_id` with it. Every one of those queries has the sale or refund
+row in scope. The repair was available the whole time; nobody traced the claim to the migration.
+
+What it cost while it stood: a database holding two tenants (demo workspaces in the main DB,
+an imported or synchronised store) booked the SAME cost once per tenant that owned the SKU. The pin
+measures it — products `TEA` at cost 100 in the sale's tenant and 900 in another: COGS must be **100**,
+and restoring the bare `p2.sku = sl2.sku` join turns it **1000**.
+
+Round 159 fixed all seven core sites round 126 had patched with the id fallback — plus the revenue
+engine, which that list had missed entirely — to a two-step join:
+
+```sql
+COALESCE(sl.product_id,
+         (SELECT MIN(p2.id) … WHERE p2.sku = sl.sku AND p2.tenant_id = s.tenant_id),
+         (SELECT MIN(p2.id) … WHERE p2.sku = sl.sku))
+```
+
+Same-tenant row when it exists; the all-tenant fallback kept ONLY so a legacy line whose sale tenant
+owns no product row still books a cost instead of zero. That second arm is what keeps round 177's
+shift pin green — its sale sits in `default` while both `DUP` products live in other tenants, so it
+still books 400 × 2 = 800. Removing it (my first attempt) turned that pin red immediately, which is
+the pin doing its job.
+
+Verified: core lib **4010 passed**, shifts 99, reports 139, popularity 42, `verify-core-size.py`
+unchanged at its ceiling — the edits kept every line count, so the size gate never fired — fmt clean.
+
+The generalisable error is the same one this session keeps meeting: a claim written in a register
+entry ("there is no column") gets read as a measurement, and the one grep that would refute it —
+`grep tenant_id migrations/*.sql` — was never run. A schema claim is falsifiable in one command.
