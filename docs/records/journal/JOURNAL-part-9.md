@@ -14198,3 +14198,15 @@ lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of f
 **Test counts:** platform-sync re-measured 61.7% (3637/5892) crate-only unit run.
 
 **Remaining risks / follow-ups:** pg_daemon/daemon async loops and pg_transport remain the denominator; integration-counted measurement is the path to the 90 critical tier.
+
+## 2026-12-25 — queue.rs TDD round: winner refusal pinned, sku-less deletion refused
+
+**Problem:** Two unpinned refusal paths in `platform/sync/src/queue.rs`, the largest file gap in the per-crate coverage baseline (465/1051 lines). (1) When a remote conflict winner's applier refused with a non-`Validation` error, nothing pinned that `apply_resolution` propagates it — swallowing it would mark the conflict resolved while the terminal keeps the losing value, the exact defect SYNC-REMOTE-WINS-DROPS-THE-WINNER-01 fixed for the success path. (2) A `product.deleted` payload with a missing, empty, or non-string `sku` was silently consumed and receipted (`unwrap_or("")` plus an empty guard), leaving the product sellable with no dead-letter trace; the producer always sends `sku`, so absence is payload drift, and the `product.created` arm already refuses drift via invalid sentinels.
+
+**Solution:** (1) Pinning test: remote winner `product.created` conflicting with the local row must return `CoreError::Conflict`, write no receipt, and leave the local row untouched — mutation-proven by temporarily swallowing the error in `apply_remote_winner_locally`, which fails the test. (2) Red first (`{}` returned `Ok(true)`), then a shared `product_delete_sku` helper used by both the atomic and legacy arms: missing/empty/non-string sku refuses as permanent `Validation` (quarantined on first failure); a sku naming a product this terminal never had remains a benign no-op.
+
+**Commits:** db80c25d3.
+
+**Test counts:** 2 new tests in `queue_tests.rs`; platform-sync full crate 611 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync`; `scripts/tests/test-tdd.sh` without `--test` dies on `FILTER_ARGS[@]: unbound variable` under this Mac's bash, filtered runs work). Coverage, per-crate diagnostic (`cargo llvm-cov -p platform-sync --all-features --json`): queue.rs 44.24% (465/1051) → 45.02% (475/1055); platform-sync 65.58% → 65.71%.
+
+**Remaining risks / follow-ups:** The line-coverage denominator counts comment lines: queue.rs at HEAD is 1081 lines, 1050 non-blank, 336 of them comments, and llvm-cov reports `lines.count = 1051` — so even covering every executable line caps this file near ~72%, and a 90% crate target is unreachable under this metric for comment-heavy crates no matter how good the tests are. The coverage-floor definition needs to decide whether it grades executable lines only (regions/functions, or a comment-excluding count) before more rounds chase the number. Legacy `apply_remote` `product.created`/`product.deleted` arms remain largely uncovered by design (non-production mirror).
