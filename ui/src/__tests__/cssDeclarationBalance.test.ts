@@ -38,7 +38,9 @@ function declarations(css: string): string[] {
   const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const out: string[] = [];
   for (const block of withoutComments.matchAll(/\{([^{}]*)\}/g)) {
-    for (const part of block[1].split(';')) {
+    const body = block[1];
+    if (body === undefined) continue;
+    for (const part of body.split(';')) {
       const colon = part.indexOf(':');
       if (colon === -1) continue;
       out.push(part.slice(colon + 1).trim());
