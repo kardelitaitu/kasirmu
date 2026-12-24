@@ -11624,3 +11624,25 @@ tender). Options B (hide Reprint) and C (leave as-is) rejected with reasons. Ind
 
 **Why a memo instead of a fix.** The data is reachable but no IPC surface exposes it; the freeze
 forbids the read path, and the honest copy is a product decision the lane should not make alone.
+
+## Round 176 — ADR-75: four API findings are one decision (2026-12-24)
+
+**Goal.** The register carried four open entries that all reduce to "what does a token with
+`permissions: None` mean, and on which mount?" Draft the memo that lets the owner rule once.
+
+**ADR-75 (`docs/decisions/2026-12-24-adr75-legacy-token-full-access-is-loopback.md`, PROPOSED).**
+Grounded in the measured split: `read_tiers.rs:267-274` treats `None` as legacy-full and `:283-296`
+refuses non-GET only for scoped tokens; `kasirmu-local-api/src/lib.rs:418-425` mints exactly those
+legacy tokens because "on a loopback-only bind the operator is the tenant"; the cloud mounts the
+SAME router at `apps/cloud-server/src/main.rs:966`, where `create_sale`, `update_sale_status` and
+`topology/publish` carry no gate while their bridge twins require `SALES_PROCESS`,
+`SALES_VOID` and `TOPOLOGY_WRITE`. D1 full read stays full read; D2 a mount declares its tenancy
+(`multi_tenant` on `AppState`/router) and a legacy token is refused every non-GET there with 403
+naming the scoped-token remedy, memo channel exception preserved; D3 scoped tokens keep their map
+behaviour; D4 two per-mount pins (cloud refuses, loopback still accepts). Options B (legacy read-only
+everywhere) and C (per-route gates) rejected with the register's own measurement as the reason.
+Index row added (69 rows, 0 unlisted); dead-refs 0.
+
+**Why a memo instead of code.** The register's own words: a per-route check for a legacy token is
+dead code behind the middleware. The defect is a mount assumption, and the mount is where the ruling
+lands.
