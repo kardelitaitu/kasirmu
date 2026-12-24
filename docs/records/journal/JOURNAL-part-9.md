@@ -9270,3 +9270,34 @@ The refusal now lives in one `validate_plugin_order` both doors call, so the
 message is identical in both. The preview still does not fire
 `sale.before_complete`: that is an event with side effects, and firing it from a
 read-only door would run it twice per sale.
+
+### 2026-12-24 — a real non-Send future, and a matrix that keeps meeting other lanes' buffers
+
+Round 137 fixed one real defect and cleared a pile of drift, then hit the wall that is worth naming
+plainly: `scripts/check.sh` grades the WHOLE WORKING TREE, so any lane's uncommitted, unformatted or
+half-typed file fails steps the other lanes depend on. Measured this round, three times in a row:
+step 10 (fmt) on dirty `commands/tables.rs` then `pos_tests.rs` then `inventory_tests.rs`; step 11
+(clippy) on dirty `pos_tests.rs` (`CartId` clones) and `pos/checkout.rs` (a `u8 as u8` cast); step
+115 (typecheck) on dirty `dev-mock/handlers/crm.ts` and its test. Each was fixed only where the fix
+was mechanical and the file was already complete enough to format; the moment a file referenced an
+API that did not exist (`pending_discounts_snapshot` before `3403390d6` landed, a stale build that
+one `touch` cleared) I stopped rather than guess at intent.
+
+THE REAL FIX: `crates/kasirmu-bridge/src/inventory.rs` `update_inventory_location` held the store
+`MutexGuard` across `ctx.lock_global().await` — the exact shape clippy's `await_holding_lock` names,
+which also makes the returned future non-Send and the desktop `#[tauri::command]` wrapper uncompilable.
+The quota read and the current-row read now happen in a short first pass, the lock is dropped, the
+tier is awaited, and a fresh lock does the quota enforcement and the write. Committed `994fc3401`;
+clippy clean, bridge lib 1664 passed.
+
+DRIFT CLEARED (all committed): `docs(api)` documented `claim_table_lease_scoped` and
+`release_table_lease_scoped` (tables section 9 -> 11) after the LAN lock commit registered them;
+`docs(quickstart)` retargeted three `run-pre-push.py` citations to their symbols (158 -> 245,
+184 -> 117) — the checker grades by the nearest backticked symbol, not by intent; `docs(mobile)`
+pointed the guard-vocabulary mirror at the desktop `GUARD_MARKERS` const (`:532` -> `:540`); and the
+write-transaction baseline renamed the two `locations.rs` doors the currency parse moved (365 -> 384,
+444 -> 463), shape unchanged, multi-write population still 4 + 6.
+
+State at the end of the round: steps 1-114 PASS in a full run; 115 is red on foreign WIP; 153, 156,
+208 and 219-246 were each re-run green after their repairs. The acceptance cannot close while ~3
+commits per 5 minutes land with dirty buffers — the churn is the blocker, not a defect.
