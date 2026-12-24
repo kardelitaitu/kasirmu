@@ -729,7 +729,7 @@
   box-shadow: var(--shadow-xl);
 }
 
-/* Narrow variant for the e-Faktur stamp dialog (SalesHistoryScreen.tsx:1220),
+/* Narrow variant for the e-Faktur stamp dialog (SalesHistoryScreen.tsx:1735),
  * which only needs to override the base max-width. Sized for a two-field form
  * rather than the 40rem list modal it borrows its chrome from. */
 .sales-history-stamp-modal {
