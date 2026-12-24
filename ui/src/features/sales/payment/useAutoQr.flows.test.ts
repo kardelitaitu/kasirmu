@@ -275,7 +275,7 @@ describe('useAutoQr — a double-tapped Dynamic QR Pay creates one pending sale'
     // AUTOQR-DOUBLE-PENDING-SALE-01. `handleDynamicQrPay` had no latch: the panel's
     // disabled state is React state, so two dispatches inside one await both ran
     // `buildGatewaySale` — and that prop starts a NEW cart (`startSaleScoped` in
-    // PaymentModal.tsx:978) before completing it, so each dispatch creates its own
+    // PaymentModal.tsx:977) before completing it, so each dispatch creates its own
     // pending sale. The QRIS charge is deduped (both calls carry the attempt id as
     // the idempotency key while autoIssueSeq is 0), so the customer pays once while a
     // SECOND pending sale is left orphaned: `voidPendingSale` can only reach the one
