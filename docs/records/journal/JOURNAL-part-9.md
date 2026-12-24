@@ -13485,3 +13485,14 @@ citations (`check-cite-lines`, `check-comment-citations`, `featureCommentPaths`)
 **Lesson.** Editing a file invalidates citations OTHER files carry about it, not only the ones inside it;
 the cheap loop is "edit → full UI suite → repair what the citation guards name", which is the fourth
 time today the same suite has paid for itself.
+## 2026-12-24 — job: the kitchen ticket that printed a Rp 0 bill
+
+**Problem:** the paper date fix earlier the same day sent me back through `completedSale.ts`, where `buildKitchenChitReceipt` sets every price to zero on purpose. That is correct for the UI — a kitchen ticket is a work order — but the HAL formatter printed the zeros anyway: `2x @ Rp 0` under each item and `SUBTOTAL: Rp 0` / `TOTAL: Rp 0` at the foot of every kitchen and bar ticket. The document kind was already in the arguments and both shells already read it, but only to pick the kitchen/bar printer; it never reached `format_sales_receipt`, and `SalesReceipt` had no field to carry it.
+
+**Solution:** the kind now travels into the struct (`SalesReceipt.document_kind`), and `is_production_ticket` (kitchen / kot / bar, trimmed and case-insensitive because it crosses IPC as free text) sends those documents down a quantity-and-name path that stops before the totals, tenders, balance due, credit terms, payment QR and footer. Both shells pass `args.document_kind` through.
+
+**Commits:** fix(printing) — the HAL struct and formatter, both shells, and the two new HAL cases; test(ui) — the chit-kind contract case; docs(findings) — this entry and the register.
+
+**Test counts:** `cargo test -p kasirmu-hal --lib` 454 passed (two new cases at EOF of `receipt_tests.rs`); `cargo test -p kasirmu-bridge --lib hardware` 49 passed; `cargo check --all-targets` clean for the three affected crates; UI 32 passed across `completedSale.test.ts` and `PosScreenKitchenChitTable.test.ts`, `tsc` clean. Red proven by disabling the new branch and capturing the pre-fix ticket, which printed the prices and both totals.
+
+**Remaining risks / follow-ups:** the table line still depends on `config.show_table_number`, so a store with it off prints kitchen tickets without a table; the inventory-report wrapper still passes zero money through the same formatter and could take a kind of its own; an unknown `document_kind` falls back to the receipt layout, which is the safe direction.
