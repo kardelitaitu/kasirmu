@@ -448,6 +448,20 @@ impl QrisPaymentProcessor {
         }
     }
 
+    /// The body's own verdict, when it says the status query failed.
+    ///
+    /// `status_code` is authoritative inside the body (`"200"`/`"201"` are the
+    /// success codes); anything else is passed through the same classifier the HTTP
+    /// error path uses, so one place decides what a Midtrans code means.
+    fn body_status_error(tx: &TransactionStatusResponse) -> Option<PaymentError> {
+        let code = tx.status_code.trim();
+        if code.is_empty() || code == "200" || code == "201" {
+            None
+        } else {
+            Some(Self::classify_midtrans_status(code, &tx.status_message))
+        }
+    }
+
     /// Parse a Midtrans API error from the response body.
     fn parse_error(status: u16, body: &str) -> PaymentError {
         if let Ok(err) = serde_json::from_str::<MidtransErrorResponse>(body) {
@@ -463,6 +477,18 @@ impl QrisPaymentProcessor {
         request: &PaymentRequest,
         order_id: &str,
     ) -> Result<QrisChargeResponse, PaymentError> {
+        // PAY-CUR: the charge body carries bare minor units and the response is
+        // relabelled IDR, so a non-IDR `Money` would be charged at its minor-unit
+        // value in rupiah (USD 50.00 -> a 5,000-rupiah QR, ~160x undercharge) and
+        // reported back as IDR. `refund` already refuses this; the charge path did
+        // not (asymmetric guard). Refuse before any request is built.
+        if request.amount.currency != Currency(*b"IDR") {
+            return Err(PaymentError::Unsupported(format!(
+                "QRIS charges support IDR only, got {}",
+                request.amount.currency
+            )));
+        }
+
         let amount_str = Self::to_amount_string(&request.amount);
         let mut body = serde_json::json!({
             "payment_type": "qris",
@@ -510,6 +536,15 @@ impl QrisPaymentProcessor {
             }
 
             if let Ok(tx) = serde_json::from_str::<TransactionStatusResponse>(&text) {
+                // PAY-QRIS-BODYCODE: Midtrans answers a status query with HTTP 200
+                // and carries its own verdict in the body's `status_code`. Every
+                // field is `#[serde(default)]`, so any JSON object parsed, and an
+                // error body (`status_code: "404"`, empty `transaction_status`)
+                // landed in the "still pending" arm — polled 30 times, then
+                // `Timeout`, with no reconciliation handle.
+                if let Some(err) = Self::body_status_error(&tx) {
+                    return Err(err);
+                }
                 match tx.transaction_status.as_str() {
                     "settlement" | "capture" => return Ok(tx),
                     "deny" | "cancel" => {
@@ -560,7 +595,21 @@ impl PaymentProcessor for QrisPaymentProcessor {
     /// a message with the QR code URL/content that the POS should display.
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
         let order_id = Self::order_id_for(request);
-        let charge = self.charge_qris(request, &order_id).await?;
+        let charge = match self.charge_qris(request, &order_id).await {
+            Ok(charge) => charge,
+            Err(duplicate @ PaymentError::Duplicate(_)) => {
+                // The same order id already landed at the gateway — a retried
+                // charge after a timeout. Reporting a failure here is useless to
+                // the caller: the money may well have moved. Resolve the landed
+                // transaction and return its real state; if the resolve fails too,
+                // the original duplicate is the honest answer.
+                return match self.capture(&order_id).await {
+                    Ok(resolved) => Ok(resolved),
+                    Err(_) => Err(duplicate),
+                };
+            }
+            Err(other) => return Err(other),
+        };
 
         let amount = Money {
             minor_units: Self::parse_amount(&charge.gross_amount)?,
@@ -620,6 +669,12 @@ impl PaymentProcessor for QrisPaymentProcessor {
     /// calls [`PaymentProcessor::capture`] with the returned
     /// `transaction_id` to poll for settlement (see `capture` for the
     /// per-call poll budget vs. the 300 s QR validity window).
+    /// The whole sale is one `charge` call under the order id (`order_id_for`),
+    /// so the gateway dedupes a retry instead of issuing a second charge.
+    fn sale_is_keyed(&self) -> bool {
+        true
+    }
+
     async fn sale(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
         let order_id = Self::order_id_for(request);
         let charge = self.charge_qris(request, &order_id).await?;

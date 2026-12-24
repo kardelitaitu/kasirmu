@@ -1528,3 +1528,62 @@ async fn two_devices_alternating_addresses_do_not_cross_deliver() {
         "device B's queue must be untouched by A's reconnect",
     );
 }
+
+/// A plain-transport peer that never sends a newline must be cut off at the
+/// frame cap, not buffered without bound. Before this cap, `read_line` grew a
+/// `String` until the peer chose to stop — reachable before the PSK handshake
+/// completes, so any host on the LAN could exhaust this process's memory.
+#[tokio::test]
+async fn an_over_long_plain_line_is_refused_rather_than_buffered() {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let writer = tokio::spawn(async move {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let chunk = vec![b'x'; 8 * 1024];
+        let rounds = crate::noise::PLAIN_MAX_LINE / chunk.len() + 2;
+        for _ in 0..rounds {
+            // Once the reader gives up it drops the socket; a broken pipe here is
+            // the expected end of the writer, not a test failure.
+            if stream.write_all(&chunk).await.is_err() {
+                return;
+            }
+        }
+        let _ = stream.flush().await;
+    });
+
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut reader = tokio::io::BufReader::new(stream);
+    let err = crate::noise::read_bounded_line(&mut reader)
+        .await
+        .expect_err("a line past the cap must be refused, not returned");
+    assert_eq!(
+        err.kind(),
+        std::io::ErrorKind::InvalidData,
+        "the refusal must read as invalid input, got {err}"
+    );
+    let _ = writer.await;
+}
+
+/// The accept loop hands out one slot per peer and never more than the cap.
+/// Before this bound a host could open sockets, never speak, and grow the task
+/// table without limit.
+#[tokio::test]
+async fn the_accept_loop_hands_out_no_more_slots_than_the_cap() {
+    let slots = crate::PeerSlots::new(2);
+    let first = slots.try_hold().expect("first peer fits");
+    let second = slots.try_hold().expect("second peer fits");
+    assert!(
+        slots.try_hold().is_none(),
+        "a third peer must be refused while two are held"
+    );
+
+    // A peer that goes away frees exactly its own slot.
+    drop(first);
+    assert!(
+        slots.try_hold().is_some(),
+        "a released slot must be reusable"
+    );
+    drop(second);
+}

@@ -194,6 +194,25 @@ pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
 pub(super) mod replay;
 use replay::{ReplayVerdict, replay_verdict, shortfall_basket_key, validated_attempt_id};
 
+/// The cart total handed to plugin hooks, refusing an unpriceable cart.
+///
+/// `Cart::total()` is `Option` on purpose: it is `None` when a persisted line has
+/// `qty <= 0`, when `unit_price * qty` overflows, or when the lines disagree on
+/// currency — every case where the cart cannot be priced. The hook calls used
+/// `unwrap_or(0)`, which turned that fail-closed answer into a ZERO total, so a
+/// plugin's `validate_order` (age gates and house rules keyed on the amount) and
+/// `before_complete` were shown a sale of 0.00 for a cart the till refuses to
+/// price. The preview had the same shape, and a preview that predicts a sale the
+/// checkout rejects is the defect PREVIEW-SKIPS-ORDER-VALIDATION-01 was about.
+pub fn cart_total_minor_for_plugins(cart: &kasirmu_core::Cart) -> Result<i64, BridgeError> {
+    cart.total().map(|m| m.minor_units).ok_or_else(|| {
+        BridgeError::Invalid(
+            "cart cannot be priced (a line has quantity <= 0, its total overflows, or the lines disagree on currency); plugin hooks are not run with a zero total"
+                .into(),
+        )
+    })
+}
+
 /// A single cart line reconstructed by the frontend for the second command.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -575,7 +594,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
                     })
                     .collect();
                 let currency = String::from_utf8_lossy(&cart.currency().0).into_owned();
-                let total_minor = cart.total().map(|m| m.minor_units).unwrap_or(0);
+                let total_minor = cart_total_minor_for_plugins(&cart)?;
                 validate_plugin_order(plugins, &lines, total_minor, &currency)?;
                 let hook = plugins
                     .apply_discount(&lines)
@@ -880,7 +899,7 @@ pub async fn complete_sale_scoped(
             validate_plugin_order(
                 plugins,
                 &lines,
-                cart.total().map(|m| m.minor_units).unwrap_or(0),
+                cart_total_minor_for_plugins(&cart)?,
                 &String::from_utf8_lossy(&cart.currency().0),
             )?;
 
@@ -895,7 +914,7 @@ pub async fn complete_sale_scoped(
                 .map_err(|e| BridgeError::Internal(e.to_string()))?;
 
             let currency = String::from_utf8_lossy(&cart.currency().0).into_owned();
-            let total_minor = cart.total().map(|m| m.minor_units).unwrap_or(0);
+            let total_minor = cart_total_minor_for_plugins(&cart)?;
             plugins
                 .fire_sale_before_complete(&lines, total_minor, &currency, &session.user_id)
                 .map_err(|e| BridgeError::Internal(e.to_string()))?;

@@ -11,7 +11,9 @@ dashboard-stock-unknown = Level stok tidak dapat dimuat.
 # Dashboard — Debt reminders (AR & AP)
 dashboard-debt-reminders = Pengingat Piutang & Hutang
 dashboard-debt-ok = Semua piutang dan hutang dalam kondisi baik.
+dashboard-debt-ok-credit-only = Semua piutang pelanggan dalam kondisi baik.
 dashboard-debt-panel-ok = Lancar
+dashboard-payables-tablet-unavailable = Tagihan pemasok dikelola di aplikasi desktop.
 dashboard-receivables-title = Piutang Pelanggan (Kasbon)
 dashboard-payables-title = Hutang Pemasok (Beli Tempo)
 dashboard-overdue-count = { $count } lewat jatuh tempo

@@ -30,6 +30,55 @@ pub(crate) const NOISE_PATTERN: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA256";
 /// (65535 bytes, enforced by snow's `write_message`/`read_message`).
 pub(crate) const NOISE_MAX_FRAME: usize = 65535;
 
+/// Largest newline-delimited line the PLAIN (cleartext) transport will accept.
+///
+/// The Noise path has always been capped by [`NOISE_MAX_FRAME`]; the plain path
+/// used `BufReader::read_line`, which grows a `String` until it meets a newline.
+/// Before the PSK handshake completes — and in every plain session after it —
+/// a peer could therefore make this process allocate without bound.
+pub(crate) const PLAIN_MAX_LINE: usize = 65535;
+
+/// Read one newline-terminated line from a plain TCP peer, refusing to buffer
+/// more than [`PLAIN_MAX_LINE`] bytes.
+///
+/// Returns `Ok(None)` on a clean EOF before any byte, `Err(InvalidData)` once
+/// the cap is crossed (the peer is dropped), and `Ok(Some(line))` otherwise —
+/// the trailing newline is kept, matching what `read_line` used to return.
+pub(crate) async fn read_bounded_line(
+    reader: &mut BufReader<TcpStream>,
+) -> std::io::Result<Option<String>> {
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        let available = match reader.fill_buf().await {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            return if bytes.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(String::from_utf8_lossy(bytes.as_slice()).into_owned()))
+            };
+        }
+        let (done, used) = match available.iter().position(|&b| b == b'\n') {
+            Some(i) => (true, i + 1),
+            None => (false, available.len()),
+        };
+        if bytes.len() + used > PLAIN_MAX_LINE {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("plain line exceeds {PLAIN_MAX_LINE} bytes"),
+            ));
+        }
+        bytes.extend_from_slice(&available[..used]);
+        reader.consume(used);
+        if done {
+            return Ok(Some(String::from_utf8_lossy(bytes.as_slice()).into_owned()));
+        }
+    }
+}
+
 /// Derive the 32-byte Noise PSK from the configured passphrase.
 ///
 /// snow requires exactly 32 bytes; SHA-256 expands the human-chosen
@@ -301,11 +350,7 @@ impl PeerTx {
     /// for plain peers, or one decrypted frame for noise peers. Returns `None` on EOF.
     pub(crate) async fn read_line(&mut self) -> std::io::Result<Option<String>> {
         match self {
-            PeerTx::Plain(reader) => {
-                let mut line = String::new();
-                let n = reader.read_line(&mut line).await?;
-                if n == 0 { Ok(None) } else { Ok(Some(line)) }
-            }
+            PeerTx::Plain(reader) => read_bounded_line(reader).await,
             PeerTx::Noise(reader, state, _) => {
                 let frame = match read_frame(reader).await {
                     Ok(f) => f,

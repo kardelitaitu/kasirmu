@@ -407,6 +407,19 @@ impl Store<'_> {
             });
         }
 
+        // Same-state replay is a true no-op, for the same reason the order-level
+        // writer documents: re-writing the workflow timestamp restarts the prep
+        // timer the board shows, and a re-fired auto-ack or a duplicate offline
+        // replay arrives as exactly this call. The order writer has had the guard
+        // since it was written; the line writer re-stamped `started_at`/`ready_at`/
+        // `served_at` on every replay.
+        if current_status == new_status {
+            if let Some(tx) = tx {
+                tx.commit()?;
+            }
+            return self.load_kds_line_item(item_id);
+        }
+
         let now = chrono::Utc::now()
             .format("%Y-%m-%dT%H:%M:%S%.3fZ")
             .to_string();
@@ -442,6 +455,37 @@ impl Store<'_> {
         }
         let _ = owned;
 
+        self.load_kds_line_item(item_id)
+    }
+
+    /// Apply a replicated line-status bump, reporting whether the state machine
+    /// accepted it.
+    ///
+    /// `Ok(false)` means the writer REFUSED the move because the local line has
+    /// already passed it (a stale offline replay, the case the forward-only
+    /// machine exists for) — the caller should log at debug and move on, not
+    /// treat it as a fault. `Err` is a real failure (missing line, database
+    /// error) the caller must surface. The two LAN receive arms previously called
+    /// the writer directly and discarded its `Result` with `let _ =`, so BOTH
+    /// cases vanished without a trace: a refused replay looked exactly like a
+    /// dropped write.
+    pub fn try_apply_remote_kds_line_bump(
+        &self,
+        item_id: &str,
+        to_status: &str,
+    ) -> Result<bool, CoreError> {
+        match self.update_kds_line_item_status(item_id, to_status) {
+            Ok(_) => Ok(true),
+            Err(CoreError::Validation {
+                field: "item_status",
+                ..
+            }) => Ok(false),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Load one line item by id.
+    fn load_kds_line_item(&self, item_id: &str) -> Result<KdsLineItem, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, kds_order_id, sku, display_name, qty, course, modifiers_json,
                     line_position, item_status, started_at, ready_at, served_at, created_at

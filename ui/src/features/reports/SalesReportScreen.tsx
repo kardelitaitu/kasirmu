@@ -323,7 +323,11 @@ const { sessionToken: rawToken } = useWorkspace();
     // IDR 100 000 + USD 5 000 came out as "Rp 105.000" on paper. A single
     // currency still yields exactly one sheet, identical to before.
     const sheets = buildSalesReportPrintSheets(revenueTotals, topProducts);
-    const printedAt = new Date().toISOString().slice(0, 10);
+    // The sheet's date line must name the day its own window is anchored to.
+    // `new Date().toISOString().slice(0, 10)` gave the UTC day, so a +07:00 store
+    // printing at 06:00 local stamped YESTERDAY's date on TODAY's takings -- the
+    // paper contradicted the rows beneath it. Same anchor as the window above.
+    const printedAt = isoToday(storeTz);
     const printOne = (sheet: (typeof sheets)[number], index: number) =>
       printSalesReceipt(sessionToken, {
         date: printedAt,

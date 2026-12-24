@@ -405,6 +405,12 @@ pub(crate) fn run_export_kasirpkg(
     )
     .context("encrypting export")?;
 
+    // CLI-BACKUP-EXPORT-OUTPUT-PARENT-01: the parent directory of the output
+    // path may not exist yet; `std::fs::write` used to fail with a raw
+    // `No such file or directory (os error 2)`. Create it like the GUI export
+    // does. The self-target guard above already ran, so creating a directory
+    // can never race a live store here.
+    super::ensure_output_parent(output)?;
     std::fs::write(output, &kasirpkg_bytes).with_context(|| format!("writing {output}"))?;
 
     eprintln!("exported to {output} ({} bytes)", kasirpkg_bytes.len());
@@ -464,8 +470,46 @@ fn require_migrated_store(conn: &Connection) -> Result<()> {
             .map(|p| p.to_string())
             .unwrap_or_else(|| "<unknown path>".to_string());
         anyhow::bail!(
-            "the database at {path} is not a migrated kasir.mu store (no settings table); import writes into an existing migrated store and never creates the schema. Run `kasir migrate --db {path}` (or point --db at a real store) and retry. Nothing was imported."
+            "the database at {path} is not a migrated kasir.mu store (no settings table); import writes into an existing seeded store and never creates the schema. Run `kasir init-db --db {path}` (it applies the pending migrations and seeds the built-in roles and admin user), or point --db at a real store, and retry. Nothing was imported."
         );
+    }
+    Ok(())
+}
+
+/// CLI-IMPORT-MIGRATED-ONLY-ROLES-MISSING-01: `require_migrated_store` only
+/// checks the `settings` table, so a store created by `kasir migrate` alone
+/// passes it — with a completely empty `roles` table. A package user then hits
+/// `resolve_import_role` inside the transaction and the import aborts with
+/// "the import package assigns role 'role-owner' ... the built-in fallback
+/// role 'role-custom' is also missing", which never says how to fix the
+/// target. Resolve every package user's role BEFORE the transaction opens:
+/// when an unknown role cannot fall back because `role-custom` is absent, name
+/// the real remedy (`kasir init-db --db <path>` seeds the built-in presets on a
+/// fresh store, and the app's first-run provisioning seeds them on an
+/// initialised one). Returns Ok when the target has the roles (or when the
+/// package carries no users), keeping the existing in-transaction error for a
+/// malformed user row.
+fn require_import_roles_resolvable(
+    conn: &Connection,
+    users: &Option<Vec<serde_json::Value>>,
+) -> Result<()> {
+    let Some(users) = users else {
+        return Ok(());
+    };
+    let store = Store::new(conn);
+    for val in users {
+        let Some(role_id) = val.get("role_id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if let Err(e) = store.resolve_import_role(role_id) {
+            let path = conn
+                .path()
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "<unknown path>".to_string());
+            anyhow::bail!(
+                "the import package assigns role '{role_id}', which this store does not have, and the built-in fallback role 'role-custom' is missing too (the store has the migrated schema but its built-in role presets were never seeded). Seed them by running `kasir init-db --db {path}` on a fresh store (it applies the migrations and seeds the presets), or open the store once in the app so its first-run provisioning runs, then retry. Nothing was imported. ({e})"
+            );
+        }
     }
     Ok(())
 }
@@ -543,6 +587,7 @@ pub(crate) fn run_import_kasirpkg(
     // metadata (it is a read of the package, not of the target).
     if !dry_run {
         require_migrated_store(conn)?;
+        require_import_roles_resolvable(conn, &payload.users)?;
     }
 
     if dry_run {

@@ -287,6 +287,44 @@ impl PeerSubscription {
 /// Build a subscription from wire fields, or `None` when the peer
 /// supplied neither — i.e. a pure legacy hello/discover that must keep
 /// the pre-kds-sync see-everything behaviour.
+/// Merge a later `discover` refinement into the subscription a peer already had.
+///
+/// A peer's first line may be an encrypted hello that scopes it (`station_ids`,
+/// `device_id`); the `discover` that follows is a *refinement* of that hello — the
+/// doc comment on `subscription` says so — but phase 1 used to replace the whole
+/// struct with whatever the discover carried. Two losses followed
+/// (`LAN-SUBSCRIPTION-REFINEMENT-WIDENS-01`):
+///
+/// - a discover with EMPTY `station_ids` (the wire spelling of Expo / see-everything)
+///   widened a station-scoped peer to every station's traffic;
+/// - a discover that omitted `device_id` erased the hello's replay identity, and the
+///   peer's offline queue was then re-keyed by address and stranded.
+///
+/// The rule: a refinement may ADD a device id, and may NARROW stations, but it may
+/// not widen an explicit scope and may not erase an identity it did not restate.
+pub(crate) fn merge_refined_subscription(
+    existing: Option<PeerSubscription>,
+    from_discover: Option<PeerSubscription>,
+) -> Option<PeerSubscription> {
+    match (existing, from_discover) {
+        (None, next) => next,
+        (Some(prev), None) => Some(prev),
+        (Some(prev), Some(next)) => {
+            let station_ids = if next.station_ids.is_empty() {
+                // Empty from the wire is "expo" for a fresh peer, but for one that
+                // already scoped itself it is a widening attempt — keep the scope.
+                prev.station_ids
+            } else {
+                next.station_ids
+            };
+            Some(PeerSubscription {
+                device_id: next.device_id.or(prev.device_id),
+                station_ids,
+            })
+        }
+    }
+}
+
 pub(crate) fn subscription_from_wire(
     station_ids: Vec<String>,
     device_id: Option<String>,
@@ -347,9 +385,18 @@ pub fn should_deliver(subscription: Option<&PeerSubscription>, line: &str) -> bo
     match event_station_scope(line) {
         None => true,
         Some(stations) if stations.is_empty() => true,
-        Some(stations) => stations
-            .iter()
-            .any(|station| sub.station_ids.iter().any(|mine| mine == station)),
+        Some(stations) => stations.iter().any(|target| {
+            // The producer fills `stations` with `resolve_kds_targets` output, which
+            // is DEVICE ids (`kasirmu-core/src/kds.rs` inserts `device.id`), while
+            // `PeerSubscription.station_ids` are topology station ids. A
+            // station-scoped peer therefore never matched and received nothing
+            // (`LAN-KDS-STATION-FILTER-NEVER-MATCHES-01`). Match the device id too,
+            // so a station-scoped peer that identified itself matches its own
+            // device, and a station-id payload (if a producer ever sends one) still
+            // matches by station.
+            sub.station_ids.iter().any(|mine| mine == target)
+                || sub.device_id.as_deref() == Some(target.as_str())
+        }),
     }
 }
 
@@ -411,6 +458,45 @@ pub type TableLeaseProvider = Arc<dyn Fn() -> Vec<crate::table_sync::TableLease>
 /// with `want_queue: true` / `want_tables: true`, a corresponding provider is configured,
 /// and the payload parses as a JSON object — so non-opting (legacy) peers can never
 /// observe a changed discovery response.
+/// May `subscription` see a ticket scoped to `stations`?
+///
+/// Empty `stations` is the producer's "visible to all" spelling (see
+/// [`KdsQueueTicket::stations`]). A scoped peer matches by station id OR by its own
+/// device id, the same two id spaces `should_deliver` reconciles — the snapshot path
+/// had no filter at all, so a reconnecting scoped peer was handed every ticket in the
+/// kitchen (`LAN-RECONNECT-SNAPSHOT-IGNORES-SCOPE-01`).
+pub(crate) fn ticket_visible(subscription: Option<&PeerSubscription>, stations: &[String]) -> bool {
+    let Some(sub) = subscription else {
+        return true;
+    };
+    if sub.receives_all() || stations.is_empty() {
+        return true;
+    }
+    stations.iter().any(|target| {
+        sub.station_ids.iter().any(|mine| mine == target)
+            || sub.device_id.as_deref() == Some(target.as_str())
+    })
+}
+
+/// Drop the tickets this peer may not see from a reconnect snapshot.
+pub(crate) fn filter_queue_snapshot(
+    mut snapshot: KdsQueueSnapshot,
+    subscription: Option<&PeerSubscription>,
+) -> KdsQueueSnapshot {
+    if subscription.is_some() {
+        snapshot
+            .tickets
+            .retain(|ticket| ticket_visible(subscription, &ticket.stations));
+    }
+    snapshot
+}
+
+/// [`build_discovery_response_scoped`] for a peer whose subscription is unknown
+/// (legacy callers); serves the snapshot unfiltered.
+///
+/// Kept for the in-crate tests that pin the six-argument shape; production call
+/// sites use the scoped variant, so this is test-only in binary builds.
+#[allow(dead_code)]
 pub(crate) fn build_discovery_response(
     payload: &str,
     want_queue: bool,
@@ -418,6 +504,27 @@ pub(crate) fn build_discovery_response(
     want_tables: bool,
     table_provider: Option<&TableStateProvider>,
     lease_provider: Option<&TableLeaseProvider>,
+) -> String {
+    build_discovery_response_scoped(
+        payload,
+        want_queue,
+        queue_provider,
+        want_tables,
+        table_provider,
+        lease_provider,
+        None,
+    )
+}
+
+/// Build the discovery response, filtering the queue snapshot to `subscription`.
+pub(crate) fn build_discovery_response_scoped(
+    payload: &str,
+    want_queue: bool,
+    queue_provider: Option<&KdsQueueProvider>,
+    want_tables: bool,
+    table_provider: Option<&TableStateProvider>,
+    lease_provider: Option<&TableLeaseProvider>,
+    subscription: Option<&PeerSubscription>,
 ) -> String {
     if !want_queue && !want_tables {
         return payload.to_string();
@@ -434,7 +541,7 @@ pub(crate) fn build_discovery_response(
         return payload.to_string();
     }
     if want_queue && let Some(provider) = queue_provider {
-        let snapshot = provider();
+        let snapshot = filter_queue_snapshot(provider(), subscription);
         match serde_json::to_value(&snapshot) {
             Ok(queue) => {
                 value["active_queue"] = queue;

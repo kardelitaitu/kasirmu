@@ -7,6 +7,8 @@ import { joinPerCurrency, sumRowsByCurrency } from '@/utils/moneyByCurrency';
 import { formatMoney } from '@/types/domain';
 import { buildCsv, downloadCsv } from './csv';
 import { isTabletShell } from '@/utils/shellKind';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { isoDaysAgo, isoToday } from '@/features/analytics/analytics-data';
 
 interface DebtRemindersCardProps {
   sessionToken: string;
@@ -27,6 +29,15 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
   // recognise -- verify-scoped-reads.py needs the guard to name the shell, and
   // verify-ipc-parity.py needs the handler's references to sit near it.
   const canExportApAging = !isTabletShell();
+  // Render-only mirror of the guard in `loadDebts`. Payables is a desktop-only
+  // command module, so on a tablet this panel has NO DATA to speak for -- and it used
+  // to speak anyway: "Outstanding: <currency> 0.00" plus the affirmative "Up to date"
+  // over vendor bills it never asked for. That is the same false-affirmation class
+  // this card already refuses for a FAILED read (recsFailed/paysFailed), one step
+  // worse: the arm was never attempted. `loadDebts` keeps the literal
+  // `if (!isTabletShell())`, because verify-scoped-reads.py reads that brace form and
+  // a hoisted boolean is one of the shapes it documents as invisible.
+  const canReadPayables = !isTabletShell();
   // Per side: the two reads fail independently (see `loadDebts`).
   const [recsFailed, setRecsFailed] = useState(false);
   const [paysFailed, setPaysFailed] = useState(false);
@@ -35,6 +46,10 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
   // clicked Export on a tablet -- where the aging report command is not registered --
   // got NO feedback and no file, which reads as a broken button. Surface it per side.
   const [exportFailed, setExportFailed] = useState<'ar' | 'ap' | null>(null);
+  // The due-soon window is a calendar question, and the calendar is the STORE's
+  // (REP-03), never UTC. The hook is in-flight-deduped across siblings, so the
+  // dashboard's analytics tiles and this card share one store read.
+  const storeTz = useStoreTimezone(sessionToken);
 
   const loadDebts = useCallback(async () => {
     if (!sessionToken) return;
@@ -83,8 +98,14 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
     return null;
   }
 
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const threeDaysFromNow = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+  // Both bounds used to be read from `new Date().toISOString().slice(0, 10)` — the UTC
+  // day. ui/src/hooks/useStoreTimezone.ts:11-17 documents that defect: for a store that
+  // has crossed midnight the window ends YESTERDAY and a bill due on the third day is
+  // never counted; for a store behind UTC it starts tomorrow, so a bill due TODAY is in
+  // neither the overdue nor the due-soon set. Anchor to the store's day instead, the
+  // same way the analytics tiles do. `isoDaysAgo` takes a signed offset: -3 is ahead.
+  const todayStr = isoToday(storeTz);
+  const threeDaysFromNow = isoDaysAgo(-3, storeTz);
 
   const activeRecs = receivables.filter((r) => r.status === 'open' || r.status === 'partial');
   const recOverdue = activeRecs.filter((r) => r.isOverdue);
@@ -243,11 +264,21 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
         <Localized id="dashboard-debt-reminders">
           <h2 className="dashboard-section-title">Debt & Credit Reminders</h2>
         </Localized>
-        {isAllHealthy && (
-          <span className="dashboard-debt-badge dashboard-debt-badge--ok">
-            <Localized id="dashboard-debt-ok">All credit & bills are up to date.</Localized>
-          </span>
-        )}
+        {isAllHealthy &&
+          (canReadPayables ? (
+            <span className="dashboard-debt-badge dashboard-debt-badge--ok">
+              <Localized id="dashboard-debt-ok">All credit & bills are up to date.</Localized>
+            </span>
+          ) : (
+            // The bills half of this claim is unknown on a tablet, where the payables
+            // read never runs. Narrow it to the half that was actually read; the
+            // receivables panel states its own answer either way.
+            <span className="dashboard-debt-badge dashboard-debt-badge--ok">
+              <Localized id="dashboard-debt-ok-credit-only">
+                All customer credit is up to date.
+              </Localized>
+            </span>
+          ))}
       </div>
 
       <div className="dashboard-debt-grid">
@@ -338,39 +369,52 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
             </Localized>
           </div>
 
-          <div className="dashboard-debt-panel-outstanding">
-            <Localized id="dashboard-outstanding" vars={{ amount: fmtTotals(payTotals) }}>
-              <span>Outstanding: {fmtTotals(payTotals)}</span>
-            </Localized>
-          </div>
+          {canReadPayables ? (
+            <>
+              <div className="dashboard-debt-panel-outstanding">
+                <Localized id="dashboard-outstanding" vars={{ amount: fmtTotals(payTotals) }}>
+                  <span>Outstanding: {fmtTotals(payTotals)}</span>
+                </Localized>
+              </div>
 
-          <div className="dashboard-debt-badges">
-            {payOverdue.length > 0 && (
-              <span className="dashboard-debt-badge dashboard-debt-badge--danger">
-                <Localized id="dashboard-overdue-count" vars={{ count: payOverdue.length }}>
-                  <span>{payOverdue.length} overdue</span>
+                <div className="dashboard-debt-badges">
+                  {payOverdue.length > 0 && (
+                    <span className="dashboard-debt-badge dashboard-debt-badge--danger">
+                      <Localized id="dashboard-overdue-count" vars={{ count: payOverdue.length }}>
+                        <span>{payOverdue.length} overdue</span>
+                      </Localized>
+                    </span>
+                  )}
+                  {payDueSoon.length > 0 && (
+                    <span className="dashboard-debt-badge dashboard-debt-badge--warning">
+                      <Localized id="dashboard-due-soon-count" vars={{ count: payDueSoon.length }}>
+                        <span>{payDueSoon.length} due soon</span>
+                      </Localized>
+                    </span>
+                  )}
+                  {paysFailed ? (
+                    <span className="dashboard-debt-badge dashboard-debt-badge--warning" role="alert">
+                      <Localized id="dashboard-debt-payables-failed">
+                        Could not load payables
+                      </Localized>
+                    </span>
+                  ) : payOverdue.length === 0 && payDueSoon.length === 0 ? (
+                    <span className="dashboard-debt-badge dashboard-debt-badge--ok">
+                      <Localized id="dashboard-debt-panel-ok">Up to date</Localized>
+                    </span>
+                  ) : null}
+                </div>
+              </>
+            ) : (
+              // No payables read ran on this shell, so there is no figure and no badge
+              // to show. Point at where the bills live instead of implying there are
+              // none -- "0" over an unasked question is the defect, not the layout.
+              <p className="dashboard-debt-panel-notice" data-testid="payables-tablet-unavailable">
+                <Localized id="dashboard-payables-tablet-unavailable">
+                  Vendor bills are managed in the desktop app.
                 </Localized>
-              </span>
+              </p>
             )}
-            {payDueSoon.length > 0 && (
-              <span className="dashboard-debt-badge dashboard-debt-badge--warning">
-                <Localized id="dashboard-due-soon-count" vars={{ count: payDueSoon.length }}>
-                  <span>{payDueSoon.length} due soon</span>
-                </Localized>
-              </span>
-            )}
-            {paysFailed ? (
-              <span className="dashboard-debt-badge dashboard-debt-badge--warning" role="alert">
-                <Localized id="dashboard-debt-payables-failed">
-                  Could not load payables
-                </Localized>
-              </span>
-            ) : payOverdue.length === 0 && payDueSoon.length === 0 ? (
-              <span className="dashboard-debt-badge dashboard-debt-badge--ok">
-                <Localized id="dashboard-debt-panel-ok">Up to date</Localized>
-              </span>
-            ) : null}
-          </div>
 
           <div className="dashboard-debt-actions">
             <button

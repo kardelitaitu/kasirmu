@@ -946,7 +946,7 @@ retail-edit-modal-close-aria =
 retail-edit-product-title = Edit Produk
 retail-edit-field-sku = SKU / Kode
 retail-edit-field-name = Nama Produk
-retail-edit-field-price = Harga (IDR)
+retail-edit-field-price = Harga ({ $currency })
 retail-edit-field-stock = Jumlah Stok
 retail-edit-field-low-stock = Ambang Stok Menipis
 retail-edit-field-high-stock = Ambang Stok Tinggi
@@ -991,7 +991,7 @@ retail-view-grid-title = Tampilkan produk sebagai grid gambar
 retail-view-text-title = Tampilkan produk sebagai tabel teks
 
 # ── Retail product attributes (ADR #36 D5) ──
-retail-edit-field-cost = HPP (IDR)
+retail-edit-field-cost = HPP ({ $currency })
 retail-edit-field-unit = Satuan
 retail-edit-field-brand = Merek
 retail-edit-field-rack = Rak

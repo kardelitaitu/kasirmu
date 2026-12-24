@@ -124,9 +124,28 @@ struct DiscoverMsg {
 ///
 /// The handshake runs inside the spawned task so a slow/malicious peer
 /// cannot block the accept loop (DoS protection).
-#[allow(clippy::too_many_arguments)] // the accept loop's wiring point: each provider is an
+#[allow(clippy::too_many_arguments)]
+// the accept loop's wiring point: each provider is an
 // independently-optional collaborator, and grouping them would add a struct whose
 // only purpose is to satisfy this lint
+/// Is this line one of the uplink namespaces a peer may push to the handler?
+///
+/// Phase 3 has always answered that with three `starts_with` checks; phase 1 now
+/// needs the same answer, so both ask this one function. A peer whose FIRST line
+/// is an uplink event used to be silently dropped there (`LAN-FIRST-UPLINK-LINE-
+/// DISCARDED-01`): the line was read to look for `discover`, found not to be one,
+/// and thrown away before phase 3 could dispatch it.
+pub(crate) fn is_uplink_line(line: &str) -> bool {
+    line.starts_with(crate::kds_sync::KDS_EVENT_TAG_PREFIX)
+        || line.starts_with(crate::table_sync::TABLE_EVENT_TAG_PREFIX)
+        || line.starts_with(crate::crdt_sync::CRDT_EVENT_TAG_PREFIX)
+}
+
+/// One accepted peer, from handshake through teardown.
+///
+/// Ten parameters, all of them values the accept loop already holds: bundling them into a
+/// struct would move the same data behind a name nobody reuses, so the lint is allowed here.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_peer(
     stream: TcpStream,
     peer_addr: String,
@@ -204,29 +223,42 @@ pub(crate) async fn handle_peer(
                 // so rebuild the line and parse the rest of the hello.
                 // The shared reader keeps any bytes that arrived after
                 // the hello newline alive for phase 1.
-                let mut line = String::from("{");
-                let read_result =
-                    tokio::time::timeout(timeout_dur, reader.read_line(&mut line)).await;
+                let read_result = tokio::time::timeout(timeout_dur, async {
+                    match crate::noise::read_bounded_line(&mut reader).await? {
+                        // The selector byte was consumed as the `{` we seeded.
+                        Some(rest) => Ok::<_, std::io::Error>(format!("{{{rest}")),
+                        None => Ok(String::new()),
+                    }
+                })
+                .await;
                 match read_result {
-                    Ok(Ok(_)) => match serde_json::from_str::<HelloMsg>(line.trim()) {
-                        // DC-1 fix: constant-time comparison (see
-                        // `psk_matches`) instead of plain string equality.
-                        Ok(msg) if msg.op == "hello" && psk_matches(&msg.psk, expected_psk) => {
-                            // kds-sync: honor optional subscription
-                            // fields; a legacy hello yields None and the
-                            // peer keeps receiving everything.
-                            subscription =
-                                kds_sync::subscription_from_wire(msg.station_ids, msg.device_id);
-                            tracing::debug!(peer = %peer_addr, "LAN legacy-psk-v1 handshake accepted");
-                            PeerTx::Plain(reader)
+                    Ok(Ok(line)) if !line.is_empty() => {
+                        match serde_json::from_str::<HelloMsg>(line.trim()) {
+                            // DC-1 fix: constant-time comparison (see
+                            // `psk_matches`) instead of plain string equality.
+                            Ok(msg) if msg.op == "hello" && psk_matches(&msg.psk, expected_psk) => {
+                                // kds-sync: honor optional subscription
+                                // fields; a legacy hello yields None and the
+                                // peer keeps receiving everything.
+                                subscription = kds_sync::subscription_from_wire(
+                                    msg.station_ids,
+                                    msg.device_id,
+                                );
+                                tracing::debug!(peer = %peer_addr, "LAN legacy-psk-v1 handshake accepted");
+                                PeerTx::Plain(reader)
+                            }
+                            _ => {
+                                tracing::warn!(peer = %peer_addr, "LAN PSK handshake rejected — bad credentials");
+                                return;
+                            }
                         }
-                        _ => {
-                            tracing::warn!(peer = %peer_addr, "LAN PSK handshake rejected — bad credentials");
-                            return;
-                        }
-                    },
+                    }
                     Ok(Err(e)) => {
                         tracing::warn!(peer = %peer_addr, error = %e, "LAN PSK handshake failed — read error");
+                        return;
+                    }
+                    Ok(Ok(_)) => {
+                        tracing::warn!(peer = %peer_addr, "LAN PSK handshake closed before a hello arrived");
                         return;
                     }
                     Err(_elapsed) => {
@@ -278,15 +310,19 @@ pub(crate) async fn handle_peer(
                                 if let Some(sub) =
                                     kds_sync::subscription_from_wire(d.station_ids, d.device_id)
                                 {
-                                    subscription = Some(sub);
+                                    subscription = crate::kds_sync::merge_refined_subscription(
+                                        subscription.take(),
+                                        Some(sub),
+                                    );
                                 }
-                                let response = kds_sync::build_discovery_response(
+                                let response = kds_sync::build_discovery_response_scoped(
                                     payload,
                                     d.want_queue,
                                     kds_queue.as_ref(),
                                     d.want_tables,
                                     table_provider.as_ref(),
                                     lease_provider.as_ref(),
+                                    subscription.as_ref(),
                                 );
                                 let mut out = vec![0u8; response.len() + 32];
                                 if let Ok(en) = state.write_message(response.as_bytes(), &mut out) {
@@ -306,18 +342,38 @@ pub(crate) async fn handle_peer(
                             }
                         }
                         if !answered {
-                            tracing::debug!(
-                                peer = %peer_addr,
-                                "noise discovery request invalid — proceeding to event stream"
-                            );
+                            // A first frame that is not a discovery request may still
+                            // be an uplink event; dropping it loses the peer's first
+                            // mutation (LAN-FIRST-UPLINK-LINE-DISCARDED-01).
+                            let text = std::str::from_utf8(
+                                &pt[..pt.iter().position(|&b| b == 0).unwrap_or(pt.len())],
+                            )
+                            .unwrap_or("")
+                            .trim();
+                            if let Some(handler) = &uplink_handler
+                                && is_uplink_line(text)
+                            {
+                                handler(text.to_string());
+                            } else {
+                                tracing::debug!(
+                                    peer = %peer_addr,
+                                    "noise discovery request invalid — proceeding to event stream"
+                                );
+                            }
                         }
                     }
                     Ok(Err(e)) => {
+                        // A failed read here is not "no discovery request": the
+                        // capped reader errors when the peer sends a line past the
+                        // bound, and a peer that did that is dropped rather than
+                        // streamed to (proceeding would keep a reader whose framing
+                        // is now unknown).
                         tracing::debug!(
                             peer = %peer_addr,
                             error = %e,
-                            "discovery read failed"
+                            "discovery read failed — dropping the peer"
                         );
+                        return;
                     }
                     Err(_elapsed) => {
                         // No discovery request — proceed to normal event streaming.
@@ -330,11 +386,15 @@ pub(crate) async fn handle_peer(
                 // already sitting in its buffer. Writes bypass the
                 // reader via `get_mut()` — it never buffers writes, so
                 // the socket sees the response byte-identically.
-                let mut line = String::new();
+                // The same cap the handshake and every later plain read use:
+                // `read_line` grows until a newline, so an unbounded first line
+                // here made the "no plain line grows without bound" claim false
+                // for exactly the read that happens before streaming starts.
                 let read_result =
-                    tokio::time::timeout(timeout_dur, stream.read_line(&mut line)).await;
+                    tokio::time::timeout(timeout_dur, crate::noise::read_bounded_line(stream))
+                        .await;
                 match read_result {
-                    Ok(Ok(_)) => {
+                    Ok(Ok(Some(line))) => {
                         if let Ok(d) = serde_json::from_str::<DiscoverMsg>(line.trim())
                             && d.op == "discover"
                         {
@@ -344,15 +404,19 @@ pub(crate) async fn handle_peer(
                             if let Some(sub) =
                                 kds_sync::subscription_from_wire(d.station_ids, d.device_id)
                             {
-                                subscription = Some(sub);
+                                subscription = crate::kds_sync::merge_refined_subscription(
+                                    subscription.take(),
+                                    Some(sub),
+                                );
                             }
-                            let response = kds_sync::build_discovery_response(
+                            let response = kds_sync::build_discovery_response_scoped(
                                 payload,
                                 d.want_queue,
                                 kds_queue.as_ref(),
                                 d.want_tables,
                                 table_provider.as_ref(),
                                 lease_provider.as_ref(),
+                                subscription.as_ref(),
                             );
                             let response = format!("{response}\n");
                             if let Err(e) = stream.get_mut().write_all(response.as_bytes()).await {
@@ -364,14 +428,29 @@ pub(crate) async fn handle_peer(
                                 return;
                             }
                             tracing::debug!(peer = %peer_addr, "KDS discovery response sent");
+                        } else if let Some(handler) = &uplink_handler
+                            && is_uplink_line(line.trim())
+                        {
+                            // The peer's first line was an uplink event, not a
+                            // discovery request: hand it to the same handler phase 3
+                            // uses instead of consuming it here.
+                            handler(line.trim().to_string());
                         }
                     }
                     Ok(Err(e)) => {
+                        // A failed read is not "no discovery request": the capped
+                        // reader errors when the peer sends a line past the bound,
+                        // and a peer that did that must be dropped rather than
+                        // streamed to (its framing is no longer known).
                         tracing::debug!(
                             peer = %peer_addr,
                             error = %e,
-                            "discovery read failed"
+                            "discovery read failed — dropping the peer"
                         );
+                        return;
+                    }
+                    Ok(Ok(None)) => {
+                        // Clean EOF before a discovery request: nothing to say.
                     }
                     Err(_elapsed) => {
                         // No discovery request — proceed to normal event streaming.
@@ -474,18 +553,49 @@ pub(crate) async fn handle_peer(
                             if !should_deliver(subscription.as_ref(), &msg) {
                                 continue;
                             }
-                            if let Err(e) = conn.send_line(&msg).await {
-                                tracing::debug!(
-                                    peer = %peer_addr,
-                                    error = %e,
-                                    "LAN peer disconnected, event buffered"
-                                );
-                                offline_buffer.push(&replay_key, &peer_addr, msg).await;
-                                return;
+                            // A peer that stops reading must not pin this task (and
+                            // its events) forever: the send has a deadline, and a
+                            // missed deadline is treated exactly like a write error.
+                            match tokio::time::timeout(
+                                PEER_SEND_TIMEOUT,
+                                conn.send_line(&msg),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => {
+                                    tracing::debug!(
+                                        peer = %peer_addr,
+                                        error = %e,
+                                        "LAN peer disconnected, event buffered"
+                                    );
+                                    offline_buffer.push(&replay_key, &peer_addr, msg).await;
+                                    return;
+                                }
+                                Err(_) => {
+                                    tracing::warn!(
+                                        peer = %peer_addr,
+                                        timeout_secs = PEER_SEND_TIMEOUT.as_secs(),
+                                        "LAN peer stopped reading — disconnecting so it reconnects"
+                                    );
+                                    offline_buffer.push(&replay_key, &peer_addr, msg).await;
+                                    return;
+                                }
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(count)) => {
-                            tracing::warn!(peer = %peer_addr, skipped = count, "LAN peer lagged");
+                            // The ring has already overwritten the events this peer
+                            // missed, so there is nothing to replay. Continuing would
+                            // leave it silently out of date — KDS tickets and table
+                            // transitions included — while it looks connected. Closing
+                            // makes the peer reconnect, and the reconnect path pulls the
+                            // queue/table snapshots (see `discover` handling above).
+                            tracing::warn!(
+                                peer = %peer_addr,
+                                skipped = count,
+                                "LAN peer lagged — closing so it reconnects and re-snapshots"
+                            );
+                            return;
                         }
                         Err(broadcast::error::RecvError::Closed) => {
                             tracing::debug!(peer = %peer_addr, "LAN forwarder shutting down");
@@ -498,10 +608,7 @@ pub(crate) async fn handle_peer(
                     match incoming_res {
                         Ok(Some(line)) => {
                             let trimmed = line.trim();
-                            if trimmed.starts_with(crate::kds_sync::KDS_EVENT_TAG_PREFIX)
-                                || trimmed.starts_with(crate::table_sync::TABLE_EVENT_TAG_PREFIX)
-                                || trimmed.starts_with(crate::crdt_sync::CRDT_EVENT_TAG_PREFIX)
-                            {
+                            if is_uplink_line(trimmed) {
                                 handler(trimmed.to_string());
                             }
                         }
@@ -517,13 +624,31 @@ pub(crate) async fn handle_peer(
                 }
 
                 _ = heartbeat.tick() => {
-                    if let Err(e) = conn.send_line("{\"type\":\"ping\"}").await {
-                        tracing::debug!(
-                            peer = %peer_addr,
-                            error = %e,
-                            "LAN peer disconnected (heartbeat)"
-                        );
-                        return;
+                    // The heartbeat is a write like any other: a peer that stopped
+                    // reading must not pin this task on an otherwise idle link.
+                    match tokio::time::timeout(
+                        PEER_SEND_TIMEOUT,
+                        conn.send_line("{\"type\":\"ping\"}"),
+                    )
+                    .await
+                    {
+                        Ok(Err(e)) => {
+                            tracing::debug!(
+                                peer = %peer_addr,
+                                error = %e,
+                                "LAN peer disconnected (heartbeat)"
+                            );
+                            return;
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                peer = %peer_addr,
+                                timeout_secs = PEER_SEND_TIMEOUT.as_secs(),
+                                "LAN peer stopped reading (heartbeat) — disconnecting"
+                            );
+                            return;
+                        }
+                        Ok(Ok(())) => {}
                     }
                 }
             }
@@ -550,7 +675,14 @@ pub(crate) async fn handle_peer(
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(count)) => {
-                            tracing::warn!(peer = %peer_addr, skipped = count, "LAN peer lagged");
+                            // Same rule as the uplink loop above: a lagged receiver
+                            // cannot be brought back in line, so close and re-snapshot.
+                            tracing::warn!(
+                                peer = %peer_addr,
+                                skipped = count,
+                                "LAN peer lagged — closing so it reconnects and re-snapshots"
+                            );
+                            return;
                         }
                         Err(broadcast::error::RecvError::Closed) => {
                             tracing::debug!(peer = %peer_addr, "LAN forwarder shutting down");
@@ -573,3 +705,8 @@ pub(crate) async fn handle_peer(
         }
     }
 }
+
+/// How long one event write to a peer may take before that peer is treated as
+/// gone. A peer that stops reading blocks `send_line` on its socket buffer
+/// forever, pinning its task and starving the broadcast receiver behind it.
+const PEER_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);

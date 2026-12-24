@@ -27,6 +27,46 @@ use crate::types::DeviceInfo;
 
 use super::escpos;
 
+/// Why a bulk transfer sequence stopped short.
+#[derive(Debug, PartialEq, Eq)]
+enum UsbWriteError {
+    /// The device vanished mid-transfer (`rusb::Error::NoDevice`).
+    Disconnected,
+    /// Any other transport error.
+    Usb(String),
+    /// A transfer reported zero bytes written, so the loop cannot advance.
+    ZeroProgress { written: usize, total: usize },
+}
+
+/// Write `data` until every byte has been transferred.
+///
+/// `write_bulk` returns the number of bytes it actually moved, and USB bulk
+/// transfers may be shorter than requested. The previous code dropped that
+/// `usize`, so a short transfer returned `Ok(())` with the tail of the receipt
+/// (and its cut) never sent — a truncated receipt reported as a success
+/// (`USB-SHORT-WRITE-REPORTED-OK-01`). This helper advances by what the device
+/// acknowledged, and refuses to spin if it acknowledges nothing.
+fn write_bulk_all<F>(data: &[u8], mut write: F) -> Result<(), UsbWriteError>
+where
+    F: FnMut(&[u8]) -> Result<usize, rusb::Error>,
+{
+    let mut written = 0usize;
+    while written < data.len() {
+        match write(&data[written..]) {
+            Ok(0) => {
+                return Err(UsbWriteError::ZeroProgress {
+                    written,
+                    total: data.len(),
+                });
+            }
+            Ok(n) => written += n,
+            Err(rusb::Error::NoDevice) => return Err(UsbWriteError::Disconnected),
+            Err(e) => return Err(UsbWriteError::Usb(e.to_string())),
+        }
+    }
+    Ok(())
+}
+
 /// A receipt printer driven through a USB bulk OUT endpoint.
 pub struct UsbReceiptPrinter {
     handle: Arc<Mutex<Option<rusb::DeviceHandle<rusb::Context>>>>,
@@ -100,22 +140,27 @@ impl UsbReceiptPrinter {
 
         spawn_blocking(move || {
             let mut guard = handle_arc.blocking_lock();
-            let handle = guard
-                .as_mut()
-                .ok_or(HalError::NotFound("not connected".into()))?;
 
-            handle
-                .write_bulk(ep_out, &data_owned, timeout)
-                .map_err(|e| {
-                    if matches!(e, rusb::Error::NoDevice) {
-                        *guard = None;
-                        HalError::Disconnected
-                    } else {
-                        HalError::Usb(e.to_string())
-                    }
-                })?;
+            let outcome = {
+                let handle = guard
+                    .as_mut()
+                    .ok_or(HalError::NotFound("not connected".into()))?;
+                write_bulk_all(&data_owned, |chunk| {
+                    handle.write_bulk(ep_out, chunk, timeout)
+                })
+            };
 
-            Ok(())
+            match outcome {
+                Ok(()) => Ok(()),
+                Err(UsbWriteError::Disconnected) => {
+                    *guard = None;
+                    Err(HalError::Disconnected)
+                }
+                Err(UsbWriteError::ZeroProgress { written, total }) => Err(HalError::Protocol(
+                    format!("USB bulk transfer stalled after {written} of {total} bytes"),
+                )),
+                Err(UsbWriteError::Usb(msg)) => Err(HalError::Usb(msg)),
+            }
         })
         .await
         .map_err(|e| HalError::Usb(format!("write_bulk join error: {e}")))?
@@ -151,3 +196,48 @@ impl ReceiptPrinter for UsbReceiptPrinter {
 #[cfg(test)]
 #[path = "usb_printer_tests.rs"]
 mod tests;
+
+#[test]
+fn a_short_bulk_transfer_is_continued_until_the_payload_is_sent() {
+    let payload = b"RECEIPT-AND-CUT";
+    let mut delivered = Vec::new();
+    let mut calls = 0;
+    write_bulk_all(payload, |chunk| {
+        calls += 1;
+        // Each transfer acknowledges at most 4 bytes, like a real short write.
+        let n = chunk.len().min(4);
+        delivered.extend_from_slice(&chunk[..n]);
+        Ok(n)
+    })
+    .expect("a sequence of short writes must still deliver the whole payload");
+    assert_eq!(delivered, payload);
+    assert_eq!(calls, 4, "9 bytes in 4-byte transfers is 3 calls, not one");
+}
+
+#[test]
+fn a_transfer_that_acknowledges_nothing_is_a_stall_not_a_success() {
+    let err = write_bulk_all(b"AB", |_| Ok(0)).expect_err("zero progress must not look done");
+    assert_eq!(
+        err,
+        UsbWriteError::ZeroProgress {
+            written: 0,
+            total: 2
+        }
+    );
+}
+
+#[test]
+fn a_vanished_device_mid_transfer_maps_to_disconnected() {
+    let mut first = true;
+    let err = write_bulk_all(b"ABCDEF", |chunk| {
+        if first {
+            first = false;
+            Ok(2)
+        } else {
+            let _ = chunk;
+            Err(rusb::Error::NoDevice)
+        }
+    })
+    .expect_err("NoDevice must stop the loop");
+    assert_eq!(err, UsbWriteError::Disconnected);
+}

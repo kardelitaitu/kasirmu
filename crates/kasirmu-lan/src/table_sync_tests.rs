@@ -63,6 +63,17 @@ fn table_sync_handler_broadcasts_json() {
     assert!(received.contains("\"occupied\""));
 }
 
+fn table_lock(table_id: &str, terminal_id: &str) -> TableLockAcquired {
+    TableLockAcquired {
+        table_id: table_id.into(),
+        terminal_id: terminal_id.into(),
+        terminal_label: None,
+        held_cart_id: None,
+        lease_ttl_ms: DEFAULT_TABLE_LEASE_TTL_MS,
+        acquired_at: "2026-12-24T00:00:00Z".into(),
+    }
+}
+
 #[test]
 fn table_lock_acquired_and_released_serde_roundtrip() {
     let acquire_event = TableSyncEvent::LockAcquired(TableLockAcquired {
@@ -177,4 +188,55 @@ fn table_lease_tracker_acquire_conflict_and_expiration() {
     // After TTL passes, lease expires automatically
     assert!(tracker.get_lease("tbl-10", now + 35_000 + 70_000).is_none());
     assert_eq!(tracker.active_leases(now + 35_000 + 70_000).len(), 0);
+}
+
+/// LANTBL-LEASE-TTL-UNBOUNDED-01: a wire-supplied TTL cannot mint a permanent lock.
+///
+/// `lease_ttl_ms` used to be used as-is, so `u64::MAX` saturated the expiry to
+/// `u64::MAX`: `prune_expired` never removed the lease, and every other terminal was
+/// refused on that table for the life of the database — a phantom lock that was also
+/// re-broadcast and served in discovery.
+#[test]
+fn an_over_long_lease_ttl_is_clamped_and_still_expires() {
+    let mut tracker = TableLeaseTracker::default();
+    let now = 1_000_000u64;
+    let mut lock = table_lock("t-1", "term-a");
+    lock.lease_ttl_ms = u64::MAX;
+
+    let lease = tracker.try_acquire(lock, now).expect("first acquisition");
+    assert_eq!(
+        lease.expires_at_epoch_ms,
+        now + MAX_REMOTE_LEASE_TTL_MS,
+        "the expiry must be the clamped TTL, not a saturated u64::MAX"
+    );
+    assert_eq!(
+        lease.lease_ttl_ms, MAX_REMOTE_LEASE_TTL_MS,
+        "the lease must report the TTL it actually holds"
+    );
+
+    // Just past the clamp the table is reclaimable by another terminal — the
+    // property the phantom lock destroyed.
+    let later = now + MAX_REMOTE_LEASE_TTL_MS + 1;
+    assert!(
+        tracker.get_lease("t-1", later).is_none(),
+        "the clamped lease must expire"
+    );
+    let mut other = table_lock("t-1", "term-b");
+    other.lease_ttl_ms = DEFAULT_TABLE_LEASE_TTL_MS;
+    tracker
+        .try_acquire(other, later)
+        .expect("the table must be reclaimable after the clamp expires");
+}
+
+/// The clamp must not touch a legitimate lease: the default 5-minute TTL is stored as
+/// asked, so the heartbeat cadence the terminals rely on is unchanged.
+#[test]
+fn a_normal_lease_ttl_is_kept_as_requested() {
+    let mut tracker = TableLeaseTracker::default();
+    let now = 1_000_000u64;
+    let lease = tracker
+        .try_acquire(table_lock("t-2", "term-a"), now)
+        .expect("first acquisition");
+    assert_eq!(lease.lease_ttl_ms, DEFAULT_TABLE_LEASE_TTL_MS);
+    assert_eq!(lease.expires_at_epoch_ms, now + DEFAULT_TABLE_LEASE_TTL_MS);
 }

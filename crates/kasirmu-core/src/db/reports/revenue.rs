@@ -131,7 +131,7 @@ pub const DAILY_REVENUE_SQL: &str = "WITH s AS (
                         (SELECT COALESCE(SUM(COALESCE(sl2.cost_minor, p2.cost_minor, 0) * sl2.qty), 0)
                          FROM sale_lines sl2
                          JOIN sales s2 ON sl2.sale_id = s2.id
-                         LEFT JOIN products p2 ON sl2.sku = p2.sku
+                         LEFT JOIN products p2 ON p2.id = COALESCE((SELECT MIN(p4.id) FROM products p4 WHERE p4.sku = sl2.sku AND p4.tenant_id = s2.tenant_id), (SELECT MIN(p4.id) FROM products p4 WHERE p4.sku = sl2.sku))
                          WHERE s2.status = 'completed'
                            AND s2.currency = s1.currency
                            AND DATE(s2.created_at, ?3) = DATE(s1.created_at, ?3)) AS cogs
@@ -155,7 +155,7 @@ pub const DAILY_REVENUE_SQL: &str = "WITH s AS (
                              FROM refund_lines rl3
                              JOIN refunds rf3 ON rf3.id = rl3.refund_id
                              LEFT JOIN sale_lines sl3 ON sl3.id = rl3.sale_line_id
-                             LEFT JOIN products p3 ON sl3.sku = p3.sku
+                             LEFT JOIN products p3 ON p3.id = COALESCE((SELECT MIN(p5.id) FROM products p5 WHERE p5.sku = sl3.sku AND p5.tenant_id = rf3.tenant_id), (SELECT MIN(p5.id) FROM products p5 WHERE p5.sku = sl3.sku))
                              WHERE DATE(rf3.created_at, ?3) = DATE(rf1.created_at, ?3)
                                AND rf3.currency = rf1.currency)) AS rcost_sum
                  FROM refunds rf1
@@ -190,7 +190,7 @@ pub const WEEKLY_REVENUE_SQL: &str = "WITH s AS (
                         (SELECT COALESCE(SUM(COALESCE(sl2.cost_minor, p2.cost_minor, 0) * sl2.qty), 0)
                          FROM sale_lines sl2
                          JOIN sales s2 ON sl2.sale_id = s2.id
-                         LEFT JOIN products p2 ON sl2.sku = p2.sku
+                         LEFT JOIN products p2 ON p2.id = COALESCE((SELECT MIN(p4.id) FROM products p4 WHERE p4.sku = sl2.sku AND p4.tenant_id = s2.tenant_id), (SELECT MIN(p4.id) FROM products p4 WHERE p4.sku = sl2.sku))
                          WHERE s2.status = 'completed'
                            AND s2.currency = s1.currency
                            AND DATE(s2.created_at, ?3, '-6 days', 'weekday 1')
@@ -215,7 +215,7 @@ pub const WEEKLY_REVENUE_SQL: &str = "WITH s AS (
                              FROM refund_lines rl3
                              JOIN refunds rf3 ON rf3.id = rl3.refund_id
                              LEFT JOIN sale_lines sl3 ON sl3.id = rl3.sale_line_id
-                             LEFT JOIN products p3 ON sl3.sku = p3.sku
+                             LEFT JOIN products p3 ON p3.id = COALESCE((SELECT MIN(p5.id) FROM products p5 WHERE p5.sku = sl3.sku AND p5.tenant_id = rf3.tenant_id), (SELECT MIN(p5.id) FROM products p5 WHERE p5.sku = sl3.sku))
                              WHERE DATE(rf3.created_at, ?3, '-6 days', 'weekday 1')
                                    = DATE(rf1.created_at, ?3, '-6 days', 'weekday 1')
                                AND rf3.currency = rf1.currency)) AS rcost_sum
@@ -250,7 +250,7 @@ pub const MONTHLY_REVENUE_SQL: &str = "WITH s AS (
                         (SELECT COALESCE(SUM(COALESCE(sl2.cost_minor, p2.cost_minor, 0) * sl2.qty), 0)
                          FROM sale_lines sl2
                          JOIN sales s2 ON sl2.sale_id = s2.id
-                         LEFT JOIN products p2 ON sl2.sku = p2.sku
+                         LEFT JOIN products p2 ON p2.id = COALESCE((SELECT MIN(p4.id) FROM products p4 WHERE p4.sku = sl2.sku AND p4.tenant_id = s2.tenant_id), (SELECT MIN(p4.id) FROM products p4 WHERE p4.sku = sl2.sku))
                          WHERE s2.status = 'completed'
                            AND s2.currency = s1.currency
                            AND strftime('%Y-%m', s2.created_at, ?3) = strftime('%Y-%m', s1.created_at, ?3)) AS cogs
@@ -274,7 +274,7 @@ pub const MONTHLY_REVENUE_SQL: &str = "WITH s AS (
                              FROM refund_lines rl3
                              JOIN refunds rf3 ON rf3.id = rl3.refund_id
                              LEFT JOIN sale_lines sl3 ON sl3.id = rl3.sale_line_id
-                             LEFT JOIN products p3 ON sl3.sku = p3.sku
+                             LEFT JOIN products p3 ON p3.id = COALESCE((SELECT MIN(p5.id) FROM products p5 WHERE p5.sku = sl3.sku AND p5.tenant_id = rf3.tenant_id), (SELECT MIN(p5.id) FROM products p5 WHERE p5.sku = sl3.sku))
                              WHERE strftime('%Y-%m', rf3.created_at, ?3)
                                    = strftime('%Y-%m', rf1.created_at, ?3)
                                AND rf3.currency = rf1.currency)) AS rcost_sum

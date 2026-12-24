@@ -72,6 +72,22 @@ pub trait PaymentProcessor: Send + Sync {
     ///   item 5, an open question; until it is taken, this doc is the contract.
     async fn capture(&self, transaction_id: &str) -> Result<PaymentResult, PaymentError>;
 
+    /// Whether this driver's [`sale`](Self::sale) reaches the gateway as ONE
+    /// keyed request.
+    ///
+    /// The default is `false`, and the reason is the default `sale` composition:
+    /// `authorize` then `capture`, where `capture` takes no key. A retry of that
+    /// composition re-issues an unkeyed capture — the exact double-capture
+    /// [`capture`](Self::capture) is single-shot for. `ResilientProcessor` therefore
+    /// only spends the retry budget on `sale` when the driver says the whole sale
+    /// travels under one idempotency key and the gateway dedupes it.
+    ///
+    /// Overridden by drivers whose `sale` is a single gateway call carrying the
+    /// request's key (QRIS: one charge keyed by the order id).
+    fn sale_is_keyed(&self) -> bool {
+        false
+    }
+
     /// Execute an immediate sale (authorize + capture in one call).
     ///
     /// The default implementation calls [`authorize`](Self::authorize) followed

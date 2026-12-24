@@ -19,10 +19,15 @@ pub enum RoundingMode {
     /// Truncate toward zero — legacy behavior, kept for backward
     /// compatibility with previously recorded sales.
     Truncate,
-    /// Round half away from zero (`0.5` → `1`) — recommended default.
+    /// Round halves toward positive infinity: `2.5` → `3`, `-2.5` → `-2`
+    /// (the mode's name, read literally) — recommended default.
     ///
-    /// The integer implementation assumes non-negative numerators, which
-    /// is the only domain tax math produces (base and rate are both ≥ 0).
+    /// The doc here said "half away from zero" until 2026-12-24, which is a
+    /// different rule for a negative numerator (`-2.5` → `-3`). The code and
+    /// `halfup_negative_rounds_correctly` have always pinned toward +∞, and
+    /// the only domain tax math produces is non-negative (base and rate are
+    /// both ≥ 0), where the two readings agree — so the prose was corrected
+    /// rather than the behaviour. See `MISC-TAXDIV-NEGATIVE`.
     #[default]
     HalfUp,
 }

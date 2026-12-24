@@ -3,6 +3,7 @@ import { renderHook, waitFor, act, render } from '@testing-library/react';
 import { CurrencyProvider, useCurrency } from '@/contexts/CurrencyContext';
 import type { ReactNode } from 'react';
 
+const TOKEN = 'session-token-test';
 const mockGetDefaultCurrency = vi.fn();
 const mockGetDefaultCurrencyScoped = vi.fn();
 const mockSetDefaultCurrency = vi.fn();
@@ -98,10 +99,10 @@ describe('CurrencyContext', () => {
       });
 
       await act(async () => {
-        await result.current.setCurrency('EUR', 'tok-1');
+        await result.current.setCurrency('EUR', TOKEN);
       });
 
-      expect(mockSetDefaultCurrency).toHaveBeenCalledWith('tok-1', { code: 'EUR' });
+      expect(mockSetDefaultCurrency).toHaveBeenCalledWith(TOKEN, { code: 'EUR' });
       expect(result.current.currency).toBe('EUR');
     });
 
@@ -116,11 +117,11 @@ describe('CurrencyContext', () => {
 
       // The promise should reject, and currency should remain unchanged
       await act(async () => {
-        await expect(result.current.setCurrency('EUR', 'tok-1')).rejects.toThrow('API error');
+        await expect(result.current.setCurrency('EUR', TOKEN)).rejects.toThrow('API error');
       });
 
       expect(result.current.currency).toBe('USD');
-      expect(mockSetDefaultCurrency).toHaveBeenCalledWith('tok-1', { code: 'EUR' });
+      expect(mockSetDefaultCurrency).toHaveBeenCalledWith(TOKEN, { code: 'EUR' });
     });
 
     it('does not update state after unmount', async () => {

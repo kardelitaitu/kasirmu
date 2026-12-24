@@ -7,7 +7,7 @@ import {
 } from '@/api/sales';
 import { closeShiftScoped, listShiftsScoped, type ShiftDto } from '@/api/shifts';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
-import { EOD_TAG_KEYS, closedShiftsOnStoreDay, formatPaymentMethodLabel, printHourlyGroups } from './eodReportRows';
+import { EOD_TAG_KEYS, closedShiftsOnStoreDay, formatPaymentMethodLabel, formatStoreDay, printHourlyGroups, storeDayOf } from './eodReportRows';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { formatMoney, minorUnitExponent, parseBalanceInput } from '@/types/domain';
 import { buildCsv, downloadCsv } from '../reports/csv';
@@ -315,7 +315,9 @@ export default function EodReportScreen() {
 
       // Header.
       body += line('    END-OF-DAY REPORT');
-      body += line(`    ${lastRefresh.toLocaleDateString(numLocale, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}`);
+      // The STORE's day, formatted without the device zone: the sheet reconciles the
+      // store's drawers below, so its date line must name that same day.
+      body += line(`    ${formatStoreDay(storeDayOf(lastRefresh, storeTz), numLocale)}`);
       body += sep;
 
       // Revenue KPIs.
@@ -433,7 +435,9 @@ export default function EodReportScreen() {
         t('eod-csv-col-metric'), t('eod-csv-col-value'),
       ];
       const rows: string[][] = [
-        [t('eod-csv-row-date'), lastRefresh.toISOString().slice(0, 10)],
+        // Store-anchored like the cash section below it: `toISOString()` here named the
+        // UTC day, so a +07:00 store exporting at 01:00 produced a file dated yesterday.
+        [t('eod-csv-row-date'), storeDayOf(lastRefresh, storeTz)],
         [t('eod-summary-revenue'), money(r.total_revenue)],
         [t('eod-summary-completed'), String(r.total_sales)],
         [t('eod-summary-voided-sales'), String(r.void_count)],
@@ -479,7 +483,7 @@ export default function EodReportScreen() {
       }
 
       const csv = buildCsv(headers, rows);
-      downloadCsv(csv, `end-of-day-${lastRefresh.toISOString().slice(0, 10)}.csv`);
+      downloadCsv(csv, `end-of-day-${storeDayOf(lastRefresh, storeTz)}.csv`);
     } finally {
       setCsvExporting(false);
     }
@@ -589,9 +593,9 @@ export default function EodReportScreen() {
         </Localized>
         <div className="eod-report-header-right">
           <span className="eod-report-date">
-            {lastRefresh.toLocaleDateString(numLocale, {
-              weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
-            })}
+            {/* The store's day, not the device's: a tablet in a +07:00 store set to UTC
+                showed yesterday's date over today's takings. */}
+            {formatStoreDay(storeDayOf(lastRefresh, storeTz), numLocale)}
           </span>
           <button
             type="button"

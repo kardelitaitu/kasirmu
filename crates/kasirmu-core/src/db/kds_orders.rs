@@ -61,6 +61,16 @@ pub const KDS_QUEUE_BASE_SQL: &str = "SELECT id, sale_id, store_id, target_insta
              FROM kds_orders
              WHERE status IN ('pending', 'preparing', 'ready')";
 
+/// Is `event` no later than `local`? Both are RFC 3339; an unparsable pair counts as
+/// "not newer", so an unreadable stamp cannot un-serve a ticket.
+fn event_not_newer_than(event: &str, local: &str) -> bool {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
+    match (parse(event), parse(local)) {
+        (Some(event), Some(local)) => event <= local,
+        _ => true,
+    }
+}
+
 impl Store<'_> {
     /// Create a KDS order from input, auto-incrementing the display number per day.
     pub fn create_kds_order(&self, input: CreateKdsOrderInput) -> Result<KdsOrder, CoreError> {
@@ -677,6 +687,47 @@ impl Store<'_> {
         } else {
             self.update_kds_status(id, to_status)
         }
+    }
+
+    /// Apply a replicated recall only when the event is not older than the local
+    /// `served_at` stamp.
+    ///
+    /// `LAN-KDS-RECALL-IGNORES-STAMP-01`: the LAN recall path applied every
+    /// `Recalled` event unconditionally, so a recall generated BEFORE the ticket was
+    /// served — buffered by a peer that was offline, replayed on reconnect, or simply
+    /// delivered late — un-served a ticket the kitchen had already finished. Nothing
+    /// in the apply path compared `occurred_at` with anything.
+    ///
+    /// A recall that predates (or ties) the local `served_at` is stale news: the
+    /// ticket is returned unchanged. An unparsable stamp is treated the same way —
+    /// leaving a ticket served is recoverable by the operator, un-serving it silently
+    /// is not.
+    pub fn apply_remote_kds_recall_at(
+        &self,
+        id: &str,
+        to_status: &str,
+        occurred_at: Option<&str>,
+    ) -> Result<KdsOrder, CoreError> {
+        let current = self.get_kds_order(id)?.ok_or_else(|| CoreError::NotFound {
+            entity: "kds_order",
+            id: id.to_owned(),
+        })?;
+        let backwards = matches!(to_status, "preparing" | "ready");
+        if backwards
+            && current.status == "served"
+            && let (Some(stamp), Some(served_at)) = (occurred_at, current.served_at.as_deref())
+            && !served_at.is_empty()
+            && event_not_newer_than(stamp, served_at)
+        {
+            tracing::debug!(
+                order = id,
+                occurred_at = stamp,
+                served_at,
+                "stale KDS recall discarded: the ticket was served after the event"
+            );
+            return Ok(current);
+        }
+        self.apply_remote_kds_recall(id, to_status)
     }
 
     /// Recall a served ticket only when it belongs to the current KDS instance.

@@ -394,8 +394,11 @@ impl Store<'_> {
     /// monotonic rule as [`Self::apply_remote_table_status`]: an unknown table
     /// is created, a known table is replaced only when the snapshot's
     /// `updated_at` is strictly newer than the local one, and the local
-    /// `created_at` is never moved. A snapshot with an empty `updated_at` is
-    /// treated as "now" so it cannot win over a stamped local row.
+    /// `created_at` is never moved. A snapshot with an EMPTY `updated_at` may
+    /// create a table this store has never seen, but it can never update one:
+    /// with no stamp there is nothing the freshness comparison can trust, and
+    /// substituting "now" for it made a peer's unstamped guess beat every local
+    /// edit (measured 2026-12-24, `3a4f64b40`).
     ///
     /// Validation (name, capacity, geometry, status) runs before any write,
     /// so one malformed row rejects the whole batch and nothing is applied.
@@ -442,10 +445,15 @@ impl Store<'_> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let mut applied = 0usize;
         for table in tables {
-            let snapshot_updated = if table.updated_at.trim().is_empty() {
-                now.clone()
-            } else {
+            // An UNSTAMPED snapshot is only good for creating a row it finds absent. Letting
+            // it carry "now" into the comparison below made it beat every local edit in
+            // existence, which is the opposite of what this guard promises -- measured
+            // 2026-12-24: an empty `updated_at` overwrote a freshly created local row.
+            let stamped = !table.updated_at.trim().is_empty();
+            let snapshot_updated = if stamped {
                 table.updated_at.clone()
+            } else {
+                now.clone()
             };
             let active_int: i64 = i64::from(table.active);
             match read_table(conn, &table.id)? {
@@ -474,7 +482,7 @@ impl Store<'_> {
                     applied += 1;
                 }
                 Some(local) => {
-                    if snapshot_updated <= local.updated_at {
+                    if !stamped || !Self::remote_is_newer(&snapshot_updated, &local.updated_at) {
                         continue;
                     }
                     conn.execute(
@@ -510,11 +518,16 @@ impl Store<'_> {
     ///
     /// The floor plan is replicated over the LAN, not through the cloud, so a
     /// terminal is the only writer of its own table rows. `occurred_at` is the
-    /// remote transition timestamp (ISO-8601, millisecond precision — the shape
-    /// every writer in this crate stamps into `updated_at`). The transition is
-    /// applied only when it is strictly newer than the local `updated_at`, so a
-    /// replayed or delayed LAN line cannot roll the floor plan backwards;
-    /// `Ok(None)` means "nothing to apply". A table this terminal has never seen
+    /// remote transition timestamp as an ISO-8601 string, and its SHAPE is not
+    /// uniform: this crate's own writers stamp milliseconds + `Z`, the tablet shell
+    /// stamps nanoseconds + `+00:00` (`to_rfc3339()`), and a row this method applied
+    /// keeps whatever the peer sent. The comparison therefore parses both instants
+    /// (`remote_is_newer`, private below); text order would refuse a later
+    /// sub-second transition against a whole-second row and accept an earlier
+    /// `+07:00` one.
+    /// The transition is applied only when it is strictly newer than the local
+    /// `updated_at`, so a replayed or delayed LAN line cannot roll the floor plan
+    /// backwards; `Ok(None)` means "nothing to apply". A table this terminal has never seen
     /// is also `Ok(None)`: creation travels with discovery, not with a status
     /// line.
     ///
@@ -540,6 +553,66 @@ impl Store<'_> {
         }
     }
 
+    /// How far ahead of this device's clock a remote timestamp may sit before it
+    /// is treated as untrustworthy and clamped to "now".
+    ///
+    /// Five minutes absorbs ordinary clock drift between terminals without
+    /// letting a peer park a table's freshness in the far future, where every
+    /// later transition would lose the `occurred_at > updated_at` comparison.
+    const MAX_REMOTE_TABLE_SKEW_SECS: i64 = 300;
+
+    /// Clamp a wire timestamp that lies further than `MAX_REMOTE_TABLE_SKEW_SECS`
+    /// ahead of this device's clock; leave everything else untouched so a
+    /// legitimate remote stamp is still stored verbatim (and remains comparable
+    /// with the strings this crate writes).
+    /// The clamp, plus the one property it must hold: the value it returns is STRICTLY
+    /// newer than `floor`, the stamp already stored on the row.
+    ///
+    /// Without that property the clamp could hand back `now` in the same millisecond the
+    /// row was written and the freshness comparison below would answer `None` -- dropping
+    /// a transition that is itself perfectly legitimate. Measured 2026-12-24 as a nextest
+    /// `flaky` (two retries, then green): `create_table` stores `now` at millisecond
+    /// precision, so the forged stamp clamped onto the very millisecond it had to beat.
+    fn bounded_remote_timestamp_at(occurred_at: &str, floor: &str) -> String {
+        let Ok(remote) = chrono::DateTime::parse_from_rfc3339(occurred_at) else {
+            // Not parseable: the freshness comparison is string-based anyway, so
+            // keep the legacy behaviour rather than inventing a value.
+            return occurred_at.to_string();
+        };
+        let now = chrono::Utc::now();
+        let horizon = now + chrono::Duration::seconds(Self::MAX_REMOTE_TABLE_SKEW_SECS);
+        if remote <= horizon {
+            return occurred_at.to_string();
+        }
+        let clamped = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        match chrono::DateTime::parse_from_rfc3339(floor) {
+            Ok(stored) if clamped.as_str() <= floor => (stored + chrono::Duration::milliseconds(1))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            _ => clamped,
+        }
+    }
+
+    /// Whether `incoming` is strictly NEWER than `stored`, comparing instants rather
+    /// than text.
+    ///
+    /// The stamps are RFC-3339 strings written by three producers in three shapes: this
+    /// crate writes milliseconds + `Z` (`to_rfc3339_opts(Millis, true)`), the tablet shell
+    /// writes NANOSECONDS + `+00:00` (`to_rfc3339()`), and rows written before either
+    /// carry whole seconds. Lexicographic order agrees with time only WITHIN one shape:
+    /// `...:39.500+00:00` sorts after `...:39Z` as text yet is EARLIER than `...:39.900Z`,
+    /// and any `+07:00` stamp sorts after every `Z` stamp in the same hour. Parsing both
+    /// sides is the only comparison that survives a mixed table; values that do not parse
+    /// keep the string rule, which is the only rule they admit.
+    fn remote_is_newer(incoming: &str, stored: &str) -> bool {
+        match (
+            chrono::DateTime::parse_from_rfc3339(incoming),
+            chrono::DateTime::parse_from_rfc3339(stored),
+        ) {
+            (Ok(incoming), Ok(stored)) => incoming > stored,
+            _ => incoming > stored,
+        }
+    }
+
     /// The freshness check plus its UPDATE and read-back, on a connection OR a
     /// caller-owned transaction (`Transaction` derefs to `Connection`).
     fn apply_remote_table_status_on(
@@ -556,7 +629,8 @@ impl Store<'_> {
         let Some(local) = read_table(conn, &table.id)? else {
             return Ok(None);
         };
-        if occurred_at <= local.updated_at.as_str() {
+        let occurred_at = Self::bounded_remote_timestamp_at(occurred_at, &local.updated_at);
+        if !Self::remote_is_newer(&occurred_at, &local.updated_at) {
             return Ok(None);
         }
         let rows = conn.execute(

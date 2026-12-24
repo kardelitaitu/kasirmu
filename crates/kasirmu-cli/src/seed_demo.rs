@@ -723,7 +723,7 @@ fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
             let _cashier = &staff_ids[0];
 
             tx.execute(
-                "INSERT INTO sales (id, status, total_minor, line_count, currency, payment_method, user_id, customer_id, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',?5,?6,?7,?8,?8)",
+                "INSERT INTO sales (id, status, total_minor, line_count, currency, payment_method, user_id, customer_id, created_at, updated_at, subtotal_minor) VALUES (?1,?2,?3,?4,'IDR',?5,?6,?7,?8,?8,?3)",
                 params![sale_id, status, total_minor, line_count as i64, payment_method, None::<&str>, customer_id, sale_time],
             )?;
 
@@ -959,7 +959,7 @@ fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
             let _cashier = &staff_ids[0];
 
             tx.execute(
-                "INSERT INTO sales (id, status, total_minor, line_count, currency, payment_method, user_id, created_at, updated_at) VALUES (?1,?2,?3,?4,'IDR',?5,?6,?7,?7)",
+                "INSERT INTO sales (id, status, total_minor, line_count, currency, payment_method, user_id, created_at, updated_at, subtotal_minor) VALUES (?1,?2,?3,?4,'IDR',?5,?6,?7,?7,?3)",
                 params![order_id, status, total_minor, line_count as i64, payment_method, None::<&str>, order_time],
             )?;
 

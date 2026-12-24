@@ -95,8 +95,32 @@ fn format_money_no_decimals() {
         decimal_separator: DecimalSeparator::None,
         ..default_config()
     };
-    assert_eq!(format_money(&usd_money(1550), &cfg), "15");
+    // 15.50 rounds half-up to 16. This pin used to read "15", which was the
+    // truncation bug itself; the fraction below half still rounds down.
+    assert_eq!(format_money(&usd_money(1550), &cfg), "16");
+    assert_eq!(format_money(&usd_money(1449), &cfg), "14");
     assert_eq!(format_money(&usd_money(100), &cfg), "1");
+}
+
+#[test]
+fn receipt_lines_sum_to_the_printed_total_without_a_separator() {
+    // Two lines of USD 12.99 and a total of USD 25.98, printed with no decimal
+    // separator. Truncation printed 12 + 12 = 24 against a total of 25 — a receipt
+    // whose own arithmetic does not check out.
+    let cfg = ReceiptConfig {
+        decimal_separator: DecimalSeparator::None,
+        ..default_config()
+    };
+    let line = format_money(&usd_money(1299), &cfg);
+    let total = format_money(&usd_money(2598), &cfg);
+    assert_eq!(line, "13");
+    assert_eq!(total, "26");
+    let sum: i64 = line.parse::<i64>().unwrap() + line.parse::<i64>().unwrap();
+    assert_eq!(
+        sum.to_string(),
+        total,
+        "the printed lines ({line} + {line}) must equal the printed total ({total})"
+    );
 }
 
 #[test]
@@ -1067,4 +1091,34 @@ fn right_line_exact_fit_holds_for_a_narrow_page() {
     // 16 in their profile). Same arm, different arithmetic.
     let line = right_line("DUE:", "Rp 1.234.567", 16);
     assert_eq!(cell_width(&line), 16, "{line:?} overflowed a 16-cell page");
+}
+
+#[test]
+fn receipt_neutralises_control_bytes_in_user_text() {
+    // A catalogue name is caller data. ESC/POS commands are built from control
+    // bytes, so a name carrying `GS V 0` (cut) or a newline must not reach the
+    // buffer verbatim — RECEIPT-USER-TEXT-INJECTS-ESC-POS-01.
+    let mut receipt = sample_receipt();
+    receipt.items[0].name = "Tea\x1d\x56\x00\nLatte".to_string();
+    let bytes = format_sales_receipt(&receipt, &default_config());
+
+    let cut_commands = bytes.windows(2).filter(|w| **w == [0x1d, 0x56]).count();
+    assert_eq!(
+        cut_commands,
+        1,
+        "the receipt should contain exactly its own cut command; the name injected \
+         {extra}",
+        extra = cut_commands - 1
+    );
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        text.contains("TeaVLatte"),
+        "the name's visible characters should survive sanitisation: {text}"
+    );
+    // The stream legitimately carries ESC/POS commands (0x1B, the real cut), so the
+    // check above is scoped to the name's own sequence rather than "no controls".
+    assert!(
+        text.contains("TeaVLatte"),
+        "the visible characters of the name survive"
+    );
 }

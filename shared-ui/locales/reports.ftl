@@ -65,7 +65,9 @@ dashboard-stock-unknown = Stock levels could not be loaded.
 # Dashboard — Debt reminders (AR & AP)
 dashboard-debt-reminders = Debt & Credit Reminders
 dashboard-debt-ok = All credit & bills are up to date.
+dashboard-debt-ok-credit-only = All customer credit is up to date.
 dashboard-debt-panel-ok = Up to date
+dashboard-payables-tablet-unavailable = Vendor bills are managed in the desktop app.
 dashboard-receivables-title = Customer Receivables (Piutang)
 dashboard-payables-title = Vendor Bills (Hutang)
 dashboard-overdue-count = { $count } overdue

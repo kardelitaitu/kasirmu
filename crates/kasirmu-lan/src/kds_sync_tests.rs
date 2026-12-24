@@ -605,3 +605,192 @@ fn snapshot_applies_events_filter_by_capture_time() {
     assert!(should_deliver(Some(&grill), &ticket_scope));
     assert!(!should_deliver(Some(&cold), &ticket_scope));
 }
+
+#[test]
+fn a_discover_refinement_cannot_widen_an_explicit_station_scope() {
+    // Hello scoped the peer to the grill; a discover with the wire's empty
+    // station list means "expo" for a fresh peer, not for this one.
+    let hello = PeerSubscription {
+        device_id: Some("kds-grill".to_string()),
+        station_ids: vec!["grill".to_string()],
+    };
+    let discover = PeerSubscription {
+        device_id: None,
+        station_ids: Vec::new(),
+    };
+    let merged = merge_refined_subscription(Some(hello), Some(discover))
+        .expect("a refinement keeps the subscription");
+    assert_eq!(merged.station_ids, vec!["grill".to_string()]);
+}
+
+#[test]
+fn a_discover_refinement_cannot_erase_the_replay_identity() {
+    let hello = PeerSubscription {
+        device_id: Some("kds-grill".to_string()),
+        station_ids: Vec::new(),
+    };
+    let discover = PeerSubscription {
+        device_id: None,
+        station_ids: Vec::new(),
+    };
+    let merged = merge_refined_subscription(Some(hello), Some(discover))
+        .expect("a refinement keeps the subscription");
+    assert_eq!(merged.device_id.as_deref(), Some("kds-grill"));
+}
+
+#[test]
+fn a_discover_refinement_may_narrow_or_name_what_it_carries() {
+    let hello = PeerSubscription {
+        device_id: Some("kds-grill".to_string()),
+        station_ids: vec!["grill".to_string(), "fry".to_string()],
+    };
+    let narrower = PeerSubscription {
+        device_id: Some("kds-fry".to_string()),
+        station_ids: vec!["fry".to_string()],
+    };
+    let merged = merge_refined_subscription(Some(hello), Some(narrower)).expect("kept");
+    assert_eq!(merged.station_ids, vec!["fry".to_string()]);
+    assert_eq!(merged.device_id.as_deref(), Some("kds-fry"));
+}
+
+#[test]
+fn a_peer_without_a_hello_adopts_the_discover_as_is() {
+    let discover = PeerSubscription {
+        device_id: Some("kds-bare".to_string()),
+        station_ids: vec!["bar".to_string()],
+    };
+    let merged = merge_refined_subscription(None, Some(discover)).expect("adopted");
+    assert_eq!(merged.station_ids, vec!["bar".to_string()]);
+    assert_eq!(merged.device_id.as_deref(), Some("kds-bare"));
+    // No discover at all leaves the hello alone.
+    let hello = PeerSubscription {
+        device_id: None,
+        station_ids: vec!["grill".to_string()],
+    };
+    assert_eq!(
+        merge_refined_subscription(Some(hello), None)
+            .expect("kept")
+            .station_ids,
+        vec!["grill".to_string()]
+    );
+}
+
+#[test]
+fn a_station_scoped_peer_matches_its_own_device_id() {
+    // The producer's `stations` are DEVICE ids (`resolve_kds_targets` inserts
+    // `device.id`), while the peer's subscription lists topology station ids. A
+    // station-scoped tablet that identified itself used to match neither and was
+    // skipped for every ticket — this pins the intersection.
+    let subscription = PeerSubscription {
+        device_id: Some("kds-grill".to_string()),
+        station_ids: vec!["grill".to_string()],
+    };
+    let line =
+        r#"{"type":"kds.order_placed","stations":["kds-grill","kds-bar"],"kds_order_id":"o1"}"#;
+    assert!(
+        should_deliver(Some(&subscription), line),
+        "the peer's own device id is a targeted station"
+    );
+    let other = r#"{"type":"kds.order_placed","stations":["kds-bar"],"kds_order_id":"o2"}"#;
+    assert!(
+        !should_deliver(Some(&subscription), other),
+        "another device's ticket must not reach this peer"
+    );
+    // A station-id payload still matches by station.
+    let by_station = r#"{"type":"kds.order_placed","stations":["grill"],"kds_order_id":"o3"}"#;
+    assert!(should_deliver(Some(&subscription), by_station));
+}
+
+#[test]
+fn a_reconnect_snapshot_is_filtered_to_the_peers_scope() {
+    // The queue provider serves the whole kitchen; a scoped peer must receive
+    // only the tickets it is responsible for.
+    let snapshot = KdsQueueSnapshot {
+        generated_at: "2026-12-24T00:00:00Z".to_string(),
+        tickets: vec![
+            KdsQueueTicket {
+                order: snapshot_order("k-1"),
+                line_items: Vec::new(),
+                stations: vec!["kds-grill".to_string()],
+            },
+            KdsQueueTicket {
+                order: snapshot_order("k-1"),
+                line_items: Vec::new(),
+                stations: vec!["kds-bar".to_string()],
+            },
+            KdsQueueTicket {
+                order: snapshot_order("k-1"),
+                line_items: Vec::new(),
+                stations: Vec::new(),
+            },
+        ],
+    };
+    let provider_snapshot = snapshot.clone();
+    let provider: KdsQueueProvider = std::sync::Arc::new(move || provider_snapshot.clone());
+    let scoped = PeerSubscription {
+        device_id: Some("kds-grill".to_string()),
+        station_ids: vec!["grill".to_string()],
+    };
+    let response = build_discovery_response_scoped(
+        r#"{"op":"discover","want_queue":true}"#,
+        true,
+        Some(&provider),
+        false,
+        None,
+        None,
+        Some(&scoped),
+    );
+    let value: serde_json::Value = serde_json::from_str(&response).expect("json");
+    let tickets = value["active_queue"]["tickets"]
+        .as_array()
+        .expect("tickets");
+    assert_eq!(
+        tickets.len(),
+        2,
+        "the peer keeps its own ticket and the unscoped one, not the bar's: {response}"
+    );
+}
+
+#[test]
+fn an_unscoped_peer_receives_the_whole_reconnect_snapshot() {
+    let snapshot = KdsQueueSnapshot {
+        generated_at: "2026-12-24T00:00:00Z".to_string(),
+        tickets: vec![
+            KdsQueueTicket {
+                order: snapshot_order("k-1"),
+                line_items: Vec::new(),
+                stations: vec!["kds-grill".to_string()],
+            },
+            KdsQueueTicket {
+                order: snapshot_order("k-1"),
+                line_items: Vec::new(),
+                stations: vec!["kds-bar".to_string()],
+            },
+        ],
+    };
+    let filtered = filter_queue_snapshot(snapshot, None);
+    assert_eq!(filtered.tickets.len(), 2);
+}
+
+fn snapshot_order(id: &str) -> KdsOrder {
+    KdsOrder {
+        id: id.into(),
+        sale_id: "sale-1".into(),
+        store_id: Some("store-1".into()),
+        target_instance_id: None,
+        status: "preparing".into(),
+        items_summary: "1x Espresso".into(),
+        item_count: 1,
+        display_number: Some(1),
+        ticket_prefix: "A".into(),
+        received_at: "2026-12-24T00:00:00Z".into(),
+        started_at: None,
+        ready_at: None,
+        served_at: None,
+        prep_time_seconds: 0,
+        kitchen_zone: None,
+        notes: String::new(),
+        table_number: None,
+        priority: false,
+    }
+}

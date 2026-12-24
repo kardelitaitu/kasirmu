@@ -167,10 +167,19 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                     && let Ok(db) = conn.lock()
                                 {
                                     let store = kasirmu_core::db::Store::new(&db);
-                                    let _ = store.update_kds_line_item_status(
+                                    match store.try_apply_remote_kds_line_bump(
                                         &bump.line_item_id,
                                         &bump.to_status,
-                                    );
+                                    ) {
+                                        // A refusal is a stale replay the state machine absorbed
+                                        // (`Ok(false)`); only a real failure deserves a log line.
+                                        Ok(_) => {}
+                                        Err(e) => tracing::warn!(
+                                            error = %e,
+                                            line = %bump.line_item_id,
+                                            "failed to apply a replicated KDS line bump"
+                                        ),
+                                    }
                                 }
                             }
                         }
@@ -194,9 +203,10 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                     // recall writer; the forward-only writer
                                     // silently rejected the backward move, so a
                                     // recall never reached a peer board.
-                                    if let Err(e) = store.apply_remote_kds_recall(
+                                    if let Err(e) = store.apply_remote_kds_recall_at(
                                         &recalled.kds_order_id,
                                         &recalled.recall_to,
+                                        Some(recalled.occurred_at.as_str()),
                                     ) {
                                         tracing::warn!(
                                             error = %e,
@@ -260,10 +270,33 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 {
                     match event {
                         crate::lan_server::CrdtSyncEvent::DeltaBroadcast(delta) => {
+                            // One batch belongs to one store: applying it to every
+                            // open store let store A's deltas land in store B and
+                            // carried the wire's tenant into B's outbox.
+                            let batch_tenant = delta
+                                .batch
+                                .first()
+                                .map(|item| item.tenant_id.clone())
+                                .filter(|tenant| !tenant.is_empty());
                             for store_id in uplink_db_manager.open_store_ids() {
                                 if let Ok(conn) = uplink_db_manager.open_store(&store_id)
                                     && let Ok(db) = conn.lock()
                                 {
+                                    let store_tenant =
+                                        kasirmu_core::Settings::get(&db, "license.tenant_id")
+                                            .ok()
+                                            .flatten()
+                                            .filter(|tenant| !tenant.is_empty());
+                                    if !kasirmu_lan::crdt_sync::delta_belongs_to_store(
+                                        store_tenant.as_deref(),
+                                        batch_tenant.as_deref(),
+                                    ) {
+                                        tracing::debug!(
+                                            store = %store_id,
+                                            "skipping a replicated CRDT delta for another tenant"
+                                        );
+                                        continue;
+                                    }
                                     // One transaction per store, integer priority tier,
                                     // and a failed write is reported rather than dropped.
                                     let store = kasirmu_core::db::Store::new(&db);

@@ -101,6 +101,40 @@ export function printHourlyGroups(
 }
 
 /**
+ * The STORE's calendar day for an instant, as `YYYY-MM-DD` (REP-03).
+ *
+ * The EOD report is a statement about one day, and it named that day three ways:
+ * the header and the printed sheet formatted the refresh instant in the DEVICE's
+ * zone, the CSV's date row and filename took the UTC day, and the cash section of
+ * that same CSV was already anchored here. `now` is a parameter for the same
+ * reason `closedShiftsOnStoreDay` takes one: the disagreement only exists during
+ * the hours when the store and UTC are on different dates.
+ */
+export function storeDayOf(instant: number | Date, storeTz?: string | null): string {
+  const ms = typeof instant === 'number' ? instant : instant.getTime();
+  return new Date(ms + storeOffsetMs(storeTz ?? FALLBACK_STORE_TZ)).toISOString().slice(0, 10);
+}
+
+/**
+ * A `YYYY-MM-DD` store day rendered as a long localized date ("Thursday,
+ * December 24, 2026").
+ *
+ * Formatted with `timeZone: 'UTC'` on a UTC-midnight instant so the WEEKDAY and
+ * month belong to the store day itself: parsing the day and formatting it in the
+ * device's zone would shift the label back a day anywhere west of UTC, which is
+ * the defect this replaced.
+ */
+export function formatStoreDay(isoDay: string, locale: string): string {
+  return new Date(`${isoDay}T00:00:00Z`).toLocaleDateString(locale, {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+/**
  * The shifts that closed on the STORE's calendar day (REP-03).
  *
  * `now` is a seam, not a feature: this bug only exists during the hours when

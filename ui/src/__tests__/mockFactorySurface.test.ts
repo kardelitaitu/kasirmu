@@ -355,11 +355,13 @@ const KNOWN_GAPS: Record<string, string[]> = {
     'listWarehouseProductsAtLocation', 'productsClearImageScoped',
     'productsListImagesScoped', 'productsSetImageScoped', 'updateCategoryScoped',
   ],
-  // 10 names, of which four are pure helpers, not IPC calls.
+  // 8 names, of which four are pure helpers, not IPC calls. `setDefaultCurrencyScoped`
+  // left the list on 2026-12-24 when the factory gained a real mock for it; `getCurrencyInfo`
+  // is still unmocked and rides along with the resolver helpers on this list.
   '@/api/currency <- createRetailCurrencyApiMock': [
     'convertMinorUnits', 'createExchangeRateScoped', 'deleteExchangeRateScoped',
     'exchangeRateToDecimal', 'formatExchangeRate', 'getCurrencyInfo',
-    'getLatestExchangeRateScoped', 'reciprocalMillionths', 'setDefaultCurrencyScoped',
+    'getLatestExchangeRateScoped', 'reciprocalMillionths',
   ],
   // 2 names -- both of them the scoped customer lookups the POS cart depends on.
   '@/api/customers <- createRetailCustomersApiMock': [
@@ -467,7 +469,7 @@ describe('mock factory surface conforms to the module it replaces', () => {
       '@/api/currency <- createRetailCurrencyApiMock': [
         'convertMinorUnits', 'createExchangeRateScoped', 'deleteExchangeRateScoped',
         'exchangeRateToDecimal', 'formatExchangeRate', 'getLatestExchangeRateScoped',
-        'reciprocalMillionths', 'setDefaultCurrencyScoped',
+        'reciprocalMillionths',
       ],
       // The retail products factory is missing five more names that production DOES call,
       // all of them from EditProductModal and the warehouse console.

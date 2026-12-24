@@ -113,6 +113,24 @@ pub(crate) fn open_db(path: &str) -> Result<Connection> {
             .with_context(|| format!("creating database directory {parent:?}"))?;
     }
     let conn = Connection::open(path).with_context(|| format!("opening database at {path}"))?;
+    // CLI-READ-UNMIGRATED-LANE-SCHEMA-01: a file that is not a SQLite database
+    // at all used to fail at `enabling WAL` with the raw rusqlite chain
+    // "file is not a database / Error code 26". Name the file and the real
+    // problem instead. A brand-new or empty file passes this probe.
+    if let Err(e) = conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    }) {
+        if matches!(
+            &e,
+            rusqlite::Error::SqliteFailure(inner, _)
+                if inner.code == rusqlite::ErrorCode::NotADatabase
+        ) {
+            anyhow::bail!(
+                "the file at {path} is not a SQLite database ({e}), so it is not a kasir.mu store and cannot be read or migrated as one. Point --db at a kasir.mu store (or a backup copy), or at a new file path to provision. Nothing was created, read, written or migrated."
+            );
+        }
+        return Err(e).with_context(|| format!("reading the schema of the database at {path}"));
+    }
     conn.pragma_update(None, "foreign_keys", "ON")
         .context("enabling foreign_keys")?;
     conn.pragma_update(None, "journal_mode", "WAL")
@@ -190,6 +208,25 @@ pub(crate) fn open_store_for_rekey(path: &str) -> Result<Connection> {
 /// Provisioning lanes (`migrate`, `init-db`, `seed-demo`, `restore`) call
 /// [`open_db`] directly and are unaffected.
 pub(crate) fn open_store_existing(path: &str, lane: &str) -> Result<Connection> {
+    let conn = open_existing_path(path, lane)?;
+    // CLI-READ-UNMIGRATED-LANE-SCHEMA-01: the path guard above is about the
+    // PATH. An existing SQLite file that is not a kasir.mu store passes it,
+    // and every read lane then failed on the first table it touched with a
+    // raw `no such table: products` chain — the same failure import already
+    // refuses with a named remedy (CLI-IMPORT-UNMIGRATED-STORE-01). Check
+    // `settings` (present in every migrated store, absent from an empty or
+    // foreign SQLite file) BEFORE the lane runs, so the operator is told what
+    // the file is, what to run, and that nothing was read or written.
+    require_migrated_schema(&conn, lane, path)?;
+    Ok(conn)
+}
+
+/// The PATH half of [`open_store_existing`]: refuse a `--db` path the lane
+/// would have to CREATE, then open it. Split out so `import --dry-run` (which
+/// only reads the package, never the target schema) can pass the path guard
+/// without the schema check — the README promises dry-run stays available on
+/// an unmigrated file.
+fn open_existing_path(path: &str, lane: &str) -> Result<Connection> {
     if !std::path::Path::new(path).is_file() {
         let hint = if lane == "backup" {
             "Point --db at the live database file."
@@ -201,6 +238,31 @@ pub(crate) fn open_store_existing(path: &str, lane: &str) -> Result<Connection> 
         );
     }
     open_db(path)
+}
+
+/// Refuse an existing SQLite file that carries no kasir.mu schema at all.
+///
+/// `settings` is present in every migrated store and absent from an empty or
+/// foreign SQLite file. Checked BEFORE a lane runs so the operator gets the
+/// real problem and its remedy instead of a raw `no such table: ...` chain
+/// (CLI-READ-UNMIGRATED-LANE-SCHEMA-01). `credential-deltas` and `rekey` carry
+/// their own, stricter contents checks (`require_store_database` /
+/// `require_rekey_database`); the stock-variance report and every lane routed
+/// through [`open_store_existing`] land here.
+pub(crate) fn require_migrated_schema(conn: &Connection, lane: &str, path: &str) -> Result<()> {
+    let has_settings: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
+            [],
+            |row| row.get(0),
+        )
+        .with_context(|| format!("inspecting the schema of the database at {path}"))?;
+    if has_settings == 0 {
+        anyhow::bail!(
+            "kasir {lane} reads an existing kasir.mu store, but the database at {path} is not a migrated kasir.mu store (no settings table); the lane would fail on the first table it touches with `no such table: ...`. Run `kasir migrate --db {path}` to apply this build's schema (or `kasir init-db --db {path}` to apply it and also seed the built-in roles and admin user), or point --db at a real store. Nothing was read or written. Note that --db defaults to var/kasir.db relative to the working directory and opening a MISSING path CREATES one, so this file may have been made by the very command meant to read it."
+        );
+    }
+    Ok(())
 }
 
 /// The lane name used in the refusal message of [`open_store_existing`].
@@ -287,6 +349,13 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
         // report success against nothing. Same footgun, same guard — see
         // open_store_for_rekey.
         Command::Rekey(_) => open_store_for_rekey(path),
+        // CLI-READ-UNMIGRATED-LANE-SCHEMA-01: `import` keeps its own
+        // preflight (`require_migrated_store` / `require_import_roles_resolvable`
+        // in kasirpkg.rs), which names the `init-db` remedy, and `--dry-run`
+        // reads the PACKAGE, not the target schema (README: "dry-run stays
+        // available on an unmigrated file"). So import takes the path guard
+        // only, not the read-lane schema check.
+        Command::Import { .. } => open_existing_path(path, lane_name(command)),
         other => open_store_existing(path, lane_name(other)),
     }
 }
