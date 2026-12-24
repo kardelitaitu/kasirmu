@@ -15779,3 +15779,48 @@ RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01's addendum). The merge path
 (TableManagementScreen.handleConfirmMergeTable) keeps only the DESTINATION tab's percent
 configuration, so merging two tabs that price differently silently drops the source's —
 unrecorded, and the next candidate for this lane.
+
+## TABLE-MERGE-DROPS-PRICE-SETTINGS-01 — merging two tabs kept the destination's discount and dropped the source's (FIXED 2026-12-24 round 71, UI lane)
+
+**Defect.** `TableManagementScreen.handleConfirmMergeTable` fetched both held carts,
+concatenated the source's `lines` into the DESTINATION's `cart_data` and held that
+record back — the only shape one tab can take. But a held cart's money configuration
+lives in that same record (`discountPercent`, `discountLabel`, `tipPercent`,
+`serviceChargeEnabled`, `serviceChargePercent` — the keys the resume path re-arms at
+usePosHeldCarts.ts:512-517), so the merge silently priced the source's items under the
+destination's settings. A table with a 10 % staff discount merged into a full-price tab
+came back at full price: the lines survived, the discount did not, and the toast read
+`Merged Table 1 into Table 2`. The other direction is an undercharge — a service charge
+the source never ran appears on its lines — and `combinedTotalMinor =
+destFull.total_minor + srcFull.total_minor` summed two figures that no longer described
+either tab.
+
+**Fix.** New pure module `ui/src/features/tables/heldCartMergePricing.ts`:
+`readHeldCartPriceSettings` reads those keys tolerantly (a malformed or partial
+`cart_data` is 'no charges', matching the resume path, never a throw), and
+`mergePriceConflict(dest, src)` returns the first setting that makes the two tabs
+unmergeable — `currency` first (a sum across two currencies is true in neither), then
+`discount`, `service`, `tip`. `handleConfirmMergeTable` calls it immediately after both
+reads and BEFORE any write: on a conflict it toasts the named reason
+(`MERGE_PRICE_CONFLICT_IDS`, four new Fluent ids in `tables.ftl` / `tables.id.ftl`) and
+returns, so neither tab is created, deleted or released.
+
+**Tests.** Screen-level Red measured against the pre-fix file: `Unable to find an element
+with the text: /different discount/i` — the merge proceeded with no refusal at all. The
+case now uses `renderScreenWithToasts` (this screen's `addToast` is a no-op without a
+`ToastProvider`, which is why a refusal looked like nothing happened) and asserts the
+message plus `holdCart`/`deleteHeldCart` never called. New
+`ui/src/__tests__/heldCartMergePricing.test.ts` (12 cases): identical settings and
+charge-free tabs still merge; discount difference both directions; service enabled
+mismatch and rate mismatch; tip difference; currency beating a discount difference;
+unparsable records mergeable; wrong-typed values defaulted rather than coerced; every
+refusal has a message id. 94 passed across the two files; `npm run typecheck` clean;
+eslint clean; `verify-bundle-parity --include-getstring` 0 missing; `verify-ftl-orphans`
+clean; `verify-scoped-reads.py` clean for desktop.
+
+**Follow-ups.** A merge still cannot express two configurations — the refusal is the
+honest ceiling until a per-line pricing model exists. `discountLabel` is deliberately NOT
+compared: two 10 % tabs merge and the destination's label then describes the source's
+lines too (cosmetic, and a label mismatch is not worth blocking a merge). The
+`combinedTotalMinor` sum still adds two pre-discount line sums; it is only a display
+figure on the merged record, and the resumed cart recomputes from the lines.

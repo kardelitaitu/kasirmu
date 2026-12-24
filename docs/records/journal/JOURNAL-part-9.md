@@ -12072,3 +12072,36 @@ the notice (`payment-rate-unavailable`, both bundles) into the existing warning 
 pricing, then `PaymentModalSaleFlow` open-bill record) — each green in isolation and together, so the
 flake is load-sensitive log capture, recorded as `SUITE-FLAKE-UNDER-LOAD-01` rather than waved away.
 
+
+## 2026-12-24 — job: the merge kept one tab's discount and dropped the other's
+
+**Problem:** `handleConfirmMergeTable` concatenated the source tab's lines into the
+destination's `cart_data` and held that record back. A held cart's money settings live in
+the same record (`discountPercent`, `tipPercent`, `serviceChargeEnabled`,
+`serviceChargePercent`) and the resume path re-arms exactly those keys, so a tab merged
+into a plain one came back at full price — the source's 10 % staff discount gone, its
+items wearing the destination's service charge instead, announced as `Merged Table 1
+into Table 2`.
+
+**Solution:** new `ui/src/features/tables/heldCartMergePricing.ts` —
+`readHeldCartPriceSettings` (tolerant, wrong-typed values defaulted rather than coerced)
+and `mergePriceConflict(dest, src)` returning `currency` / `discount` / `service` / `tip`,
+the first setting that makes two tabs unmergeable. The merge handler checks it directly
+after fetching both carts and before the first write, toasts the named reason (four new
+Fluent ids in both tables bundles) and returns, leaving both tabs untouched.
+
+**Commits:** `fb8a72f21` fix(tables): refuse a merge that would drop one tab's discount.
+
+**Test counts:** pre-fix Red measured by swapping the HEAD~1 file back in — `Unable to
+find an element with the text: /different discount/i`, i.e. the merge ran with no
+refusal; the case now renders under a real `ToastProvider` (without one this screen's
+`addToast` is a no-op, which made a refusal look like silence) and asserts the message
+plus `holdCart`/`deleteHeldCart` never called. 12 new helper cases in
+`heldCartMergePricing.test.ts`; 94 passed across the two files; typecheck, eslint,
+bundle parity, FTL orphans and verify-scoped-reads all clean.
+
+**Remaining risks / follow-ups:** a merge still cannot express two configurations — the
+refusal is the ceiling until pricing is per line. `discountLabel` is not compared, so two
+equal-rate tabs with different labels merge and the destination's label covers the
+source's lines (cosmetic). `combinedTotalMinor` still adds two pre-discount line sums, but
+it is display-only on the merged record.
