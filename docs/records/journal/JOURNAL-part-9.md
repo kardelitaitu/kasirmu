@@ -10468,3 +10468,31 @@ subqueries over ungrouped outer columns (E42803) — both are engine constraints
 
 So the audit's honest answer: parity holds except the bucket, and the bucket cannot be fixed from an
 agent lane. No commit to src; the comparison table is in this entry.
+
+### 2026-12-24 — round 152: the receipt date fell to UTC without a word
+
+`resolve_receipt_date` (`crates/kasirmu-core/src/db/receipt_code.rs:507`) dated receipts from
+`offset_seconds(locations.timezone).unwrap_or(0)`. MSL-29 had fixed the half that shows up in
+probes — the receipt path and `tz_modifier` now share `parse_utc_offset`, so `Asia/Jakarta` agrees
+on both sides — but a value that resolves NEITHER way (a typo, or `UTC+7`, which `parse_fixed_offset`
+rejects because it wants exactly six bytes) still landed on UTC silently. The module's own doc
+comment records the asymmetry and leaves it: "`receipt_code.rs` has zero `tracing::` calls, while
+`tz_modifier` warns on its own fallback". The printed `yymmdd` and the `fiscal_year` that selects
+the receipt sequence both come from that value, so an unreadable timezone quietly dates receipts in
+UTC — up to a day off, and at a year boundary a wrong sequence key.
+
+Fixed the trace, not the policy (`e5593d71b`): `unwrap_or_else` warns with the offending value and
+keeps the UTC fallback. Refusing the sale would block a till until someone fixes the setting;
+normalising `UTC±N` inside the shared resolver would also change what the report path accepts, and
+MSL-29's whole point was that two paths must not disagree. Both are owner calls, and the register
+entry names them.
+
+First attempt used a `match` and clippy rejected it (`single_match_else`-family: "trying to use
+`match` for destructuring a single pattern") — fourth lint-only catch of the afternoon, this time
+mine, and one line from a let-else-style `unwrap_or_else` away.
+
+`cargo test -p kasirmu-core --lib receipt` 41 passed; `clippy -p kasirmu-core --all-targets --
+-D warnings` 0. The warning itself is not asserted: no core test installs a tracing subscriber, so
+what is verified is that the path still compiles, still resolves every readable zone, and still
+falls back to UTC — the trace is the change, and calling it "tested" would be a claim without a
+gate.
