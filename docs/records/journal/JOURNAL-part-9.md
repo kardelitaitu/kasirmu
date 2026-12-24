@@ -11859,3 +11859,18 @@ to `defaultTenderPresets(cartCurrency)`). 3 new tests; full UI suite 13,801 pass
 **Next.** Five more from the same shortlist, highest first: no-rate-at-all charges convert as identity
 while the settle gate only refuses on `rateUnknown` — that one turns an IDR cart into "USD 1,500,000.00".
 
+## Round 193 — why the E2E guard refuses on this tree: ten WIP files are inside the image (2026-12-24)
+
+**Measured.** A plain `npm run e2e -- e2e/restaurant-receipts-diagnostics-more.spec.ts` was refused with
+the precise reason the earlier grep hid: "e2e-cloud-server:latest: has uncommitted changes in its build
+context (image built 2026-12-24T10:51:21Z)". `git status --porcelain -- crates platform modules
+apps/cloud-server Cargo.toml Cargo.lock` → **10 dirty paths**, including `crates/kasirmu-core/src/db/
+kds_lines.rs` (+ `kds_lines_tests.rs` new), `crates/kasirmu-api/src/auth.rs` and `pg/helpers.rs`, and
+two CLI files. The guard is right: those bytes compile into the cloud image, so a run now would test a
+different binary than the one the build stamped.
+
+**Conclusion for the freeze plan.** The receipt-print failure is triaged (not reproducible on a clean
+image — Round 191, 4/4), and the remaining blocker for single-spec E2E here is the ACTIVE tree: the
+cloud-server context carries other lanes' WIP, so every plain run is refused and every `--build` run
+bakes their uncommitted bytes. E2E belongs to a quiet tree or to CI; neither exists right now. An
+`--allow-dirty-context` escape hatch would defeat the guard's purpose and is not proposed.
