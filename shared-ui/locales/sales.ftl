@@ -62,6 +62,7 @@ payment-rate-source = Rate source
 payment-rate-timestamp = Rate timestamp
 payment-rate-source-manual = manual
 payment-rate-unknown = Could not load the exchange rate for this pair
+payment-rate-unavailable = No exchange rate is available for this currency pair
 payment-receipt-currency-aria =
     .aria-label = Receipt currency information
 payment-charged-in = Charged in

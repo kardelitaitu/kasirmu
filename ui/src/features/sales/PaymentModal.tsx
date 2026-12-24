@@ -2591,7 +2591,7 @@ retryCurrencyLoad,
                 )}
 
                 {selectedCurrency !== total.currency && rateUnknown && (
-                  <div className="payment-rate-missing payment-rate-unknown" role="alert">
+                  <div className="payment-rate-unknown" data-rate-missing="failed" role="alert">
                     <Localized id="payment-rate-unknown">
                       <span className="payment-rate-unknown-text">
                         Could not load the exchange rate for this pair.
@@ -2612,7 +2612,7 @@ retryCurrencyLoad,
                 )}
 
                 {selectedCurrency !== total.currency && !effectiveRateInfo && !rateUnknown && (
-                  <div className="payment-rate-missing payment-rate-absent" role="alert">
+                  <div className="payment-rate-unknown" data-rate-missing="absent" role="alert">
                     <Localized id="payment-rate-unavailable">
                       <span className="payment-rate-unknown-text">
                         No exchange rate is available for this currency pair.

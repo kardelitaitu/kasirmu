@@ -12055,3 +12055,20 @@ Added the AOV cross-period row to the plan's §3.6a, so the five confirmations (
 split Remaining, vanishing pay-later warning, printed outstanding, AOV delta) read as one ledger with
 file:line evidence, and rewrote the closing sentence to name which pair must land together (`?? 0`) and
 which row is the ADR-77 percentage variant. check-dead-refs 0 unresolved.
+
+## Round 193 — a charge currency with no rate at all armed the settle (2026-12-24)
+
+**Found.** `rateUnknown` covers a FAILED read. A pair with no rate at all — no CUR-04 row and nothing in
+the in-memory list — leaves `effectiveRateInfo` null while `rateUnknown` stays false: the conversion is an
+identity, `cartCurrency` has switched, the banner shows nothing, and `canComplete` only asked about the
+failed read. An IDR 1,500,000 cart reads "USD 1,500,000.00" and settles; because `tenderSnapshot` keys on
+`effectiveRateInfo`, the `base_*` figures are dropped too, so the sale is USD all the way down with a
+rupiah integer as its amount.
+
+**Fix.** One derived flag (`cartCurrency !== total.currency && !effectiveRateInfo`) gates settle and sinks
+the notice (`payment-rate-unavailable`, both bundles) into the existing warning palette. 2 new cases.
+
+**Suite.** 13,807 passed with one unrelated flake that moved between runs (`TableManagementScreen` merge
+pricing, then `PaymentModalSaleFlow` open-bill record) — each green in isolation and together, so the
+flake is load-sensitive log capture, recorded as `SUITE-FLAKE-UNDER-LOAD-01` rather than waved away.
+

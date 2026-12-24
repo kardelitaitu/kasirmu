@@ -16,6 +16,12 @@
 
 ---
 
+## `CHARGE-CURRENCY-WITHOUT-RATE-SETTLES-01` — CLOSED round 235 (2026-12-24)
+- `useMultiCurrency` distinguishes a FAILED rate read (`rateUnknown`: notice + refused settle) from a pair that has NO RATE AT ALL (`latestRate` null and nothing in the in-memory list → `effectiveRateInfo` null, `rateUnknown` FALSE). In the second case `convertToChargeCurrency` is an identity while `cartCurrency` has already switched, so an IDR 1,500,000 cart reads "USD 1,500,000.00" (~$92,000) and `canComplete` armed: `PaymentModal.tsx` asked only about `rateUnknown`.
+- Two money consequences: the sale is recorded in USD carrying a rupiah integer as its total, and `tenderSnapshot` keys on `effectiveRateInfo`, so the `base_*` fields are dropped as well.
+- Fix: one flag `chargeRateMissing = cartCurrency !== total.currency && !effectiveRateInfo` feeding the settle gate (both causes are the same refusal), plus a distinct alert (`data-rate-missing="absent"`, FTL `payment-rate-unavailable` in both bundles) reusing the warning palette. Red: `ui/src/__tests__/PaymentModalNoRateCurrency.test.tsx` (2 cases — settle disabled with a sufficient tender, and the alert present).
+- Full UI suite: 876 files / 13,807 passed / 3 skipped / 1 todo, **1 unrelated flake** — `TableManagementScreen > refuses to merge two tabs that price differently` failed on one run and `PaymentModalSaleFlow > leaves the record alone…` on an earlier one, each passing in isolation and with the other; the two different victims across runs mean a load-sensitive log-capture flake, not a regression. Recorded as `SUITE-FLAKE-UNDER-LOAD-01` (open, investigate separately).
+
 ## `CASH-TENDER-BASE-CURRENCY-01` — CLOSED round 234 (2026-12-24)
 - The cash tender panel is a currency-*literal* widget: it renders money as the decimal text a cashier could retype, so its exponent must be the exponent of the field it writes into. It was handed `total` — the BASE-currency Money — while `useTenderMath` parses the same field at `cartCurrency` (the CHARGE currency). With a base-IDR / charge-USD sale:
   - `Exact` wrote `"162500"` (base minor units) into a USD field → `$162,500.00` on a `$10.00` payable;

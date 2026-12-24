@@ -621,6 +621,7 @@ payment-rate-source = Sumber nilai
 payment-rate-timestamp = Waktu nilai
 payment-rate-source-manual = manual
 payment-rate-unknown = Tidak dapat memuat nilai tukar untuk pasangan ini
+payment-rate-unavailable = Tidak ada nilai tukar untuk pasangan mata uang ini
 payment-receipt-currency-aria =
     .aria-label = Informasi mata uang nota
 payment-charged-in = Ditagih dalam
