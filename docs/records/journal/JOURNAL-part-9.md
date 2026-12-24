@@ -12417,3 +12417,22 @@ conformance suites **117 passed**; `dev-mock-scoped-aliases` **93 passed**; `npm
 **Why this is the round's line.** The parity gate is written to fail on exactly this: a UI name the dev
 surface cannot answer. It is the third checker today to catch a door nobody had walked through yet, and
 the lesson is the same as the citation guard's — the gate you never read is the one holding the map.
+
+## Round 198 — a refund could pay out money the store never collected (2026-12-24)
+
+**Found.** The refund ceiling was `sales.total_minor`, and no payment was consulted. A deferred tender
+(open bill / pay later / credit) is a `pending` payment row at full value with nothing collected, so a
+500,000 kasbon sale accepted a 500,000 refund — cash out for money never received — while the receivable
+shrink cancelled the debt for the same goods. Lost twice, from one call.
+
+**Fix.** The refund splits where it is created: the part the sale still owes cancels debt (`applied`), the
+rest is a cash payout bounded by what was actually collected. The receivable shrink uses `applied`, so the
+cash half can no longer also cancel debt. Corrupt rows (deferred > total) fail CLOSED.
+
+**Evidence.** Four new cases: uncollected refund refused, kasbon return still works and zeroes the debt,
+double cash refund refused, collected refund allowed. Core lib 4,032 green.
+
+**Open, deliberately.** `refunds` has no tender and no request id, so a payout method can only be
+reconstructed and a re-submitted refund cannot be deduplicated. Both need schema changes; the ledger
+records them rather than smuggling a column into this fix.
+
