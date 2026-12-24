@@ -12610,3 +12610,15 @@ overflowing split sums, and the split-settlement estimate lane — all green.
 §3.6's eleven ADR decisions still owner-pending; the continuous `scripts/check.sh` 1–246 run remains
 owed to a quiet tree (the checkout change is inside `cargo` territory, where step 60 would catch it —
 the scoped suite above is this round's narrower proof).
+
+## 2026-12-24 — job: the pole display quoted a figure the till never charged
+
+**Problem:** `PosScreen` handed the customer-facing pole display the cart total with discount, service charge and tip — but without EXCLUSIVE tax, while the bill and the payment modal both included it. An 11 % PPN cart read Rp 100.000 on the display and charged Rp 111.000. Measured red: the display pushed `$ 4,00` for a cart whose payable was `$ 14,00`.
+
+**Solution:** a single `payableTotal` memo (cart total + exclusive tax, gated on the fresh tax estimate) now feeds the pole display, the printed bill and the payment modal, replacing two inline copies of the same ternary. The display hook call moved below the tax state it reads.
+
+**Commits:** fix(sales) + docs(findings) on branch 0.0.43; nothing pushed.
+
+**Test counts:** 2 new cases in `PosScreen.integration.test.tsx` (exclusive tax included, inclusive tax not double-charged); 87 in that file, 161 across the six PosScreen suites; `tsc`, `eslint`, scoped-reads (desktop and tablet) and bundle parity clean.
+
+**Remaining risks / follow-ups:** a cart restored from the draft on mount can leave the display blank because display detection resolves after the restore and the show effect's deps do not change again (measured: zero pushes); retail POS never mounts the display hook; the second display line remains an item count.
