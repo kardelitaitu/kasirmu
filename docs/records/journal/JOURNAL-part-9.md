@@ -13507,3 +13507,15 @@ time today the same suite has paid for itself.
 **Test counts:** `cargo test -p kasirmu-hal --lib` 456 passed (two new cases); `cargo test -p kasirmu-bridge --lib hardware` 49 and `--lib receipt_format` 6 passed. The Red output is quoted in the register: a ticket with `QTY   ITEM` and three lines and no table.
 
 **Remaining risks / follow-ups:** `customer_name` still prints on a production ticket whenever the POS has one — a policy question, recorded rather than changed; and the flag's own copy ("Show table number" under Receipt format) is now accurate for what it does, so no FTL change was needed.
+
+## 2026-12-24 — round 58: `seed-demo` refuses a foreign SQLite file before migrating or seeding
+
+`CLI-SEED-DEMO-FOREIGN-FILE-01`: `seed-demo` ran migrations on whatever `--db` named. A
+foreign file with a `settings` table got 131 kasir tables migrated into it and died on
+`no such column: updated_at`; one with a `products` table died inside migration SQL with
+`no such column: category_id in CREATE INDEX`. `run_seed_demo` now checks
+`missing_core_store_tables` after the slice/days validation and refuses any non-empty
+non-kasir file before touching it ("Nothing was read, migrated or written"); fresh files and
+migrated stores still seed. Test `seed_demo_refuses_a_foreign_settings_table_store`; CLI
+`--lib` 289 passed, clippy/rustfmt clean, binary probes confirmed. README seed-demo bullet
+updated.

@@ -392,6 +392,69 @@ fn seed_demo_without_a_slice_refuses_and_writes_nothing() {
     assert_eq!(products, 1, "the store must be untouched");
 }
 
+/// CLI-SEED-DEMO-FOREIGN-FILE-01: `seed-demo` used to run migrations on
+/// whatever SQLite file `--db` named. A foreign file with a `settings` table
+/// migrated 131 kasir tables into it and then died with
+/// `recording the demo store's currency default / no such column: updated_at`;
+/// one with a `products` table died inside migration SQL with `no such column:
+/// category_id in CREATE INDEX …`. It now refuses a non-empty non-kasir file
+/// before migrating, seeding or writing anything.
+#[test]
+fn seed_demo_refuses_a_foreign_settings_table_store() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("foreign.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO settings VALUES ('store.name', 'Other App');
+             CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (7);",
+        )
+        .unwrap();
+    }
+    let conn = Connection::open(&path).unwrap();
+    let args = SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+
+    let err = run_seed_demo(&conn, &args).expect_err("seed-demo must refuse a foreign store");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("not a kasir.mu store") && rendered.contains("missing core table(s)"),
+        "the refusal must name the real problem: {rendered}"
+    );
+    assert!(
+        !rendered.contains("no such column"),
+        "the raw settings-column chain must not be what the operator sees: {rendered}"
+    );
+    assert!(
+        rendered.contains("foreign.db"),
+        "the refusal must name the file: {rendered}"
+    );
+
+    // The file is untouched: only the two foreign tables exist (no migration
+    // ran), the foreign row is intact, and nothing was seeded.
+    let tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 2, "the refused seed-demo must create no table");
+    let name: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Other App");
+}
+
 #[test]
 fn seed_store_databases_propagates_a_directory_read_failure() {
     let dir = kasirmu_test_support::tempdir();

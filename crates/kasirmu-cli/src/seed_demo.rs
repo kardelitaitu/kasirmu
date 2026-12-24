@@ -141,6 +141,33 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
     // refused with nothing read, migrated or written.
     validate_seed_days(args.days)?;
 
+    // CLI-SEED-DEMO-FOREIGN-FILE-01: `seed-demo` ran migrations on whatever
+    // SQLite file `--db` named. A foreign database that happened to have a
+    // `settings` table migrated 131 kasir tables into it and then died with
+    // `recording the demo store's currency default / no such column:
+    // updated_at`; one with a `products` table died inside migration SQL with
+    // `no such column: category_id in CREATE INDEX …`. Either way another
+    // application's file was modified and the error never named the file or
+    // the real problem. Mirror `init-db` (CLI-INITDB-FOREIGN-FILE-01): a file
+    // that already holds tables but is not a kasir.mu store is refused before
+    // anything is migrated or seeded. A brand-new/empty file (and a migrated
+    // store) still proceeds.
+    let db_label = conn.path().unwrap_or("kasir.db");
+    let table_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |row| row.get(0),
+        )
+        .with_context(|| format!("inspecting the schema of the database at {db_label}"))?;
+    let missing = crate::commands::missing_core_store_tables(conn, db_label)?;
+    if table_count > 0 && !missing.is_empty() {
+        anyhow::bail!(
+            "seed-demo refuses to seed the database at {db_label}: it already contains tables but is not a kasir.mu store ({}); migrating and seeding it would modify another application's database. Nothing was read, migrated or written. Point --db at a new path for a fresh demo store, or at a real kasir.mu store.",
+            crate::commands::missing_core_tables_note(&missing)
+        );
+    }
+
     // Disable FK checks during bulk seeding for performance and to avoid
     // ordering issues. Demo data is self-consistent; FKs will be checked
     // when re-enabled at the end.

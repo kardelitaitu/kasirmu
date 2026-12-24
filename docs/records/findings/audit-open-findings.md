@@ -16679,3 +16679,31 @@ Measured Red (`crates/kasirmu-hal/src/drivers/receipt_tests.rs`, `a_kitchen_chit
 **Tests.** Two new cases at EOF of `receipt_tests.rs`. `a_kitchen_chit_names_its_table_even_when_receipts_hide_it` asserts the default config really hides it (so the case cannot go vacuous) and that a kitchen chit still prints `Table: T4`; `a_customer_receipt_still_honours_the_table_number_flag` is the other half — a receipt prints no table line by default and prints one when the store enables it, so the fix cannot be over-applied. `cargo test -p kasirmu-hal --lib` 456 passed; `cargo test -p kasirmu-bridge --lib hardware` 49 passed and `--lib receipt_format` 6 passed, confirming the bridge's own layout mapping is unchanged.
 
 **Follow-ups.** (1) `customer_name` still prints on a production ticket whenever the POS has one, unconditionally — useful for a counter-service pass, arguably more customer detail than a kitchen needs; that is a policy decision, not a defect, and it is recorded here rather than changed. (2) The chit inherits no other customer-paper flag on purpose: the early return added in round 98 already skips footer, barcode and payment QR for tickets.
+
+
+## CLI-SEED-DEMO-FOREIGN-FILE-01 — `seed-demo` migrated and seeded a foreign SQLite file, then died on a raw column chain (FIXED 2026-12-24 round 58)
+
+**Defect.** `run_seed_demo` (crates/kasirmu-cli/src/seed_demo.rs) ran
+`kasirmu_core::migrations::run` on whatever `--db` named with no schema check. Measured
+against a foreign SQLite file carrying `settings(key TEXT PRIMARY KEY, value TEXT)` (an
+unrelated app's table): `kasir --db f.db seed-demo --all --days 1` migrated **131 kasir
+tables** into the foreign database, then failed with
+`Error: recording the demo store's currency default / Caused by: 0: platform error:
+database error: no such column: updated_at` — another application's file modified, and the
+message names neither the file nor that it was not a kasir.mu store. With a foreign file
+carrying `products(id TEXT)`, migrations died inside `20260813_init.sql`:
+`Error: applying migrations before seed / no such column: category_id in CREATE INDEX …`.
+The sibling lanes (`init-db`, read lanes, `import`) were all hardened in rounds 49/57; the
+`seed-demo` provisioning lane was the remaining one.
+
+**Fix.** `run_seed_demo` now inspects `sqlite_master` before disabling FKs or migrating: a
+file that already contains tables but is not a kasir.mu store (missing any of the shared
+`CORE_STORE_TABLES`) is refused with the path, the missing core tables and "Nothing was
+read, migrated or written". A brand-new/empty file and an existing migrated store still
+seed (verified: fresh `--db` path and migrated-only store both exit 0).
+
+**Tests.** `seed_demo_refuses_a_foreign_settings_table_store` in
+`crates/kasirmu-cli/src/seed_demo_tests.rs` (refusal names the real problem and the file, no
+main `no such column`, file keeps its two tables and foreign row). CLI `--lib` **289
+passed**; clippy clean; rustfmt clean. Binary probe: foreign settings file → exit 1 named
+refusal with 2 tables still; fresh path and migrated store still seed.
