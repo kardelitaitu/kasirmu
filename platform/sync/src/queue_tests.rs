@@ -4108,3 +4108,50 @@ fn remote_partial_refund_keeps_receivable_open() {
         .unwrap();
     assert!(settled.is_none(), "partial refund must not settle credit");
 }
+
+/// KDS-SYNC-NEVER-CANCELLED-01: when every line comes back, the remote
+/// refund cancels the kitchen ticket; a partial-quantity refund leaves
+/// the kitchen cooking.
+#[test]
+fn remote_full_refund_cancels_kds_ticket_partial_does_not() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-kds-1", 2);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO kds_orders (id, sale_id, status) VALUES ('kds-1', 'sale-kds-1', 'preparing')",
+            [],
+        )
+        .unwrap();
+
+    let queue = SyncQueue::new();
+    // Refund 1 of 2 units: kitchen keeps cooking.
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-kds-1", "sale-kds-1", 350),
+    );
+    queue.apply_remote_atomic(&store, &remote).unwrap();
+    let status: String = store
+        .conn()
+        .query_row("SELECT status FROM kds_orders WHERE id = 'kds-1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(status, "preparing", "partial return must not cancel KDS");
+
+    // Refund the second unit (new refund + line ids): ticket cancels.
+    let payload2 = refund_payload_with_total("refund-kds-2", "sale-kds-1", 350)
+        .replace("rl-1", "rl-2");
+    let remote2 = OfflineQueueItem::new("refund_sale", payload2);
+    queue.apply_remote_atomic(&store, &remote2).unwrap();
+    let status: String = store
+        .conn()
+        .query_row("SELECT status FROM kds_orders WHERE id = 'kds-1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(status, "cancelled", "full return must cancel KDS");
+}
