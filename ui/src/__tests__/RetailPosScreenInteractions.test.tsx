@@ -2019,3 +2019,41 @@ describe('RetailPosScreen — interactions', () => {
     expect(screen.getByText('Empty Tab')).toBeInTheDocument();
   });
 });
+
+// ── The retail hold must record the paid figure, not the pre-discount sum ──
+//
+// OPEN-BILL-TOTAL-PRE-DISCOUNT-01, retail half. `handleHold` stamped
+// `subtotal.minor_units` into the held cart's `total_minor` while the same cart's
+// footer showed the DISCOUNTED total (plus exclusive tax when fresh). Resuming the
+// hold charges the discounted total, so the badge and the Open/Held list promised a
+// figure the till never asks for.
+describe('RetailPosScreen — a held cart records what the cart quotes', () => {
+  beforeEach(async () => {
+    const salesApi = await import('@/api/sales');
+    vi.mocked(salesApi.holdCartScoped).mockResolvedValue({ id: 'held-1' } as never);
+    vi.mocked(salesApi.holdCartScoped).mockClear();
+  });
+
+  it('parks the discounted total the footer shows', async () => {
+    const posState = await import('@/features/sales/usePosState');
+    vi.mocked(posState.usePosState).mockReturnValue(createUsePosStateMock({
+      lines: [{ id: 'line-1' as LineId, sku: 'SKU-001' as Sku, name: 'Indomie Goreng', category: '', qty: 2, unit_price: { minor_units: 50000, currency: 'IDR' } }],
+      subtotal: { minor_units: 100000, currency: 'IDR' },
+      total: { minor_units: 90000, currency: 'IDR' },
+      discountPercent: 10,
+      discountLabel: 'Staff',
+    }));
+    await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+
+    // F4 is the Hold binding while no hold id is set (RetailPosScreen.tsx:1513), and it
+    // is suppressed while an input has focus.
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    await userEvent.keyboard('{F4}');
+
+    const salesApi = await import('@/api/sales');
+    await waitFor(() => expect(salesApi.holdCartScoped).toHaveBeenCalled());
+    const args = vi.mocked(salesApi.holdCartScoped).mock.calls.at(-1)![1] as { total_minor: number };
+    expect(args.total_minor, 'the hold recorded the pre-discount subtotal').toBe(90000);
+  });
+});
+

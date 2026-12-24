@@ -844,6 +844,14 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   const [dispatchOnTabSave, setDispatchOnTabSave] = useState<boolean | null>(null);
   const [autoPrintKitchen, setAutoPrintKitchen] = useState<boolean | null>(null);
   const dispatchKitchenDeltaRef = useRef<((deltaLines: CartLine[]) => Promise<void>) | null>(null);
+  // The figure the footer quotes, handed to the tab writers below.
+  //
+  // A ref, not a value: `payableTotal` is derived further down this render (the tax
+  // estimate is its own hook) while `usePosHeldCarts` is called here, and neither can
+  // move without reordering every hook between them. The writers only read it inside
+  // event callbacks, which run long after the render, so the effect that fills it has
+  // always run by then. (OPEN-BILL-TOTAL-PRE-DISCOUNT-01)
+  const payableTotalRef = useRef<Money | null>(null);
 
   const {
     activeOpenBillId,
@@ -882,6 +890,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     tipPercent,
     setTipPercent,
     serviceChargeEnabled,
+    payableTotalRef,
     serviceChargePercent,
     setServiceCharge,
     orderType,
@@ -971,6 +980,9 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       : total),
     [total, cartTaxExclusive, cartTax, cartTaxFresh],
   );
+  useEffect(() => {
+    payableTotalRef.current = payableTotal;
+  }, [payableTotal]);
 
   const { handlePaymentComplete: customerDisplayPaymentComplete } = useCustomerDisplay({
     sessionToken,
@@ -1565,12 +1577,17 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         // matters more here: this branch runs AFTER the kitchen has been told to cook,
         // so a failed hold that had already deleted the tab would leave food being
         // prepared for a table whose order record no longer exists.
+        // Same rule as the hook's hold (OPEN-BILL-TOTAL-PRE-DISCOUNT-01): the tab is
+        // parked at the figure the footer quotes, not at the pre-discount line sum.
+        // `payableTotalRef` carries the discount, service charge, tip and any fresh
+        // exclusive tax the footer already added.
+        const parkedTotal = payableTotalRef.current ?? subtotal;
         const held = await holdCartScoped(sessionToken, {
           label,
           cart_data: cartData,
           item_count: lines.length,
-          total_minor: subtotal?.minor_units ?? 0,
-          currency: subtotal?.currency ?? activeCurrency,
+          total_minor: parkedTotal?.minor_units ?? 0,
+          currency: parkedTotal?.currency ?? activeCurrency,
           bill_type: 'open_bill',
           customer_name: trimmedName || (trimmedTable ? `Table ${bareTableNumber(trimmedTable)}` : ''),
           ...(deductionLocationIdRef.current ? { deduction_location_id: deductionLocationIdRef.current } : {}),

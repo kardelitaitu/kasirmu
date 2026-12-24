@@ -65,6 +65,17 @@ export interface UsePosHeldCartsParams {
   onDispatchKitchen?: (deltaLines: CartLine[]) => Promise<void>;
   /** ADR-19 §5.1 / §6.3 locked inventory station ref. */
   deductionLocationIdRef?: MutableRefObject<string | null>;
+  /**
+   * The figure the cart footer quotes for this cart — discount, service charge, tip
+   * and any exclusive tax — kept in a ref because the screen computes it AFTER this
+   * hook runs (the tax estimate is its own hook, called lower in the same render).
+   *
+   * The tab's stored `total_minor` is what the Open Bills row, the tab badge, the
+   * floor-plan bill and the merge arithmetic all read, so it must be this figure and
+   * not the pre-discount line sum (OPEN-BILL-TOTAL-PRE-DISCOUNT-01). Omitted = the
+   * screen has no payable figure yet, and the subtotal is the best available answer.
+   */
+  payableTotalRef?: MutableRefObject<Money | null>;
   /** Callback to restore location display state on bill resume. */
   onRestoreDeductionLocation?: (locationId: string | null) => void;
 }
@@ -108,6 +119,7 @@ export function usePosHeldCarts({
   dispatchOnTabSave,
   onDispatchKitchen,
   deductionLocationIdRef,
+  payableTotalRef,
   onRestoreDeductionLocation,
 }: UsePosHeldCartsParams) {
   // An open bill is a Restaurant POS concept: `list_open_bills_scoped` — its
@@ -309,12 +321,17 @@ export function usePosHeldCarts({
         await releaseLease(activeOpenBillId);
       }
 
+      // The parked figure is the one the footer quotes, not the pre-discount line sum
+      // (OPEN-BILL-TOTAL-PRE-DISCOUNT-01): the tab badge, the Open Bills row and the
+      // floor-plan bill all read `total_minor`, so a 10% discount used to make every
+      // one of them promise more than the till would charge.
+      const parkedTotal = payableTotalRef?.current ?? subtotal;
       await holdCartScoped(sessionToken, {
         label,
         cart_data: cartData,
         item_count: linesToSave.length,
-        total_minor: subtotal.minor_units,
-        currency: subtotal.currency,
+        total_minor: parkedTotal.minor_units,
+        currency: parkedTotal.currency,
         bill_type: 'open_bill',
         // Same doubling as the label above, in the customer field.
         customer_name: trimmedName || (trimmedTable ? `Table ${bareTableNumber(trimmedTable)}` : ''),
@@ -346,7 +363,7 @@ export function usePosHeldCarts({
       openingBillRef.current = false;
       setOpeningBill(false);
     }
-  }, [activeShift, lines, subtotal, customerName, openBillName, tableNumber, guestCount, tipPercent, serviceChargeEnabled, serviceChargePercent, orderType, discountPercent, discountLabel, resetCart, setTableNumber, setCustomerName, setGuestCount, activeOpenBillId, loadOpenBills, addToast, openBillInputExit, sessionToken, setAppliedPromotions, l10nRef, dispatchOnTabSave, onDispatchKitchen, releaseLease, deductionLocationIdRef]);
+  }, [activeShift, lines, subtotal, customerName, openBillName, tableNumber, guestCount, tipPercent, serviceChargeEnabled, serviceChargePercent, orderType, discountPercent, discountLabel, resetCart, setTableNumber, setCustomerName, setGuestCount, activeOpenBillId, loadOpenBills, addToast, openBillInputExit, sessionToken, setAppliedPromotions, l10nRef, dispatchOnTabSave, onDispatchKitchen, releaseLease, deductionLocationIdRef, payableTotalRef]);
 
   /**
    * Load a held tab into the cart.

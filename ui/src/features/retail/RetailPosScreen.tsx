@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type CSSProperties } from 'react';
 import { usePosState } from '@/features/sales/usePosState';
+import { payableTotalMinor } from '@/features/sales/cartTotals';
 import { useBarcodeScanner } from '@/features/sales/useBarcodeScanner';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/components/Toast';
@@ -1598,12 +1599,22 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         discountLabel,
       });
       if (!subtotal) return;
+      // The figure the cart quotes, not the pre-discount line sum
+      // (OPEN-BILL-TOTAL-PRE-DISCOUNT-01). The footer shows the discounted total plus
+      // an EXCLUSIVE tax while that estimate is fresh, and resuming this hold charges
+      // exactly that — so parking the subtotal made the badge lie.
+      const parkedTotal = payableTotalMinor(
+        subtotal,
+        discountPercent,
+        {},
+        cartTaxExclusive && cartTax > 0 && cartTaxFresh ? cartTax : 0,
+      );
       const { id } = await holdCartScoped(sessionToken, {
         label: `Hold #${Date.now()}`,
         cart_data: cartData,
         item_count: lines.length,
-        total_minor: subtotal.minor_units,
-        currency: subtotal.currency,
+        total_minor: parkedTotal.minor_units,
+        currency: parkedTotal.currency,
         bill_type: 'hold',
       });
       setHeldCartId(id);
@@ -1616,7 +1627,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
       // dropped rather than queued.
       holdingRef.current = false;
     }
-  }, [lines, discountPercent, discountLabel, subtotal, resetCart, addToast, l10n, sessionToken]);
+  }, [lines, discountPercent, discountLabel, subtotal, cartTax, cartTaxExclusive, cartTaxFresh, resetCart, addToast, l10n, sessionToken]);
 
   const handleResumeCart = useCallback(async (cartId: string) => {
     try {
