@@ -8413,8 +8413,13 @@ ahead FORCES the clamp to fire, so it does not depend on two clock reads landing
 milliseconds) and `a_future_stamp_applies_every_time_even_within_one_millisecond` (eight sequential
 applies must all land).
 
-**Residual:** the same shape may exist wherever a `now`-derived value is compared with a stored
-`now` at millisecond precision (the `tables` freshness guard is the only one audited so far).
+**Residual:** swept to completion 2026-12-24. Every `to_rfc3339_opts(SecondsFormat::Millis, true)` in
+the tree was re-read: the bridge's twelve call sites only STAMP a local write (memo, receipt,
+audit, bundles, subscription, promotions, topology revisions) and never clamp a wire value, and the
+snapshot appliers (`apply_remote_table_snapshot` at `crates/kasirmu-core/src/db/tables.rs:477`,
+`sync_pull`'s tax-rate apply) copy the server stamp VERBATIM — they can tie a previously stored
+value, which is the intended "first stamp wins" rule rather than a drop. `apply_remote_kds_recall`
+carries no timestamp at all (status only). This was the only clamp.
 
 ## SALE-COST-LOOKUP-IGNORES-TENANT-01 — a multi-tenant file froze the wrong tenant's cost (FIXED `00b26623f`)
 
