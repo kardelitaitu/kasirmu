@@ -16827,3 +16827,13 @@ The card's own CSV, `exportLowStockCsv` (`ui/src/features/analytics/utils/analyt
 **Tests.** The two cases in `ui/src/__tests__/analyticsCsvCurrencyColumns.test.ts` above (red: `expected [ 'name', 'sku', 'units', 'revenue' ] to include 'currency'`).
 
 **Follow-ups.** Honest limit: nothing walks the CSV exporters yet — the guard that would catch the next unlabelled export is a walker asserting that an exporter whose rows carry a `currency` field also emits a `currency` column. Both exports are small and their row types are per-currency by construction, so the walker is worth building only when a third such exporter appears.
+## Addendum (round 106) — LOW-STOCK-RESTOCK-MIXED-CURRENCY-01
+
+Recorded after the fix and its records were committed: the per-suite runs were green, the FULL suite was not. Two things it caught, both worth remembering.
+
+1. **Two pinned expectations encoded the defect.** `ui/src/__tests__/AnalyticsScreen.test.tsx` asserted the old column lists for both exports (`toEqual(['name','sku','units','revenue'])` at :1174 and `['name','sku','stock','reorder','cost']` at :1351), so it failed with `expected [ 'name', 'sku', 'currency', …(2) ] to deeply equal [ 'name', 'sku', 'units', 'revenue' ]`. Updated to the corrected contract (currency column present, rows carry their code).
+2. **The formatter threw on an incomplete alert.** `ui/src/__tests__/AnalyticsCardContent.test.tsx` ('renders low-stock card with data') supplies alerts with no `currency`, `threshold` or `cost_minor`; the new `fmtIn(minor, undefined)` reached Intl and raised `TypeError: Currency code is required with currency style.`, blanking the card that previously rendered `NaN` silently. The card now treats unreadable figures as zero and an absent code as the workspace currency (falling back to `fmt`), and a second case in `ui/src/__tests__/lowStockCardRestockCurrency.test.tsx` pins it.
+
+**Lesson:** a money-display change must be verified against the full suite, and any formatter that takes a currency code must handle a missing one — the pre-fix code only looked safe because a NaN sum formatted without throwing.
+
+**Extra commit:** `2e553245c fix(analytics): keep the low-stock card up when an alert is incomplete` (3 files, +54/-19). Full suite afterwards: 861 files, 13438 passed, 3 skipped, 1 todo.

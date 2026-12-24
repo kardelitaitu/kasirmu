@@ -13658,3 +13658,14 @@ provable on CI (it parses the real registration list), which is where the number
 **Test counts:** 3 new cases (1 low-stock KPI, 2 CSV column/format), all red first; 462 across the analytics suites; typecheck, eslint and `verify-scoped-reads` clean.
 
 **Remaining risks / follow-ups:** no walker yet ties an exporter's `currency` field to its column — the two files were fixed by reading them, not by a gate. The low-stock KPI now prints one segment per currency, which is wide on a three-currency store but honest.
+## 2026-12-24 — addendum: the full suite the per-suite runs did not replace
+
+**Problem:** the round-106 fix shipped after its two new files were green; the full UI suite then failed in two places — the analytics CSV cases pinned the pre-fix column lists, and an old low-stock card fixture (no currency/threshold/cost) crashed the new per-code formatter with `Currency code is required with currency style.`
+
+**Solution:** corrected the pinned expectations to the new contract, and made the card tolerate an incomplete alert (unreadable figures are zero, absent code falls back to the workspace currency) with a regression case for that shape.
+
+**Commits:** `2e553245c`.
+
+**Test counts:** 861 files / 13438 passed / 3 skipped / 1 todo.
+
+**Remaining risks / follow-ups:** the fallback means a partial payload is priced in the workspace code rather than flagged; the register entry carries the honest limit.
