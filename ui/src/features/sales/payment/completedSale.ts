@@ -58,7 +58,7 @@ import { bareTableNumber } from '../utils/tableLabel';
  * nothing and gets the wall clock, and a test that pins an instant does not become
  * a case that only fails during certain hours.
  */
-function paperDateLine(
+export function paperDateLine(
   now: number | Date | undefined,
   storeTz: string | null | undefined,
   locale: string,

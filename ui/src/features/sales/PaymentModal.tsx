@@ -50,7 +50,7 @@ import GiftCardPayment from '@/features/gift-cards/GiftCardPayment';
 import { redeemGiftCard } from '@/api/giftCards';
 import PaymentModalCustomerBadge from './components/PaymentModalCustomerBadge';
 import { distributeEvenly } from './payment/splitDistribution';
-import { buildCompletedSaleReceipt } from './payment/completedSale';
+import { buildCompletedSaleReceipt, paperDateLine } from './payment/completedSale';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { voidSaleAfterGiftCardFailure } from './payment/giftCardFailure';
 import type { PaymentModalProps } from './payment/types';
@@ -2390,9 +2390,14 @@ retryCurrencyLoad,
               const shortfallTotalMinor = result.total?.minor_units ?? completedSale?.total.minor_units ?? effectiveTotalInCartCurrency;
               const shortfallCurrency = result.total?.currency ?? completedSale?.total.currency ?? cartCurrency;
               const receiptData: PrintSalesReceiptArgs = {
-                date: new Date().toLocaleDateString('en-US', {
-                  year: 'numeric', month: 'short', day: 'numeric',
-                }),
+                // SHORTFALL-RECEIPT-DATE-DEVICE-ZONE-01: this path builds its own
+                // PrintSalesReceiptArgs instead of calling the builders in
+                // payment/completedSale.ts, so it also missed their store-calendar
+                // date (rounds 95/96/97). A hardcoded en-US date on the DEVICE zone
+                // put a statutory invoice on the wrong day for any store whose
+                // midnight is not the machine's — storeTz null means UTC, never the
+                // device (the same rule the three builders follow).
+                date: paperDateLine(Date.now(), storeTz, numLocale),
                 // Phase 4: print the frozen hierarchy code from the just-fetched
                 // sale detail (SaleDetail.displayCode), not a synthetic
                 // `SALE-<uuid>`. Legacy sales keep the fallback below.

@@ -3503,3 +3503,73 @@ describe('PaymentModal — a points redemption cannot ride on a split or gateway
   });
 });
 
+
+  it('stamps the shortfall receipt with the store day, not the device day', async () => {
+    // The retry path builds its OWN PrintSalesReceiptArgs instead of going through
+    // payment/completedSale.ts, and its `date` was `new Date().toLocaleDateString('en-US',
+    // ...)` — a hardcoded locale on the DEVICE calendar. Rounds 95/96/97 fixed the
+    // screen stamps and the three receipt builders; this fourth copy was missed because
+    // it never calls a builder. Store zone unknown in this harness => UTC, so pinning
+    // 17:30Z puts the store on Jul 7 while this host (+07:00) is already on Jul 8.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date('2026-07-07T17:30:00Z'));
+      const shortfallPayload = {
+        requiresResolution: true,
+        shortfalls: [
+          {
+            sku: 'COFFEE',
+            productName: 'Coffee',
+            requestedQty: 5,
+            primaryQtyAvailable: 2,
+            deficit: 3,
+            primaryLocationId: 'main',
+            alternatives: [{ locationId: 'alt-1', qtyAvailable: 3 }],
+          },
+        ],
+      };
+      const impl = invokeMock.getMockImplementation()!;
+      invokeMock.mockImplementation((cmd: string) => {
+        if (cmd === 'complete_sale_scoped') {
+          return Promise.reject(
+            new Error('validation error: stock: ' + JSON.stringify(shortfallPayload)),
+          );
+        }
+        if (cmd === 'complete_sale_with_resolved_shortfalls_scoped') {
+          return Promise.resolve({ saleId: 'sale-1', total: { minorUnits: 700, currency: 'USD' }, lineCount: 1 });
+        }
+        return impl(cmd);
+      });
+
+      await renderWithFluent(
+        <PaymentModal
+          open
+          lineItems={[lineItem()]}
+          total={usd(700)}
+          userId="test-user-id"
+          sessionToken="mock-token"
+          onComplete={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const input = screen.getByLabelText(/amount tendered/i);
+      await userEvent.type(input, '10');
+      await userEvent.click(screen.getByTestId('settle-button'));
+      await userEvent.click(await screen.findByText('Confirm & Continue'));
+      const printBtn = await screen.findByRole('button', { name: /Print Receipt/i });
+      await userEvent.click(printBtn);
+
+      await waitFor(() => {
+        const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+        expect(calls.some((c) => c[0] === 'print_sales_receipt_scoped')).toBe(true);
+      });
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      const printCall = calls.find((c) => c[0] === 'print_sales_receipt_scoped');
+      const printedDate = (printCall?.[1] as { args: { date: string } }).args.date;
+      expect(printedDate).not.toBe('Jul 8, 2026');
+      expect(printedDate).toBe('Jul 7, 2026');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
