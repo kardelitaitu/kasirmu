@@ -285,3 +285,41 @@ fn apply_pulled_page_without_a_licensed_tenant_keeps_applying() {
 
     assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
 }
+
+/// The tenant chain, not just the licence row: an install with no licence cache still has
+/// a tenant — the one its own queued work was stamped with — and the pull guard compares
+/// against that instead of nothing.
+#[test]
+fn the_pull_tenant_falls_back_to_the_installs_own_queued_work() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+
+    assert_eq!(
+        expected_tenant_for_pull(&store),
+        None,
+        "a fresh install with no licence row and no queue knows nothing yet"
+    );
+
+    let mut queued = OfflineQueueItem::new("stock.adjusted", "{}");
+    queued.tenant_id = "tenant-a".into();
+    store.enqueue_offline_preserving_item(&queued).unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store).as_deref(),
+        Some("tenant-a"),
+        "the queue's tenant is the install's tenant when no licence cache exists"
+    );
+
+    kasirmu_core::Settings::set(&conn, "license.tenant_id", "tenant-b").unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store).as_deref(),
+        Some("tenant-b"),
+        "the licence cache wins over the queue"
+    );
+
+    kasirmu_core::Settings::set(&conn, "license.tenant_id", "").unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store).as_deref(),
+        Some("tenant-a"),
+        "an empty licence value is not a tenant"
+    );
+}

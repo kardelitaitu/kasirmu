@@ -617,11 +617,7 @@ pub(super) async fn run_tick(
                                     // the same "nothing to compare against" arm the PG lane
                                     // uses, so a read failure cannot start refusing valid
                                     // pages.
-                                    let expected_tenant =
-                                        kasirmu_core::Settings::get(&conn, "license.tenant_id")
-                                            .ok()
-                                            .flatten()
-                                            .filter(|t| !t.is_empty());
+                                    let expected_tenant = expected_tenant_for_pull(&store);
                                     apply_pulled_page(
                                         &store,
                                         &items,
@@ -1006,6 +1002,34 @@ async fn update_daemon_status(
 /// quarantine error in daemon status (persist failure, dead-lettered item, or
 /// stock rebuild failure); `None` when the page applied cleanly. The caller
 /// runs this inside `spawn_blocking` (blocking DB work).
+/// The tenant this install's PULL is scoped to, or `None` when nothing is known.
+///
+/// The chain is the one the PG lane uses (`pg_daemon.rs:363-367`): the cached licence
+/// tenant first, then the tenant stamped on this install's own queued work. Without the
+/// second step an install that has no licence row would compare against nothing and apply
+/// whatever a page carried — the hole `SYNC-APPLY-IGNORES-ITEM-TENANT-01` names.
+///
+/// A read failure yields the next link rather than a refusal: the server already scopes
+/// the pull, so this guard is defence in depth and must not stop a valid page.
+fn expected_tenant_for_pull(store: &Store<'_>) -> Option<String> {
+    let licensed = store
+        .conn()
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'license.tenant_id'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .filter(|t| !t.is_empty());
+    licensed.or_else(|| {
+        store
+            .list_pending_offline()
+            .ok()
+            .and_then(|items| items.into_iter().next().map(|i| i.tenant_id))
+            .filter(|t| !t.is_empty())
+    })
+}
+
 fn apply_pulled_page(
     store: &Store<'_>,
     page: &[OfflineQueueItem],
