@@ -973,6 +973,16 @@ export const systemHandlers: Record<string, MockHandler> = {
   'list_remote_failures': () => [],
   'requeue_remote_failure': () => null,
   'offline_queue_status_summary': () => ({ pendingCount: 0, syncedCount: 0, failedCount: 0, conflictCount: 0 }),
+  // The offline queue's scoped spellings. `applyScopedAliases` mirrors only
+  // base handlers that exist, and the UI (OfflineQueueScreen.tsx:11-19 through
+  // api/offline.ts) calls the `_scoped` names — without these the browser
+  // dev-mock warns "Unhandled command" and resolves null, so the screen sees a
+  // null queue and the Settings offline-retry gate treats the count as 0.
+  // Same shapes as their unscoped siblings above.
+  'list_all_offline_scoped': () => [],
+  'pending_offline_count_scoped': () => 0,
+  'delete_offline_item_scoped': () => null,
+  'offline_queue_status_summary_scoped': () => ({ pendingCount: 0, syncedCount: 0, failedCount: 0, conflictCount: 0 }),
   'get_deployment_info': (_args) => {
     // Mirrors the real command (category 2 unscoped, gated on settings:read):
     // returns the running build version. The mock cannot read CARGO_PKG_VERSION
