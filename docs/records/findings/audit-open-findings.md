@@ -17219,3 +17219,55 @@ NMID out of the merchant's own EMVCo payload (`crates/qris-core/tests/integratio
 redundant configuration rather than a missing wire. (3) A bag written by an older build can still hold an arbitrary
 `surcharge` string; the field now displays it as invalid and refuses to save, which is the honest ceiling until
 someone decides what the key means.
+## MODIFIER-MIN-UNREACHABLE-01 — a modifier group could demand more choices than it offered, and the dish could never be ordered (FIXED 2026-12-25 round 121, UI lane)
+
+**Defect.** `ui/src/features/restaurant/screens/RestaurantMenuEditorScreen.tsx` let the three numbers of a
+modifier group drift apart. The Min/Max inputs each clamped only themselves (`minSelections:
+Math.max(0, parseInt(...) || 0)`, `maxSelections: Math.max(1, parseInt(...) || 1)`),
+`handleUpdateModifierGroup` applied any patch it was handed, and `handleRemoveModifierOption` shrank the option
+pool without touching either bound. Nothing downstream validates the pair: groups round-trip through the product's
+`notes` text (`serializeDraftMenuNotes` / `parseDraftModifierGroups`) rather than a typed column, and a grep of
+`crates/` for `modifier_groups` finds only the table names in `migrations_tests.rs`.
+
+The POS then decides whether a dish may be ordered in `ui/src/features/sales/components/ItemModifierModal.tsx`:
+`isGroupValid` = `count >= minSelections && count <= maxSelections` (:66-72), `allGroupsValid = groups.every(...)`
+(:138), and the Add button is `disabled={!allGroupsValid}` (:442). A group with `min 2 / max 1`, or `min 3` over two
+options, therefore describes a selection NO click can produce — the dish is unorderable, the count chip reads `2/1`,
+and nothing on screen says the configuration is the reason.
+
+Measured on the pre-fix build (cases appended to the editor suite): a fresh group (one option, max 1) accepted `3`
+as the minimum and rendered the hint `between 3 and 1`; three options with min 3 then removed down to one left
+`min 3` over a single option. The modal case failed with
+`Unable to find an element by: [data-testid="modifier-group-impossible-grp-impossible"]` on a group of
+`min 2 / max 1 / one option`, with Add disabled and no explanation.
+
+**Fix.** New module `ui/src/utils/modifierBounds.ts` owns the rule for both surfaces:
+`clampModifierBounds({minSelections, maxSelections, optionCount})` returns the nearest satisfiable pair — a maximum is
+at least 1 and never exceeds the options on offer, a minimum is at least 0 and never exceeds the maximum, and a
+zero-option group can only be satisfied at 0 (so its minimum becomes 0, which is the truthful reading of "remove every
+choice from a required group"); non-finite and negative input is repaired, never propagated. The editor applies it in
+`clampDraftGroup` on every mutation — group edit, option add, option remove — and again when a draft is opened from
+stored notes, so a record written by an older build is shown (and, on the next save, healed) as a satisfiable pair.
+`modifierGroupUnsatisfiable` serves the other direction: the cashier-facing modal now renders a `role="alert"`
+paragraph naming the group, its minimum and how many options exist
+(`data-testid="modifier-group-impossible-<groupId>"`), and keeps Add disabled because the rule genuinely cannot be met.
+New Fluent id `modifier-group-impossible` in `shared-ui/locales/sales.ftl` and `sales.id.ftl`;
+`.modifier-group-impossible` appended to `ui/src/features/sales/components/ItemModifierModal.css`.
+
+**Tests.** `ui/src/__tests__/modifierGroupBounds.test.ts` (new, 9 cases: satisfiable pairs untouched, minimum above
+maximum lowered, minimum above option count lowered, maximum above option count lowered, the zero-option rule, and
+non-finite/negative repair, plus three `modifierGroupUnsatisfiable` cases including a quiet satisfiable group).
+Two cases in `ui/src/__tests__/RestaurantMenuEditorScreen.test.tsx` (min 3 over max 1 keeps the field at 1 and never
+prints `between 3 and 1`; min 3 over three options collapses to 1 when two options are removed). Two in
+`ui/src/__tests__/ItemModifierModal.test.tsx` (the impossible group names itself and keeps Add disabled; a satisfiable
+pair stays quiet). Red first: 3 failed / 63 passed, with `expect(element).toHaveValue(1)` and the missing-testid error,
+plus the pure suite failing on the absent module. Green 75/75 across the three files; full UI suite 869 files /
+13522 tests passed; `npm run typecheck` clean, eslint clean, `verify-scoped-reads.py` clean for desktop,
+`verify-bundle-parity --include-getstring` 0 missing, `check-ftl-attrs.py` 0 unresolvable,
+`check-hardcoded-copy.py` within budget, theme/CSS walkers green.
+
+**Follow-ups.** (1) The bounds still live in free-text `notes`, so a hand-edited record can reintroduce an impossible
+group; the modal now explains it, but a typed column (or a bridge-side validation of the serialised menu) is the
+structural fix. (2) `ItemModifierModal` sorts `group.modifiers` in place (`.sort(...)` on the prop array), a mutation
+of a caller-owned list that no test pins. (3) A group whose maximum exceeds its option count is clamped in the editor
+but not in the modal's display, so a legacy record shows `0/5` beside five choices it does not have.

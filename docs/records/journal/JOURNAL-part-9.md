@@ -14068,3 +14068,25 @@ NMID from the merchant's own EMVCo payload, so the field may be redundant rather
 build can hold any `surcharge` string: the screen now shows it as invalid and refuses to save, which is the honest
 ceiling until the key has a meaning. The theme gate's line-height freeze rejected a `line-height: 1.4` in the new rules
 — the rules inherit instead, and that gate is doing exactly its job.
+## 2026-12-25 — job: the modifier group no cashier could satisfy
+
+**Problem:** the restaurant menu editor's Min/Max choices fields clamped only themselves, and removing an option left
+the bounds untouched, so an operator could save a modifier group with `min 3 / max 1` — or `min 3` over two options.
+`ItemModifierModal` accepts a dish only when `count >= min && count <= max` for every group, so such a dish could never
+be added to an order: the Add button stayed disabled and nothing named the cause. Groups live in the product's `notes`
+text, so no backend validation can catch the pair.
+
+**Solution:** `ui/src/utils/modifierBounds.ts` now owns one rule for both surfaces — `clampModifierBounds` normalises
+the pair (max >= 1, max <= optionCount, min <= max, and a zero-option group may only require zero), and
+`modifierGroupUnsatisfiable` flags a stored record no click can meet. The editor clamps on every mutation and when
+opening a draft; the modal renders a `role="alert"` naming the group instead of a silently dead Add button.
+
+**Commits:** `cc8974751` fix(restaurant) 'keep a modifier group within the choices it offers' (9 files, +299/-6).
+
+**Test counts:** 9 pure cases + 2 editor cases + 2 modal cases, red first (3 failed / 63 passed, then green 75/75);
+full UI suite 869 files / 13522 tests passed; typecheck + eslint clean; scoped-reads, bundle parity, FTL attrs,
+hardcoded-copy and the theme/CSS walkers all green.
+
+**Remaining risks / follow-ups:** the bounds still ride in free-text notes (a typed column is the structural fix);
+`ItemModifierModal` sorts the caller's `group.modifiers` array in place; and a legacy record whose maximum exceeds the
+options on offer is clamped in the editor but still renders `0/5` in the modal header.
