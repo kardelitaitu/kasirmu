@@ -523,6 +523,9 @@ pub async fn print_sales_receipt_scoped(
             .collect::<Result<Vec<_>, _>>()?,
         credit_terms,
         faktur_pajak: args.faktur_pajak,
+        // KITCHEN-CHIT-PRINTS-ZERO-PRICES-01: same as the desktop bridge - the kind
+        // chose the printer above and must also reach the formatter.
+        document_kind: args.document_kind,
     };
 
     let data = receipt::format_sales_receipt(&receipt, &config);

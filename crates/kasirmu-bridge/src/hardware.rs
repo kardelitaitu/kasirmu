@@ -621,6 +621,10 @@ pub async fn run_print_receipt_inner(
         credit_terms,
         balance_due: args.balance_due.map(|b| b.to_money()).transpose()?,
         faktur_pajak: args.faktur_pajak,
+        // KITCHEN-CHIT-PRINTS-ZERO-PRICES-01: the kind already chose the target above;
+        // it also has to reach the formatter, which prints no money lines on a
+        // kitchen/bar document.
+        document_kind: args.document_kind,
     };
 
     let data = receipt::format_sales_receipt(&receipt, &config);

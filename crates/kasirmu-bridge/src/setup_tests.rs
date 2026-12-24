@@ -554,6 +554,7 @@ async fn pilot_merchant_first_run_provisioning_simulation_end_to_end() {
         credit_terms: None,
         balance_due: None,
         faktur_pajak: None,
+        document_kind: None,
     };
     let raw_chit = kasirmu_hal::drivers::receipt::format_sales_receipt(&test_receipt, &receipt_cfg);
     assert!(!raw_chit.is_empty());

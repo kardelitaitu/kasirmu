@@ -354,9 +354,32 @@ pub struct SalesReceipt {
     pub credit_terms: Option<CreditTermsInfo>,
     /// Optional 17-digit DJP Faktur Pajak string (e-Faktur Coretax PER-11/PJ/2025).
     pub faktur_pajak: Option<String>,
+    /// What kind of document this is: "receipt", "invoice", "kitchen", "kot", "bar".
+    ///
+    /// KITCHEN-CHIT-PRINTS-ZERO-PRICES-01 (round 98): the shells already read this
+    /// to choose the kitchen/bar printer, but it never reached the formatter, so a
+    /// chit - which the UI deliberately prices at zero because a kitchen ticket is
+    /// not a bill - printed `2x @ Rp 0` under every line and closed with
+    /// `SUBTOTAL: Rp 0` / `TOTAL: Rp 0`. A kitchen/bar document now prints
+    /// quantities and notes only, with no money column and no totals.
+    pub document_kind: Option<String>,
 }
 
 // ── Helpers ──────────────────────────────────────────────
+
+/// Whether this document is a production ticket (kitchen / bar / KOT) rather than a
+/// customer-facing bill.
+///
+/// KITCHEN-CHIT-PRINTS-ZERO-PRICES-01: the UI builds these with every price at zero
+/// on purpose, so printing the money columns states a falsehood rather than an
+/// omission. Matched case-insensitively because the kind crosses an IPC boundary as
+/// free text.
+fn is_production_ticket(kind: Option<&str>) -> bool {
+    matches!(
+        kind.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("kitchen" | "kot" | "bar")
+    )
+}
 
 /// Format a `Money` value according to display config.
 ///
@@ -647,6 +670,10 @@ impl TableCols {
 pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8> {
     let w = config.paper_width.chars();
     let mut b = ReceiptBuilder::new(w);
+    // KITCHEN-CHIT-PRINTS-ZERO-PRICES-01: a production ticket is a work order for a
+    // station, not a bill, so it takes the quantity/name path below and stops before
+    // the money blocks.
+    let ticket = is_production_ticket(r.document_kind.as_deref());
 
     b.init();
     b.blank();
@@ -693,8 +720,13 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
     b.separator();
 
     // ── Column headers ────────────────────────────────
+    //
+    // A production ticket has no price column, so the "Item / Total" header would
+    // introduce a column that is not there.
     let cols = TableCols::for_width(w);
-    if w <= 32 {
+    if ticket {
+        b.bold("QTY   ITEM");
+    } else if w <= 32 {
         let header = right_line("Item", "Total", w);
         b.bold(&header);
     } else {
@@ -712,6 +744,18 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
 
     // ── Line items ────────────────────────────────────
     for item in &r.items {
+        if ticket {
+            // Quantity and name only: the ticket's job is to tell a station what to
+            // make. Notes still print, because "pedas" is an instruction, not money.
+            b.text(&truncate(&format!("{}x  {}", item.quantity, item.name), w));
+            if let Some(ref note) = item.note {
+                let trimmed = note.trim();
+                if !trimmed.is_empty() {
+                    b.text(&format!("  {trimmed}"));
+                }
+            }
+            continue;
+        }
         let qty_s = format!("{}", item.quantity);
         let price_s = format_money(&item.unit_price, config);
         let total_s = format_money(&item.total_price, config);
@@ -778,6 +822,16 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
             }
         }
     }
+    if ticket {
+        // KITCHEN-CHIT-PRINTS-ZERO-PRICES-01: the ticket ends here. Everything below
+        // describes a BILL - subtotal, discount, tax, service, tip, total, tenders,
+        // balance due, credit terms, a payment-link QR - and none of it belongs on a
+        // document whose prices the caller deliberately left at zero.
+        b.feed(3);
+        b.cut();
+        return b.build();
+    }
+
     b.separator();
 
     // ── Totals (right-aligned) ────────────────────────
