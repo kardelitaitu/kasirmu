@@ -57,13 +57,15 @@ jobs:
   # third-party dependency is a supply-chain decision that should be explicit.
   # This costs one ~15s job to route the rest.
   #
-  # NOTE ON BRANCH PROTECTION: main is currently unprotected, so a job that
-  # skips simply reports as skipped. If these jobs are ever made *required*
-  # status checks, workflow-level `paths:` would strand PRs (the check never
-  # reports), and job-level skipping as used here is the safe form — but a
-  # required check that reports "skipped" still satisfies the merge gate, so
-  # this design holds either way. What must NOT be done is moving these
-  # conditions up to `on.pull_request.paths`.
+  # NOTE ON BRANCH PROTECTION: since 2026-12-24 the "only from merge"
+  # ruleset requires every Dev CI job below (except the Northflank deploy,
+  # which runs only on main) as a status check before a PR can merge.
+  # Workflow-level `paths:` would strand PRs (the check never reports), and
+  # job-level skipping as used here is the safe form — a required check that
+  # reports "skipped" still satisfies the merge gate, so this design holds.
+  # What must NOT be done is moving these conditions up to
+  # `on.pull_request.paths`, or renaming a job without updating the ruleset:
+  # a renamed required check never reports and blocks every merge.
   changes:
     name: Detect Changed Paths
     runs-on: ubuntu-latest
