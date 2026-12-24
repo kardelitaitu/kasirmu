@@ -129,6 +129,10 @@ export function createRetailCurrencyApiMock() {
     listExchangeRatesScoped: vi.fn(() => Promise.resolve([])),
     listLatestExchangeRatesScoped: vi.fn(() => Promise.resolve([])),
     getDefaultCurrencyScoped: vi.fn(() => Promise.resolve('IDR')),
+    // CurrencyContext's write path is session-scoped since the unscoped setter
+    // was retired (CURRENCY-DOORS-WITHOUT-A-SESSION-01); the shared provider now
+    // calls it, so the factory must answer instead of returning undefined.
+    setDefaultCurrencyScoped: vi.fn(() => Promise.resolve()),
   };
 }
 
