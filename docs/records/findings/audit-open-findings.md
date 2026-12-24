@@ -8378,6 +8378,34 @@ making the door refuse turns `an_unlisted_iana_zone_resolves_as_utc_while_the_st
 
 ---
 
+## TABLE-FUTURE-STAMP-CLAMP-TIES-STORED-MILLISECOND-01 — VERIFIED (fixed 2026-12-24)
+
+**Found by:** a nextest `flaky` — the same test failed twice and passed on a retry inside a
+`CHECK_FROM=21` matrix run at 12:46, which is exactly the sort of signal a green retry hides.
+
+**Defect:** `Store::bounded_remote_timestamp` (`crates/kasirmu-core/src/db/tables.rs`) clamps a
+wire stamp more than `MAX_REMOTE_TABLE_SKEW_SECS` (300) ahead of this device's clock to `now` at
+millisecond precision, and `apply_remote_table_status_on` then drops the transition when
+`occurred_at <= updated_at`. `create_table` stores `updated_at` as `now` at the same precision, so
+when the forged stamp clamped onto the very millisecond the row had been written the legitimate
+transition was answered `None` — `apply_remote_table_status_does_not_let_a_future_stamp_freeze_the_table`
+asserted `applied.is_some()` and failed. The clamp exists to stop a peer parking freshness in the
+far future; dropping the peer's real change was never the intent.
+
+**Measured:** `a clamped stamp must be strictly newer than the stored one, got
+2026-12-24T05:52:36.912Z vs floor 2026-12-24T07:52:36.911Z` with the floor rule disabled (the
+sabotage reversion), against `49 passed` with it in place.
+
+**Fix (`563f15e09`):** the clamp now takes the stored stamp as its floor and returns
+`max(clamp, floor + 1ms)`, so the freshness comparison it feeds can never be tied by its own
+output. Two pins: `a_clamped_remote_stamp_stays_strictly_ahead_of_the_stored_one` (a floor two hours
+ahead FORCES the clamp to fire, so it does not depend on two clock reads landing in different
+milliseconds) and `a_future_stamp_applies_every_time_even_within_one_millisecond` (eight sequential
+applies must all land).
+
+**Residual:** the same shape may exist wherever a `now`-derived value is compared with a stored
+`now` at millisecond precision (the `tables` freshness guard is the only one audited so far).
+
 ## SALE-COST-LOOKUP-IGNORES-TENANT-01 — a multi-tenant file froze the wrong tenant's cost (FIXED `00b26623f`)
 
 **Found:** 2026-12-23, round 106 — the asymmetry the previous round's sweep left standing, then proven RED.
