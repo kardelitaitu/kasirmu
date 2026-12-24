@@ -12376,3 +12376,22 @@ the currency it is parsed in`, `fb3225b94 test(ui): fail a zero money figure tha
 three commits; a full re-run is owed after the current lattice settles. AOV row (`AovCard.tsx:72` raw
 `periodDelta`) is the only §3.6a row still open; the lane is closing money defects in order and has not
 reached analytics.
+
+## Round 213 — the guard caught the fix's own drift, and the suite is green again (2026-12-24)
+
+**What the full suite found after `e6d03efa0`.** 1 failed / 13847 passed, and the one red was
+`featureCommentPaths.test.ts`: `ui/src/features/sales/payment/splitDistribution.ts:52` cites
+`useTenderMath.ts:96` and `:170`, but the tender-parse fix grew the file so the two clamps moved to
+`:116` (`base - discount >= 0n ? base - discount : 0n`) and `:206` (the split parser's
+`if (parsed === null || parsed < 0) return 0n`). Re-anchored in `splitDistribution.ts:48-53`, commit
+`docs(ui): re-anchor two tender-math citations the fix moved`; `featureCommentPaths.test.ts` 5 passed.
+
+**Certification.** Full re-run after the re-anchor: **883 files passed, 13848 passed / 3 skipped /
+1 todo / 0 failed.**
+
+**Lesson worth the line.** This is the second time today a landed fix moved a line number that a
+*feature comment* in another TSX-cited module depended on, and the UI suite's citation guard is what
+caught it — `check-comment-citations.mjs` does not read TSX. When a money fix changes a payment hook's
+length, grep `useTenderMath.ts:` citations in `ui/src/features` before declaring the round green.
+
+**State.** §3.6a row 5 (AOV `periodDelta`) still open; plan §3.6's eleven decisions still pending.
