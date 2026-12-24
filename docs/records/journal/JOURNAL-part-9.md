@@ -11031,3 +11031,18 @@ debt panel's redundant button, the paren-only CSS walker, the purchasing money-d
 family (PurchaseOrdersScreen / PurchaseOrderForm / VendorBillsScreen each format money
 themselves), `PO-RECEIVE-PAYABLE-UNATOMIC-01`, and the ReceivePoModal on-account path on
 tablet.
+## 2026-12-24 — round 52: an empty restore candidate is refused, not swapped in
+
+`RESTORE-EMPTY-CANDIDATE-01`. `validate_candidate` sent a candidate with no
+`schema_migrations` table into the "oldest state" arm. A zero-byte file opens as
+an empty SQLite database and passes integrity_check, so
+`kasir --db s.db restore --input empty.db` replaced a seeded store (28 sales)
+with an empty database, ran 84 migrations forward and exited 0 — sales 33 → 0,
+pre-restore snapshot the only recovery. The validator now counts user tables
+after integrity_check and returns `Corrupt` for zero tables (`contains no
+tables — an empty database, not a backup snapshot of a store`), while
+pre-migration snapshots that carry the store's tables keep the documented
+`OlderButAcceptable` arm. Pins: `validate_candidate_refuses_a_zero_byte_candidate`,
+`validate_candidate_refuses_a_candidate_with_only_sqlite_internal_tables`;
+core recovery 25 passed, CLI restore 9, bridge restore 16; binary probe: exit 1,
+28 sales intact, fresh destination untouched. README restore note updated.

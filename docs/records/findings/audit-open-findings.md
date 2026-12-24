@@ -14993,3 +14993,40 @@ RetailCartPanel / CartFooterTotals; `npm run typecheck` clean; eslint clean;
 **Follow-ups.** `discountAmount` is display-only — nothing persists it (`Sale` carries
 `discount_percent`, not an amount) — so no stored figure was ever wrong. Any surface that
 starts SENDING it must send this subtraction, not `floor(s * p / 100)`.
+## RESTORE-EMPTY-CANDIDATE-01 — a zero-byte restore candidate replaced a live store with an empty database and exited 0 (FIXED 2026-12-24 round 52)
+
+**Defect.** `kasirmu_core::db::validate_candidate` treats a candidate with no
+`schema_migrations` table as the oldest restorable state ("the oldest state,
+brought forward by migrations"). A zero-byte file opens as an empty SQLite
+database and passes `PRAGMA integrity_check`, so it fell into that arm. Measured
+on the built binary against a seeded store (`kasir seed-demo --retail --days 1`,
+28 sales): `: > empty.db` then `kasir --db s.db restore --input empty.db`
+printed `candidate accepted: candidate carries no applied migrations — the
+oldest state, brought forward by migrations`, took the pre-restore snapshot,
+replaced the store, ran all 84 migrations forward and exited 0. Sales went
+33 → 0 and products 0; the only recovery was the pre-restore snapshot. A fresh
+destination was likewise restored to an empty, freshly migrated database.
+
+**Fix.** `validate_candidate` now counts user tables
+(`sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`) after the
+integrity check; zero tables means `CandidateVerdict::Corrupt` with
+`'<path>' contains no tables — an empty database, not a backup snapshot of a
+store`. Pre-migration snapshots that carry the store's pre-migration TABLES
+still hit the documented `OlderButAcceptable` arm unchanged, and SQLite's own
+`sqlite_sequence`/`sqlite_stat1` cannot make an empty file look like a
+snapshot.
+
+**Pins.** `validate_candidate_refuses_a_zero_byte_candidate` and
+`validate_candidate_refuses_a_candidate_with_only_sqlite_internal_tables` in
+`crates/kasirmu-core/src/db/recovery_gate_tests.rs`; the existing
+`validate_candidate_treats_a_missing_migration_table_as_the_oldest_state` keeps
+the pre-migration contract. Core recovery tests 25 passed; CLI restore tests 9;
+bridge restore tests 16; binary probe now refuses with exit 1 and leaves the
+seeded store's 28 sales intact, and a fresh destination is not created.
+README restore note updated.
+
+**Note (not a defect).** `kasir restore` on a fresh destination still creates
+that destination before `restore_from` validates the candidate (the CLI's
+preflight runs `validate_candidate` before opening, so an invalid candidate no
+longer creates anything; a valid candidate creates the destination for the
+swap).

@@ -95,6 +95,60 @@ fn validate_candidate_treats_a_missing_migration_table_as_the_oldest_state() {
     assert!(report.verdict.is_restorable());
 }
 
+/// RESTORE-EMPTY-CANDIDATE-01: a zero-byte file opens as an empty SQLite
+/// database and passes `PRAGMA integrity_check`, so it used to fall into the
+/// "no applied migrations — the oldest state" arm and replace the live store,
+/// which the forward runner then rebuilt as an empty, freshly migrated
+/// database (measured: a seeded store lost every sale and exited 0). An empty
+/// file is not a snapshot of any store.
+#[test]
+fn validate_candidate_refuses_a_zero_byte_candidate() {
+    let s = Scratch::new("zero_byte");
+    let candidate = s.join("empty.db");
+    std::fs::write(&candidate, b"").unwrap();
+
+    let report = validate_candidate(&candidate);
+
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::Corrupt,
+        "{}",
+        report.reason
+    );
+    assert!(!report.verdict.is_restorable());
+    assert!(
+        report.reason.contains("no tables"),
+        "the reason must name the real defect: {}",
+        report.reason
+    );
+}
+
+/// A SQLite file whose only tables are SQLite's own (e.g. an empty database
+/// created by `Connection::open` and closed without a schema) is the same
+/// zero-user-table shape and must be refused too — `sqlite_master`'s
+/// `sqlite_sequence` or `sqlite_stat1` must not make an empty file look like
+/// a store snapshot.
+#[test]
+fn validate_candidate_refuses_a_candidate_with_only_sqlite_internal_tables() {
+    let s = Scratch::new("internal_only");
+    let candidate = s.join("internal.db");
+    {
+        let conn = Connection::open(&candidate).unwrap();
+        conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT); DROP TABLE t;")
+            .unwrap();
+    }
+
+    let report = validate_candidate(&candidate);
+
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::Corrupt,
+        "{}",
+        report.reason
+    );
+    assert!(!report.verdict.is_restorable());
+}
+
 /// A well-formed candidate still resolves to its newest date-shaped id, so the
 /// hardening does not break the ordinary read.
 #[test]
