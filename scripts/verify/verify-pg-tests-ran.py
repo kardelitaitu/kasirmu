@@ -117,7 +117,11 @@ ARM_RE = re.compile(r'eprintln!\s*\(\s*"[^"]*skip', re.IGNORECASE)
 # 21 -> 23, plus single arms in the cloud-server and sync stores). Membership is
 # unchanged, so this is population size, not scope; the floor stays put.
 ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on drift
-ARM_BASELINE = 108  # measured 2026-12-23 -- see the census history above for the +5
+# +1 measured 2026-12-24: one new arm in crates/kasirmu-api/src/routes/settings_tests.rs
+# (a PG-gated settings case that prints its skip and returns). Membership unchanged --
+# the arm sits in a crate the census already walks -- so this is population size, not
+# scope, and the floor stays put.
+ARM_BASELINE = 109  # measured 2026-12-24 -- see the census history above for the +5 and the +1
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
