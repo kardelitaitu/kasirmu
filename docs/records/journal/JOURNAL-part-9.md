@@ -12642,3 +12642,24 @@ way because Tauri exposes only `generate_handler!` entries.
 own retirement comment cites the finding, so both halves were in the tree while the ledger said OPEN.
 Sweeping the OPEN headings against the code is cheap; trusting the heading is how a closed item keeps
 consuming attention.
+
+## Round 222 — sweeping the OPEN register for anchors the shell split moved (2026-12-24)
+
+**Mechanical sweep.** Extracted every `### … OPEN` heading's first `.rs:NNN` citations and checked the
+file exists and the line is inside the file. Nine of eleven groups were clean; the one that was not is
+the UPDR-01 record at `audit-open-findings.md:4781`, whose paragraph still pointed at
+`apps/desktop-tauri/src/lib.rs:179` and `apps/mobile-tauri/src/lib.rs:238` — both shells were split into
+`app_builder` / `app_setup` / `recovery` modules, so `lib.rs` is 147 and 181 lines now and the line
+cannot reach a function there.
+
+**Corrected after re-verifying the claims, not just the paths.** `consume_pending_restore` is at desktop
+`apps/desktop-tauri/src/recovery.rs:102` (setup calls it) and tablet `apps/mobile-tauri/src/recovery.rs`
+via `app_setup.rs:49`; `prepare_and_launch_update` is at `updater.rs:1283`, not `:463-526`; the
+"compiled out unless cfg(test)" note is now the `#[cfg_attr(test, allow(dead_code))]` paragraph at
+`lib.rs:46-52`, saying the inverse — `app_setup` is compiled out under `cfg(not(test))`. The entry's
+actual claims still hold: `queue_pre_update_restore_candidate` has no caller outside its own tests.
+Dated correction note added so the record shows both the drift and the re-check.
+
+**What the sweep found that is NOT drift.** The other OPEN headings cite live lines
+(`read_tiers.rs:283-296`, `routes/sales.rs:449`, `pg/sales.rs:651-700`, …) — the register's recent
+entries are holding their anchors, and the miss was in a record from 2026-12-10, before the shell split.

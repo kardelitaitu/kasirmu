@@ -4798,18 +4798,25 @@ untouched here because it is another lane's plan doc.
 
 **Why it is not simply wired.** The boot consumer runs from the setup closure before
 `AppState::new` opens anything — `consume_pending_restore` at desktop
-`apps/desktop-tauri/src/lib.rs:179` and tablet `apps/mobile-tauri/src/lib.rs:238` — and
+`apps/desktop-tauri/src/recovery.rs:102` (called from `app_setup.rs`) and tablet
+`apps/mobile-tauri/src/recovery.rs` via `apps/mobile-tauri/src/app_setup.rs:49` — and
 promotes the backup with no knowledge of whether the
 update it preceded succeeded. Queuing the request unconditionally would therefore restore the
 **pre**-update backup on the first successful boot and discard every write made since. On the
 tablet the window is unbounded: `prepare_and_launch_update`
-(`apps/mobile-tauri/src/commands/updater.rs:463-526`) returns to the caller and the APK is
+(`apps/mobile-tauri/src/commands/updater.rs:1283`) returns to the caller and the APK is
 launched by hand later, so a queued request would sit on disk across arbitrary post-update use.
-`apps/mobile-tauri/src/lib.rs:32` also notes the boot module body is compiled out unless
-`cfg(test)`, so the tablet's consumer is test-only today — a second reason the naive wiring
+`apps/mobile-tauri/src/lib.rs:46-52` also notes `mod app_setup` is compiled out under
+`#[cfg(not(test))]`, so a test build never calls `consume_pending_restore` — the tablet's consumer
+is test-only today — a second reason the naive wiring
 cannot be validated on-device. The completion needs a success discriminator (record that the
 new build booted, and only then consume the request), which is a design decision for the owner,
 not a one-line call site.
+
+**Cites corrected 2026-12-24** (the shell split into `app_builder`/`app_setup`/`recovery` modules moved
+every anchor in this paragraph; the claims were re-verified first — `queue_pre_update_restore_candidate`
+still has no caller outside its own tests, and the desktop/tablet consumers are where the corrected
+lines say).
 
 **Severity.** P2 in reachability (no data is lost by the missing wiring — the ordinary boot simply
 never restores, and `list_restore_candidates` still enumerates the backup generations
