@@ -1128,7 +1128,32 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       try {
         if (reservationBill) {
           const resPromise = getHeldCartScoped(sessionToken, reservationBill.id);
-          const resFull = resPromise && typeof resPromise.then === 'function' ? await resPromise.catch(() => null) : null;
+          // A FAILED read is not an empty reservation (RESERVATION-SEAT-READ-FAILS-OPEN-01).
+          // This used to swallow the rejection into null, and null then meant "no
+          // pre-order": the handler parked an EMPTY tab at total 0 and deleted the
+          // reservation, so a party booked for 75.000 of pre-ordered food was seated
+          // against nothing while the toast said they were seated. The move and merge
+          // handlers above refuse on an unreadable record; this one must too, and it
+          // must refuse BEFORE the first write.
+          let reservationUnreadable = false;
+          const resFull =
+            resPromise && typeof resPromise.then === 'function'
+              ? await resPromise.catch(() => {
+                  reservationUnreadable = true;
+                  return null;
+                })
+              : null;
+          if (reservationUnreadable) {
+            addToast({
+              message: l10n.getString('tables-toast-reservation-unreadable'),
+              type: 'error',
+            });
+            // Refresh the plan for the same reason the catch below does: the operator
+            // has just been told the screen could not read the reservation, and the
+            // plan they are looking at may be stale in the same way.
+            await loadTables();
+            return;
+          }
           let resLines: unknown[] = [];
           let resPartySize: number | undefined;
           let resGuestCount: string | undefined;

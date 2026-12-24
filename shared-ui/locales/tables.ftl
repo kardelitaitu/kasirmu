@@ -87,6 +87,9 @@ tables-reserve-confirm = Confirm Reservation
 tables-toast-reserved = Table { $table } reserved for { $guest }
 tables-seat-guests = Seat Guests
 tables-toast-guests-seated = Guests seated at Table { $table }
+# The reservation exists but its pre-ordered lines could not be read. Nothing was
+# written: seating it blind would have parked an empty tab and deleted the pre-order.
+tables-toast-reservation-unreadable = Could not read this reservation, so nothing was changed. Try again.
 tables-manage-sections = Manage Sections
 tables-manage-sections-title = Manage Sections
 tables-new-section-placeholder = e.g. Patio, Rooftop, VIP

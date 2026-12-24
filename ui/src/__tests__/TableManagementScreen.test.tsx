@@ -1939,7 +1939,58 @@ describe('TableManagementScreen', () => {
     expect(parsedData.lines[0].sku).toBe('SKU-STEAK');
   });
 
-  it('seats reserved guests when Seat Guests is clicked, transitioning status to occupied and calling onSelectTable', async () => {
+
+  // RESERVATION-SEAT-READ-FAILS-OPEN-01: the reservation's cart read is made
+  // tolerant (`.catch(() => null)`), and the null a FAILED read produces was read as
+  // 'this reservation had no pre-order': the handler parked an EMPTY tab totalling 0
+  // and then deleted the reservation, discarding the lines the party was booked for.
+  // Its two sibling handlers (move, merge) refuse on an unreadable record.
+  it('never seats a party empty when its reservation cannot be read', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' });
+    mockListTables.mockResolvedValue([table]);
+    mockListOpenBills.mockResolvedValue([
+      {
+        id: 'bill-res-1',
+        label: 'Table 1 · Res: Sarah Connor (20:00) [4p]',
+        item_count: 2,
+        total_minor: 75000,
+        currency: 'IDR',
+        created_at: new Date().toISOString(),
+        bill_type: 'open_bill',
+        customer_name: 'Sarah Connor',
+      },
+    ]);
+    // The read FAILS — the record exists, the operator cannot see it.
+    mockGetHeldCart.mockRejectedValue(new Error('database is locked'));
+
+    renderWithWorkspace(
+      <LocalizationProvider l10n={l10n}>
+        <TableManagementScreen />
+      </LocalizationProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await waitFor(() => expect(screen.getByTestId('tables-seat-guests-btn')).toBeDefined());
+    const loadsBefore = mockListTables.mock.calls.length;
+    await userEvent.click(screen.getByTestId('tables-seat-guests-btn'));
+
+    // Both the seated and the refused path reload the plan, so that is the signal
+    // that the handler has finished whichever one it took.
+    await waitFor(() => expect(mockListTables.mock.calls.length).toBeGreaterThan(loadsBefore));
+    expect(
+      mockHoldCart,
+      'a reservation it could not read was seated as an empty tab',
+    ).not.toHaveBeenCalled();
+    expect(
+      mockDeleteHeldCart,
+      'the reservation was deleted even though its contents were never read',
+    ).not.toHaveBeenCalled();
+    expect(
+      mockUpdateTableStatus,
+      'the table was marked seated for a party that was not',
+    ).not.toHaveBeenCalled();
+  });  it('seats reserved guests when Seat Guests is clicked, transitioning status to occupied and calling onSelectTable', async () => {
     const table = makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' });
     mockListTables.mockResolvedValue([table]);
     mockListOpenBills.mockResolvedValue([

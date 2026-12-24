@@ -85,6 +85,7 @@ tables-reserve-confirm = Konfirmasi Reservasi
 tables-toast-reserved = Meja { $table } dipesan untuk { $guest }
 tables-seat-guests = Dudukkan Tamu
 tables-toast-guests-seated = Tamu didudukkan di Meja { $table }
+tables-toast-reservation-unreadable = Reservasi ini tidak dapat dibaca, jadi tidak ada yang diubah. Coba lagi.
 tables-manage-sections = Kelola Area
 tables-manage-sections-title = Kelola Area / Bagian
 tables-new-section-placeholder = mis. Teras, Rooftop, VIP
