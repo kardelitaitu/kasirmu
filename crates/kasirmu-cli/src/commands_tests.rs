@@ -2037,6 +2037,53 @@ fn run_export_csv_emits_the_header_even_with_no_rows() {
     assert!(with_row.contains(sale_id), "the row is present: {with_row}");
 }
 
+// ── CLI-EXPORT-CSV-FORMULA-01: the UI escapers neutralise OWASP CSV formula
+//    injection; the Rust writer did not. A cell starting with = + - @ TAB or
+//    CR is now prefixed with a single quote before CSV quoting.
+#[test]
+fn export_csv_neutralises_formula_cells() {
+    assert_eq!(super::neutralize_csv_cell("=HYPERLINK(\"x\")"), "'=HYPERLINK(\"x\")");
+    assert_eq!(super::neutralize_csv_cell("+1"), "'+1");
+    assert_eq!(super::neutralize_csv_cell("-2"), "'-2");
+    assert_eq!(super::neutralize_csv_cell("@SUM(A1)"), "'@SUM(A1)");
+    assert_eq!(super::neutralize_csv_cell("\tfoo"), "'\tfoo");
+    assert_eq!(super::neutralize_csv_cell("\rfoo"), "'\rfoo");
+    assert_eq!(super::neutralize_csv_cell("plain"), "plain");
+    assert_eq!(super::neutralize_csv_cell(""), "");
+}
+
+/// A sale whose id reaches the CSV with a leading `=` must be neutralised in
+/// the rendered output — the whole path from row type through the writer.
+#[test]
+fn export_csv_neutralises_a_formula_sale_id_end_to_end() {
+    let conn = setup_in_memory_db();
+    let sale_id = "=HYPERLINK(\"http://evil.example\",\"click\")";
+    conn.execute(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+         VALUES (?1, 'u1', 'completed', 1150, 'cash', 'USD', 1, 1150, 0,
+                 strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        rusqlite::params![sale_id],
+    )
+    .unwrap();
+
+    let csv = super::render_export_csv(&conn, "daily-summary").unwrap();
+    let mut reader = csv::Reader::from_reader(csv.as_bytes());
+    // `Reader` treats row 1 as headers by default, so the first record is the
+    // daily-summary data row.
+    let mut records = reader.records();
+    let row = records.next().expect("a daily-summary data row").unwrap();
+    let id_cell = &row[0];
+    assert!(
+        id_cell.starts_with("'=HYPERLINK"),
+        "the formula cell must carry the neutralising prefix, got: {id_cell}"
+    );
+    assert!(
+        !id_cell.starts_with("=HYPERLINK"),
+        "the raw formula must not lead the cell: {id_cell}"
+    );
+}
+
 // ── CLI-PRODUCT-CREATE-CATEGORY-BARCODE-01
 #[test]
 fn run_product_create_stores_the_given_category_and_barcode() {

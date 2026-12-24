@@ -9099,6 +9099,19 @@ gained the Conflict arm its create sibling already had. Measured before and
 after on the binary; pin `product_update_conflict_uses_the_same_casing_as_create`
 in `commands_tests.rs`; CLI lib 269 passed; clippy clean.
 
+## 2026-12-24 — round 44: the CLI CSV writer had no formula guard
+
+`CLI-EXPORT-CSV-FORMULA-01`. The round-166 UI fix neutralised OWASP CSV
+formula injection in both TypeScript escapers and left a journal follow-up
+saying `render_export_csv` still wrote every cell raw. It did: a sale id of
+`=1+1` came out of `kasir export-csv daily-summary` as a live spreadsheet
+formula. The Rust writer now uses a `CsvReportRow` per report type, runs every
+cell through `neutralize_csv_cell` (same prefix rule as the UI) before
+`csv::Writer` quotes it, and emits the header from the shared constants on
+both the empty and row-bearing paths. Two pins in `commands_tests.rs`; CLI lib
+271 passed; clippy clean; binary probe confirmed the leading `'` survives the
+CSV quoting round-trip.
+
 ### 2026-12-24 — the ratchet, the receipt and a matrix that cannot stay green in a moving tree
 
 Round 135-136 result, measured rather than asserted. The whole workspace nextest suite is GREEN:

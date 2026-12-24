@@ -13217,3 +13217,22 @@ are registered OPEN with their lines.
   `product_update_conflict_uses_the_same_casing_as_create` in
   `crates/kasirmu-cli/src/commands_tests.rs`. CLI lib 269 passed; clippy clean;
   binary probe now prints the capitalised wording.
+
+## 2026-12-24 — export-csv wrote formula cells raw while the UI escapers neutralised them
+
+- **`CLI-EXPORT-CSV-FORMULA-01` — FIXED (round 44).** The UI CSV escapers
+  neutralise OWASP CSV formula injection (`=`, `+`, `-`, `@`, TAB or CR at the
+  start of a cell gets a leading `'`) since `d146e175a`, and the journal
+  recorded the Rust writer `render_export_csv` as the remaining parity gap. A
+  sale row imported with `id = '=1+1'` (or a currency/product-derived cell
+  starting with `=`) exported from `kasir export-csv daily-summary` was written
+  raw and would evaluate as a formula when opened in Excel / LibreOffice /
+  Google Sheets. `write_report_rows` now takes a `CsvReportRow` (`cells()` per
+  report row type, in header order), neutralises every cell through
+  `neutralize_csv_cell` before `csv::Writer` quotes it, and emits the header
+  from the same constants on every path. Pins:
+  `export_csv_neutralises_formula_cells` (six OWASP prefixes + plain/empty) and
+  `export_csv_neutralises_a_formula_sale_id_end_to_end` (row type → writer →
+  CSV reader round-trip) in `crates/kasirmu-cli/src/commands_tests.rs`. CLI lib
+  271 passed; clippy clean; binary probe: `export-csv daily-summary` over a seed
+  with `id = '=1+1'` prints `'=1+1,1150,USD,...`.
