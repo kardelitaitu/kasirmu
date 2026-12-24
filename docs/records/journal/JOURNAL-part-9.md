@@ -11646,3 +11646,26 @@ Index row added (69 rows, 0 unlisted); dead-refs 0.
 **Why a memo instead of code.** The register's own words: a per-route check for a legacy token is
 dead code behind the middleware. The defect is a mount assumption, and the mount is where the ruling
 lands.
+
+## Round 177 — ADR-76: the loyalty point needed a currency, not a refusal (2026-12-24)
+
+**Goal.** `LOYALTY-POINTS-CROSS-CURRENCY-01` came with a reverted guard and a pinned test that
+deliberately earns USD and redeems IDR. Draft the ruling so the refusal-vs-conversion question is
+answered once.
+
+**ADR-76 (`docs/decisions/2026-12-24-adr76-a-loyalty-point-is-store-currency.md`, PROPOSED).**
+D1 a point is a STORE-currency minor unit (`POINTS_TO_MINOR_RATIO = 1` unchanged, meaning changed);
+earning converts the sale total at checkout and refuses a missing/inverted rate by name. D2
+redemption converts at the redemption-time rate and fails closed when the pair is missing — today's
+silent 1:1 is the accident being ruled on. D3 the ledger note keeps printing in the SALE currency, so
+`redeem_points_note_uses_sale_currency_exponent` (`loyalty_tests.rs:187-217`) stays true rather than
+being deleted to fit a guard. D4 an additive `loyalty_accounts.currency` migration backfilled as the
+store currency, logging multi-currency installations rather than guessing their history.
+Options: B (refuse cross-currency redemption) only as a stop-gap; C (keep as-is) rejected — it makes
+points an accidental FX instrument and lets a redemption exceed the sale's value.
+Needs a migration, so the build is post-freeze by the plan's own clause.
+Index row added (70 rows, 0 unlisted); dead-refs 0.
+
+**Measured context for the memo.** `loyalty_accounts` has no currency column
+(`20260813_init.sql:300-308`); the only guard compares `discount_minor > sale_total_minor`
+(`loyalty.rs:529-533`); 1,000,000 points from an IDR 1,000,000 sale redeem as USD 10,000.
