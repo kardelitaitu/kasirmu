@@ -11223,3 +11223,26 @@ certify the Rust workspace.
 
 **Remaining risks / follow-ups:** the value column has no header unit; a fixed amount is only capped against the cart base at checkout (promotion_engine.rs:152), not when authored; the picker's currency prop defaults to 'IDR' for a caller outside the shell.
 
+## Round 166 — two committed HEAD breaks, and one of them was a silent feature (2026-12-24)
+
+**Goal.** A quiet-window matrix attempt; instead the attempt surfaced two **committed** HEAD-health
+breaks (not WIP) in the product-deletion lane's `704dbc60d`, and both were repaired.
+
+**Found and fixed.**
+1. `platform/sync/src/queue.rs:229` — a committed `redundant_guards` error (the guard repeated a
+   pattern literal); pinned to the pattern. Step 11 was red for everyone until this.
+2. `crates/kasirmu-bridge/src/products.rs:887` — the lane's new "publish the ProductDeleted event"
+   code called `ctx.publish_event(…)` **without `.await`**. `publish_event` is `async` and both its
+   siblings await; the future was dropped, so the event was NEVER published — the feature's whole
+   point — and the unused-Future lint reddened the workspace clippy. Fixed in `ee0b7d192`; bridge
+   products tests 63 passed; workspace clippy 0 errors.
+
+**Register.** `SYNC-DELETE-NEVER-PROPAGATES-01` keeps its CLOSED status but gained a dated
+correction: the entry's "delete_scoped publishes it" was written from intent, and the compile is the
+only proof a publish path runs. Same lesson as `AGENTS.md` §4's name trace — a plan is not a reader.
+
+**Matrix.** Re-ran after both fixes; failed at step 60 on `delete_table_with_active_sale_link_rejected`
+(panicking inside `create_sale` with the tables lane's stale-link guard message). In isolation the
+test passes at 16:28 — the run had compiled the tables lane's mid-edit state. Not a defect; the churn
+is the churn. Two of the last three matrix attempts now died on *someone else's in-flight edit*, which
+is why the ops handbook's `CHECK_FROM` rule exists.
