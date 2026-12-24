@@ -9240,3 +9240,33 @@ Fix `81fe4cb5b`: `'get_sync_plan_scoped': () => ({ ok: true, plan: 'free',
 status: 'ok' })` in handlers/system.ts; pin `f42a2b103` adds the three-name
 `OFFLINE_REMOTE_SCOPED` it.each to dev-mock-scoped-aliases.test.ts (48/48).
 This closes the offline-family gap opened by DEV-MOCK-OFFLINE-SCOPED-NULL-01.
+
+## 2026-12-24 — the status-bar gateway pill could never light in the browser mock
+
+**Problem:** `useGatewayStatus` polls `gateway_status` every 60 s and finds the Stripe
+entry with `list.find(g => g.name.toLowerCase().includes('stripe'))` to light the
+StatusBar pill. The dev-mock had no handler for `gateway_status`, so the mock warned
+"Unhandled command" and resolved `null`; `find` threw inside the hook's catch, the
+previous reading was kept, and the pill could never light in the browser even with a key
+configured. (DEV-MOCK-GATEWAY-STATUS-NULL-01)
+
+**Solution:** the mock answers `gateway_status` with the Rust door's shape (bridge
+`settings.rs`: one entry per gateway, booleans only, credentials never cross the wire) —
+Stripe, Square and QRIS (Midtrans), all `configured: false, online: false` because a
+browser mock holds no keys. `ui/src/dev-mock/handlers/system.ts`; pin in
+`ui/src/__tests__/dev-mock-scoped-aliases.test.ts` (49/49).
+
+**Remaining risks / follow-ups:** the mock always reports unconfigured, so the pill's
+configured branch is still only exercised by hook tests, not the browser mock.
+
+## 2026-12-24 — the preview promised a sale the checkout would refuse
+
+The checkout runs the plugin's `validate_order` and refuses when it reports an
+error. The preview ran no hook, so an order the checkout rejects — a
+time-of-day rule, an age gate, a stock rule the plugin enforces — previewed with
+a confident payable.
+
+The refusal now lives in one `validate_plugin_order` both doors call, so the
+message is identical in both. The preview still does not fire
+`sale.before_complete`: that is an event with side effects, and firing it from a
+read-only door would run it twice per sale.

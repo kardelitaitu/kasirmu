@@ -12630,6 +12630,23 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — the preview promised a sale the checkout would refuse
+
+- **`PREVIEW-SKIPS-ORDER-VALIDATION-01` — FIXED.** `complete_sale_scoped` runs
+  the plugin's `validate_order` hook and refuses the sale with
+  `order validation failed: …` when it returns errors
+  (`crates/kasirmu-bridge/src/pos/checkout.rs:736-750`). Both preview doors ran
+  no hook, so an order the checkout rejects previewed with a confident payable
+  and the operator only met the refusal at the point of payment.
+  **Reproduced:** `preview_refuses_an_order_the_plugin_validation_rejects`
+  loads a plugin returning `"no alcohol before 10:00"` — the preview returned
+  `total_minor: 1000` pre-fix, and now fails with the plugin's own message.
+  **Shape of the fix:** the refusal moved into one `validate_plugin_order`
+  both doors call (same arguments, same joined message), so the two cannot drift.
+  **Not covered:** the preview still does not fire `sale.before_complete` — that
+  is an EVENT, not a refusal, and firing it from a read-only door would run the
+  plugin's side effects twice per sale.
+
 ## 2026-12-24 — the preview did not know a plugin was discounting
 
 - **`PREVIEW-SKIPS-PLUGIN-DISCOUNT-01` — FIXED.** `complete_sale_scoped`
@@ -12989,6 +13006,20 @@ are registered OPEN with their lines.
   `'get_sync_plan_scoped': () => ({ ok: true, plan: 'free', status: 'ok' })` in
   `ui/src/dev-mock/handlers/system.ts`; **pin:** `OFFLINE_REMOTE_SCOPED` it.each in
   `ui/src/__tests__/dev-mock-scoped-aliases.test.ts` (48/48 pass).
+
+## 2026-12-24 — the status-bar gateway pill could never light in the browser mock
+
+- **`DEV-MOCK-GATEWAY-STATUS-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 11; fixed in
+  `26e611352`). `useGatewayStatus` polls `gateway_status` every 60 s and does
+  `list.find(g => g.name.toLowerCase().includes('stripe'))` to light the StatusBar pill; the
+  dev-mock had no handler for `gateway_status`, so the mock logged "Unhandled command" and
+  resolved `null`, `find` threw inside the hook's catch, the previous reading was kept, and the
+  pill could never light in the browser even with a key configured. **Fixed:** the mock now
+  answers `gateway_status` in the Rust door's shape (bridge `settings.rs`: one entry per gateway,
+  booleans only, credentials never cross the wire) — Stripe, Square and QRIS (Midtrans), every
+  gateway `configured: false, online: false` because a browser mock holds no keys. **Test:**
+  `ui/src/__tests__/dev-mock-scoped-aliases.test.ts` (`GATEWAY_STATUS_CMDS` it.each: no
+  unhandled-command warn, Stripe entry shape, gateway-name order). Re-ran the file: 49/49.
 
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 
