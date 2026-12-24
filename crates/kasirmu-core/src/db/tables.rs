@@ -442,10 +442,15 @@ impl Store<'_> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let mut applied = 0usize;
         for table in tables {
-            let snapshot_updated = if table.updated_at.trim().is_empty() {
-                now.clone()
-            } else {
+            // An UNSTAMPED snapshot is only good for creating a row it finds absent. Letting
+            // it carry "now" into the comparison below made it beat every local edit in
+            // existence, which is the opposite of what this guard promises -- measured
+            // 2026-12-24: an empty `updated_at` overwrote a freshly created local row.
+            let stamped = !table.updated_at.trim().is_empty();
+            let snapshot_updated = if stamped {
                 table.updated_at.clone()
+            } else {
+                now.clone()
             };
             let active_int: i64 = i64::from(table.active);
             match read_table(conn, &table.id)? {
@@ -474,7 +479,7 @@ impl Store<'_> {
                     applied += 1;
                 }
                 Some(local) => {
-                    if snapshot_updated <= local.updated_at {
+                    if !stamped || snapshot_updated <= local.updated_at {
                         continue;
                     }
                     conn.execute(

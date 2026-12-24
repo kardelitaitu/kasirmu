@@ -759,8 +759,45 @@ fn apply_discovered_tables_creates_unknown_and_only_applies_newer_snapshots() {
     assert_eq!(s.get_table("t1").unwrap().unwrap().status, "occupied");
 }
 
+/// An UNSTAMPED snapshot may create a table it has never seen, but it must never
+/// overwrite an existing row: it has no value the freshness guard can compare, and
+/// treating it as "now" would let an older peer roll the local floor plan back.
+///
+/// Measured 2026-12-24 (RED before the guard): the local row's name came back
+/// `"Unstamped wins"` with `updated_at = now`, i.e. the peer's guess overwrote a row
+/// this terminal had written seconds earlier.
+#[test]
+fn an_unstamped_snapshot_creates_but_never_overwrites() {
+    let conn = fresh();
+    let s = store(&conn);
+    let _ = s.create_table(&dummy_table("t1")).unwrap();
+    // Age the local row by a minute: otherwise "now" can tie it in the same millisecond
+    // and the test would pass without the guard (measured as a vacuous run 2026-12-24).
+    conn.execute(
+        "UPDATE tables SET updated_at = ?1 WHERE id = 't1'",
+        rusqlite::params![stamp(-60)],
+    )
+    .unwrap();
+    let local = s.get_table("t1").unwrap().unwrap();
+    let mut unstamped = dummy_table("t1");
+    unstamped.name = "Unstamped wins".into();
+    unstamped.updated_at = String::new();
+    let mut fresh_peer = dummy_table("t9");
+    fresh_peer.updated_at = String::new();
+    let applied = s.apply_discovered_tables(&[unstamped, fresh_peer]).unwrap();
+    assert_eq!(applied, 1, "only the unknown table may be created");
+    let after = s.get_table("t1").unwrap().unwrap();
+    assert_eq!(
+        after.name, local.name,
+        "an unstamped snapshot must not overwrite a local row"
+    );
+    assert_eq!(after.updated_at, local.updated_at);
+    assert_eq!(s.get_table("t9").unwrap().unwrap().name, "Table t9");
+}
+
 /// A snapshot with an empty `updated_at` is treated as "now", so it cannot
-/// beat a stamped local row, and a malformed row rejects the whole batch.
+/// A malformed row rejects the whole batch, and the good rows it carried are not
+/// applied until the batch is valid again.
 #[test]
 fn apply_discovered_tables_rejects_an_invalid_row_without_partial_apply() {
     let conn = fresh();
