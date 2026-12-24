@@ -308,6 +308,44 @@ fn run_get_product_track_serial_batch(
 
 // ── Delete product ──────────────────────────────────────────────────
 
+/// The write half of `adjust_stock_scoped`: one transaction, the canonical
+/// location-aware adjustment writer, and the reason + actor attached to the
+/// movement row.
+///
+/// Extracted so a test can prove the attribution actually lands in
+/// `stock_movements` — the deployed tablet door used the deprecated
+/// `store.adjust_stock`, which stored `reason = NULL` with no terminal or user
+/// (`MOBILE-ADJUST-STOCK-SKIPS-PERMISSION-01`).
+fn apply_stock_adjustment(
+    store: &kasirmu_core::db::Store<'_>,
+    db: &rusqlite::Connection,
+    sku: &str,
+    delta: i64,
+    reason: &str,
+    terminal: &kasirmu_core::terminal::TerminalId,
+    user: &kasirmu_core::user::UserId,
+) -> Result<i64, AppError> {
+    let tx = db
+        .unchecked_transaction()
+        .map_err(|e| AppError::Internal(format!("starting tx: {e}")))?;
+    let loc = kasirmu_core::inventory::LocationId::from(
+        kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+    );
+    let qty = store.adjust_stock_at_location_with_reason(
+        &tx,
+        sku,
+        delta,
+        &loc,
+        Some(reason),
+        None,
+        Some(terminal),
+        Some(user),
+    )?;
+    tx.commit()
+        .map_err(|e| AppError::Internal(format!("committing adjustment: {e}")))?;
+    Ok(qty)
+}
+
 /// Session-scoped variant of `adjust_stock`.
 #[command]
 pub async fn adjust_stock_scoped(
@@ -321,6 +359,16 @@ pub async fn adjust_stock_scoped(
         return Err(AppError::Invalid("delta must be non-zero".into()));
     }
 
+    // MOBILE-ADJUST-STOCK-SKIPS-PERMISSION-01: this door had NO permission check
+    // and wrote through the deprecated `store.adjust_stock`, which discards the
+    // reason/actor/location the caller validated and stores
+    // `stock_movements.reason = NULL` with no attribution. The desktop bridge
+    // requires `inventory:adjust` and writes the location-aware, reason-carrying
+    // movement; this fork never received that fix, so any authenticated tablet
+    // session (a waiter, a kiosk role) could move stock with no ledger trail.
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::INVENTORY_ADJUST).await?;
+
     // Get terminal_id before acquiring the DB lock (await must not be
     // inside a block that holds a std::sync::MutexGuard, which is !Send).
     let tid = state.terminal_id.lock().await.clone();
@@ -328,13 +376,20 @@ pub async fn adjust_stock_scoped(
     // Scope the DB borrow so Store (which is !Send) is dropped before
     // the next .await point when we lock the kernel for event publishing.
     let new_qty = {
-        let (_session, conn_arc) = state.resolve_scope(&session_token)?;
+        let conn_arc = state.resolve_store(&session_token)?;
         let db_guard = conn_arc
             .lock()
             .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
         let store = kasirmu_core::db::Store::new(&db_guard).with_terminal_id(tid);
-        #[allow(deprecated)]
-        store.adjust_stock(&args.sku, args.delta)?
+        apply_stock_adjustment(
+            &store,
+            &db_guard,
+            &args.sku,
+            args.delta,
+            &args.reason,
+            &kasirmu_core::terminal::TerminalId::from(session.terminal_id.as_str()),
+            &kasirmu_core::user::UserId::from(session.user_id.clone()),
+        )?
     };
 
     // Publish the StockAdjusted domain event so that subscribers

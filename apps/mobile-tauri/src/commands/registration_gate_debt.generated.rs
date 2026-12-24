@@ -174,10 +174,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     (
-        "products::adjust_stock_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
         "products::get_product_track_serial_batch_scoped",
         "resolves_session_names_no_permission",
     ),
