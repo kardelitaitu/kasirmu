@@ -6,7 +6,7 @@
 
 import { useMemo } from 'react';
 import { useLocalization } from '@fluent/react';
-import { periodDelta, type AnalyticsQuery, type PaymentMethodRow } from '../analytics-data';
+import { periodDeltaByCurrency, type AnalyticsQuery, type PaymentMethodRow } from '../analytics-data';
 import { exportPaymentsCsv } from '../utils/analyticsCardCsv';
 import { PaymentMixChart, type PaymentSeg } from '../charts/PaymentMixChart';
 import { PALETTE } from '../charts/chartTheme';
@@ -60,22 +60,20 @@ export function PaymentsCard({ q, title, expanded, compare }: { q: AnalyticsQuer
   // REP-06, the baseline side: the currency guard used to look only at the
   // CURRENT period's groups, so a single-currency current window compared
   // against a rupiah-plus-dollar baseline divided dollar minor units by a sum
-  // of two denominations and drew a % true in no currency. Take the delta only
-  // when the baseline is one currency too — and the same one — which is what
-  // `StaffCard.singleCurrencyTotal` already does for both periods.
-  const prevGroups = useMemo(() => (prevRows ? groupRowsByCurrency(prevRows) : []), [prevRows]);
-  const prevPrimary = prevGroups.length === 1 ? prevGroups[0]! : null;
-  // `groupRowsByCurrency` yields {currency, rows}; the card's own `groups` carry
-  // the per-currency total, the baseline has to sum its one group here.
-  const prevTotal = prevPrimary
-    ? prevPrimary.rows.reduce((sum, r) => sum + r.total_minor, 0)
-    : null;
+  // of two denominations. The rule now lives in `periodDeltaByCurrency`, which
+  // demands one currency on BOTH sides (round 224 consolidated three copies).
+  const prevTotal = prevRows ? prevRows.reduce((sum, r) => sum + r.total_minor, 0) : null;
   const topPct = primary && primary.pcts.length ? Math.max(...primary.pcts) : 0;
   const topSeg = primary?.segs[primary.pcts.indexOf(topPct)];
   // A period-over-period percentage between denominations is not a number.
   const delta =
-    compare && !multiCurrency && primary && prevPrimary && prevPrimary.currency === primary.currency
-      ? periodDelta(primary.total, prevTotal ?? 0)
+    compare && !multiCurrency && primary && prevRows && prevTotal !== null
+      ? periodDeltaByCurrency(
+          rows?.filter((r) => r.currency === primary.currency) ?? [],
+          prevRows,
+          primary.total,
+          prevTotal,
+        )
       : null;
   if (error) return <CardError error={error} />;
   if (!rows) return <CardLoading />;

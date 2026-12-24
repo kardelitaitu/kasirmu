@@ -16,6 +16,12 @@
 
 ---
 
+## `ANALYTICS-DELTA-GUARD-CONSOLIDATED-01` — closed round 226 (2026-12-24, refactor, no defect)
+- Rounds 223–224 fixed the same currency guard THREE times in three cards, each a hand-rolled copy: one operand's currency set checked, the other summed blindly. `PaymentsCard` and `RevenueCard` each derived "is this mixed?" from the current window only; `TopItemsCard` had no guard at all. Three copies of a rule is three chances to drift, and the class had already drifted twice.
+- The rule now lives once, in `periodDeltaByCurrency(current, previous, currentTotal, previousTotal)` (`ui/src/features/analytics/analytics-data.ts:363`): both operands must carry exactly one currency and it must be the same one, else `null`. A missing code counts as one code (`''`), so the pre-REP-06 workspace aggregates still compare with each other and still refuse to compare against a named currency.
+- `PaymentsCard`, `RevenueCard` and `TopItemsCard` were rewired to it; behaviour is unchanged for every case the round-223/224 tests pin, which is why those tests passed untouched.
+- Six unit tests added in `ui/src/__tests__/analytics-data.test.ts`: mixed current, mixed baseline, single-but-different, same-currency, legacy-no-currency, legacy-vs-named. Full UI suite green: **870 files / 13777 passed / 3 skipped / 1 todo**.
+
 ## `CITE-ROUND-225-TWO-STALE-LINE-CITATIONS` — CLOSED round 225 (2026-12-24)
 - The suite was **red on committed HEAD**, not from this lane's edits: `featureCommentPaths.test.ts` reported two cross-file citations pointing at a blank/irrelevant line after the cited files were restructured.
   - `ui/src/features/retail/RetailPosScreen.tsx:2039` cited `PosScreen.tsx:1279` (the F9 crash-boundary twin) — that line now reads `);`. The real twin is the payment boundary at `ui/src/features/sales/PosScreen.tsx:2588`, with the reasoning at `:2581-2586`. Repointed.

@@ -339,6 +339,45 @@ export function periodDelta(current: number, previous: number): number | null {
 }
 
 /**
+ * `periodDelta` for MONEY totals, refusing to compare across denominations.
+ *
+ * `REP-06` made rows per (x, currency); every card that then summed them and
+ * took a period-over-period percentage had to remember the same guard, and four
+ * of them got it wrong in the same way — one operand's currencies checked, the
+ * other summed blindly (`PaymentsCard` round 223, `RevenueCard` and
+ * `TopItemsCard` round 224). A percentage of a sum that mixes currencies is not
+ * a number, and the plural guards were copies that could drift.
+ *
+ * So the rule lives here once: both operands must carry exactly one currency,
+ * and it must be the same one. Rows with no currency (legacy workspace
+ * aggregates) count as one code, the empty string, so two such totals still
+ * compare — that is the pre-REP-06 behaviour and it stays.
+ *
+ * @param current rows/points summing to `currentTotal` (each carries its code)
+ * @param previous rows/points summing to `previousTotal`
+ * @param currentTotal minor units of the current window
+ * @param previousTotal minor units of the baseline window
+ * @returns the one-decimal percentage, or `null` when the comparison is not a
+ *          number (mixed currencies, or no baseline — see `periodDelta`)
+ */
+export function periodDeltaByCurrency(
+  current: ReadonlyArray<{ currency?: string | null }>,
+  previous: ReadonlyArray<{ currency?: string | null }>,
+  currentTotal: number,
+  previousTotal: number,
+): number | null {
+  const codesOf = (list: ReadonlyArray<{ currency?: string | null }>): Set<string> =>
+    new Set(list.map((row) => row.currency ?? ''));
+  const currentCodes = codesOf(current);
+  const previousCodes = codesOf(previous);
+  if (currentCodes.size !== 1 || previousCodes.size !== 1) return null;
+  const [currentCode] = [...currentCodes];
+  const [previousCode] = [...previousCodes];
+  if (currentCode !== previousCode) return null;
+  return periodDelta(currentTotal, previousTotal);
+}
+
+/**
  * Map the previous period's per-hour `pct` onto the current period's hour
  * set for the compare overlay. The backend returns only hours with orders,
  * so the two periods can have different active hours — alignment must be

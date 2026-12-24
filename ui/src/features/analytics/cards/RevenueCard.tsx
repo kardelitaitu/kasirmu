@@ -5,7 +5,7 @@
 //! the peak/low insights.
 
 import { useLocalization } from '@fluent/react';
-import { periodDelta, seriesDelta, type AnalyticsQuery, type Bucket } from '../analytics-data';
+import { periodDeltaByCurrency, seriesDelta, type AnalyticsQuery, type Bucket } from '../analytics-data';
 import { exportTrendCsv } from '../utils/analyticsCardCsv';
 import { RevenueTrendChart } from '../charts/RevenueTrendChart';
 import { NO_BUCKETS } from './shared/constants';
@@ -51,14 +51,9 @@ export function RevenueCard({ q, title, expanded, compare }: { q: AnalyticsQuery
   // `multiCurrency` looks only at the CURRENT buckets, so a USD-only window
   // compared against a baseline holding a second denomination summed every
   // previous bucket into `prevTotal` and drew a % true in no currency. The
-  // delta needs the baseline in one currency, and the same one.
-  const prevCurrencies = new Set(prevData.map((b) => b.currency ?? ''));
-  const prevOnlyCurrency = prevCurrencies.size === 1 ? [...prevCurrencies][0] : null;
-  const currentCurrency = totalsByCurrency.length === 1 ? totalsByCurrency[0]!.currency : null;
-  const prevTotal =
-    prevOnlyCurrency !== null && prevOnlyCurrency === currentCurrency
-      ? prevData.reduce((s, b) => s + b.value, 0)
-      : null;
+  // rule lives in `periodDeltaByCurrency` (round 224 consolidated the three
+  // copies): one currency on BOTH sides, and the same one.
+  const prevTotal = prevData.reduce((s, b) => s + b.value, 0);
   const peak = primary.length ? primary.reduce((a, b) => (b.value > a.value ? b : a)) : null;
   const low = primary.length ? primary.reduce((a, b) => (b.value < a.value ? b : a)) : null;
   // Compare mode replaces the in-period trend with the true period-over-
@@ -67,9 +62,7 @@ export function RevenueCard({ q, title, expanded, compare }: { q: AnalyticsQuery
   const delta = multiCurrency
     ? null
     : compare
-      ? prevTotal === null
-        ? null
-        : periodDelta(primaryTotal, prevTotal)
+      ? periodDeltaByCurrency(primary, prevData, primaryTotal, prevTotal)
       : data
         ? seriesDelta(primary)
         : null;
