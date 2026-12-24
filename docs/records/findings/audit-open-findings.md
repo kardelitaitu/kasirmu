@@ -336,11 +336,13 @@ reports. Pins `an_over_long_lease_ttl_is_clamped_and_still_expires` and
 
 ### `LAN-PEER-NOT-AUTHENTICATED-01` — OPEN
 
-Any line starting with `kds.` / `table.` / `crdt.` is dispatched verbatim
-(`crates/kasirmu-lan/src/peer.rs:501-505`) and re-broadcast
-(`apps/desktop-tauri/src/setup_lan.rs:157`); nothing checks WHO sent it, and
+Any line carrying one of the uplink namespaces — `kds_sync` / `table_sync` / `crdt_sync`
+event tags — is dispatched verbatim: `is_uplink_line` (`crates/kasirmu-lan/src/peer.rs:138-142`)
+is the sole gate on the two dispatch points `:353-355` and `:431-433`, and neither looks at the
+sender. The desktop re-broadcasts the raw line to every other peer
+(`apps/desktop-tauri/src/setup_lan.rs:157-162`). Nothing checks WHO sent it, and
 `terminal_id` is self-declared, so a peer can release another terminal's lease
-(`table_sync.rs:159-161`) or drive KDS line state. On the default loopback bind `psk` is
+(`table_sync.rs:182`) or drive KDS line state. On the default loopback bind `psk` is
 `None` and `peer.rs:247-249` accepts any local connection as `PeerTx::Plain`.
 
 ### `LAN-DELTA-APPLIED-TO-EVERY-STORE-01` — FIXED on both lanes (desktop `ec928a409`; mobile round 215)
