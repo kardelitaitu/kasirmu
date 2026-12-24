@@ -8930,3 +8930,20 @@ one Red covers the class.
 The custom-report export paginator (`export/mod.rs:764`) appends `LIMIT/OFFSET`
 with no `ORDER BY` at all. That one needs a per-report sort key and is registered
 OPEN rather than guessed at.
+
+## 2026-12-24 — an unknown column was dropped, not refused
+
+`build_custom_report` filtered the requested columns through the dataset
+whitelist with `filter_map`, so any name the dataset did not have disappeared
+from the response. `["id", "currency"]` on `sales` returned `Ok` with
+`columns: ["id"]` — the report claims success and quietly lacks a column the
+caller asked for. The old test `custom_report_invalid_columns_filtered`
+asserted that narrowed result, which is exactly why it survived: the defect had
+a green test standing behind it, and the test's own comment called the drop
+"silent" as if that were the specification.
+
+The door now refuses an unknown name with a `Validation` on `columns` that lists
+both what was rejected and what the dataset supports, dedupes a repeated column,
+and still answers the legitimate empty request with an empty response. The
+bug-pinning test is rewritten in place and its doc comment records what it used
+to assert.
