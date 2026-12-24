@@ -13902,3 +13902,14 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** `pointsTenderPolicy` 5; `PaymentModalSaleFlow` 81 (3 new render cases, all red first against the HEAD blob — the card case really reached `edc_sale` for 650); payment suites 113; token/compliance sweep 577; tsc and eslint clean; `verify-scoped-reads` clean for desktop; bundle parity 0 missing; copy budget 48/48.
 
 **Remaining risks / follow-ups:** A points sale paid in CASH still records the full total (drawer shorts by the discount), and a gift-card tender still does too — only the routes that cannot complete are blocked. The gateway redemption-warning case was retired (the journey is unreachable now) and its warning remains in code as defence. The `points` argument carries a money amount and is only right while `POINTS_TO_MINOR_RATIO` is 1. Any real repair needs the owner: the strongest is debiting points and inserting the tender row inside the sale transaction.
+## 2026-12-25 — TDD coverage slice: CRDT re-merge legacy and nested envelopes
+
+**Problem:** platform-sync measured 61.9% crate-only line coverage (cargo llvm-cov -p platform-sync); in conflict.rs the uncovered lines were exactly the two re-merge defences — legacy `local_extra`/`remote_extra` keys and a nested-envelope side — so a regression dropping those deltas would have shipped silently.
+
+**Solution:** Two tests in conflict_tests.rs pin that a re-merge keeps all five deltas across local/remote/legacy-extra keys, and that a nested envelope side flattens to leaf deltas one level deep. Each was mutation-proven red (legacy loop emptied; nested check disabled) and green after restore, per the TDD skill's coverage rule.
+
+**Commits:** `test(sync): pin CRDT re-merge legacy and nested envelope deltas`.
+
+**Test counts:** test-tdd.sh -p platform/sync --test crdt_remerge: 2 passed; both mutations failed as required.
+
+**Remaining risks / follow-ups:** queue.rs (44.2%), queue/appliers.rs (55.1%), pg_transport.rs (34.8%, needs Postgres) and image_push.rs (48.9%, async loop) remain the large uncovered surfaces; modules-inventory measured 93.6% the same night after refusal-path tests (460beccab).
