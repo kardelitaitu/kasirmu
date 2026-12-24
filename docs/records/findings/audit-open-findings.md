@@ -14959,3 +14959,37 @@ file carried both markers, so the walker would have failed on it.
 render device-local times — the same cosmetic class already carried for `AuditLogScreen.tsx:305,352`.
 Other exporters that pass raw backend CSV (AuditLogScreen) inherit whatever escaping the backend does;
 that is a Rust-side check, not a UI one.
+## CART-DISCOUNT-ROW-DOES-NOT-RECONCILE-01 — the cart's discount row is off by one from its own total (FIXED 2026-12-24 round 59, UI lane)
+
+**Defect.** `ui/src/features/sales/usePosState.ts` derived the two figures the cart footer
+prints from two independent roundings of one percentage:
+`discounted = Math.floor(subtotal * (100 - pct) / 100)` (:288-297) and
+`discountAmount = Math.floor(subtotal * pct / 100)` (:313-319). Two floors do not add
+back up whenever either division leaves a remainder, so the three rows a cashier reads
+together — Subtotal, `-Discount`, Total — disagree by one minor unit on most percents.
+Measured at a 1005 subtotal (3 x 335) and 33%: the footer printed `-Rp 331` beside a
+Total of `Rp 673`, and 1005 - 331 is 674 (`expected 674 to be 673`). Swept over a 1001
+subtotal and every whole percent 1-99, the rows failed to reconcile on 97 of 99.
+`foundation` derives the recorded figure correctly — `Cart::discount_amount`
+(foundation/src/cart.rs:412-443) returns `subtotal - total_after_discount` — so the
+screen, not the ledger, was the odd one out: the cart's `-Discount` line was neither the
+amount subtotal-total implies nor the amount a receipt applying `Percentage::apply_to`
+to the subtotal would print.
+
+**Fix.** `discountAmount` is now the subtraction the footer shows:
+`subtotal.minor_units - discounted.minor_units` (usePosState.ts:312-330), with the
+comment naming the class and the `foundation` precedent. One hook feeds both surfaces
+(`ui/src/features/sales/components/CartFooterTotals.tsx:144`,
+`ui/src/features/retail/RetailCartPanel.tsx:352`), so the retail cart inherits the fix.
+
+**Tests.** `ui/src/__tests__/usePosState.test.ts` gained `describe('discount row
+reconciles with the discounted total')`: the exact 1005/33% case, plus a sweep over every
+whole percent 1-99 at a 1001 subtotal asserting `subtotal - discountAmount === total`.
+Red: `expected 674 to be 673`, and the sweep listed 97 unreconciled rows. Green: 42/42 in
+the hook suite; 213 across CartPanel / PosScreenCoreFlow / RetailPosScreenInteractions /
+RetailCartPanel / CartFooterTotals; `npm run typecheck` clean; eslint clean;
+`scripts/verify/verify-scoped-reads.py` clean for desktop.
+
+**Follow-ups.** `discountAmount` is display-only — nothing persists it (`Sale` carries
+`discount_percent`, not an amount) — so no stored figure was ever wrong. Any surface that
+starts SENDING it must send this subtraction, not `floor(s * p / 100)`.

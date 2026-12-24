@@ -10991,3 +10991,43 @@ its CSV is built in Rust.
 
 **Remaining risks / follow-ups:** the export filename is still stamped from the UTC day; backend-built CSVs
 (AuditLogScreen) inherit the Rust side's escaping and are outside this walker's reach.
+## 2026-12-24 — job: the cart's discount row could not add up
+
+**Problem:** round 9 hunted the cart money paths. Most candidates were already hardened
+and were refuted with the code in hand: `ui/src/features/sales/hooks/usePosShifts.ts:245-294`
+(close/open both parse with `parseBalanceInput` + currency, disable on unparsable, seq-guard
+the load), `ui/src/features/sales/EodReportScreen.tsx:532-564` (own close-shift with
+validation + `closeShiftPendingRef`), `ui/src/features/settings/EmailReportSettings.tsx`
+(seq- and ref-guarded, `isTabletShell()` else-arms), and
+`ui/src/features/sales/payment/LoyaltyTenderPanel.tsx` (own header documents that it owns no
+money math; the discount is clamped in PaymentModal). The POS cart itself was the gap: its
+footer derives `discounted` and `discountAmount` by two different floors of the same
+percentage, so at 33% off a 1005 subtotal it printed `-Rp 331` under a Total of `Rp 673`
+while 1005 - 331 is 674. `foundation/src/cart.rs:412-443` already derives the recorded
+discount as `subtotal - total_after_discount`, so the screen was the only surface with the
+wrong arithmetic.
+
+**Solution:** `discountAmount` in `ui/src/features/sales/usePosState.ts` is now
+`subtotal.minor_units - discounted.minor_units` — the subtraction the footer prints — with
+the class and the `foundation` precedent recorded in the comment. Both cart surfaces
+(`CartFooterTotals.tsx:144`, `RetailCartPanel.tsx:352`) consume the hook, so retail follows.
+Two tests pin it: the 1005/33% case and a sweep over every whole percent 1-99 at a 1001
+subtotal asserting the three rows reconcile.
+
+**Commits:** `fix(sales): make the cart discount row equal the subtraction it prints`
+(usePosState.ts + usePosState.test.ts); `docs(findings): record the cart discount row that
+could not add up` (register + this journal). Nothing pushed.
+
+**Test counts:** `src/__tests__/usePosState.test.ts` 42 passed; 213 passed across CartPanel,
+PosScreenCoreFlow, RetailPosScreenInteractions, RetailCartPanel and CartFooterTotals;
+`npm run typecheck` clean; eslint clean on both changed files;
+`python3.12 scripts/verify/verify-scoped-reads.py` -> clean for desktop (694 files, 19
+guard-window call sites).
+
+**Remaining risks / follow-ups:** `discountAmount` is display-only, so no persisted figure
+was wrong; a future sender must send the subtraction. Still carried from earlier rounds:
+UTC-day export filenames (`SalesHistoryScreen`, `AuditLogScreen.tsx:305,352`), the tablet
+debt panel's redundant button, the paren-only CSS walker, the purchasing money-display
+family (PurchaseOrdersScreen / PurchaseOrderForm / VendorBillsScreen each format money
+themselves), `PO-RECEIVE-PAYABLE-UNATOMIC-01`, and the ReceivePoModal on-account path on
+tablet.
