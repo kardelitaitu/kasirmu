@@ -674,3 +674,29 @@ fn a_peer_without_a_hello_adopts_the_discover_as_is() {
         vec!["grill".to_string()]
     );
 }
+
+#[test]
+fn a_station_scoped_peer_matches_its_own_device_id() {
+    // The producer's `stations` are DEVICE ids (`resolve_kds_targets` inserts
+    // `device.id`), while the peer's subscription lists topology station ids. A
+    // station-scoped tablet that identified itself used to match neither and was
+    // skipped for every ticket — this pins the intersection.
+    let subscription = PeerSubscription {
+        device_id: Some("kds-grill".to_string()),
+        station_ids: vec!["grill".to_string()],
+    };
+    let line =
+        r#"{"type":"kds.order_placed","stations":["kds-grill","kds-bar"],"kds_order_id":"o1"}"#;
+    assert!(
+        should_deliver(Some(&subscription), line),
+        "the peer's own device id is a targeted station"
+    );
+    let other = r#"{"type":"kds.order_placed","stations":["kds-bar"],"kds_order_id":"o2"}"#;
+    assert!(
+        !should_deliver(Some(&subscription), other),
+        "another device's ticket must not reach this peer"
+    );
+    // A station-id payload still matches by station.
+    let by_station = r#"{"type":"kds.order_placed","stations":["grill"],"kds_order_id":"o3"}"#;
+    assert!(should_deliver(Some(&subscription), by_station));
+}

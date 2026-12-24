@@ -385,9 +385,18 @@ pub fn should_deliver(subscription: Option<&PeerSubscription>, line: &str) -> bo
     match event_station_scope(line) {
         None => true,
         Some(stations) if stations.is_empty() => true,
-        Some(stations) => stations
-            .iter()
-            .any(|station| sub.station_ids.iter().any(|mine| mine == station)),
+        Some(stations) => stations.iter().any(|target| {
+            // The producer fills `stations` with `resolve_kds_targets` output, which
+            // is DEVICE ids (`kasirmu-core/src/kds.rs` inserts `device.id`), while
+            // `PeerSubscription.station_ids` are topology station ids. A
+            // station-scoped peer therefore never matched and received nothing
+            // (`LAN-KDS-STATION-FILTER-NEVER-MATCHES-01`). Match the device id too,
+            // so a station-scoped peer that identified itself matches its own
+            // device, and a station-id payload (if a producer ever sends one) still
+            // matches by station.
+            sub.station_ids.iter().any(|mine| mine == target)
+                || sub.device_id.as_deref() == Some(target.as_str())
+        }),
     }
 }
 
