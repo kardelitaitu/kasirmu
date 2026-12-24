@@ -16920,7 +16920,7 @@ expected path, which is why it only surfaced in the pristine worktree during rou
 **Fix.** `cargoEnv.CARGO_TARGET_DIR = join(HARNESS_DIR, "target")` in the build environment, so the
 binary is where `EXE` already points regardless of the host config. `node scripts/checks/check-updater-compat.mjs`
 → ALL CHECKS PASSED. Commit `fix(checks): pin the updater harness target dir to the path it reads`
-(`04d1cbc1f`).
+(`a9e582ad5`).
 
 ## GATE-PLUGIN-GUIDE-PHANTOM-SUBCOMMAND-01 — a README sentence read as a command (FIXED 2026-12-24 round 243)
 
@@ -16930,4 +16930,4 @@ binary is where `EXE` already points regardless of the host config. `node script
 pattern cannot tell prose from an invocation, so the doc line is what must change.
 
 **Fix.** "131 kasir tables" → "131 kasir.mu tables"; parity 0 drift. Commit
-`docs(cli): disambiguate two words that read as a phantom subcommand` (`f3b6f6c56`).
+`docs(cli): disambiguate two words that read as a phantom subcommand` (`68c8acb84`).
