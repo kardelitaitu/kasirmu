@@ -9138,3 +9138,16 @@ printed `kasir 0.0.43` on `--version`. Both the CLI and the GUI bridge passed
 that literal to `export_kasirpkg`; both now pass `env!("CARGO_PKG_VERSION")`.
 Same species as the earlier round's stale default: a constant that was right
 once and nobody moves.
+
+## 2026-12-24 — a preview that promised what the import would refuse
+
+`import_preview` decoded the package and reported counts; `import_data` ran the
+product and staff batch gates plus a per-row money check. So a package with a
+negative cost, an over-quota catalog or an undecodable row previewed as a clean
+"1 products, 0 issues" and was refused on import with no indication which row
+was the problem.
+
+Both doors now call one `preflight_import_package`: the two batch gates, then a
+per-row decode and money check in the import's own 1-based numbering. The Red
+builds a real package through `export_kasirpkg` with `cost_minor = -100` — the
+preview used to return a count for it.

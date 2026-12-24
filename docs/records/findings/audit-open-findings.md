@@ -12630,6 +12630,24 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
+## 2026-12-24 — a preview that promised what the import would refuse
+
+- **`IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01` — FIXED.** `import_data` ran
+  `gate_import_product_batch` (`crates/kasirmu-bridge/src/data.rs:619`),
+  `gate_import_user_batch` (`:626`) and a per-row
+  `check_imported_product_money` (`:740`, guard at `:582-597`);
+  `import_preview` (`:521-547`) ran **none** of them. A package carrying a
+  negative cost, an over-quota catalog or an undecodable row previewed as a
+  clean "1 products, 0 issues" and was then refused on import, with no way to
+  tell which row caused it.
+  **Reproduced:** `import_preview_refuses_a_package_the_import_would_refuse`
+  builds a real `.kasirpkg` through `export_kasirpkg` with `cost_minor = -100`
+  and gets `ImportPreviewResult { product_count: 1, .. }` pre-fix; post-fix the
+  preview answers the import's own `negative cost` refusal.
+  **Shape of the fix:** both doors call one `preflight_import_package`
+  (product batch gate, staff batch gate, then per-row decode + money check in
+  the import's own row numbering), so the preview cannot drift from the import
+  again.
 ## 2026-12-24 — a gate on the create door is not a gate on the type
 
 - **`INVENTORY-LOCATION-TYPE-SWITCH-BYPASSES-QUOTA-01` — FIXED.**
@@ -12679,7 +12697,8 @@ are registered OPEN with their lines.
   every row for an empty list, leaving a priced bundle with no components.
 - **`INVENTORY-LOCATION-TYPE-SWITCH-BYPASSES-QUOTA-01`** — registered OPEN in this round's audit and repaired in the same round; the FIXED entry (evidence, reproduction and the promotion-only scope) is at the top of this file.
 
-- **Registered OPEN — `IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01`:** `import_data`
+- **`IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01`** — registered OPEN in this round's audit and repaired in the same round; the FIXED entry is at the top of this file.
+- (original registration, kept for the audit trail) **`IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01`:** `import_data`
   runs `gate_import_product_batch` (`bridge/src/data.rs:619`),
   `gate_import_user_batch` (`:626`) and per-row
   `check_imported_product_money` (`:740`); `import_preview` (`:521-547`)

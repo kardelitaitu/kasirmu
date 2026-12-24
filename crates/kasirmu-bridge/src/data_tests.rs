@@ -3344,3 +3344,107 @@ fn an_import_refuses_a_negative_price_or_cost() {
         "the refusal must name the cost, got: {cost}"
     );
 }
+
+#[tokio::test]
+async fn import_preview_refuses_a_package_the_import_would_refuse() {
+    // IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01: `import_data` runs
+    // `gate_import_product_batch`, `gate_import_user_batch` and the per-row
+    // `check_imported_product_money`; `import_preview` ran none of them. A
+    // package the import refuses therefore previewed as a clean import — the
+    // operator is told "3 products, 0 issues" and then hits a refusal with no
+    // way to tell which row it was.
+    use crate::testing::TestBridge;
+    use kasirmu_core::kasirpkg::{KasirpkgPayload, export_kasirpkg};
+    use kasirmu_core::session::SessionContext;
+    use kasirmu_test_support::ScratchDir;
+
+    let identity = crate::testing::temp_conn();
+    Store::new(&identity).seed_default_roles().unwrap();
+    identity
+        .execute_batch(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('u-1', 'rina', 'h', 'Rina', 'role-owner', 1, '2026-01-01', '2026-01-01');",
+        )
+        .expect("seeding the identity user");
+    let bridge = TestBridge::new().with_conn(identity);
+    bridge.sessions().write().unwrap().insert(
+        "tok".into(),
+        SessionContext::new(
+            "u-1".into(),
+            "role-owner".into(),
+            "term-1".into(),
+            "default".into(),
+            "inst-1".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+
+    // A product row exactly as the export writes it, with one field poisoned.
+    let mut product = {
+        let conn = bridge.db_manager().open_store("default").unwrap();
+        let conn = conn.lock().unwrap();
+        let store = Store::new(&conn);
+        let existing = match store
+            .list_products()
+            .expect("listing the catalog")
+            .into_iter()
+            .next()
+        {
+            Some(row) => row,
+            None => {
+                conn.execute(
+                    "INSERT INTO products (id, sku, name, price_minor, currency, cost_minor, created_at, updated_at)
+                     VALUES ('p-preview', 'SKU-PREVIEW', 'Preview Product', 500, 'USD', 200, '2026-01-01', '2026-01-01')",
+                    [],
+                )
+                .expect("seeding a product row");
+                store
+                    .list_products()
+                    .expect("listing the seeded catalog")
+                    .into_iter()
+                    .next()
+                    .expect("the row just inserted must be listed")
+            }
+        };
+        serde_json::to_value(&existing).expect("serialising a product")
+    };
+    product["cost_minor"] = serde_json::json!(-100);
+
+    let payload = KasirpkgPayload {
+        products: vec![product],
+        categories: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bytes = export_kasirpkg(
+        "pw12345678",
+        "Preview Store",
+        "0.0.43",
+        vec!["products".into()],
+        std::collections::HashMap::new(),
+        &payload,
+    )
+    .expect("writing a package");
+    let dir = ScratchDir::new("kasirmu-bridge-preview-gates");
+    let path = dir.path().join("poisoned.kasirpkg");
+    std::fs::write(&path, &bytes).expect("writing the package file");
+
+    let err = import_preview(
+        &bridge.ctx(),
+        "tok",
+        ImportPreviewArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw12345678".into(),
+        },
+    )
+    .await
+    .expect_err("a package with a negative cost must not preview as clean");
+    assert!(
+        err.to_string().contains("negative cost"),
+        "the preview must name the refusal the import would hit, got: {err}"
+    );
+}

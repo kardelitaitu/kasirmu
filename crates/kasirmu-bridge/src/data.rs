@@ -29,7 +29,7 @@ use kasirmu_core::db::{Store, validate_candidate};
 // import here would be unused in the lib build.
 #[cfg(test)]
 use kasirmu_core::db::BACKUP_GENERATIONS;
-use kasirmu_core::kasirpkg::{export_kasirpkg, import_kasirpkg};
+use kasirmu_core::kasirpkg::{KasirpkgPayload, export_kasirpkg, import_kasirpkg};
 use kasirmu_core::permissions;
 use kasirmu_core::settings::{IngestPolicy, IngestPolicyKind};
 
@@ -535,6 +535,14 @@ pub async fn import_preview(
         .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
     let (header, payload) = import_kasirpkg(&data, &args.password)?;
 
+    // Same gates, same order, same messages as `import_data` — the preview's
+    // whole job is to predict that call.
+    {
+        let conn = ctx.lock_global().await;
+        let store = Store::new(&conn);
+        preflight_import_package(&store, &payload)?;
+    }
+
     Ok(ImportPreviewResult {
         store_name: header.store_name,
         app_version: header.app_version,
@@ -597,6 +605,36 @@ fn check_imported_product_money(
     Ok(())
 }
 
+/// Run every gate the import applies to a package, before anything is written
+/// or reported.
+///
+/// IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01: `import_data` gated the product and
+/// staff batches and checked each product row's money, while `import_preview`
+/// did none of it — so a package the import refuses previewed as a clean
+/// "N products, 0 issues" and the operator only met the refusal on import,
+/// with no hint which row caused it. Both doors now run this one function, so
+/// the preview reports exactly what the import will do.
+///
+/// The row decode is part of it on purpose: `import_data` refuses an undecodable
+/// row by naming its arm and 1-based position (IMPORT-04), and a preview that
+/// counted such a row as fine would be the same lie one step earlier.
+fn preflight_import_package(
+    store: &Store<'_>,
+    payload: &KasirpkgPayload,
+) -> Result<(), BridgeError> {
+    gate_import_product_batch(store, &payload.products)?;
+    gate_import_user_batch(store, payload.users.as_deref().unwrap_or(&[]))?;
+    for (row, val) in payload.products.iter().enumerate() {
+        let product: kasirmu_core::Product = decode_import_row(val.clone(), "products", row + 1)?;
+        check_imported_product_money(
+            &product.sku.to_string(),
+            product.price.minor_units,
+            product.cost_minor,
+        )?;
+    }
+    Ok(())
+}
+
 /// Import data.
 pub async fn import_data(
     ctx: &BridgeCtx<'_>,
@@ -619,14 +657,16 @@ pub async fn import_data(
     // transaction opens when it would push the catalog past the tier's
     // product cap (a rejected import writes nothing; nothing is
     // partially gated).
-    gate_import_product_batch(&store, &payload.products)?;
     // W6-A / S2.1: the users arm rides the same pre-tx batch gate (the
     // Staff dimension is tenant-global like Products). The customers and
     // sales arms stay un-gated BY RULING: QuotaDimension has no Customers
     // or Sales/Transactions variant, and inventing a cap is a schema +
     // entitlements change reserved for the owner — recorded as the S2.1
     // residue, not papered over here.
-    gate_import_user_batch(&store, payload.users.as_deref().unwrap_or(&[]))?;
+    //
+    // IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01: the same function the preview runs,
+    // so a package cannot be reported clean by one door and refused by the other.
+    preflight_import_package(&store, &payload)?;
 
     // Use a transaction for atomic import
     let tx = conn
