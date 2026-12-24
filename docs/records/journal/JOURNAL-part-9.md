@@ -9396,8 +9396,37 @@ shape, start → running true → update → read-back → restore baseline, gua
 expectation 12 → 17 (77/77).
 
 **Remaining risks / follow-ups:** pg sync state is module-level; lastSyncAt stays
-null (no simulated sync). Remaining unmocked families: stock counts, reports, sync
+null (no simulated sync). Remaining unmocked families: reports, sync
 settings, hardware, backup/restore, topology templates, shift.
+
+## 2026-12-24 — the stock count screen could not create, edit or complete a count in the browser mock
+
+**Problem:** `ui/src/api/stockCounts.ts` drives the stock count workflow through
+`create_stock_count_scoped`, `get_stock_count_scoped`, `get_count_lines_scoped`,
+`add_count_line_scoped`, `update_count_line_scoped`, `remove_count_line_scoped`,
+`complete_stock_count_scoped` and `update_stock_count_status_scoped`. The
+`ui/src/dev-mock/handlers/inventory.ts` stubs were registered under the base names
+only, returning empty lists or `{id, result: 'updated'}` probes, so every `_scoped`
+workflow command warned "Unhandled command" and resolved null — the count screen
+could not create, edit, complete or list anything.
+(DEV-MOCK-STOCK-COUNT-NULL-01)
+
+**Solution:** module-level `mockStockCounts` / `mockCountLines` /
+`mockStockAdjustments` seed state with the real guards (`stock count not found`,
+`stock count is no longer editable` unless draft|in_progress, `stock count line not
+found`); add_line computes `difference = counted - expected`; complete builds one
+adjustment per counted line (`count_id`, `previous_qty`, `adjusted_qty`,
+`reason: 'stock_count'`) and sets `completed` + `completed_at`; bases are stateful
+and the `_scoped` twins come from applyScopedAliases. Tests:
+`STOCK_COUNT_SCOPED` pins (fresh draft count + line per pin, since the workflow
+case completes `count-1`), the full workflow create → in_progress → line → counted
+7 → difference −3 → complete → one adjustment → completed → update-status
+rejection, and an uncounted-line case spawning no adjustment (79/79).
+
+**Remaining risks / follow-ups:** stock state is module-level; counts are not
+persisted across reload and no stock level is changed by the adjustments.
+Remaining unmocked families: reports, sync settings, hardware, backup/restore,
+topology templates, shift.
 
 ## 2026-12-24 — the preview promised a sale the checkout would refuse
 

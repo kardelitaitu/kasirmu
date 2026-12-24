@@ -13148,6 +13148,27 @@ are registered OPEN with their lines.
   status shape, start → running true, update → read-back, restore baseline; guarded-twins
   expectation 12 → 17; 77/77 pass, tsc and eslint clean.
 
+- **`DEV-MOCK-STOCK-COUNT-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 18; test
+  `1d115da06`, fix `34d4daa42`). `ui/src/api/stockCounts.ts` drives the stock count workflow
+  through `create_stock_count_scoped`, `get_stock_count_scoped`, `get_count_lines_scoped`,
+  `add_count_line_scoped`, `update_count_line_scoped`, `remove_count_line_scoped`,
+  `complete_stock_count_scoped` and `update_stock_count_status_scoped`. `ui/src/dev-mock/handlers/inventory.ts`
+  had 13 stub handlers (`mock_stock_counts`, `mock_stock_count_lines`, `mock_stock_adjustments`
+  returning empty or `{id, result: 'updated'}` probes) that were registered under the base
+  names only, so every `_scoped` workflow command fell through to a null and the count screen
+  could not create, edit, complete or list anything. **Fixed:** module-level
+  `mockStockCounts` / `mockCountLines` / `mockStockAdjustments` seed state with real guards
+  (`Error('stock count not found')`, `Error('stock count is no longer editable')` unless status
+  draft|in_progress, `Error('stock count line not found')` on update); add_line computes
+  `difference = counted - expected`; complete builds one adjustment per counted line
+  (`count_id`, `previous_qty`, `adjusted_qty`, `reason: 'stock_count'`) and marks the count
+  `completed` with `completed_at`; bases are stateful and the `_scoped` twins come from the
+  alias rule. **Tests:** `STOCK_COUNT_SCOPED` pins excluded from `FORMERLY_CURATED` (fresh
+  draft count + line per pin), full workflow (create → in_progress → add line → counted 7 →
+  difference −3 → complete spawns exactly one adjustment with count_id → status completed →
+  update status on completed rejects), uncounted-line case spawns no adjustment; 79/79 pass,
+  tsc and eslint clean.
+
 ## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 
 - **`TAB-LEASE-CROSS-TERMINAL-DEAD-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 7; fixed in
