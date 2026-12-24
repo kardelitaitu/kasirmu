@@ -10117,3 +10117,19 @@ and noise) dispatch.
 The pin is a bare client whose first line is a `crdt.` event; mutation `&& false &&` makes
 it fail with the message that names the bug exactly. The noise arm's copy of the dispatch
 has no pin, and the register says so rather than implying cover the harness does not have.
+
+## 195 — a "refinement" that could widen
+
+The subscription doc comment calls the `discover` line a refinement of the hello. Phase 1
+implemented it as a replacement. So a peer that said "I render the grill" in its hello and
+then sent a discover with no station list — the same wire spelling a fresh Expo peer uses
+for "everything" — was widened to every station. And because `device_id` was replaced the
+same way, a peer that omitted it in the discover lost its replay identity and had its
+offline queue re-keyed by address.
+
+The merge now respects the word: add an id, narrow stations, never widen an explicit scope,
+never erase an identity that was not restated. Four tests pin the rule directly on the pure
+function; none of them goes through the socket, because the hello-scoped peer only exists
+behind a full noise handshake. That gap is written down instead of papered over — the
+register entry says "unit tests, no integration pin" rather than implying the wiring runs
+under test.

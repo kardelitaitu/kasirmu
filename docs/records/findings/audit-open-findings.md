@@ -13968,11 +13968,14 @@ other embedder.
 Read-only audit of `kds_sync.rs`, `table_sync.rs`, `replay.rs`, `noise.rs`, `peer.rs`
 (auth excluded). Three land outside this session's fix budget ahead of a ruling:
 
-- `LAN-SUBSCRIPTION-REFINEMENT-WIDENS-01` — phase-1 `discover` assigns
-  `subscription = Some(sub)` wholesale (`peer.rs:357-361`, `:291-295`), discarding the
-  hello's `station_ids`/`device_id`. A discover with empty stations widens the peer to
-  everything, and a lost `device_id` re-keys replay by address (`replay.rs:66-74`), so a
-  device's queue is stranded on reconnect.
+- `LAN-SUBSCRIPTION-REFINEMENT-WIDENS-01` — FIXED: phase-1 `discover` replaced the peer's
+  subscription wholesale, so a discover with empty `station_ids` widened a scoped peer to
+  everything and one that omitted `device_id` erased its replay identity. Both arms now
+  call `merge_refined_subscription`: a refinement may ADD a device id and NARROW stations,
+  but may not widen an explicit scope or erase an identity it did not restate. Four unit
+  tests in `crates/kasirmu-lan/src/kds_sync_tests.rs` pin the rule; the wiring itself is a
+  one-line substitution with no integration pin (a hello-scoped peer only exists behind the
+  noise handshake) — stated so the cover is not read as more than it is.
 - `LAN-FIRST-UPLINK-LINE-DISCARDED-01` — FIXED (`fae4ed090`): the phase-1 read acted only
   on `op == "discover"`, so a `kds.`/`table.`/`crdt.` line arriving first was dropped.
   Both arms now dispatch it through the same handler phase 3 uses, via a shared
