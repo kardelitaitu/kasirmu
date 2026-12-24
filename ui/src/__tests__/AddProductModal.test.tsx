@@ -19,7 +19,7 @@ retail-add-product-name-placeholder = e.g. Logitech G Pro X Wireless Mouse
 retail-edit-modal-close-aria = Close
 retail-edit-field-sku = SKU / Code
 retail-edit-field-name = Product Name
-retail-edit-field-price = Price (IDR)
+retail-edit-field-price = Price ({ $currency })
 retail-edit-field-stock = Stock Quantity
 retail-edit-field-low-stock = Low Stock Threshold
 retail-edit-field-high-stock = High Stock Threshold
@@ -63,15 +63,16 @@ describe('AddProductModal', () => {
     expect(screen.getByPlaceholderText('e.g. Logitech G Pro X Wireless Mouse')).toBeInTheDocument();
   });
 
-  it('rejects fractional price input instead of truncating it', async () => {
+  it('keeps an unparsable amount visible and blocks submit instead of saving zero', async () => {
     const user = userEvent.setup();
+    const handleSave = vi.fn();
 
     render(
       <AddProductModal
         categories={sampleCategories}
         isOpen={true}
         onClose={vi.fn()}
-        onSave={vi.fn()}
+        onSave={handleSave}
       />,
       { wrapper },
     );
@@ -81,9 +82,16 @@ describe('AddProductModal', () => {
     await user.clear(priceInput);
     await user.type(priceInput, '1850.5');
 
-    // Fractional keystrokes are ignored — the field must not silently
-    // truncate 1850.5 to 1850 via parseInt.
-    expect(priceInput.value).toBe('1850');
+    // The field now carries what the operator typed (a 2-exponent currency needs
+    // decimals; this suite runs on the app's IDR default, which has none). Dropping
+    // the ".5" would silently edit their number; parsing it as 0 would silently save
+    // a free product. Neither: the amount stays visible, and the primary button is
+    // disabled until it parses.
+    expect(priceInput.value).toBe('1850.5');
+    expect(priceInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('button', { name: 'Create Product' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Create Product' }));
+    expect(handleSave).not.toHaveBeenCalled();
   });
 
   it('creates new product when form is submitted', async () => {

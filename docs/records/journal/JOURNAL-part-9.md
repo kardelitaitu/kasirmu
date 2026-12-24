@@ -10901,3 +10901,34 @@ KASBON-AMOUNT-GROUPING-01). And because the backend accepts any positive overrid
 price, this entry path is the only guard against a mistyped amount;
 `SALES_OVERRIDE_PRICE` records who approved, not what they meant.
 
+
+## 2026-12-24 — job: the product editor asked for a price in a currency it was not using
+
+**Problem:** The round-6 fix walked the money-entry sweep to the retail product editor and stopped just
+short: `EditProductModal` and `AddProductModal` bound Price/Cost to raw minor-unit integers under the
+hardcoded labels `Price (IDR)` / `Cost (IDR)`, and the Add modal stamped `currency: 'IDR'` on every
+product it created. A USD product priced $15.00 displayed `1500` labelled IDR; typing `15` saved
+fifteen cents' worth of units, and `12.50` could not be typed at all because the change handler dropped
+the fraction while the DOM kept it — the same silent divergence that produced
+PRICE-OVERRIDE-MINOR-UNIT-ENTRY-01 in the previous round, in a second surface. The suites all mounted
+without a currency context, so the app's IDR default (exponent 0, major == minor) hid the whole class.
+
+**Solution:** Bind both fields to typed strings: prefill with `formatMoneyInput`, convert with
+`parseMoneyInput` on submit, `type="text" inputMode="decimal"`. The price field takes the product's own
+currency, the cost field the store default (that value has no currency of its own), and the Add modal
+writes the store currency onto the new product instead of IDR. An amount that does not parse now keeps
+the text, marks `aria-invalid`, and disables the submit button instead of saving a silent zero. The two
+Fluent labels take `{ $currency }` in `sales.ftl` and `sales.id.ftl`.
+
+**Commits:** `6ad102c5e` fix(retail): enter product prices in the store currency, not IDR minor units.
+
+**Test counts:** `ProductEditorCurrencyEntry.test.tsx` 4 new cases (Red first); `AddProductModal.test.tsx`
+6 incl. the rewritten fractional-input case; `EditProductModal.test.tsx` 10; 800 passing across the
+modals, `RetailModals`, `screenExtraction` and `noMinorUnitsInUxCompliance`. Typecheck + eslint clean;
+`verify-scoped-reads.py` clean for desktop.
+
+**Remaining risks / follow-ups:** `cost_minor` has no currency in `ProductDto`, so the cost field can
+only assume the store default; no grouping-on-blur for the typed amount (same residual as
+KASBON-AMOUNT-GROUPING-01). Carried from earlier rounds: `AuditLogScreen.tsx:305,352` CSV filenames on
+the UTC day; tablet debt panel's redundant View Vendor Bills button; the CSS walker checks paren balance
+only; `PO-RECEIVE-PAYABLE-UNATOMIC-01` needs a design change.

@@ -12,7 +12,13 @@ import {
   productsClearImageScoped,
   productsListImagesScoped,
 } from '@/api/products';
-import { DEFAULT_LOW_STOCK_THRESHOLD, DEFAULT_HIGH_STOCK_THRESHOLD } from '@/types/domain';
+import {
+  DEFAULT_LOW_STOCK_THRESHOLD,
+  DEFAULT_HIGH_STOCK_THRESHOLD,
+  formatMoneyInput,
+  parseMoneyInput,
+} from '@/types/domain';
+import { useOptionalCurrency } from '@/contexts/CurrencyContext';
 import { asArray } from '@/utils/ipc-payload';
 
 export interface EditProductModalProps {
@@ -45,13 +51,23 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   sessionToken,
 }) => {
   const { l10n } = useLocalization();
+  // ADR #36 money entry. The product's own currency names and reads the PRICE field;
+  // the store default names and reads the COST field, because `cost_minor` carries no
+  // currency of its own. Both were raw minor-unit integers behind a hardcoded
+  // "(IDR)" label, which is wrong twice for a non-IDR product: the label named a
+  // currency the product is not priced in, and the number was in a different unit
+  // from every other money field in the app (PurchaseOrderForm.tsx:20-36 states the
+  // contract; noMinorUnitsInUxCompliance.test.ts enforces it).
+  const currencyCtx = useOptionalCurrency();
+  const storeCurrency = currencyCtx?.currency ?? 'IDR';
+  const priceCurrency = product?.price?.currency ?? storeCurrency;
   const [name, setName] = useState('');
-  const [priceMinor, setPriceMinor] = useState<number | ''>(0);
+  const [priceInput, setPriceInput] = useState('');
   const [stockQty, setStockQty] = useState<number | ''>(0);
   const [lowThreshold, setLowThreshold] = useState<number | ''>(DEFAULT_LOW_STOCK_THRESHOLD);
   const [highThreshold, setHighThreshold] = useState<number | ''>(DEFAULT_HIGH_STOCK_THRESHOLD);
   // ADR #36: cost (edit/override), brand, rack, notes, unit, status.
-  const [costMinor, setCostMinor] = useState<number | ''>(0);
+  const [costInput, setCostInput] = useState('');
   const [brand, setBrand] = useState('');
   const [rackLocation, setRackLocation] = useState('');
   const [notes, setNotes] = useState('');
@@ -153,18 +169,18 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
   useEffect(() => {
     if (isOpen && product) {
       setName(product.name || '');
-      setPriceMinor(product.price?.minor_units ?? 0);
+      setPriceInput(formatMoneyInput(product.price?.minor_units ?? 0, product.price?.currency ?? storeCurrency));
       setStockQty(product.stock_qty ?? 0);
       setLowThreshold(product.low_stock_threshold ?? DEFAULT_LOW_STOCK_THRESHOLD);
       setHighThreshold(product.high_stock_threshold ?? DEFAULT_HIGH_STOCK_THRESHOLD);
-      setCostMinor(product.cost_minor ?? 0);
+      setCostInput(formatMoneyInput(product.cost_minor ?? 0, storeCurrency));
       setBrand(product.brand ?? '');
       setRackLocation(product.rack_location ?? '');
       setNotes(product.notes ?? '');
       setUnit(product.unit ?? '');
       setIsActive(product.is_active !== false);
     }
-  }, [isOpen, product]);
+  }, [isOpen, product, storeCurrency]);
 
   const panelRef = useRef<HTMLDivElement>(null);
   useFocusTrap(panelRef, isOpen, onClose);
@@ -174,22 +190,30 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
     return null;
   }
 
+  // Same "a typed string is not yet a number" guard as AddProductModal: a disabled
+  // primary button instead of a silently-zeroed price.
+  const priceValue = priceInput.trim() === '' ? null : parseMoneyInput(priceInput, priceCurrency);
+  const costValue = costInput.trim() === '' ? null : parseMoneyInput(costInput, storeCurrency);
+  const priceUnparsable = priceInput.trim() !== '' && priceValue === null;
+  const costUnparsable = costInput.trim() !== '' && costValue === null;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    if (priceUnparsable || costUnparsable) return;
 
     const updatedProduct: ProductDto = {
       ...product,
       name: name.trim(),
       price: {
         ...product.price,
-        minor_units: Math.max(0, priceMinor === '' ? 0 : priceMinor),
+        minor_units: priceValue ?? 0,
       },
       stock_qty: Math.max(0, stockQty === '' ? 0 : stockQty),
       in_stock: (stockQty === '' ? 0 : Math.max(0, stockQty)) > 0,
       low_stock_threshold: Math.max(0, lowThreshold === '' ? 0 : lowThreshold),
       high_stock_threshold: Math.max(0, highThreshold === '' ? 0 : highThreshold),
-      cost_minor: Math.max(0, costMinor === '' ? 0 : costMinor),
+      cost_minor: costValue ?? 0,
       brand: brand.trim() || null,
       rack_location: rackLocation.trim() || null,
       notes: notes.trim() || null,
@@ -272,27 +296,22 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
           <div className="retail-edit-form-row">
             <div className="retail-edit-form-group">
-              <Localized id="retail-edit-field-price">
+              <Localized id="retail-edit-field-price" vars={{ currency: priceCurrency }}>
                 <label htmlFor="edit-product-price" className="retail-edit-label">
-                  Price (IDR)
+                  Price ({priceCurrency})
                 </label>
               </Localized>
               <input
                 id="edit-product-price"
-                type="number"
-                min="0"
-                step="1"
+                // TEXT, not `type="number"`: a 2-exponent currency needs "12.50" and an
+                // Indonesian operator types the grouped "50.000"; a native number input
+                // silently refuses both and leaves the OLD value in the box.
+                type="text"
+                inputMode="decimal"
                 className="retail-edit-input"
-                value={priceMinor}
-              onChange={(e) => {
-                // Whole number only — ignore fractional in-progress input
-                // instead of silently truncating it via parseInt.
-                const v = e.target.value;
-                const n = Number(v);
-                if (v === '' || (Number.isInteger(n) && n >= 0)) {
-                  setPriceMinor(v === '' ? '' : n);
-                }
-              }}
+                value={priceInput}
+                onChange={(e) => setPriceInput(e.target.value)}
+                aria-invalid={priceUnparsable || undefined}
                 required
               />
             </div>
@@ -382,27 +401,19 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
           <div className="retail-edit-form-row">
             {canEditCost && (
             <div className="retail-edit-form-group">
-              <Localized id="retail-edit-field-cost">
+              <Localized id="retail-edit-field-cost" vars={{ currency: storeCurrency }}>
                 <label htmlFor="edit-product-cost" className="retail-edit-label">
-                  Cost (IDR)
+                  Cost ({storeCurrency})
                 </label>
               </Localized>
               <input
                 id="edit-product-cost"
-                type="number"
-                min="0"
-                step="1"
+                type="text"
+                inputMode="decimal"
                 className="retail-edit-input"
-                value={costMinor}
-                onChange={(e) => {
-                  // Whole number only — ignore fractional in-progress input
-                  // instead of silently truncating it via parseInt.
-                  const v = e.target.value;
-                  const n = Number(v);
-                  if (v === '' || (Number.isInteger(n) && n >= 0)) {
-                    setCostMinor(v === '' ? '' : n);
-                  }
-                }}
+                value={costInput}
+                onChange={(e) => setCostInput(e.target.value)}
+                aria-invalid={costUnparsable || undefined}
               />
               {restocking && (
                 <div className="retail-edit-cost-override-hint" role="note">
@@ -621,6 +632,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
               <button
                 type="submit"
                 className="retail-edit-modal-btn retail-edit-modal-btn--primary"
+                disabled={priceUnparsable || costUnparsable}
               >
                 Save Changes
               </button>
