@@ -204,10 +204,6 @@
       "reason": "Deletes one per-branch diagram template from the store DB (crates/kasirmu-bridge/src/topology/commands.rs::delete_topology_template -> template_delete, behind authorize_topology_write / TOPOLOGY_WRITE). NOT hardware- or shell-bound: dev-mock already keeps a localStorage topology slice (ui/src/dev-mock/handlers/topology.ts, handlers/topology-state.ts) with graph, apply and revision handlers, so a parallel template map is writable. LIKELY OWED rather than accepted -- no rationale recorded beyond the dev-mock hot-file rule in _dev_mock_comment. NEEDS-OWNER-INPUT."
     },
     {
-      "name": "gateway_status",
-      "reason": "Returns the three configured/online gateway booleans computed server-side from deny-listed secret settings (crates/kasirmu-bridge/src/settings.rs::gateway_status), read live by ui/src/frontend/shell/StatusBar.tsx through useGatewayStatus. NOT hardware-bound: the mock already stubs the same store with 'get_setting': () => null (ui/src/dev-mock/handlers/settings.ts:71), so an all-false three-entry handler is trivial. LIKELY OWED -- no recorded rationale beyond the _dev_mock_comment hot-file rule. NEEDS-OWNER-INPUT."
-    },
-    {
       "name": "get_payment_gateway_config_scoped",
       "reason": "The dev-mock has no payment_gateways handler, so all four of these reject. That is SAFE rather than owed, and the caller is written for it: RestaurantPaymentsScreen.tsx:477-484 wraps each read in `.catch(() => { setLoadFailed(true); return null; })`, so the screen renders its load-failed state instead of empty fields -- which is the F4 repair recorded at :470-474 (the earlier independent `.catch(() => null)` left the screen looking CLEAN while showing blanks, and a save then wrote those blanks over the stored credentials). The E2E consequence: a gateway-CREDENTIAL flow cannot be exercised against the mock; the restaurant payment specs cover the rail surface, not credential entry. Reasoned 2026-10-16 after verify-ipc-parity reported these as the only 4 reasonless entries of 23."
     },
