@@ -11289,3 +11289,21 @@ verify-scoped-reads clean for desktop (19 guarded sites) and tablet (63).
 **Remaining risks / follow-ups:** the desktop On-Account path is still two writes
 (`PO-RECEIVE-PAYABLE-UNATOMIC-01`); the tablet note is the UI answer to a backend split, not a
 transaction.
+
+## Round 167 — the window was clean, the tree was not (2026-12-24)
+
+**Goal.** With clippy 0 and fmt 0 at 16:33, run the matrix in the best window of the day.
+
+**Result.** Steps 1–69 passed — including step 60, whose earlier failure was the tables lane's mid-edit
+snapshot — and the run stopped at step 70 (`font-claims`): the built font artifact is **STALE** ("1
+stylesheet(s) modified after the build"), i.e. the promotions UI lane has edited a stylesheet without
+rebuilding the artifact. That is the lane's own gate doing its job on the lane's own WIP; rebuilding
+another lane's artifact would just be overwritten at their next save.
+
+**Measured.** The window's shape: 1 cargo process, 10 dirty files, workspace clippy 0 errors, fmt 0
+diffs — the first time since round 160 that the *Rust* gates were all green at the start of a run.
+
+**Lesson.** "Quiet" is per-surface, not global: the Rust surface can be fully green while the UI
+surface is mid-edit, and the matrix walks every surface in one line. That is not a flaw in the matrix;
+it is why `CHECK_FROM` exists — and why the *step* that stops the run should be quoted by owner, not
+just by number.
