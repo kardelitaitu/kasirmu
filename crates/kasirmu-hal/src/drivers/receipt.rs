@@ -325,6 +325,18 @@ pub struct SalesReceipt {
     pub items: Vec<LineItem>,
     /// Subtotal before tax.
     pub subtotal: Money,
+    /// Discount granted on the sale (None => no discount line).
+    ///
+    /// `RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01`: the on-screen receipt and the
+    /// bill carried this row from round 66, the paper did not — so a discounted
+    /// sale handed the customer a slip whose SUBTOTAL was larger than its TOTAL
+    /// with the difference unprinted. Recovered by subtraction on the caller's
+    /// side, never by re-rounding the percentage.
+    pub discount: Option<Money>,
+    /// Service charge added on top of the discounted, taxed amount.
+    pub service_charge: Option<Money>,
+    /// Tip added on top of the discounted, taxed amount.
+    pub tip: Option<Money>,
     /// Tax amount (None => no tax line).
     pub tax: Option<Money>,
     /// Grand total (subtotal + tax).
@@ -774,10 +786,34 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
         &format_money(&r.subtotal, config),
         w,
     ));
+    // Discount reduces the amount the customer owes, so it prints as a negative
+    // line between SUBTOTAL and TAX — the position every till receipt puts it.
+    if let Some(ref discount) = r.discount
+        && discount.minor_units > 0
+    {
+        let negated = Money {
+            minor_units: -discount.minor_units,
+            currency: discount.currency,
+        };
+        b.text(&right_line("DISCOUNT:", &format_money(&negated, config), w));
+    }
     if config.show_tax
         && let Some(ref tax) = r.tax
     {
         b.text(&right_line("TAX:", &format_money(tax, config), w));
+    }
+    // Both are added ON TOP of the taxed amount (`compute_sale_tax_for_location`:
+    // `total + tip + service`), so they belong below the tax line and above TOTAL
+    // or the column cannot reach the printed total.
+    if let Some(ref service) = r.service_charge
+        && service.minor_units > 0
+    {
+        b.text(&right_line("SERVICE:", &format_money(service, config), w));
+    }
+    if let Some(ref tip) = r.tip
+        && tip.minor_units > 0
+    {
+        b.text(&right_line("TIP:", &format_money(tip, config), w));
     }
     b.separator();
     b.bold(&right_line("TOTAL:", &format_money(&r.total, config), w));

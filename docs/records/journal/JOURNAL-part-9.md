@@ -12923,3 +12923,21 @@ the pair you opened the file for — the second round of the same file cost one 
 
 **State**: no new defect; the four entries' mechanism claims hold and one cite was repaired. The ruling
 that closes them is still ADR-75.
+
+## Round 200 — the paper could not reach its own total (2026-12-24)
+
+**Found.** The UI has sent `discount`, `tip` and `serviceCharge` on every receipt and bill since
+round 66. `PrintSalesReceiptArgs` had no field for any of them, so the bridge dropped all three and
+the paper printed SUBTOTAL / TAX / TOTAL — a discounted, tipped or service-charged sale handed the
+customer a slip whose printed rows could not add up.
+
+**Fix.** The rows exist end to end now: HAL `SalesReceipt` carries the three fields and prints them in
+till order (SUBTOTAL, DISCOUNT(−), TAX, SERVICE, TIP, TOTAL); the bridge and the tablet forward them;
+the UI type declares them. Nothing new was computed — the values were already on the wire.
+
+**Evidence.** Four tests (two HAL print-order, two bridge pass-through), HAL 452, bridge 1,674, `tsc`
+clean, UI receipt suites 97.
+
+**Lesson.** The print-order test found its own trap: `TOTAL:` is a substring of `SUBTOTAL:`, so
+`find("TOTAL:")` returns the subtotal row — use the last match.
+

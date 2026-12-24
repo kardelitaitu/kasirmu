@@ -715,3 +715,57 @@ fn an_edc_settlement_slip_uses_the_store_currency() {
         .expect_err("a malformed code must be refused, not replaced with IDR");
     assert!(bad.to_string().contains("currency"), "{bad}");
 }
+
+#[test]
+fn print_sales_receipt_args_carry_the_adjustment_rows() {
+    // RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01: the UI has sent `discount`, `tip` and
+    // `serviceCharge` on every receipt since round 66, and the bridge dropped all
+    // three because this struct had no field for them — so paper still printed a
+    // SUBTOTAL larger than its TOTAL with the difference unprinted. The JSON below
+    // is exactly what the builders in `completedSale.ts` and `SalesHistoryScreen.tsx`
+    // produce.
+    let json = r#"{
+        "date": "01 Jan 2026",
+        "receiptNumber": "REC-001",
+        "items": [
+            {
+                "name": "Coffee",
+                "quantity": 1,
+                "unitPrice": { "minorUnits": 1000, "currency": "USD" },
+                "totalPrice": { "minorUnits": 1000, "currency": "USD" }
+            }
+        ],
+        "subtotal": { "minorUnits": 1000, "currency": "USD" },
+        "discount": { "minorUnits": 100, "currency": "USD" },
+        "tax": { "minorUnits": 90, "currency": "USD" },
+        "tip": { "minorUnits": 40, "currency": "USD" },
+        "serviceCharge": { "minorUnits": 50, "currency": "USD" },
+        "total": { "minorUnits": 1080, "currency": "USD" },
+        "payments": [
+            { "method": "CASH", "amount": { "minorUnits": 1080, "currency": "USD" } }
+        ]
+    }"#;
+    let args: PrintSalesReceiptArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(args.discount.map(|d| d.minor_units), Some(100));
+    assert_eq!(args.tip.map(|t| t.minor_units), Some(40));
+    assert_eq!(args.service_charge.map(|d| d.minor_units), Some(50));
+}
+
+#[test]
+fn print_sales_receipt_args_without_adjustments_keep_them_absent() {
+    // A plain sale must not grow a `DISCOUNT: 0` row: `#[serde(default)]` keeps the
+    // fields optional, and the HAL prints a row only when the value is present and
+    // positive.
+    let json = r#"{
+        "date": "01 Jan 2026",
+        "receiptNumber": "REC-001",
+        "items": [],
+        "subtotal": { "minorUnits": 350, "currency": "USD" },
+        "total": { "minorUnits": 350, "currency": "USD" },
+        "payments": []
+    }"#;
+    let args: PrintSalesReceiptArgs = serde_json::from_str(json).unwrap();
+    assert!(args.discount.is_none());
+    assert!(args.tip.is_none());
+    assert!(args.service_charge.is_none());
+}

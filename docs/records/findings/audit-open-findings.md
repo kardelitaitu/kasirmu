@@ -15611,7 +15611,7 @@ the same field before paper receipts can show the row. The preview's discount ha
 (`discountLabel` is not carried either), so a promotion-named discount prints an anonymous
 amount.
 
-## RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01 — the printed receipt still has no row for a discount (OPEN 2026-12-24, found in round 66)
+## RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01 — CLOSED round 242 (2026-12-24): the paper now prints DISCOUNT / SERVICE / TIP
 
 **Defect.** Round 66 taught the on-screen receipt and the reprint call to carry the discount,
 but the paper path has no field for it in either layer: `PrintSalesReceiptArgs`
@@ -15632,6 +15632,19 @@ line between SUBTOTAL and TAX when it is `Some` and positive, thread it through 
 mobile structs, and extend the four literals. The value must be recovered by subtraction on
 the caller's side (as `readBackDiscountMinor` does in the UI) rather than by re-rounding the
 percentage.
+
+**Closed (round 242).** The whole lane shipped in one commit. HAL `SalesReceipt` gained
+`discount`, `service_charge` and `tip` (`crates/kasirmu-hal/src/drivers/receipt.rs`), each printed
+only when present and positive, in the order a till receipt uses: SUBTOTAL, DISCOUNT (−),
+TAX, SERVICE, TIP, TOTAL. `PrintSalesReceiptArgs` carries them in the bridge
+(`crates/kasirmu-bridge/src/hardware.rs`) and in the tablet's own copy
+(`apps/mobile-tauri/src/commands/hardware.rs`), and `ui/src/api/hardware.ts` declares them.
+The UI builders already sent all three — the bridge dropped them, which is why the paper could
+not reach its own total. Evidence: `a_discounted_tipped_receipt_prints_the_rows_that_reach_its_total`
+and `a_receipt_without_adjustments_prints_no_empty_rows` (HAL, 452 green),
+`print_sales_receipt_args_carry_the_adjustment_rows` plus the absent-fields twin (bridge, 1,674 green),
+`tsc` clean, completedSale/SalesHistory 97 green. The position assertion caught a real trap:
+`TOTAL:` is a SUBSTRING of `SUBTOTAL:`, so the first match is not the total row.
 
 **Addendum, round 67 (2026-12-24).** The same struct change must carry `tip: Option<Money>`
 and `service_charge: Option<Money>` too: `Sale.total` includes both

@@ -153,6 +153,16 @@ pub struct PrintSalesReceiptArgs {
     pub items: Vec<LineItemDto>,
     /// Subtotal.
     pub subtotal: MoneyDto,
+    #[serde(default)]
+    /// Discount granted on the sale, recovered by subtraction from the
+    /// discounted subtotal (None => no DISCOUNT line on paper).
+    pub discount: Option<MoneyDto>,
+    #[serde(default)]
+    /// Service charge added on top of the discounted, taxed amount.
+    pub service_charge: Option<MoneyDto>,
+    #[serde(default)]
+    /// Tip added on top of the discounted, taxed amount.
+    pub tip: Option<MoneyDto>,
     /// Tax.
     pub tax: Option<MoneyDto>,
     /// Total amount in minor currency units.
@@ -590,6 +600,9 @@ pub async fn run_print_receipt_inner(
             })
             .collect::<Result<Vec<_>, _>>()?,
         subtotal: args.subtotal.to_money()?,
+        discount: args.discount.map(|d| d.to_money()).transpose()?,
+        service_charge: args.service_charge.map(|d| d.to_money()).transpose()?,
+        tip: args.tip.map(|t| t.to_money()).transpose()?,
         tax: args.tax.map(|t| t.to_money()).transpose()?,
         total: args.total.to_money()?,
         payments: args
