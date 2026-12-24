@@ -12802,3 +12802,17 @@ doc asserting 230 — a grep for "230 steps" finds only the declaration and the 
 
 **State.** E2E still deferred (tree dirty); §3.6 rulings pending; core 4037 + bridge pin green;
 matrix certified as a step-sequence at 246 earlier today.
+
+## Round 228 — the LAN peer-auth entry cited a dispatch path that no longer exists (2026-12-24)
+
+`LAN-PEER-NOT-AUTHENTICATED-01` said "any line starting with `kds.` / `table.` / `crdt.` is
+dispatched verbatim (`peer.rs:501-505`)". At HEAD those lines are the device-drain loop, and dispatch
+has moved: `is_uplink_line` (`crates/kasirmu-lan/src/peer.rs:138-142`) tests the JSON event-tag prefixes,
+and the two dispatch points are `:353-355` / `:431-433`. The re-anchored entry says exactly that, plus
+the desktop re-broadcast range (`setup_lan.rs:157-162`) and the lease-release call (`table_sync.rs:182`).
+
+**The property survives the re-anchoring** — which is the point of fixed citations: `is_uplink_line`
+tests only the tag, never the sender; `terminal_id` is still self-declared; the loopback bind still
+accepts plain peers without a PSK. So the entry stays OPEN with a corrected mechanism cite rather than
+being closed by drift. The legacy cleartext hello (`peer.rs` around `:218-235`) and the cleartext PSK
+(`:32`) were re-read and remain as recorded.
