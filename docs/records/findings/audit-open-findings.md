@@ -15044,3 +15044,50 @@ that destination before `restore_from` validates the candidate (the CLI's
 preflight runs `validate_candidate` before opening, so an invalid candidate no
 longer creates anything; a valid candidate creates the destination for the
 swap).
+
+## PURCHASING-DUE-DATE-DEVICE-CLOCK-01 — the buying screens proposed a due date a day off, from the device clock (FIXED 2026-12-24 round 60, UI lane)
+
+**Defect.** Two purchasing surfaces pre-fill a `<input type="date">` with a legal date
+the operator then sends to a supplier, and both built it the same wrong way:
+`const d = new Date(); d.setDate(d.getDate() + 30); return d.toISOString().split('T')[0] ?? '';`
+— a DEVICE-calendar addition paired with a UTC read. Sites:
+`ui/src/features/purchasing/ReceivePoModal.tsx:28-32` (payment due date, shown on the
+On Account path) and `ui/src/features/purchasing/VendorBillsScreen.tsx:103-107` (new
+bill due date). For a +07:00 store the proposed date is the PREVIOUS day until the
+operator's clock passes 07:00; for a -05:00 store it is the NEXT day after 19:00 local.
+A due date decides when a payable falls due and it is printed on the document the
+supplier holds, so a day of drift is a payment-schedule error, not a cosmetic one.
+The repo already rules on this class: REP-03 (`ui/src/hooks/useStoreTimezone.ts`) says
+day boundaries belong to the STORE, and `isoToday`/`isoDaysAgo` in
+`ui/src/features/analytics/analytics-data.ts` exist to compute them.
+It survived because no purchasing test asserted the date by VALUE — the field was
+either not exercised at all or only checked for existence, and a wrong day passes any
+shape assertion.
+
+**Fix.** Both files now anchor to the store calendar and hold the field as a DRAFT:
+`const storeTz = useStoreTimezone(sessionToken); const defaultDueDate = isoDaysAgo(-30, storeTz);`
+`const [dueDateDraft, setDueDateDraft] = useState<string | null>(null); const dueDate = dueDateDraft ?? defaultDueDate;`
+The draft stays null until the operator types, so an untouched default RE-ANCHORS when
+the store offset arrives after mount instead of freezing the first render's fallback;
+`onChange` writes the draft, and VendorBills' add button clears it
+(`setNewDueDateDraft(null)`) so a cancelled edit cannot leak into the next bill.
+
+**Tests.** `ui/src/__tests__/ReceivePoModal.test.tsx` (now 7) gained the east-of-UTC and
+west-of-UTC cases — both click `/On Account/` first, because that is the only arm that
+renders the date input, then read `input[type="date"]`;
+`ui/src/__tests__/VendorBillsScreen.test.tsx` (now 8) gained the add-bill case. RED
+under the old code, both with fake timers (`vi.useFakeTimers({ shouldAdvanceTime: true })`
++ `vi.setSystemTime`; `vi.spyOn(Date, 'now')` does NOT shift `new Date()`): at
+`2026-12-23T23:00:00Z` with store `+07:00` the default read `2027-01-22`, expected
+`2027-01-23`; at `2026-12-24T02:00:00Z` with store `-05:00` it read `2027-01-23`, expected
+`2027-01-22`. GREEN: 15 in the two files, 69 across the purchasing family. Both files
+are registered in `scripts/checks/check-tz-invariance.py` — the fifth route to the
+calendar that list names: not a window a screen queries, not a bucket it files into,
+but a legal date it PRE-FILLS — and the check passes identically under all five host
+zones (486 passed, 0 failed).
+
+**Follow-ups.** No new ones. The carried UI-lane items are unchanged: the UTC-day export
+filenames (`ui/src/features/sales/SalesHistoryScreen.tsx:1063`,
+`ui/src/features/audit/AuditLogScreen.tsx:305,352`), the purchasing money-display family,
+PO-RECEIVE-PAYABLE-UNATOMIC-01, the tablet's skipped on-account payable in
+`ReceivePoModal.tsx:77-88`, and the tablet debt panel's redundant "View Vendor Bills".

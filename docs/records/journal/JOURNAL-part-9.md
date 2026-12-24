@@ -11047,3 +11047,30 @@ pre-migration snapshots that carry the store's tables keep the documented
 `validate_candidate_refuses_a_candidate_with_only_sqlite_internal_tables`;
 core recovery 25 passed, CLI restore 9, bridge restore 16; binary probe: exit 1,
 28 sales intact, fresh destination untouched. README restore note updated.
+
+## 2026-12-24 — job: the supplier due date was the device's day, not the store's
+
+**Problem:** The two purchasing screens that pre-fill a due date both did the same
+thing: `new Date()`, add 30 days on the LOCAL calendar, then read the result back
+through `toISOString()`, which converts to UTC. Add locally, read in UTC, and the
+answer is only right for an operator sitting on UTC. For a +07:00 store the field
+proposed yesterday's date until 07:00 local; for a -05:00 store it proposed tomorrow
+after 19:00. Neither screen had a test that asserted the value.
+
+**Solution:** Anchor to the store calendar (REP-03) with the helpers that already exist
+— `isoDaysAgo(-30, useStoreTimezone(sessionToken))` — and keep the field as a DRAFT
+string that is null until the operator edits it, so a late-arriving store offset
+re-anchors the untouched default instead of freezing the fallback rendered on first
+paint. Clear the draft on open/close so a cancelled edit cannot reach the next bill.
+
+**Commits:** fix(purchasing): anchor the due-date defaults to the store day; plus this
+record. Nothing pushed.
+
+**Test counts:** ReceivePoModal 7 (2 new), VendorBillsScreen 8 (1 new), purchasing family
+69 passed, tz-invariance check 486 passed under each of 5 host zones, tsc and eslint
+clean, verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** the drift is fixed but the reason it went unseen is
+not: date fields need a BY-VALUE assertion in every era this project enters, and a shape
+check (`expect.any(String)`) proves nothing. The carried UI-lane list is otherwise
+unchanged.
