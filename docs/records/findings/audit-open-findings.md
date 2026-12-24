@@ -36,7 +36,16 @@ bytes), which is why it was silent. **Fixed** in `crates/kasirmu-local-api/src/l
 `start_with_audit` returns `Err` before binding when `secret.trim().is_empty()`; pin
 `an_empty_secret_is_refused_before_binding` (`crates/kasirmu-local-api/src/lib_tests.rs`).
 
-### `API-SALE-WRITE-NO-PERMISSION-01` — OPEN
+### `API-SALE-WRITE-NO-PERMISSION-01` — OPEN (legacy tokens only)
+
+**Measured 2026-12-24 (round 182): the scoped half is already closed.** A token that
+carries a claim list cannot write at all — `read_gate_middleware`'s not-in-the-map arm
+answers 403 `insufficient_scope` for any non-GET unless it is the terminal memo channel
+(`crates/kasirmu-api/src/read_tiers.rs:283-296`, `API-WRITE-READ-TIER-01`). What remains
+open is the token with `permissions: None`, which every read gate treats as legacy-full
+(`:270-274`); it can still book a sale and move a sale's status with no permission
+checked. That is the ruling this entry is waiting on, and it is why no code change was
+made in round 182: adding a per-route check would be dead code behind the middleware.
 
 `create_sale` (`crates/kasirmu-api/src/routes/sales.rs:275`) takes
 `Extension<ApiTokenClaims>` and never reads `claims.permissions`; the price is the
