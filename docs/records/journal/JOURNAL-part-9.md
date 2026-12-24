@@ -11509,3 +11509,10 @@ rows until the HAL `SalesReceipt` change lands (open entry, now with the tip/ser
 addendum); the held-cart bill path needs the breakdown persisted on `HeldCartFull` before it
 can reconcile; no discount LABEL is carried, so a named promotion still prints an anonymous
 DISCOUNT row.
+
+**Attribution.** The register half of this round's record (both findings plus the paper
+addendum) landed inside a CONCURRENT session's commit, `d260919a1` ("fix(locations): name the
+refusal when a location is still referenced"), because the shared index is a racing value and
+a pathspec commit records the working-tree copy. Content verified intact afterwards:
+`git show HEAD:docs/records/findings/audit-open-findings.md` carries both entries at
+`:15470` and `:15509`, and the addendum at `:15462`.
