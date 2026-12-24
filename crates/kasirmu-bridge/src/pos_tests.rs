@@ -3470,7 +3470,7 @@ async fn staff_cannot_add_a_line_below_the_catalog_price() {
         &bridge.ctx(),
         "tok-belt",
         AddLineArgs {
-            cart_id: started.cart_id.clone(),
+            cart_id: started.cart_id,
             sku: Sku::new("BELT-1"),
             qty: 1,
             unit_price_minor: 1000,
@@ -3569,5 +3569,173 @@ async fn preview_payable_includes_the_tip_and_the_service_charge() {
     assert_eq!(
         with_charges.total_minor, 1550,
         "the previewed payable must carry the tip and the service charge checkout charges"
+    );
+}
+
+#[tokio::test]
+async fn preview_charges_the_plugin_discount_the_checkout_will_apply() {
+    // PREVIEW-SKIPS-PLUGIN-DISCOUNT-01: `complete_sale_scoped` resolves the
+    // plugin's cart discount (legacy `apply_discount` hook, then the
+    // `oz.apply_discount` queue) and applies it to the cart BEFORE pricing the
+    // sale; `preview_promoted_total_scoped` never called the plugin at all. The
+    // preview therefore showed the pre-discount payable, and the checkout then
+    // charged 20% less than the number the operator confirmed.
+    let dir = plugin_dir(
+        "preview-discounter",
+        "oz.apply_discount(\"cart\", 20)\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-preview",
+        "user-plugin-preview",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+
+    let started = start_sale_scoped(
+        &ctx,
+        "plugin-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &ctx,
+        "plugin-tok",
+        AddLineArgs {
+            cart_id: started.cart_id.clone(),
+            sku: Sku::new("PLUGIN-COFFEE"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let preview = preview_promoted_total_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalArgs {
+            cart_id: started.cart_id.clone(),
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        preview.base_total_minor, 800,
+        "the plugin cart discount lands on the cart BEFORE tax, so the \
+         pre-promotion total is already 800 — the same sequence the checkout runs"
+    );
+    assert_eq!(
+        preview.total_minor, 800,
+        "the plugin's 20% cart discount is what the checkout will charge"
+    );
+}
+
+#[tokio::test]
+async fn preview_does_not_consume_the_plugin_discount() {
+    // The companion guard to PREVIEW-SKIPS-PLUGIN-DISCOUNT-01: a preview that
+    // DRAINED the queue would make the checkout apply no discount at all, so the
+    // customer would silently lose the money the operator just saw taken off.
+    // Preview first, then complete, and the sale must still carry the 20%.
+    let dir = plugin_dir(
+        "preview-queue-keeper",
+        "oz.apply_discount(\"cart\", 20)\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-preview-twice",
+        "user-plugin-preview-twice",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+
+    let started = start_sale_scoped(
+        &ctx,
+        "plugin-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &ctx,
+        "plugin-tok",
+        AddLineArgs {
+            cart_id: started.cart_id.clone(),
+            sku: Sku::new("PLUGIN-COFFEE"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let preview = preview_promoted_total_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalArgs {
+            cart_id: started.cart_id.clone(),
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        preview.total_minor, 800,
+        "preview charges the discounted total"
+    );
+
+    let settled = complete_sale_scoped(
+        &ctx,
+        "plugin-tok",
+        CompleteSaleScopedArgs {
+            cart_id: started.cart_id,
+            payment_method: "cash".into(),
+            tendered_minor: Some(800),
+            customer_id: None,
+            payment_splits: None,
+            customer_name: None,
+            serial_numbers: None,
+            base_currency: None,
+            base_total_minor: None,
+            tender_rate_millionths: None,
+            tip_minor: None,
+            service_charge_minor: None,
+            promotion_ids: None,
+            attempt_id: None,
+            tax_estimated: None,
+            document_kind: None,
+        },
+    )
+    .await
+    .expect("the checkout must still settle after a preview");
+    assert_eq!(
+        settled.total.map(|t| t.minor_units),
+        Some(800),
+        "the preview must not have drained the discount the checkout applies"
     );
 }

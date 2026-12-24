@@ -18,7 +18,7 @@ use kasirmu_core::db::Store;
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
-use super::checkout::lua_calc_line_overrides;
+use super::checkout::{lua_calc_line_overrides, resolve_plugin_discount};
 use super::tax_scope_now;
 
 /// Arguments for previewing the promotion-reduced payable of a cart.
@@ -91,7 +91,7 @@ pub async fn preview_promoted_total_scoped(
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
 
     // ── Lock 1: peek the cart (do NOT delete it) ──────────────────
-    let cart = {
+    let mut cart = {
         let db = conn
             .lock()
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
@@ -100,6 +100,46 @@ pub async fn preview_promoted_total_scoped(
             .load_active_cart(&args.cart_id)?
             .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?
     };
+
+    // ── Plugin cart discount (no DB lock held) ───────────────────
+    // PREVIEW-SKIPS-PLUGIN-DISCOUNT-01: `complete_sale_scoped` resolves the
+    // plugin's cart discount and applies it to the cart BEFORE pricing the sale.
+    // The preview used to skip the plugin entirely, so it showed the pre-discount
+    // payable and the checkout then charged a different number than the operator
+    // confirmed. The same resolver runs here; the queue is SNAPSHOTTED rather than
+    // drained, because draining from a read-only preview would leave the checkout
+    // with nothing to apply (and the customer with a silent discount).
+    let plugin_discount = {
+        let plugins = ctx.plugins.lock().await;
+        match *plugins {
+            Some(ref plugins) => {
+                let lines: Vec<kasirmu_lua::CartLineData> = cart
+                    .lines()
+                    .iter()
+                    .map(|cl| kasirmu_lua::CartLineData {
+                        sku: cl.sku.as_str().to_owned(),
+                        qty: cl.qty,
+                        unit_price_minor: cl.unit_price.minor_units,
+                        currency: String::from_utf8_lossy(&cl.unit_price.currency.0).into_owned(),
+                    })
+                    .collect();
+                let hook = plugins
+                    .apply_discount(&lines)
+                    .map_err(|e| BridgeError::Internal(e.to_string()))?;
+                resolve_plugin_discount(hook, plugins.pending_discounts_snapshot())?
+            }
+            None => None,
+        }
+    };
+    if let Some((percent, label)) = plugin_discount {
+        // The checkout refuses to APPLY a plugin discount without SALES_DISCOUNT,
+        // so a preview that showed one to a caller lacking it would be predicting
+        // a sale the checkout will refuse.
+        ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_DISCOUNT)
+            .await?;
+        // SAFETY: `resolve_plugin_discount` validates 0..=100 on both doors.
+        cart.set_discount(foundation::Percentage::new(percent).unwrap(), Some(label));
+    }
 
     let mut sale = kasirmu_core::Sale::from_cart(&cart)
         .ok_or_else(|| BridgeError::Invalid("cart total overflowed i64".into()))?;
