@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, screen, waitFor, fireEvent } from '@testing-library/react';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import salesFtl from '@/locales/sales.ftl?raw';
@@ -6,6 +6,14 @@ import salesFtl from '@/locales/sales.ftl?raw';
 // Mock the sales API.
 vi.mock('@/api/sales', () => ({
   processRefundScoped: vi.fn(),
+}));
+
+// The modal dates the sale with the STORE's calendar (useStoreTimezone), so the
+// primary-location read has to be observable here too: unmocked it rejects into
+// the UTC fallback and every zone assertion below would pass for the wrong reason.
+const mockGetPrimaryLocationScoped = vi.fn();
+vi.mock('@/api/locations', () => ({
+  getPrimaryLocationScoped: (...args: unknown[]) => mockGetPrimaryLocationScoped(...args),
 }));
 
 // ── Auth mock ────────────────────────────────────────────────────
@@ -116,6 +124,11 @@ function doRefund(reason: string) {
 }
 
 describe('RefundModal', () => {
+  beforeEach(() => {
+    mockGetPrimaryLocationScoped.mockReset();
+    mockGetPrimaryLocationScoped.mockResolvedValue(null);
+  });
+
   // A double click on Process Refund must not refund TWICE.
   //
   // `handleRefund` sets `processing` and awaits; `processing` is STATE, so React commits
@@ -537,5 +550,23 @@ describe('refund modal — cumulative ceiling', () => {
     await waitFor(() => {
       expect(mockProcessRefund).toHaveBeenCalledTimes(1);
     });
+  });
+
+  // The refund is dated against the STORE's calendar. A sale rung at 02:30 in a
+  // +08:00 store is 01:30 on this +07:00 host on the SAME day, but a sale rung just
+  // after store midnight lands on the previous host day -- which is the shape that
+  // matters, because the cashier compares the date on the modal with the receipt.
+  it('dates the sale on the STORE calendar, not the device calendar', async () => {
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: '+08:00' });
+    renderWithFluentSync(
+      <RefundModal {...defaultProps} sale={{ ...mockSale, createdAt: '2026-07-07T16:30:00.000Z' }} />,
+      salesFtl,
+      refundFtl,
+    );
+
+    const dateRow = await screen.findByText(/^Date: /);
+    // 2026-07-07T16:30Z is 00:30 on the 8th in the store, 23:30 on the 7th here.
+    expect(dateRow.textContent).toContain('7/8/2026');
+    expect(dateRow.textContent).not.toContain('7/7/2026');
   });
 });

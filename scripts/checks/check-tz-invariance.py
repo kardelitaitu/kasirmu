@@ -173,6 +173,16 @@ TESTS = [
     # as UTC midnight and re-read it on the device calendar, so a host west of UTC
     # printed the day BEFORE. The case pins 'Jun 1, 2026' and would name May 31 instead.
     "src/__tests__/GiftCardsScreen.test.tsx",
+    # Added 2026-12-24 with EOD-REFUND-DEVICE-CLOCK-RESIDUAL-01 (round 114): the
+    # residue of STORE-EVENT-STAMP-DEVICE-ZONE-01. The EOD sheet is the record of one
+    # trading day, yet every shift CLOCK on it (active-since, closed-shift opened and
+    # closed cells, the printed sheet's own rows, the close-shift confirm) and the
+    # refund modal's sale date were formatted in the device zone. Each case pins a
+    # +08:00 store while this host runs at +07:00, so a device stamp cannot pass by
+    # luck: the EOD cases expect 02:30 where the host reads 01:30, and the refund case
+    # expects the 8th where the host reads the 7th.
+    "src/__tests__/EodReportScreen.test.tsx",
+    "src/__tests__/RefundModal.test.tsx",
     # Added 2026-12-24 with TERMINAL-HEARTBEAT-DEVICE-CLOCK-01 (round 99): the terminals
     # table printed last-seen/created with a bare toLocaleString(). The case pins +07:00
     # and asserts 12:00Z reads as 7:00 PM; it reddens on any host but +07:00 otherwise.

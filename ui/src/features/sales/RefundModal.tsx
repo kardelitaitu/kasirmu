@@ -10,6 +10,8 @@ import { useExitAnimation } from '@/hooks/useExitAnimation';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { paidShareMinor, prorateRefundClaims } from './refundProration';
+import { formatStoreTimestamp } from './eodReportRows';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import './RefundModal.css';
 
 interface RefundModalProps {
@@ -26,6 +28,11 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
   const { session } = useAuth();
   const { sessionToken } = useWorkspace();
+  // The sale being refunded is a STORE event, so its date is the store's calendar
+  // day. A bare toLocaleDateString read the DEVICE's zone: a sale rung at 00:30 in
+  // a +08:00 store showed the previous day on a +07:00 terminal, which is the day
+  // the cashier compares against the paper receipt (STORE-EVENT-STAMP class).
+  const storeTz = useStoreTimezone(sessionToken);
   const [selectedLines, setSelectedLines] = useState<Record<string, number>>({});
   const [reason, setReason] = useState('');
   const [note, setNote] = useState('');
@@ -334,8 +341,15 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
               <Localized id="refund-sale-total" vars={{ amount: formatMoney(sale.total as Money) }}>
                 <span>Total: {formatMoney(sale.total as Money)}</span>
               </Localized>
-              <Localized id="refund-sale-date" vars={{ date: new Date(sale.createdAt).toLocaleDateString(numLocale) }}>
-                <span>Date: {new Date(sale.createdAt).toLocaleDateString(numLocale)}</span>
+              <Localized
+                id="refund-sale-date"
+                vars={{ date: formatStoreTimestamp(sale.createdAt, storeTz, numLocale, { year: 'numeric', month: 'numeric', day: 'numeric' }) }}
+              >
+                <span>
+                  {/* Numeric shape kept from the original row; only the ZONE changed. */}
+                  Date:{' '}
+                  {formatStoreTimestamp(sale.createdAt, storeTz, numLocale, { year: 'numeric', month: 'numeric', day: 'numeric' })}
+                </span>
               </Localized>
             </div>
 
