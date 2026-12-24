@@ -16907,3 +16907,27 @@ a ledger-only (interrupted `schema_migrations`) file still resumes (84 applied).
 **Tests.** New `ui/src/__tests__/navShellGating.test.ts` (3 cases, red first as above) drives the real registry through `registerAllFeatures()` with `@/utils/shellKind` mocked: the desktop nav offers both routes; the tablet nav withholds both; and the routes both shells can run (`sales`, `purchase-orders`, `locations`, `products`, `settings`) stay on the tablet. 58 tests green across the nav/layout/setup/preview suites; typecheck and eslint clean.
 
 **Follow-ups.** Nothing ties a withdraw notice to a nav item yet: a future screen that returns a `*-tablet-unavailable` notice must remember `shells: ['desktop']` itself. The honest gate for that would have to map a notice in a page's source to its registration — the same parent-function problem round 154 hit teaching `verify-scoped-reads` about guard placement. Route-level deep links are deliberately still served.
+## GATE-UPGRADER-HARNESS-FALSE-ENOENT-01 — a successful build reported as a failed spawn (FIXED 2026-12-24 round 243)
+
+**Defect.** `scripts/checks/check-updater-compat.mjs` builds the Rust harness with
+`cargo build --release --manifest-path scripts/updater-compat-check/Cargo.toml` and then executes the
+binary at `scripts/updater-compat-check/target/release/oz-updater-compat-check`. On a host with a
+user-level `CARGO_TARGET_DIR` (this one sets `/Volumes/External/cache/cargo-target`) the build's output
+lands outside the tree, so the gate reported `ENOENT` against the EXE path — a false red that read as a
+broken spawn and hid a build that had SUCCEEDED. It passed wherever a stale binary already sat at the
+expected path, which is why it only surfaced in the pristine worktree during round 243's certification.
+
+**Fix.** `cargoEnv.CARGO_TARGET_DIR = join(HARNESS_DIR, "target")` in the build environment, so the
+binary is where `EXE` already points regardless of the host config. `node scripts/checks/check-updater-compat.mjs`
+→ ALL CHECKS PASSED. Commit `fix(checks): pin the updater harness target dir to the path it reads`
+(`04d1cbc1f`).
+
+## GATE-PLUGIN-GUIDE-PHANTOM-SUBCOMMAND-01 — a README sentence read as a command (FIXED 2026-12-24 round 243)
+
+**Defect.** `check-plugin-guide.py` extracts CLI commands with `kasir ([a-z][a-z0-9-]*)`; the README's
+"a foreign file with a `settings` table used to get 131 kasir tables migrated into it" produced a phantom
+`kasir tables` command that the guide does not document, reddening step 133 in the pristine worktree. The
+pattern cannot tell prose from an invocation, so the doc line is what must change.
+
+**Fix.** "131 kasir tables" → "131 kasir.mu tables"; parity 0 drift. Commit
+`docs(cli): disambiguate two words that read as a phantom subcommand` (`f3b6f6c56`).

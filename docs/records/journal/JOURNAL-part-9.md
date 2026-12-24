@@ -13727,3 +13727,39 @@ existing file.
 **Test counts:** 3 new cases, red first (`expected [ 'sales', 'sales-history', …(43) ] to not include 'vendor-bills'`); 58 across nav/layout/setup suites; full-suite state recorded on the commit (two pre-existing failures in another lane's uncommitted PaymentModal work, excluded and named).
 
 **Remaining risks / follow-ups:** no gate ties a `*-tablet-unavailable` notice to its nav registration; a future withdrawn screen has to remember the field.
+## Round 243 — the continuous 246-step run, on a tree no lane writes (2026-12-24)
+
+The certificate owed since plan start is in: `bash scripts/check.sh` on the pristine detached worktree
+(`git worktree add --detach /tmp/kasirmu-verify 34d53b1b5`) finished **all checks passed, exit 0, 1083 s —
+steps 1–246 in ONE process**. The worktree is what made it possible: the shared checkout's index and
+working tree are the lanes' live surface, so every earlier attempt met a file mid-write, not a red gate.
+
+Getting there cost five repairs, and two of them were gate defects rather than tree defects:
+
+- **A false red that a stale binary was hiding.** `check-updater-compat.mjs` pinned `EXE` to
+  `scripts/updater-compat-check/target/release/…` but built the harness with the inherited user-level
+  `CARGO_TARGET_DIR` (`/Volumes/External/cache/cargo-target`), so a SUCCESSFUL build reported
+  `ENOENT` and the check blamed a spawn. It passed on machines carrying an old binary at the expected
+  path. Fixed by pinning `cargoEnv.CARGO_TARGET_DIR = join(HARNESS_DIR, "target")`.
+- **A phantom subcommand.** `check-plugin-guide.py`'s `kasir ([a-z][a-z0-9-]*)` pattern matched the
+  sentence "131 kasir tables migrated into it", inventing a `kasir tables` command. Reworded to
+  "131 kasir.mu tables" (the class the pattern cannot distinguish from a command).
+- Two comment citations had grown while the ratchet sat at 115 (receipt tests citing bare
+  `hardware.rs:479` / `settings_tests.rs:47`): qualified to their `crates/kasirmu-bridge/src/` files,
+  found by diffing the census against the worktree at `df8d9e29c` (the commit that lowered 116 → 115).
+- One e2e comment's `SalesHistoryScreen.tsx` anchors had moved (:50-59/:423 → :528-586/:458/:448).
+- `DailyTotalWidget`'s day-turnover case failed "expected 2, got 1" once under the full suite's parallel
+  load while passing 15/15 isolated; the sync `vi.advanceTimersByTime` was replaced with
+  `advanceTimersByTimeAsync` plus a 5 s `waitFor`. The test had pinned the behaviour the widget already
+  has — this was a timer-flush race in the test, not a widget defect.
+
+Worktree mechanics worth keeping: the doc checkers read the worktree's **git HEAD**, so a copied fix is
+invisible until committed there; the snapshot commit's subject must itself satisfy the eleven-type
+convention (step 240 checks commit subjects), so `verify snapshot: …` reds the gate and
+`chore(verify): …` does not. Refresh with `git checkout --detach $(git -C <main> rev-parse HEAD)` before
+reusing; the snapshot is a detached commit, not HEAD.
+
+**Test counts.** The full run covers 246 steps including nextest workspace, the full UI suite
+(13 938 passed in the run before), and the docs batteries; the run log is
+`/tmp/matrix-verify-full.log` on this host. Journal numbers: 238 kasbon slip, 239 gift-card day,
+240 terminal heartbeats, 241 citation sweep, 242 kds tests, 243 this run.

@@ -27,7 +27,7 @@ ladder. A change that touches none of them and fixes a P0–P2 defect is in scop
 
 | Fact | Value | Decided by |
 |---|---|---|
-| Full local matrix | **green as a complete sequence, steps 1–246** (2026-12-24: six `CHECK_FROM` bands, the last 211–246 exiting 0; certified — a single continuous process still trips on lane churn, see the note) | `bash scripts/check.sh` |
+| Full local matrix | **green as ONE continuous process, steps 1–246** (2026-12-24 23:16: `bash scripts/check.sh` on the pristine detached worktree, exit 0, 1083 s — see the fourth-certification status below) | `bash scripts/check.sh` |
 | E2E suite | **612 passed / 0 failed / 48 skipped** | `cd ui && npm run e2e` |
 | UI gates | **10 passed / 0 skipped / 0 failed** (716.9s) | `cd ui && npm run check:all` |
 | IPC parity | **OK** | `python3.12 scripts/verify-ipc-parity.py` |
@@ -66,6 +66,21 @@ churn only: an untracked `dateFilterStoreDay.test.ts` mid-write (`EXEMPT is not 
 ARCHITECTURE.md. The certificate therefore reads: **each band has now passed inside a single
 process** (1–9, 12–69, 70–115, 116–246), and one continuous 1–246 process needs a tree no lane is
 writing to — a scheduling fact, not a gate result.
+
+**Status 2026-12-24 (fourth certification, 23:16) — the single continuous run, on a tree no lane writes.**
+`git worktree add --detach /tmp/kasirmu-verify 34d53b1b5`, the mechanical fixes committed there, then
+**`bash scripts/check.sh` → all checks passed, exit 0, 1083 s (246/246 steps in one process)**. This is the
+request that had been owed since plan start; it needed a worktree because the shared checkout's index and
+working tree are the lanes' live surface, not because any step was red. The snapshot commit
+(`chore(verify): snapshot the mechanical lint fixes and citation re-anchors`) carries, besides the step-reds
+recorded above: `setup_lan.rs` reformatted; the two `redundant_guards` as literal patterns; the test-lint
+reds from `cargo clippy --fix`; the updater harness target-dir pin (a false red — a user-level
+`CARGO_TARGET_DIR` sent the binary somewhere the gate does not read); two comment citations qualified to
+their bridge files and one e2e citation re-anchored (the ratchet had grown 115 → 117 while the baseline sat);
+and the `DailyTotalWidget` day-turnover case hardened (`advanceTimersByTimeAsync` + a 5 s `waitFor`) after it
+failed as "expected 2, got 1" exactly once under the full suite's parallel load and passed 15/15 isolated
+every time. Refresh the worktree with `git checkout --detach $(git -C /Users/mac/Developer/kasirmu rev-parse
+HEAD)` before reusing it — the snapshot is a detached commit, not HEAD.
 
 **Re-verified 2026-12-24 (21:27, round 236)**: with the crates dirty from three lanes, another full run
 stopped at **step 10 fmt** on their unformatted test files (`receipt_tests.rs` among them), so the
