@@ -63,7 +63,8 @@ describe('dataManagementModel', () => {
     expect(INITIAL_IMPORT.step).toBe('select');
     expect(INITIAL_IMPORT.selectedFile).toBeNull();
     expect(INITIAL_IMPORT.metadata).toBeNull();
-    expect(INITIAL_IMPORT.dryRun).toBeNull();
+    expect(INITIAL_IMPORT.packageRows).toBeNull();
+    expect(INITIAL_IMPORT.imported).toBeNull();
     expect(INITIAL_IMPORT.analysing).toBe(false);
   });
 });

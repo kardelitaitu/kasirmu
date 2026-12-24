@@ -848,6 +848,12 @@ pub async fn import_data(
     }
 
     let mut sales_imported = 0;
+    // A sale that is already here is SKIPPED, never updated, so it must not land
+    // in `sales_imported` -- that counter is what the Settings screen shows the
+    // operator as rows this import wrote. The CLI lane fixed exactly this in
+    // CLI-IMPORT-SKIPPED-SALES-COUNT-01 (f2bc4d924) with a separate skip count;
+    // this is the desktop twin.
+    let mut sales_skipped = 0usize;
     // BRIDGE-IMPORT-SALE-FK-01 (round 116): mirror the CLI lane's two sale-FK
     // reconciliations (CLI-IMPORT-SALE-TAX-RATE-FK-01 / -CUSTOMER-FK-01). Tax
     // rates and customers are real FKs on the child/header rows and neither is a
@@ -933,8 +939,10 @@ pub async fn import_data(
                 // roll the whole import back (same fix as CLI-1).
                 store.create_sale_in_tx(&tx, &sale)?;
                 existing_sales.insert(sale.id);
+                sales_imported += 1;
+            } else {
+                sales_skipped += 1;
             }
-            sales_imported += 1;
         }
     }
 
@@ -1159,6 +1167,7 @@ pub async fn import_data(
         products_imported,
         categories_imported,
         sales_imported,
+        sales_skipped,
         customers_imported,
         users_imported,
         settings_imported,

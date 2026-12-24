@@ -212,8 +212,14 @@ pub struct ImportDataResult {
     pub products_imported: usize,
     /// Categories Imported.
     pub categories_imported: usize,
-    /// Sales Imported.
+    /// Sales Imported: sales this import actually WROTE. A sale already present
+    /// in the target store is never updated, so it is counted in
+    /// `sales_skipped` instead -- the Settings screen reports both, and reading a
+    /// skip as a write is the defect CLI-IMPORT-SKIPPED-SALES-COUNT-01 fixed in
+    /// the CLI lane.
     pub sales_imported: usize,
+    /// Sales Skipped: rows the package carried that this store already had.
+    pub sales_skipped: usize,
     /// Customers Imported.
     pub customers_imported: usize,
     /// Users Imported.

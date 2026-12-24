@@ -68,7 +68,21 @@ export interface ImportState {
   analysing: boolean;
   progress: number;
   error: string | null;
-  dryRun: { added: number; updated: number; skipped: number } | null;
+  /**
+   * Rows the package says it carries, summed across its arms, from `import_preview`.
+   *
+   * Replaced a `{ added, updated, skipped }` triple whose `updated` and `skipped`
+   * halves were hardcoded ZERO: no command reports an update count, and the row
+   * count a preview returns is just what the package carries — it cannot know
+   * which of those rows this store already has. Two of the three numbers were
+   * invented, and the screen printed them as facts.
+   */
+  packageRows: number | null;
+  /**
+   * What `import_data` actually reported: rows it wrote, and the sales it left
+   * untouched. `null` until the command answers — never a guess.
+   */
+  imported: { written: number; salesSkipped: number } | null;
 }
 
 export interface BackupInfo {
@@ -108,5 +122,6 @@ export const INITIAL_IMPORT: ImportState = {
   analysing: false,
   progress: 0,
   error: null,
-  dryRun: null,
+  packageRows: null,
+  imported: null,
 };

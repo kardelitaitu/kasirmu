@@ -80,9 +80,13 @@ const defaultImportPreviewResult = {
   product_count: 120, category_count: 12, sale_count: 500,
   customer_count: 50, user_count: 5, setting_count: 8,
 };
+// Wire shape: the bridge DTO derives Serialize with NO rename_all, so every key
+// is snake_case (same trap api/data.ts documents for the restore DTOs). The
+// camelCase fixture that stood here made the summary sum NaN, which is why no
+// test ever saw what the done card printed.
 const defaultImportDataResult = {
-  productsImported: 120, categoriesImported: 12, salesImported: 500,
-  customersImported: 50, usersImported: 5, settingsImported: 8,
+  products_imported: 120, categories_imported: 12, sales_imported: 500, sales_skipped: 0,
+  customers_imported: 50, users_imported: 5, settings_imported: 8,
 };
 
 beforeEach(() => {
@@ -357,5 +361,69 @@ describe('DataManagement — Import', () => {
     await waitFor(() => expect(screen.getByText('New import')).toBeInTheDocument());
     await user.click(screen.getByText('New import'));
     await waitFor(() => expect(screen.getByText('Select a backup file')).toBeInTheDocument());
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════
+// The summary is the command's answer, not an invented one
+// ═══════════════════════════════════════════════════════════════════
+
+describe('DataManagement — import summary honesty', () => {
+  async function runImport(user: ReturnType<typeof userEvent.setup>) {
+    render(<DataManagementScreen />);
+    await waitFor(() => expect(screen.getByText('Import')).toBeInTheDocument());
+    await clickTab('Import');
+    await user.click(screen.getByText('Browse files…'));
+    await waitFor(() => expect(screen.getByText('Analyse backup file')).toBeInTheDocument());
+    const pwInput = screen.getByLabelText('Decryption password') as HTMLInputElement;
+    await user.type(pwInput, 'password123');
+    await user.click(screen.getByText('Analyse file'));
+    await waitFor(() => expect(screen.getByText('Start import')).toBeInTheDocument());
+    await user.click(screen.getByText('Start import'));
+    await confirmImportDialog(user);
+  }
+
+  it('reports the rows the command wrote and the sales it left untouched', async () => {
+    // A re-import into a store that already holds every sale: the command writes
+    // the catalogue rows and SKIPS all 500 sales. Reading a skip as a write is
+    // the defect the CLI lane fixed in CLI-IMPORT-SKIPPED-SALES-COUNT-01.
+    const user = userEvent.setup();
+    mockImportData.mockResolvedValue({
+      products_imported: 120, categories_imported: 12,
+      sales_imported: 0, sales_skipped: 500,
+      customers_imported: 50, users_imported: 5, settings_imported: 8,
+    });
+    await runImport(user);
+    await waitFor(() => expect(screen.getByTestId('import-done-written')).toBeInTheDocument());
+    expect(screen.getByTestId('import-done-written').textContent).toContain('"count":195');
+    expect(screen.getByTestId('import-done-sales-skipped').textContent).toContain('"count":500');
+    // The fabricated breakdown ("0 updated, 0 skipped") must be gone: nothing
+    // reports an update count, so the screen must not print one.
+    expect(screen.queryByText(/data-mgmt-import-done-summary/)).toBeNull();
+    expect(screen.queryByText(/All data has been imported successfully/)).toBeNull();
+  });
+
+  it('says how many rows the package carries instead of guessing a new/updated split', async () => {
+    const user = userEvent.setup();
+    render(<DataManagementScreen />);
+    await waitFor(() => expect(screen.getByText('Import')).toBeInTheDocument());
+    await clickTab('Import');
+    await user.click(screen.getByText('Browse files…'));
+    await waitFor(() => expect(screen.getByText('Analyse backup file')).toBeInTheDocument());
+    const pwInput = screen.getByLabelText('Decryption password') as HTMLInputElement;
+    await user.type(pwInput, 'password123');
+    await user.click(screen.getByText('Analyse file'));
+    await waitFor(() => expect(screen.getByTestId('import-package-rows')).toBeInTheDocument());
+    // 120 products + 12 categories + 500 sales + 50 customers + 5 users + 8 settings
+    expect(screen.getByTestId('import-package-rows').textContent).toContain('"count":695');
+    expect(screen.getByTestId('import-overwrite-note')).toBeInTheDocument();
+    // The in-flight card used to print "New items / Updated / Skipped" — two of the
+    // three counters hardcoded to 0. Nothing may claim that split while the import runs,
+    // so hold the import open and read the card it renders meanwhile.
+    mockImportData.mockReturnValue(new Promise(() => {}));
+    await user.click(screen.getByText('Start import'));
+    await confirmImportDialog(user);
+    await waitFor(() => expect(screen.getByTestId('spinner')).toBeInTheDocument());
+    expect(document.querySelector('.data-mgmt-dry-run')).toBeNull();
   });
 });
