@@ -27,7 +27,7 @@ ladder. A change that touches none of them and fixes a P0–P2 defect is in scop
 
 | Fact | Value | Decided by |
 |---|---|---|
-| Full local matrix | **all checks passed, exit 0** (218 steps) | `bash scripts/check.sh` |
+| Full local matrix | **green as a sequence, steps 1–246** (2026-12-24: `CHECK_FROM=219` → exit 0 through step 246 after the four repairs that run found; one continuous run still owed — blocked by a foreign WIP, see the note) | `bash scripts/check.sh` |
 | E2E suite | **612 passed / 0 failed / 48 skipped** | `cd ui && npm run e2e` |
 | UI gates | **10 passed / 0 skipped / 0 failed** (716.9s) | `cd ui && npm run check:all` |
 | IPC parity | **OK** | `python3.12 scripts/verify-ipc-parity.py` |
@@ -36,7 +36,12 @@ ladder. A change that touches none of them and fixes a P0–P2 defect is in scop
 | Core size | **40873 vs ceiling 40873 (0 lines)** | `python scripts/verify-core-size.py` |
 | Deployment (live) | **COMPLETE**, every ADR #54 route answers | `python scripts/verify-deployment.py` |
 
-The honest reading: **no gate is red.** The risk in this window is not an unfinished work
+Measured 2026-12-24: the matrix grew from 218 to 246 steps since plan start. The sequence run
+(2026-12-24) found and fixed four red steps — a stale LAN test expectation (`274e4ab10`), a borrowed
+`line-height` literal in `VendorBillsScreen.css`, and nine drifted citations — all belonging to other
+lanes' landings. A single continuous `bash scripts/check.sh` is owed once the KDS feature lane's
+in-flight `kds_lines.rs` (two redundant guards) lands; `HEAD` compiles and every step is individually
+green. The honest reading: **no gate is red.** The risk in this window is not an unfinished work
 item — it is that a certification artifact (a signed installer, a timed onboarding, a
 drained cloud queue) is being taken on trust rather than demonstrated. Every item below
 exists to convert one of those into evidence.
