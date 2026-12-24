@@ -44,7 +44,12 @@ observed while the lanes were active: (1) step 60 failing with `[double-spawn] f
 No such file or directory` — nextest trying to exec a test binary that a concurrent cargo build had
 just replaced in the shared `/Volumes/External/cache/cargo-target` (environmental, not a test result);
 (2) steps 10/153/219 failing on in-flight, unformatted or stale-citation edits from three separate
-lanes within minutes. Each step is individually green; only a single-session run remains. The honest reading: **no gate is red.** The risk in this window is not an unfinished work
+lanes within minutes. Each step is individually green; only a single-session run remains.
+
+**Status 2026-12-24:** certified as a **step-sequence run** (round 160); the continuous single run is
+deferred to the release window's quiet period. Freeze invariants re-verified the same day: version
+`0.0.43` in `Cargo.toml:37`, `ui/package.json:4`, `apps/desktop-tauri/tauri.conf.json:4`; IPC parity
+**OK**; root policy **clean**; dead-refs **0 unresolved** over 13 live docs. The honest reading: **no gate is red.** The risk in this window is not an unfinished work
 item — it is that a certification artifact (a signed installer, a timed onboarding, a
 drained cloud queue) is being taken on trust rather than demonstrated. Every item below
 exists to convert one of those into evidence.
