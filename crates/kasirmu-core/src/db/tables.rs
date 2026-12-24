@@ -552,7 +552,15 @@ impl Store<'_> {
     /// ahead of this device's clock; leave everything else untouched so a
     /// legitimate remote stamp is still stored verbatim (and remains comparable
     /// with the strings this crate writes).
-    fn bounded_remote_timestamp(occurred_at: &str) -> String {
+    /// The clamp, plus the one property it must hold: the value it returns is STRICTLY
+    /// newer than `floor`, the stamp already stored on the row.
+    ///
+    /// Without that property the clamp could hand back `now` in the same millisecond the
+    /// row was written and the freshness comparison below would answer `None` -- dropping
+    /// a transition that is itself perfectly legitimate. Measured 2026-12-24 as a nextest
+    /// `flaky` (two retries, then green): `create_table` stores `now` at millisecond
+    /// precision, so the forged stamp clamped onto the very millisecond it had to beat.
+    fn bounded_remote_timestamp_at(occurred_at: &str, floor: &str) -> String {
         let Ok(remote) = chrono::DateTime::parse_from_rfc3339(occurred_at) else {
             // Not parseable: the freshness comparison is string-based anyway, so
             // keep the legacy behaviour rather than inventing a value.
@@ -560,10 +568,14 @@ impl Store<'_> {
         };
         let now = chrono::Utc::now();
         let horizon = now + chrono::Duration::seconds(Self::MAX_REMOTE_TABLE_SKEW_SECS);
-        if remote > horizon {
-            now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        } else {
-            occurred_at.to_string()
+        if remote <= horizon {
+            return occurred_at.to_string();
+        }
+        let clamped = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        match chrono::DateTime::parse_from_rfc3339(floor) {
+            Ok(stored) if clamped.as_str() <= floor => (stored + chrono::Duration::milliseconds(1))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            _ => clamped,
         }
     }
 
@@ -583,7 +595,7 @@ impl Store<'_> {
         let Some(local) = read_table(conn, &table.id)? else {
             return Ok(None);
         };
-        let occurred_at = Self::bounded_remote_timestamp(occurred_at);
+        let occurred_at = Self::bounded_remote_timestamp_at(occurred_at, &local.updated_at);
         if occurred_at.as_str() <= local.updated_at.as_str() {
             return Ok(None);
         }

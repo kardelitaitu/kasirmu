@@ -619,6 +619,49 @@ fn apply_remote_table_status_does_not_let_a_future_stamp_freeze_the_table() {
     assert_eq!(follow_up.status, "reserved");
 }
 
+/// The clamp must beat the stamp already on the row, not merely equal it.
+///
+/// MEASURED 2026-12-24 as a nextest `flaky` (two retries before it passed): the forged
+/// stamp clamps to `now` at millisecond precision, and `create_table` had stored `now` in
+/// the very same millisecond, so the freshness comparison answered `None` and this test's
+/// `applied.is_some()` failed. The property asserted here is the fix's contract, and it is
+/// clock-independent: the second clamp is asked to beat the first clamp's own output.
+#[test]
+fn a_clamped_remote_stamp_stays_strictly_ahead_of_the_stored_one() {
+    // A floor two hours ahead of this device's clock FORCES the clamp to fire (the forged
+    // stamp is clamped to "now", which is then behind the floor), so the assertion does not
+    // depend on two clock reads landing in different milliseconds.
+    let floor = (chrono::Utc::now() + chrono::Duration::hours(2))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let clamped = Store::bounded_remote_timestamp_at("9999-01-01T00:00:00.000Z", &floor);
+    let clamped_at = chrono::DateTime::parse_from_rfc3339(&clamped).unwrap();
+    let floor_at = chrono::DateTime::parse_from_rfc3339(&floor).unwrap();
+    assert!(
+        clamped_at > floor_at,
+        "a clamped stamp must be strictly newer than the stored one, got {clamped} vs floor {floor}"
+    );
+}
+
+/// The end-to-end shape of the same flake: the transition applies every time, not only
+/// when the clock has ticked between the table's creation and the forged arrival.
+#[test]
+fn a_future_stamp_applies_every_time_even_within_one_millisecond() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_table(&dummy_table("t1")).unwrap();
+    let mut remote = dummy_table("t1");
+    remote.status = "occupied".into();
+    for attempt in 0..8 {
+        let applied = s
+            .apply_remote_table_status(&remote, "9999-01-01T00:00:00.000Z")
+            .unwrap();
+        assert!(
+            applied.is_some(),
+            "attempt {attempt} dropped a legitimate transition because the clamp tied the stored stamp"
+        );
+    }
+}
+
 #[test]
 fn apply_remote_table_status_ignores_a_stale_or_replayed_transition() {
     let conn = fresh();
