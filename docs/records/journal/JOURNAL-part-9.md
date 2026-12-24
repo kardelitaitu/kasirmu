@@ -9983,3 +9983,20 @@ naming the limit rather than silently dropped.
 The pin exercises the accounting primitive directly (two holds, third refused, release
 reuses). That is deliberately the part with the arithmetic in it; the wiring is one
 `let Some(slot) = ... else { continue }` at the accept site and reads as what it does.
+
+## 2026-12-24 — round 48: import into a migrated-only store died mid-transaction
+
+`CLI-IMPORT-MIGRATED-ONLY-ROLES-MISSING-01`. `require_migrated_store` checks
+only the `settings` table; a store created by `kasir migrate` alone has the
+schema and an EMPTY `roles` table. Importing a package with users then
+aborted inside the transaction with `resolve_import_role`: "the import
+package assigns role 'role-owner' ... the built-in fallback role
+'role-custom' is also missing" — no remedy named, and the CLI README's
+advice to run `kasir migrate --db <path>` led straight into it. Added
+`require_import_roles_resolvable`, which resolves every package user role
+before the transaction opens and refuses naming `kasir init-db --db <path>`
+(seeds the presets) or opening the store once in the app; the unmigrated
+message now also points at `init-db` rather than `migrate`. Pin
+`kasirpkg_import_refuses_a_migrated_store_with_no_seeded_roles`; CLI `--lib`
+273 passed; clippy clean; binary probe migrate-only refused before writes,
+init-db target imported 112 records.

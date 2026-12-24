@@ -13818,3 +13818,22 @@ gates). 26 gate-audit tests pass.
   in `crates/kasirmu-cli/src/commands_tests.rs`; CLI `--lib` 272 passed;
   clippy clean. Verified end-to-end with a marker-only `.bak`: restore
   applied 84 migrations and `sale list` printed `No sales found.` (rc 0).
+
+## 2026-12-24 — CLI import into a migrated-only store failed inside the transaction
+
+- **`CLI-IMPORT-MIGRATED-ONLY-ROLES-MISSING-01` — FIXED (round 48).**
+  `require_migrated_store` checked only the `settings` table, so a store
+  created by `kasir migrate` alone passed the pre-transaction guard with an
+  EMPTY `roles` table. Importing a package that carries users then aborted
+  inside the transaction via `resolve_import_role`: "the import package
+  assigns role 'role-owner', which this install does not have; the built-in
+  fallback role 'role-custom' is also missing" — a message that never named
+  the fix, and the README's advice (`kasir migrate --db <path>`) led straight
+  into it. Added `require_import_roles_resolvable`, which resolves every
+  package user's role BEFORE the transaction opens and refuses with the real
+  remedy (`kasir init-db --db <path>` seeds the built-in presets, or open the
+  store once in the app); the unmigrated-target message now also points at
+  `init-db` instead of `migrate`. Pin:
+  `kasirpkg_import_refuses_a_migrated_store_with_no_seeded_roles`; CLI
+  `--lib` 273 passed; clippy clean; binary probe: migrate-only target refused
+  with the init-db message and no writes, init-db target imported 112 records.
