@@ -13961,3 +13961,15 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** 4 new cases across the two screen suites (500 shows, 499 silent); 2 in the new walker; 88 in the two files; full UI suite 867 files / 13502 passed; tsc, eslint, bundle parity, FTL attrs, FTL census, hardcoded-copy, theme-token, scoped-reads all clean.
 
 **Remaining risks / follow-ups:** the note says "most recent 500" whenever the page comes back full, because the exactness is not available — the bridge should fetch limit+1 and report a real flag; the date filter still runs client-side over the capped page, so an older range is still unreadable rather than merely unshown; VoidOrders has no export yet, and must inherit the caveat when it gets one.
+
+## 2026-12-25 — Ten TDD rounds on platform-sync (one real bug)
+
+**Problem:** Coverage-driven slices kept finding unpinned refusal paths; round 7 found a real bug — `sale_status_rank` ranked unknown status at 0, tying with active, so a garbled status with a higher version won the version fallback and overrode a real active sale. The existing unknown-status test passed for the wrong reason (version tie, remote-authoritative).
+
+**Solution:** Ten rounds, each mutation-proven or red-first: (1) CRDT envelope null/duplicate deltas, (2) settings hazard key refused and unreported, (3) 401 classification matrix, (4) CRL poll timing + anchor monotonicity, (5) mark_failed retry increment, (6) empty synced-batch no-op, (7) unknown sale status ranks below active (fix: known ranks 1..=5, unknown 0; proptest expectation updated), (8) Lamport saturation at Counter::MAX, (9) product.created bad currency refuses creating nothing, (10) unknown remote action refuses without an applied receipt.
+
+**Commits:** c79d674f4, 1a3c45042, d00ca7d67, 59f50a507, plus the rounds 9-10 test commit.
+
+**Test counts:** each round verified scoped via test-tdd.sh -p platform/sync; conflict filter 98/98 after the rank fix.
+
+**Remaining risks / follow-ups:** pg_transport.rs (34.8%) still needs a Postgres-backed coverage run; refund/void/payment applier arms remain the largest uncovered block in queue/appliers.rs.

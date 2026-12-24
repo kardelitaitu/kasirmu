@@ -3922,3 +3922,44 @@ fn mark_synced_batch_empty_is_a_noop() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, item.id);
 }
+
+/// A product.created payload with an unparseable currency refuses and
+/// creates nothing: defaulting the currency would misprice the product
+/// on every terminal that pulls it.
+#[test]
+fn product_created_with_bad_currency_refuses_and_creates_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"NEW-1","name":"New","price_minor":100,"currency":"US"}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &remote).is_err());
+    assert!(
+        store.product_id_by_sku("NEW-1").unwrap().is_none(),
+        "no product may be created from a refused payload"
+    );
+}
+
+/// An unknown action refuses as a validation error on the action field
+/// (dead-letter for an operator), never a silent skip that receipts the
+/// item as applied.
+#[test]
+fn unknown_remote_action_refuses_instead_of_silent_skip() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new("mystery.action", "{}");
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("unknown action must refuse");
+    assert!(
+        format!("{err:?}").contains("action"),
+        "the refusal must name the action field, got: {err:?}"
+    );
+    assert!(
+        !store.is_remote_item_applied(&remote.id).unwrap(),
+        "a refused item must not carry an applied receipt"
+    );
+}
