@@ -239,6 +239,7 @@ payment-pay-later-outstanding = Current Kasbon Debt
 payment-pay-later-invoices = Open Bills
 payment-pay-later-overdue = Has Overdue Kasbon
 payment-pay-later-projected = New Total Debt
+payment-pay-later-unknown-debt = The customer's kasbon balance could not be read. The credit-limit check was skipped — retry before approving this credit sale.
 payment-pay-later-limit-warning = Warning: Total kasbon exceeds customer credit limit.
 payment-customer-placeholder = e.g. John Doe
 payment-loyalty-points-aria = Points

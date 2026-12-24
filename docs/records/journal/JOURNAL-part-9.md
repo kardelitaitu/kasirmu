@@ -12141,3 +12141,21 @@ inference is not repeated.
 
 **Left standing.** The guard's verification in Round 201 is unaffected: 12 helper tests green, guard
 placed before the parse/write block, conflict toasts wired. No action items remain from it.
+
+## Round 194 — pay-later debt is not a number the cart's currency may label (2026-12-24)
+
+**Found.** Two sites summed a customer's debt with a cart total and printed the result in the
+cart's currency: the receipt's `outstandingBalance` and the kasbon panel's "New Total Debt". Each
+also used `?? 0`, which made an unreadable balance look like no debt at all — so the credit-limit
+warning vanished exactly when the debt was largest, and the receipt told a customer their debt was
+just this sale.
+
+**Fix.** `payment/outstanding.ts` answers one question and refuses the two answers it cannot
+justify: no summary → `null`; currencies differ → `null`; otherwise the sum in the debt's own
+currency. The receipt omits the field when null; the panel omits the projected row and shows a
+dedicated "balance could not be read, limit check skipped" alert instead of silence.
+
+**Evidence.** 4 helper cases + 4 panel cases (3 red first). Full UI suite 13,829 passed. Residue:
+`creditLimitMinor` carries no currency, so the limit comparison silently assumes a base-currency
+limit — recorded in the ledger rather than guessed at.
+

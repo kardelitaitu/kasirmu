@@ -40,6 +40,7 @@ import { useSplitTenderState } from './payment/useSplitTenderState';
 import { bareTableNumber, heldCartLabel } from './utils/tableLabel';
 import QrisTenderPanel from './payment/QrisTenderPanel';
 import CashTenderPanel from './payment/CashTenderPanel';
+import { outstandingAfterSale } from './payment/outstanding';
 import CardTenderPanel from './payment/CardTenderPanel';
 import SplitTenderRows from './payment/SplitTenderRows';
 import LoyaltyTenderPanel from './payment/LoyaltyTenderPanel';
@@ -1822,12 +1823,15 @@ retryCurrencyLoad,
           marketProfile: activeMarketProfile,
           customerName: selectedCustomer?.name ?? (method === 'credit' && customerName.trim() ? customerName.trim() : undefined),
           customerPhone: selectedCustomer?.phone ?? undefined,
-          outstandingBalance: method === 'pay_later' && selectedCustomer
-            ? {
-                minorUnits: (customerReceivablesSummary?.outstandingTotal.minor_units ?? 0) + total.minor_units,
-                currency: cartCurrency,
-              }
-            : undefined,
+          // MONEY-26: the receipt prints ONE Money, so the figure has to be a sum
+          // the app can justify (payment/outstanding.ts). The old expression added
+          // the debt to `total.minor_units` — the BASE currency — while stamping the
+          // sum with `cartCurrency`, and `?? 0` turned a missing summary into a
+          // balance equal to this sale alone, understating the customer's debt.
+          outstandingBalance:
+            method === 'pay_later' && selectedCustomer
+              ? (outstandingAfterSale(customerReceivablesSummary, total) ?? undefined)
+              : undefined,
         });
         // Store receipt data for preview (user chooses to print or skip)
         setReceiptArgs(receiptData);
@@ -2016,7 +2020,7 @@ retryCurrencyLoad,
     } finally {
       setProcessing(false);
     }
-  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary?.outstandingTotal.minor_units, giftCardApplied, cartTaxExclusive, tipPercent, serviceChargeEnabled, serviceChargePercent]);
+  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary, giftCardApplied, cartTaxExclusive, tipPercent, serviceChargeEnabled, serviceChargePercent]);
 
   useEffect(() => {
     if (!done || receiptArgs) return;

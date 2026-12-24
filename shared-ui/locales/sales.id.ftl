@@ -708,6 +708,7 @@ payment-pay-later-outstanding = Saldo Kasbon Saat Ini
 payment-pay-later-invoices = Tagihan Belum Lunas
 payment-pay-later-overdue = Ada Kasbon Jatuh Tempo
 payment-pay-later-projected = Total Kasbon Baru
+payment-pay-later-unknown-debt = Saldo kasbon pelanggan tidak dapat dibaca. Pemeriksaan batas kredit dilewati — coba lagi sebelum menyetujui penjualan kredit ini.
 payment-pay-later-limit-warning = Peringatan: Total kasbon melebihi batas kredit pelanggan.
 payment-customer-placeholder = mis. John Doe
 payment-loyalty-points-aria = Poin
