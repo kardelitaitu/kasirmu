@@ -1018,7 +1018,13 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     if (tableNumber && sessionToken && orderType === 'dine_in') {
       void listTablesScoped(sessionToken)
         .then(async (tables) => {
-          const remainingBills = await listOpenBillsScoped(sessionToken).catch(() => []);
+          // ⚠️ NO `catch(() => [])` HERE. An unreadable open-bills list is UNKNOWN,
+          // not empty, and the two answers must not be collapsed: swallowing the
+          // failure made `some(...)` false, so the release below freed a table whose
+          // tab was still open and the floor plan offered it to the next guest. The
+          // rejection now falls to the warning path on the chain, which is where this
+          // file already sends a failed floor-plan write.
+          const remainingBills = await listOpenBillsScoped(sessionToken);
           const stillHasOpenBill = remainingBills.some((b) => matchesTableBill(b, tableNumber));
           if (stillHasOpenBill) {
             return;
