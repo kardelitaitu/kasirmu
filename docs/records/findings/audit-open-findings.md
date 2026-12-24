@@ -14175,3 +14175,19 @@ phase-2 write-failure path re-queues without loss.
   loopback buffers, so the write never fails mid-payload and the resume path is unreachable
   deterministically without a shrunken socket buffer. The decision helpers are pinned; the
   async wiring is not. Stated, not implied.
+
+## `RECEIPT-NO-SEPARATOR-TRUNCATES-EACH-FIELD-01`
+
+- **Found:** 2026-12-24, print/HAL audit (subagent). **Status:** FIXED (`51e6aebf5`).
+- **Defect:** with `DecimalSeparator::None` the formatter dropped the fraction, so USD 12.99
+  printed as `12` on every line and the total by the same rule — two 12.99 lines printed
+  `12 + 12` against a total of `25`, a receipt whose own arithmetic does not check out. The
+  customer keeps that document.
+- **Fix:** the hidden fraction is rounded half-up on the digit string
+  (`increment_decimal_string`, carry-aware) instead of truncated: 12.99 → 13, and
+  13 + 13 = 26 equals the printed total 25.98 → 26. The previous pin
+  `format_money_no_decimals` asserted `1550 → "15"`, i.e. it encoded the bug; it now reads
+  `16` and a separate case (`1449 → "14"`) pins the downward direction.
+- **Proof:** `receipt_lines_sum_to_the_printed_total_without_a_separator` (asserts the lines'
+  sum equals the printed total); forcing `round_up = false` fails it and the updated pin.
+  kasirmu-hal 450 green.

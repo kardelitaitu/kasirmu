@@ -10357,3 +10357,13 @@ MATRIX STATUS AT THE END OF THE ROUND: steps 1–10 green (fmt clean again after
 file), step 11 blocked by ANOTHER lane's uncommitted, unbuildable `crates/kasirmu-hal/src/drivers/receipt.rs`
 (`E0425 cannot find type Currency`, `E0369 DecimalSeparator ==`) — their ESC/POS work in progress, not
 committed state. Re-run when their tree settles; nothing in MY diff is involved.
+
+## 204 — a receipt that does not add up
+
+With no decimal separator the formatter truncated every field. Two lines of 12.99 printed
+`12` each and the total of 25.98 printed `25` — so the customer's receipt showed 12 + 12
+against 25, and no amount of staring at it reconciles.
+
+The fraction is now rounded half-up on the digit string, so 12.99 → 13 and 13 + 13 = 26
+matches the rounded total. One existing test had to change: it asserted 15.50 → "15", which
+was the truncation itself rather than a rule anyone chose.
