@@ -326,6 +326,30 @@ pub struct CompleteSaleWithResolvedShortfallsArgs {
 ///
 /// Percent is validated `0..=100` on BOTH doors here, so callers can trust the
 /// `u8` conversion.
+/// Refuse the sale when any plugin's `validate_order` hook reports a problem.
+///
+/// Shared by the checkout and the preview (PREVIEW-SKIPS-ORDER-VALIDATION-01):
+/// the preview used to run no plugin hook, so an order the checkout refuses on
+/// validation previewed with a confident payable. One function means one
+/// message, so a refusal reads the same in both doors.
+pub(super) fn validate_plugin_order(
+    plugins: &kasirmu_plugin::PluginManager,
+    lines: &[kasirmu_lua::CartLineData],
+    total_minor: i64,
+    currency: &str,
+) -> Result<(), BridgeError> {
+    let errors = plugins
+        .validate_order(lines, total_minor, currency)
+        .map_err(|e| BridgeError::Internal(e.to_string()))?;
+    if !errors.is_empty() {
+        return Err(BridgeError::Invalid(format!(
+            "order validation failed: {}",
+            errors.join("; ")
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn resolve_plugin_discount(
     hook: Option<kasirmu_lua::DiscountResult>,
     queued: Vec<kasirmu_plugin::manager::PendingDiscount>,
@@ -812,19 +836,12 @@ pub async fn complete_sale_scoped(
                 })
                 .collect();
 
-            let errors = plugins
-                .validate_order(
-                    &lines,
-                    cart.total().map(|m| m.minor_units).unwrap_or(0),
-                    &String::from_utf8_lossy(&cart.currency().0),
-                )
-                .map_err(|e| BridgeError::Internal(e.to_string()))?;
-            if !errors.is_empty() {
-                return Err(BridgeError::Invalid(format!(
-                    "order validation failed: {}",
-                    errors.join("; ")
-                )));
-            }
+            validate_plugin_order(
+                plugins,
+                &lines,
+                cart.total().map(|m| m.minor_units).unwrap_or(0),
+                &String::from_utf8_lossy(&cart.currency().0),
+            )?;
 
             // PLG-QUEUEMONEY-01 / PREVIEW-SKIPS-PLUGIN-DISCOUNT-01: the discount
             // decision lives in ONE function so the readonly preview door resolves
@@ -859,7 +876,7 @@ pub async fn complete_sale_scoped(
             .await?;
         // SAFETY: `percent` is validated 0..=100 at the point it is collected
         // above, on both the apply_discount and the drained path.
-        let pct = Percentage::new(percent as u8).unwrap();
+        let pct = Percentage::new(percent).unwrap();
         cart.set_discount(pct, Some(label));
     }
 

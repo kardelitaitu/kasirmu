@@ -3608,7 +3608,7 @@ async fn preview_charges_the_plugin_discount_the_checkout_will_apply() {
         &ctx,
         "plugin-tok",
         AddLineArgs {
-            cart_id: started.cart_id.clone(),
+            cart_id: started.cart_id,
             sku: Sku::new("PLUGIN-COFFEE"),
             qty: 1,
             unit_price_minor: 1000,
@@ -3625,7 +3625,7 @@ async fn preview_charges_the_plugin_discount_the_checkout_will_apply() {
         &ctx,
         "plugin-tok",
         PreviewPromotedTotalArgs {
-            cart_id: started.cart_id.clone(),
+            cart_id: started.cart_id,
             promotion_ids: vec![],
             tip_minor: None,
             service_charge_minor: None,
@@ -3679,7 +3679,7 @@ async fn preview_does_not_consume_the_plugin_discount() {
         &ctx,
         "plugin-tok",
         AddLineArgs {
-            cart_id: started.cart_id.clone(),
+            cart_id: started.cart_id,
             sku: Sku::new("PLUGIN-COFFEE"),
             qty: 1,
             unit_price_minor: 1000,
@@ -3696,7 +3696,7 @@ async fn preview_does_not_consume_the_plugin_discount() {
         &ctx,
         "plugin-tok",
         PreviewPromotedTotalArgs {
-            cart_id: started.cart_id.clone(),
+            cart_id: started.cart_id,
             promotion_ids: vec![],
             tip_minor: None,
             service_charge_minor: None,
@@ -3737,5 +3737,71 @@ async fn preview_does_not_consume_the_plugin_discount() {
         settled.total.map(|t| t.minor_units),
         Some(800),
         "the preview must not have drained the discount the checkout applies"
+    );
+}
+
+#[tokio::test]
+async fn preview_refuses_an_order_the_plugin_validation_rejects() {
+    // PREVIEW-SKIPS-ORDER-VALIDATION-01: `complete_sale_scoped` runs the plugin's
+    // `validate_order` hook and refuses the sale when it returns errors; the
+    // preview ran no plugin hook at all, so an order the checkout will reject
+    // previewed with a confident payable — and the operator only met the refusal
+    // after taking payment details.
+    let dir = plugin_dir(
+        "preview-validator",
+        "function validate_order(lines, total_minor, currency)\n    return {\"no alcohol before 10:00\"}\nend\n",
+        &["cart:read"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(
+        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
+    ));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-preview-validate",
+        "user-plugin-preview-validate",
+        &["sales:process"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+
+    let started = start_sale_scoped(
+        &ctx,
+        "plugin-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        &ctx,
+        "plugin-tok",
+        AddLineArgs {
+            cart_id: started.cart_id.clone(),
+            sku: Sku::new("PLUGIN-COFFEE"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let err = preview_promoted_total_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalArgs {
+            cart_id: started.cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("the checkout refuses this order, so the preview must too");
+    assert!(
+        err.to_string().contains("no alcohol before 10:00"),
+        "the preview must repeat the plugin's own refusal, got: {err}"
     );
 }

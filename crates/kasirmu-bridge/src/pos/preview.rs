@@ -18,7 +18,7 @@ use kasirmu_core::db::Store;
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
-use super::checkout::{lua_calc_line_overrides, resolve_plugin_discount};
+use super::checkout::{lua_calc_line_overrides, resolve_plugin_discount, validate_plugin_order};
 use super::tax_scope_now;
 
 /// Arguments for previewing the promotion-reduced payable of a cart.
@@ -123,6 +123,15 @@ pub async fn preview_promoted_total_scoped(
                         currency: String::from_utf8_lossy(&cl.unit_price.currency.0).into_owned(),
                     })
                     .collect();
+                // The checkout refuses an order the plugin's `validate_order`
+                // rejects; a preview of a sale that will be refused is a promise
+                // the checkout does not keep (PREVIEW-SKIPS-ORDER-VALIDATION-01).
+                validate_plugin_order(
+                    plugins,
+                    &lines,
+                    cart.total().map(|m| m.minor_units).unwrap_or(0),
+                    &String::from_utf8_lossy(&cart.currency().0),
+                )?;
                 let hook = plugins
                     .apply_discount(&lines)
                     .map_err(|e| BridgeError::Internal(e.to_string()))?;
