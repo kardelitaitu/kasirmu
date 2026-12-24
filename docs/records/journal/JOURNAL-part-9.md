@@ -13853,3 +13853,15 @@ there; tabs parked by older builds keep the pre-discount figure until re-saved.
 **Test counts:** 3 new cases (EOD screen + EOD print + refund), 72 in the two files, 754 across 27 files x 5 zones in the tz matrix, 864 files / 13470 passed full suite; tsc/eslint/scoped-reads/parity clean.
 
 **Remaining risks / follow-ups:** licence expiry still renders in the device zone (deliberate: not a store event); current wall clocks and a backup file's own instant are device-zone by definition.
+
+## 2026-12-24 — job: the menu report that priced dollars against rupiah
+
+**Problem:** The menu-engineering report publishes a single margin median in minor units, and the screen classified every row against it. With two currencies in the report, a USD row's margin of 500 minor units lost to a rupiah median of millions, so the item was filed as a Dog -- with the recommendation to re-price or drop it -- and the scatter drew both currencies into one 0..N axis where the dollar rows were indistinguishable from the origin.
+
+**Solution:** A new pure module groups rows by currency and applies the reporting crate's documented median rule per group (ceil of the middle values, because the test is `>=`); the report's own thresholds still win for a one-currency report, so nothing about the common case moved. The screen renders one scatter per currency with its own medians, reference areas and code label, and the table/CSV/KPI counts read the same classification.
+
+**Commits:** d21950ced fix(reports) `judge a menu item against its own currency` (5 files, +532/-176, 2 new files).
+
+**Test counts:** 11 new pure cases, 2 new screen cases, 51 in the two files, 865 files / 13483 passed full suite; tsc/eslint/scoped-reads clean.
+
+**Remaining risks / follow-ups:** the reporting crate still publishes one global median (a per-currency contract there would let the UI stop mirroring the rule); the quadrant legend is shared below the stacked charts.
