@@ -12913,7 +12913,7 @@ are registered OPEN with their lines.
   leaves no `.pre-restore.db`; live destination leaves `a.db.pre-restore.db` and
   prints its path. CLI lib 261 passed; clippy clean on `kasirmu-cli`.
 
-## 2026-12-24 — the cross-terminal tab lease never leaves the window (OPEN)
+## 2026-12-24 — the cross-terminal tab lease never leaves the window (CLOSED)
 
 - **`TAB-LEASE-CROSS-TERMINAL-DEAD-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 7; fixed in
   `8c8efb0c3` + `5406870f7`). The multi-terminal concurrency lease in `useTabLeases.ts` was dead
