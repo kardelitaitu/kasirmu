@@ -2351,7 +2351,7 @@ async fn import_data_reimport_moves_catalog_attributes_but_keeps_is_active_local
 /// account (package says inactive) or restore one the operator deliberately
 /// disabled (package says active). The CLI lane pins the opposite policy in
 /// \`kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched\`
-/// (\`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1131\`): a re-import
+/// (\`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1573\`): a re-import
 /// must neither blank a live account's verifier nor change its active flag.
 ///
 /// The live account here is the one \`token_granting\` seeds, so the case adds
