@@ -292,7 +292,7 @@ this install's. Both lanes now refuse a
 disagreeing row, which is the data-safety property; authenticating the tenant itself is
 the remaining design question.
 
-### `SYNC-REMOTE-WINS-DROPS-THE-WINNER-01` — OPEN
+### `SYNC-REMOTE-WINS-DROPS-THE-WINNER-01` — CLOSED round 216 (`b9f9df438`)
 
 `apply_resolution` (`platform/sync/src/queue.rs:165-181`) re-enqueues the winner only for
 the merged (CRDT) case; the `_ => true` arm is false for both pure winners, so a
@@ -301,6 +301,19 @@ remote-won conflict is recorded as the marker string "resolved: conflict (remote
 the terminal keeps the losing value indefinitely, and only a status string says otherwise.
 `platform/sync/tests/integration_test.rs:1421-1540` pins the status and the string, never
 the stored value.
+
+FIXED: `apply_resolution` now calls `apply_remote_winner_locally` for the
+remote-won arm — the pull lane's applier plus its idempotency receipt in one
+transaction, deliberately WITHOUT the origin gate (a conflict row can name this
+terminal while carrying the server's newer payload, and the gate would skip the
+value the resolver just declared the winner). A winning action this build has no
+applier for (`product.updated`, mirrored by the snapshot pull) logs a warning and
+leaves the receipt unclaimed instead of failing the resolution. Pins:
+`a_remote_won_conflict_applies_the_winning_row_locally` (price becomes the
+winner's 999, not the losing 100) and
+`a_remote_won_conflict_without_a_local_applier_is_a_warning_not_an_error` (no
+receipt claims an apply that did not happen). Mutation: forcing the arm off fails
+the first pin on "the winning remote row must exist locally".
 
 ### `SYNC-DELTA-NO-EFFECT-KEY-01` — OPEN, and the obvious fix is REFUTED by a pin
 
