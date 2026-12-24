@@ -13337,3 +13337,18 @@ are registered OPEN with their lines.
   CSV reader round-trip) in `crates/kasirmu-cli/src/commands_tests.rs`. CLI lib
   271 passed; clippy clean; binary probe: `export-csv daily-summary` over a seed
   with `id = '=1+1'` prints `'=1+1,1150,USD,...`.
+
+## 2026-12-24 — GUI package import restored customers with zero balances
+
+- **`CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01` (bridge twin) — FIXED (round 45).**
+  The CLI's `.kasirpkg` customer INSERT was fixed in round 33 to carry the
+  package's `loyalty_points` / `total_spent_minor` / `currency`, but the bridge
+  (`crates/kasirmu-bridge/src/data.rs`, the GUI import door) still hardcoded
+  `0i64, 0i64, "USD"` in the INSERT arm. A fresh import through the desktop
+  app therefore wiped every customer's lifetime spend and points and
+  relabelled an IDR balance as USD. The INSERT arm now binds the package
+  values (blank currency falls back to USD as in the CLI), while the UPDATE
+  arm still leaves a live customer's balance and currency alone.
+  Pin: `import_data_fresh_customer_carries_the_package_balance` in
+  `crates/kasirmu-bridge/src/data_tests.rs`; bridge `data::` tests 76 passed;
+  clippy `-p kasirmu-bridge --lib` clean.

@@ -9563,3 +9563,18 @@ The lesson this round makes unavoidable: **the matrix is a property of the TREE,
 commit.** A green run proves "this tree at this moment", and every lane saving mid-run can redden
 it after the fact. The acceptance record above should therefore be read with its window, and the
 CI job is the only thing that can hold a commit to it.
+
+## 2026-12-24 — round 45: the GUI import kept wiping customer balances
+
+`CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01` (bridge twin). Round 33 fixed the
+CLI's `.kasirpkg` customer INSERT to carry the package's `loyalty_points` /
+`total_spent_minor` / `currency` and left a journal follow-up naming the
+bridge as the remaining hardcoded `0, 0, 'USD'`. The bridge
+(`crates/kasirmu-bridge/src/data.rs`) still wrote those defaults in its
+INSERT arm, so a fresh import through the desktop GUI zeroed every customer's
+balance and relabelled an IDR balance USD, while the same package restored via
+`kasir import` kept it. The INSERT now binds the package fields (empty currency
+falls back to USD, matching the CLI); the UPDATE arm is unchanged and still
+leaves a live customer's balance alone. Pin
+`import_data_fresh_customer_carries_the_package_balance`; bridge `data::` tests
+76 passed; clippy `-p kasirmu-bridge --lib` clean.

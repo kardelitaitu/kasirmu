@@ -2956,6 +2956,61 @@ async fn import_data_reports_a_row_that_cannot_be_decoded() {
     );
 }
 
+/// CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01 bridge twin: a fresh import through
+/// the GUI door wrote every new customer as 0 loyalty / 0 spend / 'USD' even
+/// when the package carried real values (the CLI's own INSERT arm was fixed
+/// first). Mirror the CLI pin: the INSERT path carries the package balance.
+#[tokio::test]
+async fn import_data_fresh_customer_carries_the_package_balance() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let mut customer = kasirmu_core::Customer::new("Balanced");
+    customer.id = "cust-balance-bridge".to_owned();
+    customer.loyalty_points = 500;
+    customer.total_spent_minor = 12_345;
+    customer.currency = "IDR".to_owned();
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: Some(vec![
+            serde_json::to_value(&customer).expect("customer serializes"),
+        ]),
+        users: None,
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-import-customer-balance", &payload);
+
+    let ctx = bridge.ctx();
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("a package carrying a customer balance must import");
+    assert_eq!(result.customers_imported, 1);
+
+    let conn = ctx.db.lock().await;
+    let (points, spent, currency) = conn
+        .query_row(
+            "SELECT loyalty_points, total_spent_minor, currency FROM customers WHERE id = 'cust-balance-bridge'",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
+        )
+        .expect("read back the imported customer");
+    assert_eq!(
+        (points, spent, currency.as_str()),
+        (500, 12_345, "IDR"),
+        "a fresh GUI import must restore the package's customer balance, not zero it"
+    );
+}
+
 // ── IMPORT-05: a package user's role that this install does not have ──
 //
 // Roles are not an exported arm of the package (`KasirpkgPayload` carries no

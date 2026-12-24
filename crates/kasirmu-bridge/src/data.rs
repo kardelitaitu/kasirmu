@@ -966,10 +966,35 @@ pub async fn import_data(
                     rusqlite::params![cust.name, email_str, phone_str, cust.notes, &now, cust.id],
                 )?;
             } else {
+                // CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01 bridge twin: the
+                // INSERT arm hardcoded `0, 0, 'USD'` while the CLI's own
+                // INSERT arm (fixed in round 33) carries the package's
+                // `loyalty_points` / `total_spent_minor` / `currency`. A
+                // fresh import through this door therefore wiped every
+                // customer's lifetime spend and points and relabelled an IDR
+                // balance USD. Mirror the CLI: INSERT carries the package
+                // values; the UPDATE arm above still leaves a live customer's
+                // balance alone.
+                let currency = if cust.currency.trim().is_empty() {
+                    "USD".to_owned()
+                } else {
+                    cust.currency
+                };
                 tx.execute(
                     "INSERT INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    rusqlite::params![cust.id, cust.name, email_str, phone_str, cust.notes, 0i64, 0i64, "USD", &now, &now],
+                    rusqlite::params![
+                        cust.id,
+                        cust.name,
+                        email_str,
+                        phone_str,
+                        cust.notes,
+                        cust.loyalty_points,
+                        cust.total_spent_minor,
+                        currency,
+                        &now,
+                        &now
+                    ],
                 )?;
                 existing_customers.insert(cust.id);
             }
