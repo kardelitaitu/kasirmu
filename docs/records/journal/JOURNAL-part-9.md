@@ -14259,3 +14259,16 @@ lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of f
 **Test counts:** 2 new tests (`queue_tests.rs`, `conflict_tests.rs`); scoped `test-tdd.sh -p platform/sync --test non_array_extra` 2 passed, `--test crdt` 80 passed. Full-crate nextest deferred to the end of this batch.
 
 **Remaining risks / follow-ups:** Refund line money fields (`unit_minor`/`line_minor`) remain CHECK-guarded/transient sale-present and unchecked absent-sale. A present `extra: null` now refuses like any other non-array shape; no producer writes it, so that is drift by the same reasoning.
+
+
+## 2026-12-25 — refund line money: negative unit/line minor refused on both paths
+
+**Problem:** The appliers round's remaining follow-up, the line-level twin of the negative refund total. Negative `unit_minor`/`line_minor` on a refund line: sale-present, the schema CHECKs stop the row only as a Db error — transient under `CoreError::is_permanent`, so the poison item burns its retry budget instead of quarantining; absent-sale, no row exists to check, so the line credited stock and the delivery was receipted for a refund line worth less than nothing.
+
+**Solution:** Red first (absent-sale returned `applied: true`). A shared `refuse_negative_refund_line_money` guard beside `refuse_negative_refund_total` at the head of both `apply_refund_with_sale_in_tx` and `credit_refund_effect_without_sale` refuses any negative line money as permanent Validation (`refund_line.unit_minor` / `refund_line.line_minor`), checking every line before any row or stock moves. Zero stays legitimate — a free or fully price-overridden line — since no producer evidence refuses it.
+
+**Commits:** 79fde33e8.
+
+**Test counts:** 1 new test in `queue_tests.rs` (both fields × both paths); scoped `--test negative_line_money` 1 passed, `--test refund` 33 passed. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** The negative-money family in the refund arm is now closed at total and line level. Other arms' money fields (payment amount already refuses missing; a negative payment amount is bounded by its `>= 0` guard) were not re-audited this round.
