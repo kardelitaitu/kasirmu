@@ -10965,3 +10965,26 @@ the failing step. The operational blocker is not correctness but concurrency.
 
 **Remaining risks / follow-ups:** one continuous green run remains owed after the KDS lane lands;
 the freeze window's plan item 1 should be marked met then.
+
+## 2026-12-24 — job: the sales-history CSV quoted its cells but never escaped them
+
+**Problem:** `SalesHistoryScreen.tsx` hand-built its export (a quoted template literal per cell) instead of
+using the repo's RFC 4180 escaper. A product name carrying an inch mark broke out of its cell and shifted
+the rest of the row; a cashier name starting with `=` shipped as a live spreadsheet formula. Ten other
+exporters already used `escapeCsvField`/`downloadCsv`, and `SalesReportScreen` carries a comment describing
+this exact class — the history export was the last inline copy.
+
+**Solution:** Route rows through `buildCsv(headers, rows)` and delete the manual BOM. Update the older
+export case, which asserted the old always-quoted shape, and add a walker (`csvEscapeCompliance.test.ts`)
+that fails any `text/csv` emitter not referencing a shared escaper, with AuditLogScreen exempted because
+its CSV is built in Rust.
+
+**Commits:** `58c0cecce` fix(sales): escape the history CSV so a product name cannot shift a row.
+
+**Test counts:** `SalesHistoryScreen.test.tsx` 61 passing (1 new escaping case, 1 updated);
+`csvEscapeCompliance.test.ts` 3 (including the detector self-test); 214 passing across the export suites
+(`exportCsv`, `SalesReportScreen`, `InventoryReportScreen`, `EodReportScreen`). Typecheck + eslint clean;
+`verify-scoped-reads.py` clean for desktop.
+
+**Remaining risks / follow-ups:** the export filename is still stamped from the UTC day; backend-built CSVs
+(AuditLogScreen) inherit the Rust side's escaping and are outside this walker's reach.

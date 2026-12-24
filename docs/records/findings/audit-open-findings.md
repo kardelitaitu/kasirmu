@@ -14915,3 +14915,42 @@ across the two modals, `RetailModals`, `RetailPosScreenInteractions`, `RetailPos
 store default — worth an API note if per-supplier currency ever matters. The retail Price/Cost fields
 accept a grouped `50.000`-style entry now, but nothing formats the typed value back with grouping on
 blur (same residual as KASBON-AMOUNT-GROUPING-01).
+## SALES-HISTORY-CSV-UNESCAPED-01 — a product name with a quote shifted every later column of the export (FIXED 2026-12-24 round 58, UI lane)
+
+**Defect.** `ui/src/features/sales/SalesHistoryScreen.tsx:1053` built the history export by hand: a cell was
+wrapped in quotes with a template literal, then the cells were `join(',')`. Wrapping a cell in quotes is not
+escaping it — a quote INSIDE the value has to be doubled (RFC 4180), and it was not. The exported columns
+carry free text: the product name and the cashier display name. A retail product named `Monitor 24" FHD`
+therefore closed its cell early, and every column after Product — qty, unit price, unit cost, margin,
+margin % — landed one cell to the right of its header. A cashier whose display name begins with `=` reached
+the spreadsheet as a live formula (OWASP CSV injection): quoting a cell does not stop Excel, LibreOffice or
+Sheets evaluating it.
+
+The repo already owned both fixes and the sibling screen had already been converted:
+`ui/src/features/reports/csv.ts` `escapeCsvField` (doubles quotes, neutralises leading `= + - @ TAB CR`)
+and `buildCsv` (same escaper plus the UTF-8 BOM), used by `SalesReportScreen.tsx:295-304`, whose comment
+says its "private copy missed CR and did not neutralise leading formula characters (CSV injection,
+OWASP)". Ten other exporters go through `downloadCsv` / `escapeCsvField`; the history export was the one
+inline copy the sweep missed.
+
+**Fix.** The screen now calls `buildCsv(headers, rows)` (`SalesHistoryScreen.tsx:1052-1057`) and drops its
+hand-rolled BOM. Cells with nothing to escape stay unquoted, so the header line is plain and a locale date
+containing a comma is the only quoted cell in the fixture row.
+
+**Tests.** `SalesHistoryScreen.test.tsx` gained "escapes quotes and formula characters so one name cannot
+shift a CSV row" — a product `Monitor 24" FHD` and a cashier `=HYPERLINK(...)`, captured through a
+`URL.createObjectURL` spy, asserted on the raw text (doubled quote, leading apostrophe) and through a
+minimal RFC 4180 reader that requires the data row to have exactly as many cells as the header. Red first:
+`expected 'Sale ID,Date,Total,Items,Status,Payme…' to contain '"Monitor 24"" FHD"'`. The older per-line
+export case was updated: with a real escaper, plain cells are no longer quoted.
+
+**Detector.** New `ui/src/__tests__/csvEscapeCompliance.test.ts`: every production file that emits
+`text/csv` must reference `buildCsv(`, `escapeCsvField(`, `escapeCsv(` or `downloadCsv(`, and must not
+contain a hand-quoted cell next to a `join(',')`. AuditLogScreen is the single documented exemption,
+because it downloads a CSV the Rust audit exporter built. Verified against `git show HEAD:` — the pre-fix
+file carried both markers, so the walker would have failed on it.
+
+**Follow-ups.** The export filename still stamps the UTC day (`new Date().toISOString()`) while the rows
+render device-local times — the same cosmetic class already carried for `AuditLogScreen.tsx:305,352`.
+Other exporters that pass raw backend CSV (AuditLogScreen) inherit whatever escaping the backend does;
+that is a Rust-side check, not a UI one.
