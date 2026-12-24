@@ -228,6 +228,18 @@ describe('ReceiptPreview', () => {
     expect(screen.getByTestId('receipt-preview-table')).toHaveTextContent('Table: Table 5');
   });
 
+  // R89: the table label sat on its own line under its tag, which put it outside
+  // check-hardcoded-copy.py's text regex — so it shipped as English on an Indonesian
+  // receipt. The message is now keyed; this pins the Indonesian render.
+  it('prints the table label in the operator locale, not English', async () => {
+    const receiptWithTable = { ...mockReceipt, tableNumber: 'Meja 5' };
+    await renderWithFluentId(<ReceiptPreview {...defaultProps} receipt={receiptWithTable} />);
+
+    const row = screen.getByTestId('receipt-preview-table');
+    expect(row).toHaveTextContent('Meja: Meja 5');
+    expect(row).not.toHaveTextContent('Table:');
+  });
+
   it('handles empty items array', async () => {
     const emptyReceipt = { ...mockReceipt, items: [], subtotal: moneyDto(0), total: moneyDto(0) };
     await renderWithFluent(<ReceiptPreview {...defaultProps} receipt={emptyReceipt} />);

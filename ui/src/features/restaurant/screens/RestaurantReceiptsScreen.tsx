@@ -1899,9 +1899,14 @@ export default function RestaurantReceiptsScreen({
               <span className="resto-preview-hud-tag">
                 {paperWidth === 'narrow' ? '58 mm Roll' : '80 mm Roll'}
               </span>
-              <span>
-                Area: {printableAreaMm} mm (~{approxCols} cols)
-              </span>
+              <Localized
+                id="restaurant-preview-print-area"
+                vars={{ mm: String(printableAreaMm), cols: String(approxCols) }}
+              >
+                <span>
+                  {'Area: '}{printableAreaMm} mm (~{approxCols} cols)
+                </span>
+              </Localized>
             </div>
 
             {/* Test Print Button under preview — animated centered loading replacing text */}

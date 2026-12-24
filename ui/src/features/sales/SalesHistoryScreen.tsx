@@ -1731,14 +1731,18 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
               </button>
             </div>
             <div className="sales-history-modal-body">
-              <p className="sales-history-stamp-desc">
-                Masukkan 13-digit Nomor Seri Faktur Pajak (NSFP) yang diterbitkan oleh DJP Coretax untuk transaksi ini.
-              </p>
+              <Localized id="sales-history-stamp-nsfp-desc">
+                <p className="sales-history-stamp-desc">
+                  Enter the 13-digit Tax Invoice Serial Number (NSFP) issued by DJP Coretax for this transaction.
+                </p>
+              </Localized>
 
               <div className="sales-history-stamp-field">
-                <label htmlFor="stamp-kode-transaksi" className="sales-history-stamp-label">
-                  Kode Transaksi (PER-11/PJ/2025)
-                </label>
+                <Localized id="sales-history-stamp-kode-label">
+                  <label htmlFor="stamp-kode-transaksi" className="sales-history-stamp-label">
+                    Transaction Code (PER-11/PJ/2025)
+                  </label>
+                </Localized>
                 <select
                   id="stamp-kode-transaksi"
                   className="sales-history-stamp-select"

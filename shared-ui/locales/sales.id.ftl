@@ -316,6 +316,8 @@ sales-history-stamp-title = Masukkan NSFP e-Faktur (DJP Coretax)
 sales-history-stamp-nsfp-placeholder = mis. 2600000000123
 sales-history-stamp-preview = Format Faktur Pajak:
 sales-history-stamp-confirm = Bubuhkan e-Faktur
+sales-history-stamp-nsfp-desc = Masukkan 13-digit Nomor Seri Faktur Pajak (NSFP) yang diterbitkan oleh DJP Coretax untuk transaksi ini.
+sales-history-stamp-kode-label = Kode Transaksi (PER-11/PJ/2025)
 # Toast shown when creating a Faktur Pengganti fails.
 sales-history-pengganti-error = Gagal membuat Faktur Pengganti
 sales-history-export-id = ID Penjualan
@@ -1071,6 +1073,9 @@ receipt-preview-thanks = Terima kasih atas pembelian Anda!
 receipt-preview-skip = Lewati
 receipt-preview-print = Cetak Struk
 receipt-preview-issue-invoice = Terbitkan Faktur Pajak
+receipt-preview-table-number = Meja: { $table }
+receipt-preview-invoice-number = No. Faktur: { $number }
+receipt-preview-item-tax = Pajak: { $amount }
 
 # ── Sales History ARIA (remaining) ──
 sales-history-search-placeholder =

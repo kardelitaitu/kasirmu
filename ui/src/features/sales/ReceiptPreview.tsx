@@ -1,4 +1,4 @@
-import { useLocalization } from '@fluent/react';
+import { Localized, useLocalization } from '@fluent/react';
 import { Button } from '@/components/Button';
 import { formatMoney, type Money } from '@/types/domain';
 import type { PrintSalesReceiptArgs, MoneyDto } from '@/api/sales';
@@ -93,14 +93,18 @@ export default function ReceiptPreview({
             <span className="receipt-preview-receipt-number">{receipt.receiptNumber}</span>
           </div>
           {receipt.tableNumber && (
-            <div className="receipt-preview-table-info" style={{ marginTop: '0.25rem', fontWeight: 600, fontSize: '0.85rem' }} data-testid="receipt-preview-table">
-              Table: {receipt.tableNumber}
-            </div>
+            <Localized id="receipt-preview-table-number" vars={{ table: receipt.tableNumber }}>
+              <div className="receipt-preview-table-info" style={{ marginTop: '0.25rem', fontWeight: 600, fontSize: '0.85rem' }} data-testid="receipt-preview-table">
+                {'Table: '}{receipt.tableNumber}
+              </div>
+            </Localized>
           )}
           {receipt.statutoryNumber && receipt.statutoryNumber !== receipt.receiptNumber && (
-            <div className="receipt-preview-statutory-number" style={{ fontWeight: 600, fontSize: '0.85rem' }}>
-              Invoice No: {receipt.statutoryNumber}
-            </div>
+            <Localized id="receipt-preview-invoice-number" vars={{ number: receipt.statutoryNumber }}>
+              <div className="receipt-preview-statutory-number" style={{ fontWeight: 600, fontSize: '0.85rem' }}>
+                {'Invoice No: '}{receipt.statutoryNumber}
+              </div>
+            </Localized>
           )}
           {(receipt.customerName || receipt.customerTaxId) && (
             <div className="receipt-preview-customer-info" style={{ marginTop: '0.25rem', fontSize: '0.8rem', textAlign: 'left' }}>
@@ -135,9 +139,11 @@ export default function ReceiptPreview({
                 </span>
               )}
               {item.taxAmount && (
-                <span className="receipt-preview-item-tax">
-                  Tax: {formatMoney(dtoToMoney(item.taxAmount))}
-                </span>
+                <Localized id="receipt-preview-item-tax" vars={{ amount: formatMoney(dtoToMoney(item.taxAmount)) }}>
+                  <span className="receipt-preview-item-tax">
+                    {'Tax: '}{formatMoney(dtoToMoney(item.taxAmount))}
+                  </span>
+                </Localized>
               )}
             </div>
           ))}

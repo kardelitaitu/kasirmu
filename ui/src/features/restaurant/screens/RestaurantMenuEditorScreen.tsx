@@ -1346,9 +1346,11 @@ export default function RestaurantMenuEditorScreen({
                           : l10n.getString('restaurant-menu-editor-new-item')}
                       </h3>
                       {draft.sku && (
-                        <span className="restaurant-menu-editor-sku-tag">
-                          SKU: {draft.sku}
-                        </span>
+                        <Localized id="restaurant-menu-editor-sku-tag" vars={{ sku: draft.sku }}>
+                          <span className="restaurant-menu-editor-sku-tag">
+                            {'SKU: '}{draft.sku}
+                          </span>
+                        </Localized>
                       )}
                     </div>
 

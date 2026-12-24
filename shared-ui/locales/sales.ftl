@@ -412,6 +412,8 @@ sales-history-stamp-title = Input e-Faktur NSFP (DJP Coretax)
 sales-history-stamp-nsfp-placeholder = e.g. 2600000000123
 sales-history-stamp-preview = Format Faktur Pajak:
 sales-history-stamp-confirm = Stamp e-Faktur
+sales-history-stamp-nsfp-desc = Enter the 13-digit Tax Invoice Serial Number (NSFP) issued by DJP Coretax for this transaction.
+sales-history-stamp-kode-label = Transaction Code (PER-11/PJ/2025)
 # Toast shown when creating a Faktur Pengganti fails.
 sales-history-pengganti-error = Failed to create the Faktur Pengganti
 
@@ -1157,6 +1159,11 @@ receipt-preview-thanks = Thank you for your purchase!
 receipt-preview-skip = Skip
 receipt-preview-print = Print Receipt
 receipt-preview-issue-invoice = Issue Tax Invoice
+# R89: labels that sit on their own line under their tag — the copy gate could not see
+# them until its multi-line arm was added, so they shipped untranslated.
+receipt-preview-table-number = Table: { $table }
+receipt-preview-invoice-number = Invoice No: { $number }
+receipt-preview-item-tax = Tax: { $amount }
 
 # Dashboard
 # Daily Sales Dashboard — Free tier lock (C2.2, §6)
