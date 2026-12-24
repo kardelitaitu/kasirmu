@@ -164,6 +164,21 @@ const { sessionToken: rawToken } = useWorkspace();
   const [comparePeriod, setComparePeriod] = useState(false);
   const [prevRevenueData, setPrevRevenueData] = useState<RevenueRow[]>([]);
 
+  // REP-06: a category row's 'percentage' normalises WITHIN its own currency, so a
+  // single mixed-currency pie drew a USD slice as a sliver of the rupiah geometry
+  // while still labelling it '100%'. One pie per currency, exactly as the dashboard's
+  // category donut does.
+  const categoryGroups = useMemo(() => {
+    const byCode = new Map<string, CategoryBreakdownRow[]>();
+    for (const row of categoryBreakdown) {
+      const code = row.currency;
+      const bucket = byCode.get(code);
+      if (bucket) bucket.push(row);
+      else byCode.set(code, [row]);
+    }
+    return [...byCode.keys()].sort().map((code) => ({ code, rows: byCode.get(code) as CategoryBreakdownRow[] }));
+  }, [categoryBreakdown]);
+
   const revenueTotals = sumRevenueByCurrency(revenueData);
   const multiCurrencyPeriod = revenueTotals.length > 1;
   // Single-currency periods keep the exact pre-existing display; the chart
@@ -771,28 +786,39 @@ const { sessionToken: rawToken } = useWorkspace();
               </Localized>
             </p>
             ) : (
-              <ResponsiveContainer width="100%" height={250}>
-                <PieChart>
-                  <Pie
-                    data={categoryBreakdown}
-                    dataKey="total_minor"
-                    nameKey="category_name"
-                    cx="50%"
-                    cy="50%"
-                    outerRadius={80}
-                    label={(...args: unknown[]) =>
-                      `${String((args[0] as Record<string, unknown>)['category_name'] ?? '')} ${Number((args[0] as Record<string, unknown>)['percentage']).toFixed(0)}%`
-                    }
-                  >
-                    {categoryBreakdown.map((_, i) => (
-                      <Cell
-                        key={i}
-                        fill={PIE_COLORS[i % PIE_COLORS.length]!}
-                      />
-                     ))}
-                  </Pie>
-                </PieChart>
-              </ResponsiveContainer>
+              categoryGroups.map((group) => (
+                <div
+                  key={group.code}
+                  className="sales-report-category-group"
+                  data-testid={'sales-report-category-' + group.code}
+                >
+                  {categoryGroups.length > 1 && (
+                    <span className="sales-report-category-currency">{group.code}</span>
+                  )}
+                  <ResponsiveContainer width="100%" height={250}>
+                    <PieChart>
+                      <Pie
+                        data={group.rows}
+                        dataKey="total_minor"
+                        nameKey="category_name"
+                        cx="50%"
+                        cy="50%"
+                        outerRadius={80}
+                        label={(...args: unknown[]) =>
+                          `${String((args[0] as Record<string, unknown>)['category_name'] ?? '')} ${Number((args[0] as Record<string, unknown>)['percentage']).toFixed(0)}%`
+                        }
+                      >
+                        {group.rows.map((_, i) => (
+                          <Cell
+                            key={i}
+                            fill={PIE_COLORS[i % PIE_COLORS.length]!}
+                          />
+                         ))}
+                      </Pie>
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+              ))
             )}
         </Card>
 

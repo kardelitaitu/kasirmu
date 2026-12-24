@@ -323,3 +323,23 @@
     opacity: 0.75;
   }
 }
+
+/* REP-06: one category pie per currency. The label names the code the slices are a
+   share of, so a "100%" on a small slice cannot be read as a share of the total. */
+.sales-report-category-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.sales-report-category-currency {
+  align-self: flex-start;
+  margin-left: var(--space-2);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-subtle);
+  color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
