@@ -203,15 +203,34 @@ describe('RestaurantReceiptsScreen — margins & geometry', () => {
     expect(Number(right.value)).toBeGreaterThanOrEqual(3);
   });
 
-  it('switches paper width to narrow and updates the roll/area HUD', async () => {
+  // This case used to assert '80 mm Roll' / '58 mm Roll' — the HUD's own hardcoded
+  // English, pinned as if it were the intended wording. The same screen already keys
+  // the paper width 13 lines below (restaurant-preview-paper-width-standard/-narrow),
+  // so an Indonesian operator picked "58 mm (Ringkas)" in the selector and immediately
+  // read "58 mm Roll" in the HUD above it: two vocabularies for one fact, one of them
+  // untranslated. The HUD now resolves the SAME keys; the assertions target the HUD by
+  // class because its text intentionally equals the selector's.
+  const hud = () => document.querySelector('.resto-preview-hud-tag')?.textContent ?? '';
+
+  it('updates the paper-width HUD in the locale the selector uses', async () => {
     const user = userEvent.setup();
     await renderScreen();
 
-    expect(screen.getByText(/80 mm Roll/i)).toBeInTheDocument();
+    expect(hud()).toBe('80 mm (Standard)');
+    expect(hud()).not.toMatch(/Roll/i);
     await user.click(screen.getByText(/58 mm \(Compact\)/i));
-    expect(screen.getByText(/58 mm Roll/i)).toBeInTheDocument();
+    expect(hud()).toBe('58 mm (Compact)');
     // narrow roll 58 - (3+3) margins = 52 mm printable area
     expect(screen.getByText(/Area: 52 mm/i)).toBeInTheDocument();
+  });
+
+  it('prints the paper-width HUD in Indonesian on an Indonesian build', async () => {
+    const user = userEvent.setup();
+    await renderScreenId();
+
+    expect(hud()).toBe('80 mm (Standar)');
+    await user.click(screen.getByText(/58 mm \(Ringkas\)/i));
+    expect(hud()).toBe('58 mm (Ringkas)');
   });
 });
 

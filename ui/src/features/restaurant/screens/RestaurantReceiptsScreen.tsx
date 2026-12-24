@@ -1896,8 +1896,16 @@ export default function RestaurantReceiptsScreen({
 
             {/* Printable HUD Status */}
             <div className="resto-preview-hud" aria-live="polite">
+              {/* The SAME keys the selector below resolves — this HUD used to carry its
+                  own English literals ('58 mm Roll' / '80 mm Roll'), so an Indonesian
+                  build showed the operator a localized choice and an untranslated echo
+                  of it in the same glance. */}
               <span className="resto-preview-hud-tag">
-                {paperWidth === 'narrow' ? '58 mm Roll' : '80 mm Roll'}
+                {paperWidth === 'narrow' ? (
+                  <Localized id="restaurant-preview-paper-width-narrow">58 mm (Compact)</Localized>
+                ) : (
+                  <Localized id="restaurant-preview-paper-width-standard">80 mm (Standard)</Localized>
+                )}
               </span>
               <Localized
                 id="restaurant-preview-print-area"
