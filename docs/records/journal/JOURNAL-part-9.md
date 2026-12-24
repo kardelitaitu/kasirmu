@@ -12754,3 +12754,21 @@ schema change" premise holds.
 **Pattern.** Shorthand `file:line` cites inside a growing file decay silently, and the sweep only
 catches them when the cited line reads as a *different* statement — which is exactly the check worth
 running on decision memos, since their premises become the owner's ruling.
+
+## Round 226 — a parity pin for ADR-73 D1/D4 on the bridge door (2026-12-24)
+
+ADR-73 D4 asks for a parity pin showing both doors agree on what `sales.payment_method` means for a
+split sale. The bridge half already behaved correctly (`PaymentKind::Split` when splits are non-empty,
+`checkout.rs:944-949`), but nothing pinned it: `a_split_tender_records_one_payment_row_per_method` checked
+the `payments` rows and never the header.
+
+**Added** to that test: `SELECT COALESCE(payment_method,'') FROM sales` for the settled sale must read
+`"split"`, with the failure message naming D1 ("the marker, not the first tender's rail"). Green;
+`cargo test -p kasirmu-bridge --lib a_split_tender_records_one_payment_row_per_method` → 1 passed.
+The pin is a regression guard, not a Red: the behaviour predates it, and the ADR's ruling (marker vs
+dominant rail) is still the owner's call — if the ruling changes, this pin must change with it, which is
+the point of writing it as an explicit marker assertion rather than a by-product.
+
+**Also this round.** E2E stayed deferred: 31 dirty entries, including the E2E server's own build context
+(`apps/desktop-tauri/src`, `apps/mobile-tauri/src/commands`, `crates/kasirmu-api/src`). The stale-image
+guard would refuse, and forcing a build over three lanes' in-flight edits would certify nothing.
