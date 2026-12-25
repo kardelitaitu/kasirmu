@@ -109,3 +109,538 @@ fn stock_aggregate_is_scoped_to_the_current_row() {
         "no unscoped GROUP BY: {PRODUCT_SELECT}"
     );
 }
+
+// -- PG behaviour: missing hashes, images, create/adjust refusals ----------
+//
+// These run on a throwaway database (full PG_INIT schema) via the pg
+// suite's harness, exactly like pg_tests.rs: ignored unless the pg-tests
+// feature is on, and a hard panic under that feature when no throwaway
+// database can be created, so an enabled run can never pass by skipping.
+
+async fn throwaway_or_skip(
+    prefix: &str,
+) -> Option<(deadpool_postgres::Pool, String, deadpool_postgres::Pool)> {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:15432/postgres".into());
+    let pool = crate::pg::tests::throwaway_test_pool(&url, prefix).await;
+    if pool.is_none() {
+        eprintln!("PG products test skipped: throwaway_test_pool returned None ({url})");
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    }
+    pool
+}
+
+fn usd(minor_units: i64) -> Money {
+    Money {
+        minor_units,
+        currency: "USD".parse().unwrap(),
+    }
+}
+
+/// Validation runs BEFORE the pool is touched, so a pool that can never
+/// connect is the fixture: if a refusal regressed into a database call,
+/// the answer would be `Db`, not `Validation`, and this test would fail.
+#[tokio::test]
+async fn create_product_refuses_invalid_input_before_touching_the_pool() {
+    use std::str::FromStr;
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .unwrap();
+    let pool = deadpool_postgres::Pool::builder(deadpool_postgres::Manager::new(
+        config,
+        tokio_postgres::NoTls,
+    ))
+    .max_size(1)
+    .build()
+    .unwrap();
+    let long_sku = "S".repeat(51);
+    let long_name = "N".repeat(256);
+    let cases: [(&str, &str, i64, i64); 6] = [
+        ("   ", "Widget", 100, 0),
+        (long_sku.as_str(), "Widget", 100, 0),
+        ("SKU-1", "   ", 100, 0),
+        ("SKU-1", long_name.as_str(), 100, 0),
+        ("SKU-1", "Widget", -1, 0),
+        ("SKU-1", "Widget", 100, -1),
+    ];
+    for (sku, name, price, stock) in cases {
+        let err = create_product(&pool, "tenant-a", sku, name, usd(price), None, None, stock)
+            .await
+            .expect_err("invalid input must be refused");
+        assert!(
+            matches!(err, PgError::Validation(_)),
+            "sku={sku:?} name_len={} price={price} stock={stock}: expected Validation, got {err:?}",
+            name.len()
+        );
+    }
+}
+
+/// `list_missing_hashes` is a TENANT-scoped set difference over ACTIVE
+/// refs only: a hash another tenant holds, and a hash this tenant holds
+/// at refcount 0, are both still missing for this tenant. Dropping the
+/// tenant filter or the `refcount > 0` predicate each flip one arm.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_list_missing_hashes_is_tenant_scoped_and_refcount_aware() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_missing").await else {
+        return;
+    };
+    {
+        let client = pool.get().await.unwrap();
+        for (tenant, hash, refcount) in [
+            ("tenant-a", "hash-present", 2i64),
+            ("tenant-a", "hash-zero", 0),
+            ("tenant-a", "hash-also-present", 1),
+            ("tenant-b", "hash-other-only", 5),
+        ] {
+            client
+                .execute(
+                    "INSERT INTO image_refs (tenant_id, hash, refcount) VALUES ($1, $2, $3)",
+                    &[&tenant, &hash, &refcount],
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let candidates: Vec<String> = [
+        "hash-present",
+        "hash-zero",
+        "hash-other-only",
+        "hash-absent",
+        "hash-also-present",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let missing = list_missing_hashes(&pool, "tenant-a", &candidates)
+        .await
+        .expect("list_missing_hashes");
+    assert_eq!(
+        missing,
+        vec!["hash-zero", "hash-other-only", "hash-absent"],
+        "refcount-0 and other-tenant refs do not make a hash present"
+    );
+    // The mirror image from tenant-b: its own hash is present, tenant-a's
+    // is missing.
+    let missing_b = list_missing_hashes(&pool, "tenant-b", &candidates)
+        .await
+        .expect("list_missing_hashes tenant-b");
+    assert_eq!(
+        missing_b,
+        vec![
+            "hash-present",
+            "hash-zero",
+            "hash-absent",
+            "hash-also-present"
+        ]
+    );
+    assert_eq!(
+        list_missing_hashes(&pool, "tenant-a", &[])
+            .await
+            .expect("empty candidates"),
+        Vec::<String>::new(),
+        "no candidates, nothing missing"
+    );
+    drop(pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Images attach to the product they belong to, in slot order, on both
+/// the single and list reads; a product with no images gets an empty
+/// list, not another product's.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_product_images_attach_in_slot_order() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_images").await else {
+        return;
+    };
+    let with_images = create_product(
+        &pool,
+        "tenant-a",
+        "IMG-1",
+        "Imaged",
+        usd(100),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("create imaged product");
+    let bare = create_product(&pool, "tenant-a", "IMG-2", "Bare", usd(100), None, None, 0)
+        .await
+        .expect("create bare product");
+    {
+        let client = pool.get().await.unwrap();
+        // Inserted out of slot order on purpose: ORDER BY slot must win.
+        for (product_id, slot, hash, position) in [
+            (with_images.product.id.as_str(), 2i64, "hash-b", 1i64),
+            (with_images.product.id.as_str(), 1, "hash-a", 0),
+            (bare.product.id.as_str(), 1, "hash-other", 0),
+        ] {
+            client
+                .execute(
+                    "INSERT INTO product_images (product_id, slot, hash, position) \
+                     VALUES ($1, $2, $3, $4)",
+                    &[&product_id, &slot, &hash, &position],
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let fetched = get_product(&pool, "tenant-a", "IMG-1")
+        .await
+        .expect("get_product")
+        .expect("product exists");
+    let got: Vec<(i32, &str, i32)> = fetched
+        .images
+        .iter()
+        .map(|i| (i.slot, i.hash.as_str(), i.position))
+        .collect();
+    assert_eq!(got, vec![(1, "hash-a", 0), (2, "hash-b", 1)]);
+
+    let listed = list_products(&pool, "tenant-a").await.expect("list");
+    let listed_bare = listed
+        .iter()
+        .find(|p| p.product.sku.as_str() == "IMG-2")
+        .expect("bare product listed");
+    assert_eq!(listed_bare.images.len(), 1);
+    assert_eq!(listed_bare.images[0].hash, "hash-other");
+    drop(pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Create writes the ledger trio only for positive initial stock, trims
+/// sku/name, conflicts on a same-tenant duplicate SKU (but not another
+/// tenant's), and refuses an unknown category as Validation, leaving no
+/// row behind.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_create_product_conflict_fk_and_tenant_scope() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_create").await else {
+        return;
+    };
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO categories (id, name) VALUES ('cat-1', 'Drinks')",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    let created = create_product(
+        &pool,
+        "tenant-a",
+        "  SKU-1  ",
+        "  Espresso  ",
+        usd(250),
+        Some("cat-1"),
+        Some(" 12345 "),
+        7,
+    )
+    .await
+    .expect("create_product");
+    assert_eq!(created.product.sku.as_str(), "SKU-1");
+    assert_eq!(created.product.name, "Espresso");
+    assert_eq!(created.stock_qty, Some(7));
+    assert_eq!(
+        created.product.barcode.as_ref().map(|b| b.as_str()),
+        Some("12345")
+    );
+    let fetched = get_product(&pool, "tenant-a", "SKU-1")
+        .await
+        .unwrap()
+        .expect("created product readable");
+    assert_eq!(fetched.category_name.as_deref(), Some("Drinks"));
+    assert_eq!(fetched.stock_qty, Some(7));
+
+    // Ledger: inventory + one initial-stock movement + stock_summary.
+    {
+        let client = pool.get().await.unwrap();
+        let inv: i64 = client
+            .query_one(
+                "SELECT qty FROM inventory WHERE product_id = $1",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(inv, 7);
+        let movements: Vec<(i64, Option<String>)> = client
+            .query(
+                "SELECT delta, reason FROM stock_movements WHERE item_id = $1",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        assert_eq!(movements, vec![(7, Some("initial-stock".to_string()))]);
+        let summary: i64 = client
+            .query_one(
+                "SELECT SUM(qty)::bigint FROM stock_summary WHERE item_id = $1",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(summary, 7);
+    }
+
+    // Same SKU, same tenant: conflict. Same SKU, other tenant: fine.
+    assert!(matches!(
+        create_product(&pool, "tenant-a", "SKU-1", "Dupe", usd(1), None, None, 0).await,
+        Err(PgError::Conflict)
+    ));
+    create_product(
+        &pool,
+        "tenant-b",
+        "SKU-1",
+        "Other Tenant",
+        usd(1),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("another tenant may reuse the SKU");
+
+    // Unknown category: a stale form value, so Validation, and no row.
+    assert!(matches!(
+        create_product(
+            &pool,
+            "tenant-a",
+            "SKU-2",
+            "Orphan",
+            usd(1),
+            Some("cat-missing"),
+            None,
+            0
+        )
+        .await,
+        Err(PgError::Validation(_))
+    ));
+    assert!(
+        get_product(&pool, "tenant-a", "SKU-2")
+            .await
+            .unwrap()
+            .is_none(),
+        "a refused create must leave no product row"
+    );
+
+    // Zero initial stock: no ledger rows, stock unknown (None), not 0.
+    let zero = create_product(&pool, "tenant-a", "SKU-3", "Zero", usd(1), None, None, 0)
+        .await
+        .expect("zero-stock create");
+    assert_eq!(zero.stock_qty, None);
+    {
+        let client = pool.get().await.unwrap();
+        let inv_rows: i64 = client
+            .query_one(
+                "SELECT COUNT(*) FROM inventory WHERE product_id = $1",
+                &[&zero.product.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(inv_rows, 0, "zero initial stock writes no inventory row");
+    }
+    drop(pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Stock adjustments refuse to go negative or overflow, refuse another
+/// tenant's SKU as NotFound, and a refused adjustment writes no ledger
+/// movement and changes no quantity.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_adjust_stock_refusals_leave_the_ledger_untouched() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_adjust").await else {
+        return;
+    };
+    let created = create_product(
+        &pool,
+        "tenant-a",
+        "ADJ-1",
+        "Adjustable",
+        usd(1),
+        None,
+        None,
+        5,
+    )
+    .await
+    .expect("create");
+    let adj = adjust_stock(&pool, "tenant-a", "ADJ-1", -5)
+        .await
+        .expect("adjust to zero");
+    assert_eq!((adj.previous_qty, adj.new_qty), (5, 0));
+
+    assert!(matches!(
+        adjust_stock(&pool, "tenant-a", "ADJ-1", -1).await,
+        Err(PgError::Validation(_))
+    ));
+    let adj = adjust_stock(&pool, "tenant-a", "ADJ-1", 5)
+        .await
+        .expect("adjust back up");
+    assert_eq!((adj.previous_qty, adj.new_qty), (0, 5));
+    assert!(
+        matches!(
+            adjust_stock(&pool, "tenant-a", "ADJ-1", i64::MAX).await,
+            Err(PgError::Validation(_))
+        ),
+        "an overflowing adjustment is refused, not wrapped"
+    );
+    // Tenant scope and absence are both NotFound.
+    assert!(matches!(
+        adjust_stock(&pool, "tenant-b", "ADJ-1", 1).await,
+        Err(PgError::NotFound)
+    ));
+    assert!(matches!(
+        adjust_stock(&pool, "tenant-a", "ADJ-MISSING", 1).await,
+        Err(PgError::NotFound)
+    ));
+
+    // Only the three accepted movements exist (initial + two adjusts);
+    // the refusals wrote nothing and the quantity is still 5.
+    {
+        let client = pool.get().await.unwrap();
+        let count: i64 = client
+            .query_one(
+                "SELECT COUNT(*) FROM stock_movements WHERE item_id = $1",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(count, 3, "refused adjustments must not write movements");
+    }
+    let fetched = get_product(&pool, "tenant-a", "ADJ-1")
+        .await
+        .unwrap()
+        .expect("product");
+    assert_eq!(fetched.stock_qty, Some(5));
+
+    // A product with no inventory row adjusts from a previous qty of 0.
+    create_product(
+        &pool,
+        "tenant-a",
+        "ADJ-2",
+        "No Inventory",
+        usd(1),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("create no-inventory");
+    let adj = adjust_stock(&pool, "tenant-a", "ADJ-2", 3)
+        .await
+        .expect("adjust from nothing");
+    assert_eq!((adj.previous_qty, adj.new_qty), (0, 3));
+    drop(pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// The row mapper carries every stored field, degrades an unparseable
+/// (whitespace) barcode to None instead of failing the read, and the
+/// tenant filter decides whose same-SKU row answers. A stored currency
+/// that does not parse is a Db error, never a silently defaulted price.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_get_and_list_are_tenant_scoped_and_map_every_field() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_mapper").await else {
+        return;
+    };
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO categories (id, name) VALUES ('cat-9', 'Bakery')",
+                &[],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, category_id, \
+                 barcode, track_serial, product_type, cost_minor, version, brand, \
+                 rack_location, notes, unit, is_active, popularity_score, image_hash, tenant_id) \
+                 VALUES ('p-a', 'MAP-1', 'Zebra Cake', 999, 'IDR', 'cat-9', '   ', 1, \
+                 'restaurant', 400, 3, 'BrandCo', 'Aisle 4', 'fragile', 'pcs', 0, 2.5, \
+                 'hash-img', 'tenant-a')",
+                &[],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id) \
+                 VALUES ('p-b', 'MAP-1', 'Tenant B Cake', 111, 'USD', 'tenant-b'), \
+                        ('p-a2', 'MAP-2', 'Apple Tart', 222, 'USD', 'tenant-a'), \
+                        ('p-bad', 'MAP-BAD', 'Bad Currency', 1, 'US1', 'tenant-a')",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    let fetched = get_product(&pool, "tenant-a", "MAP-1")
+        .await
+        .expect("get")
+        .expect("tenant-a row");
+    assert_eq!(fetched.product.name, "Zebra Cake");
+    assert_eq!(fetched.product.price.minor_units, 999);
+    assert_eq!(fetched.category_name.as_deref(), Some("Bakery"));
+    assert_eq!(
+        fetched.product.barcode, None,
+        "whitespace barcode degrades to None"
+    );
+    assert!(fetched.product.track_serial);
+    assert!(!fetched.product.is_active);
+    assert_eq!(fetched.product.cost_minor, 400);
+    assert_eq!(fetched.product.version, 3);
+    assert_eq!(fetched.product.brand.as_deref(), Some("BrandCo"));
+    assert_eq!(fetched.product.rack_location.as_deref(), Some("Aisle 4"));
+    assert_eq!(fetched.product.notes.as_deref(), Some("fragile"));
+    assert_eq!(fetched.product.unit.as_deref(), Some("pcs"));
+    assert_eq!(fetched.product.image_hash.as_deref(), Some("hash-img"));
+    assert_eq!(fetched.popularity_score, 2.5);
+
+    let other = get_product(&pool, "tenant-b", "MAP-1")
+        .await
+        .expect("get tenant-b")
+        .expect("tenant-b row");
+    assert_eq!(other.product.name, "Tenant B Cake");
+    assert!(
+        get_product(&pool, "tenant-c", "MAP-1")
+            .await
+            .unwrap()
+            .is_none(),
+        "a third tenant sees neither row"
+    );
+    assert!(
+        matches!(
+            get_product(&pool, "tenant-a", "MAP-BAD").await,
+            Err(PgError::Db(_))
+        ),
+        "an unparseable stored currency must fail the read, not default"
+    );
+
+    // List: tenant-a only, ordered by (name, sku) -- Apple before Zebra,
+    // and tenant-b's row never appears. (MAP-BAD would fail the mapper,
+    // so remove it first: that refusal is pinned above via get.)
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute("DELETE FROM products WHERE id = 'p-bad'", &[])
+            .await
+            .unwrap();
+    }
+    let listed = list_products(&pool, "tenant-a").await.expect("list");
+    let names: Vec<&str> = listed.iter().map(|p| p.product.name.as_str()).collect();
+    assert_eq!(names, vec!["Apple Tart", "Zebra Cake"]);
+    drop(pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}

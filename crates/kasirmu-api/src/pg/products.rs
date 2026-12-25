@@ -337,15 +337,27 @@ async fn attach_product_images(
         let product_id: String = row
             .try_get("product_id")
             .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
-        let slot: i32 = row
+        // slot/position are BIGINT in the port schema (the boolean-ish
+        // BIGINT convention), while ProductImage carries i32. Reading
+        // them as i32 directly fails deserialization on every row, so a
+        // product WITH images broke get/list entirely; read i64 and
+        // narrow checked, so a drifted value is a Db error, not a wrap.
+        let slot_raw: i64 = row
             .try_get("slot")
             .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+        let slot = i32::try_from(slot_raw)
+            .map_err(|_| PgError::Db(format!("product_images.slot {slot_raw} does not fit i32")))?;
         let hash: String = row
             .try_get("hash")
             .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
-        let position: i32 = row
+        let position_raw: i64 = row
             .try_get("position")
             .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+        let position = i32::try_from(position_raw).map_err(|_| {
+            PgError::Db(format!(
+                "product_images.position {position_raw} does not fit i32"
+            ))
+        })?;
         by_product
             .entry(product_id)
             .or_default()
