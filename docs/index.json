@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1027,
+ "count": 1028,
  "docs": [
   {
    "path": "docs/README.md",
@@ -4336,7 +4336,7 @@
    "path": "docs/plans/_active/plan-freeze-window-0.0.42.md",
    "class": "in-flight",
    "title": "Freeze-Window Plan — v0.0.42 · 2026-12-15 → 2026-12-31",
-   "lines": 747,
+   "lines": 752,
    "headings": [
     "Freeze-Window Plan — v0.0.42 · 2026-12-15 → 2026-12-31",
     "1. What the freeze permits, in one paragraph",
@@ -4350,6 +4350,24 @@
     "Brief finalisation 2026-12-26 (doc-audit, for the ruling)"
    ],
    "keywords": "cargo check dmg exit gate green jeda kasirmu lane lanjutkan npm pass passed pause resume row run scripts step test v1 verify",
+   "token": "plan"
+  },
+  {
+   "path": "docs/plans/_active/plan-january-2027-successor.md",
+   "class": "in-flight",
+   "title": "Plan: January 2027 successor — freeze closed, PP 33/2026 first, Wave 3, ARCH-01",
+   "lines": 167,
+   "headings": [
+    "Plan: January 2027 successor — freeze closed, PP 33/2026 first, Wave 3, ARCH-01",
+    "1. The freeze is over",
+    "2. January sequencing, in one paragraph",
+    "3. Programme 1 — PP 33/2026 (starts 2027-01-04, hard date 2027-01-16)",
+    "4. Programme 2 — Wave 3 (2027-01-04 → 2027-02-12)",
+    "5. Programme 3 — ARCH-01 cloud drain (after PP 33 week 1)",
+    "6. Carried criteria and open items",
+    "7. What this plan does not decide"
+   ],
+   "keywords": "acceptance adr close consent floor jan paths purge quiet recorded refund retur run schema slices specta tenant tree v0 work",
    "token": "plan"
   },
   {
