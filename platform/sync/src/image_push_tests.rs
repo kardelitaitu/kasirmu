@@ -339,3 +339,105 @@ fn rand_jitter_tolerates_inverted_bounds() {
     assert!(d.as_secs() >= 60 && d.as_secs() <= 300);
     assert_eq!(rand_jitter(42, 42).as_secs(), 42);
 }
+
+/// Success drain end-to-end: the missing-set nudge reorders the batch,
+/// `stored`/`duplicate` outcomes remove their queue rows, and a
+/// `rejected` outcome keeps its row with a bumped attempt counter.
+/// Previously only the failure drain was driven through `drain_once`;
+/// the success outcome application (phase 4) was unit-pinned only at
+/// the parse helper.
+#[tokio::test]
+async fn drain_once_applies_stored_duplicate_and_rejected_outcomes() {
+    use axum::{Json, Router, extract::State, routing::any};
+
+    let captured: Arc<std::sync::Mutex<Vec<u8>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hash_a = "a".repeat(16);
+    let hash_b = "b".repeat(16);
+    let hash_c = "c".repeat(16);
+    let (ha, hb, hc) = (hash_a.clone(), hash_b.clone(), hash_c.clone());
+    async fn handle(
+        State(captured): State<Arc<std::sync::Mutex<Vec<u8>>>>,
+        req: axum::extract::Request,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        let path = req.uri().path().to_owned();
+        if path.ends_with("images:missing") {
+            return Json(serde_json::json!({ "missing_hashes": ["c".repeat(16)] })).into_response();
+        }
+        let body = axum::body::to_bytes(req.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        *captured.lock().unwrap() = body.to_vec();
+        Json(serde_json::json!({
+            "results": [
+                { "hash": "a".repeat(16), "status": "stored" },
+                { "hash": "b".repeat(16), "status": "duplicate" },
+                { "hash": "c".repeat(16), "status": "rejected" },
+            ]
+        }))
+        .into_response()
+    }
+    let app = Router::new()
+        .fallback(any(handle))
+        .with_state(Arc::clone(&captured));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let tmp = crate::test_helpers::scratch_dir("oz-ip");
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let sched = test_scheduler(&tmp);
+    for (hash, bytes) in [
+        (&ha, &b"aaaaa"[..]),
+        (&hb, &b"bbbbbb"[..]),
+        (&hc, &b"ccccccc"[..]),
+    ] {
+        std::fs::write(tmp.join("images").join(format!("{hash}.webp")), bytes).unwrap();
+    }
+    {
+        let db = sched.db.lock().await;
+        let store = Store::new(&db);
+        kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(
+            &db,
+            &format!("http://localhost:{port}"),
+        )
+        .unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&db, "sk-test").unwrap();
+        for (hash, len) in [(&ha, 5), (&hb, 6), (&hc, 7)] {
+            store.enqueue_image_push(hash, len).unwrap();
+        }
+    }
+
+    sched.drain_once().await;
+
+    // Missing-set reorder: c's frame (7 bytes) leads the batch body.
+    let body = captured.lock().unwrap().clone();
+    assert_eq!(
+        &body[..11],
+        &[0, 0, 0, 7, b'c', b'c', b'c', b'c', b'c', b'c', b'c'],
+        "missing hash must be pushed first"
+    );
+    let db = sched.db.lock().await;
+    for hash in [&ha, &hb] {
+        let rows: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM image_push_queue WHERE hash = ?1",
+                rusqlite::params![hash],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0, "{hash} stored/duplicate must leave the queue");
+    }
+    let attempts: i32 = db
+        .query_row(
+            "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+            rusqlite::params![hc],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(attempts, 1, "rejected hash stays queued with one attempt");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
