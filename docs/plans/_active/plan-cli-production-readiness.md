@@ -402,7 +402,7 @@ cargo test -p kasirmu-cli
 | 3b Users | 1 | 1 d | `feat(cli)` |
 | 3c Reports | 1, 2 (date/lists) | 2 d | `feat(cli)` |
 | 3d Audit | 1 | 0.5 d | `feat(cli)` |
-| 4 Delivery | 1–3 | 2–4 d | `ci(cli)`, `docs(cli)` |
+| 4 Delivery | 1–3 | 2–4 d | `ci(cli)`, `docs(cli)` 2026-12-25 (`e563fc7c5`): the publish job now requires exactly the three CLI archives plus their three per-archive checksums both in the staging inventory and in the attached-asset list, and attests `kasir-*.tar.gz`/`.zip` alongside the desktop classes — a release can no longer ship without `kasir` while looking complete. |
 | 5 Hygiene | 1–3 (after churn) | 2–3 d | `refactor(cli)` README↔clap drift is a unit test (`readme_lists_every_top_level_command`): 315 lib tests. |
 
 Total: roughly 12–20 agent-days. Phase 1 is the critical path; Phases 3a/3b/3d can run
