@@ -417,7 +417,7 @@ pub fn install_key_derivation_active() -> bool {
 /// readable: rows still under the old key decrypt through this slot, rows already
 /// re-encrypted decrypt through the new one. That is the whole reason the rotation
 /// order is "park the OLD key, promote the NEW one" rather than the reverse — see
-/// `docs/plans/_active/plan-c1-install-key-s2b-s2c.md` §6 S2c.
+/// `docs/plans/_done/done-plan-c1-install-key-s2b-s2c.md` §6 S2c.
 ///
 /// **It is a READ-ONLY slot and is deliberately NOT consulted by [`portable_key`].**
 /// A write must always use the current key; if the old key could win a write, a

@@ -2678,27 +2678,6 @@
    "audited": "2026-10-11"
   },
   {
-   "path": "docs/plans/_active/plan-c1-install-key-s2b-s2c.md",
-   "class": "in-flight",
-   "title": "C1 S2b / S2c — per-install at-rest key: implementation plan",
-   "lines": 539,
-   "headings": [
-    "C1 S2b / S2c — per-install at-rest key: implementation plan",
-    "1. Why this is a plan and not a patch",
-    "2. The failure this plan exists to avoid",
-    "3. Current state, measured",
-    "4. Design: how the key reaches the derivation",
-    "5. The hazards, and the guards for each",
-    "6. Slices, each independently shippable and reversible",
-    "7. Done when (C1's own clause, restated as testable)",
-    "10. The §7 release-build clause contradicts §5's H2 — do not build it as written",
-    "8. Owner questions — ANSWERED 2026-09-29",
-    "9. Production blast radius (why the ordering in §6 matters)"
-   ],
-   "audited": "2026-10-11",
-   "token": "plan"
-  },
-  {
    "path": "docs/plans/_active/plan-cli-production-readiness.md",
    "class": "in-flight",
    "title": "Plan — kasirmu-cli production readiness",
@@ -3486,6 +3465,27 @@
     "2. Audit-Hardened Work Breakdown & Phases",
     "3. Verification & Acceptance Criteria"
    ],
+   "token": "done-plan"
+  },
+  {
+   "path": "docs/plans/_done/done-plan-c1-install-key-s2b-s2c.md",
+   "class": "in-flight",
+   "title": "C1 S2b / S2c — per-install at-rest key: implementation plan",
+   "lines": 552,
+   "headings": [
+    "C1 S2b / S2c — per-install at-rest key: implementation plan",
+    "1. Why this is a plan and not a patch",
+    "2. The failure this plan exists to avoid",
+    "3. Current state, measured",
+    "4. Design: how the key reaches the derivation",
+    "5. The hazards, and the guards for each",
+    "6. Slices, each independently shippable and reversible",
+    "7. Done when (C1's own clause, restated as testable)",
+    "10. The §7 release-build clause contradicts §5's H2 — do not build it as written",
+    "8. Owner questions — ANSWERED 2026-09-29",
+    "9. Production blast radius (why the ordering in §6 matters)"
+   ],
+   "audited": "2026-10-11",
    "token": "done-plan"
   },
   {

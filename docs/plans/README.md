@@ -13,9 +13,9 @@ the specs README it names says the same date.)*
 
 | Folder | Meaning | Files |
 |---|---|---|
-| [`_active/`](./_active/) | Being worked right now | 22 |
+| [`_active/`](./_active/) | Being worked right now | 21 |
 | [`_backlog/`](./_backlog/) | Recognised, not started | 8 |
-| [`_done/`](./_done/) | Finished; acceptance command passed | 63 |
+| [`_done/`](./_done/) | Finished; acceptance command passed | 64 |
 
 *(Counts re-derived 2026-12-25 with `ls docs/plans/{_active,_backlog,_done}/*.md | wc -l` — the
 hand-written numbers this table carried before were stale, which is the drift the table exists to

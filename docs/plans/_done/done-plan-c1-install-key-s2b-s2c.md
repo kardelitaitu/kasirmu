@@ -1,11 +1,24 @@
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major) · Re-audit of a COMPLETE plan. ONE MAJOR, and it is the document's own §3 'Current state, measured' table: it is the BEFORE reading, so five of its rows have since inverted (install_key is LIVE at :351 not dormant at :261; install_key_derivation_active is real at :410; the keychain literal has 19 references; rekey has 29 hits in kasirmu-cli; and the crate DOES now carry a OnceLock). Added §3.1 with the re-measured table and redirected the reader there; §3 itself left as the dated reading it is. The plan's header slice-status, its §4 option-C design, its §6/§8/§10 rulings and all eight cited SHAs (f2932f6f8, 625c47290, 5813b9208, 6aa7ad2e4, 6a050fdfe, 224d39d13, 6638b3ccf, 547828b82) re-verify. NOT re-measured: whether C1's box has since been ticked, and the release-profile test the §10 clause requires. -->
 
+<!-- ARCHIVED 2026-12-25 (Doc Auditor item 3): acceptance re-run before the
+     rename earned the done- prefix (AGENTS.md §7.4). §7 clauses: keychain
+     key written at boot and read back next boot; static fallback never the
+     writer when an install key exists (behavioural test, §10 option a);
+     legacy row still decrypts. Re-run 2026-12-25 on the Mac:
+     cargo test -p kasirmu-crypto 45 passed (incl. at_rest_key_lifecycle);
+     cargo test -p kasirmu-bridge security 45 passed, 1 ignored;
+     cargo test -p kasirmu-cli 297 passed;
+     cargo test -p kasirmu-security 114 passed, 2 failed — both
+     macos::tests keychain round-trips, which fail over SSH where no login
+     keychain session exists (known environment limit, not acceptance
+     tests). Checklist C1 closed 2026-09-30 (19906e45f). -->
+
 # C1 S2b / S2c — per-install at-rest key: implementation plan
 
 <!-- Plan token kept: `plan-` (AGENTS.md §7.4 — the docs-auditor exempts this name
      from check-dead-refs.py). This is a PLAN, not a record of work done. Every slice
-     it describes has now landed (2026-09-29) and is marked below. It is deliberately
-     NOT named `done-*`. -->
+     it describes has now landed (2026-09-29) and is marked below. It is archived to _done/ 2026-12-25
+     with the acceptance re-run recorded above. -->
 
 **Status:** COMPLETE 2026-09-29. **S2b-1 (the injection seam) IMPLEMENTED** — it
 changes no runtime behaviour, which is what the slice was scoped to guarantee.
