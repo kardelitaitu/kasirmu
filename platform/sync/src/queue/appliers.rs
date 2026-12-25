@@ -201,16 +201,32 @@ fn apply_stock_delta_in_tx(
         )?;
         Ok(())
     };
-    match location_id {
-        Some(location) => canonical_at(location)?,
+    let result = match location_id {
+        Some(location) => canonical_at(location),
         None if has_location_rows => {
-            canonical_at(kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID)?
+            canonical_at(kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID)
         }
-        None => {
-            Store::new(tx).adjust_stock_in_tx(tx, sku, delta)?;
-        }
+        None => Store::new(tx)
+            .adjust_stock_in_tx(tx, sku, delta)
+            .map(|_| ()),
+    };
+    // Out-of-order delivery: a delta whose `product.created` has not
+    // landed yet is a causal-ordering fact, not poison bytes — the
+    // identical item succeeds once the create arrives. `NotFound` is
+    // permanent, so it quarantined on the FIRST attempt and the delta
+    // was silently lost even when the create landed one item later
+    // (measured 2026-12-25). Defer instead: a transient error keeps
+    // the three-attempt budget, and a product that never arrives
+    // still dead-letters visibly after it.
+    match result {
+        Err(CoreError::NotFound {
+            entity: "product",
+            id,
+        }) => Err(CoreError::Internal(format!(
+            "stock delta for product '{id}' arrived before its product.created; deferring"
+        ))),
+        other => other,
     }
-    Ok(())
 }
 
 /// Whether the product behind sku already has any per-location

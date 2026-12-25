@@ -607,13 +607,18 @@ fn apply_remote_atomic_failure_rolls_back_mutation_and_receipt() {
     assert!(queue.apply_remote_atomic(&store, &remote).is_err());
     assert_eq!(inventory_qty(&store, "COFFEE"), 50);
     assert!(!store.is_remote_item_applied(&remote.id).unwrap());
-    // A missing referenced product is a PERMANENT failure: the identical
-    // bytes can never succeed, so the item is quarantined on its FIRST
-    // failure rather than burning the three-attempt budget
-    // (CoreError::is_permanent). A later replay is skipped without
-    // mutating state or advancing a receipt.
+    // A missing referenced product DEFERS (out-of-order audit
+    // 2026-12-25): the identical bytes succeed once the product's
+    // `product.created` lands, so quarantining on the first failure
+    // silently lost the deduction. It keeps the three-attempt budget
+    // and only then dead-letters; a replay after that is skipped
+    // without mutating state or advancing a receipt.
+    assert!(!store.is_remote_failure_dead_lettered(&remote.id).unwrap());
+    assert!(queue.apply_remote_atomic(&store, &remote).is_err());
+    assert!(queue.apply_remote_atomic(&store, &remote).is_err());
     assert!(store.is_remote_failure_dead_lettered(&remote.id).unwrap());
     assert!(!queue.apply_remote_atomic(&store, &remote).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
 }
 
 /// A malformed payload is [CoreError::Internal] - a TRANSIENT failure, since
@@ -5321,4 +5326,138 @@ fn a_versioned_product_deleted_payload_applies_on_both_arms() {
         .apply_remote(&store, &legacy)
         .expect("a versioned deletion must apply on the legacy arm");
     assert!(store.get_product("COFFEE").unwrap().is_none());
+}
+
+/// Out-of-order delivery sweep (2026-12-25): a pull item whose
+/// prerequisite has not landed yet must land correctly once it does,
+/// refuse permanently, or defer retryably — never silently wrong.
+///
+/// The stock arms were the silently-wrong class: `stock.adjusted` and
+/// `complete_sale` for a sku whose `product.created` had not arrived
+/// yet failed `NotFound`, which `is_permanent` quarantined on the
+/// FIRST attempt — so the create landing one item later could never
+/// rescue the delta, and stock silently diverged. An absent product
+/// is a causal-ordering fact, not poison bytes: the identical item
+/// succeeds after the create, so it must keep its retry budget.
+#[test]
+fn out_of_order_stock_arms_defer_until_product_created_lands() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let adjust = OfflineQueueItem::new("stock.adjusted", r#"{"sku":"TEA","delta":5}"#);
+    assert!(queue.apply_remote_atomic(&store, &adjust).is_err());
+    assert!(
+        !store.is_remote_failure_dead_lettered(&adjust.id).unwrap(),
+        "adjust-before-create must defer, not quarantine on first failure"
+    );
+
+    let sale = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"sale_id":"sale-ooo-1","line_items":[{"sku":"TEA","qty":2}]}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &sale).is_err());
+    assert!(
+        !store.is_remote_failure_dead_lettered(&sale.id).unwrap(),
+        "sale-before-create must defer, not quarantine on first failure"
+    );
+
+    // The prerequisite lands; both deferred items now apply on replay.
+    let create = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"TEA","name":"Tea","price_minor":500,"currency":"USD","initial_stock":10}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &create).unwrap());
+    assert!(queue.apply_remote_atomic(&store, &adjust).unwrap());
+    assert!(queue.apply_remote_atomic(&store, &sale).unwrap());
+    assert_eq!(
+        inventory_qty(&store, "TEA"),
+        13,
+        "10 initial + 5 adjustment - 2 sold, in causal order at last"
+    );
+}
+
+/// The sale-scoped arms before their sale exists are the documented
+/// topology case, pinned here as one sweep: consumed, nothing
+/// fabricated. A sale row never arrives through these arms (snapshot
+/// import owns it), so deferring would only dead-letter behind a row
+/// this terminal may legitimately never hold. The refund arm is the
+/// exception that still moves stock, so refund-before-sale followed
+/// by the sale's deduction nets to the in-order quantity.
+#[test]
+fn out_of_order_sale_arms_consume_without_fabricating() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for (action, payload) in [
+        ("void_sale", r#"{"sale_id":"sale-ooo-2"}"#.to_string()),
+        ("finalize_sale", r#"{"sale_id":"sale-ooo-2"}"#.to_string()),
+        (
+            "payment.recorded",
+            r#"{"id":"pay-ooo-1","sale_id":"sale-ooo-2","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z"}"#
+                .to_string(),
+        ),
+    ] {
+        let item = OfflineQueueItem::new(action, &payload);
+        assert!(
+            queue.apply_remote_atomic(&store, &item).unwrap(),
+            "{action} before its sale is consumed, not an error"
+        );
+    }
+    assert_eq!(sales_row_count(&store), 0, "no sale row may be fabricated");
+    assert_eq!(
+        payments_row_count(&store),
+        0,
+        "no payment row without its sale"
+    );
+
+    // Refund before sale credits stock now; the sale deduction landing
+    // later nets to the in-order quantity (50 - 1 sold + 1 refunded).
+    let refund = OfflineQueueItem::new("refund_sale", refund_payload("refund-ooo-1", "sale-ooo-3"));
+    assert!(queue.apply_remote_atomic(&store, &refund).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 51);
+    let sale = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"sale_id":"sale-ooo-3","line_items":[{"sku":"COFFEE","qty":1}]}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &sale).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+}
+
+/// Delete-before-create and update-before-create, pinned as the
+/// current contract: the delete is consumed as already-satisfied and
+/// a later create lands (no tombstone exists, and the delete payload
+/// carries no version to distinguish a stale delete from a legitimate
+/// recreate — the versioned-delete producer follow-up owns that);
+/// `product.updated` is not an action this build implements and
+/// refuses permanently instead of silently dropping the update.
+#[test]
+fn out_of_order_delete_and_update_before_create_pin_contract() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let delete = OfflineQueueItem::new("product.deleted", r#"{"sku":"TEA"}"#);
+    assert!(queue.apply_remote_atomic(&store, &delete).unwrap());
+    let create = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"TEA","name":"Tea","price_minor":500,"currency":"USD","initial_stock":3}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &create).unwrap());
+    assert!(
+        store.get_product("TEA").unwrap().is_some(),
+        "create after delete lands: no tombstone distinguishes stale delete from recreate"
+    );
+
+    let update = OfflineQueueItem::new(
+        "product.updated",
+        r#"{"sku":"TEA","name":"Tea v2","price_minor":600,"currency":"USD","initial_stock":3}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &update).is_err());
+    assert!(
+        store.is_remote_failure_dead_lettered(&update.id).unwrap(),
+        "an unimplemented action quarantines visibly, never silently drops"
+    );
 }
