@@ -532,7 +532,7 @@ current, not the 2026-09-20 `predated ADR #54` reading this section used to carr
 **Two probe paths that produce 404 by design — do not read them as a stale deploy.**
 `/api/v1/desktop/link/` and `/api/v1/desktop/link/start` **do not exist in the source**; the
 registered paths are `google/start`, `google/callback`, `consume`, `email/request` and
-`email/consume` (`apps/license-server/main.go:338-343`, beside the `handleStatus` registration at `:343`). A 404 there is correct behaviour. On a
+`email/consume` (`apps/license-server/main.go:410-415`). A 404 there is correct behaviour. On a
 tablet the sign-in path is the emailed code and the link response is what carries the sync
 credential, so a genuine gap in *that* surface presents as "the app cannot reach auth or sync",
 and the client gets blamed — which is why the check to trust is the script's route list, not a
@@ -1162,37 +1162,36 @@ not before.
 
 **Which of those saves is wired today, measured at HEAD, because three are and two
 are not.** `set_sync_api_key` is called from command lanes both shells reach
-(`crates/kasirmu-bridge/src/sync.rs:79` and `apps/mobile-tauri/src/commands/sync.rs:98`, both `Settings::set_sync_api_key`), from
-the sync daemon (`platform/sync/src/daemon.rs:461`, the `unwrap_or(false)` fallback), from terminal auth
-(`crates/kasirmu-core/src/sync_auth.rs:472`) and from desktop auto-provisioning <!-- dead-ref: ok: verified 2026-10-19; :472 IS Settings::set_sync_api_key -->
+(`crates/kasirmu-bridge/src/sync.rs:79` and `crates/kasirmu-bridge/src/sync.rs:174`, both `Settings::set_sync_api_key`; the tablet shell reaches the second through its `update_sync_settings_data` adapter at `apps/mobile-tauri/src/commands/sync.rs:50`), from
+the sync daemon (`platform/sync/src/daemon.rs:464`, the `unwrap_or(false)` fallback), from terminal auth
+(`crates/kasirmu-core/src/sync_auth.rs:476`) and from desktop auto-provisioning <!-- dead-ref: ok: verified 2026-10-19; :472 IS Settings::set_sync_api_key -->
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:377`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :377; the anchor word on that line belongs to the previous clause -->
-`crates/kasirmu-bridge/src/sync.rs:223`. Those three keys have a walkable ladder.
-`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:671`) and
-`set_lan_server_psk` (`platform/core/src/settings/typed.rs:781`) have **no production
+`crates/kasirmu-bridge/src/sync.rs:315`. Those three keys have a walkable ladder.
+`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:690`) and
+`set_lan_server_psk` (`platform/core/src/settings/typed.rs:800`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
-`crates/kasirmu-core/src/settings.rs:570` facade wrapper, tests and comments, and <!-- dead-ref: ok: verified 2026-10-19; :570 IS the set_rate_sync_api_key facade wrapper the sentence calls never-invoked -->
-`crates/kasirmu-core/tests/integration/credential_storage_form.rs:258` already records one of them in <!-- dead-ref: ok: verified 2026-10-19; :258 is inside the test that records the claim; the literal `rate_sync.api_key` is at :270 -->
+`crates/kasirmu-core/src/settings.rs:989` facade wrapper, tests and comments, and
+`crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
-is `platform/core/src/settings/typed.rs:595` and <!-- dead-ref: ok: verified 2026-10-19; :595 IS the Self::set write inside set_rate_sync_api_key -->
-`platform/core/src/settings/typed.rs:687`, inside setters nobody invokes, while both
+is `platform/core/src/settings/typed.rs:693` <!-- dead-ref: ok: verified 2026-12-26; :693 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
+`platform/core/src/settings/typed.rs:803`, inside setters nobody invokes, while both
 keys are refused by the generic funnel as manager-owned. For those two rows this step
 is a shape to copy, not a lane to walk: there is no in-app re-save to perform, so
 rotate at whoever holds the value and let the lane that owns it write it. Re-run step 1
 after anything in this section — it is the only evidence either way.
 
-> **Line numbers re-derived 2026-10-19.** Every coordinate in the two paragraphs above
-> was stale — `set_sync_api_key` in `bridge/sync.rs` was cited at `:76` and is at `:79`,
-> the daemon at `:170` and is at `:403`, `set_pg_sync_password` at `:161` and is at `:223`,
-> `set_sync_terminal_secret` at `:248` and is at `:377`, and both typed setters were off by
-> 35–41 lines. Re-derive with `grep -n '\bfn <name>\b' <file>`; these move whenever the file is
+> **Line numbers re-derived 2026-12-26.** The tablet sync/settings bodies delegated to the
+> bridge, so the `set_sync_api_key` saves above are both bridge call sites reached through
+> shell adapters, and every coordinate in the two paragraphs above was re-derived against
+> its symbol. Re-derive with `grep -n '\bfn <name>\b' <file>`; these move whenever the file is
 > edited above them, which is the general hazard this whole section describes.
 
 `smtp_config` is in step 1's list and is **not** written by any of those setters, so
 here is the chain instead of a sentence of prose to trust:
 `ui/src/features/settings/EmailReportSettings.tsx:17` (`setSettingScoped`) →
-`run_set_setting` in `crates/kasirmu-bridge/src/settings.rs:167` (tablet
-`apps/mobile-tauri/src/commands/settings.rs:423`) → `Store::merged_smtp_password_json`
+`run_set_setting` in `crates/kasirmu-bridge/src/settings/core.rs:148` (tablet
+`run_set_setting` at `apps/mobile-tauri/src/commands/settings.rs:102`) → `Store::merged_smtp_password_json`
 (`crates/kasirmu-core/src/export/email_report.rs:316`) → `crate::crypto::encrypt_smtp_at_rest` <!-- dead-ref: ok: verified 2026-10-19; cites merged_smtp_password_json at :316; encrypt_smtp_at_rest (:207) is the NEXT step of the same chain -->
 at `:207` of that file. Note what that chain does and does not seal: it replaces the
 `password` **field of a JSON blob**, and only when a password was supplied
@@ -1753,7 +1752,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
   restore — it holds the database that was replaced. It is one file, replaced in place on each
   restore, not a rotation.
 - **`<db>.restore-boot.lock`** — the single-consumer claim:
-  `apps/desktop-tauri/src/recovery.rs:36` and the tablet twin
+  `apps/desktop-tauri/src/recovery.rs:38` and the tablet twin
   `RESTORE_BOOT_LOCK_SUFFIX` at `apps/mobile-tauri/src/recovery.rs:41`.
 
 > ⚠️ **The lock is `<db>.restore-boot.lock`, not `<db>.restore.lock`.** The design note in
@@ -1763,16 +1762,16 @@ compose: the file §10 protects is a legal restore candidate under §11.
 
 The claim is an exclusive OS advisory lock held on the open lock file
 (`try_lock_exclusive`, `platform/instance-guard/src/file_lock.rs:54`), taken by
-`BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:226`; tablet twin
+`BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:290`; tablet twin
 `apps/mobile-tauri/src/recovery.rs:231`). The lock lives as long as the boot's open handle:
 it is released on **every** exit path, success or refusal, and by the kernel if the process
 dies. The lock file itself stays on disk on purpose; its mere existence never blocks a later
 boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
-(`apps/desktop-tauri/src/recovery_tests.rs:237-261`) and
-`a_leftover_lock_file_from_a_crashed_boot_does_not_block` (`:266-280`).
+(`apps/desktop-tauri/src/recovery_tests.rs:247-271`) and
+`a_leftover_lock_file_from_a_crashed_boot_does_not_block` (`:276-290`).
 The request file is re-checked *under* the claim, so a request consumed between the existence
-check and the lock is not consumed twice (`:113-118`). After a successful swap the request is
-archived as **`<db>.restore-request.json.done`** (`:199-204`).
+check and the lock is not consumed twice (`apps/desktop-tauri/src/recovery.rs:123-127`). After a successful swap the request is
+archived as **`<db>.restore-request.json.done`** (`apps/desktop-tauri/src/recovery.rs:263-268`).
 
 ### 11.6 The one behavioural consequence: a restore is REFUSED, not queued
 
@@ -1786,9 +1785,9 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` deletes the `-wal`/`-shm` sidecars,
   stages a copy beside the live file and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:542-690`). Those are plain filesystem operations with
+  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:652-800`). Those are plain filesystem operations with
   **no retry and no wait**: any failure — an open handle, a read-only directory, a permissions
-  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:629-688`),
+  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:741-798`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot.
@@ -1817,7 +1816,7 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
      newer build, or restore an older generation.
    - "the restore request names the relative path …" or "… a path containing '..'" — the request
      file was hand-edited or written by something else; the boot path treats it as untrusted
-     input (`read_candidate_path` at `apps/desktop-tauri/src/recovery.rs:161-192`).
+     input (`read_request` at `apps/desktop-tauri/src/recovery.rs:178-209`; the tablet twin keeps the `read_candidate_path` name at `apps/mobile-tauri/src/recovery.rs:166`).
    - "cannot open lock file …" or "cannot lock …" — the lock file could not be opened or its
      advisory lock taken (permissions, read-only volume). The request was not attempted.
 4. **Abandon the request** if you are not going to retry — delete it. Nothing has happened yet,

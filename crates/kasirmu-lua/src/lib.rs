@@ -44,11 +44,11 @@ next: none — crate stable | perf: N/A
 //!
 //! # Hooks
 //!
-//! | Lua function | Signature | Called when |
-//! |---|---|---|
-//! | `apply_discount` | `(lines_json) → {percent, label} \| nil` | Before sale creation |
-//! | `calc_line_tax` | `(sku, qty, unit_price_minor, currency) → {rate_bps, is_inclusive} \| nil` | During tax computation |
-//! | `validate_order` | `(lines_json, total_minor, currency) → string[]` | Before completion |
+//! | Lua function | Permission | Signature | Called when |
+//! |---|---|---|---|
+//! | `apply_discount` | `cart:write` | `(lines_json) → {percent, label} \| nil` | Before sale creation |
+//! | `calc_line_tax` | `tax:write` | `(sku, qty, unit_price_minor, currency) → {rate_bps, is_inclusive} \| nil` | During tax computation |
+//! | `validate_order` | `cart:read` | `(lines_json, total_minor, currency) → string[]` | Before completion |
 
 // RUST-06: deny at crate root — the only unsafe items are the two
 // `unsafe impl Send/Sync` for `LuaRuntime` below, each narrowly scoped

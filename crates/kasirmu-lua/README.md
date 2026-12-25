@@ -10,11 +10,15 @@ rules, promotions, and order validation at runtime without recompiling the core.
 **Stable.** The runtime is built on `mlua` (Lua 5.4 vendored) with a sandboxed environment that
 strips dangerous globals (`io`, `loadfile`, process `os` functions, etc.) and exposes three hooks:
 
-| Hook | Signature | Purpose |
-|------|-----------|---------|
-| `apply_discount` | `(lines_json) → {percent, label} \| nil` | Return a % discount or nil — called before sale creation |
-| `calc_line_tax` | `(sku, qty, unit_price_minor, currency) → {rate_bps, is_inclusive} \| nil` | Override tax rate per line — called during tax computation |
-| `validate_order` | `(lines_json, total_minor, currency) → string[]` | Return validation errors — called before completion |
+| Hook | Permission | Signature | Purpose |
+|------|------------|-----------|---------|
+| `apply_discount` | `cart:write` | `(lines_json) → {percent, label} \| nil` | Return a % discount or nil — called before sale creation |
+| `calc_line_tax` | `tax:write` | `(sku, qty, unit_price_minor, currency) → {rate_bps, is_inclusive} \| nil` | Override tax rate per line — called during tax computation |
+| `validate_order` | `cart:read` | `(lines_json, total_minor, currency) → string[]` | Return validation errors — called before completion |
+
+A plugin without the listed permission is not consulted for that hook at all — defining the
+top-level function does not arm it (the legacy hooks are capability doors, gated by the
+plugin manager the same way as the `oz` bindings).
 
 Example scripts live in `<repo-root>/scripts/examples/` — at the **repository root**, not beside this
 crate (seven of them: `discount_bulk.lua`, `tax_overrides.lua`,
@@ -70,28 +74,28 @@ cargo test -p kasirmu-lua
 
 **Repaired (1 minor).** The Sandboxing list named eleven globals set to nil; the sandbox sets
 **thirteen**. The two missing ones are `rawequal` and `rawlen`, both in the removal array at
-`crates/kasirmu-lua/src/lib.rs:159` and `:160`, between `rawset` and `collectgarbage`. A reader
+`crates/kasirmu-lua/src/lib.rs:274` and `:275`, between `rawset` and `collectgarbage`. A reader
 auditing this sandbox from the page would have concluded that the raw-comparison and raw-length
 builtins were reachable from a merchant's script.
 
 **Re-verified, unchanged:** the `mlua` dependency is still 0.9 with `lua54` + `vendored` + `send`
-(`mlua` at `Cargo.toml:177`, consumed at `crates/kasirmu-lua/Cargo.toml:20`); the memory cap is still
-`MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:58`, applied via
-`lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:142`; the instruction cap is still
-`INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:54`, applied through
-`lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:256`; the three hook names are still
-`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:402`, and the signature table still matches the
-`apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:35`; the seven example
+(`mlua` at `Cargo.toml:180`, consumed at `crates/kasirmu-lua/Cargo.toml:20`); the memory cap is still
+`MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:173`, applied via
+`lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:257`; the instruction cap is still
+`INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:70`, applied through
+`lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:134`; the three hook names are still
+`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:562`, and the signature table still matches the
+`apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:49`; the seven example
 scripts are still
 directly under `scripts/examples/` (`buy_x_get_y.lua`, `discount_bulk.lua`, `happy_hour.lua`,
 `loyalty_bonus.lua`, `min_order.lua`, `tax_overrides.lua`, `validate_order.lua`) beside the nested
 `example-discount/` directory; the restricted `os` table still keeps `date`/`time`/`clock` and drops
-`execute`/`remove`/`rename`/`exit` (`crates/kasirmu-lua/src/lib.rs:23-24`).
+`execute`/`remove`/`rename`/`exit` (`crates/kasirmu-lua/src/lib.rs:20-21`).
 
 **FLAGGED, not patched (code):** the crate's own module doc lists nine removed globals and omits
 `rawequal`, `rawlen`, `collectgarbage`, `module` and `load` — the same under-report this page had,
 in the source. That list opens
-at `crates/kasirmu-lua/src/lib.rs:19` (`loadfile`). The code is right; the comment above it is not.
+at `crates/kasirmu-lua/src/lib.rs:17` (`loadfile`). The code is right; the comment above it is not.
 
 **NOT re-measured:** the sandbox's runtime effectiveness against a hostile script, and the
 plugin-manifest loading path end to end.

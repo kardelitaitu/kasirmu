@@ -1143,7 +1143,7 @@ This is the safety net — it always works regardless of Layers 1 and 2.
 |---------|-------------|-----|
 | `curl` to old server returns 200, not 421 | Forgot to set `OZ_REDIRECT_ONLY=true` | Check env vars, restart container |
 | Redirect returns 421 but wrong URL | `OZ_SYNC_REDIRECT_URL` misconfigured | Verify the env var, restart |
-| Server exits at startup: `OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL to be set` | The mode flag was set without a target URL. **Only this direction is checked** (`apps/cloud-server/src/config.rs:212-214`) — a `OZ_SYNC_REDIRECT_URL` with no `OZ_REDIRECT_ONLY=true` is silently ignored, which is the row below | Add `OZ_REDIRECT_ONLY=true`, or unset `OZ_SYNC_REDIRECT_URL` if you did not mean to run in redirect mode |
+| Server exits at startup: `OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL to be set` | The mode flag was set without a target URL. **Only this direction is checked** (`apps/cloud-server/src/config.rs:224-229`) — a `OZ_SYNC_REDIRECT_URL` with no `OZ_REDIRECT_ONLY=true` is silently ignored, which is the row below | Add `OZ_REDIRECT_ONLY=true`, or unset `OZ_SYNC_REDIRECT_URL` if you did not mean to run in redirect mode |
 | Terminals not migrating after hours | Terminals are offline or have long sync intervals | Check `tail -f` logs on old server; wait up to 30 days |
 | Old server OOM or crash in redirect mode | Very unlikely (~5 MB RAM usage) | Check `docker stats kasirmu-cloud-redirect` |
 | New server shows "database opened" but no data | DB wasn't transferred correctly | Re-run Data Transfer verification steps |

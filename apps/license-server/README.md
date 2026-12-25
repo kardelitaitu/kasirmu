@@ -51,7 +51,7 @@ measured 2026-12-11 on Go 1.27.4 / darwin-arm64 it exits 1 with
 `fatal error: stack overflow` during
 `TestEnsureTenantIdentitiesCollectionIsIdempotent`, on the way through
 `ensureCollections` (the `importing pb_schema.json` path of
-`apps/license-server/main.go:562`) and PocketBase's
+`apps/license-server/main.go:637`) and PocketBase's
 `ImportCollectionsByMarshaledJSON`. The cycle is inside the dependency:
 `core.(*Collection).UnmarshalJSON` uses the `type alias *Collection` +
 `json.Unmarshal(b, alias(m))` idiom, and Go 1.27's `encoding/json` resolves the

@@ -96,7 +96,7 @@ counters/latencies, not user tracking, and the license server exposes no metrics
 (runbook §2) — precise about which process, because the deployed image answers `/metrics`
 anyway: Caddy routes it to `localhost:3099`, and that is `kasirmu-cloud`
 (`apps/unified/Caddyfile:110-112`, `apps/unified/supervisord.conf:3`,
-`apps/cloud-server/src/config.rs:216` — `OZ_API_PORT`, default `3099`). PocketBase and the license code listen on `:8080`
+`apps/cloud-server/src/config.rs:231` — `OZ_API_PORT`, default `3099`). PocketBase and the license code listen on `:8080`
 and register no metrics route. Both statements are true about different things, and for a
 residency policy the difference is load-bearing: an auditor asking whether *auth* data can
 leave via metrics has to look at the sync server, not at the absence of a route in

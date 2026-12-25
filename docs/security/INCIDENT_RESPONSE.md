@@ -177,7 +177,7 @@ Conduct a post-mortem meeting within 5 business days of closure. See §9 for the
 | 5 | Drive the API-key rotation: the tenant requests a code with `POST /api/v1/license/recover`, then re-runs activation with that `recovery_code`, which mints and returns the new key | Security Lead |
 
 Both step-1 routes need the admin credential — `Authorization: Bearer <OZ_ADMIN_KEY>`, or an
-admin web session (`adminAuth`, `apps/license-server/admin_dashboard.go:64`). They are registered
+admin web session (`adminAuth`, `apps/license-server/admin_dashboard.go:106`). They are registered
 with the rest of the admin surface in `apps/license-server/main.go`.
 
 > ⚠️ **Do not use `POST /api/v1/license/status` with `revoke: true` for this — a trap this table
