@@ -696,3 +696,14 @@ fn create_customer_falls_back_to_usd_when_no_default_currency_is_configured() {
     let c = s.create_customer("Dewi", None, None, None).unwrap();
     assert_eq!(c.currency, "USD");
 }
+
+#[test]
+fn list_customers_bounded_skips_and_limits() {
+    let conn = fresh();
+    seed_customers(&conn);
+    let page = store(&conn).list_customers_bounded(2, 1).unwrap();
+    assert_eq!(
+        page.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["Bob", "Carol"]
+    );
+}

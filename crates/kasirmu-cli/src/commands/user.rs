@@ -25,7 +25,7 @@ pub(crate) fn run_user(conn: &Connection, args: UserArgs) -> Result<()> {
     let store = Store::new(conn);
 
     match args.action {
-        UserAction::List => run_user_list(&store),
+        UserAction::List { limit, offset } => run_user_list(&store, limit, offset),
         UserAction::Get { id } => run_user_get(&store, &id),
         UserAction::Create {
             username,
@@ -37,8 +37,28 @@ pub(crate) fn run_user(conn: &Connection, args: UserArgs) -> Result<()> {
 }
 
 /// List users.
-pub(crate) fn run_user_list(store: &Store<'_>) -> Result<()> {
-    let users = store.list_users().context("listing users")?;
+pub(crate) fn run_user_list(
+    store: &Store<'_>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<()> {
+    let (limit, offset) = crate::commands::page_bounds(limit, offset)?;
+    // Probe one extra row so a full page can say it was cut, without a
+    // second COUNT query. `limit < 0` keeps the unpaged default.
+    let probe = if limit < 0 { -1 } else { limit + 1 };
+    let mut rows = store
+        .list_users_bounded(probe, offset)
+        .context("listing users")?;
+    let truncated = limit >= 0 && rows.len() as i64 > limit;
+    if truncated {
+        rows.truncate(limit as usize);
+        crate::output::status_line(format_args!(
+            "truncated to {limit} row(s); pass --offset {} to continue",
+            offset + limit
+        ));
+    }
+
+    let users = rows;
 
     if crate::output::is_json() {
         let rows: Vec<UserJson<'_>> = users.iter().map(UserJson::from).collect();

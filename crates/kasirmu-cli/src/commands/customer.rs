@@ -17,7 +17,7 @@ pub(crate) fn run_customer(conn: &Connection, args: CustomerArgs) -> Result<()> 
     let store = Store::new(conn);
 
     match args.action {
-        CustomerAction::List => run_customer_list(&store),
+        CustomerAction::List { limit, offset } => run_customer_list(&store, limit, offset),
         CustomerAction::Get { id } => run_customer_get(&store, &id),
         CustomerAction::Create {
             name,
@@ -35,8 +35,28 @@ pub(crate) fn run_customer(conn: &Connection, args: CustomerArgs) -> Result<()> 
 }
 
 /// List customers.
-pub(crate) fn run_customer_list(store: &Store<'_>) -> Result<()> {
-    let customers = store.list_customers().context("listing customers")?;
+pub(crate) fn run_customer_list(
+    store: &Store<'_>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<()> {
+    let (limit, offset) = crate::commands::page_bounds(limit, offset)?;
+    // Probe one extra row so a full page can say it was cut, without a
+    // second COUNT query. `limit < 0` keeps the unpaged default.
+    let probe = if limit < 0 { -1 } else { limit + 1 };
+    let mut rows = store
+        .list_customers_bounded(probe, offset)
+        .context("listing customers")?;
+    let truncated = limit >= 0 && rows.len() as i64 > limit;
+    if truncated {
+        rows.truncate(limit as usize);
+        crate::output::status_line(format_args!(
+            "truncated to {limit} row(s); pass --offset {} to continue",
+            offset + limit
+        ));
+    }
+
+    let customers = rows;
 
     if crate::output::is_json() {
         crate::output::json(&customers)?;

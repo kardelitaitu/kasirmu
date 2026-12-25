@@ -531,6 +531,32 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
     }
 }
 
+/// Validate and normalize the `--limit`/`--offset` pair shared by the list lanes.
+///
+/// `limit = -1` means "every row" (SQLite's own spelling). An explicit limit
+/// outside `1..=1000` or a negative offset is a validation error (exit 4), not
+/// a silent clamp.
+pub(crate) fn page_bounds(
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> std::result::Result<(i64, i64), CliError> {
+    let offset = offset.unwrap_or(0);
+    if offset < 0 {
+        return Err(CliError::Validation {
+            field: "offset",
+            message: format!("--offset must be >= 0; got {offset}"),
+        });
+    }
+    match limit {
+        None => Ok((-1, offset)),
+        Some(limit) if (1..=1000).contains(&limit) => Ok((limit, offset)),
+        Some(limit) => Err(CliError::Validation {
+            field: "limit",
+            message: format!("--limit must be in 1..=1000; got {limit}"),
+        }),
+    }
+}
+
 /// Parse CLI arguments and dispatch to the matching subcommand.
 pub fn run() -> std::result::Result<(), CliError> {
     let cli = Cli::parse();

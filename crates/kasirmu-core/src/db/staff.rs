@@ -234,11 +234,26 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_users(&self) -> Result<Vec<User>, CoreError> {
+        self.list_users_page(-1, 0)
+    }
+
+    /// List one page of users, ordered by display name.
+    ///
+    /// `limit` is a SQL `LIMIT` (a negative value means "no limit") and
+    /// `offset` skips that many rows. Bounds are validated at the CLI
+    /// boundary.
+    pub fn list_users_bounded(&self, limit: i64, offset: i64) -> Result<Vec<User>, CoreError> {
+        self.list_users_page(limit, offset)
+    }
+
+    /// Shared user page query; `limit < 0` means every row.
+    fn list_users_page(&self, limit: i64, offset: i64) -> Result<Vec<User>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at
-             FROM users WHERE deleted_at IS NULL ORDER BY display_name",
+             FROM users WHERE deleted_at IS NULL ORDER BY display_name
+             LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map(params![limit, offset], |row| {
             Ok(User {
                 id: row.get("id")?,
                 username: row.get("username")?,

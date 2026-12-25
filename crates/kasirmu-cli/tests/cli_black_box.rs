@@ -757,3 +757,98 @@ fn backup_verify_reports_a_verified_snapshot() {
     assert_eq!(value["findings"], serde_json::json!([]));
     assert!(backup.is_file());
 }
+
+#[test]
+fn list_paging_round_trips_and_notes_truncation() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    for (sku, name) in [("S-A", "Alpha"), ("S-B", "Bravo"), ("S-C", "Charlie")] {
+        let out = store.run(&["product", "create", sku, name, "100"]);
+        assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    }
+
+    let page_one = store.run(&["product", "list", "--limit", "2", "--format", "json"]);
+    assert_eq!(code(&page_one), 0, "stderr: {}", stderr(&page_one));
+    let rows: serde_json::Value = serde_json::from_slice(&page_one.stdout).unwrap();
+    let names: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Alpha", "Bravo"]);
+    assert!(
+        stderr(&page_one).contains("truncated to 2 row(s)"),
+        "a cut page must say so on stderr: {}",
+        stderr(&page_one)
+    );
+
+    let page_two = store.run(&[
+        "product", "list", "--limit", "2", "--offset", "2", "--format", "json",
+    ]);
+    assert_eq!(code(&page_two), 0, "stderr: {}", stderr(&page_two));
+    let rows: serde_json::Value = serde_json::from_slice(&page_two.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["name"], "Charlie");
+    assert!(
+        !stderr(&page_two).contains("truncated"),
+        "a short page must not claim truncation: {}",
+        stderr(&page_two)
+    );
+}
+
+#[test]
+fn list_paging_validates_the_bounds() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    for (args, field) in [
+        (vec!["product", "list", "--limit", "0"], "limit"),
+        (vec!["product", "list", "--limit", "1001"], "limit"),
+        (vec!["product", "list", "--offset", "-1"], "offset"),
+    ] {
+        let mut argv = vec!["--format", "json"];
+        argv.extend_from_slice(&args);
+        let out = store.run(&argv);
+        assert_eq!(code(&out), 4, "{args:?}: stderr {}", stderr(&out));
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["kind"], "validation");
+        assert_eq!(error["error"]["field"], field);
+    }
+}
+
+#[test]
+fn every_list_family_pages() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    for (id, name) in [("C-1", "Alpha"), ("C-2", "Bravo"), ("C-3", "Charlie")] {
+        let out = store.run(&["category", "create", id, name, "#000000"]);
+        assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    }
+    for name in ["Alpha", "Bravo", "Charlie"] {
+        let out = store.run(&["customer", "create", name]);
+        assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    }
+
+    let category = store.run(&[
+        "category", "list", "--limit", "2", "--offset", "2", "--format", "json",
+    ]);
+    assert_eq!(code(&category), 0, "stderr: {}", stderr(&category));
+    let rows: serde_json::Value = serde_json::from_slice(&category.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["name"], "Charlie");
+
+    let customer = store.run(&[
+        "customer", "list", "--limit", "2", "--offset", "2", "--format", "json",
+    ]);
+    assert_eq!(code(&customer), 0, "stderr: {}", stderr(&customer));
+    let rows: serde_json::Value = serde_json::from_slice(&customer.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["name"], "Charlie");
+
+    let users = store.run(&["user", "list", "--limit", "1", "--format", "json"]);
+    assert_eq!(code(&users), 0, "stderr: {}", stderr(&users));
+    let rows: serde_json::Value = serde_json::from_slice(&users.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+}

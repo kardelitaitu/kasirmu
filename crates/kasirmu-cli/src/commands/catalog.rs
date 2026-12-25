@@ -18,7 +18,7 @@ pub(crate) fn run_category(conn: &Connection, args: CategoryArgs) -> Result<()> 
     let store = Store::new(conn);
 
     match args.action {
-        CategoryAction::List => run_category_list(&store),
+        CategoryAction::List { limit, offset } => run_category_list(&store, limit, offset),
         CategoryAction::Get { id } => run_category_get(&store, &id),
         CategoryAction::Create { id, name, colour } => {
             run_category_create(&store, &id, &name, &colour)
@@ -28,8 +28,28 @@ pub(crate) fn run_category(conn: &Connection, args: CategoryArgs) -> Result<()> 
 }
 
 /// List all categories.
-pub(crate) fn run_category_list(store: &Store<'_>) -> Result<()> {
-    let categories = store.list_categories().context("listing categories")?;
+pub(crate) fn run_category_list(
+    store: &Store<'_>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<()> {
+    let (limit, offset) = crate::commands::page_bounds(limit, offset)?;
+    // Probe one extra row so a full page can say it was cut, without a
+    // second COUNT query. `limit < 0` keeps the unpaged default.
+    let probe = if limit < 0 { -1 } else { limit + 1 };
+    let mut rows = store
+        .list_categories_bounded(probe, offset)
+        .context("listing categories")?;
+    let truncated = limit >= 0 && rows.len() as i64 > limit;
+    if truncated {
+        rows.truncate(limit as usize);
+        crate::output::status_line(format_args!(
+            "truncated to {limit} row(s); pass --offset {} to continue",
+            offset + limit
+        ));
+    }
+
+    let categories = rows;
 
     if crate::output::is_json() {
         crate::output::json(&categories)?;

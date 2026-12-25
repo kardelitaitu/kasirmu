@@ -13,7 +13,10 @@ fn cli_parse_product_list() {
     assert!(matches!(
         cli.command,
         Some(Command::Product(ProductArgs {
-            action: ProductAction::List,
+            action: ProductAction::List {
+                limit: None,
+                offset: None
+            },
             ..
         }))
     ));
@@ -54,7 +57,10 @@ fn cli_parse_category_list() {
     assert!(matches!(
         cli.command,
         Some(Command::Category(CategoryArgs {
-            action: CategoryAction::List,
+            action: CategoryAction::List {
+                limit: None,
+                offset: None
+            },
             ..
         }))
     ));
@@ -114,7 +120,10 @@ fn cli_parse_customer_list() {
     assert!(matches!(
         cli.command,
         Some(Command::Customer(CustomerArgs {
-            action: CustomerAction::List,
+            action: CustomerAction::List {
+                limit: None,
+                offset: None
+            },
             ..
         }))
     ));
@@ -126,7 +135,10 @@ fn cli_parse_user_list() {
     assert!(matches!(
         cli.command,
         Some(Command::User(UserArgs {
-            action: UserAction::List,
+            action: UserAction::List {
+                limit: None,
+                offset: None
+            },
             ..
         }))
     ));

@@ -1588,3 +1588,14 @@ fn create_user_tx_veto_closes_limit_race() {
         "the over-cap user must not persist"
     );
 }
+
+#[test]
+fn list_users_bounded_skips_and_limits() {
+    let conn = fresh();
+    seed_users(&conn);
+    let page = store(&conn).list_users_bounded(2, 1).unwrap();
+    assert_eq!(
+        page.iter().map(|u| u.username.as_str()).collect::<Vec<_>>(),
+        ["bob", "carol"]
+    );
+}

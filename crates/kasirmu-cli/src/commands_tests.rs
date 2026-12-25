@@ -57,7 +57,7 @@ fn open_db_creates_a_missing_parent_directory() {
 fn run_product_list_empty() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
-    let result = run_product_list(&store);
+    let result = run_product_list(&store, None, None);
     assert!(result.is_ok());
 }
 
@@ -65,7 +65,7 @@ fn run_product_list_empty() {
 fn run_category_list_empty() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
-    let result = run_category_list(&store);
+    let result = run_category_list(&store, None, None);
     assert!(result.is_ok());
 }
 
@@ -225,7 +225,7 @@ fn sale_get_json_renders_the_stored_sale_with_its_lines() {
 fn run_customer_list_empty() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
-    let result = run_customer_list(&store);
+    let result = run_customer_list(&store, None, None);
     assert!(result.is_ok());
 }
 
@@ -233,7 +233,7 @@ fn run_customer_list_empty() {
 fn run_user_list_empty() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
-    let result = run_user_list(&store);
+    let result = run_user_list(&store, None, None);
     assert!(result.is_ok());
 }
 
@@ -1786,10 +1786,16 @@ fn read_lanes_refuse_a_missing_database_and_create_nothing() {
 
     let commands: Vec<Command> = vec![
         Command::Product(ProductArgs {
-            action: ProductAction::List,
+            action: ProductAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::Category(CategoryArgs {
-            action: CategoryAction::List,
+            action: CategoryAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::Inventory(InventoryArgs {
             action: InventoryAction::Get {
@@ -1800,10 +1806,16 @@ fn read_lanes_refuse_a_missing_database_and_create_nothing() {
             action: SaleAction::List,
         }),
         Command::Customer(CustomerArgs {
-            action: CustomerAction::List,
+            action: CustomerAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::User(UserArgs {
-            action: UserAction::List,
+            action: UserAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::ExportCsv {
             kind: "daily-summary".to_string(),
@@ -1883,10 +1895,16 @@ fn read_lanes_refuse_an_existing_unmigrated_sqlite_file_and_write_nothing() {
 
     let commands: Vec<Command> = vec![
         Command::Product(ProductArgs {
-            action: ProductAction::List,
+            action: ProductAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::Category(CategoryArgs {
-            action: CategoryAction::List,
+            action: CategoryAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::Inventory(InventoryArgs {
             action: InventoryAction::Get {
@@ -1899,10 +1917,16 @@ fn read_lanes_refuse_an_existing_unmigrated_sqlite_file_and_write_nothing() {
             },
         }),
         Command::Customer(CustomerArgs {
-            action: CustomerAction::List,
+            action: CustomerAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::User(UserArgs {
-            action: UserAction::List,
+            action: UserAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::ExportCsv {
             kind: "daily-summary".to_string(),
@@ -2010,13 +2034,19 @@ fn foreign_settings_table_does_not_pass_the_migrated_schema_guard() {
 
     let commands: Vec<Command> = vec![
         Command::Product(ProductArgs {
-            action: ProductAction::List,
+            action: ProductAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::Sale(SaleArgs {
             action: SaleAction::List,
         }),
         Command::Customer(CustomerArgs {
-            action: CustomerAction::List,
+            action: CustomerAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::ExportCsv {
             kind: "daily-summary".to_string(),
@@ -2084,7 +2114,10 @@ fn a_non_sqlite_file_is_refused_with_a_named_error_not_a_wal_chain() {
 
     for command in [
         Command::Product(ProductArgs {
-            action: ProductAction::List,
+            action: ProductAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::Migrate(MigrateArgs { check: false }),
     ] {

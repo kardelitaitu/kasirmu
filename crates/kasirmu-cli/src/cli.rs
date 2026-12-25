@@ -246,7 +246,14 @@ pub struct ProductArgs {
 #[derive(Debug, Subcommand)]
 pub enum ProductAction {
     /// List all products.
-    List,
+    List {
+        /// Maximum rows to return (1..=1000). Omitted: every row.
+        #[arg(long, allow_negative_numbers = true)]
+        limit: Option<i64>,
+        /// Rows to skip before returning (>= 0). Omitted: 0.
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<i64>,
+    },
     /// Show a product by SKU.
     Get {
         /// Product SKU.
@@ -325,7 +332,14 @@ pub struct CategoryArgs {
 #[derive(Debug, Subcommand)]
 pub enum CategoryAction {
     /// List all categories.
-    List,
+    List {
+        /// Maximum rows to return (1..=1000). Omitted: every row.
+        #[arg(long, allow_negative_numbers = true)]
+        limit: Option<i64>,
+        /// Rows to skip before returning (>= 0). Omitted: 0.
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<i64>,
+    },
     /// Show a category by id.
     Get {
         /// Category id.
@@ -418,7 +432,14 @@ pub struct CustomerArgs {
 #[derive(Debug, Subcommand)]
 pub enum CustomerAction {
     /// List all customers.
-    List,
+    List {
+        /// Maximum rows to return (1..=1000). Omitted: every row.
+        #[arg(long, allow_negative_numbers = true)]
+        limit: Option<i64>,
+        /// Rows to skip before returning (>= 0). Omitted: 0.
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<i64>,
+    },
     /// Show a customer by id.
     Get {
         /// Customer id.
@@ -452,7 +473,14 @@ pub struct UserArgs {
 #[derive(Debug, Subcommand)]
 pub enum UserAction {
     /// List all users.
-    List,
+    List {
+        /// Maximum rows to return (1..=1000). Omitted: every row.
+        #[arg(long, allow_negative_numbers = true)]
+        limit: Option<i64>,
+        /// Rows to skip before returning (>= 0). Omitted: 0.
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<i64>,
+    },
     /// Show a user by id.
     Get {
         /// User id.
