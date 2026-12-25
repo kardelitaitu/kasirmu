@@ -1560,6 +1560,43 @@ pub(super) fn reverse_customer_spend_for_refund_in_tx(
     )
 }
 
+/// Apply a finalize by compare-and-set on the sale's own status.
+///
+/// The mirror of [`apply_void_sale_in_tx`]. `finalize_sale_in_tx` only
+/// transitions pending -> completed and reports zero rows for every
+/// other state, so without disambiguation a finalize naming a VOIDED,
+/// still-ACTIVE or REFUNDED sale returned Ok and was receipted as
+/// applied — a captured payment finalizing a sale this terminal
+/// voided vanished silently. The zero-row branch is probed:
+///
+/// - pending: transitioned by the CAS above, now completed;
+/// - completed: the effect is already present, a benign replay;
+/// - absent: nothing to finalize here, the topology case (a sale row
+///   never arrives through this arm), consumed like a void of an
+///   absent sale;
+/// - active/voided/refunded: a genuine conflict, returned as
+///   Conflict so the item dead-letters VISIBLY.
+pub(super) fn apply_finalize_sale_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    payload: &FinalizeSalePayload,
+) -> Result<(), CoreError> {
+    Store::finalize_sale_in_tx(tx, &payload.sale_id)?;
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM sales WHERE id = ?1",
+            rusqlite::params![payload.sale_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match status.as_deref() {
+        None | Some("completed") => Ok(()),
+        _ => Err(CoreError::Conflict {
+            entity: "sale",
+            field: "status",
+        }),
+    }
+}
+
 /// Apply a void by compare-and-set on the sale's own status.
 ///
 /// The CAS is the idempotency decision. Its zero-row branch is then

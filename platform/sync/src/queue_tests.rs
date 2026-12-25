@@ -958,6 +958,81 @@ fn apply_remote_legacy_finalizes_pending_sale() {
     assert_eq!(status, "completed");
 }
 
+/// Conflict-matrix cell (2026-12-25): `finalize_sale` on a sale that is
+/// neither pending (the transition it owns) nor completed (its effect
+/// already present) nor absent (the topology case pinned by the
+/// out-of-order sweep) was silently receipted — the CAS in
+/// `finalize_sale_in_tx` matched zero rows and the arm returned Ok, so a
+/// cloud capture finalizing a VOIDED or still-ACTIVE sale vanished with
+/// no trace. Mirror `void_sale`: completed/pending conflict there, so
+/// active/voided/refunded conflict here, permanently (dead-lettered on
+/// first failure), status untouched, no applied receipt.
+#[test]
+fn finalize_sale_on_a_non_pending_sale_is_a_conflict() {
+    for status in ["active", "voided", "refunded"] {
+        let store_conn = migrations::fresh_db();
+        let store = setup_store(&store_conn);
+        let queue = SyncQueue::new();
+        seed_sale_row(&store, "sale-finalize-conflict", status);
+
+        let remote =
+            OfflineQueueItem::new("finalize_sale", r#"{"sale_id":"sale-finalize-conflict"}"#);
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("finalizing a non-pending sale must conflict, not receipt");
+        assert!(
+            matches!(err, CoreError::Conflict { .. }),
+            "status {status}: expected Conflict, got {err:?}"
+        );
+        assert_eq!(sale_status(&store, "sale-finalize-conflict"), status);
+        assert!(
+            !store.is_remote_item_applied(&remote.id).unwrap(),
+            "status {status}: a conflicted finalize must not be receipted"
+        );
+        assert!(
+            store.is_remote_failure_dead_lettered(&remote.id).unwrap(),
+            "status {status}: Conflict is permanent, quarantined on first failure"
+        );
+    }
+}
+
+/// The benign finalize cells stay benign: a completed sale is the
+/// effect already present (replay), on both dispatchers.
+#[test]
+fn finalize_sale_on_a_completed_sale_is_a_benign_replay() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    seed_sale_row(&store, "sale-finalize-done", "completed");
+
+    let remote = OfflineQueueItem::new("finalize_sale", r#"{"sale_id":"sale-finalize-done"}"#);
+    assert!(queue.apply_remote_atomic(&store, &remote).unwrap());
+    assert_eq!(sale_status(&store, "sale-finalize-done"), "completed");
+}
+
+/// Legacy parity for the conflict cell: the non-atomic mirror must
+/// refuse the same statuses instead of silently consuming them.
+#[test]
+fn finalize_sale_legacy_on_a_voided_sale_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    seed_sale_row(&store, "sale-finalize-legacy-voided", "voided");
+
+    let remote = OfflineQueueItem::new(
+        "finalize_sale",
+        r#"{"sale_id":"sale-finalize-legacy-voided"}"#,
+    );
+    let err = queue
+        .apply_remote(&store, &remote)
+        .expect_err("legacy finalize of a voided sale must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert_eq!(sale_status(&store, "sale-finalize-legacy-voided"), "voided");
+}
+
 // ── SYNC-10: remote settings application + reactivity ────────
 
 /// Helper: a remote `settings.update` item as the cloud server would
