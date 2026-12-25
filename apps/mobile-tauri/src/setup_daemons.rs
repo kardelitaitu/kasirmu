@@ -145,7 +145,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         let chain_handle = app_handle.clone();
         platform_startup::spawn_daemon("tablet audit chain verification", async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
-            interval.tick().await;
+            // First tick fires immediately: startup verification, then hourly.
             loop {
                 interval.tick().await;
                 let Some(state) = chain_handle.try_state::<AppState>() else {
@@ -164,6 +164,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         tracing::error!(
                             checked = result.total_checked,
                             broken_at_id = ?result.broken_at_id,
+                            failure = ?result.failure,
+                            checkpoint_present = result.checkpoint_present,
                             "CRITICAL: tablet audit log hash chain integrity check FAILED — audit tampering detected"
                         );
                     }
