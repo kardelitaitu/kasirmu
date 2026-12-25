@@ -18,14 +18,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "auth::create_session",
         "resolves_session_names_no_permission",
     ),
-    (
-        "auth::destroy_session",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "auth::session_keepalive",
-        "resolves_session_names_no_permission",
-    ),
     ("auth::list_organizations", "no_session_resolution"),
     (
         "auth::switch_organization",

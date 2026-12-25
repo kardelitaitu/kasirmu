@@ -153,55 +153,10 @@ pub async fn staff_check_username(
     args: CheckUsernameArgs,
     state: State<'_, AppState>,
 ) -> Result<CheckUsernameResult, AppError> {
-    let username = args.username.trim().to_lowercase();
-    if username.is_empty() {
-        return Err(AppError::Invalid("username must not be empty".into()));
-    }
-
-    // S3: Random delay (50–200ms) to mask timing side-channels. A pre-epoch clock
-    // must NOT collapse this to a constant: `subsec_nanos()` of a failed read is
-    // `0`, which yields exactly 50 ms every time and defeats the mask. The jitter is
-    // seeded from the wall clock rather than a CSPRNG because it only needs to be
-    // unpredictable to a remote client, and a refusal here would deny a legitimate
-    // login for a reason unrelated to credentials — so the seed degrades to a
-    // clock-independent value instead.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or_else(|_| {
-            tracing::warn!("system clock is before the UNIX epoch; timing mask seeded without it");
-            // A CONSTANT would defeat the mask, which is the whole point of this
-            // line, so the seed degrades to a clock-independent value instead: a
-            // process-local counter, which still differs between attempts.
-            use std::sync::atomic::{AtomicU32, Ordering};
-            static FALLBACK_SEQ: AtomicU32 = AtomicU32::new(0);
-            FALLBACK_SEQ
-                .fetch_add(2654435761, Ordering::Relaxed)
-                .wrapping_mul(0x9E37_79B9)
-        });
-    let delay_ms: u64 = 50 + (nanos % 151) as u64;
-
-    // Scope the DB lock so Store<'_> (not Send) is dropped before await.
-    {
-        let db = state.db.lock().await;
-        let store = Store::new(&db);
-        let user = store.get_user_by_username(&username)?;
-        match &user {
-            Some(u) => tracing::debug!(
-                username = %username,
-                is_active = u.is_active,
-                "staff_check_username: account exists (server-side detail only)"
-            ),
-            None => tracing::debug!(
-                username = %username,
-                "staff_check_username: no such account (server-side detail only)"
-            ),
-        }
-    }
-
-    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-
-    Ok(CheckUsernameResult { proceed: true })
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::auth::check_username(&ctx, &args)
+        .await
+        .map_err(Into::into)
 }
 
 /// Authenticate a staff member by username and PIN.
@@ -815,17 +770,10 @@ pub async fn create_session(
 pub async fn list_organizations(
     state: State<'_, AppState>,
 ) -> Result<Vec<OrganizationSummary>, AppError> {
-    let db = state.db.lock().await;
-    let store = kasirmu_core::db::Store::new(&db);
-    let orgs = store
-        .list_legal_entities("default")?
-        .into_iter()
-        .map(|le| OrganizationSummary {
-            id: le.id,
-            name: le.name,
-        })
-        .collect();
-    Ok(orgs)
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::auth::list_organizations(&ctx)
+        .await
+        .map_err(Into::into)
 }
 
 /// Switch the active Organization (legal entity) for an authenticated session.
@@ -1201,43 +1149,10 @@ pub async fn destroy_session(
     state: State<'_, AppState>,
     session_token: String,
 ) -> Result<(), AppError> {
-    // Take the context out with the token so the logout event can name who
-    // left. The std RwLock guard is scoped and dropped before the DB await —
-    // it is not Send and must never be held across it.
-    let ctx = {
-        let mut sessions = state
-            .session_store
-            .write()
-            .map_err(|e| AppError::Internal(format!("session store lock poisoned: {e}")))?;
-        sessions.remove(&session_token)
-    };
-
-    if let Some(ctx) = ctx {
-        let db = state.db.lock().await;
-        let store = Store::new(&db);
-        // The display name is BEST-EFFORT; the audit identity is not. `user_id` goes
-        // to `SecurityEvent::logout` directly and is always resolved, so the record
-        // keeps its authoritative actor either way — this read only fills the
-        // human-readable column. All three swallows are therefore deliberate: a read
-        // error, a user row that is gone, and a missing field each degrade the NAME,
-        // never the event. Contrast the clock reads above, where a silent default
-        // changed an authorization decision; here nothing enforceable rides on it.
-        // (An empty name is a cosmetic loss on a logout row, not an audit gap — but
-        // it is why `username` in this table can legitimately read as `''`.)
-        let username = store
-            .get_user(&ctx.user_id)
-            .ok()
-            .flatten()
-            .map(|u| u.username)
-            .unwrap_or_default();
-        record_security_event(
-            &store,
-            &SecurityEvent::logout(&ctx.user_id, username, Some(&ctx.terminal_id)),
-        );
-    }
-
-    tracing::info!("session destroyed");
-    Ok(())
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::auth::destroy_session(&ctx, &session_token)
+        .await
+        .map_err(Into::into)
 }
 
 /// Refresh the current session's TTL so long-lived screens (analytics,
@@ -1255,36 +1170,8 @@ pub async fn session_keepalive(
     state: State<'_, AppState>,
     session_token: String,
 ) -> Result<SessionKeepaliveResult, AppError> {
-    let mut store = state
-        .session_store
-        .write()
-        .map_err(|e| AppError::Internal(format!("session store lock poisoned: {e}")))?;
-
-    let expired = match store.get(&session_token) {
-        Some(ctx) => ctx.is_expired(),
-        None => return Err(AppError::InvalidSession),
-    };
-    if expired {
-        store.remove(&session_token);
-        return Err(AppError::InvalidSession);
-    }
-
-    let Some(now_ts) = now_unix_secs() else {
-        return Err(AppError::Internal(
-            "cannot read the system clock; refusing to mint a session".into(),
-        ));
-    };
-    let expires_at = if state.session_ttl_seconds > 0 {
-        Some(now_ts + state.session_ttl_seconds)
-    } else {
-        None
-    };
-    if let Some(entry) = store.get_mut(&session_token) {
-        entry.expires_at = expires_at;
-    }
-
-    tracing::debug!(ttl_seconds = %state.session_ttl_seconds, "session keepalive");
-    Ok(SessionKeepaliveResult { expires_at })
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::auth::session_keepalive(&ctx, &session_token).map_err(Into::into)
 }
 
 /// Re-mint the picker ticket for the caller's own live session (ADR #4 / STAFF-01).
