@@ -38,6 +38,15 @@ fn request(minor_amount: i64) -> PaymentRequest {
     }
 }
 
+/// A request whose idempotency key derives the given fixture order id
+/// (`QRIS-<key>`): the driver cross-checks that the charge response
+/// echoes the order it sent, as Midtrans does.
+fn request_with_key(minor_amount: i64, key: &str) -> PaymentRequest {
+    let mut req = request(minor_amount);
+    req.idempotency_key = Some(key.to_string());
+    req
+}
+
 /// The mock server key used in tests.
 const MOCK_SERVER_KEY: &str = "MID-server_test_key_123456";
 
@@ -63,7 +72,10 @@ async fn authorize_happy_path() {
 
     let proc = QrisPaymentProcessor::new_with_endpoint(MOCK_SERVER_KEY, &mock_server.uri(), false);
 
-    let result = proc.authorize(&request(25000)).await.unwrap();
+    let result = proc
+        .authorize(&request_with_key(25000, "1234567890-abc"))
+        .await
+        .unwrap();
     assert!(result.success);
     assert!(result.transaction_id.is_some());
     assert_eq!(result.amount_charged.minor_units, 25000);
@@ -161,7 +173,10 @@ async fn sale_returns_qr_info() {
 
     let proc = QrisPaymentProcessor::new_with_endpoint(MOCK_SERVER_KEY, &mock_server.uri(), false);
 
-    let result = proc.sale(&request(35000)).await.unwrap();
+    let result = proc
+        .sale(&request_with_key(35000, "sale-001"))
+        .await
+        .unwrap();
     assert!(result.success);
     assert_eq!(result.amount_charged.minor_units, 35000);
 
@@ -495,7 +510,10 @@ async fn authorize_sends_correct_json_body() {
 
     let proc = QrisPaymentProcessor::new_with_endpoint(MOCK_SERVER_KEY, &mock_server.uri(), false);
 
-    let _ = proc.authorize(&request(15000)).await.unwrap();
+    let _ = proc
+        .authorize(&request_with_key(15000, "body-001"))
+        .await
+        .unwrap();
 
     // Verify the request that reached the mock server.
     let received = mock_server.received_requests().await.unwrap_or_default();
@@ -587,7 +605,10 @@ async fn authorize_sends_configured_acquirer_verbatim() {
         .with_acquirer("gopay");
     assert_eq!(proc.acquirer(), Some("gopay"));
 
-    let _ = proc.authorize(&request(15000)).await.unwrap();
+    let _ = proc
+        .authorize(&request_with_key(15000, "acq-001"))
+        .await
+        .unwrap();
 
     let received = mock_server.received_requests().await.unwrap_or_default();
     assert_eq!(received.len(), 1, "expected 1 request");
@@ -632,7 +653,10 @@ async fn authorize_blank_acquirer_falls_back_to_generic() {
         .with_acquirer("   ");
     assert_eq!(proc.acquirer(), None);
 
-    let _ = proc.authorize(&request(15000)).await.unwrap();
+    let _ = proc
+        .authorize(&request_with_key(15000, "acq-002"))
+        .await
+        .unwrap();
 
     let received = mock_server.received_requests().await.unwrap_or_default();
     assert_eq!(received.len(), 1, "expected 1 request");

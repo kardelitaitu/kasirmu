@@ -165,7 +165,12 @@ async fn qris_authorize_success_via_fixture() {
     let mock_server = start_replay_server(&scenario).await;
     let proc = qris_at(&mock_server.uri());
 
-    let result = proc.authorize(&request_idr(25000)).await.unwrap();
+    // The recorded response echoes order QRIS-fix-001; the driver
+    // cross-checks the echo against the order it sent, so key the
+    // request to derive that order id.
+    let mut req = request_idr(25000);
+    req.idempotency_key = Some("fix-001".to_string());
+    let result = proc.authorize(&req).await.unwrap();
     assert!(result.success);
     assert!(result.transaction_id.is_some());
     assert_eq!(result.amount_charged.minor_units, 25000);
