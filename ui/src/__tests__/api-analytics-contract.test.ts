@@ -9,12 +9,13 @@
  * Do not copy this directive onto a file that renders or touches browser state —
  * it will fail with "document is not defined" rather than silently degrade.
  */
-// ── IPC contract tests for analytics.ts (analytics:view) ────────────
+// ── Behaviour tests for analytics.ts (analytics:view) ─────────────
 //
-// Pins the analytics wire shape: both scoped commands carry sessionToken
-// plus the inclusive [from, to] YYYY-MM-DD range, and the daily series adds
-// the staff userId. A rename or a dropped argument breaks these tests
-// deliberately.
+// Specta migration (2026-12-25): the wire shape (command names, argument
+// names, DTO fields) is generated from Rust and pinned by the
+// verify-ipc-bindings drift gate, so the hand shape pins that used to
+// live here are deleted. What remains is wrapper behaviour: results pass
+// through untouched and backend errors propagate to the caller.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -46,34 +47,27 @@ const dailyRow = {
   shift_sales_minor: 20000,
 };
 
-describe('analytics.ts scoped IPC contract (analytics:view)', () => {
+describe('analytics.ts wrapper behaviour (analytics:view)', () => {
   beforeEach(() => mockInvoke.mockReset());
 
-  it('getStaffAnalyticsScoped sends sessionToken + inclusive date range', async () => {
+  it('getStaffAnalyticsScoped returns the backend rows untouched', async () => {
     mockInvoke.mockResolvedValue([staffRow]);
-    const rows = await getStaffAnalyticsScoped('session-1', '2026-07-01', '2026-07-31');
-    expect(mockInvoke).toHaveBeenCalledWith('get_staff_analytics_scoped', {
-      sessionToken: 'session-1',
-      from: '2026-07-01',
-      to: '2026-07-31',
-    });
-    expect(rows).toEqual([staffRow]);
+    await expect(getStaffAnalyticsScoped('session-1', '2026-07-01', '2026-07-31')).resolves.toEqual([
+      staffRow,
+    ]);
   });
 
-  it('getStaffAnalyticsDailyScoped sends sessionToken + userId + range', async () => {
+  it('getStaffAnalyticsDailyScoped returns the backend rows untouched', async () => {
     mockInvoke.mockResolvedValue([dailyRow]);
-    const rows = await getStaffAnalyticsDailyScoped(
-      'session-1',
-      'user-staff',
-      '2026-07-01',
-      '2026-07-31',
+    await expect(
+      getStaffAnalyticsDailyScoped('session-1', 'user-staff', '2026-07-01', '2026-07-31'),
+    ).resolves.toEqual([dailyRow]);
+  });
+
+  it('propagates backend errors', async () => {
+    mockInvoke.mockRejectedValueOnce(new Error('permission denied'));
+    await expect(getStaffAnalyticsScoped('session-1', '2026-07-01', '2026-07-31')).rejects.toThrow(
+      'permission denied',
     );
-    expect(mockInvoke).toHaveBeenCalledWith('get_staff_analytics_daily_scoped', {
-      sessionToken: 'session-1',
-      userId: 'user-staff',
-      from: '2026-07-01',
-      to: '2026-07-31',
-    });
-    expect(rows).toEqual([dailyRow]);
   });
 });

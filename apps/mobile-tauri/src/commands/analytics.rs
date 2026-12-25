@@ -19,6 +19,7 @@ pub use kasirmu_bridge::analytics::{StaffAnalyticsDailyDto, StaffAnalyticsDto};
 
 /// Per-staff shift + sales summary for the session's store over `[from, to]`.
 #[command]
+#[specta::specta]
 pub async fn get_staff_analytics_scoped(
     session_token: String,
     from: String,
@@ -33,6 +34,7 @@ pub async fn get_staff_analytics_scoped(
 
 /// Per-day shift + sales series for one staff member over `[from, to]`.
 #[command]
+#[specta::specta]
 pub async fn get_staff_analytics_daily_scoped(
     session_token: String,
     user_id: String,
