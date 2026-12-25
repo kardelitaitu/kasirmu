@@ -142,6 +142,67 @@ fn qris_order_id_uses_idempotency_key() {
 }
 
 #[test]
+fn qris_order_id_lossy_keys_do_not_collide() {
+    // Sanitisation and the 44-char truncation are lossy: distinct
+    // idempotency keys that differ only in stripped characters or past
+    // the truncation point must not derive the same Midtrans order_id,
+    // or two different sales silently attach to one QR transaction.
+    let req = |key: &str| PaymentRequest {
+        amount: Money {
+            minor_units: 50000,
+            currency: Currency(*b"IDR"),
+        },
+        reference: None,
+        description: None,
+        idempotency_key: Some(key.to_string()),
+    };
+    let id = |key: &str| QrisPaymentProcessor::order_id_for(&req(key));
+
+    // Clean short keys keep the historical verbatim form (fixtures and
+    // in-flight retries derive QRIS-<key>).
+    assert_eq!(id("sale-001"), "QRIS-sale-001");
+    // Known-answer pin for the hash suffix (SHA-256 of the
+    // domain-separated raw key, first 16 hex chars): derivation must
+    // stay stable across releases or retries mint new transactions.
+    assert_eq!(
+        id("key/with spaces!@#"),
+        "QRIS-keywithspaces-bbbcf8517290fdfa"
+    );
+
+    // Differ only in a stripped character (bridge split keys use ':').
+    assert_ne!(id("att-x:0"), id("att-x0"));
+    assert_ne!(id("key/with"), id("keywith"));
+    // Differ only past the 44-char truncation point.
+    let long_a = format!("{}-aaaa", "k".repeat(44));
+    let long_b = format!("{}-bbbb", "k".repeat(44));
+    assert_ne!(id(&long_a), id(&long_b));
+    // A long key must not collide with its own truncated prefix as a
+    // clean key.
+    assert_ne!(id(&long_a), id(&"k".repeat(44)));
+
+    // Retry stability: same lossy key derives the same id every time,
+    // within Midtrans charset and length cap.
+    for key in ["att-x:0", long_a.as_str(), "key/with spaces!@#"] {
+        let first = id(key);
+        assert_eq!(first, id(key), "same key must derive same order_id");
+        assert!(first.len() <= 50, "order_id over Midtrans cap: {first}");
+        assert!(
+            first
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "order_id outside Midtrans charset: {first}"
+        );
+    }
+
+    // A clean key that literally spells a hashed form must not collide
+    // with the lossy key that hashes to it: hashed ids live in a
+    // reserved namespace clean keys are also routed out of.
+    let hashed = id("att-x:0");
+    let literal = hashed.strip_prefix("QRIS-").unwrap().to_string();
+    assert_ne!(id(&literal), hashed);
+}
+
+#[test]
 fn qris_parse_charge_response() {
     let json = r#"{
         "status_code": "201",
