@@ -143,6 +143,13 @@ CRATE_PREFIXES = {
     # previously held unfloored pending headroom.
     "kasirmu-local-api": "crates/kasirmu-local-api/",
     "platform-kernel": "platform/kernel/",
+    # Modules floors added 2026-12-26 (see _ratchet_modules_2026_12_26 in
+    # scripts/coverage-floors.json); previously unfloored.
+    "modules-crm": "modules/crm/",
+    "modules-loyalty": "modules/loyalty/",
+    "modules-reporting": "modules/reporting/",
+    "modules-staff": "modules/staff/",
+    "modules-terminal": "modules/terminal/",
 }
 
 

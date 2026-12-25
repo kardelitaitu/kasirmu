@@ -114,7 +114,12 @@
     "kasirmu-export": 89.1,
     "kasirmu-cli": 84.5,
     "kasirmu-local-api": 88.7,
-    "platform-kernel": 93.8
+    "platform-kernel": 93.8,
+    "modules-crm": 92.7,
+    "modules-loyalty": 93.0,
+    "modules-reporting": 85.5,
+    "modules-staff": 91.5,
+    "modules-terminal": 91.2
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -204,6 +209,19 @@
       "platform-kernel": { "line_pct": 95.80, "floor": "none -> 93.8 (new floor, Platform/API target 85)" }
     },
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
+  },
+  "_ratchet_modules_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: floor modules-crm, modules-loyalty, modules-reporting, modules-staff and modules-terminal for the first time at the proposed measured-minus-2 values. Modules/support target stays 80; all five floors sit above target, so they freeze that level.",
+    "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential; figures supplied by the measuring lane.",
+    "floors": {
+      "modules-crm": "none -> 92.7 (new floor, Modules/support target 80)",
+      "modules-loyalty": "none -> 93.0 (new floor, Modules/support target 80)",
+      "modules-reporting": "none -> 85.5 (new floor, Modules/support target 80)",
+      "modules-staff": "none -> 91.5 (new floor, Modules/support target 80)",
+      "modules-terminal": "none -> 91.2 (new floor, Modules/support target 80)"
+    },
+    "volatile_caveat": "Small module denominators are volatile: a handful of lines moves these percentages materially, so a floor red on a small denominator change is re-measured canonically (twice, identical denominators) before any re-baseline, and re-baselining stays a recorded act per _moving_a_floor -- never a silent lowering. Per-crate method, graded in CI from a workspace nextest run; feature unification can move denominators and the 2-point margin is the method-delta buffer."
   },
   "_measured_ui": {
     "date": "2026-10-28",
