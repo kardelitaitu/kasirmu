@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1020,
+ "count": 1021,
  "docs": [
   {
    "path": "docs/README.md",
@@ -2404,10 +2404,28 @@
    "keywords": "again any applied applier applies both change conflict contract correct crdt deduping deterministic different field findings freeze fresh inventory ledger merge mutation origin owner platform receipt redelivery schema sequence sides src stok struk sync wire"
   },
   {
+   "path": "docs/decisions/2026-12-25-adr79-phase0-gate-rulings-g5-g8-arch01.md",
+   "class": "claims",
+   "title": "ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared",
+   "lines": 156,
+   "headings": [
+    "ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared",
+    "1. Context",
+    "2. Decisions",
+    "G5 - Credential envelope, machine move, kasirpkg",
+    "G6 - PostgreSQL upgrade and updater rollback",
+    "G7 - Platform matrix for beta and pilot",
+    "G8 - Plugin signing",
+    "ARCH-01 - drain implementation rulings (extends ADR-69)",
+    "3. Consequences"
+   ],
+   "keywords": "android any artifact build cli cloud cutover dev entry incremental installs ios key lands manual merchant migration mode option owner post question record rejected required restore schema series signed slice unsigned update"
+  },
+  {
    "path": "docs/decisions/README.md",
    "class": "claims",
    "title": "Architectural Decision Records",
-   "lines": 267,
+   "lines": 268,
    "headings": [
     "Architectural Decision Records",
     "Numbered ADRs",
@@ -2416,7 +2434,7 @@
     "Trial & Billing Path — Cross-Reference",
     "Conventions"
    ],
-   "keywords": "accepted amended architecture cloud command currency custom dev every file files frontmatter implemented index key langganan line multi payment pembayaran phase plan proposed read row scoped shipped status subscription sync table tier todo topology",
+   "keywords": "accepted amended architecture cloud command currency custom dev every file files freeze frontmatter gate implemented index key langganan payment pembayaran phase plan proposed read row scoped shipped status subscription sync table tier todo topology",
    "audited": "2026-12-08"
   },
   {
@@ -2832,7 +2850,7 @@
    "path": "docs/guides/platform/ios-build-guide.md",
    "class": "claims",
    "title": "iOS / iPad Build Guide",
-   "lines": 258,
+   "lines": 260,
    "headings": [
     "iOS / iPad Build Guide",
     "Prerequisites",
@@ -2859,14 +2877,14 @@
     "Code signing fails in CI",
     "IPA not generated"
    ],
-   "keywords": "android app apple attic automatically bak below cargo cert cli connect developer file gen github live mobile never path profile provisioning retired run scaffold select store team testers testing toko workflows xcodeproj yml",
+   "keywords": "android app apple attic automatically bak beta cargo cli connect developer file gen github live mobile never part path profile provisioning retired run scaffold select store team testers testing toko workflows xcodeproj yml",
    "audited": "2026-10-11"
   },
   {
    "path": "docs/guides/platform/ios-install-test.md",
    "class": "claims",
    "title": "iPad (iOS) Install Test — kasir.mu",
-   "lines": 728,
+   "lines": 730,
    "headings": [
     "iPad (iOS) Install Test — kasir.mu",
     "Prerequisites",
@@ -6045,7 +6063,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 857,
+   "lines": 858,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",

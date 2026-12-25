@@ -85,6 +85,7 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 76 | loyalty | [ADR-76: A loyalty point is a store-currency minor unit, and a redemption names its rate](../decisions/2026-12-24-adr76-a-loyalty-point-is-store-currency.md) | PROPOSED — awaiting the owner's ruling; needs a migration, so post-freeze |
 | 77 | reports | [ADR-77: A total names one currency — aggregates group, they never add across currencies](../decisions/2026-12-24-adr77-a-total-names-one-currency.md) | PROPOSED — awaiting the owner's ruling; DTO changes are post-freeze |
 | 78 | sync | [ADR-78: A merged stock delta is deduped by its payload, not by its winner id](../decisions/2026-12-24-adr78-stock-delta-effect-keys.md) | PROPOSED — recommendation for owner; nothing implemented under freeze |
+| 79 | architecture | [ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared](../decisions/2026-12-25-adr79-phase0-gate-rulings-g5-g8-arch01.md) | ACCEPTED (2026-12-25) - owner rulings; implementation slices follow, none claimed done here |
 
 ### Research Notes
 

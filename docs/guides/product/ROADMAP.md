@@ -464,9 +464,9 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 
 ### Mobile Builds
 - [x] Android tablet build (Tauri mobile → APK, signed) — CI builds it: `.github/workflows/android.yml` is live (restored 2026-09-22) and produces the APK. iOS remains unavailable — `ios.yml` is retired to `.github/workflows/attic/`, and there is no `gen/apple/` scaffold. Physical-device testing still needs infra
-- [ ] iPad build (Tauri mobile → `.ipa`, TestFlight distribution)
+- [ ] iPad build (Tauri mobile → `.ipa`, TestFlight distribution) — **out for beta** (ADR-79, 2026-12-25): no iOS build or support promise in the beta/pilot
 - [x] Touch-optimised UI layout for tablet screen sizes (tablet shell + responsive breakpoints + touch targets)
-- [x] `ops/packaging/mobile/README.md` — Tauri v2 mobile build guide for Android & iOS
+- [x] `ops/packaging/mobile/README.md` — Tauri v2 mobile build guide for Android (iOS sections are revival documentation; iOS out for beta, ADR-79)
 
 ### UI / UX — Responsive, Mobile & Multi-Store Screens
 
@@ -496,7 +496,7 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 - [x] Cloud sync: a product updated on terminal A appears on terminal B within 5 seconds (integration tests verify push+pull cycle < 1s)
 - [x] Payment via Stripe sandbox succeeds end-to-end (wiremock-verified: full lifecycle, void, partial refund, EUR, errors)
 - [ ] App installs and runs on Android tablet (Android 10+) — needs Android SDK
-- [ ] App installs and runs on iPad (iPadOS 16+) — needs macOS + Xcode
+- [ ] App installs and runs on iPad (iPadOS 16+) — out for beta (ADR-79); revival needs macOS + Xcode and a new ruling
 - [x] Checkout layout adapts correctly at all defined breakpoints (split-view → stacked, sidebar → drawer → bottom bar)
 - [x] Touch targets pass Apple HIG 44px minimum on tablet builds (@media (pointer: coarse) enforces --touch-target-min: 44px on all interactive elements)
 
