@@ -226,27 +226,6 @@ cd ui && npm ci --no-audit --no-fund && cd ..  # see ui/README.md#install-script
 cd apps/desktop-tauri && cargo tauri dev
 ```
 
-> ⚠️ **The `cargo tauri dev` line above currently fails at its own pre-dev step.**
-> `apps/desktop-tauri/tauri.conf.json` sets `beforeDevCommand` to
-> `npm run dev --prefix ../ui`; from `apps/desktop-tauri` that resolves to `apps/ui`,
-> which does not exist (the same file's `frontendDist` is `../../ui/dist`).
-> `apps/mobile-tauri` carries the same `--prefix ../ui`, so it fails identically.
-> Until both configs agree with their own `frontendDist`, blank the hook and start Vite
-> yourself:
->
-> ```bash
-> # terminal 1 — from apps/desktop-tauri
-> npm run dev --prefix ../../ui
->
-> # terminal 2 — from apps/desktop-tauri
-> cargo tauri dev --config '{"build":{"beforeDevCommand":""}}' --no-dev-server-wait
-> ```
->
-> `--no-dev-server-wait` alone is **not** the answer — it stops the CLI waiting for
-> Vite but still runs `beforeDevCommand`. The ENOENT proof, the same defect in the
-> tablet config, and the only working form:
-> [`docs/guides/developer/QUICKSTART.md`](./docs/guides/developer/QUICKSTART.md).
-
 See [docs/guides/developer/QUICKSTART.md](./docs/guides/developer/QUICKSTART.md) for detailed setup instructions.
 
 ---
