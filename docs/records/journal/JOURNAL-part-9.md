@@ -14333,3 +14333,15 @@ lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of f
 **Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_cursor_stall` passes. Full-crate nextest deferred to the end of this batch.
 
 **Remaining risks / follow-ups:** Push rejection/conflict outcomes through the harness, then HTTP daemon / image_push seams.
+
+## 2026-12-25 — harness slice: push rejection/conflict outcomes
+
+**Problem:** Push-outcome classification was pinned at the `apply_push_outcomes` seam, but not through the daemon tick: nothing proved a tick pushing a mixed batch lands each item in its own local state and still pulls and reports cleanly.
+
+**Solution:** Harness scenario: three pending items (created_at pinned for deterministic queue order) answered in order with a genuine rejection, a duplicate-id replay rejection, and a conflict. The tick dead-letters the first with its reason stored, marks the duplicate replay synced, resolves the conflict with its auditable marker, leaves nothing pending, and reports no cycle error. Mutation-proven: disabling the duplicate-id carve-out marks the replay `failed` and fails the test; reverted exactly.
+
+**Commits:** this slice's commit (see git log; journal committed separately).
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_push_rejection` passes; full-crate nextest run before this batch's final commit (see batch summary in the goal notes).
+
+**Remaining risks / follow-ups:** The same seam treatment for the HTTP daemon tick and image_push drain, then an ignored real-PG daemon scenario proving settings→transport construction end to end.
