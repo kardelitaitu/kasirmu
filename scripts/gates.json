@@ -1944,6 +1944,28 @@
       "_note": "Wired 2026-12-25 (Doc Auditor item 4). The checker lived unwired in .agents/scripts/ with its default corpus the archived refactor ledger, red by design (stale paths are historical record, journal Round 233); wiring that corpus would permanently red CI or force falsifying the archive. Moved to scripts/verify/ so roster meta-gates see it, default corpus retargeted to docs/plans/_active/*.md, plan-citation: ok pragma added (counted, dead-ref precedent), unknown flags exit 2. Baseline green day one: after the done-but-active plans were archived the same day the _active denominator was 0 citations, so this gate guards future citations -- a plan row citing a moved path fails the rename change itself, which is why CI sits in ungated static-gates, not path-routed ci-docs-drift. Coverage limits, not to be overclaimed: same-line citations in open rows only, fixed prefix list, existence only, working-tree grading."
     },
     {
+      "id": "readme-parity",
+      "label": "README numbers and Bahasa parity",
+      "status": "required",
+      "budget_note": "net-new: nothing existing grades the root READMEs' test-count floors against the tree, or version/pricing agreement between README.md and README-bahasa.md; doc claim gates cover docs/, not the repo front page",
+      "self_test": "python3 scripts/verify/verify-readme-parity.py --self-test",
+      "runners": {
+        "check.sh": [
+          "readme parity",
+          "readme parity self-test"
+        ]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "README parity",
+          "README parity self-test"
+        ]
+      },
+      "_note": "Added 2026-12-25. Exact test counts in both READMEs were stale the day they landed (12,762 claimed vs 13,498 actual), so the claims are rounded floors (13,000+ / 900+) and scripts/verify/verify-readme-parity.py recomputes actuals via git grep/git ls-files, failing when a floor exceeds reality, when the current-release version differs between the READMEs or Cargo.toml, or when pricing-table amounts differ between the READMEs. A missing floor claim fails rather than passing silently."
+    },
+    {
       "id": "shell-syntax",
       "label": "shell syntax",
       "status": "required",

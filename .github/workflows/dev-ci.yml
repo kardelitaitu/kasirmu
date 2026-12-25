@@ -2265,6 +2265,14 @@ jobs:
       - name: Plan citations self-test
         run: python3 scripts/verify/verify-plan-citations.py --self-test
 
+      # README parity: root README test-count floors vs the tree, plus
+      # version/pricing agreement between README.md and README-bahasa.md.
+      # Gate: scripts/gates.json -> "readme-parity".
+      - name: README parity
+        run: python3 scripts/verify/verify-readme-parity.py
+      - name: README parity self-test
+        run: python3 scripts/verify/verify-readme-parity.py --self-test
+
       # ── Comment citations: the class the two citation gates could not see ──
       #
       # WHY IT EXISTS. TOOLING-BLANKTARGETGATE-01 (80713e962) shipped

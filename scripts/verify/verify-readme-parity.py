@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Do the two root READMEs still tell the truth, and agree with each other?
+
+README.md and README-bahasa.md carry three classes of claim that rot silently:
+
+1. Test-count floors ("13,000+ Rust test functions", "900+ frontend test
+   files"). Exact counts were stale the day they landed -- the tree gains
+   tests hourly -- so the READMEs state rounded floors and this checker
+   recomputes the actuals with the same commands the numbers came from
+   (`git grep` for #[test]/#[tokio::test] attributes, `git ls-files` for
+   ui/src test files) and fails when a floor exceeds reality. A floor that
+   reality has outgrown is fine; raising it is a deliberate edit.
+2. The current-release version, which must match between the two READMEs
+   and Cargo.toml, or one audience reads about a release that does not
+   exist.
+3. The pricing-table amounts (IDR and USD), which must match between the
+   two READMEs. The authority is docs/guides/user/subscription-tiers.md;
+   this checker grades the two READMEs against each other, not against the
+   authority -- that parity has its own gates.
+
+A claim that cannot be found in the expected rounded-floor format is a
+failure, not a pass: reformatting the sentence must not silently retire
+the check.
+
+Usage:
+    python3 scripts/verify/verify-readme-parity.py
+    python3 scripts/verify/verify-readme-parity.py --self-test
+"""
+from __future__ import annotations
+
+import pathlib
+import re
+import subprocess
+import sys
+
+# Three levels up: this file lives in scripts/verify/.
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+
+FLOOR_PATTERNS = {
+    "README.md": (
+        re.compile(r"([\d,]+)\+ Rust test functions"),
+        re.compile(r"([\d,]+)\+ frontend test files"),
+    ),
+    "README-bahasa.md": (
+        re.compile(r"([\d.]+)\+ fungsi tes Rust"),
+        re.compile(r"([\d.]+)\+ berkas tes frontend"),
+    ),
+}
+VERSION_PATTERNS = {
+    "README.md": re.compile(r"\*\*Current release\*\* \| \*\*v([\d.]+)\*\*"),
+    "README-bahasa.md": re.compile(r"\*\*Versi saat ini\*\* \| \*\*v([\d.]+)\*\*"),
+}
+PRICING_HEADINGS = {"README.md": "## Pricing", "README-bahasa.md": "## Harga"}
+AMOUNT_RE = re.compile(r"Rp\s?[\d.]+|\$[\d.]+")
+
+
+def parse_floor(raw: str) -> int:
+    return int(raw.replace(",", "").replace(".", ""))
+
+
+def pricing_amounts(text: str, heading: str) -> list[str] | None:
+    start = text.find("\n" + heading + "\n")
+    if start < 0:
+        return None
+    rest = text[start + len(heading) + 2:]
+    end = rest.find("\n## ")
+    section = rest if end < 0 else rest[:end]
+    return sorted(a.replace(" ", "") for a in AMOUNT_RE.findall(section))
+
+
+def check(root: pathlib.Path, counts: tuple[int, int]) -> list[str]:
+    """Grade the READMEs under root against injected actual counts."""
+    rust_actual, ui_actual = counts
+    problems: list[str] = []
+    texts: dict[str, str] = {}
+    for name in FLOOR_PATTERNS:
+        path = root / name
+        if not path.exists():
+            problems.append(f"{name}: not found")
+            continue
+        texts[name] = path.read_text(encoding="utf-8", errors="replace")
+
+    for name, (rust_re, ui_re) in FLOOR_PATTERNS.items():
+        if name not in texts:
+            continue
+        for label, pattern, actual in (
+            ("Rust test functions", rust_re, rust_actual),
+            ("frontend test files", ui_re, ui_actual),
+        ):
+            m = pattern.search(texts[name])
+            if not m:
+                problems.append(
+                    f"{name}: no rounded-floor claim for {label} found "
+                    f"(expected e.g. '13,000+ ...'); reformatting must not retire this check"
+                )
+                continue
+            floor = parse_floor(m.group(1))
+            if floor > actual:
+                problems.append(
+                    f"{name}: claims {floor:,}+ {label} but the tree has {actual:,}"
+                )
+
+    versions: dict[str, str] = {}
+    for name, pattern in VERSION_PATTERNS.items():
+        if name not in texts:
+            continue
+        m = pattern.search(texts[name])
+        if not m:
+            problems.append(f"{name}: current-release version row not found")
+        else:
+            versions[name] = m.group(1)
+    cargo = root / "Cargo.toml"
+    if cargo.exists():
+        m = re.search(r'^version\s*=\s*"([\d.]+)"', cargo.read_text(encoding="utf-8"), re.M)
+        if m:
+            versions["Cargo.toml"] = m.group(1)
+    if len(set(versions.values())) > 1:
+        detail = ", ".join(f"{k}={v}" for k, v in sorted(versions.items()))
+        problems.append(f"version disagreement: {detail}")
+
+    amounts = {
+        name: pricing_amounts(texts[name], PRICING_HEADINGS[name])
+        for name in texts
+    }
+    for name, found in amounts.items():
+        if found is None:
+            problems.append(f"{name}: pricing section heading not found")
+    present = [v for v in amounts.values() if v is not None]
+    if len(present) == 2 and present[0] != present[1]:
+        problems.append(
+            "pricing amounts differ between README.md and README-bahasa.md: "
+            f"{present[0]} vs {present[1]}"
+        )
+    return problems
+
+
+def actual_counts(root: pathlib.Path) -> tuple[int, int] | None:
+    def run(args: list[str]) -> str | None:
+        proc = subprocess.run(args, cwd=root, capture_output=True, text=True)
+        return proc.stdout if proc.returncode == 0 else None
+
+    rust = run(["git", "grep", "-hE", r"#\[(test|tokio::test)\]", "--", "*.rs"])
+    ui = run(["git", "ls-files", "ui/src/**"])
+    if rust is None or ui is None:
+        return None
+    ui_files = sum(1 for line in ui.splitlines() if re.search(r"\.test\.(ts|tsx)$", line))
+    return len(rust.splitlines()), ui_files
+
+
+def self_test() -> tuple[int, int]:
+    import tempfile
+
+    ok = bad = 0
+
+    def case(label: str, cond: bool) -> None:
+        nonlocal ok, bad
+        if cond:
+            ok += 1
+            print(f"  ok    {label}")
+        else:
+            bad += 1
+            print(f"  WRONG {label}")
+
+    en = (
+        "| **Current release** | **v0.0.43** |\n\n## Pricing\n\n"
+        "| **Free** | Rp 0 | $0 |\n| **Plus** | Rp 49.000 | $4.99 |\n\n"
+        "## Engineering\n\n- **13,000+ Rust test functions** and **900+ frontend test files**\n"
+    )
+    idn = (
+        "| **Versi saat ini** | **v0.0.43** |\n\n## Harga\n\n"
+        "| **Free** | Rp 0 | $0 |\n| **Plus** | Rp 49.000 | $4.99 |\n\n"
+        "## Teknis\n\n- **13.000+ fungsi tes Rust** dan **900+ berkas tes frontend**\n"
+    )
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        (root / "Cargo.toml").write_text('version = "0.0.43"\n', encoding="utf-8")
+        (root / "README.md").write_text(en, encoding="utf-8")
+        (root / "README-bahasa.md").write_text(idn, encoding="utf-8")
+
+        case("floors below actuals, versions and pricing agree: green",
+             check(root, (13_498, 909)) == [])
+        case("floor above actual Rust count fails",
+             any("13,000+" in p for p in check(root, (12_999, 909))))
+        case("floor above actual frontend count fails",
+             any("frontend" in p for p in check(root, (13_498, 899))))
+        (root / "README-bahasa.md").write_text(
+            idn.replace("v0.0.43", "v0.0.44"), encoding="utf-8")
+        case("version disagreement between READMEs fails",
+             any("version disagreement" in p for p in check(root, (13_498, 909))))
+        (root / "README-bahasa.md").write_text(
+            idn.replace("Rp 49.000", "Rp 59.000"), encoding="utf-8")
+        case("pricing disagreement fails",
+             any("pricing amounts differ" in p for p in check(root, (13_498, 909))))
+        (root / "README-bahasa.md").write_text(idn, encoding="utf-8")
+        (root / "README.md").write_text(
+            en.replace("13,000+ Rust test functions", "many Rust tests"), encoding="utf-8")
+        case("missing floor claim fails rather than passing silently",
+             any("no rounded-floor claim" in p for p in check(root, (13_498, 909))))
+    return ok, bad
+
+
+def main() -> int:
+    if "--self-test" in sys.argv:
+        ok, bad = self_test()
+        print(f"\nverify-readme-parity self-test: {ok + bad} assertions, {bad} failed")
+        return 1 if bad else 0
+    unknown = [a for a in sys.argv[1:] if a.startswith("-")]
+    if unknown or len(sys.argv) > 1:
+        print(f"unknown argument(s): {' '.join(sys.argv[1:])} -- usage: verify-readme-parity.py [--self-test]")
+        return 2
+    counts = actual_counts(ROOT)
+    if counts is None:
+        print("verify-readme-parity: could not recompute counts via git; refusing to pass blind")
+        return 2
+    problems = check(ROOT, counts)
+    print(f"actual: {counts[0]:,} Rust test attributes, {counts[1]:,} frontend test files")
+    if problems:
+        for p in problems:
+            print(f"  DRIFT  {p}")
+        return 1
+    print("README floors, version, and pricing parity: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

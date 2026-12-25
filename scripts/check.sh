@@ -1700,6 +1700,11 @@ step "docs dead refs" "$PYTHON .agents/skills/docs-auditor/scripts/check-dead-re
 # Gate: scripts/gates.json -> "plan-citations".
 step "plan citations" "$PYTHON scripts/verify/verify-plan-citations.py" "$PYTHON" scripts/verify/verify-plan-citations.py
 step "plan citations self-test" "$PYTHON scripts/verify/verify-plan-citations.py --self-test" "$PYTHON" scripts/verify/verify-plan-citations.py --self-test
+# Root README test-count floors vs the tree, plus version/pricing parity
+# between README.md and README-bahasa.md.
+# Gate: scripts/gates.json -> "readme-parity".
+step "readme parity" "$PYTHON scripts/verify/verify-readme-parity.py" "$PYTHON" scripts/verify/verify-readme-parity.py
+step "readme parity self-test" "$PYTHON scripts/verify/verify-readme-parity.py --self-test" "$PYTHON" scripts/verify/verify-readme-parity.py --self-test
 # The same class of claim, in RUST. check-dead-refs.py scans markdown and nothing else,
 # so a doc comment naming a file path was unchecked: measured 2026-10-23, 72 such
 # references in this tree pointed at nothing. 43 test modules claimed they were relocated
