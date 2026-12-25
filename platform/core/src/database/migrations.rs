@@ -404,9 +404,12 @@ fn date_prefix(id: &str) -> Option<&str> {
 /// had never seen were silently ignored.
 ///
 /// The two cases are separable by the id itself, so the split is exact rather
-/// than a policy choice: a date-shaped id sorting after the newest date-shaped
-/// id in this registry cannot be history this build has lost, it belongs to a
-/// build ahead of this one. Anything older or unparseable keeps its tolerance.
+/// than a policy choice: an unknown date-shaped id dated at or after the
+/// newest date-shaped id in this registry cannot be history this build has
+/// lost, it belongs to a build ahead of this one — including a same-day
+/// release, whose new migration shares this build's newest date prefix and
+/// so sorts no later than it (G6.2 downgrade guard). Anything older or
+/// unparseable keeps its tolerance.
 fn check_not_forward_migrated(
     applied: &HashMap<String, Option<String>>,
     migrations: &[Migration],
@@ -417,9 +420,10 @@ fn check_not_forward_migrated(
     let Some(newest) = migrations.iter().filter_map(|m| date_prefix(m.id)).max() else {
         return Ok(());
     };
+    let known: std::collections::HashSet<&str> = migrations.iter().map(|m| m.id).collect();
     let mut ahead: Vec<&str> = applied
         .keys()
-        .filter(|id| date_prefix(id).is_some_and(|d| d > newest))
+        .filter(|id| !known.contains(id.as_str()) && date_prefix(id).is_some_and(|d| d >= newest))
         .map(|s| s.as_str())
         .collect();
     if ahead.is_empty() {
