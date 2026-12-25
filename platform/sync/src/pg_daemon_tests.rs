@@ -2098,3 +2098,102 @@ async fn harness_tick_pushes_then_pulls_two_pages_and_advances_anchor() {
         status.last_error
     );
 }
+
+/// Seed the harness DB: product/inventory, durable anchor, and a complete
+/// PG-sync config for tenant-a (the fake override means no connection is
+/// ever opened to the configured address).
+async fn seed_harness_db(db: &DbConnection, anchor: Option<&str>) {
+    let db_clone = db.clone();
+    let anchor = anchor.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        seed_product_and_inventory(&conn);
+        let store = Store::new(&conn);
+        store.set_sync_pull_state(anchor.as_deref(), None).unwrap();
+        Settings::set(&conn, "license.tenant_id", "tenant-a").unwrap();
+        Settings::set_pg_sync_enabled(&conn, true).unwrap();
+        Settings::set_pg_sync_host(&conn, "127.0.0.1").unwrap();
+        Settings::set_pg_sync_port(&conn, "15432").unwrap();
+        Settings::set_pg_sync_dbname(&conn, "ozsync").unwrap();
+        Settings::set_pg_sync_user(&conn, "ozsync").unwrap();
+        Settings::set_pg_sync_password(&conn, "ozsync").unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// Anchor expiry through the harness: the pull answers AnchorExpired, the
+/// daemon fetches the snapshot through the same transport, imports it, and
+/// only then moves the durable anchor to the oldest retained boundary.
+/// The tick must report no error — recovery is the designed path, not a
+/// failed cycle — and must not pull again after recovering.
+#[tokio::test]
+async fn harness_tick_recovers_from_anchor_expiry_via_snapshot() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2025-12-01T00:00:00.000Z")).await;
+
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    script.set_snapshot(Ok(crate::transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![crate::transport::SnapshotProduct {
+            id: "pg-snapshot-product".into(),
+            sku: "PG-SNAPSHOT".into(),
+            name: "PG Snapshot Product".into(),
+            price_minor: 250,
+            currency: "USD".into(),
+            ..Default::default()
+        }],
+        tax_rates: vec![],
+        users: vec![],
+    }));
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "recovery fetches one snapshot");
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [(Some("2025-12-01T00:00:00.000Z".to_string()), None)],
+        "the expired anchor is pulled once; recovery does not re-pull in the same tick"
+    );
+    let db_clone = db.clone();
+    let (anchor, product_name) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        let name: Option<String> = conn
+            .query_row(
+                "SELECT name FROM products WHERE sku = 'PG-SNAPSHOT'",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        (store.get_sync_pull_state().unwrap(), name)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        product_name.as_deref(),
+        Some("PG Snapshot Product"),
+        "the snapshot product is imported"
+    );
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor moves to the oldest retained boundary after import"
+    );
+    assert_eq!(anchor.cursor, None);
+    let status = status.read().await;
+    assert_eq!(status.last_pulled, 0);
+    assert!(
+        status.last_error.is_none(),
+        "snapshot recovery is a clean cycle, got {:?}",
+        status.last_error
+    );
+}

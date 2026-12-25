@@ -402,6 +402,8 @@ pub(crate) struct PgTransportScript {
     >,
     pushed_ids: std::sync::Mutex<Vec<String>>,
     pull_calls: std::sync::Mutex<Vec<(Option<String>, Option<String>)>>,
+    snapshot: std::sync::Mutex<Option<crate::SyncResult<super::transport::SyncSnapshotResponse>>>,
+    snapshot_calls: std::sync::Mutex<usize>,
 }
 
 #[cfg(test)]
@@ -412,6 +414,21 @@ impl PgTransportScript {
 
     pub(crate) fn pull_calls(&self) -> Vec<(Option<String>, Option<String>)> {
         self.pull_calls.lock().unwrap().clone()
+    }
+
+    /// Script the answer `fetch_snapshot` returns (anchor-expiry
+    /// recovery). Unscripted, the fake refuses — a tick that fetches a
+    /// snapshot the scenario did not script must fail loudly, not
+    /// import an empty one.
+    pub(crate) fn set_snapshot(
+        &self,
+        snapshot: crate::SyncResult<super::transport::SyncSnapshotResponse>,
+    ) {
+        *self.snapshot.lock().unwrap() = Some(snapshot);
+    }
+
+    pub(crate) fn snapshot_calls(&self) -> usize {
+        *self.snapshot_calls.lock().unwrap()
     }
 }
 
@@ -544,6 +561,8 @@ impl PgTransport {
             pull_pages: std::sync::Mutex::new(pull_pages.into()),
             pushed_ids: std::sync::Mutex::new(Vec::new()),
             pull_calls: std::sync::Mutex::new(Vec::new()),
+            snapshot: std::sync::Mutex::new(None),
+            snapshot_calls: std::sync::Mutex::new(0),
         });
         let transport = Self::new("127.0.0.1", 15432, "ozsync", "ozsync", "ozsync", tenant_id)
             .expect("scripted transport pool builds without connecting");
@@ -704,10 +723,13 @@ impl PgTransport {
         &self,
     ) -> Result<super::transport::SyncSnapshotResponse, SyncError> {
         #[cfg(test)]
-        if self.script.is_some() {
-            return Err(SyncError::Transport(
-                "scripted transport: no snapshot scripted".into(),
-            ));
+        if let Some(script) = &self.script {
+            *script.snapshot_calls.lock().unwrap() += 1;
+            return script.snapshot.lock().unwrap().take().unwrap_or_else(|| {
+                Err(SyncError::Transport(
+                    "scripted transport: no snapshot scripted".into(),
+                ))
+            });
         }
         let mut client = self
             .pool
