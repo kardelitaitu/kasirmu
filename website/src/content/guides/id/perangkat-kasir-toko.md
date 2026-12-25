@@ -95,4 +95,6 @@ Untuk sisi pemindai di meja kasir — kode, label, dan pemindaian saat penjualan
 
 
 Jika layar dapur masuk daftar, rencanakan sebagai stasiun — panduan [layar dapur kafe](/id/panduan/cara-pakai-layar-dapur-kafe/) membahas layar per paket dan pengarahan.
+Untuk printernya sendiri — lebar kertas, sambungan, dan tampilan struk — lihat [cara setting printer thermal kasir](/id/panduan/cara-setting-printer-thermal-kasir/).
+
 > last audited 08-12-26 by docs-auditor

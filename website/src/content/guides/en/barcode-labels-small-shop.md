@@ -43,3 +43,5 @@ With codes stored, checkout is scan, beep, next item. Stock decrements with the 
 When a scan finds nothing, the register tells you no product matches that barcode. That is a catalogue gap, not a scanner fault: add the code to the product (or create the product), then scan again. Resist the shortcut of selling it as a miscellaneous item — the stock and margin records for that product silently stop being true.
 
 For the wider stock picture that scanning feeds, see [kasir.mu pricing](/en/pricing/) for plans, our [grocery store inventory management](/en/guides/grocery-store-inventory-management/) guide, and for the counter hardware around the scanner, [POS hardware requirements for small shops](/en/guides/pos-hardware-requirements-small-shops/).
+
+The other counter peripheral with a setup order that matters is the printer: [thermal receipt printer setup](/en/guides/thermal-receipt-printer-setup/) covers 58mm vs 80mm and USB, LAN, and Bluetooth.

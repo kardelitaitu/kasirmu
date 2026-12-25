@@ -101,4 +101,6 @@ For the scanner side of the counter — codes, labels, and checkout scanning —
 
 
 If a kitchen display is on the list, plan it as a station — [kitchen display setup](/en/guides/kitchen-display-system-cafe/) covers screens per plan and routing.
+For the printer itself — paper width, connection, and receipt layout — see [thermal receipt printer setup](/en/guides/thermal-receipt-printer-setup/).
+
 > last audited 08-12-26 by docs-auditor

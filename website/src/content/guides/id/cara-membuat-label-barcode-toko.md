@@ -43,3 +43,5 @@ Dengan kode tersimpan, proses kasir menjadi pindai, bip, barang berikutnya. Stok
 Saat pemindaian tidak menemukan apa-apa, kasir memberi tahu bahwa tidak ada produk yang cocok dengan barcode itu. Itu celah katalog, bukan kerusakan pemindai: tambahkan kode ke produknya (atau buat produknya), lalu pindai lagi. Hindari jalan pintas menjualnya sebagai barang lain-lain — catatan stok dan margin produk itu diam-diam berhenti akurat.
 
 Untuk gambaran stok yang lebih luas yang diisi oleh pemindaian, lihat [harga kasir.mu](/id/pricing/) untuk paketnya, panduan [mengelola stok toko](/id/panduan/cara-mengelola-stok-toko/), dan untuk perangkat di sekitar pemindai, [perangkat kasir toko](/id/panduan/perangkat-kasir-toko/).
+
+Perangkat meja kasir lain yang urutan pemasangannya penting adalah printer: [cara setting printer thermal kasir](/id/panduan/cara-setting-printer-thermal-kasir/) membahas 58mm vs 80mm serta USB, LAN, dan Bluetooth.
