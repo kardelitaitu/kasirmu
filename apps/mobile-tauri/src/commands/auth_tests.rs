@@ -1411,3 +1411,117 @@ fn the_debug_upgrade_policy_is_per_client_by_design() {
          state this test exists to make impossible"
     );
 }
+
+// ── Characterization pins before mobile auth deletion (slices 0-5) ────────
+//
+// These pin the tablet command behaviour that the bridge delegation must
+// preserve verbatim: uniform pre-auth, keepalive refusal, impersonation
+// fail-closed doors. Written against the tablet-native bodies first.
+
+#[tokio::test]
+async fn pin_check_username_uniform_for_known_and_unknown() {
+    let app = login_app(None);
+    for name in ["owner", "no-such-user"] {
+        let result = staff_check_username(
+            CheckUsernameArgs {
+                username: name.into(),
+            },
+            app.state(),
+        )
+        .await
+        .unwrap();
+        assert!(result.proceed, "uniform proceed for {name}");
+    }
+    let err = staff_check_username(
+        CheckUsernameArgs {
+            username: "  ".into(),
+        },
+        app.state(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::Invalid(_)),
+        "empty username refused as Invalid, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn pin_session_keepalive_refuses_unknown_and_keeps_valid() {
+    let app = login_app(None);
+    let err = session_keepalive(app.state(), "never-issued".into())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AppError::InvalidSession),
+        "unknown token refused as InvalidSession, got {err:?}"
+    );
+    {
+        let state = app.state::<AppState>();
+        state.session_store.write().unwrap().insert(
+            "tok-live".into(),
+            SessionContext::new(
+                "user-owner".into(),
+                "role-owner".into(),
+                "tablet-1".into(),
+                "default".into(),
+                "instance-1".into(),
+                "pos".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    session_keepalive(app.state(), "tok-live".into())
+        .await
+        .unwrap();
+    assert!(
+        app.state::<AppState>().resolve_session("tok-live").is_ok(),
+        "keepalive leaves the session live"
+    );
+}
+
+#[tokio::test]
+async fn pin_impersonate_fail_closed_doors() {
+    let app = login_app(None);
+    // Dead operator token.
+    let err = impersonate_user_scoped("never-issued".into(), "user-owner".into(), app.state())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AppError::InvalidSession),
+        "dead operator token refused, got {err:?}"
+    );
+    // Live owner session: empty target and unknown target both refuse,
+    // and neither mints a session.
+    {
+        let state = app.state::<AppState>();
+        state.session_store.write().unwrap().insert(
+            "tok-op".into(),
+            SessionContext::new(
+                "user-owner".into(),
+                "role-owner".into(),
+                "tablet-1".into(),
+                "default".into(),
+                "instance-1".into(),
+                "pos".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    for target in ["  ", "no-such-user"] {
+        let err = impersonate_user_scoped("tok-op".into(), target.into(), app.state())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::Invalid(_)),
+            "target {target:?} refused as Invalid, got {err:?}"
+        );
+    }
+    assert_eq!(
+        app.state::<AppState>().session_store.read().unwrap().len(),
+        1,
+        "refused impersonation mints nothing"
+    );
+}
