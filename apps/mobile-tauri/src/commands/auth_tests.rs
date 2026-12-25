@@ -2,72 +2,15 @@ use super::*;
 
 use crate::commands::testing::{assert_refused_by_the_seeded_row, seeded_row_reaches_a_paid_tier};
 
-#[test]
-fn staff_login_args_deserialize() {
-    let json = r#"{"username":"cashier1","pin":"1234"}"#;
-    let args: StaffLoginArgs = serde_json::from_str(json).unwrap();
-    assert_eq!(args.username, "cashier1");
-    assert_eq!(args.pin, "1234");
-}
-
-#[test]
-fn staff_login_args_debug() {
-    let args = StaffLoginArgs {
-        username: "admin".into(),
-        pin: "9999".into(),
-        device_id: Some("term-1".into()),
-    };
-    let debug = format!("{args:?}");
-    assert!(debug.contains("admin"));
-}
-
-#[test]
-fn staff_login_args_device_id_defaults_none() {
-    // `device_id` is optional — legacy JSON without it must deserialize.
-    let json = r#"{"username":"cashier1","pin":"1234"}"#;
-    let args: StaffLoginArgs = serde_json::from_str(json).unwrap();
-    assert_eq!(args.device_id, None);
-}
-
-#[test]
-fn staff_login_result_serialize() {
-    let result = StaffLoginResult {
-        session: LoginSession {
-            user_id: "u1".into(),
-            display_name: "Alice".into(),
-            role_name: "Manager".into(),
-            role_id: "r1".into(),
-            permissions: vec!["analytics:view".into()],
-        },
-        picker_ticket: String::new(),
-    };
-    let json = serde_json::to_value(&result).unwrap();
-    let session = &json["session"];
-    assert_eq!(session["user_id"], "u1");
-    assert_eq!(session["display_name"], "Alice");
-    assert_eq!(session["role_name"], "Manager");
-}
-
-#[test]
-fn staff_login_result_debug() {
-    let result = StaffLoginResult {
-        session: LoginSession {
-            user_id: "u1".into(),
-            display_name: "Bob".into(),
-            role_name: "Cashier".into(),
-            role_id: "r2".into(),
-            permissions: vec![],
-        },
-        picker_ticket: String::new(),
-    };
-    let debug = format!("{result:?}");
-    assert!(debug.contains("Bob"));
-}
-
 // ── Session-mint authorization gate (audit-open-findings residual) ───────────
 //
 // Parity with the desktop client: `create_session` must fail closed
 // when the caller claims an identity it has not authenticated. The
+// gate matrix itself (forged role, unknown user, tier, tampered
+// signature, DTO shapes) is pinned once in the bridge suite now that
+// every body is a shim; this file keeps the tablet legs: store-DB
+// replication, the ADR-58 revocation refusals, the debug_upgrade
+// policy, and the L194 org suite. The
 // gate itself is `kasirmu_core::Store::verify_instance_access` (shared with
 // the desktop client); these tests pin the command-level behavior on
 // the tablet too.
@@ -236,80 +179,6 @@ async fn create_session_replicates_the_user_into_the_store_db() {
 }
 
 #[tokio::test]
-async fn create_session_rejects_forged_role_id() {
-    // A staff user whose REAL role is role-staff claims role-owner.
-    let conn = migrations::fresh_db();
-    let store = Store::new(&conn);
-    store.seed_default_roles().unwrap();
-    conn.execute(
-        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
-         VALUES ('user-cashier', 'cashier', 'hash', 'Cashier', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
-        [],
-    )
-    .unwrap();
-    let app = tauri::test::mock_builder()
-        .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-
-    let result = create_session(
-        CreateSessionArgs {
-            user_id: "user-cashier".into(),
-            picker_ticket: test_ticket("user-cashier"),
-            role_id: "role-owner".into(), // forged
-            store_id: "default".into(),
-            instance_id: "default-restaurant-pos".into(),
-            type_key: "restaurant-pos".into(),
-            terminal_id: "terminal-1".into(),
-            org_id: None,
-        },
-        app.state(),
-    )
-    .await;
-    assert!(
-        matches!(result, Err(AppError::Invalid(_))),
-        "forged role must not mint a session"
-    );
-    let state = app.state::<AppState>();
-    assert_eq!(
-        state.session_store.read().unwrap().len(),
-        0,
-        "no session token may be created for a forged role"
-    );
-}
-
-#[tokio::test]
-async fn create_session_rejects_unknown_user() {
-    let conn = migrations::fresh_db();
-    seed_owner(&conn);
-    let app = tauri::test::mock_builder()
-        .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-
-    let result = create_session(
-        CreateSessionArgs {
-            user_id: "ghost-user".into(),
-            picker_ticket: test_ticket("ghost-user"),
-            role_id: "role-owner".into(),
-            store_id: "default".into(),
-            instance_id: "default-restaurant-pos".into(),
-            type_key: "restaurant-pos".into(),
-            terminal_id: "terminal-1".into(),
-            org_id: None,
-        },
-        app.state(),
-    )
-    .await;
-    assert!(
-        matches!(result, Err(AppError::Invalid(_))),
-        "unknown user must not be able to open a session"
-    );
-    let state = app.state::<AppState>();
-    assert_eq!(state.session_store.read().unwrap().len(), 0);
-}
-
-#[tokio::test]
 async fn create_session_allows_real_owner() {
     let conn = migrations::fresh_db();
     // ADR #56 §2.6: `fresh_db()` is deliberately UNPROVISIONED, so the seeded default
@@ -346,19 +215,17 @@ async fn create_session_allows_real_owner() {
 }
 
 #[tokio::test]
-async fn create_session_denies_tier_disallowed_workspace_type() {
-    // Parity with the desktop client: ADR #5 subscription tier gates which
-    // workspace types a session may open. The default tenant is Free, which
-    // allows only store-pos / restaurant-pos / admin — `kds` is NOT entitled.
-    // Role access alone (verify_instance_access) must not be enough.
+async fn create_session_denies_a_revoked_device() {
+    // ADR #58 section 2.4a.2, tablet leg: the cached device-revocation
+    // verdict (written only by check_license_status from a server
+    // response) must refuse a new session on this shell too. The
+    // tablet-native body never read it, so a revoked tablet kept
+    // minting sessions; the bridge twin has always refused.
     let conn = migrations::fresh_db();
-    // ADR #56 §2.6: `fresh_db()` is deliberately UNPROVISIONED, so the seeded default
-    // location, the `default-*` instances, the legal entity and the free tenant_subscription
-    // row are written by provisioning now. This fixture drives a PROVISIONED store, so it
-    // rebuilds the baseline the migration chain used to seed (same call the rest of the
-    // suite uses for a provisioned store: crates/kasirmu-bridge/src/testing.rs).
     kasirmu_core::migrations::seed_provisioned_baseline(&conn);
     seed_owner(&conn);
+    kasirmu_core::Settings::set(&conn, platform_core::settings::keys::DEVICE_REVOKED, "true")
+        .expect("seed the cached revocation verdict");
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -370,8 +237,8 @@ async fn create_session_denies_tier_disallowed_workspace_type() {
             picker_ticket: test_ticket("user-owner"),
             role_id: "role-owner".into(),
             store_id: "default".into(),
-            instance_id: "default-kds".into(),
-            type_key: "kds".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
             terminal_id: "terminal-1".into(),
             org_id: None,
         },
@@ -379,41 +246,34 @@ async fn create_session_denies_tier_disallowed_workspace_type() {
     )
     .await;
 
-    let err = result.expect_err("Free tier must not open a kds session");
-    match err {
-        AppError::Invalid(msg) => {
-            assert!(
-                msg.contains("not entitled") || msg.contains("subscription"),
-                "error must name the tier gate, got: {msg}"
-            );
-        }
+    match result.expect_err("a revoked device must not open a session") {
+        AppError::Invalid(msg) => assert!(
+            msg.contains("revoked"),
+            "error must name the revocation, got: {msg}"
+        ),
         other => panic!("expected AppError::Invalid, got {other:?}"),
     }
+    assert_eq!(
+        app.state::<AppState>().session_store.read().unwrap().len(),
+        0,
+        "no session token may be minted for a revoked device"
+    );
 }
 
 #[tokio::test]
-async fn create_session_rejects_tampered_subscription_signature() {
-    // Parity with the desktop client and create_staff_scoped: the
-    // tenant_subscription row's RSA signature must be verified before its
-    // tier/allowed-types are honored. A tampered row (forged pro tier with
-    // kds allowed, invalid signature) must fail closed.
+async fn create_session_denies_a_revoked_tenant() {
+    // ADR #58 section 2.5, tablet leg: a revoked tenant gets no new
+    // session on any terminal. The row signature covers signed_payload
+    // only, never status, so rewriting status keeps the row loadable
+    // and isolates the lifecycle gate.
     let conn = migrations::fresh_db();
-    // ADR #56 §2.6: `fresh_db()` is deliberately UNPROVISIONED, so the seeded default
-    // location, the `default-*` instances, the legal entity and the free tenant_subscription
-    // row are written by provisioning now. This fixture drives a PROVISIONED store, so it
-    // rebuilds the baseline the migration chain used to seed (same call the rest of the
-    // suite uses for a provisioned store: crates/kasirmu-bridge/src/testing.rs).
     kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    seed_owner(&conn);
     conn.execute(
-        "UPDATE tenant_subscription
-         SET tier_key = 'pro',
-             allowed_types_json = '[\"store-pos\",\"restaurant-pos\",\"admin\",\"kds\"]',
-             signature = 'TAMPERED_SIGNATURE'
-         WHERE tenant_id = 'default'",
+        "UPDATE tenant_subscription SET status = 'revoked' WHERE tenant_id = 'default'",
         [],
     )
     .unwrap();
-    seed_owner(&conn);
     let app = tauri::test::mock_builder()
         .manage(AppState::for_test_with_conn(conn))
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -425,8 +285,8 @@ async fn create_session_rejects_tampered_subscription_signature() {
             picker_ticket: test_ticket("user-owner"),
             role_id: "role-owner".into(),
             store_id: "default".into(),
-            instance_id: "default-kds".into(),
-            type_key: "kds".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
             terminal_id: "terminal-1".into(),
             org_id: None,
         },
@@ -434,20 +294,20 @@ async fn create_session_rejects_tampered_subscription_signature() {
     )
     .await;
 
-    let err = result.expect_err("tampered subscription must not open a kds session");
-    match err {
-        AppError::Invalid(msg) => {
-            assert!(
-                msg.contains("signature")
-                    || msg.contains("subscription")
-                    || msg.contains("entitled"),
-                "error must name the signature/tier gate, got: {msg}"
-            );
-        }
-        AppError::Core { .. } => {}
-        other => panic!("expected AppError::Invalid/Core, got {other:?}"),
+    match result.expect_err("a revoked tenant must not open a session") {
+        AppError::Invalid(msg) => assert!(
+            msg.contains("revoked"),
+            "error must name the revocation, got: {msg}"
+        ),
+        other => panic!("expected AppError::Invalid, got {other:?}"),
     }
+    assert_eq!(
+        app.state::<AppState>().session_store.read().unwrap().len(),
+        0,
+        "no session token may be minted for a revoked tenant"
+    );
 }
+
 // ── Basic security events on the auth paths (todo-global-saas-2.md P1) ─
 //
 // Pins that staff_login and destroy_session actually WRITE audit rows. The
