@@ -55,6 +55,14 @@ const INSTRUCTION_LIMIT: u64 = 100_000;
 /// 10 MB — enough for typical discount/tax/validation scripts.
 const MEMORY_LIMIT: usize = 10 * 1024 * 1024; // 10 MiB
 
+/// Maximum `calc_line_tax` rate in basis points (1_000_000 bps = 10,000%).
+///
+/// Mirrors `kasirmu-core`'s TAX-04 `MAX_TAX_RATE_BPS` bound on authored
+/// tax rates. Duplicated here rather than imported because this crate
+/// must not depend on the core store; the parse site is the only door a
+/// plugin rate passes through, so the bound is enforced there.
+const MAX_TAX_RATE_BPS: i64 = 1_000_000;
+
 /// A line item passed into Lua business-rule hooks.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CartLineData {
@@ -456,6 +464,16 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
     match val {
         mlua::Value::Table(tbl) => {
             let rate_bps: i64 = tbl.get("rate_bps").ok()?;
+            // TAX-04 bound at the parse site, mirroring the discount
+            // percent range above: a rate outside `0..=MAX_TAX_RATE_BPS`
+            // is "no override" (None), so the line falls back to the
+            // DB-resolved rate. A negative rate would otherwise price
+            // negative tax (`-10_000` inclusive zeroes the
+            // `10_000 + rate_bps` divisor), and neither the plugin
+            // manager nor the bridge re-checks the range.
+            if !(0..=MAX_TAX_RATE_BPS).contains(&rate_bps) {
+                return None;
+            }
             // `is_inclusive` is REQUIRED. The key's PRESENCE is tested explicitly,
             // which is the only test that works here -- and the reason a first
             // attempt at this fix was a silent no-op.

@@ -902,3 +902,46 @@ fn memory_limit_exceeded_aborts_cleanly_without_host_oom() {
         "excessive allocation must fail with memory limit error"
     );
 }
+
+/// A `calc_line_tax` override outside the TAX-04 rate bound
+/// (`0..=1_000_000` bps, `kasirmu-core` `MAX_TAX_RATE_BPS`) must be
+/// treated as "no override", the same fail-safe the discount-percent
+/// parse applies (LUA-2): the line falls back to the DB-resolved rate.
+/// A negative rate otherwise prices negative tax (and `-10_000`
+/// inclusive makes the `10_000 + rate_bps` divisor zero); a rate above
+/// the ceiling is the extreme TAX-04 exists to keep out of totals.
+/// Neither the plugin manager nor the bridge re-checks the range, so
+/// the parse site is the only door.
+#[test]
+fn calc_line_tax_out_of_range_rate_bps_treated_as_no_override() {
+    let lua = runtime();
+    for rate_bps in [-1i64, -10_000, 1_000_001] {
+        lua.load_str(&format!(
+            "function calc_line_tax(_, _, _, _) \
+             return {{ rate_bps = {rate_bps}, is_inclusive = true }} end"
+        ))
+        .unwrap();
+        let result = lua.calc_line_tax("ANY", 1, 500, "USD").unwrap();
+        assert!(
+            result.is_none(),
+            "rate_bps {rate_bps} must yield None, got {result:?}"
+        );
+    }
+}
+
+/// The TAX-04 boundaries themselves are legitimate rates: 0 bps is a
+/// real tax-free override and 1_000_000 bps is the documented ceiling,
+/// so the range guard must not tighten past either.
+#[test]
+fn calc_line_tax_boundary_rate_bps_are_accepted() {
+    let lua = runtime();
+    for rate_bps in [0i64, 1_000_000] {
+        lua.load_str(&format!(
+            "function calc_line_tax(_, _, _, _) \
+             return {{ rate_bps = {rate_bps}, is_inclusive = false }} end"
+        ))
+        .unwrap();
+        let result = lua.calc_line_tax("ANY", 1, 500, "USD").unwrap();
+        assert_eq!(result.unwrap().rate_bps, rate_bps);
+    }
+}
