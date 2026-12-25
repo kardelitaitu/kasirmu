@@ -237,7 +237,7 @@ Replace all multi-layer shadow tokens with single `0 0 12px` uniform blur across
 
 ## Related Files
 
-- `ui/src/theme/tokens.css` — Shadow tokens + background gradient **← moved from `ui/src/frontend/themes/tokens.css`; that directory no longer exists**
+- `ui/src/theme/tokens.css` — Shadow tokens + background gradient **← moved from `ui/src/theme/tokens.css`; that directory no longer exists**
 - `ui/src/theme/components.css` — Noise overlay CSS **← same move; the pre-2026-09-23 path was `ui/src/frontend/themes/components.css`**
 - `ui/src/features/auth/StaffLoginScreen.css` — Login card shadow
 - `ui/src/components/Card.tsx` — Card component

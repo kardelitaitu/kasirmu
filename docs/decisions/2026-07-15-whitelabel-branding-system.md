@@ -135,7 +135,7 @@ Key fields:
 
 ### 3. The Sync Pipeline (`sync-branding.ps1`)
 
-The sync script (`scripts/sync-branding.ps1`) is the single entry point for brand deployment. It performs these operations in order:
+The sync script (`scripts/release/sync-branding.ps1`) is the single entry point for brand deployment. It performs these operations in order:
 
 #### Step 1: Brand Validation
 - Verify the brand directory and `manifest.json` exist
@@ -157,7 +157,7 @@ The sync script (`scripts/sync-branding.ps1`) is the single entry point for bran
 > **Correction 2026-10-11 (docs-auditor).** This step named `apps/desktop-client/` and
 > `apps/tablet-client/`. Those paths no longer exist — the shells were renamed to
 > `apps/desktop-tauri/` and `apps/mobile-tauri/` (`grep -n 'desktop-client\|tablet-client'
-> scripts/sync-branding.ps1` → **0 hits**; the script's icon table at `:239-245` writes
+> scripts/release/sync-branding.ps1` → **0 hits**; the script's icon table at `:239-245` writes
 > `apps/desktop-tauri/icons/` + `apps/mobile-tauri/icons/`). Paths above corrected in place.
 > The `128x128@2x.png` (Retina) copy this bullet claims is **not** in the script's icon table
 > today (`:239-245` lists exactly the seven formats above and writes no `@2x` file) — the
@@ -180,7 +180,7 @@ The sync script (`scripts/sync-branding.ps1`) is the single entry point for bran
   > `ui/public/site.webmanifest` still declares `android-chrome-192x192.png` and
   > `android-chrome-512x512.png` in its `icons` array (alongside the generic `/icon-192.png`
   > and `/icon-512.png`), and both legacy files are still present on disk. The sync script
-  > patches only `name`/`short_name` (`scripts/sync-branding.ps1:314-315`) and never rewrites
+  > patches only `name`/`short_name` (`scripts/release/sync-branding.ps1:314-315`) and never rewrites
   > the icon array. Separately, `ui/index.html` and `ui/index.mobile.html` reference
   > `favicon-16x16.png` / `favicon-32x32.png`, which are **default-brand-only** files
   > (`assets/branding/default/web/`); the `acme-tenant` and `beta-retail` brands ship neither,
@@ -216,7 +216,7 @@ The sync script (`scripts/sync-branding.ps1`) is the single entry point for bran
 > **Correction 2026-10-11 (docs-auditor).** Every tablet identifier in this ADR read
 > `mu.kasir.tablet…`. The script emits **`mu.kasir.mobile…`** — `$tabletId = if ($brandId -eq
 > "default") { "mu.kasir.mobile" } else { "mu.kasir.mobile.$safeId" }`
-> (`scripts/sync-branding.ps1:348`), and the live `apps/mobile-tauri/tauri.conf.json` carries
+> (`scripts/release/sync-branding.ps1:348`), and the live `apps/mobile-tauri/tauri.conf.json` carries
 > `identifier: "mu.kasir.mobile"`, confirming the script's spelling is the shipped one. All
 > occurrences above corrected. The naming now tracks the shell's actual name
 > (`apps/mobile-tauri`), which is arguably better than what this ADR proposed; the decision
@@ -446,7 +446,7 @@ A Tauri build script that reads the manifest and patches configs at compile time
 
 ## Related
 
-- `scripts/sync-branding.ps1` — The canonical sync implementation
+- `scripts/release/sync-branding.ps1` — The canonical sync implementation
 - `scripts/whitelabel.ps1` — Discoverable alias wrapper
 - `scripts/sync-branding.Tests.ps1` — Unit tests for regex patterns (26 tests, 8 groups)
 - `scripts/sync-branding.Integration.Tests.ps1` — End-to-end integration tests (13 tests)

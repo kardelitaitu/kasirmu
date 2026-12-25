@@ -388,7 +388,7 @@ Fact for the AP side: purchasing permissions (`purchasing:view` / `purchasing:ma
 
 1. ~~**Phase 1 is unblocked by today's decisions** — draft the spec package
    `docs/specs/_active/<next-id>-workspace-payment-methods/`~~ — **DONE, measured 2026-10-25.**
-   Shipped as [`docs/specs/_active/0050-workspace-payment-methods/`](../specs/_active/0050-workspace-payment-methods/)
+   Shipped as [`docs/specs/_active/0050-workspace-payment-methods/`](../../specs/_active/0050-workspace-payment-methods/)
    with all three artefacts (`spec.yaml`, `plan.md`, `validation.md`). Written AFTER the
    code rather than before, on purpose: the sketch below was not what shipped, and a spec
    restating the sketch would describe a design nobody built. Its §2 records what is

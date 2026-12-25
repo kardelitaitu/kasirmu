@@ -678,7 +678,7 @@ Allow a user to have multiple workspaces open simultaneously in tabs.
 |---|---|---|
 | **Subscription tier & entitlement enforcement** | Business-model decision; instance status enum (Active/QuotaSuspended/Archived) is defined here but quota logic is separate. | ADR #5 |
 | **CRDT delta ledger & offline UUIDv7 sync** | Phase 1 complete: `stock_movements` delta ledger table + `stock_summary` cache + `adjust_stock_with_reason`. Remaining: UUIDv7, cross-store sync, FastPINOverlay. | ADR #6 🔄 |
-| **Hard `ScopeGuard` compile-time enforcement** | Follow-up to soft scoping; the `SessionContext` pattern described in Security Architecture is the soft version. ADR #7 completed the migration — all 84 desktop commands use `session_token` + `resolve_session()`, enforced by `scripts/verify-no-raw-params.sh` in CI. | ADR #7 ✅ |
+| **Hard `ScopeGuard` compile-time enforcement** | Follow-up to soft scoping; the `SessionContext` pattern described in Security Architecture is the soft version. ADR #7 completed the migration — all 84 desktop commands use `session_token` + `resolve_session()`, enforced by `scripts/verify/verify-no-raw-params.sh` in CI. | ADR #7 ✅ |
 | **Scoped real-time event bus** | Events carry `store_id`; LAN forwarder is inherently store-scoped since each POS terminal is device-bound to one store. KDS tablets filter by store. | ADR #8 ✅ |
 | **Cross-store sync protocol** | The sync layer (`platform/sync/`) already exists; cross-store sync is an extension. | Future ADR |
 | **SQLCipher / at-rest database encryption** | ~~Defense-in-depth; encrypts per-store SQLite files and the global DB.~~ **Corrected 2026-09-12: still genuinely future — nothing is encrypted at the file level today (§5). What shipped instead is per-column encryption via `crates/oz-crypto` (since `e105109f6`, 2026-08-29), which does not cover this file.** | Future ADR |
@@ -718,10 +718,10 @@ Allow a user to have multiple workspaces open simultaneously in tabs.
    - [x] Frontend `createSession`/`destroySession` API wrappers in `ui/src/api/staff.ts`.
    - [x] `sessionToken` lifecycle in `WorkspaceContext`: auto-created on workspace selection, auto-destroyed on logout/store-switch, token rotation on `switchStore()`.
    - [x] `WorkspaceContextValue` exposes `sessionToken: string | null` for commands to pass to backend.
-   - [x] **ADR #7 — ALL 84 desktop commands migrated to session token pattern** (see `docs/decisions/2026-07-10-data-scope-guard.md` for full migration table). `scripts/verify-no-raw-params.sh` enforces 0 violations. 47 deprecated commands coexist with `_scoped` variants during backward-compat period. **(2026-10-11: the deprecated layer has since been REMOVED — the unscoped twins are gone and accepted by no registry; see that ADR's correction note.)**
+   - [x] **ADR #7 — ALL 84 desktop commands migrated to session token pattern** (see `docs/decisions/2026-07-10-data-scope-guard.md` for full migration table). `scripts/verify/verify-no-raw-params.sh` enforces 0 violations. 47 deprecated commands coexist with `_scoped` variants during backward-compat period. **(2026-10-11: the deprecated layer has since been REMOVED — the unscoped twins are gone and accepted by no registry; see that ADR's correction note.)**
    - [x] `session_context()` extractor: `resolve_session()` on `AppState` validates opaque tokens and returns `SessionContext` — implemented as convenience method, not Tauri middleware (Tauri v2 has none).
    - [x] All 84 domain commands (`list_orders`, `get_products`, `adjust_stock`, etc.) have `_scoped` variants accepting `session_token: String` instead of raw `store_id`/`user_id`.
-   - [x] `clippy` lint rule: `scripts/verify-no-raw-params.sh` grep-based guard enforces no new raw `store_id`/`user_id` params in CI. Custom Clippy plugin tracked as future enhancement.
+   - [x] `clippy` lint rule: `scripts/verify/verify-no-raw-params.sh` grep-based guard enforces no new raw `store_id`/`user_id` params in CI. Custom Clippy plugin tracked as future enhancement.
    - **Files:** `crates/oz-core/src/session.rs`, `crates/oz-core/src/lib.rs`
 
 3. **Rust DTOs & Models** ✅

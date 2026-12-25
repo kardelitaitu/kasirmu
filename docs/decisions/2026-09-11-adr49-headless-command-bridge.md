@@ -67,7 +67,7 @@ lifetime of the call.
 
 The IPC surface is unchanged **by design, and it was measured that way throughout**:
 452 UI command strings, 448 registered, 27 unregistered references (desktop) —
-re-confirmed against this HEAD by `python scripts/verify-ipc-parity.py` (exit 0). The
+re-confirmed against this HEAD by `python scripts/verify/verify-ipc-parity.py` (exit 0). The
 command-site invariants held too: **488** `pub async fn` at the top level of `commands/`,
 **500** recursive; the 12-site difference is `commands/topology/`.
 
@@ -205,10 +205,10 @@ takes one. “ctx first” is a default, not a mandate; the burden sits on *remo
    description overstates current reach.
 2. **Neither ADR index was updated by this commit.** [**CLOSED 2026-10-11: `#49` HAS its row in
    the numbered table of `docs/decisions/README.md` (verified `^\| 49 \|`), and the generated
-   `docs/records/README.md` is fresh — `node scripts/generate-records-index.mjs --check` exits 0 at
+   `docs/records/README.md` is fresh — `node scripts/dev/generate-records-index.mjs --check` exits 0 at
    122 records.**] `#49` still needs its row in the
    numbered table of `docs/decisions/README.md`, and the generated
-   `docs/records/README.md` needs `node scripts/generate-records-index.mjs` (per
+   `docs/records/README.md` needs `node scripts/dev/generate-records-index.mjs` (per
    `docs/README.md`, nothing regenerates it automatically). Both are shared files in a tree
    with three concurrent manager sessions, and were left to their owners rather than
    rewritten from under them.

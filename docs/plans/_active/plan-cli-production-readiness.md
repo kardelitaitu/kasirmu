@@ -439,7 +439,7 @@ result in the progress ledger below in the same commit.
 
 1. Every command in §6 has its tests and has run its acceptance block.
 2. `cargo test -p kasirmu-cli`, clippy `-D warnings`, and `cargo fmt --check` are green.
-3. `--help` lists the new commands; the crate `README.md` agrees with the code. (`EXTENDING.md`, cited when this plan was written, is no longer in the tree — the README is the CLI contract document.) Both directions are now enforced by `readme_lists_every_top_level_command`.
+3. `--help` lists the new commands; the crate `README.md` agrees with the code. (`EXTENDING.md` now carries the ADR-79 G7.4 internal-only banner at `docs/guides/developer/EXTENDING.md`; the crate README is the CLI contract document and still documents release downloads — that pairing is the open D4 tension.) Both directions are now enforced by `readme_lists_every_top_level_command`.
 4. JSON output for every read lane is covered by a black-box test.
 5. `migrate --check` is wired into a CI/release check (or explicitly documented as
    manual).

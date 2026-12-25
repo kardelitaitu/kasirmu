@@ -534,7 +534,7 @@ pair all landed on a service with no such routes — a 404 for the whole wizard 
 every test because tests never traverse caddy.
 
 `apps/unified/Caddyfile` now carves `/api/v1/desktop/*` out to the licence process, and
-`scripts/check-unified-routes.mjs` (gate `unified-routes`) enumerates the licence server's route
+`scripts/checks/check-unified-routes.mjs` (gate `unified-routes`) enumerates the licence server's route
 literals and requires the **first matching** handle for each to reach `:8080` — so the next route
 added under a new prefix cannot repeat this. The gate was falsified before it was trusted: its
 first version reported OK for the unrouted prefix, because it ignored order and the file's generic
@@ -870,8 +870,8 @@ cd ui; npm run test -- SetupWizard stepAccountCopy                # wizard step 
 cd ../website; npm run precheck; npm run check                    # login banner, signup entry
 
 # the deployment-shaped gates this feature added or leans on
-python .agents/skills/docs-auditor/scripts/check-env-docs.py; node scripts/check-unified-routes.mjs
-node scripts/check-server-origins.mjs; python scripts/verify-ipc-parity.py
+python .agents/skills/docs-auditor/scripts/check-env-docs.py; node scripts/checks/check-unified-routes.mjs
+node scripts/checks/check-server-origins.mjs; python scripts/verify/verify-ipc-parity.py
 ```
 
 Post-deploy, the runbook's Google sign-in block is the check: one real sign-in in a browser, and the

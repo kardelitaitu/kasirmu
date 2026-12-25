@@ -278,7 +278,7 @@ section left to read as still-wide.
 Replace the three parallel reads with a single provisioning record and a single derived state.
 
 New table `provisioning` (SQLite source of truth; PG via
-`scripts/generate-pg-migration.py`) — **keyed per terminal**, per §5 Q4:
+`scripts/db/generate-pg-migration.py`) — **keyed per terminal**, per §5 Q4:
 
 | Column | Notes |
 |---|---|
@@ -713,7 +713,7 @@ Both sets of rows live in `crates/kasirmu-core/migrations/20260813_init.sql`. Th
 generated** — it is the checked-in v1 baseline, and its header is a historical provenance note
 recording that it was consolidated from earlier migrations, not a statement that a tool writes it
 today. The one artifact in this pair that **is** generated is its PostgreSQL twin:
-`scripts/generate-pg-migration.py:78` writes `20260813_init.pg.sql`, hand-editing which AGENTS.md
+`scripts/db/generate-pg-migration.py:78` writes `20260813_init.pg.sql`, hand-editing which AGENTS.md
 forbids. The runner records a **checksum** per applied migration (`schema_migrations.checksum`,
 `migrations.rs:401`). Three mechanisms exist and they are not equivalent:
 
@@ -745,7 +745,7 @@ inert rather than disqualifying: **the population C cannot reach is empty**, bec
 provisioned database for it to miss. **The window closes the first time a merchant's database is
 provisioned**, so this is a change to make now rather than later.
 
-**The obligation this creates:** C touches `init.sql`, so `scripts/generate-pg-migration.py` must
+**The obligation this creates:** C touches `init.sql`, so `scripts/db/generate-pg-migration.py` must
 re-run and `20260813_init.pg.sql` must be re-staged. Pre-commit step 5 and
 `dev-ci.yml#static-gates` fail on drift (§3.2), which is the guard working as intended rather than
 an obstacle.
@@ -790,7 +790,7 @@ an omission: provisioning creates the location and the entity together.
 
 **Verification run:** `cargo test -p kasirmu-core --lib` → **3141 passed, 0 failed**;
 `cargo test -p kasirmu-bridge --lib` → **1360 passed, 0 failed**;
-`python scripts/generate-pg-migration.py --check` → clean.
+`python scripts/db/generate-pg-migration.py --check` → clean.
 
 ## 3. Consequences
 
@@ -814,7 +814,7 @@ an omission: provisioning creates the location and the entity together.
 
 ### 3.2 Negative
 
-- **Schema change.** A new table plus PG regeneration (`scripts/generate-pg-migration.py`) and
+- **Schema change.** A new table plus PG regeneration (`scripts/db/generate-pg-migration.py`) and
   `reset-dev-pg.sh`. Pre-commit step 5 and `dev-ci.yml#static-gates` fail on drift, so this is
   the least forgiving surface in the change.
 - **Deleting ADR #49-ported doors moves gates.** `get_setup_status` and `dismiss_setup_wizard`

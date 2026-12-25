@@ -101,7 +101,7 @@ The device lifecycle consists of two primary runtime states:
 
 The primary area of the Home Screen displays the operational **Workspaces** of the store:
 
-1. **Topology-Driven Rendering:** Workspaces are **never hardcoded**. The Home Screen queries active `workspace_instances` compiled from the store's visual **Topology Editor** (`crates/kasirmu-core/src/topology.rs`, `crates/kasirmu-bridge/src/topology.rs`).
+1. **Topology-Driven Rendering:** Workspaces are **never hardcoded**. The Home Screen queries active `workspace_instances` compiled from the store's visual **Topology Editor** (`foundation/src/topology.rs`, `crates/kasirmu-bridge/src/topology.rs`).
 2. **Node Types:** Supports all topology-defined nodes:
    * **Retail POS / Front Cashier**
    * **Table Service / Restaurant POS**

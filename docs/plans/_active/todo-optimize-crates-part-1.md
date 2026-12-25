@@ -1156,7 +1156,7 @@ Fixed: privatised `conn`, `cache`, and `terminal_id` behind `conn(&self) -> &'a 
 Memory scales with total history. Fixed: write rows into a `BufWriter<File>` with zero-alloc cell escaping.
 
 **O-L05 · kasirmu-core — `format!` per endpoint comparison; linear pairing scan** —
-`crates/kasirmu-core/src/topology.rs:195-197`, `:215-237` ✔ **PAID 2026-10-22 in `2be048411`**.
+`foundation/src/topology.rs:195-197`, `:215-237` ✔ **PAID 2026-10-22 in `2be048411`**.
 Fixed: `strip_prefix`; index pairings once in `OnceLock<HashMap>`.
 
 **O-L06 · kasirmu-api — JWT cache key allocates two Strings per request; eviction is a full

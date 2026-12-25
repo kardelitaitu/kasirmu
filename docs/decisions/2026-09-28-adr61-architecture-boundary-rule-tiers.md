@@ -148,14 +148,14 @@ shape if this is ever revisited — as is a domain crate between `foundation` an
   38 + 86 passed / 0 failed. `kasirmu-mobile` is excluded because it does not compile for an
   unrelated reason (an uncommitted C28 `pos.rs` split by another lane), so mobile is covered by a
   source read instead: its nine currency calls are `repo.`-receiver calls on `CurrencyRepository`.
-- **Verification:** `python scripts/verify-architecture-boundaries.py` → 8 tracked / 0 blocking /
+- **Verification:** `python scripts/verify/verify-architecture-boundaries.py` → 8 tracked / 0 blocking /
   0 stale, exit 0, with 7 `core-type-shim` + 1 `core-upward-dependency`;
   `node --test scripts/__tests__/verify-architecture-boundaries.test.mjs` → 32 pass / 0 fail,
   including a refusal case, an accepted-renewal case and a no-source non-vacuity case.
 
 ## References
 
-- `scripts/verify-architecture-boundaries.py` — `RULES`, `core_edge_kinds`, `add_months`, `MAX_TERM_MONTHS`
+- `scripts/verify/verify-architecture-boundaries.py` — `RULES`, `core_edge_kinds`, `add_months`, `MAX_TERM_MONTHS`
 - `scripts/architecture-boundaries-baseline.json` — the eight entries
 - `scripts/__tests__/verify-architecture-boundaries.test.mjs`
 - `docs/plans/_done/done-manager-codebase-review-checklist.md` — item C26 and the D3 correction

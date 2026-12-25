@@ -95,7 +95,7 @@ Tenant separation is not merely conventional — it is enforced by Postgres row-
 - Every index on `sync_conflicts` is tenant-scoped, deliberately
   (`20261002_sync_conflicts.sql:24-26`: *"tenant A must never see tenant B's conflicts, so no
   index here is tenant-blind"*).
-- `sync_conflicts` joins `RLS_TABLES` in `scripts/generate-pg-migration.py` (`:32-34`).
+- `sync_conflicts` joins `RLS_TABLES` in `scripts/db/generate-pg-migration.py` (`:32-34`).
 
 **Consequence that matters here:** there is already exactly one place where "which tenant is this"
 is decided — the authenticated token's claims, stamped into the GUC. A region is the same kind of

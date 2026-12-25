@@ -53,14 +53,14 @@ Focused tests:
 
 ```bash
 node --test scripts/__tests__/verify-architecture-boundaries.test.mjs
-python3 scripts/verify-architecture-boundaries.py --report-only
-python3 scripts/verify-architecture-boundaries.py --json
+python3 scripts/verify/verify-architecture-boundaries.py --report-only
+python3 scripts/verify/verify-architecture-boundaries.py --json
 ```
 
 Static validation after implementation:
 
 ```bash
-python3 scripts/verify-architecture-boundaries.py --strict
+python3 scripts/verify/verify-architecture-boundaries.py --strict
 cargo fmt --all -- --check
 ```
 
@@ -69,7 +69,7 @@ The checker is wired into the repository gate
 boundaries"), so validate the gate vocabulary too:
 
 ```bash
-python3 scripts/verify-ci-docs-drift.py
+python3 scripts/verify/verify-ci-docs-drift.py
 ```
 
 The full workspace test/clippy gates are not required to validate the first

@@ -15,6 +15,7 @@ QRIS is Indonesia's national QR payment standard, built on the
 ## Features
 
 - **Parse** any QRIS string — extracts NMID, merchant details, amount, tip/fee block
+- **Tip/fee** — fixed, percentage, or consumer-prompted (`QrisBuilder::tip_prompted`, tag 55=`"01"`), with tip/fee pairing enforced and NMID/postal validation on build
 - **Build** a QRIS payload from NMID + merchant details, with optional amount and convenience fees
 - **Decode** a QR code image and parse the QRIS string (`decode` feature)
 - **Render** a QRIS payload to PNG or SVG (`render` feature), with optional logo overlay

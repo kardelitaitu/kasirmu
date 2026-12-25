@@ -284,7 +284,7 @@ so the acceptance cannot be met as written.)* the D1 and D4 migrations run
   label, and with a **second market seeded as `local_payment_methods` rows only** — which is the
   proof that adding a market needs no migration; the classification backfill asserted value by
   value; `migrations.rs` registry order updated;
-  `python3 scripts/generate-pg-migration.py` re-run so `20260813_init.pg.sql` carries both CHECKs
+  `python3 scripts/db/generate-pg-migration.py` re-run so `20260813_init.pg.sql` carries both CHECKs
   (pre-commit step 5 fails on drift); `cargo test -p kasirmu-core` green; `npm run lint` and
   `npm run typecheck` from `ui/` after the union is unified.
 

@@ -424,7 +424,7 @@
     "Key Scaling Properties",
     "Related"
    ],
-   "keywords": "active any api apps assigned auto backend backup cadangan cargo cashier chain client cloud columns commands con connection core crates create created desktop every existing exists fail field files hmac kasir keyring layer log manager must needs never old open owner passes pengguna platform pos primary profiles query restaurant role row set since sql sqlcipher src stores switch sync table tauri terminal test time token toko tsx workspacecontext workspaces",
+   "keywords": "active any api apps assigned auto backend backup cadangan cargo cashier chain client cloud columns commands con connection core crates create desktop every existing exists fail field files hmac kasir keyring layer log manager must needs never old open owner passes pengguna platform pos primary profiles query restaurant role row set since sql sqlcipher src stores switch sync table tauri terminal test time token toko tsx verify workspacecontext workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -1100,10 +1100,10 @@
     "Decision",
     "When a panic is acceptable",
     "When it must be Result",
-    "How scripts/scan-unwrap-panic.py enforces it",
+    "How scripts/dev/scan-unwrap-panic.py enforces it",
     "Status"
    ],
-   "keywords": "annotated calls cannot check closed command comment crates dev documented exits fail failure findings gate gates invariant inventory json line lock mock records recoverable rust safety set static stock stok test total yml zero",
+   "keywords": "annotated calls cannot check closed command comment crates documented exits fail failure findings gate gates invariant inventory json line lock mock records recoverable run rust safety set static stock stok test total yml zero",
    "audited": "2026-10-11"
   },
   {
@@ -1329,7 +1329,7 @@
     "Decision",
     "Verification"
    ],
-   "keywords": "adapter allowed apply auditor both boundary branch bridge cabang cargo cashier contract core cover crates engine error feed frontend generic invalid kasir kasirmu location npm pairing pos restaurant run rust save semantic src test wire",
+   "keywords": "adapter allowed apply auditor both boundary branch bridge cabang cargo cashier contract core cover engine error feed frontend generic invalid kasir kasirmu lib location npm pairing pos restaurant run rust save semantic src test wire",
    "audited": "2026-10-11"
   },
   {
@@ -1603,7 +1603,7 @@
     "Positive",
     "Trade-offs & Mitigations"
    ],
-   "keywords": "active admin allows analytics audit capabilities cloud compiled core database display editor enterprise feature features free greyed karyawan kasirmu kds langganan local log lua manager offline owner plus pro reports staff store supports toko workspace",
+   "keywords": "active admin allows analytics audit capabilities cloud compiled database display editor enterprise feature features free greyed karyawan kasirmu kds langganan local log lua management manager offline owner plus pro reports staff store supports toko workspace",
    "audited": "2026-10-11"
   },
   {
@@ -1702,7 +1702,7 @@
     "Third whole-suite sweep (2026-09-02, closing rounds 38–43)",
     "Related decisions"
    ],
-   "keywords": "admin against any apply backend because both branch cabang canvas card cashier change check color component editor error evaluator every exactly exist fails fallback field four full golden graph gudang icon invalid inventory kasir kasirmu keeps key label list location merchant must needs never nodetopologyeditor nothing operation pos pre rather read real root row socket source stock stok store three token toko transfer tsx type typescript warehouse wire workspace written wrong",
+   "keywords": "admin any apply backend because both branch cabang canvas card cashier change check color component editor error evaluator every exactly exist fails fallback field four full golden graph gudang icon invalid inventory kasir kasirmu keeps key label list location merchant must needs never nodetopologyeditor nothing operation pos pre rather read real root row socket source stock stok store three token toko transfer tsx type typescript verify warehouse wire workspace written wrong",
    "audited": "2026-10-11"
   },
   {
@@ -2165,7 +2165,7 @@
     "Consequences",
     "References"
    ],
-   "keywords": "already baseline because calls cargo checker clock closed core crates currency date debt default dependency edge entry every expiry foundation integration kasirmu modules platform rather sales scripts shim source src test type",
+   "keywords": "already baseline because calls cargo checker clock closed core crates currency date debt default dependency edge entry every expiry foundation kasirmu modules platform rather sales scripts shim source src test type verify",
    "audited": "2026-10-11"
   },
   {
@@ -2314,7 +2314,7 @@
     "9. Re-verified 2026-12-08 (docs-auditor) — and what the ratchet has done since",
     "10. Implementation record (2026-12-25)"
    ],
-   "keywords": "against baseline budget ceiling crate crates every file five foundation four gate json kasirmu line lines makes modules movable non number path raise raises scripts src still store test toko topology total whole",
+   "keywords": "against baseline budget ceiling crate every file five foundation four gate json kasirmu line lines makes modules movable non number path raise raises scripts src still store test toko topology total verify whole",
    "audited": "2026-12-08"
   },
   {
@@ -2639,7 +2639,7 @@
    "path": "docs/guides/developer/QUICKSTART.md",
    "class": "claims",
    "title": "Quickstart",
-   "lines": 417,
+   "lines": 418,
    "headings": [
     "Quickstart",
     "Prerequisites",
@@ -2661,7 +2661,7 @@
     "Drift guard reports findings on day 1",
     "Where to go next"
    ],
-   "keywords": "agents apps below clippy command config crates desktop every feature features file files fmt gate git grep hook job json mobile name never pre push release rust staged step warning workspace yml",
+   "keywords": "agents app below cli clippy command config crates desktop every feature features file files fmt gate git grep hook job json name never pre push release rust staged step warning workspace yml",
    "audited": "2026-12-09"
   },
   {
@@ -3135,7 +3135,7 @@
     "Step 3: Create Play Store Release Submission",
     "🚀 3. CI/CD Automated Store Build Workflows"
    ],
-   "keywords": "aab apk artifact bak bundle cashier click complete conf dev file github ios json kasir keystore main mobile msi name never policy pos production push retired runs screenshots tablet tauri toko upload version yml",
+   "keywords": "aab adr apk artifact bak bundle cashier click complete conf dev file github ios json kasir keystore main mobile msi name never policy pos production push retired runs tablet tauri toko upload version yml",
    "audited": "2026-12-08"
   },
   {
@@ -3884,7 +3884,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak block build cargo checker citations claims cli clippy comment copy coverage deploy dev dispatch docker drift every fails file fmt ftl github guard ipc json key list live main manifest migration nextest nightly nothing npm parity path push read records release required restored retired row run rust self skill static step still stock stok tag test typecheck updater verify website yml",
+   "keywords": "added advisory android audit bak block build cargo checker citations claims cli clippy comment copy coverage deploy dev dispatch docker drift every fails file fmt ftl github guard ipc json key list live main manifest migration needs nextest nothing npm parity path push read records release required restored retired row run rust self skill static step still stock stok tag test typecheck updater verify website yml",
    "audited": "2026-12-20"
   },
   {
@@ -4793,11 +4793,11 @@
    "path": "docs/plans/_active/todo-optimize-crates.md",
    "class": "in-flight",
    "title": "Optimize our own crates — census (round 1)",
-   "lines": 223,
+   "lines": 234,
    "headings": [
     "Optimize our own crates — census (round 1)"
    ],
-   "keywords": "already closed defined entry fix index ledger measured never open part table test three updated work",
+   "keywords": "already check closed defined entry index ledger measured never open paid part table test three updated",
    "token": "todo"
   },
   {

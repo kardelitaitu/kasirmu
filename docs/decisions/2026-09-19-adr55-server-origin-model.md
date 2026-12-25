@@ -158,7 +158,7 @@ Both origins are live, so every allowlist must admit both: both Tauri `connect-s
 and dev), the Worker CSP, and the Worker's `LICENSE_API_URL` fallback. The settings draft
 proposes `MAIN`, never the second name.
 
-`scripts/check-server-origins.mjs` parses the compiled list and fails when any of those places,
+`scripts/checks/check-server-origins.mjs` parses the compiled list and fails when any of those places,
 or either Rust dev fallback, disagrees. It is registered as the `server-origins` gate in
 `scripts/gates.json` and runs from `scripts/check.sh`. This is the single assertion that would
 have caught the fork in §1.
@@ -202,7 +202,7 @@ have caught the fork in §1.
 - `ui`: two SyncSection tests — the line shows the origin and tier, and is omitted entirely when
   the payload omits the field. The full UI suite (10,100+ tests) and `tsc` were run, not just the
   touched files.
-- `node scripts/check-server-origins.mjs` — green across all six surfaces.
+- `node scripts/checks/check-server-origins.mjs` — green across all six surfaces.
 - `go -C apps/license-server test -short -run 'Attest|SignDetached'` — the payload shape, nonce bounds, and a
   sign/verify round-trip over a generated keypair with a tampered-nonce negative case. Three
   tests; the round-trip generates its own key rather than skipping, because a skipped security

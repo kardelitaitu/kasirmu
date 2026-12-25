@@ -375,13 +375,14 @@ Install the Tauri Linux prerequisites (see the table at the top of this file). T
 
 ### Tests pass locally but fail in CI
 
-**PR CI is Linux-only.** Every job in `.github/workflows/dev-ci.yml` is
-`runs-on: ubuntu-latest` — there is no OS matrix. Windows and macOS appear only in
-`release.yml`, which builds desktop installers on `v*` tags and never runs on a PR. So a
-Windows- or macOS-specific failure is **not** caught before merge here, and a green Dev CI
-run is not proof the code works on the platform you ship to (the same caveat AGENTS.md
-makes about E2E, a11y, security and nightly). If you hit one, reproduce it locally on that
-OS and say so in the PR — CI will not surface it for you. Don't disable platform-specific tests — fix them.
+**PR CI is Linux-only except the CLI.** Every `dev-ci.yml` job runs on
+`ubuntu-latest` except `cli-build`, which builds `kasirmu-cli` in release mode and
+runs its black-box suite on ubuntu/macos/windows (merge-gated via the
+`cli-build-gate` aggregator, "CLI Build" context). Desktop-app Windows/macOS
+failures are still caught only in `release.yml` on `v*` tags, never on a PR — a
+green Dev CI run is not proof the desktop app works on the platform you ship to.
+If you hit one, reproduce it locally on that OS and say so in the PR.
+Don't disable platform-specific tests — fix them.
 
 ### `npm install` / `npm ci` fails in `ui/`
 

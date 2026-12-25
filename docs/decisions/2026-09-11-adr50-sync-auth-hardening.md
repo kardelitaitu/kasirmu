@@ -13,7 +13,7 @@ status: Accepted (2026-09-11) - partially implemented
 
 > Dated 2026-09-11. An earlier copy of this file carried a 2026-08-09 date that predated
 > the findings it records; corrected when it was given a registry number, because
-> scripts/generate-records-index.mjs indexes by front-matter num: and an unnumbered ADR is
+> scripts/dev/generate-records-index.mjs indexes by front-matter num: and an unnumbered ADR is
 > invisible to the registry that is its only entry point.
 ## Context
 

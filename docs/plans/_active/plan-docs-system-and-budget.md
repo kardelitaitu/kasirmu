@@ -117,7 +117,7 @@ this file** — the last reorg died of six homes for one concept.
 - [x] **I2** `check-dead-refs.py` exits 0 **and its `--self-test` passes BEFORE the 0 is believed**. *Earned 2026-12-08: 0 unresolved references across 13 live docs, self-test 41/41, under python3.12.*
       *(2026-12-07: cannot run on this host — Python 3.9 lacks `tomllib`. §8 records the gap; do not
       read the other four checkers' green as a substitute.)*
-- [x] **I3** `node scripts/generate-records-index.mjs --check` exits 0. *Earned: green at every verification pass, after each regeneration.*
+- [x] **I3** `node scripts/dev/generate-records-index.mjs --check` exits 0. *Earned: green at every verification pass, after each regeneration.*
 - [x] **I4** Nothing is ever left staged (`git diff --cached --name-only` empty after each commit). *Earned: verified empty after every commit of this campaign.*
 - [ ] **I5** `bash scripts/check.sh` passes on the final commit of each phase. *STILL OPEN, measured: the full 192-step pass is a cargo+UI heavy run; the Go gate needed its module cache populated (done, round 9) and every docs step in it runs green here — the end-to-end pass needs the pinned Node 24 (see §8).*
 - [x] **I6** No doc loses its `todo-`/`plan-`/`prd-`/`done-` token in any rename. *Earned: the 39 moved files and the notes.md rename kept their tokens; the root-policy gate and dead-refs both confirm.*
@@ -268,7 +268,7 @@ seconds. If it joins `check.sh`, it must stay under ~5s or it belongs in CI alon
 python3 scripts/checks/check-docs-budget.py   # B1/B3 green, or every red is a dated allowlist entry
 python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py --self-test && python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py
 python3 .agents/skills/docs-auditor/scripts/check-adr-status.py
-node scripts/generate-records-index.mjs --check
+node scripts/dev/generate-records-index.mjs --check
 find docs .agents -maxdepth 3 -name '*.md' -exec wc -l {} + | sort -rn | awk '$1 > 2000 && $2 != "total"' | wc -l   # 0 non-allowlisted + 0 un-allowlisted (re-derived 2026-12-10: the raw find sees 4 oversized and all 4
 #   are allowlisted -- the findings register, agent-gates.md, manager-2-journal.md, JOURNAL-part-8.md)
 ls *.md                                                     # expect the four entry points only (after P2)
@@ -821,7 +821,7 @@ reading rule, and 24 production Rust files break §6.2).**
   lanes and this gate does not assert them; what it does is make the surface re-derivable by anyone,
   at any time, instead of a one-time measurement in a log.
 - **The instrument immediately refined the finding it instruments: 53 files over E4, not 48.** Round
-  17 scanned ts/tsx/rs/go/css; the mode's `.py`/`.mjs` sweep adds **`scripts/verify-ipc-parity.py` at
+  17 scanned ts/tsx/rs/go/css; the mode's `.py`/`.mjs` sweep adds **`scripts/verify/verify-ipc-parity.py` at
   5,389 lines — the repository's second-largest file, and a checker that cannot run on this host** —
   and `scripts/verify-scoped-reads.py` at 3,802. The §6.2 production count stands at 24 (with the
   `settings/tests.rs` naming caveat). Two of the repo's own gate scripts are among the files their

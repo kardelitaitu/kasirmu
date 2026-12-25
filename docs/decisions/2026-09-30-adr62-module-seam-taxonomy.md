@@ -2,14 +2,14 @@
 num: 62
 area: architecture
 title: "ADR-62: Module Seam Taxonomy — command contributors, projection subscribers, and the reporting-facade exception"
-status: Accepted (2026-09-30) — the taxonomy is written and grounded in the Phase 0 handler census; the check that enforces it IS BUILT (scripts/verify-namespace-governance.py, Rule 2, registered as `namespace-governance` in scripts/gates.json). Amended 2026-10-07: this line and the body said the gate "is not built" and that it "must be registered when built" — both were true on 2026-09-30 and stale by 2026-10-05, when the gate was registered.
+status: Accepted (2026-09-30) — the taxonomy is written and grounded in the Phase 0 handler census; the check that enforces it IS BUILT (scripts/verify/verify-namespace-governance.py, Rule 2, registered as `namespace-governance` in scripts/gates.json). Amended 2026-10-07: this line and the body said the gate "is not built" and that it "must be registered when built" — both were true on 2026-09-30 and stale by 2026-10-05, when the gate was registered.
 ---
 
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-30-adr62-module-seam-taxonomy-audit-stamps.md -->
 
 # ADR-62: Module Seam Taxonomy
 
-**Status:** Accepted (2026-09-30) — the taxonomy is written and grounded in the Phase 0 handler census. **Amended 2026-10-07:** the check that enforces it IS BUILT and registered — `scripts/verify-namespace-governance.py` (Rule 2: a handler absent from `scripts/handler-classification.json` is a blocking finding), registered as the `namespace-governance` gate in `scripts/gates.json`. The original text said the gate "is not built"; that was accurate on 2026-09-30 and false from 2026-09-30, when the gate landed in the same round that accepted this ADR.
+**Status:** Accepted (2026-09-30) — the taxonomy is written and grounded in the Phase 0 handler census. **Amended 2026-10-07:** the check that enforces it IS BUILT and registered — `scripts/verify/verify-namespace-governance.py` (Rule 2: a handler absent from `scripts/handler-classification.json` is a blocking finding), registered as the `namespace-governance` gate in `scripts/gates.json`. The original text said the gate "is not built"; that was accurate on 2026-09-30 and false from 2026-09-30, when the gate landed in the same round that accepted this ADR.
 **Date:** 2026-09-30
 **Recorded against:** branch `0.0.40`
 **Tags:** architecture, module-system, seams, reporting, gates, event-bus
@@ -145,7 +145,7 @@ call to `get_recipe_ingredients` is `:287`); `finalize_sale` is `:117` (cited `:
 only the numbers aged. The four `reports/` submodules the Context names are still exactly the `mod` list
 at `reports.rs`.
 
-**Verified and left alone:** the gate claim holds — `scripts/verify-namespace-governance.py` exists,
+**Verified and left alone:** the gate claim holds — `scripts/verify/verify-namespace-governance.py` exists,
 `scripts/handler-classification.json` exists, and `namespace-governance` is registered in
 `scripts/gates.json` — so D4 is enforced, as the 2026-10-07 amendment says. `acknowledge_stock_alert` is
 at `reports/product_sales.rs:356` (cited `:355`; the file grew one line, the D5 amendment's substance is
@@ -167,7 +167,7 @@ reading of its day.
   `modules/reporting/src/repository.rs` issued raw SQL (Context §4) — **that debt is now PAID** (see the dated note). Recording the debt rather
   than fixing it is deliberate — Phase 1 is soft governance, and strict enforcement is Phase 4.
 - **Known gap, CLOSED 2026-10-07:** this said "no gate enforces `handler_type` yet", which was true
-  at acceptance and is not any more. §11.3 is built: `scripts/verify-namespace-governance.py` Rule 2
+  at acceptance and is not any more. §11.3 is built: `scripts/verify/verify-namespace-governance.py` Rule 2
   fails any `impl EventHandler` type absent from `scripts/handler-classification.json`, and the gate
   is registered as `namespace-governance` in `scripts/gates.json`. D4 is a failing check, not a
   convention. The registry is generated from the Rust `handler_type` method, so a category flip

@@ -1,6 +1,6 @@
 # Optimize our own crates — census (round 1)
 
-**Status:** OPEN — census round complete (§1–§6); scale-review journal appended 2026-09-25
+**Status:** LEDGER CLOSED (167/167), ARCHIVE PENDING — census round complete (§1–§6); scale-review journal appended 2026-09-25
 (§7, §8, §9); §9 also closes the verification backlog and records the first pass over the test
 mass; §10 is the instrument round — first measurements in the todo (crate graph, cycle check,
 test-sleep floor). No code touched, no axis chosen.
@@ -26,6 +26,17 @@ open work in every downstream reading this journal supplies.**
 > cannot disagree. The old numbers were not wrong when written — 22 entries were added to
 > the file afterwards and only the per-round notes recorded them, which is how a summary
 > table rots while every individual entry stays correct.
+
+> **Acceptance re-run 2026-12-25 (Doc Auditor):** `python3 scripts/checks/check-debt-ledger.py`
+> PASS (167 defined, 124 sections); `check-query-plans.py` and `check-rbac-citations.py` PASS;
+> 21-entry spot-sample overwhelmingly present in tree. **Not archived yet**, deliberately:
+> no whole-file acceptance command was ever named (the 2026-12-08 full `check.sh` in O-M101 is
+> stale evidence, not this file's acceptance), archiving must repoint `check-debt-ledger.py`'s
+> hardcoded path + 20 referencing files in the same change, and two post-closure regressions
+> need disposition first — generated Specta bindings fail UI lint (4 errors/4 warnings,
+> O-M72's zero regressed) and kasirmu-core non-db ceiling measured +1 over. Binary-size and
+> dead-code-volume axes remain unearned; O-M43 Android JNI remains PAID, UNEXERCISED. This file
+> closes as a debt ledger when archived, not as proof every optimization axis completed.
 
 **Updated 2026-10-23 (round 34). 143 defined, 143 closed, 0 open.** O-M77 closed by `1924c7851`: the scoped workspace picker DOES repair from the global rows now, so the ledger was the last place still calling it open — the code and its test were already closed, and this entry lagged behind them (§11CS). The round-33 note follows, unchanged. **Earlier: 143 defined, 142 closed, 1 open.** O-M76 closed: read gate passed topology replication pull route through unchecked; mapped to `topology:write` with `pii: false` (§11CQ). O-M77 opened: cross-store workspace picker has no read-repair, left open deliberately as data-ownership decision (§11CR).
 

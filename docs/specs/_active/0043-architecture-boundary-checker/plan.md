@@ -37,7 +37,7 @@ The Phase 1/2 audit verified:
   *(2026-10-11: two of these three paths are dead. `ui/src/frontend/` no longer exists —
   the banner is `ui/src/app/UpdateBanner.tsx` — and `ui/src/hooks/useCloudSync.ts` is
   gone. `ui/src/hooks/useGatewayStatus.ts` still exists. Re-derive the live set with
-  `python3 scripts/verify-architecture-boundaries.py --report-only`; on 2026-10-11 it
+  `python3 scripts/verify/verify-architecture-boundaries.py --report-only`; on 2026-10-11 it
   reports **0 tracked transitional findings** against an EMPTY baseline, so this
   pre-baseline evidence list was superseded by the checker's own output and is retained
   as the audit that motivated the pilot.)*
@@ -105,15 +105,15 @@ The checker must not flag the word `invoke()` in comments or test mocks.
 
 ## 5. Output contract
 
-The script is `scripts/verify-architecture-boundaries.py` and supports:
+The script is `scripts/verify/verify-architecture-boundaries.py` and supports:
 
 ```text
-python3 scripts/verify-architecture-boundaries.py
-python3 scripts/verify-architecture-boundaries.py --report-only
-python3 scripts/verify-architecture-boundaries.py --strict
-python3 scripts/verify-architecture-boundaries.py --json
-python3 scripts/verify-architecture-boundaries.py --root <path>
-python3 scripts/verify-architecture-boundaries.py --metadata-file <path>
+python3 scripts/verify/verify-architecture-boundaries.py
+python3 scripts/verify/verify-architecture-boundaries.py --report-only
+python3 scripts/verify/verify-architecture-boundaries.py --strict
+python3 scripts/verify/verify-architecture-boundaries.py --json
+python3 scripts/verify/verify-architecture-boundaries.py --root <path>
+python3 scripts/verify/verify-architecture-boundaries.py --metadata-file <path>
 ```
 
 Default output is a concise human-readable report grouped by finding type.
