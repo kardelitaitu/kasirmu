@@ -113,4 +113,6 @@ atau [Shift & Rekonsiliasi](../shifts/) untuk menutup hari dengan rapi.
 
 Lanjut membaca · **Sebelumnya:** [Aktivasi Lisensi](../activation/) · **Berikutnya:** [Ruang Kerja](../workspaces/)
 
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

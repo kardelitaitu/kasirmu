@@ -144,6 +144,8 @@ Empat celah dalam rencana telah ditutup:
 > disebut halaman terverifikasi: manager pada pelanggan/riwayat/dashboard,
 > analytics + analytics:view, layar Peran dengan staff:manage_roles
 > (rbac.rs:440).
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — matriksnya tepat, satu kalimat tidak
 
 Matriks izin dua puluh baris di atas diturunkan ulang baris demi baris dari `ROLE_PRESETS` di
@@ -177,3 +179,4 @@ dengan gerbang `staff:read` / `staff:manage_roles` / `staff:delete`, dan `isMana
 `isAdmin || role === 'manager' || role === 'role-manager'` (`ui/src/registries/page-registry/index.ts:212`).
 
 > last audited 08-12-26 by docs-auditor
+-->

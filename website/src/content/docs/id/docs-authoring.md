@@ -174,4 +174,6 @@ halaman tanpa membarukannya adalah drift.
 > Jalankan setelah menambah, mengganti nama, atau menghapus halaman; jalur pada
 > perintah di atas relatif terhadap `website/`.
 
+<!--
 > last audited 09-12-26 by docs-auditor
+-->

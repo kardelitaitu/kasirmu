@@ -90,6 +90,8 @@ adjustments — where stock came from and went. The log is its own screen: **Tra
 Log**, in the Inventory section of the menu, behind the same `inventory:view`
 permission as the rest of this page.
 
+
+<!--
 ### Re-verified 2026-12-08 — the log became reachable, and the page still hid it
 
 Nearly every claim on this page re-derived and held: the six adjustment reasons plus the custom
@@ -113,3 +115,4 @@ claim — it *added* the parenthetical to this twin for parity, on the reasoning
 one sentence a reader would act on".
 
 > last audited 08-12-26 by docs-auditor
+-->

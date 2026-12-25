@@ -81,4 +81,6 @@ dan menjadi bagian dari rute [Mulai Cepat](../quickstart/).
 
 Lanjut membaca · **Sebelumnya:** [Instalasi](../installation/) · **Berikutnya:** [Aktivasi Lisensi](../activation/)
 
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

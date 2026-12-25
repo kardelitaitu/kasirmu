@@ -98,6 +98,8 @@ Terminals appear in the topology editor alongside your locations and
 warehouses, and the layout syncs to every device on reconnect. See
 [Locations & Topology](../location/) and [Workspaces](../workspaces/).
 
+
+<!--
 ### Re-verified 2026-12-08 — two minor corrections and a rotted coordinate list
 
 **Corrected (minor, both twins).** (1) The test-print gotcha sent the reader to the
@@ -130,3 +132,4 @@ mode, auto-zero on boot) still follow the device rather than the user; and the b
 back to the workspace picker.
 
 > last audited 08-12-26 by docs-auditor
+-->

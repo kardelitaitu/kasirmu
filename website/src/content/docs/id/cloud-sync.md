@@ -54,6 +54,8 @@ antar usaha.
 Sinkronisasi adalah separuh cerita saat terhubung; apa yang tetap bisa
 berjualan saat koneksi putus dibahas di [Mode Offline-First](../offline-mode/).
 
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — hak akses yang tak pernah disebut halaman ini
 
 Model push/pull, tiga bidang status (kedalaman antrean, sinkron terakhir yang berhasil, item
@@ -78,3 +80,4 @@ lama akan mengharapkan sinkron lalu menyimpulkan produknya rusak. Halaman ini ki
 aksesnya dan menyebut dua permukaan yang menegakkannya.
 
 > last audited 08-12-26 by docs-auditor
+-->

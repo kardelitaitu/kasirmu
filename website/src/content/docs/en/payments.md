@@ -70,6 +70,8 @@ next one, and resume when the first customer is ready to pay.
 A refund requires manager permission and writes a matching stock movement, so
 inventory and the audit log stay consistent.
 
+
+<!--
 ### Re-verified 2026-12-08 — every claim holds, three coordinates do not
 
 The prose on this page is still exactly right, and it is right in the four places where a
@@ -106,3 +108,4 @@ one document: a stamp is a photograph of a tree that keeps growing. Read the sen
 coordinates only to get near the code.
 
 > last audited 08-12-26 by docs-auditor
+-->

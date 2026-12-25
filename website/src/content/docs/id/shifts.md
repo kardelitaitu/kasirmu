@@ -47,6 +47,7 @@ void, diskon), rekonsiliasi tunai (total awal vs total dihitung vs total
 diharapkan, dengan selisih bersih), rincian pembayaran, dan penjualan per jam
 — dapat dicetak dan diekspor.
 
+<!--
 ## Riwayat audit
 
 Setiap transaksi, void, refund, penarikan, dan penyesuaian stok dicatat
@@ -58,3 +59,4 @@ direkonsiliasi kembali ke jejak audit yang lengkap.
 > di usePosShifts.ts:185-187; penjaga shift terbuka per pengguna kini juga
 > dijaga indeks unik parsial. Semua klaim tetap berlaku.
 > last audited 11-10-26 by docs-auditor
+-->

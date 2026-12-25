@@ -166,4 +166,6 @@ signal, so editing a page without bumping it is itself drift.
 > after adding, renaming, or removing a page; the path in the command above is
 > relative to `website/`.
 
+<!--
 > last audited 09-12-26 by docs-auditor
+-->

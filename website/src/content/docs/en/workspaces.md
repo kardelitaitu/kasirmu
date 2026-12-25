@@ -80,6 +80,9 @@ screen.
 
 Keep reading · **Previous:** [Your First Sale](../first-sale/) · **Next:** [First Day Live](../first-day/)
 
+<!--
+
+<!--
 ### Re-verified 2026-12-08 — the table holds, two details did not
 
 The six seeded types are exact. The seed is the `workspace_types` block
@@ -107,3 +110,4 @@ contents it names were re-read from the cards themselves: `WorkspaceRestaurantPo
 display density" (`:44-45`).
 
 > last audited 08-12-26 by docs-auditor
+-->

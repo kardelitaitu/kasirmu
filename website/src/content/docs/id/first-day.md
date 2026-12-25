@@ -83,6 +83,8 @@ koneksi kembali. Sekali dengan Anda di depan layar itu berlipat ganda
 nilainya dibanding esei-dokumentasi — [Mode Offline](../offline-mode/)
 menjelaskan apa yang ditampilkan antrean.
 
-Lanjut membaca · **Sebelumnya:** [Ruang Kerja](../workspaces/)
+Lanjut membaca · **Sebelumnya:** [Ruang Kerja](../workspaces/) · **Berikutnya:** [Shift & Rekonsiliasi](../shifts/) — ritme buka/tutup harian.
 
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

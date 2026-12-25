@@ -160,6 +160,8 @@ untuk registri lengkap.
 Buka issue dengan tag `auth-read-tiers` atau tanyakan di Slack
 `#api`.
 
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — satu rute hilang dari halaman ini
 
 `kasirmu_api::read_tiers::READ_KEY_MAP` kini memuat **13** entri, bukan dua belas seperti yang
@@ -190,3 +192,4 @@ CI, dan tetap tidak tercantum dalam prosa. Tidak ada yang rusak; tabelnya kurang
 tidak lagi.
 
 > last audited 08-12-26 by docs-auditor
+-->

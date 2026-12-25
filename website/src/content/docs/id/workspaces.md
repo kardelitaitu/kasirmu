@@ -83,6 +83,9 @@ dasbor penjualan dan analitik berada di dalam ruang kerja Admin, pada layar
 
 Lanjut membaca · **Sebelumnya:** [Transaksi Pertama Anda](../first-sale/) · **Berikutnya:** [Hari Pertama Beroperasi](../first-day/)
 
+<!--
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — tabelnya bertahan, dua detail tidak
 
 Enam jenis yang di-seed tepat: `workspace_types` memuat `restaurant-pos`, `store-pos`, `kds`,
@@ -109,3 +112,4 @@ mendokumentasikan "kitchen printers, table management toggle, and course firing 
 ticket display density" (`:44-45`).
 
 > last audited 08-12-26 by docs-auditor
+-->

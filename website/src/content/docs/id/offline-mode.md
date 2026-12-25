@@ -87,6 +87,8 @@ persis sama — transaksi aman secara lokal dan mengalir begitu Anda
 meningkatkan paket. Lihat [Sinkron Cloud](../cloud-sync/) untuk apa saja yang
 tersinkron dan cara memeriksa statusnya.
 
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — prioritasnya masih tepat, satu kalimat ringkasan terlalu sederhana
 
 Diturunkan ulang di HEAD. Tingkat prioritas yang disebut halaman ini persis enums-nya: `SyncPriority`
@@ -119,3 +121,4 @@ hitungan stok yang berkonflik bertahan; kenyataannya keduanya bergabung. Paragra
 ketiga perilaku itu tanpa menyebut kode.
 
 > last audited 08-12-26 by docs-auditor
+-->

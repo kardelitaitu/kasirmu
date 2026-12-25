@@ -105,6 +105,8 @@ muncul di setiap layar tanpa pengaturan manual.
 > bundle id aplikasi (topology-rev-browser-* multi-location.id.ftl:61-86).
 > Catatan "NOT machine-translated" tetap berlaku: terjemahan prosa belum
 > ditinjau manusia; hanya label yang dijamin asli dari Fluent.
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — tiga detail node/port/batas yang lolos dari stempel
 
 Editor visual, model kabelnya, dan seluruh bagian riwayat penerapan diturunkan ulang dan tetap
@@ -140,4 +142,6 @@ yang diterapkan — Apply sudah menolak gudangnya lebih dulu. Entah Pro seharusn
 atau cabang Pro pada pemeriksaan kapasitas memang tak terjangkau; itu keputusan produk, jadi audit ini
 mencatat perilakunya dan tidak menyentuh kodenya.
 
+<!- -
 > last audited 08-12-26 by docs-auditor
+-->

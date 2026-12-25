@@ -84,6 +84,9 @@ paket gratis. Lihat [Lisensi & Paket](../licensing/).
 
 Lanjut membaca · **Sebelumnya:** [Wizard Pengaturan](../setup-wizard/) · **Berikutnya:** [Transaksi Pertama Anda](../first-sale/)
 
+<!--
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — contoh kunci hanya separuh kelompok dari kunci sungguhan
 
 Alur pemulihan tepat seperti tertulis. Kode **6 digit** dikirim lewat email dan diverifikasi terhadap penyimpanan OTP: `recovery_code` (`apps/license-server/license_recover.go:19-28`). Pembatasan rotasi adalah **satu per tenant per 24 jam** — `window` (`apps/license-server/activate.go:73`). Setiap rotasi selalu mengirim surel pemberitahuan: `sendAPIKeyRotationNotice` (`apps/license-server/activate.go:86`). Permintaan kode dibatasi terpisah 3 per 15 menit oleh `recoverLimiter` (`apps/license-server/license_recover.go:43`). Perilaku offline juga nyata: jendela tenggang lalu turun ke gratis lewat `effective_tier` (`crates/kasirmu-core/src/availability.rs:266`), dengan tenggang per paket dalam satuan hari di `offlineGraceDays` (`apps/license-server/expiry.go:27`). Checkout register-first tetap berlaku: masuk ke situs terjadi sebelum pembayaran.
@@ -105,3 +108,4 @@ pencabutan jarak jauh oleh admin tenant; pemasangan ulang dengan email dan kunci
 yang menampilkan kunci, paket, dan masa berlaku.
 
 > last audited 08-12-26 by docs-auditor
+-->

@@ -16,7 +16,7 @@ bila Anda ingin penjelasan lengkapnya.
 
 ## 1. Pasang (3 menit)
 
-Unduh dan pasang kasir.mu untuk Windows. Paket gratis dimulai saat
+[Unduh kasir.mu untuk Windows](../../download/) lalu pasang. Paket gratis dimulai saat
 peluncuran pertama; Anda bisa menjalankannya offline tanpa akun, atau
 menautkan akun untuk memakai sinkron cloud. **Perangkat keras juga tidak butuh
 akun** — printer, laci uang, dan pemindai berbicara ke kasir lewat USB, serial,
@@ -57,6 +57,9 @@ yang akan diulang staf Anda sepanjang hari. Lihat
 
 Lanjut membaca · **Sebelumnya:** [Selamat Datang](../welcome/) · **Berikutnya:** [Instalasi](../installation/)
 
+<!--
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — satu kependekan yang membuat pedagang mendaftar akun tanpa perlu
 
 Semua jumlah langkah dan kontrol yang disebut halaman ini masih berlaku. Wizard memang satu formulir
@@ -80,3 +83,4 @@ bawaannya menautkan akun (dikoreksi pada 2026-10-11); "offline saja" sebagai pil
 nyata; sakelar ritel/restoran; penunjuk katalog dan transaksi pertama.
 
 > last audited 08-12-26 by docs-auditor
+-->

@@ -71,6 +71,9 @@ saat siap membuka lebih banyak lokasi dan sinkron cloud.
 
 Lanjut membaca · **Sebelumnya:** [Mulai Cepat](../quickstart/) · **Berikutnya:** [Wizard Pengaturan](../setup-wizard/)
 
+<!--
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — satu kontrol yang tidak ada di shell yang dijelaskan halaman ini
 
 Tabel platform TIDAK disentuh, dan alasannya tercatat sejak 2026-10-11: tabel itu menyatakan
@@ -86,9 +89,9 @@ jadi angka itu pernyataan produk yang berdiri sendiri.
 Periksa Pembaruan" mengarahkan pembaca desktop ke tombol yang tidak dirender di shell desktop.
 Kartu itu dipasang dengan penjaga shell `isTabletShell`
 (`ui/src/features/settings/screens/SystemDiagnosticsScreen.tsx:41`), dan perintah di baliknya
-<!-- dead-ref: ok: koordinat di bawah adalah pohon 2026-12-08; shell sudah dipisah (2622605de) dan probe sudah dirombak (97108244b) -->
+ dead-ref: ok: koordinat di bawah adalah pohon 2026-12-08; shell sudah dipisah (2622605de) dan probe sudah dirombak (97108244b) 
 adalah `check_app_update` (`apps/mobile-tauri/src/commands/updater.rs:175`) yang hanya
-<!-- dead-ref: ok: pembacaan 2026-12-08 yang sama; perintah tablet pindah ke app_builder.rs:548 -->
+ dead-ref: ok: pembacaan 2026-12-08 yang sama; perintah tablet pindah ke app_builder.rs:548 
 terdaftar di `apps/mobile-tauri/src/lib.rs:1508` — shell desktop tidak punya perintah itu sama
 sekali. Permukaan
 pembaruan di desktop adalah `useVersionStatus` (`ui/src/hooks/useVersionStatus.ts:4-14`, satu probe
@@ -132,3 +135,4 @@ kartu APK dengan perintah `check_app_update`
 (`apps/mobile-tauri/src/app_builder.rs:548`). Kata "khusus Android" dipertahankan untuk kartu itu.
 
 > last audited 18-12-26 by docs-auditor
+-->

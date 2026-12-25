@@ -113,4 +113,6 @@ See [Payments & QRIS](../payments/) for the payment methods in depth, or
 
 Keep reading · **Previous:** [License Activation](../activation/) · **Next:** [Workspaces](../workspaces/)
 
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

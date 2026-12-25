@@ -87,6 +87,8 @@ queue shows.
 
 ---
 
-Keep reading · **Previous:** [Workspaces](../workspaces/)
+Keep reading · **Previous:** [Workspaces](../workspaces/) · **Next:** [Shifts & Reconciliation](../shifts/) — the daily open/close rhythm.
 
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

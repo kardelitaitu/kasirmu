@@ -99,6 +99,8 @@ Terminal muncul di editor topologi bersama lokasi dan gudang, dan tata letak
 tersinkron ke setiap perangkat saat terhubung kembali. Lihat
 [Lokasi & Topologi](../location/) dan [Ruang Kerja](../workspaces/).
 
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — dua koreksi kecil dan daftar koordinat yang lapuk
 
 **Dikoreksi (kecil, kedua bahasa).** (1) Lubang uji cetak mengarahkan pembaca ke pengaturan struk
@@ -131,3 +133,4 @@ auto-zero saat boot) masih mengikuti perangkat, bukan pengguna; dan binding masi
 ruang kerja saat dihapus.
 
 > last audited 08-12-26 by docs-auditor
+-->

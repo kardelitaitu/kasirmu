@@ -159,4 +159,6 @@ every configuration screen in one place.
 
 Keep reading · **Next:** [Quickstart](../quickstart/) — the 15-minute path to a working counter.
 
+<!--
 > last audited 09-12-26 by docs-auditor
+-->

@@ -85,4 +85,6 @@ category and a couple of products, then a test sale —
 
 Keep reading · **Previous:** [Installation](../installation/) · **Next:** [License Activation](../activation/)
 
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

@@ -164,4 +164,6 @@ layar konfigurasi dalam satu tempat.
 
 Lanjut membaca · **Berikutnya:** [Mulai Cepat](../quickstart/) — jalur 15 menit menuju konter siap pakai.
 
+<!--
 > last audited 09-12-26 by docs-auditor
+-->

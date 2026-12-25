@@ -84,6 +84,7 @@ kerja yang diizinkan. Halaman akun di situs web menampilkan hal yang sama
 dari browser Anda, lengkap dengan manajemen perangkat. Lihat
 [Aktivasi Lisensi](../activation/).
 
+<!--
 **Diverifikasi ulang 2026-12-08 — matriksnya masih tepat, koordinat pada stempel di atas tidak.** Setiap
 baris tabel dan kedua rentang masa tenggang diturunkan ulang terhadap
 `crates/kasirmu-core/src/subscription/tier.rs` pada 2026-12-08 dan semua nilainya masih berlaku:
@@ -112,3 +113,4 @@ tetap mengatur entitlement). Pembacaan 2026-12-08 di atas dipertahankan
 sebagai catatan historis gerbang lama.
 
 > last audited 08-12-26 by docs-auditor
+-->

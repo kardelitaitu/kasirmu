@@ -52,6 +52,8 @@ businesses.
 Sync is the connected half of the story; what keeps selling while the
 connection is down is covered in [Offline-First Mode](../offline-mode/).
 
+
+<!--
 ### Re-verified 2026-12-08 — an entitlement the page never mentioned
 
 The push/pull model, the three status fields (queue depth, last successful sync, pending items) and
@@ -74,3 +76,4 @@ A merchant on Free reading the old page would expect sync and conclude the produ
 The page now states the entitlement and names the two surfaces that enforce it.
 
 > last audited 08-12-26 by docs-auditor
+-->

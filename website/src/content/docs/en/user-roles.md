@@ -139,6 +139,8 @@ The four gaps in the plan have been closed:
 > this page names verified: customers/sales-history/dashboard requiredRole
 > manager, analytics requiredRole manager + analytics:view, Roles screen
 > requiredPermission staff:manage_roles (rbac.rs:440).
+
+<!--
 ### Re-verified 2026-12-08 — the matrix is exact, one sentence was not
 
 The twenty-row permission matrix above was re-derived row by row from `ROLE_PRESETS` in
@@ -172,3 +174,4 @@ and `trash`, all `fullscreen: true`, `screenGroup: 'staff-management'`, gated `s
 `isAdmin || role === 'manager' || role === 'role-manager'` (`ui/src/registries/page-registry/index.ts:212`).
 
 > last audited 08-12-26 by docs-auditor
+-->
