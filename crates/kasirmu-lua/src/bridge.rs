@@ -121,28 +121,75 @@ impl LuaEventBridge {
         Ok(())
     }
 
+    /// Snapshot the callbacks registered for `event`, resolved to Lua
+    /// functions, in registration order.
+    ///
+    /// Callers that hold the bridge behind a lock MUST snapshot under the
+    /// lock and dispatch via [`fire_snapshot`](LuaEventBridge::fire_snapshot)
+    /// after dropping it: a callback may itself call `oz.on`/`oz.off`,
+    /// which takes the same lock, so holding it across dispatch deadlocks.
+    /// Retrieval failures are kept as `Err` entries so dispatch preserves
+    /// the partial-failure / all-fail accounting of [`fire`](LuaEventBridge::fire).
+    ///
+    /// Snapshot semantics: dispatch runs exactly this list. A callback
+    /// removed mid-dispatch still fires for the current event (the cloned
+    /// `Function` keeps it alive); one registered mid-dispatch applies
+    /// from the next event.
+    pub fn snapshot_callbacks<'a>(
+        &self,
+        lua: &'a Lua,
+        event: &str,
+    ) -> Vec<Result<Function<'a>, String>> {
+        let Some(entries) = self.callbacks.get(event) else {
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .map(|entry| {
+                lua.registry_value(&entry.key)
+                    .map_err(|e| format!("failed to retrieve callback for '{event}': {e}"))
+            })
+            .collect()
+    }
+
     /// Fire an event: call all registered Lua callbacks with the given args.
     ///
     /// Returns `Ok(())` even if individual callbacks error — errors are
     /// collected and returned as a single joined error string only if ALL
     /// callbacks fail. If at least one succeeds, the result is `Ok(())` and
     /// any partial failures are logged as warnings for observability.
+    ///
+    /// Dispatch uses a snapshot (see
+    /// [`snapshot_callbacks`](LuaEventBridge::snapshot_callbacks)): removals
+    /// mid-dispatch still fire this event, registrations apply next event.
+    /// Callers holding the bridge behind a lock must snapshot under the
+    /// lock and call [`fire_snapshot`](LuaEventBridge::fire_snapshot)
+    /// unlocked instead of calling this with the lock held.
     pub fn fire(&self, lua: &Lua, event: &str, args: Value) -> Result<(), crate::LuaError> {
-        let Some(entries) = self.callbacks.get(event) else {
-            return Ok(());
-        };
-        if entries.is_empty() {
+        Self::fire_snapshot(event, self.snapshot_callbacks(lua, event), args)
+    }
+
+    /// Dispatch a callback snapshot taken by
+    /// [`snapshot_callbacks`](LuaEventBridge::snapshot_callbacks), with the
+    /// same partial-failure / all-fail contract as
+    /// [`fire`](LuaEventBridge::fire).
+    pub fn fire_snapshot(
+        event: &str,
+        callbacks: Vec<Result<Function<'_>, String>>,
+        args: Value,
+    ) -> Result<(), crate::LuaError> {
+        if callbacks.is_empty() {
             return Ok(());
         }
 
         let mut errors: Vec<String> = Vec::new();
         let mut success_count = 0usize;
 
-        for entry in entries {
-            let callback: Function = match lua.registry_value(&entry.key) {
+        for callback in callbacks {
+            let callback: Function = match callback {
                 Ok(f) => f,
                 Err(e) => {
-                    errors.push(format!("failed to retrieve callback for '{event}': {e}"));
+                    errors.push(e);
                     continue;
                 }
             };

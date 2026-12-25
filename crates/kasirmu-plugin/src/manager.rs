@@ -818,11 +818,17 @@ impl PluginManager {
     /// This calls the `LuaEventBridge` to dispatch the event to all
     /// registered Lua function callbacks.
     pub fn fire_bridge_event(&self, event: &str, args: mlua::Value) -> Result<(), LuaError> {
-        if let Ok(guard) = self.bridge.lock() {
-            guard.fire(self.runtime.inner(), event, args)
-        } else {
-            Err(LuaError::Script("bridge lock poisoned".into()))
-        }
+        // Snapshot the callbacks and drop the bridge lock BEFORE calling
+        // Lua: a callback may itself call oz.on/oz.off, which takes the
+        // same lock, so holding it across dispatch deadlocks the till
+        // (same class as fire_event). Snapshot semantics: a callback
+        // removed mid-dispatch still fires this event; one registered
+        // mid-dispatch applies from the next event.
+        let callbacks = match self.bridge.lock() {
+            Ok(guard) => guard.snapshot_callbacks(self.runtime.inner(), event),
+            Err(_) => return Err(LuaError::Script("bridge lock poisoned".into())),
+        };
+        LuaEventBridge::fire_snapshot(event, callbacks, args)
     }
 
     /// Fire an event to all registered hook functions, resolved in the

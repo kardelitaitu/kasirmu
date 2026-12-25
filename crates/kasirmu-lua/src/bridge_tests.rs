@@ -512,3 +512,27 @@ fn empty_owner_removal_never_clears_system_callbacks() {
     bridge.fire(&lua, "evt", Value::Nil).unwrap();
     assert_eq!(fire_count(&lua), 1);
 }
+
+#[test]
+fn snapshot_dispatch_ignores_mid_dispatch_register_and_remove() {
+    // Snapshot semantics backing the unlocked dispatch in the plugin
+    // manager: the snapshot is the dispatch list, so removing a callback
+    // after snapshotting does not stop it firing this event, and a
+    // callback registered after snapshotting applies next event.
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    let first = counting_callback(&lua);
+    bridge.register(&lua, "evt".into(), first).unwrap();
+
+    let snapshot = bridge.snapshot_callbacks(&lua, "evt");
+    bridge.off("evt");
+    let second = counting_callback(&lua);
+    bridge.register(&lua, "evt".into(), second).unwrap();
+
+    LuaEventBridge::fire_snapshot("evt", snapshot, Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 1, "only the snapshotted callback fires");
+
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 2, "new registration fires next event");
+}

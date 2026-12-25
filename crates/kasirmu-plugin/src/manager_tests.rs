@@ -1490,3 +1490,49 @@ oz.register_hook("first.event", "first")
     let percents: Vec<i64> = queued.iter().map(|d| d.percent).collect();
     assert_eq!(percents, vec![2, 3]);
 }
+
+#[test]
+fn bridge_callback_may_on_and_off_while_firing() {
+    // Re-entrancy: fire_bridge_event must not hold the bridge lock while
+    // calling Lua, or a callback that calls oz.on/oz.off deadlocks the
+    // till (same class as fire_event / oz.register_hook).
+    // Snapshot semantics: dispatch runs the callbacks registered when the
+    // event started — a callback removed mid-dispatch still fires this
+    // event, and one registered mid-dispatch fires from the next event.
+    let lua = r#"
+oz.on("ping", function(args)
+    oz.off("ping")
+    oz.on("ping", function(a) oz.apply_discount("cart", 7) end)
+    oz.apply_discount("cart", 2)
+end)
+oz.on("ping", function(args) oz.apply_discount("cart", 3) end)
+"#;
+    let (_dir, root) = create_plugin_dir("reentrant-bridge", lua, &["cart:read", "cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let first = mgr.fire_bridge_event("ping", mlua::Value::Nil);
+        let first_queued = mgr.drain_pending_discounts();
+        let second = mgr.fire_bridge_event("ping", mlua::Value::Nil);
+        let second_queued = mgr.drain_pending_discounts();
+        let _ = tx.send((first, first_queued, second, second_queued));
+    });
+    let (first, first_queued, second, second_queued) = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("fire_bridge_event deadlocked on a callback calling oz.on/oz.off");
+    first.unwrap();
+    second.unwrap();
+    let first_percents: Vec<i64> = first_queued.iter().map(|d| d.percent).collect();
+    assert_eq!(
+        first_percents,
+        vec![2, 3],
+        "snapshot: removed callback still fires, new one does not yet"
+    );
+    let second_percents: Vec<i64> = second_queued.iter().map(|d| d.percent).collect();
+    assert_eq!(
+        second_percents,
+        vec![7],
+        "mid-dispatch registration applies from the next event"
+    );
+}
