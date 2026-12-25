@@ -82,42 +82,129 @@ pub(super) fn refuse_empty_payment_identity(payload: &PaymentPayload) -> Result<
     Ok(())
 }
 
-/// Refuse a `created_at` no legitimate producer emits.
-///
-/// Producer evidence (2026-12-25): originators mint RFC3339 —
-/// `Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)` in core,
-/// SQLite `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` column defaults, JS
-/// `Date.toISOString()` — and the payload carries that string verbatim
-/// into ledger/payment/refund rows ordered by `(created_at, id)`.
-/// Garbage inserted verbatim is an unorderable row receipted as applied.
-/// Conservative by design, because refusing a real producer format
-/// would quarantine real sync: RFC3339 with any offset/fractional
-/// precision parses, and the legacy SQLite space-separated naive form
-/// (`YYYY-MM-DD HH:MM:SS[.fff]`) is accepted; anything else is drift
-/// and refuses permanently, naming the field.
-pub(super) fn refuse_unparseable_created_at(created_at: &str) -> Result<(), CoreError> {
+/// Env var overriding the future clock-skew tolerance, in whole
+/// hours. Follows the sync lane's existing tunable convention
+/// (`OZ_IMG_PUSH_JITTER_MIN`/`MAX` in `image_push.rs`): read at the
+/// gate, parse-or-default, no settings row a remote item could
+/// itself rewrite to widen its own tolerance.
+pub(super) const MAX_FUTURE_SKEW_ENV: &str = "OZ_SYNC_MAX_FUTURE_SKEW_HOURS";
+
+/// Owner-approved default tolerance (2026-12-25): a producer clock
+/// may run up to 24h ahead of this terminal before its stamps
+/// quarantine.
+const DEFAULT_MAX_FUTURE_SKEW_HOURS: i64 = 24;
+
+/// Parse the configured tolerance. Absent, unparseable or negative
+/// values fall back to the default — a misconfiguration must
+/// neither quarantine every legitimate item nor silently disable
+/// the bound. An explicit `0` is honoured (strict: no future
+/// stamp applies).
+pub(super) fn parse_max_future_skew_hours(raw: Option<&str>) -> i64 {
+    raw.and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|hours| *hours >= 0)
+        .unwrap_or(DEFAULT_MAX_FUTURE_SKEW_HOURS)
+}
+
+fn max_future_skew_hours() -> i64 {
+    parse_max_future_skew_hours(std::env::var(MAX_FUTURE_SKEW_ENV).ok().as_deref())
+}
+
+/// Parse a producer `created_at` to an instant: RFC3339 with any
+/// offset/fractional precision, or the legacy SQLite
+/// space-separated naive form read as UTC. `None` is a shape no
+/// legitimate producer emits.
+fn parse_created_at(created_at: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     let trimmed = created_at.trim();
-    let rfc3339 = chrono::DateTime::parse_from_rfc3339(trimmed).is_ok();
-    let sqlite_naive = ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"]
-        .iter()
-        .any(|fmt| chrono::NaiveDateTime::parse_from_str(trimmed, fmt).is_ok());
-    if rfc3339 || sqlite_naive {
-        return Ok(());
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(parsed.with_timezone(&chrono::Utc));
     }
-    Err(CoreError::Validation {
-        field: "created_at",
-        message: format!("created_at is not a producer timestamp: {created_at:?}"),
-    })
+    ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"]
+        .iter()
+        .find_map(|fmt| chrono::NaiveDateTime::parse_from_str(trimmed, fmt).ok())
+        .map(|parsed| parsed.and_utc())
+}
+
+/// Refuse a `created_at` beyond the future clock-skew tolerance.
+///
+/// Producer evidence (2026-12-25): originators mint `now()` —
+/// `Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)` in
+/// core, SQLite `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` column
+/// defaults, JS `Date.toISOString()`. A stamp further ahead than
+/// the tolerance is a broken or hostile clock: applied verbatim
+/// it wins every `(created_at, id)` ordering and LWW comparison
+/// forever (a year-9999 settings stamp could never be overwritten
+/// by a legitimate write). Refusing permanently (Validation
+/// naming `created_at`) quarantines the item in the dead-letter
+/// queue on first failure — operator-visible, payload retained,
+/// recoverable by requeue once the producer clock is fixed or
+/// [`MAX_FUTURE_SKEW_ENV`] is raised. Past skew is deliberately
+/// unbounded: an old stamp loses LWW on its own and harms nothing.
+/// An unparseable stamp is not this gate's refusal (it cannot be
+/// proven future); [`refuse_implausible_created_at`] owns that
+/// where the payload carries the stamp, and the settings stamp
+/// normaliser refuses it on its own path.
+pub(super) fn refuse_far_future_created_at_at(
+    created_at: &str,
+    now: chrono::DateTime<chrono::Utc>,
+    tolerance_hours: i64,
+) -> Result<(), CoreError> {
+    let Some(parsed) = parse_created_at(created_at) else {
+        return Ok(());
+    };
+    let tolerance_hours = tolerance_hours.max(0);
+    // An unrepresentable bound (absurd configured tolerance) is
+    // effectively no bound, which is what the operator asked for.
+    let Some(bound) = chrono::Duration::try_hours(tolerance_hours)
+        .and_then(|tolerance| now.checked_add_signed(tolerance))
+    else {
+        return Ok(());
+    };
+    if parsed > bound {
+        return Err(CoreError::Validation {
+            field: "created_at",
+            message: format!(
+                "created_at {created_at:?} is more than {tolerance_hours}h in the                  future (clock-skew tolerance, {MAX_FUTURE_SKEW_ENV}); quarantining                  for operator requeue after the producer clock or tolerance is fixed"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// [`refuse_far_future_created_at_at`] against this terminal's
+/// clock and the configured tolerance.
+pub(super) fn refuse_far_future_created_at(created_at: &str) -> Result<(), CoreError> {
+    refuse_far_future_created_at_at(created_at, chrono::Utc::now(), max_future_skew_hours())
+}
+
+/// Refuse a `created_at` no legitimate producer emits, or one
+/// beyond the future clock-skew tolerance.
+///
+/// The payload carries the originator's stamp verbatim into
+/// ledger/payment/refund rows ordered by `(created_at, id)`.
+/// Garbage inserted verbatim is an unorderable row receipted as
+/// applied; a far-future stamp is an orderable row that wins
+/// forever. Both refuse permanently, naming the field.
+/// Conservative on shape, because refusing a real producer format
+/// would quarantine real sync: every shape [`parse_created_at`]
+/// accepts passes the shape gate.
+pub(super) fn refuse_implausible_created_at(created_at: &str) -> Result<(), CoreError> {
+    if parse_created_at(created_at).is_none() {
+        return Err(CoreError::Validation {
+            field: "created_at",
+            message: format!("created_at is not a producer timestamp: {created_at:?}"),
+        });
+    }
+    refuse_far_future_created_at(created_at)
 }
 
 /// Timestamp gate for `refund_sale`: header and every line, checked
 /// before any stock credit moves.
-pub(super) fn refuse_unparseable_refund_created_at(
+pub(super) fn refuse_implausible_refund_created_at(
     payload: &RefundPayload,
 ) -> Result<(), CoreError> {
-    refuse_unparseable_created_at(&payload.created_at)?;
+    refuse_implausible_created_at(&payload.created_at)?;
     for line in &payload.lines {
-        refuse_unparseable_created_at(&line.created_at)?;
+        refuse_implausible_created_at(&line.created_at)?;
     }
     Ok(())
 }

@@ -42,9 +42,9 @@ pub(super) use super::appliers_stock::{
 pub(super) use super::appliers_validation::{
     refuse_empty_complete_sale_identity, refuse_empty_payment_identity,
     refuse_empty_refund_identity, refuse_empty_sale_id, refuse_empty_settings_key,
-    refuse_mismatched_complete_sale_currency, refuse_unparseable_created_at,
-    refuse_unparseable_payment_currency, refuse_unparseable_refund_created_at, remote_sync_admits,
-    validated_settings_value,
+    refuse_far_future_created_at, refuse_implausible_created_at,
+    refuse_implausible_refund_created_at, refuse_mismatched_complete_sale_currency,
+    refuse_unparseable_payment_currency, remote_sync_admits, validated_settings_value,
 };
 
 /// Outcome of applying a remote item atomically (SYNC-10).
