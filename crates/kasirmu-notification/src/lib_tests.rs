@@ -92,3 +92,78 @@ fn notification_status_serialization() {
     assert_eq!(json["message_id"], "wamid.abc123");
     assert_eq!(json["accepted"], true);
 }
+
+#[test]
+fn currency_unparseable_code_falls_back_to_usd_exponent() {
+    // An unparseable code (wrong length, or a non-letter in an alpha-3
+    // slot) falls back to USD's exponent 2 for BOTH renderings: the
+    // fallback text divides by 100 and amount_1000 multiplies by 10.
+    // An IDR-exponent fallback would render "50000 <code>" /
+    // 50_000_000 and a KWD-exponent one "50.000 <code>" / 50_000, so
+    // these values discriminate the fallback. The original code is
+    // retained verbatim — construction must not silently relabel the
+    // amount as USD (the send path refuses non-ISO codes outright).
+    // Note: foundation's exponent table only yields 0/2/3, so the
+    // exponent-1 factor arm in `currency` is defensive and cannot be
+    // reached through any constructible `Currency`.
+    for code in ["US", "U1D", "USDD"] {
+        let p = TemplateParameter::currency(code, 50_000);
+        assert_eq!(p.text.as_deref(), Some(format!("500.00 {code}").as_str()));
+        assert_eq!(p.amount_1000, Some(500_000), "code {code}");
+        assert_eq!(p.currency_code.as_deref(), Some(code));
+    }
+}
+
+#[test]
+fn notification_error_display_prefixes_are_exact() {
+    // Exact strings, not `contains`: handlers log these and operators
+    // grep them, so a reworded/dropped prefix is a behavior change.
+    assert_eq!(
+        NotificationError::Api("invalid token".into()).to_string(),
+        "whatsapp API error: invalid token"
+    );
+    assert_eq!(
+        NotificationError::InvalidPhoneNumber("too few digits".into()).to_string(),
+        "invalid phone number: too few digits"
+    );
+    assert_eq!(
+        NotificationError::TemplateNotFound("order_confirmed".into()).to_string(),
+        "template not found: order_confirmed"
+    );
+    assert_eq!(
+        NotificationError::InvalidRequest("text body must not be empty".into()).to_string(),
+        "invalid request: text body must not be empty"
+    );
+}
+
+#[test]
+fn notification_error_network_display_wraps_the_reqwest_error() {
+    // A header value with a newline fails request building locally —
+    // a deterministic reqwest::Error with no network involved. The
+    // `#[from]` conversion must land in `Network` and Display must
+    // keep the "network error: " prefix ahead of reqwest's message.
+    let req_err = reqwest::Client::new()
+        .get("https://example.invalid/")
+        .header("x-test", "bad\nvalue")
+        .build()
+        .unwrap_err();
+    let inner = req_err.to_string();
+    let err = NotificationError::from(req_err);
+    assert!(matches!(err, NotificationError::Network(_)), "{err:?}");
+    assert_eq!(err.to_string(), format!("network error: {inner}"));
+}
+
+#[test]
+fn webhook_non_hex_64_char_signature_is_invalid_not_an_error() {
+    // Right length, wrong alphabet: hex decoding fails and the
+    // signature is simply not valid — Ok(false), never a Config or
+    // other server error a webhook handler would 500 on. The mixed
+    // case pins that one bad digit anywhere fails the whole decode.
+    for sig in ["z".repeat(64), format!("{}z", "a".repeat(63))] {
+        assert_eq!(
+            verify_webhook_hmac(Some("test-secret"), b"payload", &format!("sha256={sig}")).unwrap(),
+            false,
+            "signature {sig}"
+        );
+    }
+}
