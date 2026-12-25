@@ -983,6 +983,9 @@ async fn licence_ride_along_crl_bad_signature_refuses_and_restamps_nothing() {
 #[derive(Default)]
 struct AuthMockState {
     token_hits: std::sync::atomic::AtomicUsize,
+    token_bodies: std::sync::Mutex<Vec<serde_json::Value>>,
+    token_admin_keys: std::sync::Mutex<Vec<Option<String>>>,
+    token_reject: std::sync::atomic::AtomicBool,
     push_auth: std::sync::Mutex<Vec<Option<String>>>,
     snapshot_auth: std::sync::Mutex<Vec<Option<String>>>,
 }
@@ -998,14 +1001,32 @@ async fn spawn_auth_mock_server() -> (String, Arc<AuthMockState>) {
     let port = listener.local_addr().unwrap().port();
     let state = Arc::new(AuthMockState::default());
 
-    async fn handle_tokens(State(state): State<Arc<AuthMockState>>) -> impl IntoResponse {
+    async fn handle_tokens(
+        State(state): State<Arc<AuthMockState>>,
+        headers: HeaderMap,
+        Json(body): Json<serde_json::Value>,
+    ) -> impl IntoResponse {
         state
             .token_hits
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        (
-            StatusCode::OK,
-            Json(serde_json::json!({ "token": { "token": "fresh-test-key" } })),
-        )
+        state.token_bodies.lock().unwrap().push(body);
+        state.token_admin_keys.lock().unwrap().push(
+            headers
+                .get("x-admin-key")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        );
+        if state.token_reject.load(std::sync::atomic::Ordering::SeqCst) {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "invalid_client" })),
+            )
+        } else {
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "token": { "token": "fresh-test-key" } })),
+            )
+        }
     }
     async fn handle_push(
         State(state): State<Arc<AuthMockState>>,
@@ -1233,6 +1254,177 @@ async fn http_harness_pull_auth_expired_refreshes_key_for_next_cycle() {
     drop(s);
     let conn = db.lock().await;
     assert_eq!(Store::new(&conn).get_stock("prod-coffee").unwrap(), 60);
+}
+
+// ── Terminal client-credentials refresh (ADR P3) ───────────────
+//
+// The auth tests above seed no terminal identity, so their refresh
+// takes the admin-key / open-mint fallback. A paired terminal must
+// refresh with its OWN client credentials instead: the token
+// request carries client_id + client_secret and no admin key, so
+// revoking the terminal actually revokes its ability to mint. If
+// that mint is refused, the tick must surface the refresh failure
+// and keep the item queued on the stale key — never retry the push
+// unauthenticated, never report a clean cycle. Test credentials
+// only; the mock records the request body to pin the grant shape.
+
+fn terminal_auth_harness_db(server_url: &str) -> DbConnection {
+    let db = auth_harness_db(server_url);
+    let conn = db.try_lock().expect("seed lock");
+    Settings::set_sync_terminal_id(&conn, "terminal-test-1").unwrap();
+    Settings::set_sync_terminal_secret(&conn, "terminal-test-secret").unwrap();
+    drop(conn);
+    db
+}
+
+#[tokio::test]
+async fn http_harness_push_auth_expired_refreshes_with_terminal_credentials() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    let db = terminal_auth_harness_db(&server_url);
+    enqueue_local(&db, "local-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Err(crate::SyncError::AuthExpired)],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly one refresh mint for the expired push"
+    );
+    assert_eq!(
+        mock.token_bodies.lock().unwrap().as_slice(),
+        [serde_json::json!({
+            "label": "pos-terminal",
+            "client_id": "terminal-test-1",
+            "client_secret": "terminal-test-secret",
+        })],
+        "a paired terminal mints with its client credentials, not the open fallback"
+    );
+    assert_eq!(
+        mock.token_admin_keys.lock().unwrap().as_slice(),
+        [None],
+        "the client-credentials grant sends no admin key"
+    );
+    assert_eq!(
+        mock.push_auth.lock().unwrap().as_slice(),
+        [Some("Bearer fresh-test-key".to_string())],
+        "the retry push carries the freshly minted key"
+    );
+    assert_eq!(
+        script.pull_calls(),
+        vec![(None, None)],
+        "the pull phase still runs and does not move the anchor"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 1);
+    assert_eq!(s.pending_count, 0);
+    assert!(
+        s.last_error.is_none(),
+        "refresh+retry is a clean cycle: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("fresh-test-key"),
+        "the refreshed key is persisted for the next cycle"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("terminal-test-1"),
+        "refresh does not disturb the terminal identity"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_status, "synced");
+}
+
+#[tokio::test]
+async fn http_harness_terminal_credential_refresh_failure_keeps_item_queued() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    mock.token_reject
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let db = terminal_auth_harness_db(&server_url);
+    enqueue_local(&db, "local-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Err(crate::SyncError::AuthExpired)],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the refused mint is attempted exactly once, never looped"
+    );
+    assert_eq!(
+        mock.token_bodies.lock().unwrap().as_slice(),
+        [serde_json::json!({
+            "label": "pos-terminal",
+            "client_id": "terminal-test-1",
+            "client_secret": "terminal-test-secret",
+        })],
+        "the refused mint still used the terminal credentials"
+    );
+    assert!(
+        mock.push_auth.lock().unwrap().is_empty(),
+        "no retry push may be attempted without a fresh key"
+    );
+    assert_eq!(
+        script.pull_calls(),
+        vec![(None, None)],
+        "the pull phase still runs after the push refresh fails"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(
+        s.pending_count, 1,
+        "the item stays queued for the next cycle"
+    );
+    assert!(
+        s.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("token refresh failed")),
+        "the refresh failure surfaces in daemon status: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("stale-test-key"),
+        "a refused mint leaves the stored key untouched"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_status, "pending");
 }
 
 // ── Anchor-expiry snapshot recovery (HTTP lane) ────────────────
