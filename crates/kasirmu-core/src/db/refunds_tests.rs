@@ -3552,3 +3552,126 @@ fn create_refund_rejects_overflowing_aggregated_line_qty() {
         .unwrap();
     assert_eq!(rows, 0);
 }
+
+// ── VALUATION-COMPOSITION-01: partial credits must telescope to full ──
+// A partial refund walks deductions in REVERSE. The walk must CONTINUE
+// where prior partials stopped (offset by already-credited units), not
+// restart at the most-recent deduction every time: restarting credits
+// the last location beyond what it ever deducted and starves the first,
+// so a sequence of partials summing to the full qty does NOT reproduce
+// the full-refund per-location credit. Total units were right; the
+// per-location composition (what stock valuation/availability reads)
+// drifted.
+
+#[test]
+fn partial_refunds_telescope_to_the_full_split_location_credit() {
+    let conn = fresh();
+    seed_split_location_sale(&conn); // loc-store 2, loc-wh-a 3, qty 5
+    let s = store(&conn);
+    for (qty, total) in [(2, 1000), (2, 1000), (1, 500)] {
+        let refund = Refund::new(
+            "split-sale-1",
+            price(total),
+            "partial",
+            "",
+            "user-1",
+            vec![RefundLine::new(
+                "split-sl-1",
+                "CHO-001",
+                qty,
+                price(500),
+                price(total),
+            )],
+        );
+        s.create_refund(&refund).unwrap();
+        if qty == 2 && total == 1000 && get_stock_at(&conn, "CHO-001", "loc-wh-a") == 2 {
+            // after first partial: reverse walk credits warehouse only
+            assert_eq!(get_stock_at(&conn, "CHO-001", "loc-store"), 0);
+        }
+    }
+    assert_eq!(
+        get_stock_at(&conn, "CHO-001", "loc-wh-a"),
+        3,
+        "partials 2+2+1 must credit warehouse exactly its deducted 3"
+    );
+    assert_eq!(
+        get_stock_at(&conn, "CHO-001", "loc-store"),
+        2,
+        "partials 2+2+1 must credit store exactly its deducted 2"
+    );
+}
+
+#[test]
+fn one_refund_with_two_lines_for_one_sale_line_telescopes() {
+    let conn = fresh();
+    seed_split_location_sale(&conn);
+    let s = store(&conn);
+    // Same sale line claimed twice in ONE refund (2+2): the quantity
+    // bound aggregates, so the credit walk must aggregate too.
+    let refund = Refund::new(
+        "split-sale-1",
+        price(2000),
+        "split claim",
+        "",
+        "user-1",
+        vec![
+            RefundLine::new("split-sl-1", "CHO-001", 2, price(500), price(1000)),
+            RefundLine::new("split-sl-1", "CHO-001", 2, price(500), price(1000)),
+        ],
+    );
+    s.create_refund(&refund).unwrap();
+    assert_eq!(get_stock_at(&conn, "CHO-001", "loc-wh-a"), 3);
+    assert_eq!(get_stock_at(&conn, "CHO-001", "loc-store"), 1);
+}
+
+#[test]
+fn partial_recipe_refunds_telescope_ingredient_credit_per_location() {
+    let conn = fresh();
+    // Dish qty 5, qty_per_unit 2, ingredient deducted loc-store 6 +
+    // loc-wh-a 4 (=10). Partials 2+2+1 dishes credit 4+4+2 ingredient
+    // units and must land wh-a 4 / store 6, not wh-a 10 / store 0.
+    conn.execute_batch(
+        "INSERT INTO inventory_locations (id, name, type) VALUES
+            ('loc-store', 'Store Inventory', 'store'),
+            ('loc-wh-a', 'Warehouse A', 'warehouse');
+         INSERT INTO products (id, sku, name, price_minor, currency, product_type, created_at, updated_at) VALUES
+            ('p-dish', 'DISH-VAL', 'Dish', 1000, 'USD', 'restaurant', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p-ing', 'ING-VAL', 'Ingredient', 100, 'USD', 'retail', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at,
+                            deduction_locations) VALUES
+            ('dish-sale-1', 5000, 'USD', 1, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+             '{\"version\":1,\"lines\":[{\"sale_line_id\":\"dish-sl-1\",\"sku\":\"DISH-VAL\",\"tracks_inventory\":false,\"deductions\":[{\"location_id\":\"loc-store\",\"qty\":5}],\"ingredients\":[{\"sku\":\"ING-VAL\",\"qty_per_unit\":2,\"deductions\":[{\"location_id\":\"loc-store\",\"qty\":6},{\"location_id\":\"loc-wh-a\",\"qty\":4}]}]}]}');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES
+            ('dish-sl-1', 'dish-sale-1', 'DISH-VAL', 5, 1000, 5000, 'USD', 1);",
+    )
+    .unwrap();
+    let s = store(&conn);
+    for (qty, total) in [(2, 2000), (2, 2000), (1, 1000)] {
+        let refund = Refund::new(
+            "dish-sale-1",
+            price(total),
+            "partial",
+            "",
+            "user-1",
+            vec![RefundLine::new(
+                "dish-sl-1",
+                "DISH-VAL",
+                qty,
+                price(1000),
+                price(total),
+            )],
+        );
+        s.create_refund(&refund).unwrap();
+    }
+    assert_eq!(
+        get_stock_at(&conn, "ING-VAL", "loc-wh-a"),
+        4,
+        "ingredient partials must credit warehouse exactly its deducted 4"
+    );
+    assert_eq!(
+        get_stock_at(&conn, "ING-VAL", "loc-store"),
+        6,
+        "ingredient partials must credit store exactly its deducted 6"
+    );
+    assert_eq!(get_stock_at(&conn, "DISH-VAL", "loc-store"), 0);
+}

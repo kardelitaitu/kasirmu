@@ -10,6 +10,15 @@
 //! PARTIAL - a full refund walks deductions oldest-first, a partial refund walks
 //! them in REVERSE (most recent first), crediting `min(entry.qty, remaining)`
 //! until satisfied. Crediting the wrong end silently corrupts stock attribution.
+//!
+//! Composition (VALUATION-COMPOSITION-01): a sequence of partial refunds
+//! must TELESCOPE to the full credit per location. Each partial therefore
+//! continues the reverse walk at the offset of units already credited
+//! (prior refunds plus earlier lines of this refund for the same sale
+//! line), instead of restarting at the most-recent deduction - restarting
+//! credited the last location beyond what it deducted and starved the
+//! first, while the total unit count stayed deceptively exact. The
+//! forward full-refund walk applies only when nothing was credited yet.
 
 use crate::audit::AuditEntry;
 use crate::db::Store;
@@ -44,6 +53,11 @@ impl Store<'_> {
             message: "expected an array".into(),
         })?;
 
+        // Units credited by earlier lines of THIS refund, per sale line:
+        // the bound aggregates duplicate lines, so the credit walk must
+        // too, or two lines for one sale line each restart the walk.
+        let mut credited_this_call: std::collections::HashMap<&str, i64> =
+            std::collections::HashMap::new();
         for refund_line in &refund.lines {
             // Find the matching line in deduction_locations by sale_line_id.
             let dl_line = lines_array
@@ -87,6 +101,12 @@ impl Store<'_> {
                     message: "deduction entry records no integer qty, so the ".to_string()
                         + "deductible bound cannot be computed",
                 })?;
+                if qty < 0 {
+                    return Err(CoreError::Validation {
+                        field: "deduction_locations.qty",
+                        message: "deduction entry records a negative qty".to_string(),
+                    });
+                }
                 total_deducted =
                     total_deducted
                         .checked_add(qty)
@@ -111,7 +131,17 @@ impl Store<'_> {
                 &refund.sale_id,
                 &refund_line.sale_line_id,
                 &refund.id,
-            )?;
+            )?
+            .checked_add(
+                credited_this_call
+                    .get(refund_line.sale_line_id.as_str())
+                    .copied()
+                    .unwrap_or(0),
+            )
+            .ok_or_else(|| CoreError::Validation {
+                field: "refund_line.qty",
+                message: "refund quantity overflow".into(),
+            })?;
             // checked_add, not +: a quantity near i64::MAX must be rejected,
             // not wrapped. A wrapping add underflows to a negative number in
             // release, the comparison passes, and stock is credited for a
@@ -173,6 +203,12 @@ impl Store<'_> {
                             ),
                         })?;
                     let qty_per_unit = ing["qty_per_unit"].as_i64().unwrap_or(1);
+                    if qty_per_unit <= 0 {
+                        return Err(CoreError::Validation {
+                            field: "deduction_locations.ingredients.qty_per_unit",
+                            message: "ingredient qty_per_unit must be positive".into(),
+                        });
+                    }
                     if let Some(ing_deductions) = ing["deductions"].as_array() {
                         let ing_credit_qty =
                             refund_qty.checked_mul(qty_per_unit).ok_or_else(|| {
@@ -182,7 +218,7 @@ impl Store<'_> {
                                 }
                             })?;
 
-                        if refund_qty >= total_deducted {
+                        if already_credited == 0 && refund_qty >= total_deducted {
                             // Full refund: restore all ingredient deductions forward
                             for d in ing_deductions {
                                 let loc_id = d["location_id"].as_str().ok_or_else(|| {
@@ -196,6 +232,12 @@ impl Store<'_> {
                                         field: "qty",
                                         message: "missing qty in deductions".into(),
                                     })?;
+                                if qty < 0 {
+                                    return Err(CoreError::Validation {
+                                        field: "qty",
+                                        message: "negative qty in deductions".into(),
+                                    });
+                                }
                                 self.adjust_stock_at_location_with_reason(
                                     tx,
                                     ing_sku,
@@ -208,8 +250,20 @@ impl Store<'_> {
                                 )?;
                             }
                         } else {
-                            // Partial refund: iterate reverse
+                            // Partial refund: iterate reverse, continuing
+                            // past the ingredient units prior partials
+                            // already credited (offset in ingredient
+                            // units), so partials telescope to the full
+                            // per-location credit. When actual deductions
+                            // fell short of required (kitchen shortfall),
+                            // the walk simply exhausts the entries.
                             let mut ing_remaining = ing_credit_qty;
+                            let mut ing_skip = already_credited
+                                .checked_mul(qty_per_unit)
+                                .ok_or_else(|| CoreError::Validation {
+                                    field: "qty",
+                                    message: "ingredient refund quantity overflow".into(),
+                                })?;
                             for d in ing_deductions.iter().rev() {
                                 if ing_remaining <= 0 {
                                     break;
@@ -225,7 +279,18 @@ impl Store<'_> {
                                         field: "qty",
                                         message: "missing qty in deductions".into(),
                                     })?;
-                                let credit = entry_qty.min(ing_remaining);
+                                if entry_qty < 0 {
+                                    return Err(CoreError::Validation {
+                                        field: "qty",
+                                        message: "negative qty in deductions".into(),
+                                    });
+                                }
+                                if ing_skip >= entry_qty {
+                                    ing_skip -= entry_qty;
+                                    continue;
+                                }
+                                let credit = (entry_qty - ing_skip).min(ing_remaining);
+                                ing_skip = 0;
                                 self.adjust_stock_at_location_with_reason(
                                     tx,
                                     ing_sku,
@@ -248,7 +313,7 @@ impl Store<'_> {
             if tracks_inv {
                 let mut remaining = refund_qty;
 
-                if refund_qty >= total_deducted {
+                if already_credited == 0 && refund_qty >= total_deducted {
                     // Full refund: iterate forward (oldest deduction first).
                     for d in deductions {
                         let loc_id =
@@ -274,7 +339,10 @@ impl Store<'_> {
                         )?;
                     }
                 } else {
-                    // Partial refund: iterate REVERSE (most recent deduction first).
+                    // Partial refund: iterate REVERSE (most recent deduction
+                    // first), skipping the units prior partials already
+                    // credited so the sequence telescopes per location.
+                    let mut skip = already_credited;
                     for d in deductions.iter().rev() {
                         if remaining <= 0 {
                             break;
@@ -290,7 +358,12 @@ impl Store<'_> {
                             field: "qty",
                             message: "missing qty in deductions".into(),
                         })?;
-                        let credit = entry_qty.min(remaining);
+                        if skip >= entry_qty {
+                            skip -= entry_qty;
+                            continue;
+                        }
+                        let credit = (entry_qty - skip).min(remaining);
+                        skip = 0;
                         self.adjust_stock_at_location_with_reason(
                             tx,
                             sku,
@@ -305,6 +378,9 @@ impl Store<'_> {
                     }
                 }
             }
+            *credited_this_call
+                .entry(refund_line.sale_line_id.as_str())
+                .or_insert(0) += refund_qty;
         }
 
         Ok(())

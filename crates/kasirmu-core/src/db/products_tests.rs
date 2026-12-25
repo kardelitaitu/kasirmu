@@ -3905,3 +3905,121 @@ fn delete_product_refuses_a_bundle_row_and_names_it() {
     s.delete_bundle("bundle-gift").unwrap();
     s.delete_product("B-GIFT").unwrap();
 }
+
+// ── VALUATION-COMPOSITION-01 (batch arm): duplicate (sku, location)
+// deductions in one batch must compose. Phase 1 pre-checked each entry
+// against the SAME starting qty, so -30 + -30 against 50 both passed,
+// Phase 2 wrote the first movement and only then failed — the batch
+// contract ("pre-check avoids partial deductions") was false for the
+// duplicate shape checkout actually produces (two lines / shared BOM
+// ingredient deducting one location).
+
+#[test]
+fn adjust_stock_batch_duplicate_location_deductions_compose_in_precheck() {
+    let conn = fresh();
+    seed_everything(&conn);
+    seed_for_canonical_test(&conn); // DRINK-001: 50 at canonical default
+    let s = store(&conn);
+    let tx = conn.unchecked_transaction().unwrap();
+    let deduction = |delta: i64| crate::sale_deduction::StockDeduction {
+        sku: "DRINK-001".into(),
+        location_id: LocationId::from(CANONICAL_DEFAULT_LOCATION_UUID),
+        delta,
+    };
+    let err = s
+        .adjust_stock_batch(
+            &tx,
+            &[deduction(-30), deduction(-30)],
+            Some("sale"),
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::InsufficientStockAtLocation { .. }),
+        "cumulative -60 against 50 must refuse, got {err:?}"
+    );
+    let movements: i64 = tx
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        movements, 0,
+        "a refused batch must write no movement, even before caller rollback"
+    );
+    tx.rollback().unwrap();
+    assert_eq!(s.get_stock("prod-1").unwrap(), 50);
+}
+
+#[test]
+fn adjust_stock_batch_duplicate_location_within_stock_succeeds() {
+    let conn = fresh();
+    seed_everything(&conn);
+    seed_for_canonical_test(&conn);
+    let s = store(&conn);
+    let tx = conn.unchecked_transaction().unwrap();
+    let deduction = |delta: i64| crate::sale_deduction::StockDeduction {
+        sku: "DRINK-001".into(),
+        location_id: LocationId::from(CANONICAL_DEFAULT_LOCATION_UUID),
+        delta,
+    };
+    s.adjust_stock_batch(
+        &tx,
+        &[deduction(-30), deduction(-20)],
+        Some("sale"),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(s.get_stock("prod-1").unwrap(), 0);
+}
+
+#[test]
+fn adjust_stock_batch_terminal_less_honours_location_negative_opt_in() {
+    // Phase 1 must agree with Phase 2 (canonical adjust): with no
+    // terminal, a location opted into negative stock allows it
+    // (STOCK-ALLOW-NEGATIVE-IGNORED-01 fixed the canonical fn; the
+    // batch pre-check still answered false and refused first).
+    let conn = fresh();
+    migrations::seed_provisioned_baseline(&conn);
+    seed_everything(&conn);
+    seed_for_canonical_test(&conn);
+    conn.execute_batch(
+        "INSERT INTO inventory_locations (id, name, type) VALUES ('loc-neg-batch', 'Neg', 'store');
+         INSERT INTO workspace_types (key, name) VALUES ('retail', 'Retail POS')
+           ON CONFLICT(key) DO NOTHING;
+         INSERT INTO workspace_instances (id, type_key, location_id, name)
+           VALUES ('ws-neg-batch', 'retail', 'default', 'ws-neg-batch');
+         INSERT INTO workspace_inventory_locations
+             (id, instance_id, location_id, is_primary, allow_negative_stock, sort_order)
+           VALUES ('ws-neg-batch-loc', 'ws-neg-batch', 'loc-neg-batch', 0, 1, 0);
+         INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('prod-1', 'loc-neg-batch', 5);",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let tx = conn.unchecked_transaction().unwrap();
+    s.adjust_stock_batch(
+        &tx,
+        &[crate::sale_deduction::StockDeduction {
+            sku: "DRINK-001".into(),
+            location_id: LocationId::from("loc-neg-batch"),
+            delta: -8,
+        }],
+        Some("sale"),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id='prod-1' AND location_id='loc-neg-batch'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(qty, -3);
+}
