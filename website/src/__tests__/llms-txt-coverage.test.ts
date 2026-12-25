@@ -1,12 +1,15 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   LANDING_BY_SLUG,
   LLMS_LOCALE,
+  LLMS_LOCALES,
   LLMS_PAGE_SLUGS,
   NON_PUBLIC_PAGES,
   PAGE_LABELS,
+  PAGE_LABELS_BY_LOCALE,
+  PLATFORM_TRUTH,
   VERTICAL_BY_SLUG,
 } from '../lib/llms-pages';
 
@@ -106,10 +109,65 @@ describe('llms.txt page coverage', () => {
   it('maps only listed slugs in the label and i18n tables', () => {
     const referenced = [
       ...Object.keys(PAGE_LABELS),
+      ...Object.values(PAGE_LABELS_BY_LOCALE).flatMap((labels) => Object.keys(labels)),
       ...Object.keys(VERTICAL_BY_SLUG),
       ...Object.keys(LANDING_BY_SLUG),
     ];
     const strays = referenced.filter((s) => !LLMS_PAGE_SLUGS.includes(s));
     expect(strays, 'stale key(s) in llms-pages.ts — the page was renamed or removed').toEqual([]);
+  });
+});
+
+describe('llms.txt bilingual coverage and platform truth', () => {
+  it('advertises both locales, Indonesian first', () => {
+    expect([...LLMS_LOCALES]).toEqual(['id', 'en']);
+  });
+
+  it('states current platform truth in both locales', () => {
+    for (const locale of LLMS_LOCALES) {
+      const truth = PLATFORM_TRUTH[locale];
+      expect(truth).toContain('macOS (Apple Silicon)');
+      expect(truth).toContain('Windows');
+      expect(truth).toContain('Android');
+      expect(truth).toContain('Linux');
+      expect(truth).toContain('iOS/iPad');
+    }
+    expect(PLATFORM_TRUTH.id).toContain('segera hadir');
+    expect(PLATFORM_TRUTH.id).toContain('Tidak ada versi iOS/iPad');
+    expect(PLATFORM_TRUTH.en).toContain('coming soon');
+    expect(PLATFORM_TRUTH.en).toContain('no iOS/iPad version');
+    // Stale Windows-era claims must not return.
+    expect(PLATFORM_TRUTH.id).not.toMatch(/Gratis untuk Windows/);
+    expect(PLATFORM_TRUTH.en).not.toMatch(/free for Windows/i);
+  });
+
+  it('generator lists every locale, not only the primary one', () => {
+    const generator = readFileSync(join(import.meta.dirname, '..', 'pages', 'llms.txt.ts'), 'utf8');
+    expect(generator).toContain('LLMS_LOCALES.map(localeBlock)');
+    expect(generator).toContain('PLATFORM_TRUTH');
+    expect(generator).toContain('/llms-full.txt');
+    expect(generator).not.toMatch(/Gratis untuk Windows|free for Windows/i);
+  });
+
+  it('guide pairs are complete: equal counts, reciprocal pair slugs', () => {
+    const guidesDir = join(import.meta.dirname, '..', 'content', 'guides');
+    const slugs = (locale: string) =>
+      readdirSync(join(guidesDir, locale))
+        .filter((f) => f.endsWith('.md'))
+        .map((f) => f.slice(0, -3));
+    const pairOf = (locale: string, slug: string) => {
+      const text = readFileSync(join(guidesDir, locale, `${slug}.md`), 'utf8');
+      return text.match(/^pair:\s*"?([^"\n]+)"?/m)?.[1];
+    };
+    const en = slugs('en');
+    const id = slugs('id');
+    expect(en.length).toBeGreaterThanOrEqual(24);
+    expect(id.length).toBe(en.length);
+    for (const slug of en) {
+      const pair = pairOf('en', slug);
+      expect(pair, `en guide ${slug} has no pair`).toBeTruthy();
+      expect(id, `en guide ${slug} pairs to missing id guide`).toContain(pair);
+      expect(pairOf('id', pair as string)).toBe(slug);
+    }
   });
 });

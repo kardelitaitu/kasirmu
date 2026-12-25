@@ -21,8 +21,23 @@
  * content collection, which cannot rot.
  */
 
-/** Locale this list describes. */
+/** Primary locale (listed first); llms.txt advertises both locales. */
 export const LLMS_LOCALE = 'id';
+
+/** Every locale llms.txt lists pages, docs, guides, pricing and FAQ for. */
+export const LLMS_LOCALES = ['id', 'en'] as const;
+export type LlmsLocale = (typeof LLMS_LOCALES)[number];
+
+/**
+ * Platform truth, stated verbatim at the top of llms.txt in both locales so
+ * an LLM summarising the site cannot resurrect a stale platform claim.
+ * macOS Apple Silicon pilot is live; Windows/Android/Linux are coming soon;
+ * there is no iOS/iPad version (ADR-79 G7.1). Move this only with the copy.
+ */
+export const PLATFORM_TRUTH: Record<LlmsLocale, string> = {
+  id: 'Platform: pilot macOS (Apple Silicon) tersedia sekarang (belum ditandatangani; Mac Intel belum didukung). Windows, Android, dan Linux segera hadir. Tidak ada versi iOS/iPad.',
+  en: 'Platform: the macOS (Apple Silicon) pilot is available now (unsigned; Intel Macs not supported yet). Windows, Android, and Linux are coming soon. There is no iOS/iPad version.',
+};
 
 /**
  * Pages that exist on disk but must not be advertised — re-exported from
@@ -92,4 +107,25 @@ export const LANDING_BY_SLUG: Record<string, 'gratis' | 'murah' | 'qris' | 'andr
   'kasir-murah': 'murah',
   'kasir-qris': 'qris',
   'aplikasi-kasir-android': 'android',
+};
+
+/** English labels for the same slugs (verticals/landings come from en.json). */
+export const PAGE_LABELS_EN: Record<string, string> = {
+  '': 'Home',
+  features: 'Features',
+  pricing: 'Pricing',
+  download: 'Download',
+  support: 'Support',
+  cara: 'How-To Guides',
+  perbandingan: 'Compare',
+  about: 'About us',
+  'media-kit': 'Media Kit',
+  contact: 'Contact',
+  'legal/privacy': 'Privacy Policy',
+  'legal/terms': 'Terms & Conditions',
+};
+
+export const PAGE_LABELS_BY_LOCALE: Record<LlmsLocale, Record<string, string>> = {
+  id: PAGE_LABELS,
+  en: PAGE_LABELS_EN,
 };
