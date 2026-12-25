@@ -357,7 +357,16 @@ pub(crate) fn read_config_and_pending(
     } else {
         let server_url = Settings::get_sync_server_url(conn)
             .map_err(|e| format!("could not read sync_server_url: {e}"))?;
-        if server_url.as_deref().is_none_or(str::is_empty) {
+        // Whitespace-only is the empty value one spelling over: it
+        // must report as the missing setting, not build a config
+        // aimed at a blank target (the PG lane trims its target
+        // fields the same way). A padded valid URL still means the
+        // target it names — `validated_base_url` trims at transport
+        // construction.
+        if server_url
+            .as_deref()
+            .is_none_or(|url| url.trim().is_empty())
+        {
             return Err(
                 "sync is enabled but sync_server_url is not configured; refusing to report a clean idle cycle"
                     .into(),

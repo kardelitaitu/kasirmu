@@ -649,8 +649,11 @@ async fn http_harness_enabled_without_server_url_reports_missing_setting() {
     );
     let status = harness_status().await;
 
-    // Absent URL, then explicitly empty URL: the same refusal.
-    for url in [None, Some("")] {
+    // Absent URL, explicitly empty URL, then whitespace-only URL:
+    // the same refusal. Whitespace is the empty value one spelling
+    // over (the PG lane trims its target fields the same way); it
+    // must not build a config aimed at a blank target.
+    for url in [None, Some(""), Some("   ")] {
         if let Some(url) = url {
             let conn = db.lock().await;
             Settings::set_sync_server_url(&conn, url).unwrap();
