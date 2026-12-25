@@ -23,7 +23,7 @@ export const pricing: PricingTier[] = [
     tierKey: 'free',
     name: 'Free',
     currency: 'USD',
-    description: 'Free forever — run one location, fully offline.',
+    description: 'Free forever — run one location, offline within its grace window.',
     cta: 'Download',
     prices: {
       monthly: { price: '$0', period: 'free forever' },

@@ -214,7 +214,7 @@
       },
       {
         "title": "No Hardware Barrier",
-        "description": "Built on a state-of-the-art tech stack (lean Rust & embedded SQLite) for extreme efficiency. Runs blazing fast on budget tablets, laptops, and legacy POS hardware."
+        "description": "Built on a state-of-the-art tech stack (lean Rust & embedded SQLite) for extreme efficiency. Runs blazing fast on low-spec Windows PCs, laptops, and legacy POS hardware; Android tablets are coming soon."
       },
       {
         "title": "Multi-Store & Multi-Terminal",
@@ -344,7 +344,7 @@
       },
       {
         "q": "What are the Free plan limits?",
-        "a": "Free is free forever for one location and one register, fully offline, with 3-month sales history and dynamic QRIS. Cloud sync and multi-register or multi-location setups need a paid plan."
+        "a": "Free is free forever for one location and one register, offline within its 7-day grace window, with 3-month sales history and dynamic QRIS when connected (static QRIS works offline). Cloud sync and multi-register or multi-location setups need a paid plan."
       },
       {
         "q": "Can I switch plans later?",
@@ -388,7 +388,7 @@
         "body": "Keep selling instantly — everything is saved on your own device, so a dropped connection never stops a sale."
       }
     ],
-    "trialCallout": "You came from a restaurant/cafe page — your trial key unlocks a 14-day Pro trial.",
+    "trialCallout": "You came from a restaurant/cafe page — download for Windows and start free; choose your plan in the app.",
     "trialCalloutEnterprise": "Referral — your trial key unlocks a 30-day Pro trial.",
     "notifyMe": "ask us"
   },
@@ -925,7 +925,7 @@
       "lede": "Start selling today without paying a cent. The kasir.mu Free plan gives you a lightweight, easy POS app that keeps selling without internet — one store, one register, 3-month history.",
       "points": [
         "Rp0 forever — no credit card, no trial that suddenly ends",
-        "Lightweight: runs smoothly on phones, tablets, and old PCs",
+        "Lightweight: runs smoothly on old Windows PCs today; phones and tablets are coming soon",
         "Easy: cashiers can sell in 3 steps with no training",
         "Works offline: keeps selling when the internet dies"
       ],
@@ -1065,11 +1065,11 @@
     "kafe": {
       "label": "Coffee shops",
       "title": "Cafe POS App: Orders, Kitchen & QRIS in Flow",
-      "tagline": "KDS, peak-hour analytics, and multi-terminal for your cafe — working fully offline.",
+      "tagline": "KDS, peak-hour analytics, and multi-terminal for your cafe — working offline within your plan grace window.",
       "tierAnchor": "pro",
       "ctaPrimary": "See the Pro plan",
       "leadWithTrial": true,
-      "trialCta": "Start your 14-day Pro trial",
+      "trialCta": "Download free for Windows",
       "features": [
         {
           "title": "Kitchen display (KDS)",
@@ -1110,7 +1110,7 @@
         },
         {
           "q": "Can I try the paid features first?",
-          "a": "Yes — coming from this page to the download page hands you a trial key that unlocks 14 days of Pro."
+          "a": "Download the Windows app from this page and start free; paid plans unlock higher capacity and advanced features."
         },
         {
           "q": "How do I see which hours are busiest?",
@@ -1255,7 +1255,7 @@
         },
         {
           "title": "Multi-outlet",
-          "description": "Run multiple outlets with unlimited stores and terminals — menus, prices, and stock stay in sync across branches."
+          "description": "Run multiple outlets — up to 5 stores on Premium, unlimited on Enterprise, with unlimited terminals — menus, prices, and stock stay in sync across branches."
         }
       ],
       "benefits": [

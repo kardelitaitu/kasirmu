@@ -35,7 +35,7 @@ export const pricing: PricingTier[] = [
     tierKey: 'free',
     name: 'Gratis',
     currency: 'IDR',
-    description: 'Gratis selamanya — jalankan satu lokasi, sepenuhnya offline.',
+    description: 'Gratis selamanya — jalankan satu lokasi, offline dalam masa tenggangnya.',
     cta: 'Unduh',
     prices: {
       monthly: { price: 'Rp 0', period: 'gratis selamanya' },

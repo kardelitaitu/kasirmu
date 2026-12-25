@@ -214,7 +214,7 @@
       },
       {
         "title": "Tanpa Perangkat Mahal",
-        "description": "Dibangun dengan teknologi modern (Rust & SQLite tertanam) yang sangat ringan dan efisien. Berjalan mulus pada PC, tablet, maupun hardware kasir spesifikasi paling rendah."
+        "description": "Dibangun dengan teknologi modern (Rust & SQLite tertanam) yang sangat ringan dan efisien. Berjalan mulus pada PC Windows dan hardware kasir spesifikasi rendah; tablet Android segera hadir."
       },
       {
         "title": "Multi-Toko & Multi-Kasir",
@@ -344,7 +344,7 @@
       },
       {
         "q": "Apa batasan paket Gratis?",
-        "a": "Gratis selamanya untuk satu lokasi dan satu register, sepenuhnya offline, dengan riwayat penjualan 3 bulan dan QRIS dinamis. Sinkronisasi cloud serta multi-register atau multi-lokasi memerlukan paket berbayar."
+        "a": "Gratis selamanya untuk satu lokasi dan satu register, offline dalam masa tenggang 7 hari, dengan riwayat penjualan 3 bulan dan QRIS dinamis saat terhubung (QRIS statis jalan offline). Sinkronisasi cloud serta multi-register atau multi-lokasi memerlukan paket berbayar."
       },
       {
         "q": "Bisakah saya berganti paket nanti?",
@@ -388,7 +388,7 @@
         "body": "Mulai catat transaksi secara instan, tanpa takut koneksi internet putus."
       }
     ],
-    "trialCallout": "Anda datang dari halaman kafe/restoran — kunci trial Anda membuka trial Pro 14 hari.",
+    "trialCallout": "Anda datang dari halaman kafe/restoran — unduh untuk Windows dan mulai gratis; pilih paket di aplikasi.",
     "trialCalloutEnterprise": "Referensi — kunci trial Anda membuka trial Pro 30 hari.",
     "notifyMe": "Tanya kami"
   },
@@ -925,7 +925,7 @@
       "lede": "Mulai jualan hari ini tanpa bayar sepeser pun. Paket Gratis kasir.mu memberi Anda aplikasi kasir ringan dan mudah yang tetap jualan tanpa internet — satu toko, satu register, riwayat 3 bulan.",
       "points": [
         "Rp0 selamanya — tanpa kartu kredit, tanpa masa trial yang tiba-tiba berakhir",
-        "Ringan: berjalan mulus di HP, tablet, dan PC tua",
+        "Ringan: berjalan mulus di PC Windows tua hari ini; HP dan tablet segera hadir",
         "Mudah: kasir bisa jualan dalam 3 langkah tanpa pelatihan",
         "Tanpa internet: tetap jualan saat internet mati"
       ],
@@ -1065,11 +1065,11 @@
     "kafe": {
       "label": "Kafe",
       "title": "Aplikasi Kasir Kafe: Pesanan, Dapur & QRIS Tetap Lancar",
-      "tagline": "KDS, analitik jam sibuk, dan multi-terminal untuk kafe Anda — bekerja penuh offline.",
+      "tagline": "KDS, analitik jam sibuk, dan multi-terminal untuk kafe Anda — bekerja offline dalam masa tenggang paket Anda.",
       "tierAnchor": "pro",
       "ctaPrimary": "Lihat paket Pro",
       "leadWithTrial": true,
-      "trialCta": "Mulai trial Pro 14 hari",
+      "trialCta": "Unduh gratis untuk Windows",
       "features": [
         {
           "title": "Layar dapur (KDS)",
@@ -1110,7 +1110,7 @@
         },
         {
           "q": "Bisa coba fitur berbayarnya dulu?",
-          "a": "Bisa — datang dari halaman ini ke halaman unduh memberi Anda kunci trial yang membuka 14 hari paket Pro."
+          "a": "Unduh aplikasi Windows dari halaman ini dan mulai gratis; paket berbayar membuka kapasitas dan fitur lanjutan."
         },
         {
           "q": "Bagaimana melihat jam tersibuk?",
@@ -1255,7 +1255,7 @@
         },
         {
           "title": "Multi-outlet",
-          "description": "Kelola banyak outlet dengan toko dan terminal tanpa batas — menu, harga, dan stok tersinkron antar cabang."
+          "description": "Kelola banyak outlet — hingga 5 toko di Premium, tanpa batas di Enterprise, dengan terminal tanpa batas — menu, harga, dan stok tersinkron antar cabang."
         }
       ],
       "benefits": [

@@ -74,7 +74,7 @@ Through the local-first architecture engineered into the kasir.mu [cafe POS syst
 
 - **Local Network Autonomy:** Product catalogs, pricing modifiers, active table tabs, and kitchen queues live in on-device local database storage. Registers and kitchen display tablets communicate seamlessly over the local Wi-Fi router, even if the external ISP connection is severed.
 - **Automated End-of-Day Shift Audits:** Once the rush concludes, managers reconcile till cash and balance shifts in minutes. Review our complete tutorial on [how to create a daily store sales report](/en/guides/how-to-create-daily-store-sales-report/) for step-by-step cash drawer balancing procedures.
-- **Accessible Commercial Hardware:** You do not need expensive proprietary register consoles. Run your counter and kitchen displays on consumer-grade Android tablets and standard thermal printers, as outlined in our [POS hardware requirements guide](/en/guides/pos-hardware-requirements-small-shops/).
+- **Accessible Commercial Hardware:** You do not need expensive proprietary register consoles. Run your counter and kitchen displays on Windows PCs today (Android tablets are coming soon) and standard thermal printers, as outlined in our [POS hardware requirements guide](/en/guides/pos-hardware-requirements-small-shops/).
 
 By formalizing counter order workflows, embracing digital kitchen displays, and deploying resilient local-first POS software, your cafe will navigate peak customer rush hours with calm precision, rapid turnover, and delightful customer service.
 
