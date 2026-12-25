@@ -161,11 +161,21 @@ func adminEmailHealthSnapshot(app core.App) map[string]any {
 // piece is missing, the mapping count when the tier map parses, and the
 // parse error when it doesn't.
 func paddleHealthStatus() map[string]any {
+	enabled, enabledErr := paddleEnabled()
 	status := map[string]any{
+		"enabled":                enabled && enabledErr == nil,
 		"secret_configured":      paddleWebhookSecret() != "",
 		"price_tiers_configured": false,
 		"price_tiers_mappings":   0,
 		"error":                  "",
+	}
+	if enabledErr != nil {
+		status["error"] = enabledErr.Error()
+		return status
+	}
+	if !enabled {
+		// Declared disabled is a healthy state, not a missing config.
+		return status
 	}
 	m, err := paddlePriceTiers()
 	if err != nil {

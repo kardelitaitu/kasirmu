@@ -19,8 +19,13 @@ package main
 //
 // Env vars:
 //
-//	PADDLE_WEBHOOK_SECRET  (required) — HMAC secret for signature verification
-//	PADDLE_PRICE_TIERS     (required for provisioning) — comma-separated
+//	PADDLE_ENABLED         (default true) — "false" is the declared
+//	                       disabled mode (ID-only beta, G4): boot succeeds
+//	                       with no secret/tiers, the webhook answers 503,
+//	                       Midtrans is unaffected. Unset stays enabled so
+//	                       existing deploys keep the fail-fast gates.
+//	PADDLE_WEBHOOK_SECRET  (required when enabled) — HMAC secret
+//	PADDLE_PRICE_TIERS     (required when enabled) — comma-separated
 //	                       "price_id:tier_key[:bundle_id]" pairs, e.g.
 //	                       "pri_01h7...:pro" or "pri_01h7...:plus:restaurant_starter"
 //	PADDLE_API_URL         (default https://api.paddle.com) — customer fetch
@@ -407,6 +412,22 @@ func paddleTierForPrice(priceID string) (string, string, string, bool) {
 	return tier, period, bundle, true
 }
 
+// paddleEnabled parses PADDLE_ENABLED. Unset/blank means enabled —
+// existing deploys provisioned real pri_ ids and must keep the
+// fail-fast gates without a new env var. Explicit false/0/no is the
+// declared disabled mode. Anything else is an operator typo and
+// returns an error so boot fails instead of guessing.
+func paddleEnabled() (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PADDLE_ENABLED"))) {
+	case "", "true", "1", "yes":
+		return true, nil
+	case "false", "0", "no":
+		return false, nil
+	default:
+		return false, fmt.Errorf("PADDLE_ENABLED=%q is not a boolean — set it to true (Paddle live, secret + real pri_ tiers required) or false (declared disabled mode, ID-only beta)", os.Getenv("PADDLE_ENABLED"))
+	}
+}
+
 // verifyPaddleConfig is the boot-time webhook gate (called from main
 // before the server starts serving). It fails fast when the Paddle
 // webhook is configured to answer 503/500 on every event instead of
@@ -420,6 +441,22 @@ func paddleTierForPrice(priceID string) (string, string, string, bool) {
 // Both values are still read per-request afterwards, so a redeploy with
 // fixed env is enough to recover.
 func verifyPaddleConfig() error {
+	enabled, err := paddleEnabled()
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		// Declared disabled: no secret/tiers required. A tier map that
+		// IS set must still parse — a malformed map is a typo that
+		// would otherwise ride silently to enablement day.
+		if strings.TrimSpace(os.Getenv("PADDLE_PRICE_TIERS")) != "" {
+			if _, err := paddlePriceTiers(); err != nil {
+				return err
+			}
+		}
+		log.Printf("Paddle disabled (PADDLE_ENABLED=false): webhook answers 503, Midtrans unaffected")
+		return nil
+	}
 	if paddleWebhookSecret() == "" {
 		return fmt.Errorf("PADDLE_WEBHOOK_SECRET is required — without it every Paddle webhook answers 503 and Paddle retries forever; set it to the endpoint secret from Paddle → Developer tools → Notifications → Edit destination")
 	}
@@ -589,7 +626,7 @@ func buildReceiptEmail(from, to, licenseKey, tier, expiresAt string) []byte {
 // Response contract (Paddle retries non-2xx):
 //
 //   - 401: missing/tampered signature or stale ts (never disclose why)
-//   - 503: PADDLE_WEBHOOK_SECRET not configured
+//   - 503: Paddle disabled (PADDLE_ENABLED=false) or secret not configured
 //   - 400: malformed JSON, missing event_id, or missing subscription id
 //   - 500: provisioning failure (unmapped price, unresolvable email, DB
 //     error) — Paddle retries until the operator fixes the config
@@ -605,6 +642,12 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "failed to read body"})
 		}
 
+		if enabled, err := paddleEnabled(); err != nil || !enabled {
+			log.Printf("paddle webhook: Paddle is disabled (PADDLE_ENABLED)")
+			return e.JSON(http.StatusServiceUnavailable, map[string]any{
+				"error": "paddle is disabled",
+			})
+		}
 		secret := paddleWebhookSecret()
 		if secret == "" {
 			log.Printf("paddle webhook: PADDLE_WEBHOOK_SECRET not configured")

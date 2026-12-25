@@ -53,8 +53,11 @@ there is exactly one place each can drift.
 - **Paddle is deliberately disabled** until there is a global cohort to
   serve. This is a decision, not an unfinished integration: do not
   "fix" it by pasting placeholder or product (`pro_…`) ids into
-  `PADDLE_PRICE_TIERS` — checkout and boot fail safe on those by design
-  (see `DEPLOY.md` §7.1). Enabling Paddle is its own go-live, with real
+  `PADDLE_PRICE_TIERS` — checkout fails safe on those by design, and
+  the server runs with `PADDLE_ENABLED=false` (declared disabled mode:
+  boot succeeds without Paddle secret/tiers, webhook answers 503,
+  Midtrans unaffected; see `DEPLOY.md` §7.1). Enabling Paddle is its
+  own go-live, with real
   `pri_…` price ids, when the global cohort exists.
 - **Deploy env checklist:** before any license-server deploy, verify the
   deployed `MIDTRANS_PRICE_TIERS` (and, at Paddle enablement,
