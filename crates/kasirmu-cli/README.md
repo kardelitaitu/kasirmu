@@ -50,6 +50,10 @@ sets are frozen by `tests/cli_black_box.rs`; a change is a CLI contract change.
 
 ## Notes
 
+- `product list`, `category list`, `customer list` and `user list` accept `--limit`
+  (1..=1000) and `--offset` (>= 0). A page cut by `--limit` prints a truncation note
+  on stderr and keeps exit 0; out-of-range values are a validation error (exit 4).
+  The bounded queries run in SQL (`LIMIT`/`OFFSET`), not by slicing a full load.
 - DB path defaults to `var/kasir.db`; use `--db <path>` (global flag) to override. It used to
   default to `./kasir.db` — the local SQLite default moved under `var/` on 2026-10-01 (`0aba04b35`),
   and this line was stale until now.
