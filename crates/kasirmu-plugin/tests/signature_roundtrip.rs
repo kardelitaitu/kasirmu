@@ -165,13 +165,27 @@ fn signature_roundtrip_sign_then_load() {
         "the error must name the missing key, got: {no_key}"
     );
 
-    // 6. And with the signature file removed and still no key, the plugin loads:
-    //    verification is opt-in, so an unsigned install behaves as before.
+    // 6. With the signature file removed and still no key, the plugin is
+    //    REFUSED (G8.1): signing is required for non-bundled plugins, and
+    //    "no key configured" no longer means "no check". The shipped
+    //    example is unsigned, so this is also its production behaviour.
     std::fs::remove_file(plugins.join("example-discount/plugin.toml.sig")).unwrap();
-    let unsigned = kasirmu_plugin::PluginManager::new(&plugins);
+    let unsigned = kasirmu_plugin::PluginManager::new(&plugins)
+        .expect_err("an unsigned plugin must be refused by default");
     assert!(
-        unsigned.is_ok(),
-        "without a key and without a signature, the plugin must load: {:?}",
-        unsigned.err()
+        unsigned.to_string().contains("KASIRMU_PLUGIN_DEV_MODE"),
+        "the refusal must name the dev-mode escape, got: {unsigned}"
+    );
+
+    // 7. Explicit dev mode is the one unsigned path.
+    // SAFETY: same contract as the pairs above — #[ignore]d, deliberate
+    // single-threaded run, read solely by PluginManager::new.
+    unsafe { std::env::set_var("KASIRMU_PLUGIN_DEV_MODE", "1") };
+    let dev = kasirmu_plugin::PluginManager::new(&plugins);
+    unsafe { std::env::remove_var("KASIRMU_PLUGIN_DEV_MODE") };
+    assert!(
+        dev.is_ok(),
+        "unsigned plugin must load under explicit dev mode: {:?}",
+        dev.err()
     );
 }

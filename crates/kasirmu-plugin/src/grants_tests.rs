@@ -1,6 +1,7 @@
 use super::*;
 
 use crate::manager::PluginManager;
+use crate::signature::SigningPolicy;
 
 /// Write a plugin directory containing one plugin with the given declared
 /// permissions, plus an optional grants file body. Mirrors the fixture helper
@@ -169,7 +170,8 @@ fn a_fully_granted_plugin_loads() {
         Some(r#"{"schema_version":1,"grants":{"p":["cart:read","cart:write"]}}"#),
     );
     assert!(
-        PluginManager::new(dir.path()).is_ok(),
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .is_ok(),
         "a fully granted plugin must load"
     );
 }
@@ -181,9 +183,10 @@ fn an_ungranted_permission_refuses_the_plugin_and_names_both() {
         Some(r#"{"schema_version":1,"grants":{"p":["cart:read"]}}"#),
     );
 
-    let err = PluginManager::new(dir.path())
-        .expect_err("a plugin with an ungranted permission must be refused")
-        .to_string();
+    let err =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .expect_err("a plugin with an ungranted permission must be refused")
+            .to_string();
 
     assert!(
         err.contains("'p'"),
@@ -215,9 +218,10 @@ fn a_plugin_with_no_grant_at_all_is_refused() {
     // every already-present plugin.
     let dir = plugin_dir(&["cart:write"], None);
 
-    let err = PluginManager::new(dir.path())
-        .expect_err("a plugin with no recorded grant must be refused")
-        .to_string();
+    let err =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .expect_err("a plugin with no recorded grant must be refused")
+            .to_string();
     assert!(err.contains("cart:write"), "got: {err}");
 }
 
@@ -253,8 +257,11 @@ fn the_shipped_example_plugin_is_granted_and_loads() {
     )
     .unwrap();
 
+    // The shipped example is unsigned (it is a development fixture, not a
+    // bundled/signed plugin), so it loads under explicit dev mode (G8.1).
     assert!(
-        PluginManager::new(dir.path()).is_ok(),
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .is_ok(),
         "the shipped example must load with its own grants file"
     );
 }

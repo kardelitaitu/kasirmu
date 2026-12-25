@@ -30,11 +30,15 @@
 //! * **It does not make the plugin sandbox stronger.** It decides whether a plugin
 //!   may run at all; the Lua sandbox and the capability-gated `oz` table still
 //!   govern what it can do once running.
-//! * **Signature verification is opt-in per install.** With no public key
-//!   configured, unsigned plugins load exactly as they did before. That is
-//!   deliberate — a mandatory signature would make every existing plugin
-//!   unloadable on upgrade, and the honest first step is to make signing
-//!   *available and verified where configured*. Set a key to require it.
+//! * **Signing is required for non-bundled plugins (G8.1).** Every plugin
+//!   loaded from a directory must carry a signature that verifies against
+//!   the configured public key. With no key configured an unsigned plugin
+//!   is refused, not loaded — the earlier opt-in default meant an install
+//!   that never set a key silently ran unauthenticated code. The one
+//!   exception is explicit dev mode
+//!   ([`SigningPolicy::AllowUnsignedDevMode`]), which a developer turns on
+//!   deliberately to iterate on an unsigned plugin; it never waives a
+//!   signature that is present but bad.
 //! * **It does not verify the grant file.** `plugin-grants.json` is the operator's
 //!   own approval; it is local policy, not signed material.
 //! * **Revocation is not handled.** A key that leaks cannot be un-trusted without
@@ -55,6 +59,25 @@ use crate::error::PluginError;
 
 /// File name of a plugin's detached signature, beside its `plugin.toml`.
 pub const SIGNATURE_FILE_NAME: &str = "plugin.toml.sig";
+
+/// Whether an unsigned plugin may load (G8.1).
+///
+/// The default everywhere is [`SigningPolicy::Required`]: a non-bundled
+/// plugin without a verifiable signature is refused. Dev mode is the
+/// explicit, opt-in exception for plugin development — it waives only the
+/// *absence* of a signature. A signature that is present must still
+/// verify (or, with no key configured, is still refused as unverifiable),
+/// so dev mode can never train an author to ignore a broken signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SigningPolicy {
+    /// Refuse any plugin whose signature is missing or does not verify.
+    #[default]
+    Required,
+    /// Explicit dev mode: allow a plugin with no signature file to load.
+    /// Present signatures are still checked exactly as under
+    /// [`SigningPolicy::Required`].
+    AllowUnsignedDevMode,
+}
 
 /// Domain-separation prefix, so a signature over a plugin digest cannot be
 /// replayed as a signature over anything else this codebase signs.
@@ -157,16 +180,19 @@ pub fn signed_payload(digest: &[u8; 32]) -> String {
     format!("{PLUGIN_SIGNATURE_PREFIX}{}", hex::encode(digest))
 }
 
-/// Read and verify a plugin's detached signature, if one is required.
+/// Read and verify a plugin's detached signature.
 ///
-/// Returns `Ok(true)` when a signature was present and verified, `Ok(false)` when
-/// none was present and none is required, and `Err` when verification was
-/// required and failed (or the signature was present but malformed).
+/// Returns `Ok(true)` when a signature was present and verified,
+/// `Ok(false)` when none was present and `policy` is
+/// [`SigningPolicy::AllowUnsignedDevMode`], and `Err` in every other
+/// failure case: missing signature under [`SigningPolicy::Required`]
+/// (whether or not a key is configured — G8.1), a present signature with
+/// no configured key, or a signature that does not verify.
 ///
-/// `public_pem` is `None` when the operator has configured no key. In that case a
-/// signature, if present, is **still verified** when it is well-formed — a plugin
-/// shipping a bad signature is reported rather than ignored, because silently
-/// ignoring it would train an author to believe a broken signature is harmless.
+/// `public_pem` is `None` when the operator has configured no key. A
+/// signature, if present, is then reported rather than ignored, because
+/// silently ignoring it would train an author to believe a broken
+/// signature is harmless. Dev mode does not change that.
 pub fn verify_plugin(
     plugin_dir: &Path,
     plugin_id: &str,
@@ -174,18 +200,21 @@ pub fn verify_plugin(
     permissions: &[String],
     scripts: &[(String, Vec<u8>)],
     public_pem: Option<&str>,
+    policy: SigningPolicy,
 ) -> Result<bool, PluginError> {
     let sig_path = plugin_dir.join(SIGNATURE_FILE_NAME);
     let signature = match std::fs::read_to_string(&sig_path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // No signature on disk.
-            return match public_pem {
-                Some(_) => Err(PluginError::Signature(format!(
+            // No signature on disk. Only explicit dev mode lets this load;
+            // the fail-closed default refuses whether or not a key is set,
+            // because "no key configured" must not mean "no check".
+            return match policy {
+                SigningPolicy::AllowUnsignedDevMode => Ok(false),
+                SigningPolicy::Required => Err(PluginError::Signature(format!(
                     "plugin '{plugin_id}' has no {SIGNATURE_FILE_NAME} and this install \
                      requires signed plugins — refused"
                 ))),
-                None => Ok(false),
             };
         }
         Err(e) => {

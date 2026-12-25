@@ -68,8 +68,18 @@ resistance comes from **signing** — see the next section.
 ### Signing plugins (tamper resistance)
 
 A signature is what makes a plugin's contents verifiable rather than merely
-approved. It is **opt-in per install**: with no public key configured, unsigned
-plugins load exactly as before. Set the key to require signatures.
+approved. It is **required for every non-bundled plugin**: with no public key
+configured, plugins are refused — signed ones because they cannot be
+verified, unsigned ones because signing is not optional. The one exception
+is explicit **dev mode** for plugin development:
+`KASIRMU_PLUGIN_DEV_MODE=1` lets unsigned plugins load (a present-but-bad
+signature is still refused). Never set dev mode on a production install.
+
+⚠️ **Upgrading an existing install.** Plugins that loaded unsigned before
+will now be refused until each is signed and `KASIRMU_PLUGIN_PUBLIC_KEY` is
+set (or dev mode is enabled for development). That is the intended
+fail-closed default, not a bug; the log names each refused plugin and both
+remedies. An install with no plugins is unaffected.
 
 ```bash
 # 1. Generate a keypair (once). KEEP THE PRIVATE KEY SECRET.
@@ -96,11 +106,13 @@ a valid manifest signature in place.
 
 | Situation | Result |
 |---|---|
-| No key configured, no signature | Loads (the opt-in default) |
+| No key configured, no signature | **Refused** — signing is required |
 | No key configured, signature present | **Refused** — an install that never checked must not report "fine" |
 | Key configured, no signature | **Refused** |
 | Key configured, signature valid | Loads |
 | Key configured, contents changed after signing | **Refused** |
+| Dev mode (`KASIRMU_PLUGIN_DEV_MODE=1`), no signature | Loads, with a warning in the log |
+| Dev mode, signature present but invalid/unverifiable | **Refused** — dev mode waives absence, never a bad signature |
 
 **Not verified by the signature:** `plugin-grants.json` (that is your local
 policy, not signed material), and **revocation** — a leaked key cannot be
@@ -272,8 +284,8 @@ Key requirements:
 3. Write your Lua scripts
 4. **Approve the permissions** in `plugins/plugin-grants.json` (see
    "Operator approval" above) — without this the plugin is refused
-5. **Sign the plugin** if the target install requires signatures (see "Signing
-   plugins" above)
+5. **Sign the plugin** (see "Signing plugins" above) — required on every
+   install that is not in explicit dev mode
 6. Restart kasir.mu to load the plugin
 7. Check the logs for any load errors
 

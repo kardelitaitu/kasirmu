@@ -7,7 +7,9 @@ use std::path::PathBuf;
 /// declaring the given `required_permissions`.
 /// Returns (TempDir, plugins_root_dir) — the TempDir must be kept alive.
 ///
-/// Also writes a `plugin-grants.json` approving exactly the declared
+/// Fixtures are unsigned, so tests load them through the explicit
+/// dev-mode constructor (G8.1); the fail-closed production default is
+/// pinned separately. Also writes a `plugin-grants.json` approving exactly the declared
 /// permissions. The operator grant gate (C2) refuses a plugin whose
 /// permissions were never approved, so a fixture that declared permissions
 /// without granting them would now fail to load — and every test here is about
@@ -153,7 +155,64 @@ fn pending_discount_large_percent() {
 
 // ── PluginManager::new() tests ─────────────────────────────────────
 
+#[test]
+fn unsigned_plugin_is_refused_by_default_and_names_the_dev_mode_escape() {
+    // G8.1 fail-closed default: a granted but unsigned plugin must not load
+    // through the production constructor, and the refusal must name the
+    // explicit dev-mode escape so a developer is not left guessing.
+    // Precondition: neither KASIRMU_PLUGIN_PUBLIC_KEY nor
+    // KASIRMU_PLUGIN_DEV_MODE is set in the test environment.
+    let (_dir, plugins_root) = create_plugin_dir("unsigned-default", "", &["cart:read"]);
+    let err = PluginManager::new(plugins_root.as_path())
+        .expect_err("an unsigned plugin must be refused by default")
+        .to_string();
+    assert!(err.contains("unsigned-default"), "got: {err}");
+    assert!(err.contains("KASIRMU_PLUGIN_DEV_MODE"), "got: {err}");
+}
+
 // ── Permission enforcement tests ─────────────────────────────────
+
+#[test]
+fn unsigned_plugin_loads_under_explicit_dev_mode_policy() {
+    let (_dir, plugins_root) = create_plugin_dir("unsigned-dev", "", &["cart:read"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
+    assert!(mgr.drain_pending_discounts().is_empty());
+}
+
+#[test]
+fn dev_mode_env_parsing_fails_closed() {
+    for on in ["1", "true", "TRUE", "on", "On", "yes", " 1 "] {
+        assert!(dev_mode_enabled(Some(on)), "{on:?} must enable dev mode");
+        assert_eq!(
+            signing_policy_from_env(Some(on)),
+            SigningPolicy::AllowUnsignedDevMode
+        );
+    }
+    for off in [
+        None,
+        Some(""),
+        Some("0"),
+        Some("false"),
+        Some("no"),
+        Some("flase"),
+    ] {
+        assert!(!dev_mode_enabled(off), "{off:?} must not enable dev mode");
+        assert_eq!(signing_policy_from_env(off), SigningPolicy::Required);
+    }
+}
+
+#[test]
+fn empty_signing_key_env_is_not_configured() {
+    assert_eq!(signing_key_from_env(None), None);
+    assert_eq!(signing_key_from_env(Some(String::new())), None);
+    assert_eq!(signing_key_from_env(Some("  \n".into())), None);
+    assert_eq!(
+        signing_key_from_env(Some("-----BEGIN PUBLIC KEY-----".into())).as_deref(),
+        Some("-----BEGIN PUBLIC KEY-----")
+    );
+}
 
 #[test]
 fn plugin_without_permissions_is_rejected() {
@@ -166,7 +225,8 @@ fn plugin_without_permissions_is_rejected() {
         "[plugin]\nname = \"no-perms\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = []\n",
     )
     .unwrap();
-    let result = PluginManager::new(dir.path());
+    let result =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode);
     assert!(
         result.is_err(),
         "plugin without permissions should be rejected"
@@ -182,7 +242,9 @@ fn plugin_without_permissions_is_rejected() {
 fn plugin_with_cart_read_permission_succeeds() {
     let (_dir, plugins_root) = create_plugin_dir("cart-only", "", &["cart:read"]);
     // create_plugin_dir already includes required_permissions = ["cart:read"]
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     assert!(mgr.drain_pending_discounts().is_empty());
 }
 
@@ -212,7 +274,9 @@ required_permissions = ["cart:read"]
     }
     // Approve both plugins' declared permissions (C2 grant gate).
     grant_all_declared(dir.path());
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     assert!(mgr.drain_pending_discounts().is_empty());
 }
 
@@ -234,7 +298,9 @@ required_permissions = ["cart:read", "super:admin"]
     .unwrap();
     // "super:admin" is unrecognised — PLG-08 rejects unknown permissions
     // with an actionable diagnostic instead of silently dropping them.
-    let err = PluginManager::new(dir.path()).unwrap_err();
+    let err =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap_err();
     assert!(
         err.to_string().contains("unknown permission"),
         "expected actionable rejection, got: {err}"
@@ -268,7 +334,9 @@ required_permissions = [
     )
     .unwrap();
     grant_all_declared(dir.path());
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     assert!(mgr.drain_pending_discounts().is_empty());
 }
 
@@ -290,7 +358,9 @@ fn permission_display_format() {
 #[test]
 fn plugin_manager_new_with_empty_dir() {
     let dir = kasirmu_test_support::tempdir();
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     assert!(mgr.drain_pending_discounts().is_empty());
 }
 
@@ -303,7 +373,9 @@ fn plugin_manager_new_with_nonexistent_dir() {
 #[test]
 fn plugin_manager_new_with_empty_script() {
     let (_dir, plugins_root) = create_plugin_dir("empty-plugin", "", &["cart:read"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     assert!(mgr.drain_pending_discounts().is_empty());
 }
 
@@ -316,7 +388,9 @@ end
 oz.register_hook("sale.before_complete", "my_hook")
 "#;
     let (_dir, plugins_root) = create_plugin_dir("hook-plugin", lua, &["cart:read"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     // Hook was registered but not fired — no discounts pushed
     assert!(mgr.drain_pending_discounts().is_empty());
 }
@@ -328,7 +402,9 @@ oz.apply_discount("cart", 10)
 oz.apply_discount("line:SKU123", 20)
 "#;
     let (_dir, plugins_root) = create_plugin_dir("discount-plugin", lua, &["cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     let discounts = mgr.drain_pending_discounts();
     assert_eq!(discounts.len(), 2);
     assert_eq!(discounts[0].target, "cart");
@@ -341,7 +417,8 @@ oz.apply_discount("line:SKU123", 20)
 fn plugin_manager_new_with_invalid_lua_syntax() {
     let lua = "function broken(syntax";
     let (_dir, plugins_root) = create_plugin_dir("broken-plugin", lua, &["cart:read"]);
-    let result = PluginManager::new(&plugins_root);
+    let result =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode);
     assert!(result.is_err());
     let err = result.unwrap_err().to_string();
     assert!(
@@ -360,7 +437,9 @@ fn plugin_manager_new_with_real_example_discount_plugin() {
     // file that has no business existing there.
     let plugins_dir =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/examples/example-discount");
-    let mgr = PluginManager::new(&plugins_dir).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_dir, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     // The example-discount registers a hook, no top-level discount push.
     let discounts = mgr.drain_pending_discounts();
     assert!(discounts.is_empty());
@@ -375,7 +454,9 @@ fn real_example_plugin_hook_executes_without_error() {
     // current day — this test verifies the hook machinery works.
     let plugins_dir =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/examples/example-discount");
-    let mgr = PluginManager::new(&plugins_dir).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_dir, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     let lines = [line("TEST", 1, 1000, "USD")];
     let result = mgr.fire_sale_before_complete(&lines, 1000, "USD", "user-1");
@@ -390,6 +471,9 @@ fn real_example_plugin_hook_executes_without_error() {
 
 #[test]
 fn drain_pending_discounts_empty_after_fresh_init() {
+    // Production constructor on purpose: an empty plugins dir loads under
+    // the fail-closed default — there is nothing unsigned to refuse, so a
+    // fresh install with no plugins is unaffected by G8.1.
     let dir = kasirmu_test_support::tempdir();
     let mgr = PluginManager::new(dir.path()).unwrap();
     assert!(mgr.drain_pending_discounts().is_empty());
@@ -403,7 +487,9 @@ oz.apply_discount("cart", 15)
 oz.apply_discount("line:A", 25)
 "#;
     let (_dir, plugins_root) = create_plugin_dir("multi-discount", lua, &["cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     let discounts = mgr.drain_pending_discounts();
     assert_eq!(discounts.len(), 3);
@@ -422,7 +508,9 @@ oz.register_hook("sale.before_complete", "my_hook")
 "#;
     let (_dir, plugins_root) =
         create_plugin_dir("hook-discount", lua, &["cart:read", "cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     // Fire the hook — it should push a discount
     let lines = [line("ITEM", 1, 1000, "USD")];
@@ -440,7 +528,9 @@ oz.register_hook("sale.before_complete", "my_hook")
 #[test]
 fn fire_sale_before_complete_no_hooks() {
     let dir = kasirmu_test_support::tempdir();
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     let result = mgr.fire_sale_before_complete(&[], 0, "USD", "anon");
     assert!(result.is_ok());
@@ -459,7 +549,9 @@ oz.register_hook("sale.before_complete", "on_sale")
 "#;
     let (_dir, plugins_root) =
         create_plugin_dir("threshold-hook", lua, &["cart:read", "cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     // Below threshold — no discount
     mgr.fire_sale_before_complete(&[line("CHEAP", 1, 100, "IDR")], 100, "IDR", "user-1")
@@ -492,7 +584,9 @@ end
 oz.register_hook("sale.before_complete", "count_lines")
 "#;
     let (_dir, plugins_root) = create_plugin_dir("count-hook", lua, &["cart:read", "cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     mgr.fire_sale_before_complete(
         &[
@@ -532,7 +626,9 @@ end
 oz.register_hook("sale.before_complete", "on_sale")
 "#;
     let (_dir, plugins_root) = create_plugin_dir("scale-hook", lua, &["cart:read", "cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     mgr.fire_sale_before_complete(
         &[line("HUGE", i64::MAX / 2, i64::MAX / 2, "USD")],
@@ -563,7 +659,9 @@ end
 oz.register_hook("sale.before_complete", "check_sale")
 "#;
     let (_dir, plugins_root) = create_plugin_dir("fields-hook", lua, &["cart:read", "cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     mgr.fire_sale_before_complete(&[line("ITEM", 2, 2500, "IDR")], 5000, "IDR", "cashier-1")
         .unwrap();
@@ -585,7 +683,9 @@ oz.register_hook("sale.before_complete", "hook_a")
 oz.register_hook("sale.before_complete", "hook_b")
 "#;
     let (_dir, plugins_root) = create_plugin_dir("multi-hook", lua, &["cart:read", "cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     mgr.fire_sale_before_complete(&[line("X", 1, 100, "USD")], 100, "USD", "u1")
         .unwrap();
@@ -609,7 +709,9 @@ oz.register_hook("sale.before_complete", "on_sale")
 oz.register_hook("sale.before_complete", "on_sale")
 "#;
     let (_dir, plugins_root) = create_plugin_dir("dup-hook", lua, &["cart:read", "cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     mgr.fire_sale_before_complete(&[line("X", 1, 100, "USD")], 100, "USD", "u1")
         .unwrap();
@@ -636,7 +738,9 @@ oz.register_hook("custom.two", "on_event")
 "#;
     let (_dir, plugins_root) =
         create_plugin_dir("two-events-hook", lua, &["cart:read", "cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     mgr.fire_event("custom.one", mlua::Value::Nil).unwrap();
     mgr.fire_event("custom.two", mlua::Value::Nil).unwrap();
@@ -654,7 +758,9 @@ oz.register_hook("custom.two", "on_event")
 #[test]
 fn validate_order_returns_empty_when_no_hook() {
     let dir = kasirmu_test_support::tempdir();
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     let errors = mgr.validate_order(&[], 0, "USD").unwrap();
     assert!(errors.is_empty());
 }
@@ -662,7 +768,9 @@ fn validate_order_returns_empty_when_no_hook() {
 #[test]
 fn apply_discount_returns_none_when_no_hook() {
     let dir = kasirmu_test_support::tempdir();
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     let result = mgr.apply_discount(&[]).unwrap();
     assert!(result.is_none());
 }
@@ -670,7 +778,9 @@ fn apply_discount_returns_none_when_no_hook() {
 #[test]
 fn calc_line_tax_returns_none_when_no_hook() {
     let dir = kasirmu_test_support::tempdir();
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     let result = mgr.calc_line_tax("SKU", 1, 100, "USD").unwrap();
     assert!(result.is_none());
 }
@@ -678,7 +788,9 @@ fn calc_line_tax_returns_none_when_no_hook() {
 #[test]
 fn validate_order_with_non_empty_lines_no_hook() {
     let dir = kasirmu_test_support::tempdir();
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     let lines = [line("A", 1, 500, "IDR"), line("B", 2, 250, "IDR")];
     let errors = mgr.validate_order(&lines, 1000, "IDR").unwrap();
     assert!(errors.is_empty());
@@ -687,7 +799,9 @@ fn validate_order_with_non_empty_lines_no_hook() {
 #[test]
 fn apply_discount_with_non_empty_lines_no_hook() {
     let dir = kasirmu_test_support::tempdir();
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     let lines = [line("A", 3, 500, "USD")];
     let result = mgr.apply_discount(&lines).unwrap();
     assert!(result.is_none());
@@ -698,7 +812,9 @@ fn apply_discount_with_non_empty_lines_no_hook() {
 #[test]
 fn fire_event_unregistered_event_is_noop() {
     let dir = kasirmu_test_support::tempdir();
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     let _lua = mgr.runtime.inner();
     let value = mlua::Value::Nil;
@@ -721,7 +837,9 @@ oz.register_hook("custom.event", "custom_hook")
     // target vocabulary.
     let (_dir, plugins_root) =
         create_plugin_dir("custom-event", lua_script, &["cart:read", "cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     let lua = mgr.runtime.inner();
     let value = lua.create_table().unwrap();
@@ -741,7 +859,9 @@ fn fire_event_registered_but_function_missing_is_ok() {
 oz.register_hook("missing.event", "no_such_function")
 "#;
     let (_dir, plugins_root) = create_plugin_dir("missing-func", lua_script, &["cart:read"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     let _lua = mgr.runtime.inner();
     let value = mlua::Value::Nil;
@@ -759,7 +879,8 @@ fn binding_apply_discount_denied_without_cart_write() {
     // fails at script load time and the manager rejects the plugin.
     let lua = "oz.apply_discount(\"cart\", 10)";
     let (_dir, plugins_root) = create_plugin_dir("no-cart-write", lua, &["cart:read"]);
-    let result = PluginManager::new(&plugins_root);
+    let result =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode);
     assert!(
         result.is_err(),
         "cart:read-only plugin calling oz.apply_discount must be rejected"
@@ -770,7 +891,9 @@ fn binding_apply_discount_denied_without_cart_write() {
 fn binding_apply_discount_allowed_with_cart_write() {
     let lua = "oz.apply_discount(\"cart\", 10)";
     let (_dir, plugins_root) = create_plugin_dir("with-cart-write", lua, &["cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     let discounts = mgr.drain_pending_discounts();
     assert_eq!(discounts.len(), 1);
     assert_eq!(discounts[0].percent, 10);
@@ -797,7 +920,12 @@ fn apply_discount_refuses_a_target_the_guide_does_not_document() {
         let lua = format!("oz.apply_discount({target:?}, 20)\n");
         let name = format!("bad-target-{index}");
         let (_dir, plugins_root) = create_plugin_dir(&name, &lua, &["cart:write"]);
-        let err = PluginManager::new(&plugins_root).unwrap_err().to_string();
+        let err = PluginManager::new_with_signing_policy(
+            &plugins_root,
+            SigningPolicy::AllowUnsignedDevMode,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
             err.contains("target must be") && err.contains(target),
             "target {target:?} must be refused at load with the contract named, got: {err}"
@@ -812,7 +940,9 @@ fn apply_discount_still_accepts_both_documented_spellings() {
     // `line:<SKU>` half is PLG-LINETARGET-01, still open).
     let lua = "oz.apply_discount(\"cart\", 10)\noz.apply_discount(\"line:SKU123\", 20)\n";
     let (_dir, plugins_root) = create_plugin_dir("both-spellings", lua, &["cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     let discounts = mgr.drain_pending_discounts();
     assert_eq!(discounts.len(), 2);
     assert_eq!(discounts[0].target, "cart");
@@ -832,7 +962,9 @@ end
 oz.register_hook("sale.before_complete", "h")
 "#;
     let (_dir, plugins_root) = create_plugin_dir("hook-typo", lua, &["cart:read", "cart:write"]);
-    let mgr = PluginManager::new(&plugins_root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     let err = mgr
         .fire_sale_before_complete(&[line("X", 1, 1000, "USD")], 1000, "USD", "u1")
         .unwrap_err()
@@ -851,7 +983,8 @@ fn binding_get_time_denied_without_system_time() {
     let lua = "local t = oz.get_time()";
     let (_dir, plugins_root) = create_plugin_dir("no-system-time", lua, &["cart:read"]);
     assert!(
-        PluginManager::new(&plugins_root).is_err(),
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .is_err(),
         "oz.get_time must be denied without system:time"
     );
 }
@@ -861,7 +994,8 @@ fn binding_log_denied_without_log_write() {
     let lua = "oz.log(\"info\", \"hi\")";
     let (_dir, plugins_root) = create_plugin_dir("no-log-write", lua, &["cart:read"]);
     assert!(
-        PluginManager::new(&plugins_root).is_err(),
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .is_err(),
         "oz.log must be denied without log:write"
     );
 }
@@ -871,7 +1005,8 @@ fn binding_register_hook_denied_without_cart_read() {
     let lua = "oz.register_hook(\"sale.before_complete\", \"h\")";
     let (_dir, plugins_root) = create_plugin_dir("no-cart-read", lua, &["system:time"]);
     assert!(
-        PluginManager::new(&plugins_root).is_err(),
+        PluginManager::new_with_signing_policy(&plugins_root, SigningPolicy::AllowUnsignedDevMode)
+            .is_err(),
         "oz.register_hook must be denied without cart:read"
     );
 }
@@ -915,7 +1050,9 @@ fn cross_plugin_globals_do_not_overwrite() {
     let dir = kasirmu_test_support::tempdir();
     create_isolation_pair(dir.path());
     grant_all_declared(dir.path());
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
 
     mgr.fire_sale_before_complete(&[line("X", 1, 1000, "USD")], 1000, "USD", "u1")
         .unwrap();
@@ -939,7 +1076,8 @@ fn duplicate_plugin_ids_are_rejected() {
             )
             .unwrap();
     }
-    let result = PluginManager::new(dir.path());
+    let result =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode);
     assert!(result.is_err(), "duplicate plugin ids must be rejected");
     let err = result.unwrap_err().to_string();
     assert!(err.contains("duplicate plugin id"), "got: {err}");
@@ -975,7 +1113,9 @@ fn hook_order_is_deterministic_by_plugin_id() {
     }
 
     grant_all_declared(dir.path());
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     mgr.fire_sale_before_complete(&[line("X", 1, 1000, "USD")], 1000, "USD", "u1")
         .unwrap();
     let discounts = mgr.drain_pending_discounts();
@@ -1017,7 +1157,9 @@ fn legacy_validate_order_aggregates_per_plugin() {
     }
 
     grant_all_declared(dir.path());
-    let mgr = PluginManager::new(dir.path()).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
     let errors = mgr.validate_order(&[], 0, "USD").unwrap();
     assert_eq!(errors.len(), 2);
     assert!(errors.contains(&"error-from-one".to_string()));
@@ -1057,7 +1199,8 @@ fn aggregate_plugin_memory_limit_exceeded_protects_vm() {
     .unwrap();
 
     grant_all_declared(dir.path());
-    let result = PluginManager::new(dir.path());
+    let result =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode);
     assert!(
         result.is_err(),
         "aggregate memory allocations across multiple plugins exceeding 10 MiB must be rejected"
@@ -1079,7 +1222,8 @@ fn runaway_hook_aborts_without_hanging_pos() {
         "function on_sale(sale)\n    while true do end\nend\noz.register_hook('sale.before_complete', 'on_sale')\n",
         &["cart:read"],
     );
-    let mgr = PluginManager::new(&root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
     let res =
         mgr.fire_sale_before_complete(&[line("ITEM-1", 1, 1000, "USD")], 1000, "USD", "user_1");
     assert!(res.is_err(), "runaway hook must be interrupted");
@@ -1100,14 +1244,17 @@ fn plugin_reload_cleans_up_old_vm_and_memory() {
         &["cart:read", "cart:write"],
     );
     {
-        let mgr1 = PluginManager::new(&root).unwrap();
+        let mgr1 =
+            PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode)
+                .unwrap();
         mgr1.fire_sale_before_complete(&[line("ITEM-1", 1, 1000, "USD")], 1000, "USD", "user_1")
             .unwrap();
         let discounts = mgr1.drain_pending_discounts();
         assert_eq!(discounts.len(), 1);
     }
     // Previous manager dropped cleanly; now create second manager
-    let mgr2 = PluginManager::new(&root).unwrap();
+    let mgr2 =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
     mgr2.fire_sale_before_complete(&[line("ITEM-1", 1, 1000, "USD")], 1000, "USD", "user_1")
         .unwrap();
     let discounts = mgr2.drain_pending_discounts();
@@ -1123,7 +1270,8 @@ fn unregistered_or_disabled_plugin_hook_is_skipped() {
         "function on_sale(sale)\n    oz.apply_discount('cart', 10)\nend\noz.register_hook('sale.before_complete', 'on_sale')\n",
         &["cart:read", "cart:write"],
     );
-    let mgr = PluginManager::new(&root).unwrap();
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
     // Inject a hook belonging to an unregistered/disabled plugin
     if let Ok(mut hooks) = mgr.hook_names.lock() {
         hooks

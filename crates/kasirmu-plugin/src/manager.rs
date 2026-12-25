@@ -17,6 +17,7 @@ use mlua::RegistryKey;
 use crate::error::PluginError;
 use crate::loader::{LoadedPlugin, hash_plugin_set, load_plugins};
 use crate::manifest::Permission;
+use crate::signature::SigningPolicy;
 
 /// A discount queued by a plugin script for later application.
 #[derive(Debug, Clone)]
@@ -63,11 +64,54 @@ struct HookRef {
 
 /// Environment variable holding the plugin-signing public key (PEM).
 ///
-/// Read once at [`PluginManager::new`]. Unset means plugin signatures are not
-/// verified, which is the documented opt-in default — see `crate::signature`.
-/// Named `KASIRMU_`-prefixed to match the house convention for deployment
+/// Read once at [`PluginManager::new`]. Signing is required for
+/// non-bundled plugins (G8.1): with no key configured, a plugin is
+/// refused whether it is unsigned or signed-but-unverifiable. Set this
+/// to the PEM printed by `scripts/release/sign-plugin.py
+/// --print-public-key` so signed plugins can verify. Named
+/// `KASIRMU_`-prefixed to match the house convention for deployment
 /// configuration (AGENTS.md §4).
 pub const SIGNATURE_PUBLIC_KEY_ENV: &str = "KASIRMU_PLUGIN_PUBLIC_KEY";
+
+/// Environment variable enabling explicit plugin dev mode.
+///
+/// Read once at [`PluginManager::new`]. Only an affirmative value
+/// (`1`, `true`, `on`, `yes`, case-insensitive) enables it; unset, empty
+/// or anything else keeps the fail-closed default. Dev mode allows
+/// *unsigned* plugins to load for development; a present-but-bad
+/// signature is still refused. Never set this on a production install.
+pub const DEV_MODE_ENV: &str = "KASIRMU_PLUGIN_DEV_MODE";
+
+/// Parse the dev-mode env value. Pure, so the policy table is testable
+/// without mutating process env; anything but an explicit affirmative
+/// is `false` (fail closed on typos like `KASIRMU_PLUGIN_DEV_MODE=flase`
+/// is not the risk — `=0`/`=false` being read as "set, therefore on" is).
+fn dev_mode_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    })
+}
+
+/// The signing policy the environment asks for. Pure twin of the env
+/// read in [`PluginManager::new`], for the same testability reason as
+/// [`dev_mode_enabled`].
+fn signing_policy_from_env(dev_mode: Option<&str>) -> SigningPolicy {
+    if dev_mode_enabled(dev_mode) {
+        SigningPolicy::AllowUnsignedDevMode
+    } else {
+        SigningPolicy::Required
+    }
+}
+
+/// Normalise the configured signing key: an empty or whitespace-only
+/// value is "not configured", not a key — otherwise `KEY=` in a unit
+/// file would produce a PEM parse error that names neither remedy.
+fn signing_key_from_env(value: Option<String>) -> Option<String> {
+    value.filter(|v| !v.trim().is_empty())
+}
 
 /// Read a loaded plugin's scripts as (relative path, bytes) pairs for signing.
 ///
@@ -159,7 +203,29 @@ impl PluginManager {
     ];
 
     /// Create a new `PluginManager`, loading all plugins from `plugins_dir`.
+    ///
+    /// Signing is required (G8.1): every plugin found must carry a
+    /// signature verifying against [`SIGNATURE_PUBLIC_KEY_ENV`], unless
+    /// explicit dev mode is enabled via [`DEV_MODE_ENV`]. An empty or
+    /// missing `plugins_dir` still loads — there is nothing to refuse.
     pub fn new(plugins_dir: &Path) -> Result<Self, PluginError> {
+        let policy = signing_policy_from_env(std::env::var(DEV_MODE_ENV).ok().as_deref());
+        Self::new_with_signing_policy(plugins_dir, policy)
+    }
+
+    /// Create a new `PluginManager` with an explicit signing policy.
+    ///
+    /// The flag form of [`DEV_MODE_ENV`], for callers (tests, dev
+    /// tooling) that must state the choice in code rather than inherit
+    /// it from the environment. The signing key still comes from
+    /// [`SIGNATURE_PUBLIC_KEY_ENV`]. Production shells use
+    /// [`PluginManager::new`]; passing
+    /// [`SigningPolicy::AllowUnsignedDevMode`] from production code
+    /// disables the authenticity gate for unsigned plugins.
+    pub fn new_with_signing_policy(
+        plugins_dir: &Path,
+        policy: SigningPolicy,
+    ) -> Result<Self, PluginError> {
         let mut registry = load_plugins(plugins_dir)?;
 
         // ── Deterministic ordering + duplicate-id rejection (PLG-04) ──
@@ -181,8 +247,8 @@ impl PluginManager {
         // ── Record the content hash of this set (C2) ────────────────
         // Taken here, after the id-sort above, so the value is stable across
         // directory-iteration order. It identifies the exact bytes loaded;
-        // nothing in this crate verifies them (no signature step yet), so a
-        // changed on-disk set is detected, never authenticated.
+        // the signature gate below authenticates them, and this fingerprint
+        // additionally detects a changed on-disk set across restarts.
         let content_hash = hash_plugin_set(&registry);
 
         // Surface the fingerprint. This is the only production consumer of the
@@ -208,16 +274,30 @@ impl PluginManager {
         // because `plugin-grants.json` sits in the same directory an attacker
         // who can add a plugin can write to. This is the authenticity half.
         //
-        // Env-configured rather than a parameter: `PluginManager::new` is called
-        // from both shells and from tests, and threading a key through every
-        // caller would be a larger change than the gate itself. An unset key
-        // means unsigned plugins load exactly as before -- see the module docs
-        // on `crate::signature` for why verification is opt-in per install.
-        let signing_key = std::env::var(SIGNATURE_PUBLIC_KEY_ENV).ok();
-        if signing_key.is_none() {
-            tracing::debug!(
-                "no {SIGNATURE_PUBLIC_KEY_ENV} configured — plugin signatures are not verified"
-            );
+        // Env-configured key rather than a parameter: `PluginManager::new`
+        // is called from both shells and from tests, and threading a key
+        // through every caller would be a larger change than the gate
+        // itself. Signing is required by default (G8.1): no key configured
+        // refuses every plugin present, signed or not, because an install
+        // that never configured verification must not silently run
+        // unauthenticated code. Unsigned loads only under explicit dev
+        // mode — see `crate::signature`.
+        let signing_key = signing_key_from_env(std::env::var(SIGNATURE_PUBLIC_KEY_ENV).ok());
+        match policy {
+            SigningPolicy::AllowUnsignedDevMode => {
+                tracing::warn!(
+                    "plugin dev mode is ON ({DEV_MODE_ENV} or explicit policy) — \
+                     unsigned plugins will load; never enable this in production"
+                );
+            }
+            SigningPolicy::Required if signing_key.is_none() && !registry.plugins.is_empty() => {
+                tracing::warn!(
+                    "no {SIGNATURE_PUBLIC_KEY_ENV} configured — signed plugins cannot \
+                     verify and unsigned plugins are refused; set the key, or enable \
+                     {DEV_MODE_ENV}=1 for development only"
+                );
+            }
+            SigningPolicy::Required => {}
         }
         let mut unverified: Vec<(String, String)> = Vec::new();
         for plugin in &registry.plugins {
@@ -237,11 +317,18 @@ impl PluginManager {
                 &declared,
                 &scripts,
                 signing_key.as_deref(),
+                policy,
             ) {
                 Ok(true) => {
                     tracing::info!(plugin = %id, "plugin signature verified");
                 }
-                Ok(false) => {}
+                Ok(false) => {
+                    // Only reachable in dev mode (see verify_plugin).
+                    tracing::warn!(
+                        plugin = %id,
+                        "unsigned plugin loaded under explicit dev mode"
+                    );
+                }
                 Err(e) => unverified.push((id.clone(), e.to_string())),
             }
         }
@@ -252,7 +339,10 @@ impl PluginManager {
                 .collect::<Vec<_>>()
                 .join("; ");
             return Err(PluginError::Signature(format!(
-                "plugin signature verification failed — refused. {detail}"
+                "plugin signature verification failed — refused. {detail}. \
+                 Sign each plugin and set {SIGNATURE_PUBLIC_KEY_ENV} to the \
+                 signing public key, or set {DEV_MODE_ENV}=1 to load unsigned \
+                 plugins for development only"
             )));
         }
 

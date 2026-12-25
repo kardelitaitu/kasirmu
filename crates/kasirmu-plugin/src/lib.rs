@@ -7,7 +7,9 @@ next: none — crate stable | perf: SQL validation uses compiled regexes — neg
 //!
 //! Plugins are Lua scripts packaged with a `plugin.toml` manifest.
 //! They are loaded from the `plugins/` directory at startup and
-//! given access to a sandboxed Lua environment.
+//! given access to a sandboxed Lua environment. Signing is required
+//! for these non-bundled plugins: an unsigned plugin loads only under
+//! explicit dev mode (see `signature::SigningPolicy`).
 
 #![deny(unsafe_code)]
 
@@ -33,3 +35,4 @@ pub use grants::{PluginGrants, ungranted};
 pub use loader::{LoadedPlugin, PluginRegistry, hash_plugin_set, load_plugins};
 pub use manager::PluginManager;
 pub use manifest::PluginManifest;
+pub use signature::SigningPolicy;

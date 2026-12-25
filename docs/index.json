@@ -2671,7 +2671,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 302,
+   "lines": 314,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2692,7 +2692,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "above access cart cashier configured crates declared diskon edc environment error event every fail function install integer kasirmu key load loaded log lua minor name path pos protocol qty read register scripts signature time write",
+   "keywords": "access because cart cashier configured crates declared dev diskon edc environment error every fail function install kasirmu key load loaded log lua minor mode name path pos read refused register required scripts signature time write",
    "audited": "2026-10-11"
   },
   {
@@ -4143,7 +4143,7 @@
     "10. Definition of done (program)",
     "11. Progress ledger"
    ],
-   "keywords": "check commands core error exit file format json key list pengguna penjualan release run sale settings src user",
+   "keywords": "check commands core error exit file json key list pengguna penjualan read release run sale settings src user",
    "token": "plan"
   },
   {
