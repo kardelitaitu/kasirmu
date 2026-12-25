@@ -3353,3 +3353,68 @@ fn apply_push_outcomes_surfaces_a_mark_synced_failure() {
         "mark-synced failure must surface, got a clean apply"
     );
 }
+
+/// PG-lane parity with the HTTP daemon's empty-page stall: a pull
+/// page with NO items but a next_cursor can never advance the
+/// anchor (the producer only emits a cursor when a full page
+/// overflowed), so breaking clean re-pulls the same empty page
+/// every cycle forever — a silent pull livelock behind a clean
+/// status. The tick must surface it and retain the anchor; a
+/// genuinely empty page (no cursor) stays a clean drained cycle.
+#[tokio::test]
+async fn harness_empty_pull_page_with_cursor_surfaces_stall_not_clean_cycle() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![
+            Ok(PullResponse {
+                items: vec![],
+                next_cursor: Some("2026-01-02T00:00:00.000Z|pg-ghost".into()),
+            }),
+            Ok(PullResponse {
+                items: vec![],
+                next_cursor: None,
+            }),
+        ],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pulled, 0);
+        let error = s
+            .last_error
+            .as_deref()
+            .expect("empty page with a cursor must surface as the cycle error");
+        assert!(
+            error.contains("empty pull page"),
+            "error names the stall, got: {error}"
+        );
+    }
+    assert_eq!(script.pull_calls().len(), 1, "the stall stops the pull");
+    {
+        let conn = db.lock().await;
+        assert_eq!(
+            Store::new(&conn)
+                .get_sync_pull_state()
+                .unwrap()
+                .since
+                .as_deref(),
+            Some("2026-01-01T00:00:00.000Z"),
+            "the anchor is retained, not advanced past a page that never landed"
+        );
+    }
+
+    // Recovery: a genuinely empty page (no cursor) is a clean cycle.
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+    let s = status.read().await;
+    assert!(
+        s.last_error.is_none(),
+        "empty page without a cursor stays clean, got {:?}",
+        s.last_error
+    );
+}

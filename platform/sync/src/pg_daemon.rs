@@ -660,6 +660,19 @@ impl PgSyncDaemon {
                         pulled += pull_resp.items.len();
                         let next_cursor = pull_resp.next_cursor;
                         if pull_resp.items.is_empty() {
+                            // HTTP-lane parity: an empty page carrying a
+                            // next_cursor can never advance the anchor
+                            // (the producer only emits a cursor when a
+                            // full page overflowed), so breaking clean
+                            // re-pulls the same empty page every cycle —
+                            // a silent pull livelock. Surface it; the
+                            // anchor is retained either way.
+                            if next_cursor.is_some() && sync_error.is_none() {
+                                sync_error = Some(
+                                    "empty pull page carried a next_cursor; refusing to report a clean cycle while the pull anchor cannot advance"
+                                        .into(),
+                                );
+                            }
                             break;
                         }
                         let db_clone = db.clone();
