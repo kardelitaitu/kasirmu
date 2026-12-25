@@ -144,6 +144,7 @@ Usage:
 
 from __future__ import annotations
 
+import json
 import contextlib
 import io
 import re
@@ -204,6 +205,29 @@ def resolve_root(start: Path | None = None) -> tuple[Path, str]:
 
 DEFAULT_ROOT, ROOT_SOURCE = resolve_root()
 ROOT = DEFAULT_ROOT
+
+def _gate_ids() -> frozenset[str]:
+    """Every id scripts/gates.json records, so a GATE id is never read as a job claim.
+
+    Measured 2026-12-25: the gate roster in docs/operations/ci-pipeline.md writes each
+    row as ``| `gate-id` — label | `job` (workflow) | ... |``, and the ``agents-mirrors``
+    row also spells its check.sh runners ("agents mirrors"), so that row reads as a
+    mirrors sentence. Rule (8) then saw the backticked ``agents-mirrors``, found no such
+    job in ``dev-ci.yml`` and reported a phantom -- on an honest row whose ``ci`` block
+    in gates.json already names ``ci-docs-drift`` correctly. The ids come from the gate
+    roster rather than from a shape heuristic, so the rule stays narrow: a token the repo
+    records as a gate is excused, and an invented job id is still reported.
+    """
+    try:
+        data = json.loads((ROOT / "scripts" / "gates.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return frozenset()
+    gates = data.get("gates") if isinstance(data, dict) else None
+    if not isinstance(gates, list):
+        return frozenset()
+    return frozenset(g["id"] for g in gates
+                     if isinstance(g, dict) and isinstance(g.get("id"), str))
+
 
 # ONE mirror, and the list is expected to shrink when a mirror is retired rather than
 # kept for company. `.agents/management/AGENTS.md` was deleted on 2026-09-24 by
@@ -869,6 +893,7 @@ def mirror_target_findings(text: str, rel: str, wfs: dict[str, str],
     """
     findings: list[str] = []
     all_jobs = {j for js in per_jobs.values() for j in js}
+    gate_ids = _gate_ids()
     for ln, line in enumerate(text.splitlines(), 1):
         if any(marker in line.lower() for marker in HISTORICAL_MARKERS):
             continue
@@ -941,6 +966,8 @@ def mirror_target_findings(text: str, rel: str, wfs: dict[str, str],
                 # backticked scripts, env vars and config keys, and flagging those
                 # would fire the rule on every honest sentence.
                 if not _looks_like_job_ref(job):
+                    continue
+                if job in gate_ids:
                     continue
                 if named_wf:
                     findings.extend(_grade_target(rel, ln, named_wf[0], job, wfs,
