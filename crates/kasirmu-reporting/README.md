@@ -32,7 +32,7 @@ only by tests (`ReportingError::Io` at `crates/kasirmu-reporting/src/error_tests
 found two analysis engines and no export path.
 
 **Where the CSV export lives.** `write_analytics_bundle_csv` at
-`crates/kasirmu-core/src/export/mod.rs:327`, and the report screens' own writer in
+`crates/kasirmu-export/src/lib.rs:349`, and the report screens' own writer in
 `ui/src/features/reports/csv.ts` (`buildCsv` / `downloadCsv`, called from
 `ui/src/features/reports/CustomReportScreen.tsx:265`). The crate that owns the analysis is not the
 crate that owns the file.

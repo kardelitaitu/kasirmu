@@ -59,7 +59,7 @@ export JAVA_HOME='C:\Users\<you>\AppData\Local\Programs\Java\jdk-21.0.12.1+1'
 export ANDROID_HOME='C:\Users\<you>\AppData\Local\Android\Sdk'
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 export ANDROID_NDK_HOME="$ANDROID_HOME\ndk\30.0.14904198"
-cd /c/dev/ozpos/apps/mobile-tauri
+cd /c/dev/kasirmu/apps/mobile-tauri
 cargo tauri android build --apk --target aarch64
 ```
 
@@ -261,7 +261,7 @@ invoke it yourself, which is why the same command can succeed an hour earlier in
 **Workaround, verified end-to-end, no config file edited:**
 
 ```bash
-cd /c/dev/ozpos && npm run build:mobile --prefix ui     # ✓ built in ~10s
+cd /c/dev/kasirmu && npm run build:mobile --prefix ui     # ✓ built in ~10s
 touch apps/mobile-tauri/src/lib.rs                     # force the asset re-embed (see above)
 cd apps/mobile-tauri
 cargo tauri android build --apk --target aarch64 -c '{"build":{"beforeBuildCommand":null}}'
@@ -497,7 +497,7 @@ Generate into a scratch dir and copy only the Android resources — `tauri icon`
 iOS and appx sets:
 
 ```bash
-cd /c/dev/ozpos/apps/mobile-tauri
+cd /c/dev/kasirmu/apps/mobile-tauri
 cargo tauri icon icons/android-icon-manifest.json -o 'C:\scratch\icongen'
 # then copy <scratch>\icongen\android\** over gen/android/app/src/main/res/
 ```
@@ -687,7 +687,7 @@ export JAVA_HOME='C:\Users\<you>\AppData\Local\Programs\Java\jdk-21.0.12.1+1'
 export ANDROID_HOME='C:\Users\<you>\AppData\Local\Android\Sdk'
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 export ANDROID_NDK_HOME="$ANDROID_HOME\ndk\30.0.14904198"
-cd /c/dev/ozpos/apps/mobile-tauri          # NOT the repo root — see below
+cd /c/dev/kasirmu/apps/mobile-tauri          # NOT the repo root — see below
 LOG=/tmp/tauri-build.log
 { date +'START %T'; pwd; } > "$LOG"
 cargo tauri android build --apk --target aarch64 \
@@ -700,7 +700,7 @@ so `cargo tauri` falls back to the workspace default — `apps/desktop-tauri` �
 with a message that names the wrong app and the wrong problem:
 
 ```
-Error Android Studio project directory C:\dev\ozpos\apps\desktop-tauri\gen/android
+Error Android Studio project directory C:\dev\kasirmu\apps\desktop-tauri\gen/android
       doesn't exist. Please run `tauri android init` and try again.
 ```
 
@@ -769,7 +769,7 @@ measurements of the code path:
 So the prebuild below is the right habit for the Gradle path and harmless for the CLI path:
 
 ```bash
-cd /c/dev/ozpos/ui && npm run build:mobile      # tsc -b && vite build --config vite.mobile.config.ts
+cd /c/dev/kasirmu/ui && npm run build:mobile      # tsc -b && vite build --config vite.mobile.config.ts
 # then the §8 recipe; the CLI runs the hook again, in 9-30 s
 ```
 

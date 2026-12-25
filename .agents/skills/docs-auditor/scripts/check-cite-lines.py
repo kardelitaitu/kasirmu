@@ -362,11 +362,105 @@ def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
     return results
 
 
+# --- Advisory shorthand grading (2026-12-25, Doc Auditor plan Block 2) ---
+# Shorthand pins (`dev-ci.yml:1886`, `commands/data.rs:177`) and comma forms
+# (`offline.rs:28,41`) never matched CITE-as-root-path, so ~235 pins were
+# invisible. Measured precision of naive grading ~50%; with unique-suffix
+# resolution + stamp/history exclusion the STRONG tier was 8/8 on the
+# runbook/ARCHITECTURE/agent-gates sample. Advisory ONLY: rows never affect
+# exit code. Promotion criteria: strong tier >=90% precision on a
+# hand-adjudicated sample across two runs AND strong backlog cleared.
+ADV_CITE = re.compile(
+    r"`([A-Za-z0-9_/.-]+\.(?:rs|ts|tsx|sql|py|mjs|sh|go|css|json|ftl|toml|md|yml|yaml|kts|mts|js|astro)):(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)`")
+HIST_WORDS = re.compile(
+    r"audit stamp|superseded|kept verbatim|now removed|earlier revision|"
+    r"had drifted|used to|formerly|deleted|retired|re-pointed|repointed", re.I)
+ADV_STOP = frozenset("test check dead required needs actually strict name deploy "
+                     "server cloud main grep tail workflow None true false".split())
+_SKIP_DIRS = {".git", "node_modules", "target", "dist", ".next"}
+
+def _file_index(root):
+    idx = {}
+    for p in root.rglob("*"):
+        if any(part in _SKIP_DIRS for part in p.parts):
+            continue
+        if p.is_file():
+            idx.setdefault(p.name, []).append(p)
+    return idx
+
+def advisory(root, docs):
+    """Rows: (rel, docline, pin, resolved_rel, verdict, anchor, nearest)."""
+    index = _file_index(root)
+    rows, counts = [], {"parsed": 0, "unique": 0, "ambiguous": 0,
+                        "no-candidate": 0, "historical": 0, "no-anchor": 0,
+                        "strong": 0, "weak": 0, "oor": 0, "gone": 0, "ok": 0}
+    cache = {}
+    for doc in docs:
+        if not doc.is_file():
+            continue
+        lines = doc.read_text(encoding="utf-8", errors="replace").split("\n")
+        rel = doc.relative_to(root).as_posix()
+        for i, line in enumerate(lines):
+            for m in ADV_CITE.finditer(line):
+                target, nums = m.group(1), m.group(2)
+                if (root / target).is_file() and "," not in nums:
+                    continue  # already graded by the main arm
+                counts["parsed"] += 1
+                if suppressed(lines, i) or HIST_WORDS.search(line):
+                    counts["historical"] += 1
+                    continue
+                cands = [c for c in index.get(pathlib.PurePath(target).name, [])
+                         if c.relative_to(root).as_posix().endswith("/" + target)
+                         or c.relative_to(root).as_posix() == target]
+                if not cands:
+                    counts["no-candidate"] += 1
+                    continue
+                if len(cands) > 1:
+                    counts["ambiguous"] += 1
+                    continue
+                counts["unique"] += 1
+                tp = cands[0]
+                trel = tp.relative_to(root).as_posix()
+                if trel not in cache:
+                    cache[trel] = tp.read_text(
+                        encoding="utf-8", errors="replace").split("\n")
+                tlines = cache[trel]
+                anchors = [(s, d) for s, d in anchors_on(line, m.group(0))
+                           if s not in ADV_STOP]
+                for part in nums.split(","):
+                    n = int(part.split("-")[0])
+                    end = int(part.split("-")[1]) if "-" in part else n
+                    if n > len(tlines) or end > len(tlines):
+                        counts["oor"] += 1
+                        rows.append((rel, i + 1, m.group(0), trel,
+                                     "ADV-OOR", "", len(tlines)))
+                        continue
+                    if not anchors:
+                        counts["no-anchor"] += 1
+                        continue
+                    verdict, hit = _grade_anchors(tlines, anchors, n)
+                    if verdict == "OK":
+                        counts["ok"] += 1
+                    elif verdict == "SYMBOL-GONE":
+                        counts["gone"] += 1
+                        rows.append((rel, i + 1, m.group(0), trel,
+                                     "ADV-SYMBOL-GONE?", anchors[0][0], 0))
+                    else:
+                        tier = "weak" if abs(hit - n) <= 20 else "strong"
+                        counts[tier] += 1
+                        rows.append((rel, i + 1, m.group(0), trel,
+                                     "ADV-DRIFTED?-" + tier.upper(),
+                                     anchors[0][0], hit))
+    return rows, counts
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--file", help="grade one doc instead of the live set")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--list-advisory", action="store_true",
+                    help="list advisory shorthand-pin rows (never affects exit)")
     ap.add_argument(
         "--list-no-anchor",
         action="store_true",
@@ -449,8 +543,23 @@ def main() -> int:
             if got != want:
                 bad += 1
             print("  %s want=%-12s got=%-12s  %s" % (mark, want, got, line[:60]))
+        # Advisory arm: ambiguous basename must never be accused; a unique
+        # shorthand drift is reported but cannot change the exit code.
+        doc = root / "SELFTEST.md"
+        doc.write_text("`lib.rs:1` `desktop_link`\n"
+                       "`dev-ci.yml:1` `northflank`\n", encoding="utf-8")
+        try:
+            adv_rows, adv_counts = advisory(root, [doc])
+        finally:
+            doc.unlink()
+        adv_ok = adv_counts["ambiguous"] >= 1 and all(
+            "lib.rs" not in r[2] for r in adv_rows)
+        print("  %s advisory ambiguous-not-accused counts=%s"
+              % ("ok " if adv_ok else "BAD", adv_counts))
+        if not adv_ok:
+            bad += 1
         print("SELF-TEST %s (%d cases, no tracked file touched)"
-              % ("OK" if bad == 0 else "FAILED", len(cases)))
+              % ("OK" if bad == 0 else "FAILED", len(cases) + 1))
         return 0 if bad == 0 else 1
 
     docs = [root / args.file] if args.file else live_docs(root)
@@ -487,6 +596,17 @@ def main() -> int:
           % counts["NO-ANCHOR"])
     print("  suppressed  : %d  (explicit `dead-ref: ok:` -- a decision, not a gap)"
           % counts["SUPPRESSED"])
+    adv_rows, adv_counts = advisory(root, docs)
+    print("  advisory    : parsed %(parsed)d unique %(unique)d ambiguous "
+          "%(ambiguous)d no-candidate %(no-candidate)d historical "
+          "%(historical)d no-anchor %(no-anchor)d ok %(ok)d | "
+          "ADV-DRIFTED? strong %(strong)d weak %(weak)d ADV-OOR %(oor)d "
+          "ADV-SYMBOL-GONE? %(gone)d (not graded, exit unchanged)"
+          % adv_counts)
+    if args.list_advisory or args.verbose:
+        for rel, dl, pin, trel, verdict, anchor, hit in adv_rows:
+            print("  %s:%d  %s  -> %s  %s anchor=%s nearest :%s"
+                  % (rel, dl, pin, trel, verdict, anchor, hit))
 
     if findings:
         print("")

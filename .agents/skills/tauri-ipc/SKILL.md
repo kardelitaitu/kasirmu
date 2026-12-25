@@ -283,7 +283,7 @@ export const onBarcodeScanned = (
 - [ ] Rust: write the `#[tauri::command] async fn` taking `State<'_, AppState>`.
 - [ ] Rust: register the command in `lib.rs`'s `invoke_handler!` list — in **both** `apps/desktop-tauri` and `apps/mobile-tauri`, or allowlist the shell that lacks it in `scripts/ipc-parity-allowlist.json` with its reason. Then run `python3.12 scripts/verify/verify-ipc-parity.py`.
 - [ ] TS: define `*Args` and `*Result` interfaces in `ui/src/api/<feature>.ts`.
-- [ ] TS: write the `invoke<>('cmd_name', { args })` wrapper. Pilot domains only: instead add the command to `ipc_specta.rs` in both shells, regen bindings, and call the generated `commands.<camelCase>()` (routes through `loggedInvoke`); do not hand-write the DTO or wrapper.
+- [ ] TS: write the `invoke<>('cmd_name', { args })` wrapper. Migrated domains (currency/categories/audit/customers/products): instead add the command to `ipc_specta.rs` in both shells, regen bindings, and call the generated `commands.<camelCase>()` (routes through `loggedInvoke`); do not hand-write the DTO or wrapper.
 - [ ] TS: create a hook in `ui/src/features/<feature>/` that calls the wrapper.
 - [ ] Tests: add unit tests in the sibling `commands/<feature>_tests.rs` (wired via `#[cfg(test)] #[path = ...] mod tests;` — see `rust-backend`), using a mock `AppState`.
 - [ ] Tests: add a component test in `ui/src/__tests__/` for the hook.
