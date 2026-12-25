@@ -545,12 +545,29 @@ const login = getRelativeLocaleUrl(locale, 'login');
       if (!w.__kasirmuSearchBound) {
         w.__kasirmuSearchBound = true;
         let loading: Promise<typeof import('./search-mount')> | null = null;
+        let pending = false;
         const intent = (mode: 'open' | 'toggle') => {
+          // Coalesce intents while the chunk loads: a double Cmd/Ctrl-K
+          // (or click + Cmd/Ctrl-K) during the fetch used to queue two
+          // toggles that netted closed. The first intent wins; once the
+          // module is in, every intent applies immediately again.
+          if (pending) return;
           const block = document.querySelector('[data-search-payload]');
           if (!block?.textContent) return;
           const payload = JSON.parse(block.textContent);
           loading ??= import('./search-mount');
-          void loading.then((m) => m.toggleSearch(payload, mode));
+          pending = true;
+          void loading.then(
+            (m) => {
+              pending = false;
+              m.toggleSearch(payload, mode);
+            },
+            () => {
+              // Failed fetch: allow the next intent to retry the import.
+              pending = false;
+              loading = null;
+            },
+          );
         };
         document.addEventListener('click', (e) => {
           if ((e.target as Element).closest('[data-search-trigger]')) intent('open');

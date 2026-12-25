@@ -51,4 +51,22 @@ test.describe('quick search', () => {
     await dialog.locator('input').fill('inventory');
     await expect(dialog.locator('a[role="option"]').first()).toContainText(/inventory/i);
   });
+
+  test('double Cmd/Ctrl-K during chunk load is a single toggle intent', async ({ page }) => {
+    // Hold the lazy chunk so both presses land while it is loading:
+    // each used to queue its own toggle, netting closed — the visitor
+    // pressed "open" twice and got nothing.
+    await page.route(/search-mount/, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      await route.continue();
+    });
+    await page.goto('/en/docs/');
+    await page.keyboard.press('ControlOrMeta+k');
+    await page.keyboard.press('ControlOrMeta+k');
+    const dialog = page.locator('[role="dialog"]');
+    await expect(dialog).toBeVisible();
+    // Once loaded, toggling works normally again.
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(dialog).toBeHidden();
+  });
 });
