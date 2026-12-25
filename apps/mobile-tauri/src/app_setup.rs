@@ -104,9 +104,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     // perfectly intact. Installing late is worse than not installing
     // at all.
     //
-    // On Android the resolved keyring is the platform backend, not
-    // the in-memory fallback, so a key is normally generated once
-    // and read back thereafter. Every outcome is logged rather than
+    // On Android the resolved keyring is the Keystore-backed
+    // backend (kasirmu-security android module), so a key is
+    // generated once and read back thereafter. Every outcome is logged rather than
     // propagated: a machine with no usable keychain must still
     // start, because with no key installed the at-rest families
     // derive exactly as they did before this seam existed.
@@ -124,17 +124,17 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         kasirmu_bridge::security::InstallKeyOutcome::RefusedNonDurableKeyring => {
             // Hazard H3: generating here would orphan every row
             // written under a key that does not survive a restart.
-            tracing::warn!(
+            tracing::error!(
                 "the OS keychain is not durable on this device, so no \
                              per-install at-rest key was created; at-rest values keep \
-                             using the previous derivation"
+                             using the previous derivation for READS; new credential writes are REFUSED"
             );
         }
         kasirmu_bridge::security::InstallKeyOutcome::Unavailable(reason) => {
-            tracing::warn!(
+            tracing::error!(
                 reason = %reason,
                 "could not reach the OS keychain for the per-install at-rest \
-                 key; at-rest values keep using the previous derivation"
+                 key; at-rest values keep using the previous derivation for READS; new credential writes are REFUSED until the keychain works"
             );
         }
         // `InstallKeyOutcome` is `#[non_exhaustive]`, so a future
