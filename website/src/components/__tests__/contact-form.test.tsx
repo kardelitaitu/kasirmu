@@ -634,6 +634,59 @@ describe('ContactForm — notify-me platform', () => {
     }
   });
 
+  it('leads with mailto, not the dead form, when unconfigured and only prefilled', async () => {
+    // Live 2026-12-26: /en/contact/?platform=macos showed the form plus the
+    // unavailable warning because the prefill counted as visitor engagement.
+    window.__OZ_CONFIG__ = { contactEndpoint: null };
+    window.history.replaceState(null, '', '/en/contact/?platform=macos');
+    const { container, root } = await renderContact('en');
+    try {
+      expect(container.querySelector('form')).toBeNull();
+      const href = container.querySelector('a[href^="mailto:"]')?.getAttribute('href') ?? '';
+      expect(href).toContain('support@kasir.mu');
+      expect(href).toContain('subject=Interested%20in%20macOS');
+      expect(decodeURIComponent(href)).toContain('I am interested in kasir.mu for macOS');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('swaps to mailto when the unconfigured answer arrives after prefill only', async () => {
+    window.__OZ_CONFIG__ = undefined;
+    window.history.replaceState(null, '', '/en/contact/?platform=macos');
+    const { container, root } = await renderContact('en');
+    try {
+      expect(container.querySelector('form')).not.toBeNull();
+      await configArrives({ contactEndpoint: null });
+      expect(container.querySelector('form')).toBeNull();
+      expect(container.querySelector('a[href^="mailto:"]')).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('keeps the form when a prefilled visitor has actually typed', async () => {
+    window.__OZ_CONFIG__ = undefined;
+    window.history.replaceState(null, '', '/en/contact/?platform=macos');
+    const { container, root } = await renderContact('en');
+    try {
+      await act(async () => {
+        setNativeValue(getInputByPlaceholder(container, 'Your name') as HTMLInputElement, 'Audit Tester');
+      });
+      await configArrives({ contactEndpoint: null });
+      expect(container.querySelector('form')).not.toBeNull();
+      expect(container.textContent).toContain('available right now');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
   it('ignores an unknown ?platform= value', async () => {
     window.history.replaceState(null, '', '/en/contact/?platform=evil-platform');
     const { container, root } = await renderContact('en');

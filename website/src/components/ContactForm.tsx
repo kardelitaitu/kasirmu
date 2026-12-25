@@ -98,7 +98,15 @@ export default function ContactForm({ labels }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only URL read
   }, []);
   const routeMissing = route === 'unconfigured';
-  const engaged = touched || Boolean(name || email || message);
+  // The ?platform= prefill is our text, not the visitor's: counting it as
+  // engagement kept the dead form (plus warning) on screen instead of the
+  // mailto panel. Only focus/typing — or a message edited away from the
+  // exact prefill — counts. The mailto panel still carries platform
+  // subject/body from `platform`/`message` below.
+  const prefill = platform
+    ? t(labels, 'support.notifyMessage').replace('{platform}', platform)
+    : '';
+  const engaged = touched || Boolean(name || email || (message && message !== prefill));
 
   /**
    * Focus recovery for the three states this form can end up in.
