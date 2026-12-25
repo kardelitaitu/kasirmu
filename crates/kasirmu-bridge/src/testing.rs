@@ -800,6 +800,7 @@ impl TestBridge {
             topology_apply_lock: &self.topology_apply_lock,
             debug_upgrade: true,
             settings_enqueue: crate::ctx::SettingsEnqueueTarget::GlobalQueue,
+            sync_conflict_credentials: crate::ctx::SyncConflictCredentials::GlobalDb,
         }
     }
 }

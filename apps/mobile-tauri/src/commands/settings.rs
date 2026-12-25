@@ -137,7 +137,7 @@ mod test_seams {
     }
 }
 #[cfg(test)]
-pub use test_seams::*;
+pub(super) use test_seams::*;
 
 fn app_data_dir(state: &AppState) -> std::path::PathBuf {
     state

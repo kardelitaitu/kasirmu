@@ -53,7 +53,7 @@ mod test_seams {
     }
 }
 #[cfg(test)]
-pub(crate) use test_seams::*;
+pub(super) use test_seams::*;
 
 /// Open cash drawer resolved from a session token. ADR #7.
 #[command]

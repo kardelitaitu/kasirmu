@@ -591,6 +591,7 @@ impl AppState {
             topology_apply_lock: &self.topology_apply_lock,
             debug_upgrade: false,
             settings_enqueue: kasirmu_bridge::ctx::SettingsEnqueueTarget::StoreQueue,
+            sync_conflict_credentials: kasirmu_bridge::ctx::SyncConflictCredentials::ScopedStore,
         }
     }
 }

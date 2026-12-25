@@ -35,6 +35,9 @@ platform-core = { workspace = true }
 platform-instance-guard = { workspace = true }
 platform-kernel = { workspace = true }
 qris-core = { workspace = true }
+# reqwest backs the sync-conflict review client (bounded list/resolve
+# calls); spec + features live in the root workspace table.
+reqwest = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

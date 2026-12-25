@@ -90,6 +90,23 @@ pub enum SettingsEnqueueTarget {
     StoreQueue,
 }
 
+/// Which database the sync-conflict commands read the server URL and
+/// API key from — a per-client policy, like `debug_upgrade`, not a
+/// behaviour to collapse.
+///
+/// The desktop shell has always read the GLOBAL connection; the tablet
+/// port deliberately read the session's scoped store so a tablet
+/// operator never reaches another tenant's cloud even if the global
+/// db is dirty. Both shapes are preserved exactly; choosing one for
+/// both shells is a ruling, not a port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncConflictCredentials {
+    /// Global connection (desktop).
+    GlobalDb,
+    /// Session store connection (tablet).
+    ScopedStore,
+}
+
 /// Everything a headless command body needs, borrowed from `AppState`.
 pub struct BridgeCtx<'a> {
     /// Global identity DB (single connection, tokio Mutex).
@@ -136,6 +153,10 @@ pub struct BridgeCtx<'a> {
     /// [`SettingsEnqueueTarget`]. Desktop passes `GlobalQueue`, tablet
     /// passes `StoreQueue`.
     pub settings_enqueue: SettingsEnqueueTarget,
+    /// Per-client sync-conflict credential source; see
+    /// [`SyncConflictCredentials`]. Desktop passes `GlobalDb`, tablet
+    /// passes `ScopedStore`.
+    pub sync_conflict_credentials: SyncConflictCredentials,
 }
 
 /// Map a gate denial to the client's `permissionDenied` wire shape.
