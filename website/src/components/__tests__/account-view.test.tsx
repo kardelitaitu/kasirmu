@@ -2177,3 +2177,90 @@ describe('AccountView — post-checkout poll timeout', () => {
 });
 
 
+
+/**
+ * Malformed API payloads must degrade to the error/empty states, never to a
+ * half-rendered dashboard: the /me, /devices and /identities bodies are
+ * cast at the fetch boundary today, so a shape change server-side would
+ * render `undefined` fields or throw inside a section.
+ */
+describe('AccountView — malformed API responses', () => {
+  it('shows the error state when /me returns a non-object body', async () => {
+    sessionStorage.setItem('oz_session', 'tok-malformed');
+    mockFetch((url) => {
+      if (url.includes('/__oz/session')) return badRequest(401);
+      return okJson('not-an-object');
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      assertNoText(container, 'test@example.com');
+      expect(container.textContent).not.toContain('undefined');
+      // Error copy, not the ready dashboard.
+      assertText(container, "Couldn't load your account");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('drops malformed tenant/license/subscription sections instead of rendering them', async () => {
+    sessionStorage.setItem('oz_session', 'tok-malformed-sections');
+    mockFetch((url) => {
+      if (url.includes('/__oz/session')) return badRequest(401);
+      if (url.includes('/devices')) return okJson({ devices: 'not-an-array' });
+      if (url.includes('/identities')) return okJson({ identities: [{ id: 7 }, null, 'x'] });
+      return okJson({
+        tenant: { email: 42, emailVerified: 'yes', status: 'active' },
+        license: { key: null, tierKey: 'pro', status: 'active' },
+        subscription: { tierKey: 'pro' },
+      });
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      expect(container.textContent).not.toContain('undefined');
+      expect(container.textContent).not.toContain('42');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('filters malformed device and identity rows, keeping the valid ones', async () => {
+    sessionStorage.setItem('oz_session', 'tok-malformed-rows');
+    mockFetch((url) => {
+      if (url.includes('/__oz/session')) return badRequest(401);
+      if (url.includes('/devices')) {
+        return okJson({
+          devices: [
+            { id: 'dev-1', machine_id: 'machine-valid', status: 'active' },
+            { id: 'dev-2' },
+            null,
+            'junk',
+          ],
+        });
+      }
+      if (url.includes('/identities')) {
+        return okJson({
+          identities: [
+            { id: 'id-1', provider: 'google', email: 'test@example.com' },
+            { provider: 'google' },
+            42,
+          ],
+        });
+      }
+      return okJson({
+        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
+        license: STUB_LICENSE,
+        subscription: null,
+      });
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      assertText(container, 'machine-valid');
+      expect(container.textContent).not.toContain('undefined');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+});

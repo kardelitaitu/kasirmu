@@ -9,6 +9,7 @@ import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
 import { sameOriginPath } from '../lib/safe-next';
+import { useResendCooldown } from '../lib/use-resend-cooldown';
 
 /**
  * Signup form (website-plan.md §5) — the password-first registration path
@@ -122,21 +123,8 @@ export default function SignupForm({ locale, labels }: Props) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [resendSuccess, setResendSuccess] = useState(false);
-  // Resend cooldown
-  const [otpSentAt, setOtpSentAt] = useState<number | null>(null);
-  const [resendCooldown, setResendCooldown] = useState(0);
-  useEffect(() => {
-    if (!otpSentAt) return;
-    const tick = () => {
-      const elapsed = Math.floor((Date.now() - otpSentAt) / 1000);
-      const remaining = Math.max(0, 120 - elapsed);
-      setResendCooldown(remaining);
-      if (remaining <= 0) clearInterval(id);
-    };
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, [otpSentAt]);
+  // Resend cooldown, shared with the other auth form (use-resend-cooldown).
+  const { resendCooldown, startResendCooldown } = useResendCooldown();
   // SSR-safe: never render the not-configured notice in server HTML (the
   // Worker's runtime config can supply the URL at hydration even when the
   // build-time PUBLIC_LICENSE_API_URL is unset) — that caused a visible
@@ -186,7 +174,7 @@ export default function SignupForm({ locale, labels }: Props) {
         }
         return;
       }
-      setOtpSentAt(Date.now());
+      startResendCooldown();
       setStep('code');
     } catch {
       setError(t(labels, 'signup.errorRegister'));
@@ -287,7 +275,7 @@ export default function SignupForm({ locale, labels }: Props) {
                       }
                       return;
                     }
-                    setOtpSentAt(Date.now());
+                    startResendCooldown();
                     setResendSuccess(true);
                     setTimeout(() => setResendSuccess(false), 4000);
                   } catch {

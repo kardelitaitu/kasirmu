@@ -301,3 +301,47 @@ describe('hasSession — cached signed-in state', () => {
     expect(getCachedHasSession()).not.toBeNull();
   });
 });
+
+/**
+ * Malformed boundary data: the /__oz/session body and the stored token are
+ * both outside this module's control (a misbehaving Worker, another script
+ * writing the key). A non-string token must never be handed to callers as a
+ * credential, and a blank stored value is not a session.
+ */
+describe('getSessionToken — malformed boundary data', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    sessionStorage.clear();
+    invalidateSessionCache();
+  });
+
+  it('ignores a non-string token from /__oz/session and falls back to storage', async () => {
+    sessionStorage.setItem(SESSION_STORAGE_KEY, 'stored.token');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ token: 12345 }),
+    }));
+
+    expect(await getSessionToken()).toBe('stored.token');
+  });
+
+  it('ignores a non-object /__oz/session body and falls back to storage', async () => {
+    sessionStorage.setItem(SESSION_STORAGE_KEY, 'stored.token');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => 'not-an-object',
+    }));
+
+    expect(await getSessionToken()).toBe('stored.token');
+  });
+
+  it('treats a blank stored token as no session', async () => {
+    sessionStorage.setItem(SESSION_STORAGE_KEY, '   ');
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
+
+    expect(await getSessionToken()).toBeNull();
+    expect(await hasSession()).toBe(false);
+  });
+});

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { t, type Labels } from '../i18n/labels';
-import { isStrongPassword, passwordsMatch } from '../lib/passwordPolicy';
 import PasswordField, { PASSWORD_FIELD_LABELS } from './PasswordField';
 import PasswordStrength, { PASSWORD_STRENGTH_LABELS } from './PasswordStrength';
 import OtpInput, { OTP_LABELS } from './OtpInput';
@@ -8,6 +7,8 @@ import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
 import { sameOriginPath } from '../lib/safe-next';
+import { useResendCooldown } from '../lib/use-resend-cooldown';
+import PasswordResetForm from './PasswordResetForm';
 
 /**
  * Sign-in form (website-plan.md §5/§11). Payment is register-first: the
@@ -103,7 +104,6 @@ interface Props {
 type Mode = 'password' | 'otp';
 type Step = 'form' | 'code';
 type View = 'login' | 'reset';
-type ResetStep = 'email' | 'code';
 
 /** Maps a server reason token to the sentence the user needs. */
 function oauthReasonKey(reason: string): string {
@@ -127,29 +127,12 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [resendSuccess, setResendSuccess] = useState(false);
-  // Resend cooldown: tracks when the OTP was last sent
-  const [otpSentAt, setOtpSentAt] = useState<number | null>(null);
-  const [resendCooldown, setResendCooldown] = useState(0);
-  useEffect(() => {
-    if (!otpSentAt) return;
-    const tick = () => {
-      const elapsed = Math.floor((Date.now() - otpSentAt) / 1000);
-      const remaining = Math.max(0, 120 - elapsed);
-      setResendCooldown(remaining);
-      if (remaining <= 0) clearInterval(id);
-    };
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, [otpSentAt]);
+  // Resend cooldown, shared with the other auth form (use-resend-cooldown).
+  const { resendCooldown, startResendCooldown } = useResendCooldown();
 
-  // Forgot-password flow state.
-  const [resetStep, setResetStep] = useState<ResetStep>('email');
+  // The last reset email, remembered across back/reopen; the reset flow's
+  // own state lives in PasswordResetForm.
   const [resetEmail, setResetEmail] = useState('');
-  const [resetCode, setResetCode] = useState('');
-  const [resetPassword, setResetPassword] = useState('');
-  const [resetConfirm, setResetConfirm] = useState('');
-  const [resetCooldown, setResetCooldown] = useState('');
   // The not-configured notice must never appear in SSR HTML: the
   // build-time PUBLIC_LICENSE_API_URL can be unset while the Worker's
   // runtime config (/__oz/runtime-config.js) provides the URL at
@@ -159,23 +142,21 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
   useEffect(() => setMounted(true), []);
 
   /**
-   * Which OTP group to put focus back into once a failed verification settles.
-   *
-   * Set by the two failing handlers, consumed after `loading` returns to false
-   * — the boxes are disabled while a request is in flight, and focusing a
-   * disabled input does nothing, so this cannot be done from the handler
-   * itself.
+   * Whether to put focus back into the sign-in OTP group once a failed
+   * verification settles. Set by the failing handler, consumed after
+   * `loading` returns to false — the boxes are disabled while a request is
+   * in flight, and focusing a disabled input does nothing, so this cannot
+   * be done from the handler itself. (The reset flow carries its own copy
+   * of this recovery inside PasswordResetForm.)
    */
-  const refocusOtpAfterFailure = useRef<'login' | 'reset' | null>(null);
+  const refocusOtpAfterFailure = useRef(false);
   useEffect(() => {
-    const which = refocusOtpAfterFailure.current;
-    if (which === null || loading) return;
-    refocusOtpAfterFailure.current = null;
+    if (!refocusOtpAfterFailure.current || loading) return;
+    refocusOtpAfterFailure.current = false;
     // The rejected code is cleared so the box accepts a digit again; leaving it
     // in place made every keystroke a no-op on a filled, maxLength-limited box.
-    if (which === 'login') setCode('');
-    else setResetCode('');
-    document.getElementById(`${which === 'login' ? 'login' : 'reset'}-otp-digit-0`)?.focus();
+    setCode('');
+    document.getElementById('login-otp-digit-0')?.focus();
   }, [loading]);
 
   if (!API && mounted) {
@@ -297,9 +278,6 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
   };
 
   const openReset = () => {
-    setResetEmail(email || resetEmail);
-    setResetStep('email');
-    setResetCooldown('');
     setError('');
     setView('reset');
   };
@@ -353,7 +331,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
         }
         return;
       }
-      setOtpSentAt(Date.now());
+      startResendCooldown();
       setStep('code');
     } catch {
       setError(t(labels, 'login.errorSend'));
@@ -388,64 +366,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
       // code and returning to the first box is where the correction starts —
       // done after the request settles, because a disabled input cannot take
       // focus. See `refocusOtpAfterFailure`.
-      refocusOtpAfterFailure.current = 'login';
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const requestResetCode = async (e: { preventDefault(): void }) => {
-    e.preventDefault();
-    setError('');
-    setResetCooldown('');
-    setLoading(true);
-    try {
-      const res = await fetch(`${API}/api/v1/web/request-password-reset`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: resetEmail }),
-      });
-      const data = await res.json() as { cooldown_until?: string; error?: string };
-      if (!res.ok) {
-        // Show error with HTTP status code for debugging
-        setError(`${t(labels, 'login.errorResetRequest')} Code ${res.status}`);
-        return;
-      }
-      // Email was sent — advance to code step
-      if (data.cooldown_until) {
-        setResetCooldown(data.cooldown_until);
-      }
-      setResetStep('code');
-    } catch (err) {
-      // Network error or parse failure
-      setError(`${t(labels, 'login.errorResetRequest')} Code 0`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const submitResetPassword = async (e: { preventDefault(): void }) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      const res = await fetch(`${API}/api/v1/web/reset-password`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: resetEmail, code: resetCode, password: resetPassword, password_confirm: resetConfirm }),
-      });
-      if (!res.ok) throw new Error('reset-password failed');
-      const data = (await res.json()) as { token?: string };
-      if (!data.token) throw new Error('no token');
-      sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
-      sessionStorage.setItem(EMAIL_STORAGE_KEY, resetEmail);
-      redirectAfterAuth();
-    } catch {
-      setError(t(labels, 'login.errorReset'));
-      // Same strand as the sign-in code step above (the reset boxes are also
-      // `disabled={loading}` and keep the rejected code), so the same recovery
-      // applies to this prefix.
-      refocusOtpAfterFailure.current = 'reset';
+      refocusOtpAfterFailure.current = true;
     } finally {
       setLoading(false);
     }
@@ -459,102 +380,18 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
       active ? 'bg-primary text-on-primary shadow-sm' : 'text-muted hover:text-ink'
     }`;
 
-  // ── Forgot-password view ─────────────────────────────────────────
+  // ── Forgot-password view (PasswordResetForm owns the flow) ───────
   if (view === 'reset') {
-    if (resetStep === 'email') {
-      return (
-        <div className="mx-auto w-full max-w-sm rounded-xl border border-ink/10 bg-surface/40 p-6 shadow-sm">
-          <form onSubmit={requestResetCode} className="space-y-4" aria-label={t(labels, 'login.resetTitle')}>
-            <label className="block">
-              <span className="mb-1 block text-sm text-muted">{t(labels, 'login.email')}</span>
-              <input
-                type="email"
-                required
-                autoComplete="email"
-                value={resetEmail}
-                onChange={(e) => setResetEmail(e.target.value)}
-                placeholder={t(labels, 'login.emailPlaceholder')}
-                className={inputClass}
-              />
-            </label>
-            {resetCooldown && (
-              <p className="text-sm text-muted" role="status">
-                {t(labels, 'login.cooldown')}{' '}
-                {new Date(resetCooldown).toLocaleDateString(locale === 'id' ? 'id-ID' : 'en-US', {
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                })}
-                .
-              </p>
-            )}
-            {error && <p className="text-sm text-danger" role="alert">{error}</p>}
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full rounded-md bg-primary px-4 py-3 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60"
-            >
-              {loading ? '…' : t(labels, 'login.sendResetCode')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setView('login')}
-              className="w-full text-center text-xs text-muted transition hover:text-ink"
-            >
-              {t(labels, 'login.backToLogin')}
-            </button>
-          </form>
-        </div>
-      );
-    }
     return (
-      <div className={`mx-auto w-full max-w-sm rounded-xl border border-ink/10 bg-surface/40 p-6 shadow-sm ${error ? 'animate-shake' : ''}`}>
-        <p className="mb-4 text-sm text-muted">{t(labels, 'login.resetCodeSent')}</p>
-        <form onSubmit={submitResetPassword} className="space-y-4" aria-label={t(labels, 'login.resetTitle')}>
-          <div>
-            <span className="mb-2 block text-sm text-muted">{t(labels, 'login.code')}</span>
-            <OtpInput
-              value={resetCode}
-              onChange={(val) => {
-                setResetCode(val);
-                if (error) setError('');
-              }}
-              error={!!error}
-              disabled={loading}
-              idPrefix="reset-otp-digit"
-              labels={labels}
-            />
-          </div>
-          <PasswordField
-            labels={labels}
-            id="reset-password"
-            label={t(labels, 'login.newPassword')}
-            value={resetPassword}
-            onChange={setResetPassword}
-            autoComplete="new-password"
-            placeholder={t(labels, 'login.passwordPlaceholder')}
-            showConfirm
-            confirmValue={resetConfirm}
-            onConfirmChange={setResetConfirm}
-          />
-          <PasswordStrength labels={labels} password={resetPassword} />
-          {error && <p className="text-sm text-danger" role="alert">{error}</p>}
-          <button
-            type="submit"
-            disabled={loading || resetCode.length < 6 || !isStrongPassword(resetPassword) || !passwordsMatch(resetPassword, resetConfirm)}
-            className="w-full rounded-md bg-primary px-4 py-3 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60"
-          >
-            {loading ? '…' : t(labels, 'login.resetPassword')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setView('login')}
-            className="w-full text-center text-xs text-muted transition hover:text-ink"
-          >
-            {t(labels, 'login.backToLogin')}
-          </button>
-        </form>
-      </div>
+      <PasswordResetForm
+        locale={locale}
+        labels={labels}
+        api={API}
+        initialEmail={email || resetEmail}
+        onBack={() => setView('login')}
+        onAuthenticated={() => void redirectAfterAuth()}
+        onEmailChange={setResetEmail}
+      />
     );
   }
 
@@ -623,7 +460,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
                       }
                       return;
                     }
-                    setOtpSentAt(Date.now());
+                    startResendCooldown();
                     setResendSuccess(true);
                     setTimeout(() => setResendSuccess(false), 4000);
                   } catch {

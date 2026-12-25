@@ -58,14 +58,23 @@ async function probeSessionToken(): Promise<string | null> {
   try {
     const res = await fetch('/__oz/session');
     if (res.ok) {
-      const body = (await res.json()) as { token?: string | null };
-      if (body.token) return body.token;
+      // Validate, never cast: the body is the Worker's, and a shape change
+      // there must degrade to the storage fallback, not hand callers a
+      // non-string "token" to send as a credential.
+      const body: unknown = await res.json();
+      if (body !== null && typeof body === 'object') {
+        const token = (body as { token?: unknown }).token;
+        if (typeof token === 'string' && token.trim()) return token;
+      }
     }
   } catch {
     // No Worker / network error — fall through to sessionStorage.
   }
   try {
-    return window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    // A blank stored value (another script, a half-finished logout) is not
+    // a session; returning it would make hasSession() lie.
+    const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    return stored && stored.trim() ? stored : null;
   } catch {
     return null;
   }
