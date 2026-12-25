@@ -74,7 +74,7 @@ def check(path: Path) -> str:
         return "parses, but declares no jobs: key"
     if not isinstance(doc.get("jobs"), dict) or not doc["jobs"]:
         return "parses, but jobs is empty or not a mapping"
-    problems = trigger_gate_problems(doc)
+    problems = trigger_gate_problems(doc) + ancestry_problems(doc)
     if problems:
         return "; ".join(problems)
     return ""
@@ -144,6 +144,38 @@ def trigger_gate_problems(doc) -> list:
                 f"but references secret(s) {', '.join(sorted(exposed))} "
                 "without a refs/heads/main or refs/tags/v gate")
     return problems
+
+
+def ancestry_problems(doc) -> list:
+    """A v* tag workflow must prove the tagged commit is on main.
+
+    Tag push is the signing trigger for release.yml/android.yml, and no
+    tag ruleset restricts who can create one or where it points. Without
+    an ancestry check, tagging any unmerged commit is a signing oracle:
+    the full signing secret set is spent on code that never passed the
+    merge gate. The check must be a merge-base --is-ancestor step against
+    origin/main, early enough that no signing step has run yet (ordering
+    is reviewed in the workflow; this gate pins existence).
+    """
+    on = doc.get(True, doc.get("on")) if isinstance(doc, dict) else None
+    if not isinstance(on, dict):
+        return []
+    push = on.get("push")
+    tags = push.get("tags") if isinstance(push, dict) else None
+    if not tags or not any(isinstance(t, str) and t.startswith("v")
+                           for t in tags):
+        return []
+    for job in (doc.get("jobs") or {}).values():
+        if not isinstance(job, dict):
+            continue
+        for step in job.get("steps") or []:
+            run = step.get("run") if isinstance(step, dict) else None
+            if (isinstance(run, str) and "merge-base --is-ancestor" in run
+                    and "origin/main" in run):
+                return []
+    return ["v* tag workflow has no merge-base --is-ancestor check "
+            "against origin/main: a tag on any commit would spend the "
+            "signing secrets on unmerged code"]
 
 
 def self_test() -> int:
@@ -235,6 +267,20 @@ def self_test() -> int:
     if _gate(_dispatch + _secret_step.replace("DEPLOY_TOKEN", "PUBLIC_API_URL")):
         bad.append("a PUBLIC_* secret is not a credential and must pass")
 
+    # Tag ancestry: a v* tag workflow without the merge-base check is a
+    # signing oracle for unmerged commits.
+    def _anc(text):
+        return ancestry_problems(yaml.safe_load(text))
+    _tag = ("on:\n  push:\n    tags: ['v*']\njobs:\n  build:\n"
+            "    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n")
+    if not _anc(_tag):
+        bad.append("v* tag workflow without ancestry check must be flagged")
+    if _anc(_tag.replace("echo ok",
+                         "git merge-base --is-ancestor \"$GITHUB_SHA\" origin/main")):
+        bad.append("v* tag workflow with ancestry check must pass")
+    if _anc(_dispatch + "    steps:\n      - run: echo ok\n"):
+        bad.append("a non-tag workflow needs no ancestry check")
+
     # r170: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166/r169 pattern: capture stdout AND stderr, patch nothing global.
     import contextlib
@@ -277,7 +323,7 @@ def self_test() -> int:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
     print("SELF-TEST OK (%d cases, incl. 5 shell cases; no repo files touched)"
-          % (5 + 1 + 5 + 6))
+          % (5 + 1 + 5 + 6 + 3))
     return shell_ladder()
 
 
