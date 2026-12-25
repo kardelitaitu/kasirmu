@@ -37,24 +37,30 @@
 #   hash-free. Distinct production body count is pinned in the
 #   script; a new inline script fails the build. verify-deploy
 #   asserts hash sources are present live.
-# - PROMOTION RUNBOOK (staged 2026-12-25, default OFF): do NOT flip
-#   until worker csp-report logs show zero production violations
+# - PROMOTION RUNBOOK (durable marker, default report-only): do NOT
+#   flip until worker csp-report logs show zero production violations
 #   over a representative window (checkout + account included;
 #   third-party inline injection by Paddle/Midtrans would surface
-#   there, and the /dev/ prototype WILL break under enforcing —
-#   decide its fate first). Then, exactly:
-#     1. CSP_PROMOTE=1 npm run build   (postbuild injects hashes
-#        into enforcing too, drops script 'unsafe-inline' only;
-#        style-src keeps its own)
-#     2. deploy that dist (npm run deploy) — no source edit
-#     3. CSP_PROMOTE=1 node scripts/verify-deploy.mjs
-#        (mode-aware: fails if live policy is not promoted)
+#   there; /dev/ prototypes are stripped from production builds).
+#   The mode lives in scripts/csp-mode.json, NOT in a build env:
+#   every build (local, CI deploy, SKIP_BUILD redeploy gate) and
+#   verify-deploy read the marker, so promotion cannot silently
+#   revert on the next CI deploy or plain rebuild. CSP_PROMOTE env,
+#   if set, must agree with the marker or the build/verify fails.
+#   Then, exactly:
+#     1. edit scripts/csp-mode.json mode to "promoted", commit it
+#        (postbuild injects hashes into enforcing too, drops script
+#        'unsafe-inline' only; style-src keeps its own)
+#     2. deploy (CI on merge, or npm run build && npm run deploy);
+#        csp-hashes --check-dist gates dist mode == marker pre-deploy
+#     3. node scripts/verify-deploy.mjs  (reads the marker; route
+#        matrix grades marketing paths, the stricter admin host and
+#        redirect hosts in their own shapes)
 #     4. watch csp-report + checkout/account smoke for a day
-#   ROLLBACK: npm run build (no flag) && npm run deploy &&
-#   node scripts/verify-deploy.mjs — the flag owns the mode, a
-#   plain rebuild restores 'unsafe-inline' and strips enforcing
-#   hashes; never hand-edit dist/_headers. Report-Only stays in
-#   both modes as the violation sensor.
+#   ROLLBACK: edit scripts/csp-mode.json back to "report-only",
+#   commit, redeploy, verify. Never hand-edit dist/_headers and
+#   never promote by env alone. Report-Only stays in both modes as
+#   the violation sensor.
 # - REPORT-ONLY TRIAL (2026-12-25): the Report-Only policy below is
 #   the enforcing policy minus script 'unsafe-inline', reporting to
 #   worker /__oz/csp-report (minimal log: directive/blocked/doc
@@ -62,7 +68,7 @@
 #   the stricter policy would block. Promotion path: collect,
 #   then externalise or hash the survivors, then enforce.
 #   Do NOT remove 'unsafe-inline' from the ENFORCING policy by hand;
-#   promotion is the CSP_PROMOTE=1 runbook above.
+#   promotion is the csp-mode.json marker runbook above.
 # - style-src covers the Paddle.js overlay stylesheet (injected into the
 #   page from cdn.paddle.com / sandbox-cdn.paddle.com).
 # - frame-src/connect-src cover the Paddle.js checkout overlay and the

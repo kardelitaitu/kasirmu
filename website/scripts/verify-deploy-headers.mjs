@@ -24,7 +24,7 @@ function scriptSrcOf(policy) {
     .find((seg) => seg.startsWith('script-src')) ?? '';
 }
 
-export function headerProblems(status, headers, { promote = false } = {}) {
+export function headerProblems(status, headers, { promote = false, kind = 'generic' } = {}) {
   if (status !== 200) return [];
   if (!String(headers?.['content-type'] ?? '').includes('text/html')) return [];
   const problems = [];
@@ -39,9 +39,13 @@ export function headerProblems(status, headers, { promote = false } = {}) {
     const scriptSrc = scriptSrcOf(enforcing);
     const hashed = /'sha256-[A-Za-z0-9+/=]+'/.test(scriptSrc);
     const unsafe = scriptSrc.includes("'unsafe-inline'");
-    if (promote && !hashed) problems.push('content-security-policy script-src has no sha256 hash sources (CSP_PROMOTE=1 expected)');
-    if (promote && unsafe) problems.push("content-security-policy script-src still has 'unsafe-inline' (CSP_PROMOTE=1 expected)");
-    if (!promote && hashed && !unsafe) problems.push('content-security-policy is promoted but CSP_PROMOTE is not set for verify-deploy');
+    // Admin's worker policy needs no hash allowlist in either mode
+    // (kindHeaderProblems grades its stricter shape instead).
+    if (kind !== 'admin') {
+      if (promote && !hashed) problems.push('content-security-policy script-src has no sha256 hash sources (promoted mode expected)');
+      if (promote && unsafe) problems.push("content-security-policy script-src still has 'unsafe-inline' (promoted mode expected)");
+      if (!promote && hashed && !unsafe) problems.push('content-security-policy is promoted but scripts/csp-mode.json is report-only');
+    }
   }
   if (String(headers['x-content-type-options'] ?? '').trim().toLowerCase() !== 'nosniff') {
     problems.push('x-content-type-options is not nosniff');
@@ -72,16 +76,154 @@ export function headerProblems(status, headers, { promote = false } = {}) {
  */
 export function cspPromoteWiringCase(runMain, tomlWith, assert) {
   return {
-    name: 'WIRING: CSP_PROMOTE=1 passes only a promoted enforcing policy',
+    name: 'WIRING: promoted mode passes only a promoted enforcing policy',
     run: async () => {
       const h = "'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='";
       const base = { 'content-type': 'text/html', 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin', 'content-security-policy-report-only': `script-src 'self' ${h}`, 'reporting-endpoints': 'csp-endpoint="https://kasir.mu/__oz/csp-report"' };
       const run = (csp, promote) => runMain({ toml: tomlWith('routes = ["a.example/*"]'), promote, fetchStatus: async () => ({ status: 200, headers: { ...base, 'content-security-policy': csp } }) });
       assert((await run(`script-src 'self' ${h}; style-src 'self' 'unsafe-inline'`, true)).exit === 0, 'promoted+flag');
       const bad = await run("script-src 'self' 'unsafe-inline'", true);
-      assert(bad.exit === 1 && /CSP_PROMOTE/.test(bad.stderr), bad.stderr);
+      assert(bad.exit === 1 && /promoted mode expected/.test(bad.stderr), bad.stderr);
       const mis = await run(`script-src 'self' ${h}`, false);
-      assert(mis.exit === 1 && /promoted but CSP_PROMOTE/.test(mis.stderr), mis.stderr);
+      assert(mis.exit === 1 && /csp-mode\.json is report-only/.test(mis.stderr), mis.stderr);
     },
   };
+}
+
+/**
+ * Route matrix: which paths each known host is graded on, and how.
+ * Root-only probing was vacuous in both directions — a 404 (reachable
+ * under the old <500 rule) passed, and the admin host, whose worker-set
+ * CSP is stricter than marketing (default-src 'none', no hash sources,
+ * X-Frame-Options DENY, no-referrer), failed promoted-mode verify for
+ * lacking hashes it must never need. Kinds: marketing (full _headers
+ * values), admin (stricter worker values), redirect (3xx to apex),
+ * generic (legacy presence checks, for extra origins/fixtures).
+ */
+export function probePlanFor(origin) {
+  let host;
+  try { host = new URL(origin).hostname; } catch { return [{ url: origin, kind: 'generic' }]; }
+  if (host === 'kasir.mu') {
+    return ['/', '/en/pricing/', '/en/download/', '/en/docs/'].map((p) => ({ url: `https://${host}${p}`, kind: 'marketing' }));
+  }
+  if (host === 'admin.kasir.mu') return [{ url: origin, kind: 'admin' }];
+  if (host === 'www.kasir.mu' || host === 'dashboard.kasir.mu') return [{ url: origin, kind: 'redirect' }];
+  return [{ url: origin, kind: 'generic' }];
+}
+
+/** Status expectation per kind; null when the status is the expected shape. Pure. */
+export function statusProblem(kind, status, headers) {
+  if (kind === 'marketing' || kind === 'admin') {
+    return status === 200 ? null : `expected 200, got ${status}`;
+  }
+  if (kind === 'redirect') {
+    if (!(status >= 300 && status < 400)) return `expected 3xx redirect to apex, got ${status}`;
+    const loc = String(headers?.location ?? '');
+    return /^https:\/\/kasir\.mu(\/|$)/.test(loc) ? null : `redirect location is not the apex: ${loc || '(missing)'}`;
+  }
+  return null;
+}
+
+const MARKETING_VALUES = [
+  ['referrer-policy', 'strict-origin-when-cross-origin'],
+  ['x-frame-options', 'SAMEORIGIN'],
+  ['reporting-endpoints', 'csp-endpoint="https://kasir.mu/__oz/csp-report"'],
+];
+const MARKETING_CSP_DIRECTIVES = [
+  "default-src 'self'", "frame-ancestors 'self'", "object-src 'none'",
+  "base-uri 'self'", "form-action 'self'", 'https://cdn.paddle.com',
+  'https://app.midtrans.com', 'https://static.cloudflareinsights.com',
+];
+
+/**
+ * Value-level problems for a known kind (presence alone passed a
+ * stripped/weakened header). Admin is graded on its stricter worker
+ * policy, NOT the marketing hash rule. Pure.
+ */
+export function kindHeaderProblems(kind, status, headers, { promote = false } = {}) {
+  if (status !== 200 || !String(headers?.['content-type'] ?? '').includes('text/html')) return [];
+  const problems = [];
+  const get = (n) => String(headers[n] ?? '').trim();
+  if (kind === 'marketing') {
+    for (const [name, want] of MARKETING_VALUES) {
+      if (get(name) !== want) problems.push(`${name} is ${JSON.stringify(get(name))}, expected ${JSON.stringify(want)}`);
+    }
+    const pp = get('permissions-policy');
+    if (!pp.includes('payment=(self)') || !pp.includes('camera=()')) {
+      problems.push(`permissions-policy lacks payment=(self)/camera=(): ${JSON.stringify(pp)}`);
+    }
+    const csp = get('content-security-policy');
+    for (const d of MARKETING_CSP_DIRECTIVES) {
+      if (!csp.includes(d)) problems.push(`content-security-policy lacks ${d}`);
+    }
+    if (!get('content-security-policy-report-only').includes('report-uri /__oz/csp-report')) {
+      problems.push('content-security-policy-report-only lacks report-uri /__oz/csp-report');
+    }
+  } else if (kind === 'admin') {
+    if (get('x-frame-options') !== 'DENY') problems.push(`x-frame-options is ${JSON.stringify(get('x-frame-options'))}, expected "DENY"`);
+    if (get('referrer-policy') !== 'no-referrer') problems.push(`referrer-policy is ${JSON.stringify(get('referrer-policy'))}, expected "no-referrer"`);
+    const scriptSrc = scriptSrcOf(get('content-security-policy'));
+    if (!scriptSrc) problems.push('content-security-policy script-src missing');
+    else if (scriptSrc.includes("'unsafe-inline'")) problems.push("admin content-security-policy script-src has 'unsafe-inline' (worker policy is stricter)");
+    // Deliberately no hash/promote requirement: admin inline surface is
+    // none, its policy needs no allowlist in either mode.
+    void promote;
+  }
+  return problems;
+}
+
+/** Self-test cases for the matrix + values, housed with the logic. */
+export function routeMatrixCases(runMain, tomlWith, assert) {
+  const h = "'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='";
+  const marketing = {
+    'content-type': 'text/html', 'x-content-type-options': 'nosniff',
+    'referrer-policy': 'strict-origin-when-cross-origin', 'x-frame-options': 'SAMEORIGIN',
+    'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(self)',
+    'reporting-endpoints': 'csp-endpoint="https://kasir.mu/__oz/csp-report"',
+    'content-security-policy': `default-src 'self'; script-src 'self' ${h} https://cdn.paddle.com https://app.midtrans.com https://static.cloudflareinsights.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`,
+    'content-security-policy-report-only': `script-src 'self' ${h}; report-uri /__oz/csp-report`,
+  };
+  const admin = {
+    'content-type': 'text/html', 'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
+    'reporting-endpoints': 'csp-endpoint="https://kasir.mu/__oz/csp-report"',
+    'content-security-policy': "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com",
+    'content-security-policy-report-only': `script-src 'self' ${h}; report-uri /__oz/csp-report`,
+  };
+  const byUrl = (url) => {
+    if (url.startsWith('https://admin.')) return { status: 200, headers: admin };
+    if (url.startsWith('https://www.') || url.startsWith('https://dashboard.')) {
+      return { status: 302, headers: { location: 'https://kasir.mu/en/account/' } };
+    }
+    return { status: 200, headers: marketing };
+  };
+  const real = 'routes = ["kasir.mu/*", "www.kasir.mu/*", "dashboard.kasir.mu/*", "admin.kasir.mu/*"]';
+  return [
+    {
+      name: 'WIRING: route matrix passes promoted mode incl. stricter admin host',
+      run: async () => {
+        const seen = [];
+        const r = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => { seen.push(u); return byUrl(u); } });
+        assert(r.exit === 0, `exit ${r.exit}: ${r.stderr}`);
+        assert(seen.length === 7, `probed ${seen.length}: ${seen.join(' ')}`);
+        assert(seen.includes('https://kasir.mu/en/pricing/') && seen.includes('https://admin.kasir.mu/'), seen.join(' '));
+      },
+    },
+    {
+      name: 'WIRING: marketing 404 and weakened header values fail the matrix',
+      run: async () => {
+        const nf = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u.endsWith('/en/docs/') ? { status: 404, headers: marketing } : byUrl(u) });
+        assert(nf.exit === 1 && /expected 200, got 404/.test(nf.stderr), nf.stderr);
+        const weak = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u === 'https://kasir.mu/' ? { status: 200, headers: { ...marketing, 'x-frame-options': 'ALLOWALL' } } : byUrl(u) });
+        assert(weak.exit === 1 && /x-frame-options/.test(weak.stderr), weak.stderr);
+      },
+    },
+    {
+      name: 'WIRING: redirect host answering 200 or off-apex location fails',
+      run: async () => {
+        const r = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u.startsWith('https://dashboard.') ? { status: 200, headers: marketing } : byUrl(u) });
+        assert(r.exit === 1 && /expected 3xx/.test(r.stderr), r.stderr);
+      },
+    },
+  ];
 }

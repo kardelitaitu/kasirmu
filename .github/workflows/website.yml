@@ -142,6 +142,11 @@ jobs:
         run: cd website && npm run check
       - name: Build
         run: cd website && npm run build
+      # CSP mode durability gate: dist/_headers enforcing mode must
+      # match the committed scripts/csp-mode.json marker, so a stale
+      # or env-only-promoted dist cannot ship and silently revert.
+      - name: CSP dist mode matches marker
+        run: cd website && node scripts/csp-hashes.mjs --check-dist dist
       # Both audit the RENDERED output, so both must follow the build — the
       # ordering dev-ci.yml#website documents for the same pair.
       - name: Internal link check

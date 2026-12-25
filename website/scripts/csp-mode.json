@@ -1,0 +1,4 @@
+{
+  "mode": "report-only",
+  "_note": "Durable CSP promotion marker. report-only = enforcing keeps script unsafe-inline, hashes in Report-Only. promoted = hashes in enforcing, script unsafe-inline dropped. Promotion/rollback = edit this file in a commit (see _headers runbook); CI and local builds read it, so a rebuild or CI deploy cannot silently revert the mode. CSP_PROMOTE env, if set, must agree or the build/verify fails."
+}
