@@ -432,3 +432,167 @@ fn delivery_period_matches_the_schedule_cadence_and_timezone() {
         "2026-W50"
     );
 }
+
+// ── SMTP transport refusal matrix ────────────────────────────────────
+//
+// `build_smtp_transport` is the shared choke point (cloud validates via
+// `SmtpConfig::validate` first; the desktop command and the background
+// scheduler do not), so the builder itself must fail closed on a config
+// that cannot possibly deliver: a blank or whitespace-bearing host, port
+// 0, or half a credential pair. Before this matrix, plaintext
+// `builder_dangerous` happily built a transport for host "" / port 0 /
+// "not a host", and a username with no password (or the reverse) was
+// silently treated as NO credentials — an authenticated relay config
+// downgraded to unauthenticated plaintext with no error anywhere.
+
+fn smtp_full(
+    host: &str,
+    port: u16,
+    use_tls: bool,
+    username: Option<&str>,
+    password: Option<&str>,
+) -> SmtpConfig {
+    SmtpConfig {
+        host: host.to_string(),
+        port,
+        username: username.map(str::to_string),
+        password: password.map(str::to_string),
+        from: "reports@example.com".to_string(),
+        use_tls,
+    }
+}
+
+#[test]
+fn blank_smtp_host_is_refused_in_every_mode() {
+    for host in ["", "   ", "\t\n"] {
+        for (port, use_tls) in [(25, false), (587, true), (465, false)] {
+            let err = build_smtp_transport(&smtp_full(host, port, use_tls, None, None))
+                .expect_err("a blank SMTP host must be refused, not built");
+            assert!(
+                err.contains("host"),
+                "the refusal must name the host field; got: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn smtp_host_with_embedded_whitespace_is_refused() {
+    // A pasted "smtp example.com" is a config typo, not a relay. The TLS
+    // path already refused it inside lettre; the plaintext path built it
+    // and failed later with an opaque DNS error at send time.
+    for use_tls in [false, true] {
+        let err = build_smtp_transport(&smtp_full("smtp example.com", 587, use_tls, None, None))
+            .expect_err("a host containing whitespace must be refused");
+        assert!(err.contains("host"), "got: {err}");
+    }
+}
+
+#[test]
+fn smtp_host_surrounding_whitespace_is_trimmed() {
+    // The mirror image: padding around an otherwise valid host (the
+    // classic copy-paste) is recoverable, and `validate()` already lets
+    // it through, so the builder trims rather than refusing.
+    for (port, use_tls) in [(25, false), (587, true)] {
+        assert!(
+            build_smtp_transport(&smtp_full("  localhost  ", port, use_tls, None, None)).is_ok(),
+            "a padded host must build after trimming (port {port}, tls {use_tls})"
+        );
+    }
+}
+
+#[test]
+fn smtp_port_zero_is_refused_in_every_mode() {
+    for (use_tls, creds) in [
+        (false, (None, None)),
+        (true, (None, None)),
+        (true, (Some("user"), Some("secret"))),
+        (false, (Some("user"), Some("secret"))),
+    ] {
+        let err = build_smtp_transport(&smtp_full("localhost", 0, use_tls, creds.0, creds.1))
+            .expect_err("port 0 is not a deliverable SMTP port");
+        assert!(
+            err.contains("port"),
+            "the refusal must name the port field; got: {err}"
+        );
+    }
+}
+
+#[test]
+fn smtp_boundary_ports_build() {
+    // Controls for the port-0 refusal: the ends of the u16 range are
+    // legitimate configs (a local relay on port 1 is odd, not invalid).
+    for port in [1, 65535] {
+        assert!(
+            build_smtp_transport(&smtp_full("localhost", port, false, None, None)).is_ok(),
+            "port {port} must build"
+        );
+    }
+}
+
+#[test]
+fn half_an_smtp_credential_pair_is_refused() {
+    // Username without password and password without username both mean
+    // "the admin configured authentication and half of it was lost"
+    // (a masked-field save, a merge bug). Treating either as "no
+    // credentials" silently downgrades to unauthenticated sending —
+    // over plaintext, exactly the COR-34 shape with the guard bypassed.
+    let halves = [
+        (Some("user"), None),
+        (None, Some("secret")),
+        (Some("user"), Some("")),
+        (Some(""), Some("secret")),
+        (Some("   "), Some("secret")),
+    ];
+    for (username, password) in halves {
+        for (port, use_tls) in [(25, false), (587, true), (465, false)] {
+            let err =
+                build_smtp_transport(&smtp_full("localhost", port, use_tls, username, password))
+                    .expect_err("half a credential pair must be refused, not dropped");
+            assert!(
+                err.contains("credentials"),
+                "the refusal must name the credentials; got: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn empty_smtp_credentials_mean_no_credentials() {
+    // The control: explicitly cleared fields (the keep-on-blank merge's
+    // "clear it" signal) are an unauthenticated relay, not half a pair.
+    for (username, password) in [
+        (None, None),
+        (Some(""), None),
+        (None, Some("")),
+        (Some(""), Some("")),
+    ] {
+        assert!(
+            build_smtp_transport(&smtp_full("localhost", 25, false, username, password)).is_ok(),
+            "empty credentials ({username:?}/{password:?}) must build as unauthenticated"
+        );
+    }
+}
+
+#[test]
+fn tls_and_implicit_tls_without_credentials_build() {
+    // An IP-allowlisted relay needs no auth even over TLS; the refusal
+    // matrix must not turn "no credentials" into an error on its own.
+    assert!(build_smtp_transport(&smtp(587, true, None)).is_ok());
+    assert!(build_smtp_transport(&smtp(465, false, None)).is_ok());
+}
+
+#[test]
+fn plaintext_refusal_also_covers_padded_username() {
+    // A username with padding is still a credential: COR-34 must fire
+    // on it exactly as on the unpadded form.
+    let err = build_smtp_transport(&smtp_full(
+        "localhost",
+        587,
+        false,
+        Some(" user "),
+        Some("secret"),
+    ))
+    .expect_err("credentialed plaintext SMTP must be refused");
+    assert!(err.contains("plaintext"), "got: {err}");
+}

@@ -49,23 +49,59 @@ pub const LAST_SENT_KEY: &str = "last_report_sent_at";
 ///
 /// # Errors
 ///
-/// Returns a human-readable error string if the relay hostname is
-/// invalid or the TLS handshake setup fails.
+/// Returns a human-readable error string if the host is blank or
+/// whitespace-bearing, the port is 0, exactly one of username/password
+/// is set, credentials are configured over plaintext (COR-34), the
+/// relay hostname is invalid, or the TLS handshake setup fails.
 pub fn build_smtp_transport(
     config: &SmtpConfig,
 ) -> Result<lettre::AsyncSmtpTransport<lettre::Tokio1Executor>, String> {
     use lettre::transport::smtp::authentication::Credentials;
 
-    let creds = match (&config.username, &config.password) {
-        (Some(u), Some(p)) if !u.is_empty() && !p.is_empty() => {
-            Some(Credentials::new(u.clone(), p.clone()))
+    // Fail closed on a config that cannot possibly deliver, here at the
+    // shared choke point: the cloud path validates via
+    // `SmtpConfig::validate` first, but the desktop command and the
+    // background scheduler reach this builder directly, and plaintext
+    // `builder_dangerous` accepts a blank host, a whitespace-bearing
+    // host, and port 0 without complaint — each then fails at send time
+    // with an opaque connection error instead of naming the field.
+    // Surrounding padding is trimmed (the copy-paste case `validate`
+    // already lets through); whitespace INSIDE the host is a typo.
+    let host = config.host.trim();
+    if host.is_empty() {
+        return Err("SMTP host must not be empty".into());
+    }
+    if host.chars().any(char::is_whitespace) {
+        return Err("SMTP host must not contain whitespace".into());
+    }
+    if config.port == 0 {
+        return Err("SMTP port must be between 1 and 65535".into());
+    }
+
+    // Half a credential pair means authentication was configured and
+    // half of it was lost; treating it as "no credentials" would
+    // silently downgrade to unauthenticated sending (over plaintext,
+    // the COR-34 shape with the guard bypassed). Both fields empty or
+    // absent is the explicit unauthenticated relay and stays allowed.
+    // The username is judged trimmed (a padded username is still a
+    // credential, a whitespace-only one is none); the password is
+    // judged verbatim, since spaces can be part of a secret.
+    let username = config.username.as_deref().filter(|u| !u.trim().is_empty());
+    let password = config.password.as_deref().filter(|p| !p.is_empty());
+    let creds = match (username, password) {
+        (Some(u), Some(p)) => Some(Credentials::new(u.to_string(), p.to_string())),
+        (None, None) => None,
+        _ => {
+            return Err(
+                "SMTP credentials are incomplete — set both username and password, or neither"
+                    .into(),
+            );
         }
-        _ => None,
     };
 
     if config.use_tls || config.port == 465 {
-        let relay = lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::relay(&config.host)
-            .map_err(|e| format!("Failed to build TLS SMTP transport to {}: {e}", config.host))?;
+        let relay = lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::relay(host)
+            .map_err(|e| format!("Failed to build TLS SMTP transport to {host}: {e}"))?;
         let relay = if let Some(c) = creds {
             relay.credentials(c)
         } else {
@@ -86,9 +122,8 @@ pub fn build_smtp_transport(
                     .into(),
             );
         }
-        let builder =
-            lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::builder_dangerous(&config.host)
-                .port(config.port);
+        let builder = lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::builder_dangerous(host)
+            .port(config.port);
         Ok(builder.build())
     }
 }
