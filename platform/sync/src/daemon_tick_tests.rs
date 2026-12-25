@@ -816,6 +816,162 @@ async fn licence_ride_along_crl_poll_unchanged_payload_only_restamps() {
     );
 }
 
+// ── CRL changed payload (fixture-signed, test-only key) ───────
+//
+// The unchanged-payload restamp above never reaches signature
+// verification. A changed payload must verify, then
+// `apply_crl_to_cache` writes the cache, restamps, and enforces
+// revocation for this tenant/device; a bad signature must refuse
+// and restamp nothing (the stale stamp keeps the poll due, so a
+// forged list cannot suppress the real one for a TTL window).
+//
+// Fixture: payload below signed RS256 (PKCS1v15/SHA-256) with a
+// throwaway test-only RSA keypair; only the public key and
+// signature are embedded, the private key was discarded. To
+// regenerate after a payload change: `openssl genrsa 2048`,
+// `openssl rsa -pubout`, `openssl dgst -sha256 -sign`, base64 the
+// signature, and replace all three constants together.
+
+const CRL_FIXTURE_PAYLOAD: &str = r#"{"issuer":"kasir.mu","issued_at":"2026-12-25T00:00:00Z","entries":[],"revoked_tenants":["test-tenant"],"revoked_devices":["machine-1"]}"#;
+const CRL_FIXTURE_SIGNATURE: &str = "ZMua5c7XcWnisyp6AauRbiKu8572avMn6IuLwo7vEaDBic2aPC45zKXKdph4zB+kCmjp9dAen5yMoqTC0UZV0mBjA9Mw+SLy8ySw81nXtb3APOJwswpflzytChGROlXwtscd3uR2G4ZTTL2HRkvNn6QXWJmLde5NQIH66eB5onP8sndERX5SD8eNfD1QRDJoHY4zJEtlIuxiHZtxELmeUUbAoRvxQpdk8lLuFPZvGSPAobvF+xGSGwlacOjSQzNZdc5HAaOIm8u+DsC4f+veMdG8EFWZe8dC1v4J7IoCmZCj+rzKW1i0GTsHbHNRbJATsFkTPRFE4v+qda/XGClfzg==";
+const CRL_FIXTURE_PUBLIC_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArtX6muGAzOa61aRoe52q
+h7AsQpFzWkM/N6zEdmwbq9VMxdoujlzMyHDbLZAjxlRGROSIIx2FObc3TQwkbZsJ
+jP/7rgVx2A6FInaFv48Yme+tNeVWeQEaMxjzfxHeMZQ3+4yYXyV90hCNJX1FbUId
+WZyCFWsjWRwsRgM5xiUa0UJ2L3lIJW1GNilQ+AvI/HNTYwfm29PgQP/RxpMdINXc
+CCK7LBF5l/dMZGP9CPP4556H2ZHNPRozPs0emGEg1zqt8uqXDDD1szCc94b4hEfZ
+qmZiqb9r6J0xJIsC9WC/NCbWsYlVDxrn0NVsUNwFJOFC07gTbjifh6rhv133aQ0S
+eQIDAQAB
+-----END PUBLIC KEY-----";
+
+fn crl_changed_db() -> DbConnection {
+    use kasirmu_core::settings::keys;
+    let db = licence_db();
+    let conn = db.try_lock().expect("seed lock");
+    Settings::set(&conn, keys::CRL_CHECKED_AT, "2026-01-01T00:00:00+00:00").unwrap();
+    Settings::set(&conn, keys::CRL_CACHE_JSON, "{\"revoked\":[]}").unwrap();
+    Settings::set(&conn, keys::DEVICE_REVOKED, "false").unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO tenant_subscription
+         (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances,
+          allowed_types_json, signature, signed_payload, updated_at)
+         VALUES ('test-tenant', 'pro', 'active', '2027-01-01T00:00:00Z', 2, 1, '[]', 'SIG', '{}',
+                 strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    db
+}
+
+#[tokio::test]
+async fn licence_ride_along_crl_changed_payload_applies_and_revokes() {
+    use kasirmu_core::settings::keys;
+    let db = crl_changed_db();
+    // The fixture revokes this install's tenant (test-tenant, from
+    // the status verdict) and device (machine-1, from licence_db).
+    let source = ScriptedLicenceSource::new(
+        vec![Ok(licence_status("active", false))],
+        vec![Ok(kasirmu_core::license_verification::CrlResponse {
+            payload: CRL_FIXTURE_PAYLOAD.into(),
+            signature: CRL_FIXTURE_SIGNATURE.into(),
+        })],
+    )
+    .with_crl_public_key_pem(CRL_FIXTURE_PUBLIC_KEY_PEM);
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.crl_calls(), 1, "a stale CRL stamp is due a poll");
+    let conn = db.lock().await;
+    let cache = Settings::get(&conn, keys::CRL_CACHE_JSON)
+        .unwrap()
+        .expect("CRL cache present");
+    assert!(
+        cache.contains("\"test-tenant\"") && cache.contains("\"machine-1\""),
+        "the verified changed payload replaces the cached CRL: {cache}"
+    );
+    assert_ne!(
+        Settings::get(&conn, keys::CRL_CHECKED_AT)
+            .unwrap()
+            .as_deref(),
+        Some("2026-01-01T00:00:00+00:00"),
+        "applying a changed CRL restamps the TTL window"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::DEVICE_REVOKED)
+            .unwrap()
+            .as_deref(),
+        Some("true"),
+        "a CRL revoking this device must reach the session gate cache"
+    );
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM tenant_subscription WHERE tenant_id = 'test-tenant'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "revoked",
+        "a CRL revoking this tenant refreshes its row"
+    );
+}
+
+#[tokio::test]
+async fn licence_ride_along_crl_bad_signature_refuses_and_restamps_nothing() {
+    use kasirmu_core::settings::keys;
+    let db = crl_changed_db();
+    // Same revocations, tampered after signing: verification must
+    // refuse, leaving cache, stamp, and verdict exactly as seeded.
+    let tampered = CRL_FIXTURE_PAYLOAD.replace("2026-12-25", "2026-12-26");
+    assert_ne!(tampered, CRL_FIXTURE_PAYLOAD);
+    let source = ScriptedLicenceSource::new(
+        vec![Ok(licence_status("active", false))],
+        vec![Ok(kasirmu_core::license_verification::CrlResponse {
+            payload: tampered,
+            signature: CRL_FIXTURE_SIGNATURE.into(),
+        })],
+    )
+    .with_crl_public_key_pem(CRL_FIXTURE_PUBLIC_KEY_PEM);
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.crl_calls(), 1, "a stale CRL stamp is due a poll");
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get(&conn, keys::CRL_CACHE_JSON)
+            .unwrap()
+            .as_deref(),
+        Some("{\"revoked\":[]}"),
+        "an unverifiable CRL must not replace the cached list"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::CRL_CHECKED_AT)
+            .unwrap()
+            .as_deref(),
+        Some("2026-01-01T00:00:00+00:00"),
+        "an unverifiable CRL must not restamp: the poll stays due"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::DEVICE_REVOKED)
+            .unwrap()
+            .as_deref(),
+        Some("false"),
+        "a forged revocation must not revoke this device"
+    );
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM tenant_subscription WHERE tenant_id = 'test-tenant'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "active",
+        "a forged revocation must not revoke this tenant"
+    );
+}
+
 // ── Auth refresh through a tick (mock token server) ───────────
 //
 // The refresh path needs no new seam: `refresh_persisted_api_key`

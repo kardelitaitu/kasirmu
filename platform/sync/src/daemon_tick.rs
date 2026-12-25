@@ -830,6 +830,13 @@ pub(super) trait LicenceSource: Send + Sync {
     ) -> LicenceStatusFuture<'a>;
 
     fn crl<'a>(&'a self) -> LicenceCrlFuture<'a>;
+
+    /// Public key a changed CRL payload must verify against. The
+    /// production source returns the embedded licence key, exactly
+    /// as `verify_crl_signature` did; a scripted source may carry a
+    /// test-only key so a fixture-signed CRL can pin the
+    /// changed-payload path without real keys.
+    fn crl_public_key_pem(&self) -> &str;
 }
 
 /// The production licence source: the core HTTP calls, unchanged.
@@ -855,6 +862,10 @@ impl LicenceSource for RealLicenceSource {
     fn crl<'a>(&'a self) -> LicenceCrlFuture<'a> {
         Box::pin(kasirmu_core::license_verification::fetch_license_crl(None))
     }
+
+    fn crl_public_key_pem(&self) -> &str {
+        kasirmu_core::license_verification::LICENSE_PUBLIC_KEY_PEM
+    }
 }
 
 /// Scripted licence answers for the daemon harness (tests only).
@@ -879,6 +890,7 @@ pub(super) struct ScriptedLicenceSource {
     >,
     status_calls: std::sync::atomic::AtomicUsize,
     crl_calls: std::sync::atomic::AtomicUsize,
+    crl_public_key_pem: String,
 }
 
 #[cfg(test)]
@@ -899,7 +911,16 @@ impl ScriptedLicenceSource {
             crl_answers: std::sync::Mutex::new(crl_answers.into()),
             status_calls: std::sync::atomic::AtomicUsize::new(0),
             crl_calls: std::sync::atomic::AtomicUsize::new(0),
+            crl_public_key_pem: kasirmu_core::license_verification::LICENSE_PUBLIC_KEY_PEM
+                .to_owned(),
         }
+    }
+
+    /// Verify scripted CRL payloads against a test-only public key
+    /// instead of the embedded licence key (fixture-signed CRLs).
+    pub(super) fn with_crl_public_key_pem(mut self, pem: &str) -> Self {
+        self.crl_public_key_pem = pem.to_owned();
+        self
     }
 
     pub(super) fn status_calls(&self) -> usize {
@@ -943,6 +964,10 @@ impl LicenceSource for ScriptedLicenceSource {
                 ))
             })
         })
+    }
+
+    fn crl_public_key_pem(&self) -> &str {
+        &self.crl_public_key_pem
     }
 }
 
@@ -1108,10 +1133,13 @@ async fn run_license_ride_along_with(db: &DbConnection, source: &dyn LicenceSour
                     );
                 })
                 .await;
-            } else if let Ok(crl_payload) = kasirmu_core::license_verification::verify_crl_signature(
-                &crl_resp.payload,
-                &crl_resp.signature,
-            ) {
+            } else if let Ok(crl_payload) =
+                kasirmu_core::license_verification::verify_crl_signature_with_pem(
+                    &crl_resp.payload,
+                    &crl_resp.signature,
+                    source.crl_public_key_pem(),
+                )
+            {
                 let db_clone = db.clone();
                 let mid = machine_id.clone();
                 let tid = tenant_id.clone();
