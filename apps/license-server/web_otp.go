@@ -219,6 +219,22 @@ func (s *otpStore) getSession(tokenHash string) string {
 	return sess.tenantID
 }
 
+// sessionInfo resolves a live session WITHOUT extending its sliding
+// expiry, returning tenant and both deadlines. The BFF identity probe
+// (GET /web/session) uses it so page-view probes cannot keep a session
+// alive. Expired/unknown sessions are dropped and report ok=false.
+func (s *otpStore) sessionInfo(tokenHash string) (tenantID string, expiresAt, absoluteExpiresAt time.Time, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, exists := s.sessions[tokenHash]
+	now := time.Now()
+	if !exists || now.After(sess.expiresAt) || now.After(sess.absoluteExpiresAt) {
+		delete(s.sessions, tokenHash)
+		return "", time.Time{}, time.Time{}, false
+	}
+	return sess.tenantID, sess.expiresAt, sess.absoluteExpiresAt, true
+}
+
 // deleteSession removes a session (logout). Idempotent.
 func (s *otpStore) deleteSession(tokenHash string) {
 	s.mu.Lock()
@@ -1048,6 +1064,54 @@ func handleMe(app core.App) func(e *core.RequestEvent) error {
 			"tenant":       tenantSummary(tenant),
 			"license":      licenseSummary(app, tenant.Id),
 			"subscription": subscriptionSummary(app, tenant.Id),
+		})
+	}
+}
+
+// ── session identity probe ─────────────────────────────────────────
+
+// handleWebSession implements GET /api/v1/web/session — the BFF identity
+// readout. Session-authenticated exactly like /me (Bearer token + CORS
+// origin allowlist; a missing Origin is the Worker calling server-side),
+// but it does NOT touch the sliding TTL and returns no token material:
+// {email, tenant_id, tenantId, expires_at, absolute_expires_at}. The
+// Worker holds the token in its httpOnly cookie and asks this endpoint
+// who the cookie belongs to; browsing must not extend the session.
+func handleWebSession(app core.App) func(e *core.RequestEvent) error {
+	return func(e *core.RequestEvent) error {
+		if !webOriginAllowed(e) {
+			return e.JSON(http.StatusForbidden, map[string]any{
+				"error": "origin not allowed",
+			})
+		}
+		token, err := extractBearerToken(e)
+		if err != nil {
+			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
+			return e.JSON(http.StatusUnauthorized, map[string]any{
+				"error": "missing or invalid session token",
+			})
+		}
+		tenantID, expiresAt, absoluteExpiresAt, ok := webOtpStore.sessionInfo(hashWebToken(token))
+		if !ok {
+			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
+			return e.JSON(http.StatusUnauthorized, map[string]any{
+				"error": "invalid or expired session",
+			})
+		}
+		tenant, err := app.FindRecordById("tenants", tenantID)
+		if err != nil {
+			webOtpStore.deleteSession(hashWebToken(token))
+			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
+			return e.JSON(http.StatusUnauthorized, map[string]any{
+				"error": "invalid or expired session",
+			})
+		}
+		return e.JSON(http.StatusOK, map[string]any{
+			"email":               tenant.GetString("email"),
+			"tenant_id":           tenant.Id,
+			"tenantId":            tenant.Id,
+			"expires_at":          expiresAt.UTC().Format(time.RFC3339),
+			"absolute_expires_at": absoluteExpiresAt.UTC().Format(time.RFC3339),
 		})
 	}
 }

@@ -396,6 +396,7 @@ func main() {
 		se.Router.POST("/api/v1/web/request-password-reset", handleRequestPasswordReset(app))
 		se.Router.POST("/api/v1/web/reset-password", handleResetPassword(app))
 		se.Router.GET("/api/v1/web/me", handleMe(app))
+		se.Router.GET("/api/v1/web/session", handleWebSession(app))
 		se.Router.POST("/api/v1/web/logout", handleLogout(app))
 		// One-time session exchange (hardening F1) — lets the login flow hand
 		// a session to the Worker without the token ever appearing in a URL.
