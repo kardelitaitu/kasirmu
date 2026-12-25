@@ -39,20 +39,30 @@
   },
   "pageDesc": {
     "features": "Kasir yang tetap jalan tanpa internet: penjualan, shift, dan stok berjalan penuh walau koneksi mati.",
-    "pricing": "Lima paket — Gratis selamanya, Plus, Pro, Premium, dan Enterprise. Tahunan = 2 bulan gratis.",
+    "pricing": "Harga kasir.mu: Gratis selamanya untuk satu toko, lalu Plus, Pro, Premium, dan Enterprise seiring bisnis tumbuh. Tahunan gratis dua bulan.",
     "download": "Unduh aplikasi kasir gratis untuk macOS (Apple Silicon) — pilot yang belum ditandatangani; Mac Intel belum didukung. Windows, Linux, dan Android segera hadir.",
-    "support": "Dapatkan bantuan kasir.mu — dukungan email dan jawaban untuk pertanyaan paling umum.",
+    "support": "Bantuan kasir.mu: jawaban pertanyaan umum soal jualan offline, QRIS, lisensi, dan perangkat, plus dukungan email sesuai urutan masuk.",
     "cara": "Panduan cara pakai kasir.mu langkah demi langkah: instalasi, transaksi pertama, QRIS, stok, dan jualan offline.",
     "perbandingan": "Perbandingan jujur kasir.mu vs aplikasi kasir lain: Moka, Majoo, Olsera, Qasir, dan Pawoon — harga, fitur, dan offline.",
     "about": "Kenapa kasir.mu dibangun sebagai aplikasi native: offline sejak awal, akses langsung ke perangkat, dan tetap ringan di perangkat yang sudah Anda miliki.",
     "mediaKit": "Aset merek kasir.mu: cara menulis namanya, logo dan kartu sosial untuk diunduh, warna merek, dan tipografi.",
-    "contact": "Hubungi kasir.mu — dukungan, penjualan, dan kanal komunitas, lengkap dengan alamat email masing-masing.",
+    "contact": "Hubungi kasir.mu untuk dukungan, penjualan, atau komunitas — alamat email yang tepat untuk masing-masing, dibaca dan dibalas manusia.",
     "login": "Masuk ke akun kasir.mu Anda hanya dengan email — tanpa kata sandi. Kelola lisensi, langganan, dan penagihan kasir Anda.",
     "account": "Lisensi, langganan, dan informasi penagihan kasir.mu Anda.",
     "privacy": "Cara kasir.mu mengumpulkan, menggunakan, dan melindungi data Anda: detail akun, penyedia pembayaran, retensi, dan hak Anda sebagai pelanggan.",
     "terms": "Ketentuan yang mengatur penggunaan kasir.mu Anda: paket, penyedia pembayaran, pengembalian dana, aktivasi lisensi, dan penggunaan layanan kasir.",
     "signup": "Buat akun kasir.mu Anda — buat kata sandi dan verifikasi email.",
-    "pair": "Hubungkan terminal POS tablet ke akun kasir.mu Anda agar bisa bergabung ke toko, menyinkronkan penjualan, dan bekerja offline di kasir."
+    "pair": "Hubungkan terminal POS tablet ke akun kasir.mu Anda agar bisa bergabung ke toko, menyinkronkan penjualan, dan bekerja offline di kasir.",
+    "docs": "Dokumentasi kasir.mu: pasang aplikasi kasir, transaksi pertama, pembayaran QRIS, stok, shift, dan jualan offline, langkah demi langkah.",
+    "warung": "Kasir untuk warung dan kios: terima pembayaran QRIS, dasbor penjualan harian, tetap jualan offline — gratis mulai, tanpa kartu kredit."
+  },
+  "pageTitle": {
+    "pricing": "Harga Kasir — Gratis Selamanya, Tanpa Biaya Tersembunyi",
+    "features": "Fitur Kasir Offline — Penjualan, Stok & Shift | kasir.mu",
+    "download": "Unduh kasir.mu untuk macOS (Apple Silicon) — Gratis",
+    "support": "Dukungan kasir.mu — Bantuan, FAQ & Email",
+    "contact": "Kontak kasir.mu — Dukungan, Penjualan & Komunitas",
+    "about": "Tentang kasir.mu — Kenapa Kasir Native Offline"
   },
   "support": {
     "title": "Dukungan",

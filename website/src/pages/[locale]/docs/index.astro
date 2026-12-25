@@ -55,7 +55,7 @@ const targets = [
 const subtitle = t(locale, 'docs.hub.subtitle');
 ---
 
-<Base title={`kasir.mu — ${t(locale, 'docs.title')}`} description={subtitle} searchDocs={searchDocs}>
+<Base title={`kasir.mu — ${t(locale, 'docs.title')}`} description={t(locale, 'pageDesc.docs')} searchDocs={searchDocs}>
   <script type="application/ld+json" is:inline set:html={JSON.stringify(breadcrumbListSchema([
     { name: t(locale, 'nav.home'), item: new URL(`/${locale}/`, Astro.site).toString() },
     { name: t(locale, 'docs.title') },

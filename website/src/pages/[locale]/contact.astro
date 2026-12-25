@@ -23,7 +23,7 @@ import { getRelativeLocaleUrl } from 'astro:i18n';
 import { t, labelMap } from '../../i18n';
 
 const locale = Astro.currentLocale ?? 'en';
-const pageTitle = `kasir.mu — ${t(locale, 'contact.title')}`;
+const pageTitle = t(locale, 'pageTitle.contact');
 // The support address has one owner: `support.email`, the key the support page
 // and the FAQ answers already read. A second key holding the same string would
 // be a second place to change it; sales has no other home, so it has its own.

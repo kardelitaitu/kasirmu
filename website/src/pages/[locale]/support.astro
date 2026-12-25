@@ -8,7 +8,7 @@ import { t, dict, labelMap } from '../../i18n';
 import { faqPageSchema } from '../../lib/seo.ts';
 
 const locale = Astro.currentLocale ?? 'en';
-const pageTitle = `kasir.mu — ${t(locale, 'support.title')}`;
+const pageTitle = t(locale, 'pageTitle.support');
 const faq = (dict(locale).support as { faq: { q: string; a: string }[] }).faq;
 const email = t(locale, 'support.email');
 const formLabels = labelMap(locale, SUPPORT_LABELS);

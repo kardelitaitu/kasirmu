@@ -39,20 +39,30 @@
   },
   "pageDesc": {
     "features": "Point of sale that keeps working without internet: sales, shifts, and stock stay usable with zero connectivity.",
-    "pricing": "Five plans — Free forever, Plus, Pro, Premium, and Enterprise. Yearly = 2 months free.",
+    "pricing": "kasir.mu POS pricing: Free forever for one store, then Plus, Pro, Premium and Enterprise as you grow. Yearly billing gives two months free.",
     "download": "Download the free POS app for macOS (Apple Silicon) — an unsigned pilot; Intel Macs not supported yet. Windows, Linux and Android are coming soon.",
-    "support": "Get help with kasir.mu — email support and answers to the most common questions.",
+    "support": "Get help with kasir.mu: answers to common questions on offline selling, QRIS, licences and devices, plus email support answered in order of arrival.",
     "cara": "Step-by-step kasir.mu how-to guides: install, first sale, QRIS, stock, and selling offline.",
     "perbandingan": "Honest kasir.mu vs other POS apps comparison: Moka, Majoo, Olsera, Qasir, and Pawoon — price, features, and offline.",
     "about": "Why kasir.mu is a native app: offline by design, direct hardware access, and a footprint that keeps working on the hardware you already own.",
     "mediaKit": "kasir.mu brand assets: how to write the name, logos and social cards to download, brand colours, and typography.",
-    "contact": "Contact kasir.mu — support, sales, and the community chat, with the email address for each.",
+    "contact": "Contact kasir.mu for support, sales or the community chat — the right email address for each, and a form a person reads and replies to.",
     "login": "Sign in to your kasir.mu account with just your email — no password needed. Manage licences, subscriptions, and billing for your POS.",
     "account": "Your kasir.mu license, subscription, and billing information.",
     "privacy": "How kasir.mu collects, uses, and protects your data: account details, payment processors, retention, and your rights as a kasir.mu customer.",
     "terms": "The terms that govern your use of kasir.mu: plans, payment processors, refunds, licence activation, and acceptable use of the POS service.",
     "signup": "Create your kasir.mu account — set a password and verify your email.",
-    "pair": "Pair a tablet POS terminal to your kasir.mu account so it can join your store, sync sales, and work offline at the register."
+    "pair": "Pair a tablet POS terminal to your kasir.mu account so it can join your store, sync sales, and work offline at the register.",
+    "docs": "kasir.mu documentation: install the POS, make your first sale, set up QRIS payments, stock, shifts and offline selling, step by step.",
+    "warung": "POS for warung and kiosks: accept QRIS payments, see a daily sales dashboard, and keep selling offline — free to start, no credit card."
+  },
+  "pageTitle": {
+    "pricing": "POS Pricing — Free Forever Plan, No Hidden Fees | kasir.mu",
+    "features": "Offline POS Features — Sales, Stock & Shifts | kasir.mu",
+    "download": "Download kasir.mu for macOS (Apple Silicon) — Free POS",
+    "support": "kasir.mu Support — Help, FAQ & Email Support",
+    "contact": "Contact kasir.mu — Support, Sales & Community",
+    "about": "About kasir.mu — Why We Built a Native Offline POS"
   },
   "support": {
     "title": "Support",

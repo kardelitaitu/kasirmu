@@ -46,6 +46,7 @@ const locale = Astro.currentLocale ?? 'en';
 // brand twice (the title already says "…built kasir.mu"), which reads as a
 // mistake in a search result and spends characters of the ~60 a SERP shows.
 const pageTitle = t(locale, 'about.title');
+const seoTitle = t(locale, 'pageTitle.about');
 
 interface Differentiator {
   title: string;
@@ -94,7 +95,7 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
 const contactHref = getRelativeLocaleUrl(locale, 'contact');
 ---
 
-<Base title={pageTitle} description={t(locale, 'pageDesc.about')}>
+<Base title={seoTitle} description={t(locale, 'pageDesc.about')}>
   <!-- Hero. Its own band, so the facts grid below starts on a clean edge
        instead of crowding the subtitle. -->
   <section class="relative overflow-hidden border-b border-ink/5">
