@@ -14,10 +14,7 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("auth::staff_login", "no_session_resolution"),
     ("auth::has_users", "no_session_resolution"),
     ("auth::staff_check_username", "no_session_resolution"),
-    (
-        "auth::create_session",
-        "resolves_session_names_no_permission",
-    ),
+    ("auth::create_session", "no_session_resolution"),
     ("auth::list_organizations", "no_session_resolution"),
     ("branding::get_brand_settings", "no_session_resolution"),
     ("staff::bootstrap_owner", "no_session_resolution"),
@@ -67,7 +64,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("setup::get_enabled_features", "no_session_resolution"),
     ("setup::get_preset_features", "no_session_resolution"),
     ("setup::get_first_run_state", "no_session_resolution"),
-    ("setup::provision_device", "no_session_resolution"),
     ("desktop_link::link_device_google", "no_session_resolution"),
     (
         "desktop_link::link_device_email_request",

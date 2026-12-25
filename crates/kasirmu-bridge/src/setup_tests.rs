@@ -362,7 +362,7 @@ async fn pilot_merchant_first_run_provisioning_simulation_end_to_end() {
         seed_sample_products: Some(true),
     };
 
-    let result = provision_device(&tb.ctx(), args).await.unwrap();
+    let result = provision_device(&tb.ctx(), None, args).await.unwrap();
     assert_eq!(result.terminal_id, terminal_id);
     let location_id = result.location_id;
     assert!(!location_id.is_empty());
@@ -484,7 +484,7 @@ async fn pilot_merchant_first_run_provisioning_simulation_end_to_end() {
             tax_preset: Some("ppn11".into()),
             seed_sample_products: Some(false),
         };
-        provision_device(&tb2.ctx(), args2).await.unwrap();
+        provision_device(&tb2.ctx(), None, args2).await.unwrap();
         let ctx2 = tb2.ctx();
         let db2 = ctx2.lock_global().await;
         let count: i64 = db2
@@ -771,6 +771,7 @@ async fn a_role_can_be_authored_after_provisioning_over_the_install_placeholder(
 
     let provisioned = provision_device(
         &tb.ctx(),
+        None,
         ProvisionDeviceArgs {
             terminal_id: DEVICE_ID.into(),
             location_name: "Atmaja Creative Store".into(),
@@ -892,4 +893,162 @@ async fn legacy_backfill_propagates_a_location_read_failure() {
         0,
         "no provisioning row may be written while the location read is failing"
     );
+}
+
+// ── Second-Owner mint gate (Wave 1 security) ────────────────────────
+
+fn provision_args(terminal_id: &str, owner_username: &str) -> ProvisionDeviceArgs {
+    ProvisionDeviceArgs {
+        terminal_id: terminal_id.into(),
+        location_name: "Gate Store".into(),
+        currency: "IDR".into(),
+        timezone: "Asia/Jakarta".into(),
+        owner_username: owner_username.into(),
+        owner_display_name: "Gate Owner".into(),
+        owner_pin: "123456".into(),
+        preset: "simple-retail".into(),
+        features: kasirmu_core::features::preset_feature_keys("simple-retail").unwrap(),
+        location_kind: LocationKind::Retail,
+        mode: ProvisioningMode::Local,
+        tenant_id: None,
+        device_credential_id: None,
+        tax_preset: None,
+        seed_sample_products: None,
+    }
+}
+
+#[tokio::test]
+async fn provisioning_a_fresh_terminal_on_a_populated_install_is_refused_without_owner_session() {
+    let tb = TestBridge::new();
+    let first = provision_device(&tb.ctx(), None, provision_args("dev-gate-01", "owner"))
+        .await
+        .expect("first-run provisioning on an empty install must succeed");
+    assert!(first.created);
+
+    let (users_before, preset_before) = {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        let users: i64 = db
+            .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+            .unwrap();
+        let preset = Settings::get(&db, kasirmu_core::settings::keys::STORE_PRESET)
+            .unwrap()
+            .unwrap_or_default();
+        (users, preset)
+    };
+
+    // A fresh terminal_id defeats the idempotency guard; with users already
+    // on the install this must not mint a second Owner or rewrite settings.
+    let mut attack = provision_args("dev-gate-02", "second-owner");
+    attack.preset = "restaurant".into();
+    attack.currency = "USD".into();
+    let result = provision_device(&tb.ctx(), None, attack).await;
+    assert!(
+        result.is_err(),
+        "provisioning a fresh terminal on a populated install without an owner session must be refused"
+    );
+
+    let ctx = tb.ctx();
+    let db = ctx.lock_global().await;
+    let users_after: i64 = db
+        .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(users_after, users_before, "no second owner may be minted");
+    assert_eq!(
+        Settings::get(&db, kasirmu_core::settings::keys::STORE_PRESET)
+            .unwrap()
+            .unwrap_or_default(),
+        preset_before,
+        "store preset must be unchanged by a refused provision"
+    );
+    drop(db);
+    assert_eq!(provisioning_rows(&tb, "dev-gate-02").await, 0);
+}
+
+#[tokio::test]
+async fn provisioning_another_terminal_requires_a_live_owner_session() {
+    let tb = TestBridge::new();
+    let first = provision_device(&tb.ctx(), None, provision_args("dev-gate-11", "owner"))
+        .await
+        .expect("first-run provisioning must succeed");
+
+    // Replay of the same terminal stays session-free and creates nothing:
+    // the first-run retry after a lost response has no session yet.
+    let replay = provision_device(&tb.ctx(), None, provision_args("dev-gate-11", "owner"))
+        .await
+        .expect("replay of a provisioned terminal must stay session-free");
+    assert!(!replay.created);
+    assert_eq!(replay.owner_user_id, first.owner_user_id);
+
+    // An unknown token is refused, not treated as first run.
+    let unknown = provision_device(
+        &tb.ctx(),
+        Some("not-a-session"),
+        provision_args("dev-gate-12", "second-owner"),
+    )
+    .await;
+    assert!(
+        matches!(unknown, Err(BridgeError::InvalidSession)),
+        "unknown session token must be refused: {unknown:?}"
+    );
+
+    // A live non-owner session is refused even though it resolves: seed a
+    // manager account + session directly (the gate re-reads role from DB).
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active)
+             VALUES ('user-manager', 'manager', 'x', 'Manager', 'role-manager', 1);",
+        )
+        .unwrap();
+    }
+    tb.sessions().write().unwrap().insert(
+        "manager-token".into(),
+        kasirmu_core::session::SessionContext::new(
+            "user-manager".into(),
+            "role-manager".into(),
+            "dev-gate-11".into(),
+            first.location_id.clone(),
+            "ws-1".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+    let manager = provision_device(
+        &tb.ctx(),
+        Some("manager-token"),
+        provision_args("dev-gate-12", "second-owner"),
+    )
+    .await;
+    assert!(
+        matches!(manager, Err(BridgeError::PermissionDenied(_))),
+        "non-owner session must be refused: {manager:?}"
+    );
+    assert_eq!(provisioning_rows(&tb, "dev-gate-12").await, 0);
+
+    // The Owner session provisions the second terminal.
+    tb.sessions().write().unwrap().insert(
+        "owner-token".into(),
+        kasirmu_core::session::SessionContext::new(
+            first.owner_user_id.clone(),
+            "role-owner".into(),
+            "dev-gate-11".into(),
+            first.location_id.clone(),
+            "ws-1".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+    let second = provision_device(
+        &tb.ctx(),
+        Some("owner-token"),
+        provision_args("dev-gate-12", "second-owner"),
+    )
+    .await
+    .expect("owner session must provision another terminal");
+    assert!(second.created);
+    assert_ne!(second.owner_user_id, first.owner_user_id);
 }

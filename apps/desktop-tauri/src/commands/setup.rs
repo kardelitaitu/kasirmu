@@ -88,10 +88,11 @@ pub async fn get_first_run_state(
 #[tauri::command]
 pub async fn provision_device(
     state: State<'_, AppState>,
+    session_token: Option<String>,
     args: kasirmu_bridge::setup::ProvisionDeviceArgs,
 ) -> Result<kasirmu_bridge::setup::ProvisionDeviceResultDto, AppError> {
     let ctx = state.bridge_ctx();
-    kasirmu_bridge::setup::provision_device(&ctx, args)
+    kasirmu_bridge::setup::provision_device(&ctx, session_token.as_deref(), args)
         .await
         .map_err(Into::into)
 }

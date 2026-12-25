@@ -8,6 +8,7 @@
 
 use kasirmu_core::db::provisioning::{LocationKind, ProvisioningMode, ProvisioningRecord};
 use kasirmu_core::{Settings, Store};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use crate::ctx::BridgeCtx;
@@ -379,11 +380,57 @@ fn backfill_legacy_provisioning(
 /// Idempotent by construction. A retry after a crash, a lost Android IPC
 /// response or a re-polled pairing claim returns the existing row and creates
 /// nothing, so the same device can never mint two terminals or two owners.
+///
+/// # The populated-install gate
+///
+/// Idempotency is keyed on the caller-supplied `terminal_id`, so on a live
+/// install a FRESH terminal id would otherwise mint a second Owner with a
+/// caller-chosen PIN and overwrite the feature set, currency and preset —
+/// no session asked. First-run provisioning is the only unauthenticated
+/// path, and it is defined by the install having no users yet (the same
+/// predicate `bootstrap_owner` refuses on). Once any user exists, a
+/// non-replay provision requires a live session whose account is the
+/// Owner (role re-read from the identity DB, never trusted from the
+/// session snapshot) holding `staff:manage_roles`. A replay of an
+/// already-provisioned terminal stays session-free: it creates nothing,
+/// and the first-run retry after a lost response has no session yet.
+/// A second terminal on its OWN device/DB is a first run there and is
+/// unaffected; a second terminal against this install's DB now needs the
+/// Owner signed in, which is the flow change this gate deliberately makes.
 pub async fn provision_device(
     ctx: &BridgeCtx<'_>,
+    session_token: Option<&str>,
     args: ProvisionDeviceArgs,
 ) -> Result<ProvisionDeviceResultDto, BridgeError> {
     let db = ctx.lock_global().await;
+    let store = Store::new(&db);
+    let is_replay = store.get_provisioning(&args.terminal_id)?.is_some();
+    let populated: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))?;
+    if populated && !is_replay {
+        let token = session_token.filter(|t| !t.is_empty()).ok_or_else(|| {
+            BridgeError::PermissionDenied(
+                "provisioning another terminal on an install that already has users requires an owner session".into(),
+            )
+        })?;
+        let session = ctx.resolve_session(token)?;
+        let role_id: Option<String> = db
+            .query_row(
+                "SELECT role_id FROM users WHERE id = ?1 AND is_active = 1 AND deleted_at IS NULL",
+                rusqlite::params![session.user_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if role_id.as_deref() != Some(kasirmu_core::builtin_roles::OWNER) {
+            return Err(BridgeError::PermissionDenied(
+                "provisioning another terminal requires the owner".into(),
+            ));
+        }
+        ctx.require_permission_for_user(
+            &store,
+            &session.user_id,
+            kasirmu_core::permissions::STAFF_MANAGE_ROLES,
+        )?;
+    }
     let result = kasirmu_core::db::provisioning::provision_device(&db, &args.into())?;
 
     tracing::info!(

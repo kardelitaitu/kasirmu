@@ -252,9 +252,16 @@ export const getFirstRunState = (terminalId: string): Promise<FirstRunState> =>
  *
  * Creates the location, the workspaces that point at it, the owner, the features and the marker
  * together, or none of them. A retry returns the existing row and creates nothing.
+ *
+ * `sessionToken` is null on first run (no users exist yet). Provisioning
+ * another terminal against an install that already has users requires an
+ * Owner session; the backend refuses without one.
  */
-export const provisionDevice = (args: ProvisionDeviceArgs): Promise<ProvisionDeviceResult> =>
-  loggedInvoke<ProvisionDeviceResult>('provision_device', { args });
+export const provisionDevice = (
+  args: ProvisionDeviceArgs,
+  sessionToken: string | null = null,
+): Promise<ProvisionDeviceResult> =>
+  loggedInvoke<ProvisionDeviceResult>('provision_device', { sessionToken, args });
 
 /** Seed default roles for the store resolved from a session token. Returns the number of roles created. ADR #7. */
 export const seedDefaultRolesScoped = (sessionToken: string): Promise<number> =>

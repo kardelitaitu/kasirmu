@@ -484,7 +484,12 @@ describe('settings.ts IPC contract', () => {
     };
     mockInvoke.mockResolvedValue({ created: true });
     await provisionDevice(args);
-    expect(mockInvoke).toHaveBeenCalledWith('provision_device', { args });
+    expect(mockInvoke).toHaveBeenCalledWith('provision_device', { sessionToken: null, args });
+    await provisionDevice(args, 'owner-token');
+    expect(mockInvoke).toHaveBeenCalledWith('provision_device', {
+      sessionToken: 'owner-token',
+      args,
+    });
   });
 
   it('propagates backend errors', async () => {
