@@ -230,7 +230,7 @@
       },
       {
         "title": "Kartu Debit & Kredit",
-        "description": "Pembayaran kartu via gateway Midtrans sedang dikerjakan (WIP) mulai paket Plus, dan terminal EDC yang didukung dapat menerima kartu chip, contactless, dan gesek."
+        "description": "Pembayaran kartu via gateway Midtrans sedang dikerjakan (WIP) mulai paket Plus, dan dukungan terminal EDC sedang dikerjakan (WIP) untuk kartu chip, contactless, dan gesek."
       },
       {
         "title": "Whitelabel (Merek Sendiri)",
@@ -265,13 +265,13 @@
       },
       {
         "feature": "Layar Dapur (KDS)",
-        "kasirMu": "Jalan di browser & tablet — 2 layar di paket Pro",
+        "kasirMu": "Ruang kerja layar dapur di aplikasi — 2 layar di paket Pro",
         "others": "Biaya add-on mahal per-layar / bulan",
         "highlight": true
       },
       {
         "feature": "Multi-Toko & Gudang",
-        "kasirMu": "Multi-toko di paket berbayar; ruang kerja gudang di paket Premium",
+        "kasirMu": "Multi-toko mulai paket Pro; ruang kerja gudang di paket Premium",
         "others": "Terkunci di paket Enterprise jutaan rupiah",
         "highlight": false
       },
@@ -1102,7 +1102,7 @@
       "faq": [
         {
           "q": "Apakah Layar Dapur langganan tambahan?",
-          "a": "Layar Dapur berjalan di browser atau tablet, dan paket Pro sudah termasuk 2 layar. Di paket Plus tersedia lewat Paket Pemula Restoran, dan Premium tanpa batas layar."
+          "a": "Layar Dapur berjalan sebagai ruang kerja di aplikasi, dan paket Pro sudah termasuk 2 layar. Di paket Plus tersedia lewat Paket Pemula Restoran, dan Premium tanpa batas layar."
         },
         {
           "q": "Bagaimana kalau Wi-Fi kafe mati?",
@@ -1266,7 +1266,7 @@
       ],
       "day": [
         "Mulai shift dengan uang di laci dan catatan siapa yang menjaganya.",
-        "Catat pesanan meja per kategori menu dan kirim ke dapur — Layar Dapur jalan di browser atau tablet, tanpa layar khusus yang harus dibeli.",
+        "Catat pesanan meja per kategori menu dan kirim ke dapur — Layar Dapur berjalan sebagai ruang kerja di aplikasi pada layar kedua.",
         "Perbaiki kesalahan secara terbuka. Setiap void, refund, dan penarikan tunai mencatat siapa pelakunya dan di terminal mana.",
         "Tutup dengan angka: rincian pembayaran per metode, penjualan per jam, dan hitungan tunai yang harus cocok sebelum register ditutup untuk malam itu."
       ],

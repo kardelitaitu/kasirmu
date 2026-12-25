@@ -230,7 +230,7 @@
       },
       {
         "title": "Debit & Credit Card",
-        "description": "Card payments via the Midtrans gateway are in progress (WIP) from Plus, and supported EDC terminals can take chip, contactless tap, and swipe cards."
+        "description": "Card payments via the Midtrans gateway are in progress (WIP) from Plus, and EDC terminal support is in progress (WIP) for chip, contactless tap, and swipe cards."
       },
       {
         "title": "Whitelabel",
@@ -265,13 +265,13 @@
       },
       {
         "feature": "Kitchen Display System (KDS)",
-        "kasirMu": "Runs in any browser or tablet — 2 screens with Pro",
+        "kasirMu": "Kitchen display workspace in the app — 2 screens with Pro",
         "others": "Costly add-on per screen per month",
         "highlight": true
       },
       {
         "feature": "Multi-Store & Warehouses",
-        "kasirMu": "Multi-store on paid plans; warehouse workspaces on Premium",
+        "kasirMu": "Multi-store from Pro; warehouse workspaces on Premium",
         "others": "Locked behind expensive Enterprise contracts",
         "highlight": false
       },
@@ -1102,7 +1102,7 @@
       "faq": [
         {
           "q": "Is the Kitchen Display an extra subscription?",
-          "a": "It runs in any browser or on a tablet, and Pro includes 2 screens. On the Plus plan it comes with the Restaurant Starter bundle, and Premium has no screen limit."
+          "a": "It runs as a workspace in the app, and Pro includes 2 screens. On the Plus plan it comes with the Restaurant Starter bundle, and Premium has no screen limit."
         },
         {
           "q": "What happens to orders when the cafe Wi-Fi dies?",
@@ -1266,7 +1266,7 @@
       ],
       "day": [
         "Start the shift with the cash in the drawer and a note of who is carrying it.",
-        "Ring up a table by menu category and send it to the kitchen — the Kitchen Display runs in any browser or on a tablet, with no screen to buy.",
+        "Ring up a table by menu category and send it to the kitchen — the Kitchen Display workspace runs in the app on a second screen.",
         "Correct mistakes in the open. Every void, refund and cash payout records who did it, on which terminal.",
         "Finish on the numbers: payment breakdown by method, sales by hour, and a cash count that has to reconcile before the register closes for the night."
       ],
