@@ -34,8 +34,9 @@ next: none | perf: push_batch multi-row fast path collapses N round trips into ~
 //! same 0/1 convention SQLite uses.
 
 pub(crate) mod conflicts;
-// ARCH-01 slices 0+1: payload contract + re-derive validator, not yet
-// wired into the push path (slice 3 dispatch is post-freeze).
+// ARCH-01 slices 0+1: sale payload contract + re-derive validator (not
+// yet wired); the location payload contract in the same module IS wired
+// into the push path for quota materialize.
 #[allow(dead_code)]
 pub(crate) mod materialize;
 mod pg;
@@ -65,14 +66,15 @@ use kasirmu_core::TenantPlan;
 #[cfg(test)] // named only by `sync_store_tests.rs`, through `use super::*;`
 use kasirmu_core::offline::SyncPriority;
 use kasirmu_core::offline::{OfflineQueueItem, OfflineQueueStatus};
+use materialize::parse_location_item;
 use pg::{
-    pg_pull_items, pg_push_batch_multirow, pg_snapshot_products, pg_snapshot_tax_rates,
-    pg_snapshot_users,
+    PgDispatchError, dispatch_location_pg, pg_pull_items, pg_push_batch_multirow,
+    pg_snapshot_products, pg_snapshot_tax_rates, pg_snapshot_users,
 };
 use platform_sync::transport::PushOutcome;
 use sqlite::{
-    sqlite_pull_items, sqlite_push_batch_multirow, sqlite_snapshot_products,
-    sqlite_snapshot_tax_rates, sqlite_snapshot_users,
+    dispatch_location_sqlite, sqlite_pull_items, sqlite_push_batch_multirow,
+    sqlite_snapshot_products, sqlite_snapshot_tax_rates, sqlite_snapshot_users,
 };
 
 /// Maximum rows per multi-row INSERT statement.
@@ -372,6 +374,59 @@ impl SyncStore {
         Ok(restamp_against_mark(items, mark.as_deref(), ceiling))
     }
 
+    /// Persist a batch of offline queue items for the authenticated
+    /// tenant, returning one outcome per item in input order.
+    ///
+    /// Location items are validated against the materialize contract
+    /// BEFORE anything is stored: a malformed `location.*` payload is a
+    /// per-item terminal `Rejected` — never stored (peers must not be
+    /// relayed a payload no applier can apply, and it cannot
+    /// materialize for quota counting) and never an `Err`, because an
+    /// `Err` answers 500 and keeps the item pending for a retry that
+    /// can never succeed. Siblings are unaffected. Valid location items
+    /// materialize into the cloud `locations` copy inside the push
+    /// transaction, Accepted rows only (see `materialize`).
+    pub async fn push_batch(
+        &self,
+        items: &[OfflineQueueItem],
+        tenant_id: &str,
+    ) -> Result<Vec<PushOutcome>, String> {
+        let malformed =
+            |item: &OfflineQueueItem| match parse_location_item(&item.action, &item.payload) {
+                Some(Err(e)) => Some(e),
+                _ => None,
+            };
+        if items.iter().all(|item| malformed(item).is_none()) {
+            return self.push_batch_inner(items, tenant_id).await;
+        }
+        let mut slots: Vec<Option<PushOutcome>> = (0..items.len()).map(|_| None).collect();
+        let mut valid: Vec<OfflineQueueItem> = Vec::with_capacity(items.len());
+        let mut valid_idx: Vec<usize> = Vec::with_capacity(items.len());
+        for (idx, item) in items.iter().enumerate() {
+            match malformed(item) {
+                Some(e) => {
+                    slots[idx] = Some(PushOutcome::Rejected {
+                        reason: format!("location payload rejected: {e}"),
+                    });
+                }
+                None => {
+                    valid_idx.push(idx);
+                    valid.push(item.clone());
+                }
+            }
+        }
+        if !valid.is_empty() {
+            let outcomes = self.push_batch_inner(&valid, tenant_id).await?;
+            for (idx, outcome) in valid_idx.into_iter().zip(outcomes) {
+                slots[idx] = Some(outcome);
+            }
+        }
+        Ok(slots
+            .into_iter()
+            .map(|slot| slot.expect("every item got an outcome"))
+            .collect())
+    }
+
     /// Persist a batch of offline queue items in **one transaction**.
     ///
     /// The hot push path previously opened a transaction per item — a
@@ -413,7 +468,7 @@ impl SyncStore {
     /// strand every sale in that page, silently and permanently. The predicates
     /// that separate the two are `sqlite_error_is_row_verdict` and
     /// `pg_error_is_store_failure`.
-    pub async fn push_batch(
+    async fn push_batch_inner(
         &self,
         items: &[OfflineQueueItem],
         tenant_id: &str,
@@ -477,7 +532,26 @@ impl SyncStore {
                             i64::from(item.v),
                         ],
                     ) {
-                        Ok(_) => PushOutcome::Accepted,
+                        // Accepted: materialize a location item in the
+                        // same transaction. A row-verdict failure removes
+                        // the just-queued row again (the item earned a
+                        // terminal Rejected, so it must not relay); a
+                        // store failure aborts the page as Err.
+                        Ok(_) => match dispatch_location_sqlite(&tx, tenant_id, item) {
+                            Ok(()) => PushOutcome::Accepted,
+                            Err(e) if sqlite_error_is_row_verdict(&e) => {
+                                let _ = tx.execute(
+                                    "DELETE FROM offline_queue WHERE id = ?1 AND tenant_id = ?2",
+                                    params![item.id, tenant_id],
+                                );
+                                PushOutcome::Rejected {
+                                    reason: format!("database error: {e}"),
+                                }
+                            }
+                            Err(e) => {
+                                return Err(format!("location materialize aborted: {e}"));
+                            }
+                        },
                         Err(e) if e.to_string().contains("UNIQUE") => PushOutcome::Rejected {
                             reason: format!(
                                 "{} {}",
@@ -564,8 +638,48 @@ impl SyncStore {
                         // `DO NOTHING` keeps the transaction alive either way —
                         // release the SAVEPOINT in both cases.
                         Ok(Some(_)) => {
-                            let _ = tx.execute(&format!("RELEASE SAVEPOINT {sp}"), &[]).await;
-                            PushOutcome::Accepted
+                            // Accepted: materialize a location item
+                            // inside the same SAVEPOINT, so a failure
+                            // rolls back queue row and cloud copy
+                            // together and classifies like any other
+                            // per-item error.
+                            match dispatch_location_pg(&tx, tenant_id, item).await {
+                                Ok(()) => {
+                                    let _ = tx
+                                        .execute(&format!("RELEASE SAVEPOINT {sp}"), &[])
+                                        .await;
+                                    PushOutcome::Accepted
+                                }
+                                Err(PgDispatchError::Malformed(reason)) => {
+                                    let _ = tx
+                                        .execute(
+                                            &format!("ROLLBACK TO SAVEPOINT {sp}"),
+                                            &[],
+                                        )
+                                        .await;
+                                    PushOutcome::Rejected { reason }
+                                }
+                                Err(PgDispatchError::Db(e)) => {
+                                    let _ = tx
+                                        .execute(
+                                            &format!("ROLLBACK TO SAVEPOINT {sp}"),
+                                            &[],
+                                        )
+                                        .await;
+                                    let reason = e
+                                        .as_db_error()
+                                        .map(|d| d.message().to_owned())
+                                        .unwrap_or_else(|| e.to_string());
+                                    if pg_error_is_store_failure(&e) {
+                                        return Err(format!(
+                                            "location materialize aborted: {reason}"
+                                        ));
+                                    }
+                                    PushOutcome::Rejected {
+                                        reason: format!("database error: {reason}"),
+                                    }
+                                }
+                            }
                         }
                         Ok(None) => {
                             let _ = tx.execute(&format!("RELEASE SAVEPOINT {sp}"), &[]).await;

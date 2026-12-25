@@ -3726,3 +3726,482 @@ fn restamp_treats_a_malformed_mark_as_no_mark() {
     let out = restamp_against_mark(&[restamp_item(valid)], Some("zzz"), ceiling);
     assert_eq!(out[0].created_at, valid, "a valid stamp is kept verbatim");
 }
+
+// ── Locations quota materialize (slice 3) ────────────────────────────────
+//
+// The cloud copy of a pushed location is what makes the locations quota
+// axis observable: `quota_detector` counts `locations WHERE tenant_id = ?`
+// and fires on `count > cap` (Free cap = 1). These tests drive the real
+// push seam, so a green here means the alert can fire end to end.
+
+fn location_item(queue_id: &str, action: &str, payload: String) -> OfflineQueueItem {
+    OfflineQueueItem {
+        action: action.into(),
+        payload,
+        ..sample_item(queue_id)
+    }
+}
+
+fn location_payload(id: &str, name: &str, updated_at: &str) -> String {
+    serde_json::json!({
+        "id": id,
+        "name": name,
+        "address": "Jl. Merdeka 1",
+        "tax_id": "",
+        "currency": "IDR",
+        "timezone": "Asia/Jakarta",
+        "is_primary": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "updated_at": updated_at,
+    })
+    .to_string()
+}
+
+async fn sqlite_location_count(conn: &Arc<Mutex<Connection>>, tenant: &str) -> i64 {
+    let conn = conn.lock().await;
+    crate::quota_detector::count_tenant_locations_sqlite(&conn, tenant)
+        .expect("locations count runs")
+}
+
+async fn sqlite_location_violations(
+    conn: &Arc<Mutex<Connection>>,
+    tenant: &str,
+) -> Vec<crate::quota_detector::TenantQuotaViolation> {
+    let conn = conn.lock().await;
+    crate::quota_detector::check_tenant_quota_sqlite(&conn, tenant)
+        .expect("quota check runs")
+        .into_iter()
+        .filter(|v| v.dimension == crate::quota_detector::QuotaDimensionKind::Locations)
+        .collect()
+}
+
+/// At cap (1 location, Free) the locations axis stays silent; over cap
+/// (2 locations) it fires with the observed count and the Free cap.
+#[tokio::test]
+async fn sqlite_location_push_at_cap_silent_over_cap_fires() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let tenant = "tenant-loc-quota";
+
+    let one = vec![location_item(
+        "loc-q1",
+        "location.created",
+        location_payload("default", "Main", "2026-01-02T00:00:00.000Z"),
+    )];
+    let outcomes = store.push_batch(&one, tenant).await.unwrap();
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+    assert_eq!(sqlite_location_count(&conn, tenant).await, 1);
+    assert!(
+        sqlite_location_violations(&conn, tenant).await.is_empty(),
+        "at cap (1/1) the locations axis must not fire"
+    );
+
+    let two = vec![location_item(
+        "loc-q2",
+        "location.created",
+        location_payload("branch", "Branch", "2026-01-02T00:00:00.000Z"),
+    )];
+    let outcomes = store.push_batch(&two, tenant).await.unwrap();
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+    assert_eq!(sqlite_location_count(&conn, tenant).await, 2);
+    let violations = sqlite_location_violations(&conn, tenant).await;
+    assert_eq!(violations.len(), 1, "over cap (2/1) must fire exactly once");
+    assert_eq!(violations[0].observed_count, 2);
+    assert_eq!(violations[0].allowed_cap, 1);
+    assert_eq!(
+        violations[0].dimension.condition_key(),
+        crate::quota_detector::CONDITION_LOCATIONS_OVER_QUOTA
+    );
+}
+
+/// Replay is idempotent twice over: the same queue items come back as
+/// duplicates, and the same location under a fresh queue id upserts the
+/// one namespaced row instead of counting twice.
+#[tokio::test]
+async fn sqlite_location_replay_does_not_double_count() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let tenant = "tenant-loc-replay";
+    let batch = vec![
+        location_item(
+            "loc-r1",
+            "location.created",
+            location_payload("default", "Main", "2026-01-02T00:00:00.000Z"),
+        ),
+        location_item(
+            "loc-r2",
+            "location.created",
+            location_payload("branch", "Branch", "2026-01-02T00:00:00.000Z"),
+        ),
+    ];
+    store.push_batch(&batch, tenant).await.unwrap();
+    assert_eq!(sqlite_location_count(&conn, tenant).await, 2);
+
+    let replay = store.push_batch(&batch, tenant).await.unwrap();
+    assert!(
+        replay
+            .iter()
+            .all(|o| matches!(o, PushOutcome::Rejected { .. })),
+        "replayed queue ids are duplicates, got {replay:?}"
+    );
+    assert_eq!(sqlite_location_count(&conn, tenant).await, 2);
+
+    let requeue = vec![location_item(
+        "loc-r3",
+        "location.updated",
+        location_payload("branch", "Branch Renamed", "2026-01-03T00:00:00.000Z"),
+    )];
+    let outcomes = store.push_batch(&requeue, tenant).await.unwrap();
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+    assert_eq!(
+        sqlite_location_count(&conn, tenant).await,
+        2,
+        "same location under a new queue id upserts, never double-counts"
+    );
+}
+
+/// The tenant is the authenticated one, never the payload's: a spoofed
+/// payload `tenant_id` lands under the caller, and two tenants both
+/// pushing their primary `default` location count separately (the cloud
+/// id is namespaced, `is_primary` forced off so the global primary index
+/// cannot collide across tenants).
+#[tokio::test]
+async fn sqlite_location_spoofed_tenant_and_cross_tenant_default() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+
+    let mut spoofed: serde_json::Value = serde_json::from_str(&location_payload(
+        "default",
+        "A Main",
+        "2026-01-02T00:00:00.000Z",
+    ))
+    .unwrap();
+    spoofed["tenant_id"] = serde_json::json!("tenant-loc-b");
+    let batch_a = vec![location_item(
+        "loc-a1",
+        "location.created",
+        spoofed.to_string(),
+    )];
+    store.push_batch(&batch_a, "tenant-loc-a").await.unwrap();
+
+    let batch_b = vec![location_item(
+        "loc-b1",
+        "location.created",
+        location_payload("default", "B Main", "2026-01-02T00:00:00.000Z"),
+    )];
+    store.push_batch(&batch_b, "tenant-loc-b").await.unwrap();
+
+    assert_eq!(sqlite_location_count(&conn, "tenant-loc-a").await, 1);
+    assert_eq!(
+        sqlite_location_count(&conn, "tenant-loc-b").await,
+        1,
+        "the spoofed payload tenant must not receive tenant A's location"
+    );
+    let rows: Vec<(String, String, i64)> = {
+        let conn = conn.lock().await;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, tenant_id, is_primary FROM locations \
+                 WHERE tenant_id IN ('tenant-loc-a', 'tenant-loc-b') ORDER BY tenant_id",
+            )
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "tenant-loc-a:default".to_string(),
+                "tenant-loc-a".to_string(),
+                0
+            ),
+            (
+                "tenant-loc-b:default".to_string(),
+                "tenant-loc-b".to_string(),
+                0
+            ),
+        ],
+        "cloud ids are namespaced per tenant and never primary"
+    );
+}
+
+/// A stale `updated_at` never regresses the materialized row, a stale
+/// delete never removes a newer row, and a current delete reduces the
+/// count the quota axis sees.
+#[tokio::test]
+async fn sqlite_location_stale_update_and_delete_guard() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let tenant = "tenant-loc-stale";
+
+    let create = vec![location_item(
+        "loc-s1",
+        "location.created",
+        location_payload("default", "New Name", "2026-01-03T00:00:00.000Z"),
+    )];
+    store.push_batch(&create, tenant).await.unwrap();
+
+    let stale = vec![location_item(
+        "loc-s2",
+        "location.updated",
+        location_payload("default", "Old Name", "2026-01-02T00:00:00.000Z"),
+    )];
+    store.push_batch(&stale, tenant).await.unwrap();
+    let name: String = {
+        let conn = conn.lock().await;
+        conn.query_row(
+            "SELECT name FROM locations WHERE tenant_id = ?1",
+            params![tenant],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        name, "New Name",
+        "stale updated_at must not regress the row"
+    );
+
+    let stale_delete = vec![location_item(
+        "loc-s3",
+        "location.deleted",
+        serde_json::json!({"id": "default", "updated_at": "2026-01-02T00:00:00.000Z"}).to_string(),
+    )];
+    store.push_batch(&stale_delete, tenant).await.unwrap();
+    assert_eq!(
+        sqlite_location_count(&conn, tenant).await,
+        1,
+        "a delete older than the stored row must not remove it"
+    );
+
+    let delete = vec![location_item(
+        "loc-s4",
+        "location.deleted",
+        serde_json::json!({"id": "default", "updated_at": "2026-01-04T00:00:00.000Z"}).to_string(),
+    )];
+    let outcomes = store.push_batch(&delete, tenant).await.unwrap();
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+    assert_eq!(sqlite_location_count(&conn, tenant).await, 0);
+}
+
+/// A malformed location payload is a per-item terminal Rejected verdict:
+/// it is not stored in the queue (so peers never apply it and it cannot
+/// materialize), its sibling still lands, and the batch is not an Err
+/// (an Err would retry a payload that can never become valid).
+#[tokio::test]
+async fn sqlite_location_malformed_payload_rejected_sibling_lands() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let tenant = "tenant-loc-malformed";
+    let batch = vec![
+        location_item(
+            "loc-m1",
+            "location.created",
+            // Missing required `name` / `updated_at`.
+            serde_json::json!({"id": "broken"}).to_string(),
+        ),
+        location_item(
+            "loc-m2",
+            "location.created",
+            location_payload("default", "Main", "2026-01-02T00:00:00.000Z"),
+        ),
+    ];
+    let outcomes = store.push_batch(&batch, tenant).await.unwrap();
+    match &outcomes[0] {
+        PushOutcome::Rejected { reason } => assert!(
+            reason.contains("location"),
+            "rejection must name the location payload, got: {reason}"
+        ),
+        other => panic!("malformed location must be Rejected, got {other:?}"),
+    }
+    assert!(matches!(outcomes[1], PushOutcome::Accepted));
+    assert_eq!(sqlite_location_count(&conn, tenant).await, 1);
+    assert_eq!(
+        store.pending_count(tenant).await,
+        1,
+        "the malformed item is not stored; only the sibling is queued"
+    );
+}
+
+/// The SQLite per-item FALLBACK loop is a second dispatch seat: when the
+/// multi-row statement fails, an Accepted location in the fallback still
+/// materializes.
+#[tokio::test]
+async fn sqlite_location_fallback_dispatch_materializes() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    {
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER poison_loc BEFORE INSERT ON offline_queue
+             WHEN NEW.id = 'loc-fallback-poison'
+             BEGIN SELECT RAISE(ABORT, 'poisoned for the fallback test'); END;",
+        )
+        .unwrap();
+    }
+    let batch = vec![
+        location_item(
+            "loc-f1",
+            "location.created",
+            location_payload("default", "Main", "2026-01-02T00:00:00.000Z"),
+        ),
+        sample_item("loc-fallback-poison"),
+    ];
+    let outcomes = store
+        .push_batch(&batch, "tenant-loc-fallback")
+        .await
+        .unwrap();
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+    assert!(matches!(&outcomes[1], PushOutcome::Rejected { .. }));
+    assert_eq!(
+        sqlite_location_count(&conn, "tenant-loc-fallback").await,
+        1,
+        "fallback-accepted location must materialize"
+    );
+}
+
+/// PG arm of the same contract: two locations for a Free tenant make the
+/// PG locations axis fire, replay does not double-count, a second tenant's
+/// `default` counts separately, and the SAVEPOINT fallback dispatch seat
+/// materializes too.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_location_materialize_quota_axis() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG location materialize test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("pg-loc-{}", uuid::Uuid::now_v7());
+    let other = format!("pg-loc-other-{}", uuid::Uuid::now_v7());
+    let store = SyncStore::postgres(pool.clone());
+
+    let batch = vec![
+        location_item(
+            &format!("pg-loc-q1-{tenant}"),
+            "location.created",
+            location_payload("default", "Main", "2026-01-02T00:00:00.000Z"),
+        ),
+        location_item(
+            &format!("pg-loc-q2-{tenant}"),
+            "location.created",
+            location_payload("branch", "Branch", "2026-01-02T00:00:00.000Z"),
+        ),
+    ];
+    let outcomes = store.push_batch(&batch, &tenant).await.unwrap();
+    assert!(outcomes.iter().all(|o| matches!(o, PushOutcome::Accepted)));
+
+    let client = pool.get().await.unwrap();
+    assert_eq!(
+        crate::quota_detector::count_tenant_locations_pg(&client, &tenant)
+            .await
+            .unwrap(),
+        2,
+        "both pushed locations materialize under the authenticated tenant"
+    );
+    let violations = crate::quota_detector::check_tenant_quota_pg(&client, &tenant)
+        .await
+        .unwrap();
+    let locations: Vec<_> = violations
+        .iter()
+        .filter(|v| v.dimension == crate::quota_detector::QuotaDimensionKind::Locations)
+        .collect();
+    assert_eq!(locations.len(), 1, "over cap (2/1, Free) must fire on PG");
+    assert_eq!(locations[0].observed_count, 2);
+    assert_eq!(locations[0].allowed_cap, 1);
+    drop(client);
+
+    // Replay: duplicates, count unchanged.
+    let replay = store.push_batch(&batch, &tenant).await.unwrap();
+    assert!(
+        replay
+            .iter()
+            .all(|o| matches!(o, PushOutcome::Rejected { .. }))
+    );
+
+    // Cross-tenant `default` counts separately and never collides.
+    let other_batch = vec![location_item(
+        &format!("pg-loc-o1-{other}"),
+        "location.created",
+        location_payload("default", "Other Main", "2026-01-02T00:00:00.000Z"),
+    )];
+    store.push_batch(&other_batch, &other).await.unwrap();
+
+    // SAVEPOINT fallback seat: poison one queue id so the multi-row
+    // statement fails; the Accepted location beside it still materializes.
+    let trigger_fn = format!("reject_loc_poison_{}", uuid::Uuid::now_v7().simple());
+    let trigger = format!("{trigger_fn}_trg");
+    let client = pool.get().await.unwrap();
+    client
+        .batch_execute(&format!(
+            "CREATE OR REPLACE FUNCTION {trigger_fn}() RETURNS trigger AS $$
+             BEGIN
+                 IF NEW.payload LIKE '%locpoison%' THEN
+                     RAISE EXCEPTION 'locpoison rejected by test trigger';
+                 END IF;
+                 RETURN NEW;
+             END; $$ LANGUAGE plpgsql;
+             CREATE TRIGGER {trigger}
+                 BEFORE INSERT ON offline_queue
+                 FOR EACH ROW EXECUTE FUNCTION {trigger_fn}();"
+        ))
+        .await
+        .unwrap();
+    drop(client);
+    let mut poison = sample_item(&format!("pg-loc-poison-{tenant}"));
+    poison.payload = r#"{"locpoison":true}"#.to_owned();
+    let fallback_batch = vec![
+        location_item(
+            &format!("pg-loc-q3-{tenant}"),
+            "location.created",
+            location_payload("third", "Third", "2026-01-02T00:00:00.000Z"),
+        ),
+        poison,
+    ];
+    let outcomes = store.push_batch(&fallback_batch, &tenant).await.unwrap();
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+    assert!(matches!(&outcomes[1], PushOutcome::Rejected { .. }));
+
+    let client = pool.get().await.unwrap();
+    assert_eq!(
+        crate::quota_detector::count_tenant_locations_pg(&client, &tenant)
+            .await
+            .unwrap(),
+        3,
+        "replay added none; the fallback-accepted third location materialized"
+    );
+    assert_eq!(
+        crate::quota_detector::count_tenant_locations_pg(&client, &other)
+            .await
+            .unwrap(),
+        1
+    );
+    let primary: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM locations WHERE tenant_id = $1 AND is_primary = 1",
+            &[&tenant],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(primary, 0, "cloud copies are never primary");
+    drop(client);
+
+    drop(pool);
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let config = tokio_postgres::Config::from_str(&url).unwrap();
+    let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let admin = deadpool_postgres::Pool::builder(mgr)
+        .max_size(1)
+        .build()
+        .unwrap();
+    let client = admin.get().await.unwrap();
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
+}

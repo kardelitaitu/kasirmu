@@ -18,6 +18,7 @@ use platform_sync::transport::PushOutcome;
 use rusqlite::{Connection, params};
 
 use super::MULTIROW_CHUNK;
+use super::materialize::{LocationMaterialize, parse_location_item};
 
 // ── Multi-row push fast path ────────────────────────────────────────────
 
@@ -100,13 +101,14 @@ pub(super) fn sqlite_push_batch_multirow(
         // Consume returned-id counts in input order: the first occurrence
         // of a duplicate was the one inserted, later ones are Rejected.
         let mut remaining = inserted;
+        let mut chunk_results = Vec::with_capacity(chunk.len());
         for item in chunk {
             match remaining.get_mut(&item.id) {
                 Some(count) if *count > 0 => {
                     *count -= 1;
-                    results.push(PushOutcome::Accepted);
+                    chunk_results.push(PushOutcome::Accepted);
                 }
-                _ => results.push(PushOutcome::Rejected {
+                _ => chunk_results.push(PushOutcome::Rejected {
                     reason: format!(
                         "{} {}",
                         kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX,
@@ -115,10 +117,99 @@ pub(super) fn sqlite_push_batch_multirow(
                 }),
             }
         }
+        // Location materialize rides the same transaction, Accepted rows
+        // only: a duplicate replay must not re-apply, and a failure here
+        // rolls the whole fast path back so the per-item fallback can
+        // classify it (row verdict vs store failure) item by item.
+        for (item, outcome) in chunk.iter().zip(&chunk_results) {
+            if matches!(outcome, PushOutcome::Accepted) {
+                dispatch_location_sqlite(&tx, tenant_id, item).map_err(|e| e.to_string())?;
+            }
+        }
+        results.extend(chunk_results);
     }
 
     tx.commit().map_err(|e| e.to_string())?;
     Ok(results)
+}
+
+/// Materialize one Accepted queue item into the cloud `locations`
+/// copy, when it is a location action. Runs inside the caller's push
+/// transaction. A malformed payload cannot reach here through
+/// `push_batch` (pre-filtered as a per-item Rejected); if one ever
+/// does, it surfaces as a constraint-shaped error so the fallback
+/// classification treats it as a row verdict, never a store failure.
+pub(super) fn dispatch_location_sqlite(
+    conn: &Connection,
+    tenant_id: &str,
+    item: &OfflineQueueItem,
+) -> Result<(), rusqlite::Error> {
+    let Some(parsed) = parse_location_item(&item.action, &item.payload) else {
+        return Ok(());
+    };
+    let materialize = parsed.map_err(|e| {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+            Some(format!("location payload rejected: {e}")),
+        )
+    })?;
+    materialize_location_sqlite(conn, tenant_id, &materialize)
+}
+
+/// Upsert/delete the namespaced cloud copy (see
+/// `materialize::LocationMaterialize::cloud_id`): authenticated tenant
+/// stamped here, `is_primary` forced 0, legal-entity/index/ticket
+/// columns omitted, and a monotonic `updated_at` guard so a stale
+/// update or delete never regresses a newer row. The tenant guard on
+/// conflict means a namespaced id can never be stolen across tenants.
+pub(super) fn materialize_location_sqlite(
+    conn: &Connection,
+    tenant_id: &str,
+    materialize: &LocationMaterialize,
+) -> Result<(), rusqlite::Error> {
+    let cloud_id = materialize.cloud_id(tenant_id);
+    match materialize {
+        LocationMaterialize::Upsert(p) => {
+            let address = p.address.as_deref().unwrap_or_default();
+            let tax_id = p.tax_id.as_deref().unwrap_or_default();
+            let currency = p.currency.as_deref().unwrap_or("USD");
+            let timezone = p.timezone.as_deref().unwrap_or("UTC");
+            let created_at = p.created_at.as_deref().unwrap_or(&p.updated_at);
+            let locale = p.locale.as_deref().unwrap_or_default();
+            conn.execute(
+                "INSERT INTO locations (id, name, address, tax_id, currency, timezone, \
+                 is_primary, created_at, updated_at, tenant_id, locale) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10) \
+                 ON CONFLICT(id) DO UPDATE SET \
+                   name = excluded.name, address = excluded.address, \
+                   tax_id = excluded.tax_id, currency = excluded.currency, \
+                   timezone = excluded.timezone, is_primary = 0, \
+                   updated_at = excluded.updated_at, locale = excluded.locale \
+                 WHERE locations.tenant_id = excluded.tenant_id \
+                   AND locations.updated_at <= excluded.updated_at",
+                params![
+                    cloud_id,
+                    p.name,
+                    address,
+                    tax_id,
+                    currency,
+                    timezone,
+                    created_at,
+                    p.updated_at,
+                    tenant_id,
+                    locale,
+                ],
+            )?;
+        }
+        LocationMaterialize::Delete(p) => {
+            conn.execute(
+                "DELETE FROM locations WHERE id = ?1 AND tenant_id = ?2 \
+                 AND (?3 IS NULL OR updated_at <= ?3)",
+                params![cloud_id, tenant_id, p.updated_at],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 // ── SQLite implementations ────────────────────────────────────────────────

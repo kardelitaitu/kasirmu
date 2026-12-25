@@ -514,3 +514,122 @@ fn enriched_partial_block_negative_and_tax_mismatch_refuse() {
         );
     }
 }
+
+// ── Location payload contract (quota materialize) ────────────────────────
+
+#[test]
+fn location_payload_parses_profile_shape_and_ignores_spoofed_tenant() {
+    let payload = json!({
+        "id": "default",
+        "name": "Main",
+        "address": "Jl. Merdeka 1",
+        "tax_id": "",
+        "currency": "IDR",
+        "timezone": "Asia/Jakarta",
+        "is_primary": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "updated_at": "2026-01-02T07:00:00+07:00",
+        // Unknown fields are tolerated and ignored — above all a
+        // spoofed tenant_id, which must never be trusted.
+        "tenant_id": "someone-else",
+        "legal_entity_id": "ent-1",
+        "index_id": 7,
+        "ticket_prefix": "MAIN",
+        "future_field": {"nested": true}
+    })
+    .to_string();
+    let parsed = parse_location_item("location.created", &payload)
+        .expect("location action")
+        .expect("valid payload");
+    assert_eq!(parsed.location_id(), "default");
+    assert_eq!(parsed.cloud_id("tenant-a"), "tenant-a:default");
+    match parsed {
+        LocationMaterialize::Upsert(p) => {
+            assert_eq!(p.name, "Main");
+            assert_eq!(p.is_primary, Some(true));
+            // Stamps normalize to UTC millis so the SQL text guard is a
+            // time comparison.
+            assert_eq!(p.updated_at, "2026-01-02T00:00:00.000Z");
+        }
+        other => panic!("expected upsert, got {other:?}"),
+    }
+}
+
+#[test]
+fn location_payload_accepts_location_id_alias_and_int_primary() {
+    let payload = json!({
+        "location_id": "branch-1",
+        "name": "Branch",
+        "is_primary": 0,
+        "updated_at": "2026-01-02T00:00:00Z"
+    })
+    .to_string();
+    let parsed = parse_location_item("location.updated", &payload)
+        .expect("location action")
+        .expect("valid payload");
+    assert_eq!(parsed.location_id(), "branch-1");
+}
+
+#[test]
+fn location_payload_refuses_missing_or_blank_required_fields() {
+    for (payload, why) in [
+        (
+            json!({"name": "Main", "updated_at": "2026-01-02T00:00:00Z"}),
+            "no id",
+        ),
+        (
+            json!({"id": "default", "updated_at": "2026-01-02T00:00:00Z"}),
+            "no name",
+        ),
+        (json!({"id": "default", "name": "Main"}), "no updated_at"),
+        (
+            json!({"id": "  ", "name": "Main", "updated_at": "2026-01-02T00:00:00Z"}),
+            "blank id",
+        ),
+        (
+            json!({"id": "default", "name": "", "updated_at": "2026-01-02T00:00:00Z"}),
+            "blank name",
+        ),
+        (
+            json!({"id": "default", "name": "Main", "updated_at": "not-a-stamp"}),
+            "bad updated_at",
+        ),
+        (
+            json!({"id": "default", "name": "Main", "currency": "XX",
+                   "updated_at": "2026-01-02T00:00:00Z"}),
+            "bad currency",
+        ),
+    ] {
+        let parsed = parse_location_item("location.created", &payload.to_string());
+        assert!(
+            matches!(parsed, Some(Err(_))),
+            "{why} must be refused, got {parsed:?}"
+        );
+    }
+}
+
+#[test]
+fn location_deleted_payload_and_non_location_actions() {
+    let parsed = parse_location_item(
+        "location.deleted",
+        &json!({"id": "default", "updated_at": "2026-01-04T00:00:00Z"}).to_string(),
+    )
+    .expect("location action")
+    .expect("valid delete");
+    assert!(matches!(parsed, LocationMaterialize::Delete(_)));
+
+    // Unstamped delete is valid (unconditional); blank id is not.
+    assert!(
+        parse_location_item("location.deleted", &json!({"id": "default"}).to_string())
+            .expect("location action")
+            .is_ok()
+    );
+    assert!(matches!(
+        parse_location_item("location.deleted", &json!({"id": ""}).to_string()),
+        Some(Err(_))
+    ));
+
+    // Other actions are not this contract's business.
+    assert!(parse_location_item("complete_sale", "{}").is_none());
+    assert!(parse_location_item("product.created", "{}").is_none());
+}
