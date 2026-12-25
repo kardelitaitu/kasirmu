@@ -1596,6 +1596,52 @@ async fn nudge_coalesces_a_burst_into_one_permit() {
     );
 }
 
+/// SYNC-EW end to end on the PG lane: a nudge on a RUNNING daemon
+/// must run a tick long before the periodic interval elapses. The
+/// permit tests above pin storage/coalescing; this pins the run
+/// loop's wakeup arm actually ticking (mirror of the HTTP daemon
+/// pin). Paused time: hour-long virtual interval, 30 s virtual
+/// budget past the 1.5 s debounce, no real sleeps. The DB is
+/// unconfigured, so the tick is a clean idle cycle whose only
+/// observable is the status stamp.
+#[tokio::test(start_paused = true)]
+async fn nudge_triggers_a_pg_tick_before_the_interval_elapses() {
+    let db = setup_db();
+    let daemon = PgSyncDaemon::with_interval(Duration::from_secs(3600));
+    assert!(daemon.start(db).await);
+    assert!(daemon.is_running().await);
+    assert!(
+        daemon.status().await.last_sync_at.is_none(),
+        "no tick may run before the interval or a nudge"
+    );
+
+    daemon.nudge();
+
+    for _ in 0..300 {
+        if daemon.status().await.last_sync_at.is_some() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::task::yield_now().await;
+    }
+
+    let status = daemon.status().await;
+    assert!(
+        status.last_sync_at.is_some(),
+        "the nudge must trigger a tick well before the interval elapses"
+    );
+    assert!(status.running, "the daemon keeps running after the tick");
+    assert!(
+        status.last_error.is_none(),
+        "unconfigured tick is a clean idle cycle: {:?}",
+        status.last_error
+    );
+    assert_eq!(status.pending_count, 0);
+
+    assert!(daemon.stop().await, "stop confirms the loop exited");
+    assert!(!daemon.is_running().await);
+}
+
 // ── apply_push_outcomes: the PG daemon applier ───────────────
 //
 // C48: `pg_daemon` routed EVERY `Rejected` outcome to
