@@ -1,6 +1,6 @@
 //! Shared money wire type (Specta H2, 2026-12-25).
 //!
-//! One [`MoneyDto`] for every bridge domain that crosses IPC with a flat
+//! One [`MoneyDto`](crate::money::MoneyDto) for every bridge domain that crosses IPC with a flat
 //! money amount. It replaces five identical definitions (products,
 //! product_variants, receivables, payables, hardware) so the Specta
 //! bindings name a single generated type instead of five mirrors that

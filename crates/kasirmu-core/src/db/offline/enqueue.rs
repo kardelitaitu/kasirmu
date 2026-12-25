@@ -491,7 +491,7 @@ impl Store<'_> {
     /// why the guard keys on the sale id and not on the string.
     ///
     /// Currency comes from the sale's typed `Currency`, canonicalised
-    /// by [`currency_str`] at this producer — parity with the refund
+    /// by `currency_str` at this producer — parity with the refund
     /// producer (`7a18d19a6`). There is no caller-supplied `&str`
     /// spelling to copy verbatim, and garbage bytes refuse here,
     /// rolling the settlement back, instead of dead-lettering on
@@ -652,7 +652,7 @@ impl Store<'_> {
     /// Tenant comes from the sale row: `payments` has no tenant column.
     ///
     /// Currency arrives as the typed `Currency` and is canonicalised
-    /// by [`currency_str`] at this producer — parity with the refund
+    /// by `currency_str` at this producer — parity with the refund
     /// producer (`7a18d19a6`); garbage bytes refuse here instead of
     /// dead-lettering downstream.
     pub fn enqueue_payment_recorded_outbox_in_tx(
