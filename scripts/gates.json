@@ -2928,6 +2928,7 @@
       "id": "ipc-bindings",
       "label": "IPC Specta bindings drift",
       "status": "required",
+      "budget_note": "net-new: the Specta pilot (8adefc812) introduces committed generated IPC bindings under ui/src/api/generated/ that no existing gate grades; ipc-parity covers command registration, not the generated TypeScript surface or its regeneration drift",
       "_note": "Added 2026-12-25 (Specta pilot, plan-specta-ipc-pilot). scripts/verify/verify-ipc-bindings.py grades committed ui/src/api/generated/{desktop,tablet}.ts: loggedInvoke routing (never raw Tauri invoke), pilot command presence, per-shell subset, money as TS number. --regen byte-diffs against regeneration via scripts/dev/gen-ipc-bindings.sh and runs in dev-ci cargo-check job (needs Rust); invariants + planted-drift self-test run in static-gates and check.sh.",
       "ci": {
         "workflow": "dev-ci.yml",
