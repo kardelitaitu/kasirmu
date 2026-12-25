@@ -628,10 +628,13 @@ fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
             if !(0..=100).contains(&percent) {
                 return None;
             }
-            // `label` is genuinely optional, so `.ok().and_then(..)` is the right
-            // shape here: an unreadable label degrades the LABEL, not the discount.
-            // Contrast `percent` above and `rate_bps`/`is_inclusive` below, where
-            // the field is required and its absence must drop the whole result.
+            // `label` is optional, but when present it must be a
+            // string: mlua coerces `label = 42` to `"42"`, and a
+            // bool/table label previously degraded to no label while
+            // the discount still priced. A mistyped field means the
+            // plugin's result is half-formed, so — as with `percent`
+            // above — the whole result drops fail-safe. Absent and
+            // explicit nil both read as nil and stay legitimate.
             //
             // ⚠️ A required BOOL cannot be guarded by `.ok()?` the way a required
             // number can: a missing Lua key reads as `nil`, `nil -> i64` FAILS
@@ -639,7 +642,11 @@ fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
             // (measured), so `.ok()?` silently yields the wrong answer. A required
             // bool must be tested with `Table::contains_key` — see
             // `parse_tax_override`.
-            let label: Option<String> = tbl.get("label").ok().and_then(|v: Option<String>| v);
+            let label: Option<String> = match tbl.get::<_, mlua::Value>("label").ok()? {
+                mlua::Value::Nil => None,
+                mlua::Value::String(s) => Some(s.to_str().ok()?.to_string()),
+                _ => return None,
+            };
             Some(DiscountResult { percent, label })
         }
         _ => None,

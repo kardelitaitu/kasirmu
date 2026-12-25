@@ -1096,6 +1096,41 @@ fn apply_discount_mistyped_percent_treated_as_no_discount() {
     assert_eq!(lua.apply_discount(&[]).unwrap().unwrap().percent, 10);
 }
 
+/// The discount `label` is optional, but when present it must be a
+/// string. mlua coerces `label = 42` to `"42"`, and a bool/table label
+/// used to degrade to no label while the discount still priced — a
+/// half-formed result from a buggy plugin. Same contract as the other
+/// pricing fields: mistyped drops the whole result fail-safe. Absent
+/// and explicit nil stay legitimate (no label), as does a real string.
+#[test]
+fn apply_discount_mistyped_label_treated_as_no_discount() {
+    for label in ["42", "true", "{}"] {
+        let lua = runtime();
+        lua.load_str(&format!(
+            "function apply_discount(_) return {{ percent = 10, label = {label} }} end"
+        ))
+        .unwrap();
+        let result = lua.apply_discount(&[]).unwrap();
+        assert!(
+            result.is_none(),
+            "label {label} must yield None, got {result:?}"
+        );
+    }
+
+    for (expr, expected) in [
+        ("{ percent = 10 }", None),
+        ("{ percent = 10, label = nil }", None),
+        ("{ percent = 10, label = \"Bulk\" }", Some("Bulk")),
+    ] {
+        let lua = runtime();
+        lua.load_str(&format!("function apply_discount(_) return {expr} end"))
+            .unwrap();
+        let result = lua.apply_discount(&[]).unwrap().unwrap();
+        assert_eq!(result.percent, 10);
+        assert_eq!(result.label.as_deref(), expected, "{expr}");
+    }
+}
+
 /// Same strict-typing contract for `calc_line_tax`, where coercion was
 /// worse: `is_inclusive = "false"` and `is_inclusive = 0` both read as
 /// `true` (Lua truthiness through mlua), flipping the tax divisor to
