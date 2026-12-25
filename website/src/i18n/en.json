@@ -774,7 +774,11 @@
     "region": "Region",
     "regionGlobal": "Global",
     "regionIndonesia": "Indonesia",
-    "regionHint": "Affects pricing and payment method"
+    "progressLabel": "Sign-up progress",
+    "stepDetails": "Account details",
+    "stepVerify": "Verify email",
+    "regionExplainerIndonesia": "Prices in rupiah (Rp), paid via Midtrans.",
+    "regionExplainerGlobal": "Prices in US dollars (USD). Online checkout via Paddle isn't available yet."
   },
   "landing": {
     "qris": {

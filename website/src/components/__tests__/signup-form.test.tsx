@@ -720,3 +720,47 @@ describe('SignupForm — funnel leftovers', () => {
     container.remove();
   });
 });
+
+describe('SignupForm — progress + region explainer', () => {
+  it('shows two honest steps, aria-current moves details -> verify', async () => {
+    mockFetch(() => okJson({ ok: true }));
+    const { container, root } = await renderSignupForm('en');
+    try {
+      const steps = () => Array.from(container.querySelectorAll('ol[aria-label] > li'));
+      expect(steps()).toHaveLength(2);
+      expect(steps()[0].textContent).toContain('Account details');
+      expect(steps()[0].getAttribute('aria-current')).toBe('step');
+      expect(steps()[1].textContent).toContain('Verify email');
+      expect(steps()[1].getAttribute('aria-current')).toBeNull();
+      setEmail(container, 'a@b.co'); setPassword(container, 'Str0ngP@ss'); setConfirmPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      expect(steps()).toHaveLength(2);
+      expect(steps()[0].getAttribute('aria-current')).toBeNull();
+      expect(steps()[1].getAttribute('aria-current')).toBe('step');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('region explainer states currency/provider consequence and updates on change', async () => {
+    const { container, root } = await renderSignupForm('en');
+    try {
+      expect(container.textContent).toContain("Prices in US dollars (USD). Online checkout via Paddle isn't available yet.");
+      const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Global');
+      act(() => { btn!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      const opt = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Indonesia');
+      act(() => { opt!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      expect(container.textContent).toContain('Prices in rupiah (Rp), paid via Midtrans.');
+      expect(container.textContent).not.toContain("isn't available yet");
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('id locale defaults to the rupiah/Midtrans explainer with localized steps', async () => {
+    const { container, root } = await renderSignupForm('id');
+    try {
+      expect(container.textContent).toContain('Harga dalam rupiah (Rp), dibayar via Midtrans.');
+      const current = container.querySelector('li[aria-current="step"]');
+      expect(current?.textContent).toContain('Detail akun');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+});

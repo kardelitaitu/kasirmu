@@ -75,7 +75,11 @@ export const SIGNUP_FORM_LABELS = [
   'signup.passwordPlaceholder',
   'signup.region',
   'signup.regionGlobal',
-  'signup.regionHint',
+  'signup.progressLabel',
+  'signup.regionExplainerGlobal',
+  'signup.regionExplainerIndonesia',
+  'signup.stepDetails',
+  'signup.stepVerify',
   'signup.regionIndonesia',
   'signup.signInLink',
   'signup.title',
@@ -97,6 +101,46 @@ const regionOptions: { value: Region; labelKey: string }[] = [
   { value: 'global', labelKey: 'signup.regionGlobal' },
   { value: 'id', labelKey: 'signup.regionIndonesia' },
 ];
+
+
+/**
+ * Two-step progress mirroring the real flow: details -> verify code, then
+ * redirect (there is no done screen to promise). Rendered identically at
+ * the top of both steps so the card does not shift between them.
+ */
+function SignupProgress({ labels, step }: { labels: Labels; step: Step }) {
+  const steps: { id: Step; labelKey: string }[] = [
+    { id: 'form', labelKey: 'signup.stepDetails' },
+    { id: 'code', labelKey: 'signup.stepVerify' },
+  ];
+  const current = steps.findIndex((s) => s.id === step);
+  return (
+    <ol aria-label={t(labels, 'signup.progressLabel')} className="mb-5 flex items-center gap-2">
+      {steps.map((s, i) => (
+        <li
+          key={s.id}
+          aria-current={i === current ? 'step' : undefined}
+          className={`flex min-h-6 flex-1 items-center gap-2 text-xs ${i === current ? 'font-semibold text-ink' : 'text-muted'}`}
+        >
+          <span
+            aria-hidden="true"
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
+              i < current
+                ? 'bg-primary/15 text-link'
+                : i === current
+                  ? 'bg-primary text-on-primary'
+                  : 'border border-ink/15 text-muted'
+            }`}
+          >
+            {i < current ? '✓' : i + 1}
+          </span>
+          <span>{t(labels, s.labelKey)}</span>
+          {i < steps.length - 1 && <span aria-hidden="true" className="h-px flex-1 bg-ink/10" />}
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 export default function SignupForm({ locale, labels }: Props) {
   // Read API at component level so window.__OZ_CONFIG__ is available after hydration
@@ -229,6 +273,7 @@ export default function SignupForm({ locale, labels }: Props) {
   if (step === 'code') {
     return (
       <div className={`mx-auto w-full max-w-sm rounded-xl border border-ink/10 bg-surface/40 p-6 ${error ? 'animate-shake' : ''}`}>
+        <SignupProgress labels={labels} step={step} />
         <p className="mb-4 text-sm text-muted">{t(labels, 'signup.codeSent').replace('{email}', email.trim().toLowerCase())}</p>
         <form onSubmit={verify} className="space-y-4" aria-label={t(labels, 'signup.title')}>
           <div>
@@ -312,6 +357,7 @@ export default function SignupForm({ locale, labels }: Props) {
 
   return (
     <div className={`mx-auto w-full max-w-sm rounded-xl border border-ink/10 bg-surface/40 p-6 ${error ? 'animate-shake' : ''}`}>
+      <SignupProgress labels={labels} step={step} />
       {/* ADR #54 §2.4 P2: the same entry as the login page. Sign-UP is the case the ADR
           names, and this page is a separate component from AuthForm — so the control has to
           exist here too, not only where sign-in lives. An anchor, not a form: the Worker CSP
@@ -344,6 +390,7 @@ export default function SignupForm({ locale, labels }: Props) {
             onKeyDown={(e) => { if (e.key === 'Escape') setRegionOpen(false); }}
             aria-haspopup="listbox"
             aria-expanded={regionOpen}
+            aria-describedby="signup-region-explainer"
             className="w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-sm text-left transition flex items-center justify-between"
           >
             <span>{t(labels, regionOptions.find((o) => o.value === region)?.labelKey ?? 'signup.regionGlobal')}</span>
@@ -377,7 +424,9 @@ export default function SignupForm({ locale, labels }: Props) {
               ))}
             </div>
           )}
-          <span className="mt-1 block text-xs text-muted">{t(labels, 'signup.regionHint')}</span>
+          <span id="signup-region-explainer" aria-live="polite" className="mt-1 block min-h-8 text-xs text-muted">
+            {t(labels, region === 'id' ? 'signup.regionExplainerIndonesia' : 'signup.regionExplainerGlobal')}
+          </span>
         </div>
         <label className="block">
           <span className="mb-1 block text-sm text-muted">{t(labels, 'signup.email')}</span>

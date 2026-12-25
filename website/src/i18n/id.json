@@ -778,7 +778,11 @@
     "region": "Wilayah",
     "regionGlobal": "Global",
     "regionIndonesia": "Indonesia",
-    "regionHint": "Menentukan harga dan metode pembayaran"
+    "progressLabel": "Kemajuan pendaftaran",
+    "stepDetails": "Detail akun",
+    "stepVerify": "Verifikasi email",
+    "regionExplainerIndonesia": "Harga dalam rupiah (Rp), dibayar via Midtrans.",
+    "regionExplainerGlobal": "Harga dalam dolar AS (USD). Pembayaran online via Paddle belum tersedia."
   },
   "landing": {
     "qris": {
