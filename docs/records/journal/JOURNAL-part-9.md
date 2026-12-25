@@ -14321,3 +14321,15 @@ lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of f
 **Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_retryable_page_failure` passes. Full-crate nextest deferred to the end of this batch.
 
 **Remaining risks / follow-ups:** Cursor-stall stop and push rejection/conflict outcomes through the harness, then HTTP daemon / image_push seams.
+
+## 2026-12-25 — harness slice: cursor-stall stop
+
+**Problem:** The non-advancing-cursor guard was pinned as a predicate (`cursor_stalled`) but not through the daemon tick: nothing proved the pull loop actually stops, keeps the applied pages' progress, and persists the stalled cursor for the next tick instead of re-fetching the same page forever in one cycle.
+
+**Solution:** Harness scenario: page 2 hands back the same cursor as page 1, with a third page scripted that must never be requested. The tick makes exactly two pull calls, applies both fetched pages (stock 50 → 65), keeps the anchor at page 2's watermark, persists the stalled cursor, and reports no cycle error. Mutation-proven: disabling the stall guard consumes the third page and fails the pull-call assertion; reverted exactly.
+
+**Commits:** this slice's commit (see git log; journal committed separately).
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_cursor_stall` passes. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** Push rejection/conflict outcomes through the harness, then HTTP daemon / image_push seams.
