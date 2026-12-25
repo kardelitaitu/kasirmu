@@ -22,6 +22,8 @@ const midtransMock = vi.hoisted(() => ({
 }));
 
 vi.mock('../paddle', () => paddleMock);
+vi.mock('../../lib/session', () => ({ hasSession: paddleMock.hasSession, getSessionEmail: paddleMock.getSessionEmail }));
+vi.mock('../../lib/checkout-config', () => ({ isPaddleConfigured: paddleMock.isPaddleConfigured, isPlaceholderPriceId: paddleMock.isPlaceholderPriceId }));
 vi.mock('../midtrans', () => midtransMock);
 
 const sampleTier: CheckoutTier = {

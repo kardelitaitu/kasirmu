@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { t, type Labels } from '../i18n/labels';
 import type { CheckoutTier } from '../content/pricing/types';
-import { hasSession, isPaddleConfigured, isPlaceholderPriceId, openPaddleCheckout, getSessionEmail } from './paddle';
-import { openMidtransCheckout, type SnapOutcome } from './midtrans';
+import { isPaddleConfigured, isPlaceholderPriceId } from '../lib/checkout-config';
+import { hasSession, getSessionEmail } from '../lib/session';
+import type { SnapOutcome } from './midtrans';
 import { getExplicitRegion, REGION_CHANGE_EVENT } from '../lib/region';
 import { getStoredAbAssignment, recordPricingEvent } from '../lib/ab-test';
 
@@ -156,6 +157,7 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
         // through IDR fixed prices, no Paddle variant). Analytics tracking
         // happens client-side via window.__ab_variant.
         if (tier.abVariant) window.__ab_variant = tier.abVariant;
+        const { openMidtransCheckout } = await import('./midtrans');
         await openMidtransCheckout(
           tier.tierKey,
           tier.period,
@@ -185,6 +187,7 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
       }
       // C4.1: Track A/B variant for analytics attribution.
       if (tier.abVariant) window.__ab_variant = tier.abVariant;
+      const { openPaddleCheckout } = await import('./paddle');
       await openPaddleCheckout(priceId!, email, undefined, tier.bundle);
       busyRef.current = false;
       setLoading(false);

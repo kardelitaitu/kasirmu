@@ -236,6 +236,8 @@ describe('CheckoutButton market routing', () => {
       openPaddleCheckout: vi.fn().mockResolvedValue(undefined),
       getSessionEmail: () => Promise.resolve('a@b.com'),
     }));
+    vi.doMock('../../lib/checkout-config', () => ({ isPaddleConfigured: () => true, isPlaceholderPriceId: () => false }));
+    vi.doMock('../../lib/session', () => ({ hasSession: () => Promise.resolve(true), getSessionEmail: () => Promise.resolve('a@b.com') }));
     const { openPaddleCheckout } = await import('../paddle');
     sessionStorage.setItem('oz_session', 'sess-1');
 
@@ -262,6 +264,8 @@ describe('CheckoutButton market routing', () => {
       openPaddleCheckout: vi.fn().mockResolvedValue(undefined),
       getSessionEmail: () => Promise.resolve('a@b.com'),
     }));
+    vi.doMock('../../lib/checkout-config', () => ({ isPaddleConfigured: () => true, isPlaceholderPriceId: () => false }));
+    vi.doMock('../../lib/session', () => ({ hasSession: () => Promise.resolve(true), getSessionEmail: () => Promise.resolve('a@b.com') }));
     const { openPaddleCheckout } = await import('../paddle');
     sessionStorage.setItem('oz_session', 'sess-1');
 
@@ -283,6 +287,8 @@ describe('CheckoutButton market routing', () => {
 describe('Snap outcome landings (H1 lane A)', () => {
   async function snapCallbacks() {
     vi.doUnmock('../midtrans');
+    vi.doUnmock('../../lib/session');
+    vi.doUnmock('../../lib/checkout-config');
     vi.resetModules();
     sessionStorage.setItem('oz_session', 'sess-1');
     const onClosed = vi.fn();

@@ -102,7 +102,7 @@ export default defineConfig({
                 // Shared helpers must not be captured by account-deferred,
                 // or every island statically imports it for t()/region.
                 name: 'shared-lib',
-                test: /\/src\/i18n\/labels\.ts$|\/src\/lib\/(region|session|runtime-config)\.ts$|\/account\/accountShared\.ts$/,
+                test: /\/src\/i18n\/labels\.ts$|\/src\/lib\/(region|session|runtime-config)\.ts$/,
                 priority: 18,
               },
               {
@@ -112,7 +112,15 @@ export default defineConfig({
                 // checkout-lib (shared with the dynamic checkout import)
                 // nor into shared-lib (marketing pages pay for that).
                 name: 'account-lib',
-                test: /\/src\/lib\/(checkout-config|password-labels|auth-flow)\.ts$/,
+                test: /\/src\/lib\/(password-labels|auth-flow)\.ts$|\/account\/accountShared\.ts$/,
+                priority: 18,
+              },
+              {
+                // CheckoutButton needs only the availability checks at
+                // render; own chunk so pricing does not pay account-lib
+                // (auth-flow/password-labels) for them.
+                name: 'checkout-config',
+                test: /\/src\/lib\/checkout-config\.ts$/,
                 priority: 18,
               },
               {
