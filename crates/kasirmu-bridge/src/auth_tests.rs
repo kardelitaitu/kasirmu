@@ -110,14 +110,10 @@ fn no_bridge_module_answers_an_unreadable_ledger_with_the_wall_clock() {
 ///
 /// Whitespace-insensitive, per the formatter-reflow note on this file's other sweeps.
 #[test]
-fn both_timing_mask_copies_degrade_to_a_non_constant_seed() {
-    let copies = [
-        ("auth/session.rs", include_str!("auth/session.rs")),
-        (
-            "apps/mobile-tauri/src/commands/auth.rs (twin)",
-            include_str!("../../../apps/mobile-tauri/src/commands/auth.rs"),
-        ),
-    ];
+fn timing_mask_degrades_to_a_non_constant_seed() {
+    // Mobile auth deletion slices 0-5 removed the tablet twin; the bridge
+    // copy is now the single implementation both shells delegate to.
+    let copies = [("auth/session.rs", include_str!("auth/session.rs"))];
 
     for (name, source) in copies {
         let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
