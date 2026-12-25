@@ -270,6 +270,205 @@ fn create_refund_rejects_currency_mismatch() {
     );
 }
 
+/// Originator parity with the sync ingest currency audit (2b73d96c5):
+/// a prior refund stored under a spelling variant (`usd`, by a legacy
+/// or divergent writer) is still money already refunded and must count
+/// against the cumulative cap. Exact-match SUM missed it, so a second
+/// refund paid out past the sale total.
+#[test]
+fn create_refund_cap_counts_spelling_variant_prior_refunds() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by, created_at)
+         VALUES ('prior-r', 'ref-sale-1', 700, 'usd', 'replayed', 'user-1', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    let line = RefundLine::new("ref-sl-1", "COFFEE", 1, price(350), price(350));
+    let refund = Refund::new("ref-sale-1", price(350), "second", "", "user-1", vec![line]);
+    let err = s.create_refund(&refund).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { .. }),
+        "prior lowercase refund must count against the cap, got: {err:?}"
+    );
+}
+
+/// A sale row spelled ` usd ` and a refund minted with lowercase
+/// `Currency(*b"usd")` bytes (the pub field bypasses `FromStr`
+/// normalisation) are the same money: the refund lands and what is
+/// STORED is the canonical code exact-match SQL reads back.
+#[test]
+fn create_refund_accepts_spelling_variants_and_stores_canonical() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute(
+        "UPDATE sales SET currency = ' usd ' WHERE id = 'ref-sale-1'",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    let lower = |minor: i64| Money {
+        minor_units: minor,
+        currency: Currency(*b"usd"),
+    };
+    let line = RefundLine::new("ref-sl-1", "COFFEE", 1, lower(350), lower(350));
+    let refund = Refund::new(
+        "ref-sale-1",
+        lower(350),
+        "variant",
+        "",
+        "user-1",
+        vec![line],
+    );
+    s.create_refund(&refund).unwrap();
+    let stored: (String, String) = conn
+        .query_row(
+            "SELECT r.currency, rl.currency FROM refunds r
+             JOIN refund_lines rl ON rl.refund_id = r.id WHERE r.sale_id = 'ref-sale-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, ("USD".to_string(), "USD".to_string()));
+}
+
+/// Garbage header bytes are not a currency at all: refuse as
+/// Validation on `currency` before anything is written, rather than
+/// storing them verbatim or reporting a mismatch against the sale.
+#[test]
+fn create_refund_rejects_garbage_currency_bytes() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+    let garbage = Money {
+        minor_units: 350,
+        currency: Currency(*b"U1D"),
+    };
+    let refund = Refund::new("ref-sale-1", garbage, "garbage", "", "user-1", vec![]);
+    let err = s.create_refund(&refund).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "currency",
+                ..
+            }
+        ),
+        "garbage currency bytes must refuse as Validation, got: {err:?}"
+    );
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM refunds", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+/// A line denominated unlike its header (unit price OR line total)
+/// must refuse: the per-line ceiling compares minor units, so a EUR
+/// line under a USD header measures foreign units against USD bounds
+/// and stores the foreign code verbatim.
+#[test]
+fn create_refund_rejects_line_currency_unlike_header() {
+    let eur: Currency = "EUR".parse().unwrap();
+    let eur_money = |minor: i64| Money {
+        minor_units: minor,
+        currency: eur,
+    };
+    for (unit, total) in [(eur_money(350), price(350)), (price(350), eur_money(350))] {
+        let conn = fresh();
+        seed_completed_sale(&conn);
+        let s = store(&conn);
+        let line = RefundLine::new("ref-sl-1", "COFFEE", 1, unit, total);
+        let refund = Refund::new(
+            "ref-sale-1",
+            price(350),
+            "line fx",
+            "",
+            "user-1",
+            vec![line],
+        );
+        let err = s.create_refund(&refund).unwrap_err();
+        assert!(
+            matches!(err, CoreError::CurrencyMismatch(..)),
+            "line currency unlike header must refuse, got: {err:?}"
+        );
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM refunds", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "refused refund must not persist");
+    }
+}
+
+/// Kasbon spelling variants: an uncollected tender stored `usd` must
+/// still count as uncollected (exact-match SUM read it as collected
+/// and paid cash for money never received), and a receivable stored
+/// `usd` must still shrink when the refund cancels the debt.
+#[test]
+fn create_refund_kasbon_counts_spelling_variant_payment_and_receivable() {
+    // Uncollected tender, no receivable: refund is all cash-out
+    // against zero collected, so it must refuse.
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-1', 'ref-sale-1', 'pay_later', 700, 'usd', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let refund = Refund::new("ref-sale-1", price(700), "kasbon", "", "user-1", vec![]);
+    assert!(
+        s.create_refund(&refund).is_err(),
+        "lowercase uncollected tender must not read as collected cash"
+    );
+
+    // Receivable spelled lowercase: the applied half must shrink it.
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-1', 'ref-sale-1', 'pay_later', 700, 'USD', '2025-01-01T00:00:00.000Z');
+         INSERT INTO customers (id, name, created_at, updated_at)
+           VALUES ('cust-1', 'Kasbon', '2025-01-01', '2025-01-01');
+         INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                  amount_minor, paid_minor, currency, status)
+           VALUES ('recv-1', 'default', 'cust-1', 'ref-sale-1', 'pos', 'KASBON-1',
+                   700, 0, 'usd', 'open');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let refund = Refund::new("ref-sale-1", price(700), "kasbon", "", "user-1", vec![]);
+    s.create_refund(&refund).unwrap();
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM receivables WHERE id = 'recv-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "paid", "lowercase receivable must shrink to paid");
+}
+
+/// `total_refunded_for_sale` sums spelling variants of the sale's
+/// currency, including a padded/lowercase sale row itself.
+#[test]
+fn total_refunded_for_sale_counts_spelling_variants() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "UPDATE sales SET currency = ' usd ' WHERE id = 'ref-sale-1';
+         INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by, created_at) VALUES
+            ('r-a', 'ref-sale-1', 300, 'usd', 'a', 'user-1', '2025-01-01T00:00:00.000Z'),
+            ('r-b', 'ref-sale-1', 200, ' USD ', 'b', 'user-1', '2025-01-01T00:00:00.000Z'),
+            ('r-c', 'ref-sale-1', 999, 'EUR', 'c', 'user-1', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let total = s.total_refunded_for_sale("ref-sale-1").unwrap();
+    assert_eq!(total.minor_units, 500);
+    assert_eq!(total.currency, usd());
+}
+
 /// COR-25: the over-refund guard must fail CLOSED. The cumulative SUM read
 /// used `.unwrap_or(0)`, so a read error — e.g. an integer SUM overflowing
 /// to float and failing the i64 decode — was silently read as "no refunds

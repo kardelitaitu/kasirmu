@@ -56,11 +56,30 @@ impl Store<'_> {
     ///   deductions in REVERSE, crediting the most recently deducted location
     ///   first, stopping when the refund qty is satisfied.
     pub fn create_refund(&self, refund: &Refund) -> Result<(), CoreError> {
-        let cur_str =
-            std::str::from_utf8(&refund.total.currency.0).map_err(|e| CoreError::Validation {
-                field: "currency",
-                message: format!("invalid UTF-8 in currency bytes: {e}"),
-            })?;
+        // Originator parity with the sync ingest currency audit
+        // (2b73d96c5): `Currency`'s bytes are pub, so a caller can mint
+        // `Currency(*b"usd")` — or garbage — bypassing `FromStr`
+        // normalisation. Parse to the typed value here; the canonical
+        // code is what is compared, summed, and stored below, never
+        // the caller's bytes. Garbage refuses as Validation, not as a
+        // mismatch against the sale.
+        let refund_currency = canonical_money_currency(&refund.total, "currency")?;
+        let cur_str = refund_currency.to_string();
+        // Line currencies likewise: a line denominated unlike its
+        // header would measure foreign minor units against the
+        // per-line ceiling and store the foreign code verbatim. Both
+        // unit price and line total are read — the total's currency
+        // was previously never looked at.
+        for line in &refund.lines {
+            for money in [&line.unit_price, &line.line_total] {
+                if canonical_money_currency(money, "refund_line.currency")? != refund_currency {
+                    return Err(CoreError::CurrencyMismatch(
+                        cur_str.clone(),
+                        String::from_utf8_lossy(&money.currency.0).into_owned(),
+                    ));
+                }
+            }
+        }
 
         // COR-25: the guard reads and the refund writes share one
         // transaction, so the check-then-act window is closed against any
@@ -137,17 +156,21 @@ impl Store<'_> {
         // against the wrong total (and could be repeated once per currency
         // to bypass the guard). Enforced here so no caller has to be
         // trusted to have folded with `Money::zero(sale.currency)`.
-        if cur_str != sale_currency {
-            return Err(CoreError::CurrencyMismatch(
-                sale_currency,
-                cur_str.to_owned(),
-            ));
+        // Spelling variants of the sale's currency are the same money
+        // (a legacy sale row spelled ` usd ` must not refuse a USD
+        // refund); an unparseable sale currency proves nothing and
+        // refuses in the same direction as a foreign one.
+        if sale_currency.trim().parse::<Currency>().ok() != Some(refund_currency) {
+            return Err(CoreError::CurrencyMismatch(sale_currency, cur_str.clone()));
         }
         // COR-25: fail CLOSED — a failed cumulative read must abort the
         // refund, never be mistaken for "no refunds yet" via unwrap_or(0).
         let already_refunded: i64 = tx
             .query_row(
-                "SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1 AND currency = ?2",
+                // UPPER(TRIM(...)): a prior refund stored under a
+                // spelling variant is still money already refunded.
+                "SELECT COALESCE(SUM(total_minor), 0) FROM refunds
+                 WHERE sale_id = ?1 AND UPPER(TRIM(currency)) = ?2",
                 params![refund.sale_id, cur_str],
                 |row| row.get(0),
             )
@@ -172,7 +195,7 @@ impl Store<'_> {
         let uncollected: i64 = tx
             .query_row(
                 "SELECT COALESCE(SUM(amount_minor), 0) FROM payments
-                 WHERE sale_id = ?1 AND currency = ?2
+                 WHERE sale_id = ?1 AND UPPER(TRIM(currency)) = ?2
                    AND (gateway_status = 'pending'
                         OR method IN ('open_bill', 'pay_later', 'credit'))",
                 params![refund.sale_id, cur_str],
@@ -449,17 +472,13 @@ impl Store<'_> {
         )?;
 
         for line in &refund.lines {
-            let line_cur = std::str::from_utf8(&line.unit_price.currency.0).map_err(|e| {
-                CoreError::Validation {
-                    field: "currency",
-                    message: format!("invalid UTF-8 in currency bytes: {e}"),
-                }
-            })?;
+            // Canonical header code: line currencies were validated
+            // equal to it at the door, so this stores one spelling.
             tx.execute(
                 "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![line.id, line.refund_id, line.sale_line_id, line.sku, line.qty,
-                        line.unit_price.minor_units, line.line_total.minor_units, line_cur, line.created_at],
+                        line.unit_price.minor_units, line.line_total.minor_units, cur_str, line.created_at],
             )?;
         }
 
@@ -606,7 +625,7 @@ impl Store<'_> {
                              END,
                     updated_at = ?3
               WHERE sale_id = ?1
-                AND currency = ?4
+                AND UPPER(TRIM(currency)) = ?4
                 AND status IN ('open','partial')",
             // `applied`, not the refund total: the cash half of a refund must not
             // also come off the debt (that is how a kasbon refund paid out money
@@ -777,6 +796,23 @@ impl Store<'_> {
     }
 }
 
+/// Parse a `Money`'s currency bytes into the typed [`Currency`],
+/// normalising spelling (`usd` -> `USD`) and refusing garbage bytes
+/// the pub field let a caller mint. Same acceptance as `FromStr`
+/// everywhere else: any three ASCII letters, no ISO-list check.
+fn canonical_money_currency(money: &Money, field: &'static str) -> Result<Currency, CoreError> {
+    std::str::from_utf8(&money.currency.0)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<Currency>().ok())
+        .ok_or_else(|| CoreError::Validation {
+            field,
+            message: format!(
+                "currency bytes {:?} are not an ISO-4217 code",
+                String::from_utf8_lossy(&money.currency.0)
+            ),
+        })
+}
+
 pub mod credit;
 
 impl Store<'_> {
@@ -860,6 +896,7 @@ impl Store<'_> {
         let _ = sale_total_unused;
         let sale_currency: Currency =
             sale_currency_str
+                .trim()
                 .parse()
                 .map_err(|e| CoreError::Validation {
                     field: "currency",
@@ -868,8 +905,9 @@ impl Store<'_> {
         let total: i64 = self
             .conn
             .query_row(
-                "SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1 AND currency = ?2",
-                params![sale_id, sale_currency_str],
+                "SELECT COALESCE(SUM(total_minor), 0) FROM refunds
+                 WHERE sale_id = ?1 AND UPPER(TRIM(currency)) = ?2",
+                params![sale_id, sale_currency.to_string()],
                 |row| row.get(0),
             )
             // Propagate, do not default: the `COALESCE(SUM(...), 0)` above
