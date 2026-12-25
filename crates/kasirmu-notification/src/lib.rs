@@ -76,6 +76,11 @@ pub enum NotificationError {
     /// Configuration error (missing env vars, invalid credentials).
     #[error("configuration error: {0}")]
     Config(String),
+    /// The request itself is invalid (bad template name, unsupported or
+    /// incomplete parameter, empty/overlong text body) and was refused
+    /// locally before any network call.
+    #[error("invalid request: {0}")]
+    InvalidRequest(String),
 }
 
 /// Result type alias for notification operations.
@@ -88,7 +93,9 @@ pub type NotificationResult<T> = Result<T, NotificationError>;
 /// the parameter.
 #[derive(Debug, Clone, Serialize)]
 pub struct TemplateParameter {
-    /// The parameter type: "text", "currency", "date_time", "image", "document", "video".
+    /// The parameter type: "text" or "currency" (the only types the
+    /// client implements; anything else is refused at send time rather
+    /// than silently coerced to text).
     #[serde(rename = "type")]
     pub param_type: String,
     /// The parameter value (for "text" type) or sub-object (for media types).

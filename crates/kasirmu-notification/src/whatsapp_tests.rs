@@ -283,3 +283,163 @@ fn validate_phone_rejects_non_e164_shapes() {
     assert!(WhatsAppClient::validate_phone("+1234567").is_ok());
     assert!(WhatsAppClient::validate_phone("+628123456789012").is_ok());
 }
+
+// ── Local stub Meta server ───────────────────────────────────────────
+// One-shot HTTP/1.1 stub on 127.0.0.1: captures the request text and
+// replies with a canned status/body, so send paths are testable without
+// a wiremock dev-dependency (and its Cargo.lock churn in a shared tree).
+
+async fn stub_meta(
+    status_line: &str,
+    extra_headers: &str,
+    body: &str,
+) -> (String, tokio::sync::oneshot::Receiver<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let response = format!(
+        "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\n{extra_headers}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(300),
+                    sock.read(&mut chunk),
+                )
+                .await
+                {
+                    Ok(Ok(0)) | Err(_) => break,
+                    Ok(Ok(n)) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&buf);
+                        if let Some((head, req_body)) = text.split_once("\r\n\r\n") {
+                            let want: usize = head
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse().ok())
+                                })
+                                .unwrap_or(0);
+                            if req_body.len() >= want {
+                                break;
+                            }
+                        }
+                    }
+                    Ok(Err(_)) => break,
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+            let _ = sock.write_all(response.as_bytes()).await;
+        }
+    });
+    (format!("http://{addr}/v21.0"), rx)
+}
+
+fn stub_client(base_url: String) -> WhatsAppClient {
+    WhatsAppClient::new("123456", "token").with_base_url_for_test(base_url)
+}
+
+const ACCEPTED_BODY: &str = r#"{"messages":[{"id":"wamid.1","message_status":"accepted"}]}"#;
+
+#[tokio::test]
+async fn invalid_template_requests_refuse_before_network() {
+    // Each of these used to be sent to Meta verbatim (or silently
+    // coerced: unknown param types became text, missing currency
+    // fields became IDR/0) and recorded as accepted by the stub.
+    let cases: Vec<(&str, Vec<TemplateParameter>, Option<&str>)> = vec![
+        ("", vec![], None),
+        ("Order Confirmed!", vec![], None),
+        ("order_confirmed", vec![], Some("")),
+        (
+            "order_confirmed",
+            vec![TemplateParameter {
+                param_type: "image".into(),
+                text: Some("https://example.com/x.png".into()),
+                currency_code: None,
+                amount_1000: None,
+            }],
+            None,
+        ),
+        (
+            "order_confirmed",
+            vec![TemplateParameter {
+                param_type: "text".into(),
+                text: None,
+                currency_code: None,
+                amount_1000: None,
+            }],
+            None,
+        ),
+        (
+            "order_confirmed",
+            vec![TemplateParameter::text("line one\nline two")],
+            None,
+        ),
+        (
+            "order_confirmed",
+            vec![TemplateParameter {
+                param_type: "currency".into(),
+                text: Some("50000 IDR".into()),
+                currency_code: None,
+                amount_1000: None,
+            }],
+            None,
+        ),
+        (
+            "order_confirmed",
+            vec![TemplateParameter {
+                param_type: "currency".into(),
+                text: Some("50000 XXX".into()),
+                currency_code: Some("XX".into()),
+                amount_1000: Some(50_000_000),
+            }],
+            None,
+        ),
+    ];
+    for (template, params, language) in cases {
+        let (base, mut rx) = stub_meta("200 OK", "", ACCEPTED_BODY).await;
+        let client = stub_client(base);
+        let err = client
+            .send_template("+6281234567890", template, &params, language)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, NotificationError::InvalidRequest(_)),
+            "{template:?} {params:?} -> {err:?}"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "invalid request reached the network: {template:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_text_bodies_refuse_before_network() {
+    for body in ["".to_string(), "   ".to_string(), "x".repeat(4097)] {
+        let (base, mut rx) = stub_meta("200 OK", "", ACCEPTED_BODY).await;
+        let client = stub_client(base);
+        let err = client.send_text("+6281234567890", &body).await.unwrap_err();
+        assert!(
+            matches!(err, NotificationError::InvalidRequest(_)),
+            "body len {} -> {err:?}",
+            body.len()
+        );
+        assert!(rx.try_recv().is_err(), "invalid body reached network");
+    }
+    // Boundary: exactly 4096 chars is Meta's text limit and sends.
+    let (base, rx) = stub_meta("200 OK", "", ACCEPTED_BODY).await;
+    let client = stub_client(base);
+    let status = client
+        .send_text("+6281234567890", &"x".repeat(4096))
+        .await
+        .unwrap();
+    assert!(status.accepted);
+    assert!(rx.await.unwrap().contains("/123456/messages"));
+}

@@ -163,6 +163,15 @@ impl WhatsAppClient {
         self
     }
 
+    /// Point the client at a local stub server in tests. Without this
+    /// seam no send path was testable: `with_http_client` alone cannot
+    /// redirect the hardcoded graph.facebook.com base URL.
+    #[cfg(test)]
+    pub(crate) fn with_base_url_for_test(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
     /// Refuse to send with blank/non-numeric routing config instead of
     /// issuing a doomed (or path-mangled) API call. Meta phone-number
     /// IDs are numeric; anything else in the URL path is misconfig.
@@ -186,6 +195,97 @@ impl WhatsAppClient {
     /// [`crate::validate_phone_number`]).
     fn validate_phone(to: &str) -> NotificationResult<()> {
         crate::validate_phone_number(to)
+    }
+
+    /// Refuse locally-invalid template requests before any network call.
+    ///
+    /// Previously an empty/malformed template name, empty language,
+    /// unknown parameter type (silently coerced to text), missing text,
+    /// and missing currency code/amount (silently IDR/0) were all sent
+    /// to Meta verbatim — a media parameter rendered as its URL in text,
+    /// a currency bubble rendered Rp0. Template text parameters also
+    /// cannot carry newlines/tabs per Meta's template rules.
+    fn validate_template_request(
+        template_name: &str,
+        parameters: &[TemplateParameter],
+        language: Option<&str>,
+    ) -> NotificationResult<()> {
+        let invalid = |msg: &str| NotificationError::InvalidRequest(msg.to_string());
+        if template_name.is_empty()
+            || !template_name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        {
+            return Err(invalid(
+                "template name must be lowercase letters, digits and underscores",
+            ));
+        }
+        if let Some(lang) = language {
+            if lang.is_empty()
+                || !lang
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                return Err(invalid("language code is malformed"));
+            }
+        }
+        for param in parameters {
+            match param.param_type.as_str() {
+                "text" => {
+                    let text = param
+                        .text
+                        .as_deref()
+                        .ok_or_else(|| invalid("text parameter has no text"))?;
+                    if text.is_empty() || text.contains(['\n', '\t']) {
+                        return Err(invalid(
+                            "text parameter must be non-empty without newlines/tabs",
+                        ));
+                    }
+                }
+                "currency" => {
+                    let code = param
+                        .currency_code
+                        .as_deref()
+                        .ok_or_else(|| invalid("currency parameter has no code"))?;
+                    if code.len() != 3
+                        || !code.chars().all(|c| c.is_ascii_uppercase())
+                        || code.parse::<kasirmu_core::Currency>().is_err()
+                    {
+                        return Err(invalid("currency parameter code is not ISO-4217"));
+                    }
+                    if param.amount_1000.is_none() {
+                        return Err(invalid(
+                            "currency parameter has no amount (overflow or unset)",
+                        ));
+                    }
+                    if param.text.as_deref().is_none_or(|t| t.is_empty()) {
+                        return Err(invalid("currency parameter has no fallback text"));
+                    }
+                }
+                other => {
+                    return Err(NotificationError::InvalidRequest(format!(
+                        "unsupported template parameter type: {other}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuse empty/whitespace and overlong text bodies locally; Meta
+    /// caps text messages at 4096 characters.
+    fn validate_text_body(body: &str) -> NotificationResult<()> {
+        if body.trim().is_empty() {
+            return Err(NotificationError::InvalidRequest(
+                "text body must not be empty".into(),
+            ));
+        }
+        if body.chars().count() > 4096 {
+            return Err(NotificationError::InvalidRequest(
+                "text body exceeds 4096 characters".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Build the API URL for sending messages.
@@ -247,6 +347,7 @@ impl NotificationClient for WhatsAppClient {
     ) -> NotificationResult<NotificationStatus> {
         self.validate_config()?;
         Self::validate_phone(to)?;
+        Self::validate_template_request(template_name, parameters, language)?;
 
         let lang_code = language.unwrap_or("id");
 
@@ -346,6 +447,7 @@ impl NotificationClient for WhatsAppClient {
     async fn send_text(&self, to: &str, body: &str) -> NotificationResult<NotificationStatus> {
         self.validate_config()?;
         Self::validate_phone(to)?;
+        Self::validate_text_body(body)?;
 
         let payload = serde_json::json!({
             "messaging_product": "whatsapp",
