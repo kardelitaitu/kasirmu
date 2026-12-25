@@ -299,13 +299,38 @@ func midtransChargeSucceeded(n midtransNotification) bool {
 
 // midtransChargeFailed reports whether the notification is a definitive
 // failure that should move the subscription to grace.
+//
+// transaction_status is NOT covered by the signature (which binds
+// order_id + status_code + gross_amount), so a captured settlement
+// notification could be mutated to cancel/expire/deny. Genuine
+// cancel/expire/deny notifications carry non-200 status codes, and the
+// signed status_code cannot be forged, so those arms require it.
+// Refund/partial_refund genuinely arrive with status_code 200; a mutated
+// settlement-to-refund remains possible until the handler confirms status
+// against the Midtrans status API (Wave 2).
 func midtransChargeFailed(n midtransNotification) bool {
 	switch n.TransactionStatus {
-	case "cancel", "expire", "deny", "refund", "partial_refund":
+	case "cancel", "expire", "deny":
+		return n.StatusCode != "200"
+	case "refund", "partial_refund":
 		return true
 	default:
 		return false
 	}
+}
+
+// midtransAlreadyProvisioned reports whether this order was already
+// provisioned, from persisted state: an active subscription carrying this
+// exact midtrans_order_id. The in-memory dedup forgets on restart and
+// after its TTL; without this check a replayed settlement re-provisions
+// and extends expiry by a full period from processing time. Recurring
+// charges carry a fresh order_id, so they never match.
+func midtransAlreadyProvisioned(app core.App, n midtransNotification) bool {
+	if n.OrderID == "" {
+		return false
+	}
+	sub, err := app.FindFirstRecordByData("subscriptions", "midtrans_order_id", n.OrderID)
+	return err == nil && sub != nil && sub.GetString("status") == "active"
 }
 
 // ── Webhook handler ──────────────────────────────────────────────────
@@ -346,8 +371,8 @@ func handleMidtransWebhook(app core.App) func(e *core.RequestEvent) error {
 		// status, so they must NOT be treated as duplicates.
 		switch {
 		case midtransChargeSucceeded(n):
-			if midtransDedup.seen(n.TransactionID) {
-				log.Printf("midtrans webhook: duplicate transaction_id=%s ignored", n.TransactionID)
+			if midtransDedup.seen(n.TransactionID) || midtransAlreadyProvisioned(app, n) {
+				log.Printf("midtrans webhook: duplicate transaction_id=%s order=%s ignored", n.TransactionID, n.OrderID)
 				return e.JSON(http.StatusOK, map[string]any{"status": "duplicate"})
 			}
 			if err := midtransProvision(app, n); err != nil {
