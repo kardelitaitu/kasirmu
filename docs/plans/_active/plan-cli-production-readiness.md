@@ -71,7 +71,7 @@ These are the load-bearing decisions. Every phase conforms to them.
 |---|---|---|
 | 0 | success | any lane |
 | 1 | runtime failure (I/O, SQLite, crypto, lock, integrity finding) | `CliError::Runtime` |
-| 2 | usage error (clap: unknown flag/subcommand, missing arg) | clap, unchanged |
+| 2 | usage error (clap: unknown flag/subcommand, missing arg) | `CliError::Usage` (prints clap's rendered message; JSON mode emits `kind: usage`) |
 | 3 | target not found | `CliError::NotFound` |
 | 4 | input rejected by validation | `CliError::Validation` |
 | 5 | conflict with existing state (duplicate SKU, etc.) | `CliError::Conflict` |
@@ -396,7 +396,7 @@ cargo test -p kasirmu-cli
 | Phase | Depends on | Estimate | Commit type |
 |---|---|---|---|
 | 0 Guardrails | — | 1–2 d | `test(cli)`, `refactor(cli)` |
-| 1 Contract | 0 | 3–5 d | `feat(cli)` + `test(cli)` 2026-12-25 contract hardening: bad `--types` values (`bd0dfcc32`), a bad `init-db --preset`, a bare `seed-demo` and an empty `--output` (`f5325e02d`, `a8209aa6c`) now exit 4 with a named field instead of a runtime 1; the pre-open `?` that erased typed refusals is gone. |
+| 1 Contract | 0 | 3–5 d | `feat(cli)` + `test(cli)` 2026-12-25 contract hardening: bad `--types` values (`bd0dfcc32`), a bad `init-db --preset`, a bare `seed-demo` and an empty `--output` (`f5325e02d`, `a8209aa6c`) now exit 4 with a named field instead of a runtime 1; the pre-open `?` that erased typed refusals is gone. 2026-12-25 (`39e47bf67`): usage errors now obey the same one-document rule — `--format json` turns a clap rejection into `{"kind":"usage","code":2}`, while text mode and help/version rendering are unchanged. |
 | 2 Diagnostics | 0, 1 (error type) | 2–4 d | `feat(cli)` |
 | 3a Settings | 1 | 1 d | `feat(cli)` |
 | 3b Users | 1 | 1 d | `feat(cli)` |
