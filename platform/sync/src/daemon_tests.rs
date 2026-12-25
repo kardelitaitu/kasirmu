@@ -4030,3 +4030,22 @@ async fn nudge_triggers_a_tick_before_the_interval_elapses() {
     assert!(daemon.stop().await, "stop confirms the loop exited");
     assert!(!daemon.is_running().await);
 }
+
+/// A push-apply write failure must surface as the cycle error, not a
+/// log line behind a clean status: the server accepted the item, the
+/// local row could not be marked synced, and the operator's status
+/// said the cycle succeeded while the backlog silently stayed.
+#[tokio::test]
+async fn apply_push_results_surfaces_a_mark_synced_failure() {
+    let db = setup_db();
+    {
+        let conn = db.lock().await;
+        conn.execute("DROP TABLE offline_queue", []).unwrap();
+    }
+    let item = kasirmu_core::offline::OfflineQueueItem::new("complete_sale", "{}".to_owned());
+    let error = apply_push_results(&db, vec![item], vec![PushOutcome::Accepted]).await;
+    assert!(
+        error.is_some(),
+        "mark-synced failure must surface, got a clean apply"
+    );
+}

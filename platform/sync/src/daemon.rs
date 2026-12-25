@@ -488,6 +488,12 @@ async fn apply_push_results(
         let store = Store::new(&conn);
         let queue = SyncQueue::new();
         let mut synced_ids = Vec::new();
+        // The first apply failure, returned to the caller: a mark or
+        // conflict write that fails leaves the local row pending
+        // behind a server-accepted push, and reporting a clean cycle
+        // hides a broken local DB from the operator (the count
+        // mismatch below already surfaces for the same reason).
+        let mut first_error: Option<String> = None;
 
         for (local, outcome) in pending.iter().zip(results.iter()) {
             match outcome {
@@ -517,6 +523,10 @@ async fn apply_push_results(
                             error = %e,
                             "sync daemon: failed to mark item failed"
                         );
+                        if first_error.is_none() {
+                            first_error =
+                                Some(format!("failed to mark push outcome for {}: {e}", local.id));
+                        }
                     }
                 }
                 PushOutcome::Conflict(server_item) => {
@@ -526,6 +536,12 @@ async fn apply_push_results(
                             error = %e,
                             "sync daemon: failed to apply conflict resolution"
                         );
+                        if first_error.is_none() {
+                            first_error = Some(format!(
+                                "failed to apply conflict resolution for {}: {e}",
+                                local.id
+                            ));
+                        }
                     }
                 }
             }
@@ -539,7 +555,14 @@ async fn apply_push_results(
                 error = %e,
                 "sync daemon: failed to mark batch synced"
             );
+            if first_error.is_none() {
+                first_error = Some(format!(
+                    "failed to mark {} pushed item(s) synced: {e}",
+                    synced_ids.len()
+                ));
+            }
         }
+        first_error
     })
     .await;
 
@@ -559,7 +582,7 @@ async fn apply_push_results(
     }
 
     match outcome {
-        Ok(()) => None,
+        Ok(first_error) => first_error,
         Err(e) => Some(format!("apply push phase: {e}")),
     }
 }

@@ -3322,3 +3322,26 @@ async fn harness_pg_whitespace_licence_tenant_falls_through_to_queue() {
     let s = status.read().await;
     assert!(s.last_error.is_none(), "clean tick: {:?}", s.last_error);
 }
+
+/// PG-lane parity with the HTTP daemon: a push-apply write failure
+/// surfaces as the cycle error instead of a log line behind a clean
+/// status — the server accepted the item, the local row could not be
+/// marked synced, and the backlog silently stayed.
+#[test]
+fn apply_push_outcomes_surfaces_a_mark_synced_failure() {
+    let conn = migrations::fresh_db();
+    conn.execute("DROP TABLE offline_queue", []).unwrap();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let item = OfflineQueueItem::new("complete_sale", "{}".to_owned());
+    let error = apply_push_outcomes(
+        &queue,
+        &store,
+        &[item],
+        &[crate::transport::PushOutcome::Accepted],
+    );
+    assert!(
+        error.is_some(),
+        "mark-synced failure must surface, got a clean apply"
+    );
+}

@@ -582,12 +582,23 @@ impl PgSyncDaemon {
                             let conn = db_clone.blocking_lock();
                             let store = Store::new(&conn);
                             let queue = SyncQueue::new();
-                            apply_push_outcomes(&queue, &store, &pending, &results);
+                            apply_push_outcomes(&queue, &store, &pending, &results)
                         })
                         .await;
 
-                        if let Err(e) = outcome {
-                            sync_error = Some(format!("apply push phase: {e}"));
+                        match outcome {
+                            // An apply write failure is the cycle's
+                            // error, not a log line behind a clean
+                            // status (HTTP-lane parity).
+                            Ok(Some(msg)) => {
+                                if sync_error.is_none() {
+                                    sync_error = Some(msg);
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                sync_error = Some(format!("apply push phase: {e}"));
+                            }
                         }
                     }
                     Err(e) => {
@@ -1226,12 +1237,22 @@ fn recover_pg_snapshot(
 /// runs inside `spawn_blocking` in the push phase, where one unwritable row
 /// must not abort the remaining items in the batch. Mirrors
 /// `daemon::apply_push_results` exactly.
+/// Apply push outcomes locally. Returns the first apply failure, if
+/// any: a mark/conflict write that fails leaves the local row
+/// pending behind a server-accepted push, and the caller surfaces it
+/// as the cycle error rather than reporting a clean tick.
 fn apply_push_outcomes(
     queue: &SyncQueue,
     store: &Store<'_>,
     pending: &[OfflineQueueItem],
     results: &[crate::transport::PushOutcome],
-) {
+) -> Option<String> {
+    let mut first_error: Option<String> = None;
+    let mut note_error = |msg: String| {
+        if first_error.is_none() {
+            first_error = Some(msg);
+        }
+    };
     for (item, outcome) in pending.iter().zip(results.iter()) {
         match outcome {
             crate::transport::PushOutcome::Accepted => {
@@ -1241,6 +1262,10 @@ fn apply_push_outcomes(
                         error = %e,
                         "pg sync daemon: failed to mark item synced"
                     );
+                    note_error(format!(
+                        "failed to mark pushed item {} synced: {e}",
+                        item.id
+                    ));
                 }
             }
             crate::transport::PushOutcome::Rejected { reason }
@@ -1258,6 +1283,10 @@ fn apply_push_outcomes(
                         error = %e,
                         "pg sync daemon: failed to mark duplicate-replay item synced"
                     );
+                    note_error(format!(
+                        "failed to mark pushed item {} synced: {e}",
+                        item.id
+                    ));
                 }
             }
             crate::transport::PushOutcome::Rejected { reason } => {
@@ -1267,6 +1296,7 @@ fn apply_push_outcomes(
                         error = %e,
                         "pg sync daemon: failed to mark item failed"
                     );
+                    note_error(format!("failed to mark push outcome for {}: {e}", item.id));
                 }
             }
             crate::transport::PushOutcome::Conflict(server_item) => {
@@ -1281,6 +1311,10 @@ fn apply_push_outcomes(
                         error = %e,
                         "pg sync daemon: conflict resolution failed"
                     );
+                    note_error(format!(
+                        "failed to apply conflict resolution for {}: {e}",
+                        item.id
+                    ));
                 }
             }
         }
@@ -1296,7 +1330,14 @@ fn apply_push_outcomes(
             items = pending.len(),
             "pg sync daemon: outcome count mismatch — trailing items stay queued"
         );
+        note_error(format!(
+            "push returned {} outcome(s) for {} item(s): {} item(s) left unacknowledged",
+            results.len(),
+            pending.len(),
+            pending.len().saturating_sub(results.len()),
+        ));
     }
+    first_error
 }
 
 /// # Returns
