@@ -454,6 +454,41 @@ impl SyncQueue {
             )?;
             return Ok(());
         }
+        // Clock-skew preserve-and-quarantine: the same 24h future
+        // bound the pull ingest gates enforce
+        // (`refuse_far_future_created_at`, tunable via
+        // `OZ_SYNC_MAX_FUTURE_SKEW_HOURS`). A server stamp beyond it
+        // is a broken or hostile producer clock, and in the
+        // created-at LWW arms (the fallback, and the version/sale
+        // fallthroughs when status/version tie or are absent) it
+        // would win against every legitimate later write forever,
+        // marking the local row resolved behind it. Gate before
+        // dispatch, whichever strategy would have decided: the
+        // local item stays pending and the server item dead-letters
+        // on first failure, payload retained, recoverable by
+        // operator requeue after the producer clock or the
+        // tolerance is fixed — the unknown-action shape above. A
+        // far-future LOCAL stamp is deliberately ungated: it is
+        // this terminal's own clock, already visible as its own
+        // pending row. The pure resolver stays lexicographic;
+        // ingest is the policy lane.
+        if let Err(error) = refuse_far_future_created_at(&server_item.created_at) {
+            tracing::warn!(
+                server_item_id = %server_item.id,
+                action = %server_item.action,
+                created_at = %server_item.created_at,
+                error = %error,
+                "push conflict server stamp beyond future clock-skew tolerance; preserving the local item pending and quarantining the server item"
+            );
+            store.record_remote_failure(
+                &server_item.id,
+                &server_item.action,
+                &server_item.payload,
+                &error.to_string(),
+                1,
+            )?;
+            return Ok(());
+        }
         let resolved = crate::conflict::resolve_conflict(local, server_item);
         self.apply_resolution(store, &resolved)
     }

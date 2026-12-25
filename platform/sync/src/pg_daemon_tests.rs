@@ -1769,10 +1769,14 @@ fn pg_apply_push_outcomes_conflict_uses_shared_resolver() {
     let pending = store.list_pending_offline().unwrap();
 
     // The server's copy of the same action, newer so the resolver has a
-    // defined winner.
+    // defined winner — relative and within the 24h future clock-skew
+    // tolerance, or the push-conflict gate quarantines it instead of
+    // resolving (a fixed far-future stamp did exactly that).
     let mut server_item = pending[0].clone();
     server_item.id = "pg-server-copy".into();
-    server_item.created_at = "2030-01-01T00:00:00.000Z".into();
+    server_item.created_at = (chrono::Utc::now() + chrono::Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
 
     let results = vec![crate::transport::PushOutcome::Conflict(server_item)];
     apply_push_outcomes(&queue, &store, &pending, &results);
@@ -2674,7 +2678,11 @@ async fn harness_push_rejection_and_conflict_outcomes() {
 
     let mut server_item = OfflineQueueItem::new("sale.create", r#"{"total":102}"#);
     server_item.id = "pg-harness-server-copy".into();
-    server_item.created_at = "2030-01-01T00:00:00.000Z".into();
+    // Newer than the pinned local stamps, relative and within the 24h
+    // future clock-skew tolerance (see pg_apply_push_outcomes_conflict).
+    server_item.created_at = (chrono::Utc::now() + chrono::Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
     server_item.tenant_id = "tenant-a".into();
     let (transport, script) = PgTransport::scripted(
         "tenant-a",

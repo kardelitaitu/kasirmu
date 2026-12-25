@@ -2077,10 +2077,14 @@ fn apply_push_outcomes_conflict_uses_shared_resolver() {
         .enqueue_offline("sale.create", "{\"total\":100}")
         .unwrap();
     // The server's copy of the same action, with a newer timestamp so the
-    // resolver has a defined winner.
+    // resolver has a defined winner — relative and within the 24h future
+    // clock-skew tolerance, or the push-conflict gate quarantines it
+    // instead of resolving (a fixed far-future stamp did exactly that).
     let mut server_item = item.clone();
     server_item.id = "server-copy".into();
-    server_item.created_at = "2030-01-01T00:00:00.000Z".into();
+    server_item.created_at = (chrono::Utc::now() + chrono::Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
 
     let results = vec![transport::PushOutcome::Conflict(server_item)];
     apply_push_outcomes(&queue, &store, std::slice::from_ref(&item), &results).unwrap();
