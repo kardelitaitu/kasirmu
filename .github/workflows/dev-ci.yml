@@ -2552,6 +2552,72 @@ jobs:
         run: node scripts/checks/check-updater-compat.mjs
 
   # ── 9. Deploy: Northflank (push to main/release or manual dispatch) ──
+  # ── Dependency Audit (advisory) ──────────────────────────────────────
+  # Added 2026-12-25 (CI gap 2): no live workflow audited dependencies --
+  # cargo-deny ran only as a non-blocking check.sh leg, npm audit was
+  # suppressed by --no-audit, govulncheck ran nowhere. This job runs all
+  # three ADVISORY: every leg is continue-on-error with findings in the
+  # log and step summary, and the job is deliberately NOT in the branch
+  # ruleset, so known findings cannot block merges on day one.
+  # PROMOTION CRITERIA (advisory -> required): two consecutive weeks with
+  # zero high/critical findings across all legs on main, Dependabot PRs
+  # flowing for cargo/npm/gomod/docker, and any remaining findings
+  # allowlisted with dated reasons in deny.toml / audit config. Then drop
+  # continue-on-error, add "Dependency Audit" to the ruleset, and flip
+  # gates.json audit status to required -- in one commit.
+  dependency-audit:
+    name: Dependency Audit (advisory)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    needs: changes
+    if: >-
+      needs.changes.outputs.rust == 'true' ||
+      needs.changes.outputs.ui == 'true' ||
+      needs.changes.outputs.website == 'true' ||
+      needs.changes.outputs.go == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-deny
+      - name: cargo-deny check (advisory)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo deny check 2>&1 | tee /tmp/cargo-deny.log || {
+            echo "::warning::cargo-deny reported findings (advisory, non-blocking)"
+            { echo "## cargo-deny findings (advisory)"; echo '```'; tail -50 /tmp/cargo-deny.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - name: npm audit website + ui (advisory)
+        continue-on-error: true
+        run: |
+          status=0
+          for dir in website ui; do
+            echo "== npm audit $dir =="
+            (cd "$dir" && npm audit --package-lock-only --audit-level=high) || status=1
+          done
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::npm audit reported high/critical findings (advisory, non-blocking)"
+          fi
+          exit "$status"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: apps/license-server/go.mod
+      - name: govulncheck license-server (advisory)
+        continue-on-error: true
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          cd apps/license-server && "$(go env GOPATH)/bin/govulncheck" ./... || {
+            echo "::warning::govulncheck reported findings (advisory, non-blocking)"
+            exit 1
+          }
+
   # ── Ops Validate: compose + installer shell ──────────────────────────
   # Added 2026-12-25 (CI gap 6): ops/, apps/unified/ and assets/ routed
   # nowhere. This job parses every compose stack the way an operator

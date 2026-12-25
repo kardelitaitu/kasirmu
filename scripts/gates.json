@@ -1180,14 +1180,23 @@
     },
     {
       "id": "audit",
-      "label": "Dependency audit (cargo-deny, advisory)",
+      "label": "Dependency audit (cargo-deny + npm audit + govulncheck, advisory)",
       "status": "advisory",
       "runners": {
         "check.sh": [
           "supply chain advisories"
         ]
       },
-      "_note": "RE-FILED, not restored: the runner named here is the local scripts/check.sh leg 'supply chain advisories (advisory)', which runs 'cargo deny check' against deny.toml and NEVER fails the run. Deliberately NO 'ci' block — no live workflow runs it (`grep -nE 'cargo deny|cargo audit|osv' .github/workflows/dev-ci.yml .github/workflows/release.yml` exits 1), so naming a job here would be a claim this checker is entitled to catch. Two of its outcomes are SKIPs — cargo-deny not installed, and the advisory database unreachable — and its fourth outcome is a non-blocking WARN, so a green check.sh is NOT proof the supply chain was checked; neither is a green PR, since .githooks/pre-push runs scripts/run-pre-push.py and never calls check.sh. Rust only: `npm ci --no-audit` in check.sh deliberately SUPPRESSES the npm side, and cargo-audit itself still runs nowhere — this row covers cargo-deny. Was 'retired / Dependency audit', ci.yml#audit only, and required-on-push before that."
+      "_note": "RE-FILED, not restored: the runner named here is the local scripts/check.sh leg 'supply chain advisories (advisory)', which runs 'cargo deny check' against deny.toml and NEVER fails the run. Deliberately NO 'ci' block — no live workflow runs it (`grep -nE 'cargo deny|cargo audit|osv' .github/workflows/dev-ci.yml .github/workflows/release.yml` exits 1), so naming a job here would be a claim this checker is entitled to catch. Two of its outcomes are SKIPs — cargo-deny not installed, and the advisory database unreachable — and its fourth outcome is a non-blocking WARN, so a green check.sh is NOT proof the supply chain was checked; neither is a green PR, since .githooks/pre-push runs scripts/run-pre-push.py and never calls check.sh. Rust only: `npm ci --no-audit` in check.sh deliberately SUPPRESSES the npm side, and cargo-audit itself still runs nowhere — this row covers cargo-deny. Was 'retired / Dependency audit', ci.yml#audit only, and required-on-push before that. UPDATE 2026-12-25: dev-ci.yml#dependency-audit now runs cargo-deny, npm audit (website+ui, high+) and govulncheck (license-server) advisory on PRs touching rust/ui/website/go; Dependabot covers cargo/npm/gomod/docker weekly. Promotion to required: two consecutive weeks zero high/critical on main, Dependabot flowing, remainder allowlisted with dated reasons; then drop continue-on-error + ruleset + status flip in one commit.",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "dependency-audit",
+        "steps": [
+          "cargo-deny check (advisory)",
+          "npm audit website + ui (advisory)",
+          "govulncheck license-server (advisory)"
+        ]
+      }
     },
     {
       "id": "fuzz",
