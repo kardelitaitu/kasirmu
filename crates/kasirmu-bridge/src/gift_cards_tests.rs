@@ -40,20 +40,17 @@ fn balance_result_zero_and_empty() {
 // ── CRUD tests ────────────────────────────────────────────────────
 
 /*
- * THE BRIDGE LEG OF THE CURRENCY GUARD.
+ * THE BRIDGE LEG OF THE REDEMPTION GATE.
  *
  * Round 247 threaded the entered currency through every layer so core could refuse a
- * gift card used in a different denomination. Round 248 mutated the bridge to pass
- * `None` -- silently discarding the currency -- and EVERY bridge test still passed:
- * this file had three cases, all about BalanceResult serialisation, and none called a
- * bridge function at all. The layer that carries the value was the layer nobody graded.
- *
- * The assertion is the observable consequence at the bridge boundary: the call is
- * refused for currency. That refusal cannot happen unless the currency survived the
- * hop, so this grades the forward rather than re-grading core (which has its own case).
+ * gift card used in a different denomination. ADR-82 then moved redemption INSIDE the
+ * sale's settlement transaction: the standalone `redeem_gift_card_scoped` door refuses
+ * unconditionally instead of debiting the card (D6), so this test grades the refusal
+ * that reaches the caller and the stored value it protects. The currency forward itself
+ * is still graded by the top-up leg below, which remains a live money path.
  */
 #[tokio::test]
-async fn redeem_gift_card_scoped_forwards_the_currency_it_was_given() {
+async fn redeem_gift_card_scoped_refuses_outside_settlement() {
     use crate::testing::TestBridge;
     use kasirmu_core::db::Store;
 
@@ -132,13 +129,26 @@ async fn redeem_gift_card_scoped_forwards_the_currency_it_was_given() {
     .await;
 
     let err = result.expect_err(
-        "a KWD card redeemed as IDR must be refused; if the bridge drops the currency \
-         this call succeeds and drains the card",
+        "redemption outside settlement must be refused; if this door still debits the \
+         card, the sale is paid with value no settlement transaction ever recorded",
     );
     let text = format!("{err}").to_lowercase();
     assert!(
-        text.contains("currency"),
-        "expected a currency refusal to reach the caller, got: {err}"
+        text.contains("settlement"),
+        "expected the settlement refusal to reach the caller, got: {err}"
+    );
+
+    // The refusal must leave the stored value exactly where it was.
+    let manage = bridge
+        .token_granting(kasirmu_core::permissions::GIFTCARDS_MANAGE)
+        .await;
+    let balance = super::get_gift_card_balance_scoped(&ctx, "GC-BRIDGE-CUR", &manage)
+        .await
+        .expect("balance")
+        .expect("present");
+    assert_eq!(
+        balance.balance_minor, 5_000,
+        "a refused redemption must not drain the card"
     );
 }
 
@@ -328,16 +338,24 @@ async fn gift_card_scoped_lifecycle_issue_read_topup_freeze_redeem() {
         .expect("unfreeze");
     assert_eq!(unfrozen.status, "active");
 
-    let spent = redeem_gift_card_scoped(&ctx, "GC-S10", 4_000, "IDR", "sale-slice10", &redeem)
+    // ADR-82 D6: this standalone lane refuses — a redemption happens inside the
+    // sale's settlement transaction, which no bridge door opens here.
+    let err = redeem_gift_card_scoped(&ctx, "GC-S10", 4_000, "IDR", "sale-slice10", &redeem)
         .await
-        .expect("redeem");
-    assert_eq!(spent.card.current_balance_minor, 11_000);
+        .expect_err("a redemption outside settlement must be refused");
+    assert!(
+        format!("{err}").to_lowercase().contains("settlement"),
+        "the refusal must say where stored value may leave from, got: {err}"
+    );
 
     let balance = get_gift_card_balance_scoped(&ctx, "GC-S10", &manage)
         .await
         .expect("balance")
         .expect("present");
-    assert_eq!(balance.balance_minor, 11_000);
+    assert_eq!(
+        balance.balance_minor, 15_000,
+        "a refused redemption must not move money"
+    );
     assert_eq!(balance.currency, "IDR");
     assert_eq!(balance.status, "active");
 }
@@ -464,6 +482,16 @@ async fn gift_card_scoped_refusals_permissions_unknown_and_invalid_amounts() {
             .await
             .is_err()
     );
+    // Even a well-formed redemption is refused at this door: ADR-82 moved the
+    // debit inside the sale's settlement transaction.
+    let err = redeem_gift_card_scoped(&ctx, "GC-S10-R", 1_000, "IDR", "sale-slice10", &redeem)
+        .await
+        .expect_err("the standalone lane must refuse a valid redemption too");
+    assert!(
+        format!("{err}").to_lowercase().contains("settlement"),
+        "expected the settlement refusal, got: {err}"
+    );
+
     let balance = get_gift_card_balance_scoped(&ctx, "GC-S10-R", &manage)
         .await
         .expect("balance")

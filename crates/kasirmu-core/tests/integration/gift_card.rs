@@ -40,11 +40,40 @@ fn seed_sale(conn: &Connection, sale_id: &str, total_minor: i64) {
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at,
                             subtotal_minor, tax_total_minor)
-         VALUES (?1, ?2, 'IDR', 0, 'completed',
+         VALUES (?1, ?2, 'IDR', 0, 'pending',
                  '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', ?2, 0)",
         rusqlite::params![sale_id, total_minor],
     )
     .unwrap();
+}
+
+/// Redeem through the settlement engine (ADR-82 D1): the ENGINE never commits,
+/// so a test owns the transaction and settles it here.
+fn redeem(
+    conn: &Connection,
+    card_number_or_id: &str,
+    amount_minor: i64,
+    sale_id: &str,
+) -> Result<kasirmu_core::gift_card::RedeemGiftCardResult, kasirmu_core::CoreError> {
+    let tx = conn.unchecked_transaction().unwrap();
+    match Store::redeem_gift_card_in_tx(
+        &tx,
+        card_number_or_id,
+        amount_minor,
+        sale_id,
+        None,
+        None,
+        "staff-1",
+    ) {
+        Ok(result) => {
+            tx.commit().unwrap();
+            Ok(result)
+        }
+        Err(err) => {
+            tx.rollback().unwrap();
+            Err(err)
+        }
+    }
 }
 
 fn issue_card(conn: &Connection, card_number: &str, amount: i64, issued_to: Option<&str>) {
@@ -94,9 +123,7 @@ fn full_lifecycle_issue_redeem_topup() {
     assert_eq!(status, "active");
 
     // Redeem.
-    let redeemed = store(&conn)
-        .redeem_gift_card("GC-LIFECYCLE", 30000, "sale-1", None)
-        .unwrap();
+    let redeemed = redeem(&conn, "GC-LIFECYCLE", 30000, "sale-1").unwrap();
     assert_eq!(redeemed.card.current_balance_minor, 70000);
     assert_eq!(redeemed.transaction.amount_minor, -30000);
 
@@ -122,9 +149,7 @@ fn auto_redeemed_when_balance_hits_zero() {
 
     issue_card(&conn, "GC-ZERO", 50000, None);
 
-    let redeemed = store(&conn)
-        .redeem_gift_card("GC-ZERO", 50000, "sale-zero", None)
-        .unwrap();
+    let redeemed = redeem(&conn, "GC-ZERO", 50000, "sale-zero").unwrap();
     assert_eq!(redeemed.card.current_balance_minor, 0);
     assert_eq!(redeemed.card.status, "redeemed");
 }
@@ -139,12 +164,8 @@ fn redeem_is_idempotent_same_card_and_sale() {
 
     issue_card(&conn, "GC-IDEM", 50000, None);
 
-    let r1 = store(&conn)
-        .redeem_gift_card("GC-IDEM", 10000, "sale-idem", None)
-        .unwrap();
-    let r2 = store(&conn)
-        .redeem_gift_card("GC-IDEM", 10000, "sale-idem", None)
-        .unwrap();
+    let r1 = redeem(&conn, "GC-IDEM", 10000, "sale-idem").unwrap();
+    let r2 = redeem(&conn, "GC-IDEM", 10000, "sale-idem").unwrap();
 
     assert_eq!(r1.card.current_balance_minor, r2.card.current_balance_minor);
     assert_eq!(r1.transaction.id, r2.transaction.id);
@@ -161,12 +182,8 @@ fn redeem_idempotent_with_different_sale_is_not_duplicate() {
 
     issue_card(&conn, "GC-MULTI", 50000, None);
 
-    let r1 = store(&conn)
-        .redeem_gift_card("GC-MULTI", 10000, "sale-a", None)
-        .unwrap();
-    let r2 = store(&conn)
-        .redeem_gift_card("GC-MULTI", 15000, "sale-b", None)
-        .unwrap();
+    let r1 = redeem(&conn, "GC-MULTI", 10000, "sale-a").unwrap();
+    let r2 = redeem(&conn, "GC-MULTI", 15000, "sale-b").unwrap();
 
     assert_ne!(r1.transaction.id, r2.transaction.id);
     assert_eq!(r2.card.current_balance_minor, 25000);
@@ -186,9 +203,7 @@ fn freeze_rejects_redemption() {
     let frozen = store(&conn).freeze_gift_card("GC-FROZEN").unwrap();
     assert_eq!(frozen.status, "frozen");
 
-    let err = store(&conn)
-        .redeem_gift_card("GC-FROZEN", 10000, "sale-frozen", None)
-        .unwrap_err();
+    let err = redeem(&conn, "GC-FROZEN", 10000, "sale-frozen").unwrap_err();
     assert!(
         matches!(
             &err,
@@ -214,9 +229,7 @@ fn unfreeze_restores_redemption() {
     assert_eq!(unfrozen.status, "active");
 
     // Should now succeed.
-    let result = store(&conn)
-        .redeem_gift_card("GC-UNFREEZE", 10000, "sale-unfreeze", None)
-        .unwrap();
+    let result = redeem(&conn, "GC-UNFREEZE", 10000, "sale-unfreeze").unwrap();
     assert_eq!(result.card.current_balance_minor, 40000);
 }
 
@@ -242,9 +255,7 @@ fn redeem_nonexistent_card_fails() {
     let conn = setup();
     seed_sale(&conn, "sale-nope", 10000);
 
-    let err = store(&conn)
-        .redeem_gift_card("GC-NOPE", 10000, "sale-nope", None)
-        .unwrap_err();
+    let err = redeem(&conn, "GC-NOPE", 10000, "sale-nope").unwrap_err();
     assert!(
         matches!(
             &err,
@@ -265,9 +276,7 @@ fn redeem_insufficient_balance_fails() {
 
     issue_card(&conn, "GC-INSF", 5000, None);
 
-    let err = store(&conn)
-        .redeem_gift_card("GC-INSF", 10000, "sale-insuf", None)
-        .unwrap_err();
+    let err = redeem(&conn, "GC-INSF", 10000, "sale-insuf").unwrap_err();
     assert!(
         matches!(
             &err,
@@ -328,9 +337,7 @@ fn get_gift_card_detail_includes_transactions() {
     // is deterministic — same pattern as in `crate::db::gift_cards` unit tests.
     std::thread::sleep(std::time::Duration::from_millis(5));
 
-    store(&conn)
-        .redeem_gift_card("GC-DETAIL", 10000, "sale-detail", None)
-        .unwrap();
+    redeem(&conn, "GC-DETAIL", 10000, "sale-detail").unwrap();
 
     let detail = store(&conn)
         .get_gift_card_detail("GC-DETAIL")

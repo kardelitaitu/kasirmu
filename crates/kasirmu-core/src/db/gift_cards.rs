@@ -70,6 +70,40 @@ fn refuse_expired_card(expiry_date: Option<&str>) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// The tenant a local store database holds (one SQLite file per store;
+/// `sales.tenant_id` is stamped 'default' by both checkout doors). A sale
+/// carrying any other tenant is not this database's to settle.
+const LOCAL_TENANT_ID: &str = "default";
+
+/// The sale columns a redemption is bounded by (ADR-82 D2/D3).
+struct SaleSettlementRow {
+    status: String,
+    tenant_id: String,
+    store_id: Option<String>,
+    total_minor: i64,
+    tip_minor: i64,
+    service_charge_minor: i64,
+    currency: String,
+}
+
+/// Map a `gift_cards` row — in the column order every lookup in this module
+/// selects — to a [`GiftCard`].
+fn gift_card_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GiftCard> {
+    Ok(GiftCard {
+        id: row.get("id")?,
+        card_number: row.get("card_number")?,
+        initial_balance_minor: row.get("initial_balance_minor")?,
+        current_balance_minor: row.get("current_balance_minor")?,
+        currency: row.get("currency")?,
+        status: row.get("status")?,
+        issued_to: row.get("issued_to")?,
+        issue_date: row.get("issue_date")?,
+        expiry_date: row.get("expiry_date")?,
+        created_by: row.get("created_by")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
 impl Store<'_> {
     /// Issue a new gift card and record the initial issue transaction.
     pub fn issue_gift_card(
@@ -171,21 +205,7 @@ impl Store<'_> {
              FROM gift_cards WHERE id = ?1 OR card_number = ?1",
         )?;
 
-        let result = stmt.query_row(params![card_number_or_id], |row| {
-            Ok(GiftCard {
-                id: row.get("id")?,
-                card_number: row.get("card_number")?,
-                initial_balance_minor: row.get("initial_balance_minor")?,
-                current_balance_minor: row.get("current_balance_minor")?,
-                currency: row.get("currency")?,
-                status: row.get("status")?,
-                issued_to: row.get("issued_to")?,
-                issue_date: row.get("issue_date")?,
-                expiry_date: row.get("expiry_date")?,
-                created_by: row.get("created_by")?,
-                updated_at: row.get("updated_at")?,
-            })
-        });
+        let result = stmt.query_row(params![card_number_or_id], gift_card_from_row);
 
         match result {
             Ok(card) => Ok(Some(card)),
@@ -201,24 +221,69 @@ impl Store<'_> {
              FROM gift_cards WHERE id = ?1",
         )?;
 
-        let result = stmt.query_row(params![id], |row| {
-            Ok(GiftCard {
-                id: row.get("id")?,
-                card_number: row.get("card_number")?,
-                initial_balance_minor: row.get("initial_balance_minor")?,
-                current_balance_minor: row.get("current_balance_minor")?,
-                currency: row.get("currency")?,
-                status: row.get("status")?,
-                issued_to: row.get("issued_to")?,
-                issue_date: row.get("issue_date")?,
-                expiry_date: row.get("expiry_date")?,
-                created_by: row.get("created_by")?,
-                updated_at: row.get("updated_at")?,
-            })
-        });
+        let result = stmt.query_row(params![id], gift_card_from_row);
 
         match result {
             Ok(card) => Ok(Some(card)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Look up a gift card by card number or id INSIDE the caller's transaction.
+    ///
+    /// The in-transaction twin of [`Store::get_gift_card`]: a redemption must
+    /// read the card it is about to debit from the same transaction it debits
+    /// in, or the balance the guard compares against is a read from outside the
+    /// settlement.
+    fn gift_card_in_tx(
+        tx: &Transaction<'_>,
+        card_number_or_id: &str,
+    ) -> Result<Option<GiftCard>, CoreError> {
+        let mut stmt = tx.prepare(
+            "SELECT id, card_number, initial_balance_minor, current_balance_minor,
+             currency, status, issued_to, issue_date, expiry_date, created_by, updated_at
+             FROM gift_cards WHERE id = ?1 OR card_number = ?1",
+        )?;
+        match stmt.query_row(params![card_number_or_id], gift_card_from_row) {
+            Ok(card) => Ok(Some(card)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Look up a gift card by raw id inside the caller's transaction.
+    fn gift_card_by_raw_id_in_tx(
+        tx: &Transaction<'_>,
+        id: &str,
+    ) -> Result<Option<GiftCard>, CoreError> {
+        let mut stmt = tx.prepare(
+            "SELECT id, card_number, initial_balance_minor, current_balance_minor,
+             currency, status, issued_to, issue_date, expiry_date, created_by, updated_at
+             FROM gift_cards WHERE id = ?1",
+        )?;
+        match stmt.query_row(params![id], gift_card_from_row) {
+            Ok(card) => Ok(Some(card)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The store this database belongs to, if it records one (ADR-82 D3).
+    ///
+    /// `sales.store_id` is nullable and both checkout doors leave it unset,
+    /// so only a sale that carries a stamp is checked against this value.
+    fn primary_store_id_in_tx(tx: &Transaction<'_>) -> Result<Option<String>, CoreError> {
+        // The site unit is `locations` since migration
+        // 20260906_rename_store_to_location.sql renamed `store_profiles`.
+        let result = tx.query_row(
+            "SELECT id FROM locations WHERE is_primary = 1
+             ORDER BY created_at ASC LIMIT 1",
+            [],
+            |row| row.get::<_, String>(0),
+        );
+        match result {
+            Ok(id) => Ok(Some(id)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -400,21 +465,45 @@ impl Store<'_> {
         )
     }
 
-    /// Redeem a gift card and record who spent the stored value, in the same
-    /// transaction as the deduction.
+    /// Redeem a gift card inside the CALLER's settlement transaction — the one
+    /// door a balance may leave by (ADR-82 D1-D6).
     ///
-    /// `gift_card_transactions` has no actor column — it records the card, the
-    /// sale, the amount and the balance after, but not the person — so a
-    /// balance burned here had no attribution anywhere, while the shift close
-    /// and both write-offs gained theirs through `audit_log`. Stored value is
-    /// fraud-sensitive: the redemption is the event an investigation starts
-    /// from.
-    pub fn redeem_gift_card_with_actor(
-        &self,
+    /// The card, its `gift_card_transactions` row, the sale's `payments` tender
+    /// row (written by the settlement's own tender loop, in this same
+    /// transaction) and the sale itself commit or roll back together, so a
+    /// settlement that fails leaves the card untouched. There is no window in
+    /// which stored value is debited for a sale that never completes: the
+    /// rejected design — validate the standalone debit instead — kept exactly
+    /// that window.
+    ///
+    /// The caller must already hold the write transaction its reads run under
+    /// (`BEGIN IMMEDIATE`, as both checkout doors take it). SQLite is the
+    /// backend these doors target: it has no `SELECT ... FOR UPDATE`, and the
+    /// door's write lock plus the row-touching UPDATE below are the equivalent
+    /// — a second settlement cannot interleave a read and a debit.
+    ///
+    /// Refused, each with its own error: a non-positive amount; an unknown,
+    /// frozen or expired card; an unknown sale; a sale of another tenant or
+    /// store; a sale that is not open; and an amount above the sale's amount
+    /// due, which is re-derived here from the sale's own line items and the
+    /// tenders already recorded — never from anything the caller supplies.
+    ///
+    /// Idempotency stays keyed on (card, sale): a replay returns the original
+    /// transaction, and `uq_gift_card_redeem_sale` makes the pair structurally
+    /// single-use. The replay is looked up BEFORE the sale checks so a replay
+    /// of a sale that has since been finalized still returns its original
+    /// outcome instead of "sale is closed".
+    ///
+    /// The debit is ONE guarded UPDATE (`... WHERE current_balance_minor >= ?`)
+    /// whose affected-row count is checked: the DB re-reads the balance it is
+    /// about to subtract from, so two concurrent redemptions cannot overdraw.
+    pub fn redeem_gift_card_in_tx(
+        tx: &Transaction<'_>,
         card_number_or_id: &str,
         amount_minor: i64,
         sale_id: &str,
         currency: Option<&str>,
+        store_id: Option<&str>,
         actor: &str,
     ) -> Result<RedeemGiftCardResult, CoreError> {
         if amount_minor <= 0 {
@@ -424,7 +513,7 @@ impl Store<'_> {
             });
         }
 
-        let Some(card) = self.get_gift_card(card_number_or_id)? else {
+        let Some(card) = Self::gift_card_in_tx(tx, card_number_or_id)? else {
             return Err(CoreError::NotFound {
                 entity: "gift_card",
                 id: card_number_or_id.to_owned(),
@@ -457,7 +546,7 @@ impl Store<'_> {
         }
 
         // Idempotency check: if we already have a redeem txn for this sale + card, return it.
-        let existing = self.conn.query_row(
+        let existing = tx.query_row(
             "SELECT id, amount_minor, balance_after_minor, notes, created_at
              FROM gift_card_transactions
              WHERE gift_card_id = ?1 AND sale_id = ?2 AND txn_type = 'redeem'",
@@ -507,17 +596,164 @@ impl Store<'_> {
                     ),
                 });
             }
-            let updated = self.get_gift_card_by_raw_id(&card.id)?;
+            let updated = Self::gift_card_by_raw_id_in_tx(tx, &card.id)?;
             return Ok(RedeemGiftCardResult {
                 card: updated.unwrap_or(card),
                 transaction: txn,
             });
         }
 
+        // ── D3: resolve the sale under a real row lock ────────────────────
+        // SQLite has no `SELECT ... FOR UPDATE`; the write lock this no-op
+        // UPDATE takes on the row is the equivalent the settlement doors
+        // already hold (they open `BEGIN IMMEDIATE` before their first read).
+        // A missing row is an error, never a default: zero touched rows means
+        // the id names no sale in this database.
+        let touched = tx.execute(
+            "UPDATE sales SET version = version WHERE id = ?1",
+            params![sale_id],
+        )?;
+        if touched == 0 {
+            return Err(CoreError::NotFound {
+                entity: "sale",
+                id: sale_id.to_owned(),
+            });
+        }
+
+        let sale_row = tx.query_row(
+            "SELECT status, tenant_id, store_id, total_minor,
+                    COALESCE(tip_minor, 0), COALESCE(service_charge_minor, 0), currency
+             FROM sales WHERE id = ?1",
+            params![sale_id],
+            |row| {
+                Ok(SaleSettlementRow {
+                    status: row.get(0)?,
+                    tenant_id: row.get(1)?,
+                    store_id: row.get(2)?,
+                    total_minor: row.get(3)?,
+                    tip_minor: row.get(4)?,
+                    service_charge_minor: row.get(5)?,
+                    currency: row.get(6)?,
+                })
+            },
+        )?;
+
+        if sale_row.tenant_id != LOCAL_TENANT_ID {
+            return Err(CoreError::Validation {
+                field: "tenant_id",
+                message: format!(
+                    "sale {sale_id} belongs to tenant {}, not this store's tenant ({LOCAL_TENANT_ID})",
+                    sale_row.tenant_id
+                ),
+            });
+        }
+
+        // Store scope: a sale stamped with a store must be THIS store's. A NULL
+        // stamp belongs to the local store — rows written before store stamping,
+        // and every row this crate's checkout doors write, leave it unset.
+        if let Some(sale_store) = sale_row.store_id.as_deref() {
+            let this_store = match store_id {
+                Some(explicit) => Some(explicit.to_owned()),
+                None => Self::primary_store_id_in_tx(tx)?,
+            };
+            match this_store.as_deref() {
+                Some(expected) if expected == sale_store => {}
+                Some(expected) => {
+                    return Err(CoreError::Validation {
+                        field: "store_id",
+                        message: format!(
+                            "sale {sale_id} belongs to store {sale_store}, not {expected}"
+                        ),
+                    });
+                }
+                None => {
+                    return Err(CoreError::Validation {
+                        field: "store_id",
+                        message: format!(
+                            "sale {sale_id} is stamped with store {sale_store} and this database \
+                             records no primary store to verify it against"
+                        ),
+                    });
+                }
+            }
+        }
+
+        // D2: only a sale that is still open may take a tender. A completed or
+        // voided sale already has a closed payment ledger; adding a tender to it
+        // would rewrite a settled sale's money from outside.
+        if !matches!(sale_row.status.as_str(), "pending" | "active") {
+            return Err(CoreError::Validation {
+                field: "sale_id",
+                message: format!(
+                    "sale {sale_id} is not open for settlement (status: {})",
+                    sale_row.status
+                ),
+            });
+        }
+
+        // The tender is recorded in the SALE's currency, so the card must be
+        // denominated in it: 5000 minor units off an IDR card is Rp 5.000, not
+        // 5.000 KWD of a KWD bill.
+        if sale_row.currency != card.currency {
+            return Err(CoreError::CurrencyMismatch(
+                card.currency.clone(),
+                sale_row.currency.clone(),
+            ));
+        }
+
+        // ── D2: the amount due is RE-DERIVED here, never supplied ─────────
+        // The ceiling comes from the sale's OWN line items: a stored total can be
+        // SMALLER than the lines that produced it (discounts, promotions), so the
+        // cap is the smaller of the two and a caller cannot inflate it by writing a
+        // total the lines never summed to. A sale with no line rows (legacy/manual
+        // rows) keeps its stored total as the ceiling — still the sale's own number,
+        // never one the caller passes in.
+        let (line_rows, line_sum, line_tax): (i64, i64, i64) = tx.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(line_minor), 0), COALESCE(SUM(tax_minor), 0)
+             FROM sale_lines WHERE sale_id = ?1",
+            params![sale_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let mut ceiling = sale_row.total_minor;
+        if line_rows > 0 {
+            let parts = line_sum
+                .checked_add(line_tax)
+                .and_then(|v| v.checked_add(sale_row.tip_minor))
+                .and_then(|v| v.checked_add(sale_row.service_charge_minor))
+                .ok_or_else(|| CoreError::MoneyOverflow {
+                    left: line_sum,
+                    right: line_tax,
+                    currency: sale_row.currency.clone(),
+                })?;
+            ceiling = ceiling.min(parts);
+        }
+
+        let already_tendered: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(amount_minor), 0) FROM payments WHERE sale_id = ?1",
+            params![sale_id],
+            |row| row.get(0),
+        )?;
+        let due = ceiling - already_tendered;
+        if due <= 0 {
+            return Err(CoreError::Validation {
+                field: "sale_id",
+                message: format!(
+                    "sale {sale_id} has no amount due: total {} against {} already tendered",
+                    sale_row.total_minor, already_tendered
+                ),
+            });
+        }
+        if amount_minor > due {
+            return Err(CoreError::Validation {
+                field: "amount_minor",
+                message: format!(
+                    "redemption of {amount_minor} exceeds the amount due on sale {sale_id} ({due})"
+                ),
+            });
+        }
+
         let txn_id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-
-        let tx = self.conn.unchecked_transaction()?;
 
         // PA-01: atomic conditional UPDATE — matches the loyalty redeem
         // pattern. The DB computes `current_balance_minor - amount_minor`,
@@ -534,7 +770,10 @@ impl Store<'_> {
             params![amount_minor, now, card.id],
         )?;
         if changed != 1 {
-            tx.rollback()?;
+            // The caller owns this transaction and must roll it back; every
+            // settlement door propagates this error out of its own `?`, which
+            // drops the transaction (rusqlite's Drop rolls back). Nothing was
+            // written here — a zero-row guard means the balance moved.
             return Err(CoreError::Validation {
                 field: "current_balance_minor",
                 message: "gift card balance changed during redemption — try again".into(),
@@ -596,16 +835,15 @@ impl Store<'_> {
             ),
             "success",
         );
-        Self::log_audit_in_tx(&tx, &audit)?;
+        Self::log_audit_in_tx(tx, &audit)?;
 
-        tx.commit()?;
-
+        // No commit here: the settlement transaction this runs inside owns the
+        // commit boundary (ADR-82 D1).
         let updated_card =
-            self.get_gift_card_by_raw_id(&card.id)?
-                .ok_or_else(|| CoreError::NotFound {
-                    entity: "gift_card",
-                    id: card.id.clone(),
-                })?;
+            Self::gift_card_by_raw_id_in_tx(tx, &card.id)?.ok_or_else(|| CoreError::NotFound {
+                entity: "gift_card",
+                id: card.id.clone(),
+            })?;
 
         Ok(RedeemGiftCardResult {
             card: updated_card,
@@ -623,6 +861,36 @@ impl Store<'_> {
                 ),
                 created_at: now,
             },
+        })
+    }
+
+    /// Redeem a gift card — the LEGACY standalone lane, which now REFUSES.
+    ///
+    /// ADR-82 D6: a gift card is a TENDER, and the balance may only leave the
+    /// card inside the sale's own settlement transaction, where the amount due
+    /// is re-derived and the card's ledger row commits with the sale (see
+    /// [`Store::redeem_gift_card_in_tx`]). This lane has no settlement to join:
+    /// it would debit a card against a sale id nothing checked, and a settlement
+    /// that failed afterwards would leave stored value burnt for a sale that
+    /// never happened — the window ADR-82 rejects.
+    ///
+    /// The function stays so its call sites (the bridge command, the desktop
+    /// shims) keep compiling, and so the refusal is ONE error they all surface:
+    /// tender the card at checkout instead.
+    pub fn redeem_gift_card_with_actor(
+        &self,
+        card_number_or_id: &str,
+        amount_minor: i64,
+        sale_id: &str,
+        currency: Option<&str>,
+        actor: &str,
+    ) -> Result<RedeemGiftCardResult, CoreError> {
+        let _ = (card_number_or_id, amount_minor, sale_id, currency, actor);
+        Err(CoreError::Validation {
+            field: "sale_id",
+            message: "gift cards are redeemed inside the sale's settlement transaction (ADR-82); \
+                      tender the card at checkout instead of redeeming it against a sale id"
+                .into(),
         })
     }
 

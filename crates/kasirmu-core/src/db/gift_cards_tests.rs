@@ -32,6 +32,95 @@ fn seed_user(conn: &Connection, id: &str) {
     .unwrap();
 }
 
+fn balance_of(conn: &Connection, card_number: &str) -> i64 {
+    conn.query_row(
+        "SELECT current_balance_minor FROM gift_cards WHERE card_number = ?1",
+        params![card_number],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn redeem_rows(conn: &Connection, sale_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM gift_card_transactions
+         WHERE sale_id = ?1 AND txn_type = 'redeem'",
+        params![sale_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn payment_rows(conn: &Connection, sale_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM payments WHERE sale_id = ?1",
+        params![sale_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Seed an OPEN sale (ADR-82 D2/D3): `pending`, with parts that reconcile with
+/// its total and no line rows, so the amount due is the stored total.
+fn seed_open_sale(conn: &Connection, id: &str, total_minor: i64, currency: &str) {
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at,
+                            updated_at, subtotal_minor, tax_total_minor)
+         VALUES (?1, ?2, ?3, 0, 'pending', '2025-01-01T00:00:00.000Z',
+                 '2025-01-01T00:00:00.000Z', ?2, 0)",
+        params![id, total_minor, currency],
+    )
+    .unwrap();
+}
+
+/// Run the in-transaction engine on its own transaction and settle it, so a test
+/// reads like the old one-line redeem. Committing here is the test's stand-in for
+/// the settlement door's commit; the engine itself never commits (ADR-82 D1).
+fn redeem_in_tx(
+    conn: &Connection,
+    card_number_or_id: &str,
+    amount_minor: i64,
+    sale_id: &str,
+) -> Result<RedeemGiftCardResult, CoreError> {
+    redeem_in_tx_as(
+        conn,
+        card_number_or_id,
+        amount_minor,
+        sale_id,
+        None,
+        "staff-1",
+    )
+}
+
+fn redeem_in_tx_as(
+    conn: &Connection,
+    card_number_or_id: &str,
+    amount_minor: i64,
+    sale_id: &str,
+    currency: Option<&str>,
+    actor: &str,
+) -> Result<RedeemGiftCardResult, CoreError> {
+    let tx = conn.unchecked_transaction().unwrap();
+    match Store::redeem_gift_card_in_tx(
+        &tx,
+        card_number_or_id,
+        amount_minor,
+        sale_id,
+        currency,
+        None,
+        actor,
+    ) {
+        Ok(result) => {
+            tx.commit().unwrap();
+            Ok(result)
+        }
+        Err(err) => {
+            tx.rollback().unwrap();
+            Err(err)
+        }
+    }
+}
+
 #[test]
 fn issue_gift_card_creates_card_and_transaction() {
     let conn = fresh();
@@ -198,13 +287,11 @@ fn redeem_gift_card_deducts_balance() {
     // Seed a sale for FK reference.
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-1', 25000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 25000, 0)",
+         VALUES ('sale-1', 25000, 'IDR', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 25000, 0)",
         [],
     ).unwrap();
 
-    let result = store(&conn)
-        .redeem_gift_card("GC-4001", 25000, "sale-1", None)
-        .unwrap();
+    let result = redeem_in_tx(&conn, "GC-4001", 25000, "sale-1").unwrap();
     assert_eq!(result.card.current_balance_minor, 25000);
     assert_eq!(result.transaction.amount_minor, -25000);
     assert_eq!(result.transaction.txn_type, "redeem");
@@ -227,16 +314,12 @@ fn redeem_gift_card_is_idempotent() {
 
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-2', 10000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 10000, 0)",
+         VALUES ('sale-2', 10000, 'IDR', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 10000, 0)",
         [],
     ).unwrap();
 
-    let r1 = store(&conn)
-        .redeem_gift_card("GC-4002", 10000, "sale-2", None)
-        .unwrap();
-    let r2 = store(&conn)
-        .redeem_gift_card("GC-4002", 10000, "sale-2", None)
-        .unwrap();
+    let r1 = redeem_in_tx(&conn, "GC-4002", 10000, "sale-2").unwrap();
+    let r2 = redeem_in_tx(&conn, "GC-4002", 10000, "sale-2").unwrap();
     assert_eq!(r1.card.current_balance_minor, r2.card.current_balance_minor);
     assert_eq!(r1.transaction.id, r2.transaction.id);
 }
@@ -258,13 +341,11 @@ fn redeem_insufficient_balance_fails() {
 
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-3', 50000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 50000, 0)",
+         VALUES ('sale-3', 50000, 'IDR', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 50000, 0)",
         [],
     ).unwrap();
 
-    let err = store(&conn)
-        .redeem_gift_card("GC-5001", 10000, "sale-3", None)
-        .unwrap_err();
+    let err = redeem_in_tx(&conn, "GC-5001", 10000, "sale-3").unwrap_err();
     assert!(matches!(
         err,
         CoreError::Validation {
@@ -298,13 +379,11 @@ fn redeem_atomic_decrement_keeps_ledger_in_sync() {
     {
         conn.execute(
             "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-             VALUES (?1, 30000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 30000, 0)",
+             VALUES (?1, 30000, 'IDR', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 30000, 0)",
             [sale_id],
         )
         .unwrap();
-        let r = store(&conn)
-            .redeem_gift_card("GC-5002", amount, sale_id, None)
-            .unwrap();
+        let r = redeem_in_tx(&conn, "GC-5002", amount, sale_id).unwrap();
         assert_eq!(
             r.card.current_balance_minor, expected_after,
             "card balance after {sale_id}"
@@ -438,13 +517,11 @@ fn redeem_on_frozen_card_fails() {
 
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-8', 10000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 10000, 0)",
+         VALUES ('sale-8', 10000, 'IDR', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 10000, 0)",
         [],
     ).unwrap();
 
-    let err = store(&conn)
-        .redeem_gift_card("GC-8001", 10000, "sale-8", None)
-        .unwrap_err();
+    let err = redeem_in_tx(&conn, "GC-8001", 10000, "sale-8").unwrap_err();
     assert!(matches!(
         err,
         CoreError::Validation {
@@ -496,13 +573,11 @@ fn redeem_gift_card_zero_amount_fails() {
 
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-9', 0, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 0, 0)",
+         VALUES ('sale-9', 0, 'IDR', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 0, 0)",
         [],
     ).unwrap();
 
-    let err = store(&conn)
-        .redeem_gift_card("GC-9001", 0, "sale-9", None)
-        .unwrap_err();
+    let err = redeem_in_tx(&conn, "GC-9001", 0, "sale-9").unwrap_err();
     assert!(matches!(
         err,
         CoreError::Validation {
@@ -581,13 +656,11 @@ fn redeem_exhausts_balance_auto_redeemed() {
 
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-11', 5000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 5000, 0)",
+         VALUES ('sale-11', 5000, 'IDR', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 5000, 0)",
         [],
     ).unwrap();
 
-    let result = store(&conn)
-        .redeem_gift_card("GC-11001", 5000, "sale-11", None)
-        .unwrap();
+    let result = redeem_in_tx(&conn, "GC-11001", 5000, "sale-11").unwrap();
     assert_eq!(result.card.current_balance_minor, 0);
     assert_eq!(result.card.status, "redeemed");
 }
@@ -610,13 +683,11 @@ fn notes_format_major_units_via_card_currency() {
 
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-12', 25000, 'USD', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 25000, 0)",
+         VALUES ('sale-12', 25000, 'USD', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 25000, 0)",
         [],
     ).unwrap();
 
-    let result = store(&conn)
-        .redeem_gift_card("GC-12001", 25000, "sale-12", None)
-        .unwrap();
+    let result = redeem_in_tx(&conn, "GC-12001", 25000, "sale-12").unwrap();
     assert_eq!(result.transaction.notes, "Redeemed 250.00 on sale sale-12");
 
     // The DB-stored row (written inside the transaction) formats the same way.
@@ -660,13 +731,11 @@ fn notes_keep_raw_minor_for_idr() {
 
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-13', 25000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 25000, 0)",
+         VALUES ('sale-13', 25000, 'IDR', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 25000, 0)",
         [],
     ).unwrap();
 
-    let result = store(&conn)
-        .redeem_gift_card("GC-12002", 25000, "sale-13", None)
-        .unwrap();
+    let result = redeem_in_tx(&conn, "GC-12002", 25000, "sale-13").unwrap();
     assert_eq!(result.transaction.notes, "Redeemed 25000 on sale sale-13");
 }
 
@@ -688,13 +757,11 @@ fn notes_render_kwd_three_decimals() {
 
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-14', 12, 'KWD', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 12, 0)",
+         VALUES ('sale-14', 12, 'KWD', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 12, 0)",
         [],
     ).unwrap();
 
-    let result = store(&conn)
-        .redeem_gift_card("GC-12003", 12, "sale-14", None)
-        .unwrap();
+    let result = redeem_in_tx(&conn, "GC-12003", 12, "sale-14").unwrap();
     assert_eq!(result.transaction.notes, "Redeemed 0.012 on sale sale-14");
 }
 
@@ -1046,7 +1113,7 @@ fn redeem_refuses_when_the_idempotency_read_errors_instead_of_double_redeeming()
 
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-err-1', 10000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 10000, 0)",
+         VALUES ('sale-err-1', 10000, 'IDR', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 10000, 0)",
         [],
     )
     .unwrap();
@@ -1076,7 +1143,7 @@ fn redeem_refuses_when_the_idempotency_read_errors_instead_of_double_redeeming()
     // RED: the failed read was taken for "no prior redemption", so the redemption ran a second
     // time. GREEN: the read failure propagates — the `if let` leaves the block untouched on
     // `Err`, which is the whole assertion.
-    if let Ok(r) = store(&conn).redeem_gift_card("GC-ERR-1", 10000, "sale-err-1", None) {
+    if let Ok(r) = redeem_in_tx(&conn, "GC-ERR-1", 10000, "sale-err-1") {
         panic!(
             "unreadable idempotency row was read as absence and re-redeemed: {}",
             r.transaction.id
@@ -1126,13 +1193,12 @@ fn redeem_still_proceeds_when_no_prior_redemption_exists() {
 
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-ok-1', 10000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 10000, 0)",
+         VALUES ('sale-ok-1', 10000, 'IDR', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 10000, 0)",
         [],
     )
     .unwrap();
 
-    let result = store(&conn)
-        .redeem_gift_card("GC-OK-1", 10000, "sale-ok-1", None)
+    let result = redeem_in_tx(&conn, "GC-OK-1", 10000, "sale-ok-1")
         .expect("a genuinely absent prior redemption must not be an error");
     assert_eq!(result.card.current_balance_minor, 40000);
     assert_eq!(result.transaction.txn_type, "redeem");
@@ -1147,11 +1213,14 @@ fn redeem_still_proceeds_when_no_prior_redemption_exists() {
 /// predicate from `gift_cards.rs` and re-running it: **it still passed**, 1 passed,
 /// 0 failed. A guard with no test that reddens when it is removed is a comment.
 ///
-/// The shape is copied from `freeze_gift_card_race_cannot_overwrite_a_competing_transition`:
-/// B stages a competing deduction under its write lock, A reads the pre-deduction
-/// balance while that write is invisible, then writes after B commits. With the
-/// predicate A's UPDATE matches zero rows and the redemption is refused; without
-/// it A double-spends the same balance and reports success.
+/// The shape is the freeze race's, moved onto the settlement lane: B redeems
+/// through `redeem_gift_card_in_tx` under its own `BEGIN IMMEDIATE` and holds
+/// that write lock; A settles a second sale on the same card with the same
+/// `BEGIN IMMEDIATE` the checkout door takes, so A BLOCKS until B commits and
+/// only then reads the card. Exactly one redemption may land — with the balance
+/// guard A is refused, without it both deductions apply and the card is short.
+/// (The guarded UPDATE's zero-row branch is pinned separately, by
+/// `a_changed_balance_is_refused_by_the_guarded_update`.)
 #[test]
 fn redeem_gift_card_race_cannot_double_spend_the_same_balance() {
     let scratch = kasirmu_test_support::ScratchDir::new("gift-card-redeem-race");
@@ -1160,14 +1229,8 @@ fn redeem_gift_card_race_cannot_double_spend_the_same_balance() {
     {
         let conn = fresh_file(dir);
         seed_card(&conn, "GC-RD-R1");
-        for sale in ["sale-rd-a", "sale-rd-b"] {
-            conn.execute(
-                "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-                 VALUES (?1, 30000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 30000, 0)",
-                params![sale],
-            )
-            .unwrap();
-        }
+        seed_open_sale(&conn, "sale-rd-a", 30000, "IDR");
+        seed_open_sale(&conn, "sale-rd-b", 30000, "IDR");
     }
 
     // B holds the write lock until A's busy handler reports it is BLOCKED on it
@@ -1190,31 +1253,63 @@ fn redeem_gift_card_race_cannot_double_spend_the_same_balance() {
     let rival = {
         let db_path = db_path.clone();
         std::thread::spawn(move || {
-            let conn_b = Connection::open(&db_path).unwrap();
+            let mut conn_b = Connection::open(&db_path).unwrap();
             conn_b.pragma_update(None, "busy_timeout", "5000").unwrap();
-            let tx = conn_b.unchecked_transaction().unwrap();
-            let rows = tx
-                .execute(
-                    "UPDATE gift_cards SET current_balance_minor = current_balance_minor - 30000
-                     WHERE card_number = ?1",
-                    params!["GC-RD-R1"],
-                )
+            // The same BEGIN IMMEDIATE the checkout door takes, so the debit runs
+            // inside a settlement transaction exactly as production does.
+            let tx = conn_b
+                .transaction_with_behavior(TransactionBehavior::Immediate)
                 .unwrap();
-            assert_eq!(rows, 1, "the rival deduction must touch the staged card");
+            let outcome = Store::redeem_gift_card_in_tx(
+                &tx,
+                "GC-RD-R1",
+                30000,
+                "sale-rd-b",
+                None,
+                None,
+                "staff-b",
+            )
+            .expect("the rival holds the write lock first, so its redemption must succeed");
             locked_tx.send(()).unwrap();
             let _ = a_waiting_rx.recv_timeout(std::time::Duration::from_secs(5));
             tx.commit().unwrap();
+            outcome
         })
     };
     locked_rx.recv().unwrap();
 
-    // A read 50000 before B committed, and asks for 30000 of it. B leaves 20000,
-    // which is below A's request -- so the predicate must refuse A.
-    let conn_a = Connection::open(&db_path).unwrap();
+    // A settles a second sale on the same card for 30000 while B's 30000 is still
+    // uncommitted. A takes the settlement lock itself, so it BLOCKS on B's write
+    // lock and only reads the card after B commits (20000 left) — too little for
+    // 30000, so the redemption must be refused rather than overdraw.
+    let mut conn_a = Connection::open(&db_path).unwrap();
     conn_a.pragma_update(None, "busy_timeout", "5000").unwrap();
     A_WAITING_TX.lock().unwrap().replace(a_waiting_tx);
     conn_a.busy_handler(Some(note_a_is_waiting)).unwrap();
-    let outcome = store(&conn_a).redeem_gift_card("GC-RD-R1", 30000, "sale-rd-a", None);
+    let outcome = {
+        // BEGIN IMMEDIATE, not a deferred read: a deferred transaction that read
+        // first cannot upgrade after a WAL writer commits (SQLITE_BUSY_SNAPSHOT,
+        // busy handler not invoked), which would surface a Db error instead of the
+        // settlement refusal this test pins.
+        let tx = conn_a
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let outcome = Store::redeem_gift_card_in_tx(
+            &tx,
+            "GC-RD-R1",
+            30000,
+            "sale-rd-a",
+            None,
+            None,
+            "staff-a",
+        );
+        if outcome.is_ok() {
+            tx.commit().unwrap();
+        } else {
+            tx.rollback().unwrap();
+        }
+        outcome
+    };
     rival.join().unwrap();
 
     assert!(
@@ -1257,6 +1352,20 @@ fn redeem_gift_card_race_cannot_double_spend_the_same_balance() {
         .unwrap();
     assert_eq!(rows, 0, "a refused redemption must not write a ledger row");
 
+    // And exactly ONE redemption landed, on the rival's sale.
+    let winners: i64 = conn_a
+        .query_row(
+            "SELECT COUNT(*) FROM gift_card_transactions
+             WHERE txn_type = 'redeem' AND amount_minor = -30000",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        winners, 1,
+        "two settlements of the same balance must not both land"
+    );
+
     drop(conn_a);
 }
 
@@ -1277,7 +1386,7 @@ fn redeem_and_top_up_refuse_a_mismatched_currency() {
     seed_card(&conn, "GC-CUR-1");
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-cur-1', 30000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 30000, 0)",
+         VALUES ('sale-cur-1', 30000, 'IDR', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 30000, 0)",
         [],
     )
     .unwrap();
@@ -1290,9 +1399,15 @@ fn redeem_and_top_up_refuse_a_mismatched_currency() {
     )
     .unwrap();
 
-    let err = store(&conn)
-        .redeem_gift_card("GC-CUR-1", 10000, "sale-cur-1", Some("IDR"))
-        .expect_err("a redeem in a different currency than the card must be refused");
+    let err = redeem_in_tx_as(
+        &conn,
+        "GC-CUR-1",
+        10000,
+        "sale-cur-1",
+        Some("IDR"),
+        "staff-1",
+    )
+    .expect_err("a redeem in a different currency than the card must be refused");
     assert!(
         matches!(err, CoreError::CurrencyMismatch(..)),
         "expected CurrencyMismatch, got: {err}"
@@ -1341,24 +1456,22 @@ fn second_redemption_of_a_different_amount_on_the_same_sale_is_refused() {
     assert_eq!(card.card.current_balance_minor, 1000);
 
     conn.execute(
-        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at) \
-         VALUES ('sale-amt-1', 500, 'USD', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor) \
+         VALUES ('sale-amt-1', 500, 'USD', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 500, 0)",
         [],
     )
     .unwrap();
 
-    let first = store(&conn)
-        .redeem_gift_card("GC-AMT-1", 200, "sale-amt-1", Some("USD"))
-        .unwrap();
+    let first =
+        redeem_in_tx_as(&conn, "GC-AMT-1", 200, "sale-amt-1", Some("USD"), "staff-1").unwrap();
     assert_eq!(first.transaction.amount_minor, -200);
     assert_eq!(first.card.current_balance_minor, 800);
 
     // GIFT-CARD-REDEEM-AMOUNT-REPLAY-01: (card, sale) is single-use; a different
     // amount must be REFUSED, not answered with the earlier transaction while the
     // caller books a tender for money the card never gave up.
-    let err = store(&conn)
-        .redeem_gift_card("GC-AMT-1", 300, "sale-amt-1", Some("USD"))
-        .unwrap_err();
+    let err =
+        redeem_in_tx_as(&conn, "GC-AMT-1", 300, "sale-amt-1", Some("USD"), "staff-1").unwrap_err();
     match err {
         CoreError::Validation { field, message } => {
             assert_eq!(field, "amount_minor", "wrong field: {field}");
@@ -1387,9 +1500,8 @@ fn second_redemption_of_a_different_amount_on_the_same_sale_is_refused() {
     assert_eq!(rows, 1, "a refused replay writes no ledger row");
 
     // An exact replay (same amount) stays idempotent.
-    let replay = store(&conn)
-        .redeem_gift_card("GC-AMT-1", 200, "sale-amt-1", Some("USD"))
-        .unwrap();
+    let replay =
+        redeem_in_tx_as(&conn, "GC-AMT-1", 200, "sale-amt-1", Some("USD"), "staff-1").unwrap();
     assert_eq!(replay.transaction.id, first.transaction.id);
     assert_eq!(replay.card.current_balance_minor, 800);
 }
@@ -1413,13 +1525,11 @@ fn redeem_records_the_actor_in_the_audit_chain() {
         .unwrap();
     conn.execute(
         "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
-         VALUES ('sale-2', 25000, 'IDR', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 25000, 0)",
+         VALUES ('sale-2', 25000, 'IDR', 0, 'pending', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 25000, 0)",
         [],
     ).unwrap();
 
-    store(&conn)
-        .redeem_gift_card_with_actor("GC-4002", 25_000, "sale-2", None, "staff-9")
-        .unwrap();
+    redeem_in_tx_as(&conn, "GC-4002", 25_000, "sale-2", None, "staff-9").unwrap();
 
     let card_id: String = conn
         .query_row(
@@ -1443,4 +1553,302 @@ fn redeem_records_the_actor_in_the_audit_chain() {
         "got {details}"
     );
     assert!(details.contains("\"sale_id\":\"sale-2\""), "got {details}");
+}
+
+// ── ADR-82: redemption is settlement, not a standalone debit ──────────────
+
+/// The legacy non-settlement lane must REFUSE rather than bypass the settlement
+/// checks (ADR-82 D6): its only remaining job is to say where the money may
+/// leave from. No balance, ledger or tender row may move on a refusal.
+#[test]
+fn redeem_refuses_outside_the_sales_settlement_transaction() {
+    let conn = fresh();
+    seed_card(&conn, "GC-LEG-1");
+    seed_open_sale(&conn, "sale-leg-1", 10_000, "IDR");
+
+    let err = store(&conn)
+        .redeem_gift_card("GC-LEG-1", 10_000, "sale-leg-1", None)
+        .expect_err("the legacy lane must not redeem outside settlement");
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "sale_id", "wrong field: {field}");
+            assert!(
+                message.contains("settlement"),
+                "the refusal must name settlement: {message}"
+            );
+        }
+        other => panic!("expected a Validation, got {other:?}"),
+    }
+
+    let err = store(&conn)
+        .redeem_gift_card_with_actor("GC-LEG-1", 10_000, "sale-leg-1", None, "staff-9")
+        .expect_err("the actor lane must refuse too");
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "sale_id",
+                ..
+            }
+        ),
+        "expected the settlement refusal, got: {err}"
+    );
+
+    assert_eq!(
+        balance_of(&conn, "GC-LEG-1"),
+        50_000,
+        "a refused lane must not debit the card"
+    );
+    assert_eq!(
+        redeem_rows(&conn, "sale-leg-1"),
+        0,
+        "no ledger row may be written"
+    );
+    assert_eq!(
+        payment_rows(&conn, "sale-leg-1"),
+        0,
+        "no tender row may be written"
+    );
+}
+
+/// D2: the cap is the sale's RE-DERIVED amount due (total minus the tenders
+/// already recorded), never a caller-supplied total. The rejection leaves the
+/// card, the ledger and the tender ledger exactly as they were.
+#[test]
+fn redemption_above_the_re_derived_amount_due_is_refused() {
+    let conn = fresh();
+    seed_card(&conn, "GC-DUE-1");
+    seed_open_sale(&conn, "sale-due-1", 10_000, "IDR");
+    // 6000 of the bill is already tendered, so only 4000 remains due.
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-due-1', 'sale-due-1', 'cash', 6000, 'IDR', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    let err = redeem_in_tx(&conn, "GC-DUE-1", 5_000, "sale-due-1")
+        .expect_err("5000 exceeds the 4000 still due");
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "amount_minor", "wrong field: {field}");
+            assert!(
+                message.contains("amount due"),
+                "the refusal must name the due: {message}"
+            );
+        }
+        other => panic!("expected a Validation, got {other:?}"),
+    }
+    assert_eq!(
+        balance_of(&conn, "GC-DUE-1"),
+        50_000,
+        "an over-cap redemption must not debit"
+    );
+    assert_eq!(
+        redeem_rows(&conn, "sale-due-1"),
+        0,
+        "no ledger row may be written"
+    );
+    assert_eq!(
+        payment_rows(&conn, "sale-due-1"),
+        1,
+        "only the seeded tender may exist"
+    );
+
+    // The amount that IS due is accepted (the settlement writes its tender row).
+    let ok = redeem_in_tx(&conn, "GC-DUE-1", 4_000, "sale-due-1").unwrap();
+    assert_eq!(ok.card.current_balance_minor, 46_000);
+    assert_eq!(redeem_rows(&conn, "sale-due-1"), 1);
+}
+
+/// D3: a missing sale row is an error, not a default.
+#[test]
+fn redemption_of_an_unknown_sale_is_refused() {
+    let conn = fresh();
+    seed_card(&conn, "GC-UNK-1");
+
+    let err = redeem_in_tx(&conn, "GC-UNK-1", 1_000, "sale-does-not-exist").unwrap_err();
+    match err {
+        CoreError::NotFound { entity, id } => {
+            assert_eq!(entity, "sale", "wrong entity: {entity}");
+            assert_eq!(id, "sale-does-not-exist");
+        }
+        other => panic!("expected NotFound(sale), got {other:?}"),
+    }
+    assert_eq!(balance_of(&conn, "GC-UNK-1"), 50_000);
+}
+
+/// D2/D3: only a sale that is still open may take a tender.
+#[test]
+fn redemption_of_a_closed_sale_is_refused() {
+    for status in ["completed", "voided"] {
+        let conn = fresh();
+        seed_card(&conn, "GC-CLOSED-1");
+        seed_open_sale(&conn, "sale-closed-1", 10_000, "IDR");
+        conn.execute(
+            "UPDATE sales SET status = ?1 WHERE id = 'sale-closed-1'",
+            params![status],
+        )
+        .unwrap();
+
+        let err = redeem_in_tx(&conn, "GC-CLOSED-1", 1_000, "sale-closed-1").unwrap_err();
+        match err {
+            CoreError::Validation { field, message } => {
+                assert_eq!(field, "sale_id", "wrong field for {status}: {field}");
+                assert!(message.contains("not open"), "got {message}");
+            }
+            other => panic!("expected a Validation for {status}, got {other:?}"),
+        }
+        assert_eq!(
+            balance_of(&conn, "GC-CLOSED-1"),
+            50_000,
+            "a {status} sale must not debit"
+        );
+        assert_eq!(redeem_rows(&conn, "sale-closed-1"), 0);
+    }
+}
+
+/// D3: a sale of another tenant may not take this store's stored value.
+#[test]
+fn redemption_of_another_tenants_sale_is_refused() {
+    let conn = fresh();
+    seed_card(&conn, "GC-TEN-1");
+    seed_open_sale(&conn, "sale-ten-1", 10_000, "IDR");
+    conn.execute(
+        "UPDATE sales SET tenant_id = 'other-tenant' WHERE id = 'sale-ten-1'",
+        [],
+    )
+    .unwrap();
+
+    let err = redeem_in_tx(&conn, "GC-TEN-1", 1_000, "sale-ten-1").unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "tenant_id", "wrong field: {field}");
+            assert!(message.contains("other-tenant"), "got {message}");
+        }
+        other => panic!("expected a Validation, got {other:?}"),
+    }
+    assert_eq!(balance_of(&conn, "GC-TEN-1"), 50_000);
+}
+
+/// D3: a sale stamped with another store is refused, not redeemed against.
+#[test]
+fn redemption_of_another_stores_sale_is_refused() {
+    let conn = fresh();
+    seed_card(&conn, "GC-STO-1");
+    seed_open_sale(&conn, "sale-sto-1", 10_000, "IDR");
+    for (id, primary) in [("store-main", 1), ("store-other", 0)] {
+        // The site unit is `locations` since migration 20260906 renamed it.
+        conn.execute(
+            "INSERT INTO locations (id, name, currency, is_primary)
+             VALUES (?1, ?1, 'IDR', ?2)",
+            params![id, primary],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "UPDATE sales SET store_id = 'store-other' WHERE id = 'sale-sto-1'",
+        [],
+    )
+    .unwrap();
+
+    let err = redeem_in_tx(&conn, "GC-STO-1", 1_000, "sale-sto-1").unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "store_id", "wrong field: {field}");
+            assert!(message.contains("store-other"), "got {message}");
+        }
+        other => panic!("expected a Validation, got {other:?}"),
+    }
+    assert_eq!(balance_of(&conn, "GC-STO-1"), 50_000);
+}
+
+/// D1: the debit lives in the caller's transaction. Rolling that transaction
+/// back must restore the card and erase the ledger row with it.
+#[test]
+fn a_rolled_back_settlement_leaves_the_card_and_ledger_untouched() {
+    let conn = fresh();
+    seed_card(&conn, "GC-RB-1");
+    seed_open_sale(&conn, "sale-rb-1", 10_000, "IDR");
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let result =
+        Store::redeem_gift_card_in_tx(&tx, "GC-RB-1", 10_000, "sale-rb-1", None, None, "staff-1")
+            .expect("the debit must succeed inside the settlement transaction");
+    assert_eq!(
+        result.card.current_balance_minor, 40_000,
+        "the debit must be visible inside the transaction"
+    );
+    tx.rollback().unwrap();
+
+    assert_eq!(
+        balance_of(&conn, "GC-RB-1"),
+        50_000,
+        "a rolled-back settlement must not spend the card"
+    );
+    assert_eq!(
+        redeem_rows(&conn, "sale-rb-1"),
+        0,
+        "the ledger row rolls back with the debit"
+    );
+}
+
+/// D4's `rows_affected` branch. A real two-connection desync cannot happen under
+/// SQLite's single-writer lock (the race test above proves the lock), so the
+/// window is recreated deterministically: a trigger moves the balance between
+/// the pre-check and the guarded UPDATE, which must then match zero rows.
+#[test]
+fn a_changed_balance_is_refused_by_the_guarded_update() {
+    let conn = fresh();
+    seed_card(&conn, "GC-GUARD-1");
+    seed_open_sale(&conn, "sale-guard-1", 10_000, "IDR");
+    conn.execute_batch(
+        "CREATE TRIGGER spend_before_debit AFTER UPDATE ON sales BEGIN
+             UPDATE gift_cards SET current_balance_minor = current_balance_minor - 45000
+             WHERE card_number = 'GC-GUARD-1';
+         END;",
+    )
+    .unwrap();
+
+    let err = redeem_in_tx(&conn, "GC-GUARD-1", 10_000, "sale-guard-1")
+        .expect_err("the guarded UPDATE must match zero rows after the balance moved");
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "current_balance_minor", "wrong field: {field}");
+            assert!(
+                message.contains("changed during redemption"),
+                "got {message}"
+            );
+        }
+        other => panic!("expected the guarded-update Validation, got {other:?}"),
+    }
+    // The helper rolled the transaction back, so the trigger's theft is undone too.
+    assert_eq!(balance_of(&conn, "GC-GUARD-1"), 50_000);
+    assert_eq!(redeem_rows(&conn, "sale-guard-1"), 0);
+}
+
+/// D5: the replay is looked up BEFORE the open-sale checks, so a retry of a
+/// redemption that already committed keeps answering with its original outcome
+/// instead of "sale is closed" — and never debits twice.
+#[test]
+fn a_replay_after_the_sale_closed_returns_the_original_redemption() {
+    let conn = fresh();
+    seed_card(&conn, "GC-REP-1");
+    seed_open_sale(&conn, "sale-rep-1", 10_000, "IDR");
+    let first = redeem_in_tx(&conn, "GC-REP-1", 4_000, "sale-rep-1").unwrap();
+    conn.execute(
+        "UPDATE sales SET status = 'completed' WHERE id = 'sale-rep-1'",
+        [],
+    )
+    .unwrap();
+
+    let replay = redeem_in_tx(&conn, "GC-REP-1", 4_000, "sale-rep-1")
+        .expect("a replay must return the original outcome");
+    assert_eq!(replay.transaction.id, first.transaction.id);
+    assert_eq!(
+        balance_of(&conn, "GC-REP-1"),
+        46_000,
+        "a replay must not debit twice"
+    );
+    assert_eq!(redeem_rows(&conn, "sale-rep-1"), 1);
 }

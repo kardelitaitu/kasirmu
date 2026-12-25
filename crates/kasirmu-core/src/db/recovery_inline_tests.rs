@@ -454,10 +454,15 @@ fn recovery_midshift_backup_restore_rehearsal_asserts_ledger_equality() {
 
         // (c) Record a sale: 2 bags @ $15.00 = $30.00 (3,000 minor units)
         // Tender: Cash $40.00 (4,000 minor units, $10.00 change)
+        //
+        // The row stays OPEN ('pending'): the gift-card redemption below is a
+        // settlement step under ADR-82, and settlement only runs against an
+        // open sale whose due it can re-derive. The ledger assertions do not
+        // read the status, so the rehearsal still compares the same rows.
         let sale_id = "sale-rehearsal-001";
         let sale = Sale {
             id: sale_id.to_string(),
-            status: SaleStatus::Completed,
+            status: SaleStatus::Pending,
             total: Money {
                 minor_units: 3000,
                 currency: usd,
@@ -524,9 +529,24 @@ fn recovery_midshift_backup_restore_rehearsal_asserts_ledger_equality() {
         })
         .unwrap();
 
-        // Redeem $15.00 (1,500 minor units) from the gift card
-        s.redeem_gift_card("GC-REHEARSE-777", 1500, sale_id, Some("USD"))
+        // Redeem $15.00 (1,500 minor units) from the gift card, INSIDE the
+        // sale's settlement transaction: ADR-82 makes that debit a step of
+        // settlement, so the standalone door refuses and the debit runs here
+        // against the open sale it pays for.
+        {
+            let tx = conn.unchecked_transaction().unwrap();
+            Store::redeem_gift_card_in_tx(
+                &tx,
+                "GC-REHEARSE-777",
+                1500,
+                sale_id,
+                Some("USD"),
+                None,
+                "u-cashier-1",
+            )
             .unwrap();
+            tx.commit().unwrap();
+        }
 
         // (e) Log audit events to create a chained audit log
         let audit1 = AuditEntry::new(

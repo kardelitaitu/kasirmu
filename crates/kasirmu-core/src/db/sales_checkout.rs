@@ -886,7 +886,27 @@ impl Store<'_> {
         );
         Store::log_audit_in_tx(&tx, &audit_entry)?;
 
+        // ── Gift-card tenders, INSIDE the settlement transaction (ADR-82) ──
+        // A gift card is a tender, so the card is debited here — after the sale
+        // rows exist, before the tender rows do — and never before or after
+        // settlement. `redeem_gift_card_in_tx` re-derives the amount due from
+        // the sale's own line items and the tenders already recorded, so the
+        // card cannot pay more than the sale is owed, cannot pay a sale that is
+        // unknown, closed, or another store's, and a settlement that fails rolls
+        // the debit back with it: the card is untouched.
+        settle_gift_card_tenders_in_tx(
+            &tx,
+            &sale.id,
+            cur_str,
+            sale.user_id.as_deref().unwrap_or_default(),
+            payment_splits,
+        )?;
+
         // Create payment records.
+        // A gift-card split reaches this loop like every other tender: the row
+        // it writes IS the tender the debit above was matched to, in the same
+        // transaction, so the ledger can never show paid money the card was not
+        // debited for.
         if !payment_splits.is_empty() {
             for split in payment_splits {
                 let payment_id = uuid::Uuid::now_v7().to_string();
@@ -1004,6 +1024,54 @@ impl Store<'_> {
             stock_warnings,
         })
     }
+}
+
+/// Debit every gift-card tender of a settlement, inside the settlement
+/// transaction (ADR-82 D1-D6).
+///
+/// Called by the checkout door after the sale rows exist and BEFORE its tender
+/// loop inserts the `payments` rows: the due a card is capped by is the sale's
+/// own, and the tenders this same settlement is about to write are not yet part
+/// of it. A failure here rolls the whole settlement back, so stored value is
+/// never debited for a sale that does not complete — and because the door's
+/// tender loop runs unconditionally over the same splits, the debit can never
+/// commit without the tender row that records it.
+///
+/// The card number travels in `gateway_reference`, the field every rail-backed
+/// tender uses for the reference its rail returns. A gift-card split without one
+/// names no card to debit, so it is refused rather than written as paid.
+fn settle_gift_card_tenders_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+    currency: &str,
+    actor: &str,
+    payment_splits: &[crate::PaymentSplitArg],
+) -> Result<(), CoreError> {
+    for split in payment_splits
+        .iter()
+        .filter(|split| split.method.trim().eq_ignore_ascii_case("gift_card"))
+    {
+        let card = split
+            .gateway_reference
+            .as_deref()
+            .map(str::trim)
+            .filter(|card| !card.is_empty())
+            .ok_or_else(|| CoreError::Validation {
+                field: "gateway_reference",
+                message: "a gift card tender must carry the card number in gateway_reference"
+                    .into(),
+            })?;
+        Store::redeem_gift_card_in_tx(
+            tx,
+            card,
+            split.amount_minor,
+            sale_id,
+            Some(currency),
+            None,
+            actor,
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
