@@ -404,6 +404,23 @@ jobs:
           echo "$out" | tail -2
           echo "$out" | grep -q "migrations up to date"
 
+      # Gate: criterion 5 of the CLI production-readiness plan -- `migrate
+      # --check` is the read-only pre-upgrade check, and until now only a human
+      # ran it. Against a fully migrated store it must exit 0; against a MISSING
+      # path it must exit 1 and create nothing (the guard the command exists
+      # for).
+      - name: Migrate --check (migrated store)
+        run: |
+          cargo run -q -p kasirmu-cli -- --db "$RUNNER_TEMP/migrate/kasir.db" migrate --check
+      - name: Migrate --check (missing file is not created)
+        run: |
+          set +e
+          cargo run -q -p kasirmu-cli -- --db "$RUNNER_TEMP/migrate/absent.db" migrate --check
+          status=$?
+          set -e
+          test "$status" -eq 1
+          test ! -e "$RUNNER_TEMP/migrate/absent.db"
+
   # ── 2a3. CLI release build + black-box suite on all three hosts ──────
   #
   # WHY THIS JOB EXISTS. The CLI is the operator's recovery tool, but CI only
