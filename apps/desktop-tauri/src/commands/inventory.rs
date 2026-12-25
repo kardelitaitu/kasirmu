@@ -49,6 +49,7 @@ async fn require_inventory_permission(
 /// Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06) — location
 /// management is a dedicated capability, not a side effect of sales processing.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_inventory_location(
     session_token: String,
     name: String,
@@ -73,6 +74,7 @@ pub async fn create_inventory_location(
 /// Requires `INVENTORY_VIEW` permission (LOC-06) — reading the picker list
 /// needs only stock visibility, not sales processing.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_inventory_locations(
     session_token: String,
     state: State<'_, AppState>,
@@ -87,6 +89,7 @@ pub async fn list_inventory_locations(
 ///
 /// Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06).
 #[tauri::command]
+#[specta::specta]
 pub async fn update_inventory_location(
     session_token: String,
     id: String,
@@ -112,6 +115,7 @@ pub async fn update_inventory_location(
 ///
 /// Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06).
 #[tauri::command]
+#[specta::specta]
 pub async fn deactivate_inventory_location(
     session_token: String,
     id: String,
@@ -128,6 +132,7 @@ pub async fn deactivate_inventory_location(
 /// Requires `INVENTORY_VIEW` permission (LOC-06) — reading the bound-location
 /// set is a stock-visibility operation.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_workspace_locations_scoped(
     session_token: String,
     instance_id: String,
@@ -150,6 +155,7 @@ pub async fn get_workspace_locations_scoped(
 /// Requires `INVENTORY_VIEW` permission (LOC-06) — cache invalidation is a
 /// read-path hygiene operation.
 #[tauri::command]
+#[specta::specta]
 pub async fn invalidate_location_cache_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -167,6 +173,7 @@ pub async fn invalidate_location_cache_scoped(
 /// Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06) — binding is a
 /// stock-policy management operation.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_workspace_inventory_locations(
     session_token: String,
     instance_id: String,
@@ -188,6 +195,7 @@ pub async fn set_workspace_inventory_locations(
 ///
 /// Requires `INVENTORY_VIEW` permission (LOC-06).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_workspace_inventory_locations(
     session_token: String,
     instance_id: String,
@@ -205,6 +213,7 @@ pub async fn get_workspace_inventory_locations(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn start_inventory_shift(
     session_token: String,
     location_id: String,
@@ -221,6 +230,7 @@ pub async fn start_inventory_shift(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn end_inventory_shift(
     session_token: String,
     shift_id: String,
@@ -236,6 +246,7 @@ pub async fn end_inventory_shift(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_active_inventory_shift(
     session_token: String,
     state: State<'_, AppState>,
@@ -250,6 +261,7 @@ pub async fn get_active_inventory_shift(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_inventory_shifts(
     session_token: String,
     state: State<'_, AppState>,
@@ -266,6 +278,7 @@ pub async fn list_inventory_shifts(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_inventory_transaction(
     session_token: String,
     type_str: String,
@@ -291,6 +304,7 @@ pub async fn create_inventory_transaction(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_inventory_transactions(
     session_token: String,
     state: State<'_, AppState>,
@@ -306,6 +320,7 @@ pub async fn list_inventory_transactions(
 /// Used by the inventory shift-bar summary to avoid client-side filtering
 /// of all transactions. Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_inventory_transactions_for_shift(
     session_token: String,
     location_id: String,
@@ -327,6 +342,7 @@ pub async fn list_inventory_transactions_for_shift(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_inventory_transaction(
     session_token: String,
     id: String,
@@ -344,6 +360,7 @@ pub async fn get_inventory_transaction(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_stock_threshold(
     session_token: String,
     product_id: String,
@@ -369,6 +386,7 @@ pub async fn set_stock_threshold(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_stock_thresholds(
     session_token: String,
     location_id: Option<String>,
@@ -384,6 +402,7 @@ pub async fn get_stock_thresholds(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_stock_threshold(
     session_token: String,
     id: String,
@@ -399,6 +418,7 @@ pub async fn delete_stock_threshold(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_low_stock_alerts_at_location_scoped(
     session_token: String,
     location_id: String,
@@ -422,6 +442,7 @@ pub async fn get_low_stock_alerts_at_location_scoped(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn active_stock_alerts_scoped(
     session_token: String,
     location_id: String,
@@ -437,6 +458,7 @@ pub async fn active_stock_alerts_scoped(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn acknowledge_stock_alert_scoped(
     session_token: String,
     alert_id: String,
@@ -454,6 +476,7 @@ pub async fn acknowledge_stock_alert_scoped(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn finalize_sale(
     session_token: String,
     sale_id: String,
@@ -469,6 +492,7 @@ pub async fn finalize_sale(
 ///
 /// Requires `SALES_PROCESS` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn void_pending_sale(
     session_token: String,
     sale_id: String,

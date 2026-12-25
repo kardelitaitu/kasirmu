@@ -346,7 +346,7 @@ impl ProductWithDetails {
 }
 
 /// An inventory location where physical/logical stock is stored.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct InventoryLocation {
     /// Location ID (UUID v7).
     pub id: String,
@@ -366,7 +366,7 @@ pub struct InventoryLocation {
 }
 
 /// A binding between a workspace instance and an inventory location.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct WorkspaceInventoryLocation {
     /// Unique binding ID (UUID v7).
     pub id: String,
@@ -383,7 +383,7 @@ pub struct WorkspaceInventoryLocation {
 }
 
 /// An inventory shift representing a window of time a staff member is working at a location.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct InventoryShift {
     /// Shift ID (UUID v7).
     pub id: String,
@@ -404,7 +404,7 @@ pub struct InventoryShift {
 }
 
 /// A stock threshold config for a product at a location.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct StockThreshold {
     /// Threshold ID (UUID v7).
     pub id: String,

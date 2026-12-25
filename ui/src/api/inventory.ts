@@ -1,73 +1,50 @@
-import { loggedInvoke } from '@/utils/logged-invoke';
+// ── Inventory: locations, workspace bindings, shifts, transactions,
+//    thresholds, stock alerts, pending-sale capture/void ────────────
+//
+// Specta (2026-12-25): DTO types and command functions are generated
+// from Rust (ui/src/api/generated/tablet.ts — both shells register the
+// same 24 inventory commands with identical signatures). Generated
+// calls route through loggedInvoke. Do not hand-mirror these DTOs
+// here. Response DTOs re-export the generated `_Serialize` shape;
+// argument types the `_Deserialize` shape. Fields the Rust types carry
+// as plain strings (`InventoryLocation.type`, `InventoryShift.status`,
+// `StockAlertEvent.status`) generate as `string` — the old hand
+// unions were narrower than the wire contract.
 
-export interface InventoryLocation {
-  id: string;
-  name: string;
-  type: 'store' | 'warehouse' | 'transit' | 'damaged' | 'virtual';
-  description: string;
-  is_active: boolean;
-  created_at: string;
-  updated_at: string;
-}
+import { commands } from './generated/tablet';
+import type {
+  InventoryLocation as GeneratedInventoryLocation,
+  InventoryShift_Serialize,
+  InventoryTransaction_Serialize,
+  InventoryTransactionLine_Serialize,
+  InventoryTransactionLineInput_Deserialize,
+  LowStockAlert as GeneratedLowStockAlert,
+  StockAlertEvent_Serialize,
+  StockThreshold_Serialize,
+  WorkspaceInventoryLocation as GeneratedWorkspaceInventoryLocation,
+  WorkspaceLocationBinding as GeneratedWorkspaceLocationBinding,
+} from './generated/tablet';
 
-export interface WorkspaceInventoryLocation {
-  id: string;
-  instance_id: string;
-  location_id: string;
-  is_primary: boolean;
-  allow_negative_stock: boolean;
-  sort_order: number;
-}
-
-export interface InventoryShift {
-  id: string;
-  user_id: string;
-  location_id: string;
-  terminal_id: string | null;
-  started_at: string;
-  ended_at: string | null;
-  status: 'active' | 'ended';
-  notes: string;
-}
-
-export interface InventoryTransaction {
-  id: string;
-  type: 'sale' | 'void' | 'refund' | 'transfer' | 'purchase-order-receive' | 'stock-count' | 'manual-adjustment';
-  location_id: string;
-  staff_id: string;
-  transfer_id: string | null;
-  purchase_order_id: string | null;
-  notes: string;
-  created_at: string;
-}
-
-export interface InventoryTransactionLine {
-  id: string;
-  transaction_id: string;
-  sku: string;
-  product_name: string;
-  qty: number;
-  barcode_scanned: string | null;
-  sort_order: number;
-}
-
-export interface InventoryTransactionLineInput {
-  sku: string;
-  product_name: string;
-  qty: number;
-  delta: number;
-  barcode_scanned: string | null;
-}
-
-export interface StockThreshold {
-  id: string;
-  product_id: string;
-  location_id: string | null;
-  threshold: number;
-  enabled: boolean;
-  created_at: string;
-  updated_at: string;
-}
+/** An inventory location where physical/logical stock is stored. */
+export type InventoryLocation = GeneratedInventoryLocation;
+/** A binding between a workspace instance and an inventory location. */
+export type WorkspaceInventoryLocation = GeneratedWorkspaceInventoryLocation;
+/** An inventory shift (staff working window at a location). */
+export type InventoryShift = InventoryShift_Serialize;
+/** Inventory transaction audit session header. */
+export type InventoryTransaction = InventoryTransaction_Serialize;
+/** Per-SKU detail line in an inventory transaction session. */
+export type InventoryTransactionLine = InventoryTransactionLine_Serialize;
+/** Input for adding a line to an inventory transaction. */
+export type InventoryTransactionLineInput = InventoryTransactionLineInput_Deserialize;
+/** A stock threshold config for a product at a location. */
+export type StockThreshold = StockThreshold_Serialize;
+/** A location bound to a workspace instance, with display name and flags. */
+export type WorkspaceLocationBinding = GeneratedWorkspaceLocationBinding;
+/** Per-location low-stock alert row. */
+export type LowStockAlert = GeneratedLowStockAlert;
+/** A stock alert event, enriched with product SKU/name. */
+export type StockAlertEvent = StockAlertEvent_Serialize;
 
 // ── Locations CRUD ──
 
@@ -75,57 +52,58 @@ export const createInventoryLocation = (
   sessionToken: string,
   name: string,
   locationType: string,
-  description: string
+  description: string,
 ): Promise<string> =>
-  loggedInvoke<string>('create_inventory_location', { sessionToken, name, locationType, description });
+  commands.createInventoryLocation(sessionToken, name, locationType, description);
 
 export const listInventoryLocations = (sessionToken: string): Promise<InventoryLocation[]> =>
-  loggedInvoke<InventoryLocation[]>('list_inventory_locations', { sessionToken });
+  commands.listInventoryLocations(sessionToken);
 
 export const updateInventoryLocation = (
   sessionToken: string,
   id: string,
   name: string,
   locationType: string,
-  description: string
+  description: string,
 ): Promise<void> =>
-  loggedInvoke<void>('update_inventory_location', { sessionToken, id, name, locationType, description });
+  commands
+    .updateInventoryLocation(sessionToken, id, name, locationType, description)
+    .then(() => undefined);
 
 export const deactivateInventoryLocation = (sessionToken: string, id: string): Promise<void> =>
-  loggedInvoke<void>('deactivate_inventory_location', { sessionToken, id });
+  commands.deactivateInventoryLocation(sessionToken, id).then(() => undefined);
 
 // ── Workspace Location Bindings ──
 
 export const setWorkspaceInventoryLocations = (
   sessionToken: string,
   instanceId: string,
-  locations: WorkspaceInventoryLocation[]
+  locations: WorkspaceInventoryLocation[],
 ): Promise<void> =>
-  loggedInvoke<void>('set_workspace_inventory_locations', { sessionToken, instanceId, locations });
+  commands.setWorkspaceInventoryLocations(sessionToken, instanceId, locations).then(() => undefined);
 
 export const getWorkspaceInventoryLocations = (
   sessionToken: string,
-  instanceId: string
+  instanceId: string,
 ): Promise<WorkspaceInventoryLocation[]> =>
-  loggedInvoke<WorkspaceInventoryLocation[]>('get_workspace_inventory_locations', { sessionToken, instanceId });
+  commands.getWorkspaceInventoryLocations(sessionToken, instanceId);
 
 // ── Inventory Shifts ──
 
 export const startInventoryShift = (
   sessionToken: string,
   locationId: string,
-  notes: string
-): Promise<InventoryShift> =>
-  loggedInvoke<InventoryShift>('start_inventory_shift', { sessionToken, locationId, notes });
+  notes: string,
+): Promise<InventoryShift> => commands.startInventoryShift(sessionToken, locationId, notes);
 
 export const endInventoryShift = (sessionToken: string, shiftId: string): Promise<void> =>
-  loggedInvoke<void>('end_inventory_shift', { sessionToken, shiftId });
+  commands.endInventoryShift(sessionToken, shiftId).then(() => undefined);
 
 export const getActiveInventoryShift = (sessionToken: string): Promise<InventoryShift | null> =>
-  loggedInvoke<InventoryShift | null>('get_active_inventory_shift', { sessionToken });
+  commands.getActiveInventoryShift(sessionToken);
 
 export const listInventoryShifts = (sessionToken: string): Promise<InventoryShift[]> =>
-  loggedInvoke<InventoryShift[]>('list_inventory_shifts', { sessionToken });
+  commands.listInventoryShifts(sessionToken);
 
 // ── Inventory Transaction Logs ──
 
@@ -134,12 +112,13 @@ export const createInventoryTransaction = (
   typeStr: string,
   locationId: string,
   notes: string,
-  lines: InventoryTransactionLineInput[]
+  lines: InventoryTransactionLineInput[],
 ): Promise<string> =>
-  loggedInvoke<string>('create_inventory_transaction', { sessionToken, typeStr, locationId, notes, lines });
+  commands.createInventoryTransaction(sessionToken, typeStr, locationId, notes, lines);
 
-export const listInventoryTransactions = (sessionToken: string): Promise<InventoryTransaction[]> =>
-  loggedInvoke<InventoryTransaction[]>('list_inventory_transactions', { sessionToken });
+export const listInventoryTransactions = (
+  sessionToken: string,
+): Promise<InventoryTransaction[]> => commands.listInventoryTransactions(sessionToken);
 
 /** List inventory transactions for a specific shift (staff + location + time window). */
 export const listInventoryTransactionsForShift = (
@@ -147,13 +126,13 @@ export const listInventoryTransactionsForShift = (
   locationId: string,
   since: string,
 ): Promise<InventoryTransaction[]> =>
-  loggedInvoke<InventoryTransaction[]>('list_inventory_transactions_for_shift', { sessionToken, locationId, since });
+  commands.listInventoryTransactionsForShift(sessionToken, locationId, since);
 
 export const getInventoryTransaction = (
   sessionToken: string,
-  id: string
+  id: string,
 ): Promise<[InventoryTransaction, InventoryTransactionLine[]] | null> =>
-  loggedInvoke<[InventoryTransaction, InventoryTransactionLine[]] | null>('get_inventory_transaction', { sessionToken, id });
+  commands.getInventoryTransaction(sessionToken, id);
 
 // ── Stock Thresholds ──
 
@@ -162,88 +141,57 @@ export const setStockThreshold = (
   productId: string,
   locationId: string | null,
   threshold: number,
-  enabled: boolean
+  enabled: boolean,
 ): Promise<void> =>
-  loggedInvoke<void>('set_stock_threshold', { sessionToken, productId, locationId, threshold, enabled });
+  commands
+    .setStockThreshold(sessionToken, productId, locationId, threshold, enabled)
+    .then(() => undefined);
 
-export const getStockThresholds = (sessionToken: string, locationId: string | null): Promise<StockThreshold[]> =>
-  loggedInvoke<StockThreshold[]>('get_stock_thresholds', { sessionToken, locationId });
+export const getStockThresholds = (
+  sessionToken: string,
+  locationId: string | null,
+): Promise<StockThreshold[]> => commands.getStockThresholds(sessionToken, locationId);
 
 export const deleteStockThreshold = (sessionToken: string, id: string): Promise<void> =>
-  loggedInvoke<void>('delete_stock_threshold', { sessionToken, id });
+  commands.deleteStockThreshold(sessionToken, id).then(() => undefined);
 
 // ── Workspace Location Bindings (Unified Resolver) ──
-
-export interface WorkspaceLocationBinding {
-  location_id: string;
-  location_name: string;
-  is_primary: boolean;
-  allow_negative_stock: boolean;
-}
 
 /** ADR-19 §10: Resolve locations bound to a workspace instance. */
 export const getWorkspaceLocations = (
   sessionToken: string,
   instanceId: string,
-  typeKey: string
+  typeKey: string,
 ): Promise<WorkspaceLocationBinding[]> =>
-  loggedInvoke<WorkspaceLocationBinding[]>('get_workspace_locations_scoped', { sessionToken, instanceId, typeKey });
+  commands.getWorkspaceLocationsScoped(sessionToken, instanceId, typeKey);
 
 /** ADR-19 §4: Invalidate the location resolver cache. */
 export const invalidateLocationCache = (sessionToken: string): Promise<void> =>
-  loggedInvoke<void>('invalidate_location_cache_scoped', { sessionToken });
+  commands.invalidateLocationCacheScoped(sessionToken).then(() => undefined);
 
 // ── Per-Location Low Stock Alerts ──
 
 export const getLowStockAlertsAtLocation = (
   sessionToken: string,
   locationId: string,
-  defaultThreshold: number
+  defaultThreshold: number,
 ): Promise<LowStockAlert[]> =>
-  loggedInvoke<LowStockAlert[]>('get_low_stock_alerts_at_location_scoped', { sessionToken, locationId, defaultThreshold });
-
-export interface LowStockAlert {
-  product_id: string;
-  sku: string;
-  name: string;
-  current_qty: number;
-  threshold: number;
-}
+  commands.getLowStockAlertsAtLocationScoped(sessionToken, locationId, defaultThreshold);
 
 // ── Stock Alert Events ──
 
-export interface StockAlertEvent {
-  id: string;
-  threshold_id: string;
-  product_id: string;
-  location_id: string;
-  current_qty: number;
-  threshold: number;
-  status: 'active' | 'acknowledged' | 'resolved';
-  triggered_at: string;
-  acknowledged_at: string | null;
-  resolved_at: string | null;
-  acknowledged_by: string | null;
-  product_sku: string;
-  product_name: string;
-}
-
 export const getActiveStockAlerts = (
   sessionToken: string,
-  locationId: string
-): Promise<StockAlertEvent[]> =>
-  loggedInvoke<StockAlertEvent[]>('active_stock_alerts_scoped', { sessionToken, locationId });
+  locationId: string,
+): Promise<StockAlertEvent[]> => commands.activeStockAlertsScoped(sessionToken, locationId);
 
-export const acknowledgeStockAlert = (
-  sessionToken: string,
-  alertId: string
-): Promise<void> =>
-  loggedInvoke<void>('acknowledge_stock_alert_scoped', { sessionToken, alertId });
+export const acknowledgeStockAlert = (sessionToken: string, alertId: string): Promise<void> =>
+  commands.acknowledgeStockAlertScoped(sessionToken, alertId).then(() => undefined);
 
 // ── Pending Sale Capture / Void ──
 
 export const finalizeSale = (sessionToken: string, saleId: string): Promise<void> =>
-  loggedInvoke<void>('finalize_sale', { sessionToken, saleId });
+  commands.finalizeSale(sessionToken, saleId).then(() => undefined);
 
 export const voidPendingSale = (sessionToken: string, saleId: string): Promise<void> =>
-  loggedInvoke<void>('void_pending_sale', { sessionToken, saleId });
+  commands.voidPendingSale(sessionToken, saleId).then(() => undefined);

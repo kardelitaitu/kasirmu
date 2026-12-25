@@ -14,7 +14,7 @@ use crate::{
 use rusqlite::params;
 
 /// Input structure for adding lines to a transaction.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, specta::Type)]
 pub struct InventoryTransactionLineInput {
     /// Product SKU.
     pub sku: String,

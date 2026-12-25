@@ -110,7 +110,7 @@ pub struct TopProductRow {
 }
 
 /// Low-stock alert.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct LowStockAlert {
     /// Product unique identifier.
     pub product_id: String,
@@ -131,7 +131,7 @@ pub struct LowStockAlert {
 }
 
 /// A row from the `stock_alert_events` table (ADR-18 §9e).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct StockAlertEvent {
     /// Unique event ID.
     pub id: String,
