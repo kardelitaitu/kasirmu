@@ -203,6 +203,9 @@ pub(super) struct RestoreRequest {
     pub(super) candidate_schema: Option<String>,
     /// The store name the operator confirmed, read from the candidate.
     pub(super) confirmed_store_name: String,
+    /// SHA-256 of the candidate bytes at prepare time; the boot path
+    /// refuses promotion when the file no longer hashes to this.
+    pub(super) candidate_sha256: String,
 }
 
 #[derive(Debug, Serialize)]

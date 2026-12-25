@@ -196,6 +196,7 @@ pub async fn queue_pre_update_restore_candidate(
         verdict: verdict_name(report.verdict).to_string(),
         candidate_schema: report.candidate_schema.clone(),
         confirmed_store_name: store_name,
+        candidate_sha256: kasirmu_core::db::candidate_sha256(candidate)?,
     };
     let request_path = restore_request_path(db_path);
     let bytes = serde_json::to_vec_pretty(&request)

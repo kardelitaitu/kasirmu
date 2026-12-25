@@ -405,6 +405,34 @@ pub fn validate_candidate(path: &Path) -> CandidateReport {
     }
 }
 
+/// SHA-256 (lowercase hex) of a candidate file, streamed.
+///
+/// The restore request pins this at prepare time and the boot path verifies
+/// it before promotion, so swapping the candidate file between the
+/// operator's confirmation and the reboot refuses instead of promoting a
+/// database nobody confirmed (prepare/boot TOCTOU).
+pub fn candidate_sha256(path: &Path) -> Result<String, CoreError> {
+    use sha2::Digest;
+    let mut file = std::fs::File::open(path).map_err(|e| {
+        CoreError::Internal(format!(
+            "cannot open candidate '{}' to hash it: {e}",
+            path.display()
+        ))
+    })?;
+    let mut hasher = sha2::Sha256::new();
+    std::io::copy(&mut file, &mut hasher).map_err(|e| {
+        CoreError::Internal(format!(
+            "cannot read candidate '{}' to hash it: {e}",
+            path.display()
+        ))
+    })?;
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
 /// Copy the live database to `snapshot` as ONE complete, integrity-checked file.
 ///
 /// Why not `std::fs::copy`: production stores run with `PRAGMA journal_mode =
