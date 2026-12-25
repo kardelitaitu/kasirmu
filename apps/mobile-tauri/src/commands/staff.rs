@@ -25,7 +25,6 @@ use kasirmu_core::Role;
 
 use foundation::validate_min_length;
 
-use crate::commands::auth::record_security_event;
 use crate::commands::authz::require_permission_for_user;
 use crate::error::AppError;
 use crate::state::AppState;
@@ -328,14 +327,12 @@ pub async fn create_staff_scoped(
 ///
 /// ADR #49 §4: **not delegated**, and the pin
 /// `staff_security_events_tests::confirmed_free_records_nothing_even_in_a_debug_build`
-/// is the proof. `Store::record_security_event` takes a `debug_upgrade` flag;
-/// the tablet passes **`false`** (`commands/auth.rs:81`) and the bridge passes
-/// **`true`** (`crates/kasirmu-bridge/src/auth.rs:160`), which is the desktop's
-/// dev Free→Premium promotion. Delegating would start auditing Free-tier
-/// staff updates in debug builds on a client that deliberately never does.
-/// `create_staff_scoped` shares the fork but not the exposure: the quota check
-/// precedes the recorder and Free caps staff at one account, so a Free tenant
-/// cannot reach its `record_security_event` call at all.
+/// is the proof. The security-event recorder is the bridge's, but this
+/// shell passes `debug_upgrade: false` explicitly (the desktop injects
+/// `true` on its bridge ctx for the dev Free→Premium promotion), so a
+/// Free-tier staff update is never audited in a debug build on a client
+/// that deliberately never does. Delegating the body without that leg
+/// would start auditing exactly those rows.
 #[command]
 pub async fn update_staff_scoped(
     session_token: String,
@@ -490,7 +487,7 @@ pub async fn update_staff_scoped(
         // Recorded INSIDE the transaction, so the audit row commits with the
         // change it describes: a rolled-back edit leaves no phantom event, and
         // a committed one can never be missing its trail.
-        record_security_event(
+        kasirmu_bridge::auth::record_security_event(
             &store,
             &SecurityEvent::staff_change(
                 &session.user_id,
@@ -499,13 +496,14 @@ pub async fn update_staff_scoped(
                 SECURITY_ACTION_USER_UPDATE,
                 SECURITY_REASON_PROFILE_CHANGED,
             ),
+            false,
         );
         // A PIN rotation is a SECOND, distinct fact — it dropped every other
         // session for the account (STAFF-03). It reuses the catalogued
         // `user.update` action with its own classifier rather than inventing
         // `user.pin_change`, which has no Fluent label and would strand one.
         if pin_rotated {
-            record_security_event(
+            kasirmu_bridge::auth::record_security_event(
                 &store,
                 &SecurityEvent::staff_change(
                     &session.user_id,
@@ -514,6 +512,7 @@ pub async fn update_staff_scoped(
                     SECURITY_ACTION_USER_UPDATE,
                     SECURITY_REASON_PIN_ROTATED,
                 ),
+                false,
             );
         }
         tx.commit()?;

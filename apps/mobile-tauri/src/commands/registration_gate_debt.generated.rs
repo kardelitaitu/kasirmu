@@ -19,10 +19,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     ("auth::list_organizations", "no_session_resolution"),
-    (
-        "auth::switch_organization",
-        "resolves_session_names_no_permission",
-    ),
     ("branding::get_brand_settings", "no_session_resolution"),
     ("staff::bootstrap_owner", "no_session_resolution"),
     (

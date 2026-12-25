@@ -6,25 +6,33 @@ next: none | perf: N/A
 */
 //! Staff authentication commands — login, logout, session verification.
 //!
-//! These commands are the IPC surface for `ui/src/features/auth/`. PIN
-//! hashing and verification is delegated to `kasirmu_core::auth`.
+//! These commands are the IPC surface for `ui/src/features/auth/`. Every
+//! body except `create_session` is a thin shim over
+//! `kasirmu_bridge::auth` (the one shared implementation, same as the
+//! desktop shell); the per-client `debug_upgrade` audit policy rides
+//! `BridgeCtx` (tablet injects `false`). `create_session` stays
+//! tablet-native pending the ADR-58 ruling (slice 6): it carries the
+//! store-DB identity/catalog/tax/currency/location replication the
+//! bridge twin does not.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{State, command};
 
+#[allow(unused_imports)] // sibling *_tests.rs depends on it
 use kasirmu_core::auth::LoginSession;
+#[allow(unused_imports)] // sibling *_tests.rs depends on it
 use kasirmu_core::db::Store;
 use kasirmu_core::db::assignments::ScopeType;
-use kasirmu_core::db::audit_security::{
-    SECURITY_REASON_BAD_PIN, SECURITY_REASON_INACTIVE, SECURITY_REASON_RATE_LIMITED,
-    SECURITY_REASON_UNKNOWN_USER, SecurityEvent,
-};
+#[allow(unused_imports)] // sibling *_tests.rs depends on it
+use kasirmu_core::db::audit_security::SecurityEvent;
+#[allow(unused_imports)] // sibling *_tests.rs depends on it
 use kasirmu_core::permissions;
 use kasirmu_core::session::SessionContext;
 use kasirmu_core::subscription::TenantSubscription;
 use kasirmu_security::mask::mask_token;
 
+#[allow(unused_imports)] // sibling *_tests.rs depends on it
 use crate::commands::authz::require_permission_for_session;
 use crate::commands::picker_ticket;
 use crate::error::AppError;
@@ -66,72 +74,18 @@ fn now_unix_secs() -> Option<i64> {
 // contract is one definition across shells — including `CreateSessionArgs`,
 // whose `picker_ticket` the tablet copy had silently dropped (UI always sent
 // it; the H-3 gate now runs here, restored field-for-field from the bridge).
-// Command bodies stay tablet-native.
 pub use kasirmu_bridge::auth::{
     CheckUsernameArgs, CheckUsernameResult, CreateSessionArgs, CreateSessionResult, HasUsersResult,
-    OrganizationSummary, RefreshPickerTicketResult, SessionContextDto, SessionKeepaliveResult,
-    StaffLoginArgs, StaffLoginResult,
+    IMPERSONATION_SESSION_TTL_SECONDS, OrganizationSummary, RefreshPickerTicketResult,
+    SessionContextDto, SessionKeepaliveResult, StaffLoginArgs, StaffLoginResult,
 };
-
-/// The tablet's single security-event sink — the auth paths and the
-/// staff-management paths both route here (todo-global-saas-2.md P1
-/// "audit baseline").
-///
-/// Deliberately infallible from the caller's point of view: a failed audit
-/// write is not a reason to refuse a correct PIN or destroy a session, so the
-/// `Err` arm logs and drops. `Ok(false)` is the Free-tier gate — that tenant
-/// keeps no tenant-facing audit records — and is silent by design.
-///
-/// Takes a borrowed [`Store`] rather than [`AppState`] because every login
-/// site already holds the global DB lock; re-entering it would deadlock the
-/// tokio mutex.
-///
-/// `debug_upgrade: false` is the tablet's side of a per-client policy that
-/// `Store::record_security_event` documents at
-/// `crates/kasirmu-core/src/db/audit_security.rs:369-373`: the flag is the caller's and is
-/// passed through unchanged, the desktop's dev Free→Premium promotion applies only under
-/// `cfg!(debug_assertions)`, and "tablet passes `false` so it never mirrors the desktop
-/// divergence". This comment used to cite commit `dfbc41b2` for that invariant; the hash
-/// does not exist in this repository (`git cat-file -t dfbc41b2` → "Not a valid object
-/// name"), so the live citation is the one above, plus `06dcc61f4`, whose message records
-/// the same divergence as preserved on purpose.
-///
-/// What the flag does NOT decide on its own: the skip needs a CONFIRMED Free row
-/// (`ent.loaded && tier.audit_retention_days().is_none()`, audit_security.rs:389), and a
-/// missing, tampered or unverifiable subscription row fails OPEN and records anyway
-/// (audit_security.rs:357-367). So "a dev tablet records nothing, exactly like a
-/// production one" — the sentence this comment used to end with — was true only of a
-/// verified Free tenant, and is false for the release case it implied.
-///
-/// `pub(crate)` so the staff commands share this one definition: the per-client
-/// tier-promotion policy is then stated exactly once and cannot drift between the auth and
-/// staff-management paths. That the two SHELLS differ is the documented design, not drift;
-/// `the_debug_upgrade_policy_is_per_client_by_design` in `auth_tests.rs` is what stops a
-/// future consolidation from collapsing it quietly.
-pub(crate) fn record_security_event(store: &Store, event: &SecurityEvent) {
-    match store.record_security_event(event, false) {
-        Ok(true) => {}
-        Ok(false) => tracing::debug!(
-            action = event.action,
-            "security event skipped: tier carries no audit retention entitlement"
-        ),
-        Err(e) => tracing::warn!(
-            error = %e,
-            action = event.action,
-            "security event write failed — authentication continues"
-        ),
-    }
-}
 
 /// Check whether any staff accounts exist in the database.
 ///
 /// Used on startup to decide whether to show the owner bootstrap
 /// screen (CreatePinScreen) or the regular login screen. This is a
 /// pre-auth query — it does not reveal any account details, only
-/// whether the `users` table is non-empty. Mirrors the desktop door
-/// (`apps/desktop-tauri/src/commands/auth.rs`) one-for-one; without it
-/// the tablet has no first-run owner bootstrap and a completed wizard
-/// with zero users dead-ends on a login that can never succeed.
+/// whether the `users` table is non-empty.
 #[command]
 pub async fn has_users(state: State<'_, AppState>) -> Result<HasUsersResult, AppError> {
     let ctx = state.bridge_ctx();
@@ -161,200 +115,20 @@ pub async fn staff_check_username(
 
 /// Authenticate a staff member by username and PIN.
 ///
-/// Looks up the user by username, verifies the PIN against the stored
-/// argon2 hash, and returns a [`LoginSession`] on success.
-///
 /// Rate limiting (STAFF-07) combines per-account, per-device, and global
-/// abuse controls with exponential backoff instead of a fixed short lock:
-///   - per account: 3 failed attempts in a 60s window
-///   - per device:  10 failed attempts in a 60s window (across usernames)
-///   - global:      30 failed attempts in a 60s window
-/// Backoff doubles per strike (capped at 1h). All rows persist across
-/// app restarts.
-///
-/// # Errors
-///
-/// Returns `Invalid` for a **uniform** credential failure — unknown user,
-/// deactivated account, and wrong PIN all report the same message so the
-/// endpoint cannot be used to enumerate accounts or probe account state
-/// (STAFF-06/STAFF-07). The rate-limit lockout reports retry-after info
-/// only.
+/// abuse controls with exponential backoff. Returns a **uniform**
+/// credential failure for unknown user, deactivated account, and wrong
+/// PIN alike (STAFF-06/STAFF-07); security events record under the
+/// tablet's `debug_upgrade: false` policy via the bridge ctx.
 #[command]
 pub async fn staff_login(
     args: StaffLoginArgs,
     state: State<'_, AppState>,
 ) -> Result<StaffLoginResult, AppError> {
-    let username = args.username.trim().to_lowercase();
-    if username.is_empty() {
-        return Err(AppError::Invalid("username must not be empty".into()));
-    }
-
-    // S1: Enforce minimum 4-digit PIN at the server boundary.
-    if args.pin.len() < 4 {
-        return Err(AppError::Invalid("PIN must be at least 4 digits".into()));
-    }
-
-    // STAFF-07: resolve the device id — prefer the caller's, else the host.
-    let device_id = args
-        .device_id
-        .as_deref()
-        .filter(|d| !d.is_empty())
-        .map(str::to_owned)
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .or_else(|| std::env::var("HOSTNAME").ok());
-
-    let db = state.db.lock().await;
-    let store = Store::new(&db);
-
-    // Check rate limiter (persistent — survives app restarts).
-    // Records the attempt — on success (PIN correct) we clear the
-    // counter; on failure the attempt stays recorded.
-    if let Err(retry_after) = store.record_login_attempt_scoped(
-        &username,
-        device_id.as_deref(),
-        kasirmu_core::db::staff::LoginLimits {
-            max_attempts: 3,         // per-account max
-            window_secs: 60,         // window secs
-            device_max_attempts: 10, // per-device max
-            global_max_attempts: 30, // global max
-            max_backoff_secs: 3600,  // max backoff secs
-        },
-    )? {
-        tracing::warn!(
-            username = %username,
-            device_id = device_id.as_deref().unwrap_or("unknown"),
-            retry_after,
-            "staff login rate limit exceeded"
-        );
-        // A lockout is the strongest brute-force signal the limiter emits, so
-        // it is recorded even though no credential was ever compared. No
-        // account resolved at this point, hence the None user id.
-        record_security_event(
-            &store,
-            &SecurityEvent::login_failed(
-                &username,
-                SECURITY_REASON_RATE_LIMITED,
-                None,
-                device_id.as_deref(),
-            ),
-        );
-        return Err(AppError::Invalid(format!(
-            "Too many attempts. Try again in {retry_after}s."
-        )));
-    }
-
-    // Look up user by username.
-    let user = match store.get_user_by_username(&username)? {
-        Some(u) => u,
-        None => {
-            // Recorded against the attempted name: an unknown-account probe
-            // is reconnaissance and the only identity here is the username.
-            record_security_event(
-                &store,
-                &SecurityEvent::login_failed(
-                    &username,
-                    SECURITY_REASON_UNKNOWN_USER,
-                    None,
-                    device_id.as_deref(),
-                ),
-            );
-            return Err(AppError::Invalid("invalid username or PIN".into()));
-        }
-    };
-
-    // Uniform failure — do not reveal that the account is deactivated.
-    if !user.is_active {
-        tracing::debug!(
-            username = %username,
-            "staff login: account inactive (uniform error returned)"
-        );
-        // The client still hears the uniform message; the distinction lives
-        // only in the audit row, which is where it belongs.
-        record_security_event(
-            &store,
-            &SecurityEvent::login_failed(
-                &username,
-                SECURITY_REASON_INACTIVE,
-                Some(&user.id),
-                device_id.as_deref(),
-            ),
-        );
-        return Err(AppError::Invalid("invalid username or PIN".into()));
-    }
-
-    // Verify PIN against stored hash.
-    // `verify_pin` fails closed (Ok(false)) on malformed/placeholder hashes;
-    // the Err arm is retained for future argon2 library errors.
-    let valid = kasirmu_core::auth::verify_pin(&args.pin, &user.pin_hash)
-        .map_err(|e| AppError::Internal(format!("PIN verification failed: {e}")))?;
-
-    if !valid {
-        tracing::debug!(
-            username = %username,
-            "staff login: wrong PIN (uniform error returned)"
-        );
-        record_security_event(
-            &store,
-            &SecurityEvent::login_failed(
-                &username,
-                SECURITY_REASON_BAD_PIN,
-                Some(&user.id),
-                device_id.as_deref(),
-            ),
-        );
-        return Err(AppError::Invalid("invalid username or PIN".into()));
-    }
-
-    // PIN correct — clear rate limiter for this user and device.
-    store.clear_login_attempts(&username)?;
-    if let Some(dev) = device_id.as_deref().filter(|d| !d.is_empty()) {
-        store.clear_login_attempts_by_device(dev)?;
-    }
-
-    // Look up role for the session.
-    let role = store
-        .get_role(&user.role_id)?
-        .ok_or_else(|| AppError::Internal(format!("role {} not found", user.role_id)))?;
-
-    // Recorded only once the login is genuinely going to succeed: the role
-    // above is the last thing that can fail it. Still inside the DB lock, so
-    // the write shares the store the attempt was authenticated against.
-    record_security_event(
-        &store,
-        &SecurityEvent::login_success(&user.id, &user.username, device_id.as_deref()),
-    );
-
-    drop(db);
-
-    // Mint the short-lived picker ticket bound to this authenticated
-    // user (audit-open-findings residual, parity with the desktop client). It is
-    // only valid for the pre-session workspace picker; `create_session`
-    // hands out the opaque session token afterwards.
-    let Some(now_ts) = now_unix_secs() else {
-        return Err(AppError::Internal(
-            "cannot read the system clock; refusing to mint a picker ticket".into(),
-        ));
-    };
-    let picker_ticket = picker_ticket::sign_picker_ticket(
-        &state.picker_ticket_secret,
-        &user.id,
-        now_ts + picker_ticket::PICKER_TICKET_TTL_SECS,
-    );
-
-    // Granted keys ride the session so UI gates mirror the backend
-    // registry (wildcards included) instead of role-name strings.
-    let permissions = role.permission_keys();
-
-    Ok(StaffLoginResult {
-        session: LoginSession {
-            user_id: user.id,
-            display_name: user.display_name,
-            role_name: role.name,
-            role_id: role.id,
-            permissions,
-        },
-        picker_ticket,
-    })
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::auth::staff_login(&ctx, &args)
+        .await
+        .map_err(Into::into)
 }
 
 /// Create a new session and return an opaque session token.
@@ -763,9 +537,7 @@ pub async fn create_session(
 /// SaaS-3 L194 (pre-login org selector source). Device-local enumeration:
 /// returns the legal_entities belonging to the device tenant (default) and
 /// nothing else. Callable before authentication because it reveals only org
-/// ids/names (device configuration, not account secrets); it is the enumerated
-/// allow-list that create_session and switch_organization constrain org
-/// selection to — no cross-tenant identity broker exists.
+/// ids/names (device configuration, not account secrets).
 #[command]
 pub async fn list_organizations(
     state: State<'_, AppState>,
@@ -778,22 +550,11 @@ pub async fn list_organizations(
 
 /// Switch the active Organization (legal entity) for an authenticated session.
 ///
-/// SaaS-3 L194. Fail-closed, mirrors the impersonation guard, but the leak class
-/// it closes is different: it must never leave BOTH the old and new tokens live.
-/// So it INVALIDATES the current token FIRST (old token dead before any new
-/// session exists), then mints a fresh session whose scope re-derives from the
-/// user assignment alone — no credential carryover, no grant merge.
-///
-/// Steps:
-/// 1. Resolve + authenticate the current session (caller identity).
-/// 2. The chosen org must be in the device-local enumerated set.
-/// 3. The user assignment must cover the org (assignment_covers_resource with
-///    ScopeType::LegalEntity) — fail-closed, mirroring the impersonation guard.
-/// 4. FULL re-authentication: the PIN is verified against the users stored
-///    pin_hash — no credential carryover from the old session.
-/// 5. check_tenant_integrity re-runs on the single already-open tenant DB as
-///    defense-in-depth, exactly as at startup.
-/// 6. Invalidate the old token, THEN mint the new session.
+/// SaaS-3 L194. Fail-closed: the current token is INVALIDATED FIRST, then a
+/// fresh session is minted whose scope re-derives from the user assignment
+/// alone — full PIN re-authentication, no credential carryover, no grant
+/// merge. Org/assignment/PIN/integrity checks run under a single DB lock
+/// (O-M31) in the bridge body.
 #[command]
 pub async fn switch_organization(
     session_token: String,
@@ -801,349 +562,36 @@ pub async fn switch_organization(
     pin: String,
     state: State<'_, AppState>,
 ) -> Result<CreateSessionResult, AppError> {
-    // 1. Resolve + authenticate the current session.
-    let current = state.resolve_session(&session_token)?;
-    let user_id = current.user_id.clone();
-
-    // 2-5. Verify org, assignment, PIN and tenant integrity under a SINGLE DB lock (O-M31).
-    let (org_name, role_id) = {
-        let db = state.db.lock().await;
-        let store = kasirmu_core::db::Store::new(&db);
-
-        // 2. Enumerated-list-only: the org must be one this device knows.
-        let org_name = store
-            .get_legal_entity("default", &org_id)?
-            .map(|le| le.name)
-            .ok_or_else(|| {
-                tracing::warn!(
-                    user_id = %user_id,
-                    org_id = %org_id,
-                    "organization switch denied — org not in device-local enumerated set"
-                );
-                AppError::Invalid("Unknown organization".into())
-            })?;
-
-        // 3. Assignment gate (fail-closed — mirrors the impersonation guard).
-        let covered =
-            store.assignment_covers_resource(&user_id, ScopeType::LegalEntity, &org_id)?;
-        if !covered.unwrap_or(false) {
-            tracing::warn!(
-                user_id = %user_id,
-                org_id = %org_id,
-                "organization switch denied — assignment does not cover org"
-            );
-            return Err(AppError::Invalid(
-                "User does not have access to this organization".into(),
-            ));
-        }
-
-        // 4. FULL re-authentication — no credential carryover.
-        let user = store
-            .get_user(&user_id)?
-            .ok_or_else(|| AppError::Invalid("user not found".into()))?;
-        let valid = kasirmu_core::auth::verify_pin(&pin, &user.pin_hash)
-            .map_err(|e| AppError::Internal(format!("PIN verification failed: {e}")))?;
-        if !valid {
-            tracing::warn!(
-                user_id = %user_id,
-                org_id = %org_id,
-                "organization switch denied — PIN re-authentication failed"
-            );
-            return Err(AppError::Invalid("invalid PIN".into()));
-        }
-
-        // 5. Defense-in-depth: re-run tenant integrity on the active DB.
-        store
-            .check_tenant_integrity()
-            .map_err(|e| AppError::Internal(format!("tenant integrity check: {e}")))?;
-
-        (org_name, user.role_id)
-    };
-
-    // 6. INVALIDATE the old token FIRST, then mint the new session.
-    state.invalidate_session(&session_token);
-
-    let Some(now_ts) = now_unix_secs() else {
-        return Err(AppError::Internal(
-            "cannot read the system clock; refusing to mint a session".into(),
-        ));
-    };
-    let token = uuid::Uuid::now_v7().to_string();
-    let expires_at = if state.session_ttl_seconds > 0 {
-        Some(now_ts + state.session_ttl_seconds)
-    } else {
-        None
-    };
-
-    let context = SessionContext::new(
-        user_id.clone(),
-        role_id,
-        current.terminal_id.clone(),
-        current.store_id.clone(),
-        current.instance_id.clone(),
-        current.type_key.clone(),
-        expires_at,
-        now_ts,
-    );
-
-    {
-        let mut session_store = state
-            .session_store
-            .write()
-            .map_err(|e| AppError::Internal(format!("session store lock poisoned: {e}")))?;
-        if session_store.len() >= 256 {
-            let oldest = session_store
-                .iter()
-                .min_by_key(|(_, c)| c.created_at)
-                .map(|(t, _)| t.clone());
-            if let Some(old) = oldest {
-                session_store.remove(&old);
-            }
-        }
-        session_store.insert(token.clone(), context.clone());
-    }
-
-    // Security audit (todo-global-saas-3.md L227 multi-org follow-up): a
-    // successful switch is a full re-authentication that re-scopes the
-    // operator's data authority, so it is recorded like the other session
-    // lifecycle events. Emitted only on the success path — the deny paths
-    // above already log and leave no re-scoped session behind. A write
-    // failure or tier skip never fails the switch itself (the
-    // `record_security_event` helper logs and continues).
-    {
-        // Everything the audit write needs — the DB guard, the Store
-        // borrow over it, the username lookup and the write itself —
-        // lives and dies inside this scope. Nothing borrows the guard
-        // across an await or outlives it, so the async future stays
-        // Send (the same shape destroy_session uses for its logout
-        // event).
-        let db = state.db.lock().await;
-        let store = kasirmu_core::db::Store::new(&db);
-        let username = store
-            .get_user(&user_id)
-            .ok()
-            .flatten()
-            .map(|u| u.username)
-            .unwrap_or_default();
-        record_security_event(
-            &store,
-            &SecurityEvent::org_switch(
-                user_id.clone(),
-                username,
-                Some(current.terminal_id.clone()),
-                org_id.clone(),
-            ),
-        );
-    }
-
-    tracing::info!(user_id = %user_id, org_id = %org_id, "organization switched");
-
-    Ok(CreateSessionResult {
-        session_token: token,
-        context: SessionContextDto {
-            user_id,
-            role_id: context.role_id.clone(),
-            store_id: context.store_id.clone(),
-            instance_id: context.instance_id.clone(),
-            type_key: context.type_key.clone(),
-            terminal_id: context.terminal_id.clone(),
-            org_label: Some(org_name),
-        },
-    })
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::auth::switch_organization(&ctx, &session_token, &org_id, &pin)
+        .await
+        .map_err(Into::into)
 }
-
-/// Bounded lifetime of an impersonation session, in seconds.
-///
-/// Impersonation sessions are deliberately short-lived and never inherit the
-/// operator's `session.ttl_seconds`: a support session must expire on its own
-/// rather than ride a 24h operator login. The integration suite asserts that the
-/// emitted `expires_at` always reflects this constant.
-pub(crate) const IMPERSONATION_SESSION_TTL_SECONDS: i64 = 1800;
 
 /// Begin an operator impersonation session for support.
 ///
-/// The caller must present a valid operator session that holds the
-/// `operator:impersonate` capability (granted to the ADMIN preset; OWNER
-/// inherits it via `*`). The produced session carries ONLY the target user's
-/// scope and grants — the impersonated context reuses the operator's
-/// store/instance/type/terminal scope with the target's `user_id`/`role_id`. The
-/// operator's own grants are never merged, and `operator:impersonate` is never
-/// propagated into the produced token, so privilege amplification is
-/// structurally impossible.
-///
-/// The target must belong to the operator's authorized tenant scope (the same
-/// store/instance); otherwise the request is denied fail-closed. The session is
-/// short-lived (`IMPERSONATION_SESSION_TTL_SECONDS`, a private const in this
-/// module) and an `impersonate.start`
-/// security event is recorded naming the operator (actor) and the impersonated
-/// user (subject).
+/// The caller must hold `operator:impersonate`; the produced session
+/// carries ONLY the target user's scope and grants (never merged, never
+/// propagating the capability), is short-lived
+/// ([`IMPERSONATION_SESSION_TTL_SECONDS`]), and records an
+/// `impersonate.start` security event naming operator and target.
 #[command]
 pub async fn impersonate_user_scoped(
     session_token: String,
     target_user_id: String,
     state: State<'_, AppState>,
 ) -> Result<CreateSessionResult, AppError> {
-    // 1. Resolve and authenticate the operator's own session.
-    let operator = state.resolve_session(&session_token)?;
-
-    // 2. Capability gate: the operator must hold operator:impersonate. This locks
-    //    the DB internally and releases before returning, so the later locks
-    //    below cannot deadlock.
-    require_permission_for_session(&state, &operator, permissions::OPERATOR_IMPERSONATE).await?;
-
-    // 3. Validate the target identifier (H-3: no empty input).
-    if target_user_id.trim().is_empty() {
-        return Err(AppError::Invalid("target_user_id must not be empty".into()));
-    }
-
-    // 4. Resolve the target user and enforce tenant isolation within a single DB
-    //    lock.
-    let target = {
-        let db = state.db.lock().await;
-        let store = Store::new(&db);
-
-        let target = store
-            .get_user(&target_user_id)?
-            .ok_or_else(|| AppError::Invalid(format!("no such user: {target_user_id}")))?;
-
-        // Tenant-isolation guard: the target must be reachable from the operator's
-        // authorized store/instance. Impersonation never crosses a tenant
-        // boundary.
-        if !store.verify_instance_access(
-            &target.role_id,
-            &target.id,
-            &operator.instance_id,
-            &operator.store_id,
-        )? {
-            tracing::warn!(
-                operator = %operator.user_id,
-                target = %target.id,
-                operator_instance = %operator.instance_id,
-                operator_store = %operator.store_id,
-                "impersonation denied — target outside operator tenant scope"
-            );
-            return Err(AppError::PermissionDenied(
-                "Target user is outside the operator's authorized tenant scope".into(),
-            ));
-        }
-
-        target
-    };
-
-    // Snapshot time once for both the expiry and the creation timestamp.
-    let Some(now_ts) = now_unix_secs() else {
-        return Err(AppError::Internal(
-            "cannot read the system clock; refusing to mint a session".into(),
-        ));
-    };
-
-    let token = uuid::Uuid::now_v7().to_string();
-    let expires_at = Some(now_ts + IMPERSONATION_SESSION_TTL_SECONDS);
-
-    // 5. Record the start event (actor = operator, subject = target). The
-    //    produced session reuses the operator's scope with the target's identity,
-    //    so the audit must name BOTH the operator (actor) and the impersonated
-    //    user (subject) explicitly.
-    {
-        let db = state.db.lock().await;
-        let store = Store::new(&db);
-        // Resolve the operator's username for the audit actor field; fall back to
-        // the id (e.g. when the operator row is unavailable) rather than failing
-        // the whole impersonation over an audit detail.
-        let operator_username = store
-            .get_user(&operator.user_id)?
-            .map(|u| u.username)
-            .unwrap_or_else(|| operator.user_id.clone());
-        let event = SecurityEvent::impersonate_start(
-            operator.user_id.clone(),
-            operator_username,
-            target.id.clone(),
-            target.username.clone(),
-            Some(operator.terminal_id.clone()),
-        );
-        record_security_event(&store, &event);
-    }
-
-    // 6. Insert the target-scoped session, mirroring create_session's
-    //    prune-at-200 / LRU-at-256 eviction so the impersonation store cannot
-    //    grow unbounded.
-    {
-        let mut session_store = state
-            .session_store
-            .write()
-            .map_err(|e| AppError::Internal(format!("session store lock poisoned: {e}")))?;
-
-        // Lazy prune: sweep expired sessions when the store is near capacity.
-        if session_store.len() >= 200 {
-            let before = session_store.len();
-            session_store.retain(|_, ctx| !ctx.is_expired());
-            let pruned = before - session_store.len();
-            if pruned > 0 {
-                tracing::info!("lazy prune removed {pruned} expired session(s)");
-            }
-        }
-
-        // Defensive: log if a UUID collision occurs (astronomically unlikely).
-        if session_store.contains_key(&token) {
-            tracing::warn!(token = %mask_token(&token), "session token collision detected — overwriting");
-        }
-
-        // Enforce a maximum session count with deterministic LRU eviction.
-        const MAX_SESSIONS: usize = 256;
-        if session_store.len() >= MAX_SESSIONS {
-            let oldest_entry = session_store
-                .iter()
-                .min_by_key(|(_, ctx)| ctx.created_at)
-                .map(|(t, _)| t.clone());
-            if let Some(old_token) = oldest_entry {
-                session_store.remove(&old_token);
-                tracing::warn!(
-                    old_token = %mask_token(&old_token),
-                    "session store full — evicted oldest session by created_at"
-                );
-            }
-        }
-
-        let context = SessionContext::new(
-            target.id.clone(),
-            target.role_id.clone(),
-            operator.terminal_id.clone(),
-            operator.store_id.clone(),
-            operator.instance_id.clone(),
-            operator.type_key.clone(),
-            expires_at,
-            now_ts,
-        );
-        session_store.insert(token.clone(), context.clone());
-    }
-
-    tracing::info!(
-        operator = %operator.user_id,
-        target = %target.id,
-        ttl_seconds = %IMPERSONATION_SESSION_TTL_SECONDS,
-        "impersonation session started"
-    );
-
-    Ok(CreateSessionResult {
-        session_token: token,
-        context: SessionContextDto {
-            user_id: target.id,
-            role_id: target.role_id,
-            store_id: operator.store_id,
-            instance_id: operator.instance_id,
-            type_key: operator.type_key,
-            terminal_id: operator.terminal_id,
-            org_label: None,
-        },
-    })
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::auth::impersonate_user_scoped(&ctx, &session_token, &target_user_id)
+        .await
+        .map_err(Into::into)
 }
 
 /// Destroy an active session, invalidating the token.
 ///
-/// Records a `logout` security event when the token actually resolved — a
-/// store switch destroys the old session too, and that is a genuine session
-/// end worth recording. An unknown or already-evicted token records nothing,
-/// so a replayed logout cannot manufacture phantom events.
+/// Records a `logout` security event when the token actually resolved; an
+/// unknown or already-evicted token records nothing, so a replayed logout
+/// cannot manufacture phantom events.
 #[command]
 pub async fn destroy_session(
     state: State<'_, AppState>,
@@ -1155,15 +603,11 @@ pub async fn destroy_session(
         .map_err(Into::into)
 }
 
-/// Refresh the current session's TTL so long-lived screens (analytics,
-/// reports, dashboards) keep the session alive during active use.
+/// Refresh the current session's TTL so long-lived screens keep the
+/// session alive during active use.
 ///
-/// ADR #7: extends `expires_at` to `now + session.ttl_seconds` for a
-/// still-valid session, identical to the expiry `create_session` assigns.
 /// Returns `AppError::InvalidSession` when the token is unknown or
-/// already expired (matching `resolve_session`), so the frontend hears
-/// about a dead session through the same typed error as any command.
-/// Sessions without an expiry (development mode) are a no-op and return
+/// already expired. Sessions without an expiry are a no-op and return
 /// `expires_at: None`.
 #[command]
 pub async fn session_keepalive(
@@ -1174,24 +618,10 @@ pub async fn session_keepalive(
     kasirmu_bridge::auth::session_keepalive(&ctx, &session_token).map_err(Into::into)
 }
 
-/// Re-mint the picker ticket for the caller's own live session (ADR #4 / STAFF-01).
+/// Re-mint the picker ticket for the caller's own live session.
 ///
-/// The ticket is signed at login with a five-minute TTL, so a user who lingers on
-/// the workspace picker longer than that cannot re-enter a store: `create_session`
-/// rejects the expired ticket. This command is the way back. It checks no role, and
-/// does not need to -- holding a valid, unexpired session token already proves the
-/// caller authenticated, and the ticket minted is bound to `session.user_id`, not to
-/// anything the caller sent.
-///
-/// A pure shim over `kasirmu_bridge::auth::refresh_picker_ticket`, which is verbatim the
-/// body the desktop registers (`apps/desktop-tauri/src/commands/auth.rs:294`). Before
-/// this existed the name was in `scripts/ipc-parity-allowlist.json` **twice** in the
-/// tablet's own array (:154 and :233) with no implementation behind either copy, so
-/// `ui/src/api/staff.ts:569` had a wrapper this shell could never answer, and the
-/// duplicate entry made the exemption look like coverage. Both entries are gone with
-/// this command. What the renderer does with the rejection on a tablet that had no
-/// such command is a separate question, recorded as T5-5 in
-/// `.agents/reviews/done-todo-refactor-oz-pos-app-agents-3.md`.
+/// Holding a valid session token already proves authentication; the ticket
+/// minted is bound to the session's user, not to anything the caller sent.
 #[command]
 pub async fn refresh_picker_ticket(
     session_token: String,
