@@ -517,3 +517,26 @@ them separately.
 dependent on C1's S2b landing."* C1 S2b has now landed — S2b-2a in `f2932f6f8` and the
 bridge half of S2b-2b in `625c47290` — so C14(a) is no longer waiting on it.
 
+
+
+---
+
+## CLOSED RECORDS — D1–D14 closed by owner ruling, 2026-12-25
+
+Renamed in the commit carrying this note. Adikara ruled 2026-12-25: close
+D1–D14 as closed records and transfer D10-A. Final states, as recorded in the
+status table above (not re-measured 2026-12-25): D1, D2, D3, D4, D5, D7, D8,
+D11 settled and implemented 2026-09-30; D6 answered 2026-09-30 with the
+recommendation reversed (LAN KDS kept and labelled); D9 settled 2026-09-30,
+ruling in force (desktop single-tenant, tenant applied at cloud ingest); D10
+answered 2026-09-29 (pin now, make the locations axis real when the sync
+vocabulary is next touched, B declined); D12 answered 2026-09-29 (C35 dropped
+as superseded by D9); D13 answered 2026-09-29 (redundant-and-inert deleted,
+unwired-but-implemented kept and labelled); D14 answered 2026-09-29 (option A,
+conflation accepted with reachability written down). Nothing in D1–D14 was
+open at closure. The one forward obligation, D10-A, was transferred before
+closure to `LOCATIONS-QUOTA-AXIS-INERT-01` in
+`docs/records/findings/audit-open-findings.md`, carrying its trigger condition
+(when the sync vocabulary is next touched). This file is retained as the
+historical record of the rulings; new owner decisions belong in ADRs or the
+findings register, not appended here.

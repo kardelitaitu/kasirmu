@@ -8,13 +8,35 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 19 open + 9 partial H2, 12 open + 3 partial H3; 16 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=19 h2-partial=9 h2-closed=502 h2-other=35 h2-unmarked=16 h3-open=12 h3-partial=3 h3-closed=65 h3-other=6 h3-unmarked=38 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 20 open + 9 partial H2, 12 open + 3 partial H3; 16 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=20 h2-partial=9 h2-closed=502 h2-other=35 h2-unmarked=16 h3-open=12 h3-partial=3 h3-closed=65 h3-other=6 h3-unmarked=38 -->
 
 ---
 
 - **Moved to [audit-closed-findings.md](./audit-closed-findings.md):** CRM-01–CRM-11 (`01-crm-module.md` — PARTIALLY REMEDIATED) — all closed 2026-08-31 (`7967cc2d`, `23b78594`, `841448ca`); the residual it names was found and fixed the same day.
 
 ---
+
+## `LOCATIONS-QUOTA-AXIS-INERT-01` — OPEN (transferred 2026-12-25, manager D10-A)
+
+- **What is owed (D10 option A):** give `locations` a route into PostgreSQL — a sync
+  action for locations in the sync vocabulary, or a location row pushed alongside the
+  existing product/user copy — so the cloud quota detector's locations axis has
+  something to count. Today nothing writes `locations` into PostgreSQL by any route,
+  `SELECT COUNT(*) FROM locations WHERE tenant_id = $1` returns 0 for every tenant
+  forever, and `CONDITION_LOCATIONS_OVER_QUOTA` can never fire, while
+  `SubscriptionTier::max_locations()` stays published (Free/OneTime/Plus 1, Pro 2,
+  Premium 5). Option B (stop advertising `max_locations`) was declined 2026-09-29:
+  the limit is a sold term owed, not an aspiration. Option C (inert-axis pin) already
+  landed; until A lands the axis is inert by construction and the alert cannot fire.
+- **Trigger condition:** when the sync vocabulary is next touched. That is the
+  sequencing the D10 ruling set — A is owed at that point, not before, and the
+  D9 ingest-side follow-on waits on the same trigger. No tenant is stamped on the
+  terminal (D9); the tenant is known at the authenticated sync request.
+- **Origin:** `docs/plans/_done/done-manager-codebase-review-decisions.md` §D10
+  (answered 2026-09-29), transferred here 2026-12-25 by owner ruling closing the
+  manager campaign, because this register is the source of truth for still-open
+  findings and D10-A was tracked nowhere else. Keywords: max_locations locations
+  quota sync vocabulary over-quota alert inert axis.
 
 ## `RECEIVABLE-WRITTEN-AFTER-COMMIT-01` — CLOSED round 241 (2026-12-24)
 - The POS raised a kasbon sale's debt with a SECOND IPC after the sale had committed (`ui/src/features/sales/PaymentModal.tsx:1769-1781`) and swallowed the failure into a warning toast. A revoked `receivables:create`, a busy DB or a closed window therefore left a COMPLETED pay_later sale with no receivable: absent from the Kasbon screen, uncollectable, and still counted against the customer by the checkout credit ceiling (`sales_checkout.rs:399`). The payment row said `pending` — the sale was real, the debt was not.
@@ -4796,7 +4818,7 @@ tablet twin writes those two into the store instead), so the pre-update backup i
 the decorative defect review 14.1 item 4 named — a file no restore path offers and a setting no
 code consults. The code comment on the function asserted otherwise
 (`// wired by the updater lane; the boot consumer is the reader`) and was wrong; corrected in
-`67348e96a`. `docs/plans/_active/manager-codebase-review-checklist.md` (its C8 / S6 bullet)
+`67348e96a`. `docs/plans/_done/done-manager-codebase-review-checklist.md` (its C8 / S6 bullet)
 likewise still says "S6 IS IMPLEMENTED (2026-09-26)" — true of the bridge half, false of the wiring half; left
 untouched here because it is another lane's plan doc.
 

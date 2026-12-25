@@ -1677,7 +1677,7 @@ placeholder shell). Re-derive with
 **Why the in-app path is nonetheless the intended one.** On Android the default backup lands in
 app-private storage an operator cannot reach with a file manager, so a shell is not an available
 tool on that shell; that is the whole reason D5 chose a safe-mode boot consumer over an
-in-process restore (`docs/plans/_active/manager-codebase-review-decisions.md:105-118` <!-- dead-ref: ok: a prose range in a dated record, not a symbol -->).
+in-process restore (`docs/plans/_done/done-manager-codebase-review-decisions.md:105-118` <!-- dead-ref: ok: a prose range in a dated record, not a symbol -->).
 
 **B. The CLI restore** — reachable on both shells today, and it does **not** use the request
 file. See §11.8.
@@ -1739,7 +1739,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
   `RESTORE_BOOT_LOCK_SUFFIX` at `apps/mobile-tauri/src/recovery.rs:41`.
 
 > ⚠️ **The lock is `<db>.restore-boot.lock`, not `<db>.restore.lock`.** The design note in
-> `docs/plans/_active/manager-codebase-review-checklist.md:112` names `<db>.restore.lock`; the constant that
+> `docs/plans/_done/done-manager-codebase-review-checklist.md:112` names `<db>.restore.lock`; the constant that
 > actually ships in both shells is `.restore-boot.lock`. Documenting the design name would send
 > an operator to a file that never exists.
 

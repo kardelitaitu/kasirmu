@@ -4064,56 +4064,6 @@
    "audited": "2026-12-08"
   },
   {
-   "path": "docs/plans/_active/manager-codebase-review-checklist.md",
-   "class": "in-flight",
-   "title": "Remediation Checklist - kasir.mu",
-   "lines": 1182,
-   "headings": [
-    "Remediation Checklist - kasir.mu",
-    "Wave 1 - before the next release (P0)",
-    "Wave 2 - next, each small and testable (P1)",
-    "Wave 3 - hygiene that compounds (P2)",
-    "Owner decisions - code is blocked on these",
-    "Do not do these",
-    "Wave 4 - added during implementation",
-    "Wave 5 - the RLS table audit (added 2026-09-23)",
-    "C17 work list (from the IPC gate-debt inventory; ceilings measured 75 desktop / 95 tablet during remediation)",
-    "Handover - where this stands and what is next",
-    "Gate commands - re-verify everything ticked so far",
-    "Verification log"
-   ],
-   "keywords": "both cargo cashier check core file item kasirmu key passed path pos rather read row src stock stok sync test",
-   "audited": "2026-10-11"
-  },
-  {
-   "path": "docs/plans/_active/manager-codebase-review-decisions.md",
-   "class": "in-flight",
-   "title": "Owner Decisions - D1 to D14",
-   "lines": 520,
-   "headings": [
-    "Owner Decisions - D1 to D14",
-    "D1 - Should the at-rest key scheme change, and is OZMASTERKEY set anywhere?",
-    "D2 - Has any PostgreSQL deployment run the RLS cutover, and what should happen now?",
-    "D3 - Architecture rule versus tier order",
-    "D4 - Is qris-core meant to be publishable?",
-    "D5 - Is in-app restore a product feature, or an ops procedure?",
-    "D6 - Is LAN KDS a product feature or an experiment?",
-    "D7 - How much plugin trust is acceptable?",
-    "D8 - Which deployment shape ships?",
-    "D9 - Is the desktop store database single-tenant by construction, or should every terminal stamp a real tenant?",
-    "D10 - The locations quota axis can never fire. Make it real, or stop advertising it?",
-    "D11 - Should allownegativestock survive? The missing CHECK is not the missing backstop.",
-    "Corrections to the review that these analyses forced",
-    "Open asks - D12 to D14",
-    "D12 - C35: build the terminal-tenant parameterization, or drop it?",
-    "D13 - Inert-but-intended surface: delete it, or keep it?",
-    "D14 - C14(b): split the local-API admin key from the signing secret? And build the surface it needs?",
-    "Verification addendum to the open asks (2026-09-29)"
-   ],
-   "keywords": "already boot cannot cloud exists kasirmu nothing operator option path recommendation row server src sync test toko",
-   "audited": "2026-10-11"
-  },
-  {
    "path": "docs/plans/_active/plan-cli-production-readiness.md",
    "class": "in-flight",
    "title": "Plan — kasirmu-cli production readiness",
@@ -4132,7 +4082,7 @@
     "10. Definition of done (program)",
     "11. Progress ledger"
    ],
-   "keywords": "check commands core error exit file json key list pengguna pin read release run settings src user",
+   "keywords": "check commands core error exit file json key list pengguna pin read run settings src store toko user",
    "token": "plan"
   },
   {
@@ -4804,6 +4754,60 @@
     "9. Out of scope (follow-ups)"
    ],
    "keywords": "api archived category chapters content copy generated guides html links note output run scripts src typedoc",
+   "audited": "2026-10-11",
+   "token": "done"
+  },
+  {
+   "path": "docs/plans/_done/done-manager-codebase-review-checklist.md",
+   "class": "in-flight",
+   "title": "Remediation Checklist - kasir.mu",
+   "lines": 1201,
+   "headings": [
+    "Remediation Checklist - kasir.mu",
+    "Wave 1 - before the next release (P0)",
+    "Wave 2 - next, each small and testable (P1)",
+    "Wave 3 - hygiene that compounds (P2)",
+    "Owner decisions - code is blocked on these",
+    "Do not do these",
+    "Wave 4 - added during implementation",
+    "Wave 5 - the RLS table audit (added 2026-09-23)",
+    "C17 work list (from the IPC gate-debt inventory; ceilings measured 75 desktop / 95 tablet during remediation)",
+    "Handover - where this stands and what is next",
+    "Gate commands - re-verify everything ticked so far",
+    "Verification log",
+    "ARCHIVED — campaign closed by owner ruling, 2026-12-25"
+   ],
+   "keywords": "both cargo cashier check core file item kasirmu key passed path pos rather read row src stock stok sync test",
+   "audited": "2026-10-11",
+   "token": "done"
+  },
+  {
+   "path": "docs/plans/_done/done-manager-codebase-review-decisions.md",
+   "class": "in-flight",
+   "title": "Owner Decisions - D1 to D14",
+   "lines": 543,
+   "headings": [
+    "Owner Decisions - D1 to D14",
+    "D1 - Should the at-rest key scheme change, and is OZMASTERKEY set anywhere?",
+    "D2 - Has any PostgreSQL deployment run the RLS cutover, and what should happen now?",
+    "D3 - Architecture rule versus tier order",
+    "D4 - Is qris-core meant to be publishable?",
+    "D5 - Is in-app restore a product feature, or an ops procedure?",
+    "D6 - Is LAN KDS a product feature or an experiment?",
+    "D7 - How much plugin trust is acceptable?",
+    "D8 - Which deployment shape ships?",
+    "D9 - Is the desktop store database single-tenant by construction, or should every terminal stamp a real tenant?",
+    "D10 - The locations quota axis can never fire. Make it real, or stop advertising it?",
+    "D11 - Should allownegativestock survive? The missing CHECK is not the missing backstop.",
+    "Corrections to the review that these analyses forced",
+    "Open asks - D12 to D14",
+    "D12 - C35: build the terminal-tenant parameterization, or drop it?",
+    "D13 - Inert-but-intended surface: delete it, or keep it?",
+    "D14 - C14(b): split the local-API admin key from the signing secret? And build the surface it needs?",
+    "Verification addendum to the open asks (2026-09-29)",
+    "CLOSED RECORDS — D1–D14 closed by owner ruling, 2026-12-25"
+   ],
+   "keywords": "already boot cannot cloud exists kasirmu nothing operator option path recommendation row server src sync test toko",
    "audited": "2026-10-11",
    "token": "done"
   },
@@ -16125,9 +16129,10 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 17363,
+   "lines": 17385,
    "headings": [
     "Audit Open Findings — Consolidated",
+    "LOCATIONS-QUOTA-AXIS-INERT-01 — OPEN (transferred 2026-12-25, manager D10-A)",
     "RECEIVABLE-WRITTEN-AFTER-COMMIT-01 — CLOSED round 241 (2026-12-24)",
     "REFUND-CEILING-IS-THE-SALE-TOTAL-01 — CLOSED round 240 (2026-12-24)",
     "SUITE-FLAKE-UNDER-LOAD-01 — RESOLVED AS SHARED-TREE CHURN — round 239 (2026-12-24)",
