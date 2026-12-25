@@ -561,6 +561,10 @@ func handleSetPassword(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
+		// Credential rotation revokes every other session for the tenant;
+		// only the session that proved itself here survives.
+		webOtpStore.deleteSessionsForTenantExcept(tenant.Id, hashWebToken(token))
+
 		log.Printf("/web/set-password: password set for tenant %q", tenant.Id)
 		return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
 	}
@@ -790,6 +794,10 @@ func handleResetPassword(app core.App) func(e *core.RequestEvent) error {
 				"error": "could not reset the password, please try again",
 			})
 		}
+
+		// Reset proves inbox ownership, not any existing session: every
+		// prior session dies before the fresh one below is issued.
+		webOtpStore.deleteSessionsForTenant(tenant.Id)
 
 		// ── Issue a session so the user lands signed in ──────────
 		token, expiresAt, err := issueWebSession(tenant.Id)

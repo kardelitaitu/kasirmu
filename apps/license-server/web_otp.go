@@ -203,6 +203,23 @@ func (s *otpStore) deleteSessionsForTenant(tenantID string) int {
 	return dropped
 }
 
+// deleteSessionsForTenantExcept removes every session bound to a tenant
+// except keepTokenHash, returning how many were dropped. Used on password
+// change: the session performing the rotation survives, every other token
+// (including a stolen one) dies with the old credential.
+func (s *otpStore) deleteSessionsForTenantExcept(tenantID, keepTokenHash string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dropped := 0
+	for hash, sess := range s.sessions {
+		if sess.tenantID == tenantID && hash != keepTokenHash {
+			delete(s.sessions, hash)
+			dropped++
+		}
+	}
+	return dropped
+}
+
 // sweep removes expired codes and sessions. Runs on a background
 // goroutine and is exposed for tests.
 func (s *otpStore) sweep() {
