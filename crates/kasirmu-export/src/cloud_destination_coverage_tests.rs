@@ -628,3 +628,167 @@ fn base64_decode_round_trip_and_refusal() {
     assert!(base64_decode("a b c").is_err());
     assert!(base64_decode("====").is_err());
 }
+
+// ── Exporter pre-network refusals ────────────────────────────────────────
+
+/// Poll a future that must complete without a runtime: every path
+/// exercised here refuses (or no-ops) before a socket opens. A future
+/// that pends would need the network, which is exactly the bug these
+/// pins exist to catch.
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake};
+    struct Noop;
+    impl Wake for Noop {
+        fn wake(self: Arc<Self>) {}
+    }
+    let waker = Arc::new(Noop).into();
+    let mut cx = Context::from_waker(&waker);
+    let mut future = Box::pin(future);
+    for _ in 0..1000 {
+        if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+        std::thread::yield_now();
+    }
+    panic!("export future pended: it reached for the network instead of refusing");
+}
+
+fn empty_bundle() -> AnalyticsBundle {
+    let mut bundle = full_bundle();
+    bundle.daily_revenue.clear();
+    bundle.weekly_revenue.clear();
+    bundle.monthly_revenue.clear();
+    bundle.top_products.clear();
+    bundle.hourly_heatmap.clear();
+    bundle.category_breakdown.clear();
+    bundle.low_stock_alerts.clear();
+    bundle.active_stock_alerts.clear();
+    bundle.category_popularity.clear();
+    bundle.category_forecast.clear();
+    bundle
+}
+
+fn validation_field(err: &ExportError) -> &'static str {
+    match err {
+        ExportError::Validation { field, .. } => field,
+        other => panic!("expected a validation refusal, got: {other}"),
+    }
+}
+
+#[test]
+fn a_disabled_config_refuses_to_export() {
+    let mut cfg = bq_config("!!!not-base64!!!");
+    cfg.enabled = false;
+    let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+    assert_eq!(validation_field(&err), "enabled");
+
+    // Disabled wins even over an empty bundle: the operator turned
+    // cloud export off, so silence would hide a misconfiguration.
+    let mut cfg = sf_config("hunter2");
+    cfg.enabled = false;
+    let err = block_on(CloudExporter::export(&empty_bundle(), &cfg)).unwrap_err();
+    assert_eq!(validation_field(&err), "enabled");
+}
+
+#[test]
+fn an_empty_bundle_is_a_no_op_for_both_destinations() {
+    for cfg in [sf_config("hunter2"), bq_config("!!!not-base64!!!")] {
+        let result = block_on(CloudExporter::export(&empty_bundle(), &cfg)).unwrap();
+        assert!(result.success);
+        assert_eq!(result.rows_exported, 0);
+    }
+}
+
+#[test]
+fn blank_bigquery_credential_refuses_before_decoding() {
+    for key in ["", "   "] {
+        let err = block_on(CloudExporter::export(&full_bundle(), &bq_config(key))).unwrap_err();
+        assert_eq!(validation_field(&err), "service_account_key_b64");
+    }
+}
+
+#[test]
+fn blank_snowflake_fields_refuse_before_login() {
+    let cases: [(Box<dyn Fn(&mut SnowflakeConfig)>, &str); 4] = [
+        (Box::new(|c| c.password = String::new()), "password"),
+        (Box::new(|c| c.password = "  ".into()), "password"),
+        (Box::new(|c| c.username = String::new()), "username"),
+        (Box::new(|c| c.warehouse = String::new()), "warehouse"),
+    ];
+    for (mutate, field) in cases {
+        let mut cfg = sf_config("hunter2");
+        let ExportDestination::Snowflake(inner) = &mut cfg.destination else {
+            panic!("expected Snowflake")
+        };
+        mutate(inner);
+        let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+        assert_eq!(validation_field(&err), field);
+    }
+}
+
+#[test]
+fn a_non_https_snowflake_account_url_refuses() {
+    // The login POST carries the password; an http:// (or userinfo, or
+    // query-bearing) account URL from settings must never receive it.
+    for url in [
+        "http://acct.snowflakecomputing.com",
+        "acct.snowflakecomputing.com",
+        "https://user:pass@acct.snowflakecomputing.com",
+        "https://acct.snowflakecomputing.com?x=1",
+        "https://acct.snowflakecomputing.com#frag",
+        "https://",
+        "",
+        "https://acct .snowflakecomputing.com",
+    ] {
+        let mut cfg = sf_config("hunter2");
+        let ExportDestination::Snowflake(inner) = &mut cfg.destination else {
+            panic!("expected Snowflake")
+        };
+        inner.account_url = url.to_string();
+        let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+        assert_eq!(validation_field(&err), "account_url", "url: {url:?}");
+    }
+}
+
+#[test]
+fn hostile_snowflake_identifiers_refuse_before_login() {
+    // Identifiers used to be checked only inside the batch loop, after
+    // the password had already been POSTed to the account URL.
+    let mut cfg = sf_config("hunter2");
+    let ExportDestination::Snowflake(inner) = &mut cfg.destination else {
+        panic!("expected Snowflake")
+    };
+    inner.table = "T; DROP TABLE users".into();
+    let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+    assert_eq!(validation_field(&err), "table");
+}
+
+#[test]
+fn bigquery_key_refusals_happen_before_the_token_request() {
+    // Valid base64 JSON, but no client_email.
+    let cfg = bq_config(&b64_of("{}"));
+    let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+    assert!(err.to_string().contains("client_email"), "got: {err}");
+
+    // client_email present, private_key missing.
+    let cfg = bq_config(&b64_of("{\"client_email\":\"a@b\"}"));
+    let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+    assert!(err.to_string().contains("private_key"), "got: {err}");
+
+    // Both present, private key unparseable: signing refuses locally.
+    let cfg = bq_config(&b64_of(
+        "{\"client_email\":\"a@b\",\"private_key\":\"not a pem\"}",
+    ));
+    let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+    assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+
+    // Hostile dataset refuses as validation, before any token work.
+    let mut cfg = bq_config(&b64_of("{}"));
+    let ExportDestination::BigQuery(inner) = &mut cfg.destination else {
+        panic!("expected BigQuery")
+    };
+    inner.dataset = "ds;DROP".into();
+    let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+    assert_eq!(validation_field(&err), "dataset");
+}

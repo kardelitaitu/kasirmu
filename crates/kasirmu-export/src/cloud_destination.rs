@@ -248,12 +248,33 @@ impl CloudExporter {
         bundle: &crate::AnalyticsBundle,
         config: &CloudExportConfig,
     ) -> Result<CloudExportResult, ExportError> {
+        // Every refusal that can be decided locally happens here, before
+        // a socket opens: a disabled config must not export at all, and
+        // blank credentials or hostile identifiers must not be carried
+        // to a warehouse login endpoint to be discovered there.
+        if !config.enabled {
+            return Err(ExportError::Validation {
+                field: "enabled",
+                message: "cloud export is disabled in the saved configuration".into(),
+            });
+        }
+        validate_destination_config(&config.destination)?;
+
+        let rows = bundle_to_ndjson(bundle);
+        if rows.is_empty() {
+            return Ok(CloudExportResult {
+                success: true,
+                rows_exported: 0,
+                message: "No data to export — bundle is empty.".to_string(),
+            });
+        }
+
         match &config.destination {
             ExportDestination::BigQuery(bq_config) => {
-                Self::export_to_bigquery(bundle, bq_config).await
+                Self::export_to_bigquery(&rows, bq_config).await
             }
             ExportDestination::Snowflake(sf_config) => {
-                Self::export_to_snowflake(bundle, sf_config).await
+                Self::export_to_snowflake(&rows, sf_config).await
             }
         }
     }
@@ -261,13 +282,10 @@ impl CloudExporter {
     /// Send analytics data to Google `BigQuery` via the Storage Write API
     /// (REST endpoint using service-account authentication).
     async fn export_to_bigquery(
-        bundle: &crate::AnalyticsBundle,
+        ndjson: &[serde_json::Value],
         config: &BigQueryConfig,
     ) -> Result<CloudExportResult, ExportError> {
         let key_json = decode_service_account_key(&config.service_account_key_b64)?;
-
-        // Serialise the bundle to NDJSON — one JSON object per row.
-        let ndjson = bundle_to_ndjson(bundle);
         let row_count = ndjson.len();
 
         // Call BigQuery's tabledata.insertAll REST API.
@@ -282,7 +300,7 @@ impl CloudExporter {
             .await
             .map_err(|e| ExportError::Internal(format!("failed to get GCP token: {e}")))?;
 
-        let payload = bigquery_insert_payload(&ndjson);
+        let payload = bigquery_insert_payload(ndjson);
 
         let resp = client
             .post(&url)
@@ -310,19 +328,10 @@ impl CloudExporter {
     /// into the configured table via bulk INSERT statements (batched
     /// for efficiency).
     async fn export_to_snowflake(
-        bundle: &crate::AnalyticsBundle,
+        ndjson: &[serde_json::Value],
         config: &SnowflakeConfig,
     ) -> Result<CloudExportResult, ExportError> {
-        let ndjson = bundle_to_ndjson(bundle);
         let row_count = ndjson.len();
-
-        if row_count == 0 {
-            return Ok(CloudExportResult {
-                success: true,
-                rows_exported: 0,
-                message: "No data to export — bundle is empty.".to_string(),
-            });
-        }
 
         let client = http_client()
             .map_err(|e| ExportError::Internal(format!("failed to build HTTP client: {e}")))?;
@@ -386,6 +395,66 @@ impl CloudExporter {
             ),
         })
     }
+}
+
+/// Refuse a destination config that cannot or must not be used, before
+/// any network traffic carries its credentials anywhere.
+///
+/// Identifier grammar is delegated to the same builders the request
+/// paths use, so the pre-flight and the request can never disagree.
+/// The Snowflake account URL must be a plain `https://` base: the login
+/// POST carries the password, so an `http://` URL, embedded userinfo,
+/// or a query/fragment smuggled in from settings is refused rather
+/// than honoured.
+fn validate_destination_config(destination: &ExportDestination) -> Result<(), ExportError> {
+    match destination {
+        ExportDestination::BigQuery(cfg) => {
+            if cfg.service_account_key_b64.trim().is_empty() {
+                return Err(ExportError::Validation {
+                    field: "service_account_key_b64",
+                    message: "BigQuery service-account key is blank".into(),
+                });
+            }
+            bigquery_insert_url(&cfg.project_id, &cfg.dataset, &cfg.table)?;
+        }
+        ExportDestination::Snowflake(cfg) => {
+            for (field, value) in [
+                ("username", &cfg.username),
+                ("password", &cfg.password),
+                ("warehouse", &cfg.warehouse),
+            ] {
+                if value.trim().is_empty() {
+                    return Err(ExportError::Validation {
+                        field,
+                        message: format!("Snowflake {field} is blank"),
+                    });
+                }
+            }
+            if !is_safe_snowflake_account_url(&cfg.account_url) {
+                return Err(ExportError::Validation {
+                    field: "account_url",
+                    message: format!(
+                        "{:?} is not a plain https:// Snowflake account URL; the login                          request carries the password, so http, userinfo, query and                          fragment forms are refused",
+                        cfg.account_url
+                    ),
+                });
+            }
+            snowflake_insert_statement(&cfg.database, &cfg.schema, &cfg.table, 1)?;
+        }
+    }
+    Ok(())
+}
+
+/// Is `url` a plain `https://host[/path]` base with nothing smuggled in?
+fn is_safe_snowflake_account_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    !host.is_empty()
+        && !rest
+            .chars()
+            .any(|c| c.is_whitespace() || c == '@' || c == '?' || c == '#')
 }
 
 /// Columns the Snowflake exporter writes, in bind order.
