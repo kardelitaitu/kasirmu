@@ -27,11 +27,13 @@ use kasirmu_core::db::{Store, validate_candidate};
 // `data_tests.rs` names `BACKUP_GENERATIONS` through `use super::*`; the
 // production reader of it moved to `data/restore.rs`, so an unconditional
 // import here would be unused in the lib build.
+use kasirmu_core::Settings;
 #[cfg(test)]
 use kasirmu_core::db::BACKUP_GENERATIONS;
 use kasirmu_core::kasirpkg::{KasirpkgPayload, export_kasirpkg, import_kasirpkg};
 use kasirmu_core::permissions;
 use kasirmu_core::settings::{IngestPolicy, IngestPolicyKind};
+use kasirmu_core::subscription::{SubscriptionLifecycleState, TenantSubscription};
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
@@ -279,7 +281,9 @@ pub async fn export_data(
     export_data_direct(ctx, args).await
 }
 
-/// A read-only, local-only export twin that takes NO session (ADR #58 §4a Q-A option 3).
+/// A read-only, local-only export twin that takes NO session (ADR #58 §4a Q-A option 3),
+/// gated on persisted revoked state (BR-S1): without a revoked tenant/device
+/// verdict stored locally it refuses, so it is not a general unauthenticated door.
 ///
 /// **Why this exists, and why it cannot be a later follow-up.** ADR #58 §2.5 refuses new
 /// sessions on a revoked tenant and invalidates live ones. Every export command resolves a
@@ -308,13 +312,49 @@ pub async fn export_data_without_session(
     ctx: &BridgeCtx<'_>,
     args: ExportDataArgs,
 ) -> Result<ExportDataResult, BridgeError> {
+    // BR-S1: the twin exists ONLY for the revoked state ADR #58 creates.
+    // Before this gate the justification was UI-only: any renderer code on
+    // a healthy install could export the full store with no session. The
+    // proof is the same persisted state the auth path refuses sessions on
+    // (auth.rs): the cached device verdict (section 2.4a.2) or a tenant
+    // subscription whose lifecycle is Revoked (section 2.5). No proof, no
+    // export; the session-gated `export_data` remains the healthy path.
+    let proof = revoked_state_proof(ctx).await?;
+    let Some(proof) = proof else {
+        return Err(BridgeError::Invalid(
+            "session-free export is only available on a revoked tenant or device;              sign in and use the session-gated export"
+                .into(),
+        ));
+    };
     tracing::warn!(
         event = "export_ungated_no_session",
         operation = "export_data_without_session",
         skipped_permission = permissions::SETTINGS_EDIT,
-        "ran a data export with no session identity presented: this command takes no token, so the permission was not checked"
+        revoked_proof = proof,
+        "ran a data export with no session identity presented on a revoked install: this command takes no token, so the permission was not checked"
     );
     export_data_direct(ctx, args).await
+}
+
+/// The persisted revoked-state proof for the session-free export twin:
+/// `Some("device")` / `Some("tenant")` when the corresponding ADR #58
+/// verdict is stored locally, `None` on a healthy install. A subscription
+/// row that fails to load proves nothing and reads as not revoked, so the
+/// twin fails closed exactly where sessions would fail open into grace.
+async fn revoked_state_proof(ctx: &BridgeCtx<'_>) -> Result<Option<&'static str>, BridgeError> {
+    let conn = ctx.lock_global().await;
+    let device_revoked = Settings::get(&conn, platform_core::settings::keys::DEVICE_REVOKED)?
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if device_revoked {
+        return Ok(Some("device"));
+    }
+    if let Ok(Some(sub)) = TenantSubscription::load(&conn, "default")
+        && sub.lifecycle_state() == SubscriptionLifecycleState::Revoked
+    {
+        return Ok(Some("tenant"));
+    }
+    Ok(None)
 }
 
 /// The body of `export_data`, without the gate. Private for the same reason as

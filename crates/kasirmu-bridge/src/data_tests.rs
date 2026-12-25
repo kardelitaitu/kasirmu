@@ -326,6 +326,7 @@ async fn ungated_create_backup_emits_exactly_one_event() {
 async fn ungated_export_without_session_emits_exactly_one_event() {
     use crate::testing::TestBridge;
     let bridge = TestBridge::new();
+    seed_revoked_device(&bridge).await;
     let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-loud");
     let out = dir.path().join("orphan.oze");
     let capture = Capture::default();
@@ -379,6 +380,7 @@ async fn gated_export_emits_zero_export_events_after_passing_the_check() {
     use crate::testing::TestBridge;
     let bridge = TestBridge::new();
     let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    seed_revoked_device(&bridge).await;
     let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-gated");
     let out = dir.path().join("gated.oze");
     let capture = Capture::default();
@@ -673,10 +675,53 @@ fn import_data_result_serialize() {
 /// readable package. Once ADR #58 §2.5 refuses sessions on a revoked tenant,
 /// every session-gated export path becomes unreachable — this is the one that
 /// has to keep working, or §2.6's data promise has no mechanism behind it.
+/// Seed the persisted revoked-device verdict the auth path reads
+/// (`device.revoked`, ADR #58 section 2.4a.2). The session-free export twin
+/// exists for a revoked tenant/device; fixtures that drive it must present
+/// that proof, exactly as production must.
+async fn seed_revoked_device(bridge: &crate::testing::TestBridge) {
+    let ctx = bridge.ctx();
+    let conn = ctx.lock_global().await;
+    kasirmu_core::Settings::set(&conn, platform_core::settings::keys::DEVICE_REVOKED, "true")
+        .expect("seed revoked device verdict");
+}
+
+/// BR-S1: the session-free twin must REFUSE when no revoked state is
+/// persisted. Before the gate, any renderer code could export the full
+/// store with no session on a healthy install.
+#[tokio::test]
+async fn export_without_session_refuses_when_not_revoked() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-not-revoked");
+    let out = dir.path().join("should-not-exist.oze");
+    let err = export_data_without_session(
+        &bridge.ctx(),
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["settings".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect_err("a non-revoked install must refuse the session-free export");
+    match err {
+        BridgeError::Invalid(message) => assert!(
+            message.contains("revoked"),
+            "the refusal must name the missing revoked proof: {message}"
+        ),
+        other => panic!("expected an Invalid refusal, got {other:?}"),
+    }
+    assert!(!out.exists(), "a refused export must write no package");
+}
+
 #[tokio::test]
 async fn export_without_session_produces_a_package_and_no_session_is_needed() {
     use crate::testing::TestBridge;
     let bridge = TestBridge::new();
+    seed_revoked_device(&bridge).await;
     // A `ScratchDir` guard: the archive is written and asserted inside this
     // one test body, so Drop removes the directory when the test ends. It used
     // to be `tempfile::tempdir()`, which resolves to `C:\WINDOWS\TEMP` on
@@ -1709,6 +1754,7 @@ fn created_at_in_window_keeps_a_timestamp_it_cannot_read() {
 async fn export_refuses_a_window_when_sales_is_not_exported() {
     use crate::testing::TestBridge;
     let bridge = TestBridge::new();
+    seed_revoked_device(&bridge).await;
     let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-window-refused");
     let err = export_data_without_session(
         &bridge.ctx(),
@@ -1743,6 +1789,7 @@ async fn export_refuses_a_window_when_sales_is_not_exported() {
 async fn export_with_a_valid_window_writes_a_sales_package() {
     use crate::testing::TestBridge;
     let bridge = TestBridge::new();
+    seed_revoked_device(&bridge).await;
     let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-window-ok");
     let out = dir.path().join("windowed.oze");
     let result = export_data_without_session(
@@ -1884,6 +1931,7 @@ fn export_types_refuse_every_token_that_names_no_arm() {
 async fn export_refuses_an_unknown_type_instead_of_writing_a_partial_package() {
     use crate::testing::TestBridge;
     let bridge = TestBridge::new();
+    seed_revoked_device(&bridge).await;
     let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-unknown-type");
     let out = dir.path().join("typo.oze");
     let err = export_data_without_session(
