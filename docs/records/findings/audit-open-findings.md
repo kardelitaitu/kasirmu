@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 11 partial H2, 2 open + 8 partial H3; 15 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=11 h2-closed=506 h2-other=35 h2-unmarked=15 h3-open=2 h3-partial=8 h3-closed=70 h3-other=6 h3-unmarked=38 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 14 open + 11 partial H2, 2 open + 8 partial H3; 15 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=14 h2-partial=11 h2-closed=507 h2-other=35 h2-unmarked=15 h3-open=2 h3-partial=8 h3-closed=70 h3-other=6 h3-unmarked=38 -->
 
 ---
 
@@ -16,8 +16,45 @@
 
 ---
 
-## `LOCATIONS-QUOTA-AXIS-INERT-01` — OPEN (transferred 2026-12-25, manager D10-A)
+## `LOCATIONS-QUOTA-AXIS-INERT-01` — CLOSED (2026-12-25, transferred 2026-12-25, manager D10-A discharged)
 
+- **CLOSED 2026-12-25 — D10 option A discharged; the locations quota axis is
+  live end to end.** Acceptance evidence against the brief below: (1) the
+  `location.` family is admitted by the known-action gate / conflict resolver
+  (`c92d1b60c`) and produced on create/update in the mutation transaction
+  (`e5e5596d7`, no terminal tenant stamp per D9 — the tenant is the
+  authenticated sync request's); delete (`location.deleted`, id-only) and
+  existing-install primary backfill also landed, exceeding the brief.
+  (2) Cloud materialize (`a23569562`) upserts pushed locations into the cloud
+  `locations` copy under the authenticated tenant (namespaced
+  `{tenant_id}:{location_id}` id, payload tenant ignored), idempotent on
+  replay. (3) Pull applier upsert/delete arms on both dispatchers plus
+  envelope effect keys (`location:<id>:create` / `:delete`, update
+  deliberately unkeyed), malformed/unknown-action quarantine pinned
+  (`c92d1b60c`). (4) Red-first over-cap proof: at-cap silent / over-cap
+  fires (`sqlite_location_push_at_cap_silent_over_cap_fires`), live-PG
+  2-over-Free-cap-1 fires with replay no-double-count and cross-tenant
+  `default` counting separately
+  (`pg_integration_location_materialize_quota_axis`); 17 location tests
+  green against live PG in `a23569562`, so `CONDITION_LOCATIONS_OVER_QUOTA`
+  can now fire. (5) The inert pin was inverted, not deleted: interim form
+  `7d374b65e`, final rename to `test_locations_axis_is_live` in `2d4352de6`
+  (queue.rs location arms + tier caps asserted, materialize over-cap tests
+  referenced by name; `cargo test -p kasirmu-cloud test_locations_axis`
+  1 passed). (6) This entry, closing D10-A.
+  Residue, recorded honestly and not claimed: the cloud copy is
+  quota-count fidelity only — namespaced id, `is_primary` forced 0, no
+  legal-entity FK identity, `index_id`, ticket-prefix or snapshot
+  translation, so nothing may read cloud `locations` rows as a faithful
+  replica; `set_primary` / regional-config / ticket-prefix mutations emit
+  no sync row (count-neutral, so the quota axis is unaffected); an
+  existing install's primary backfills only on its next location mutation;
+  the SQLite-to-PG copier still excludes `locations`. Separately, the
+  core-size ceiling stands breached by +165 (40618 vs ceiling 40453,
+  baseline not edited) — a collective call outside this finding's
+  acceptance. Judgement: CLOSED, not PARTIAL — brief acceptance (1)-(6)
+  is fully met (delete/backfill exceeded it) and the residue is a recorded
+  scope boundary, matching this register's closed-with-residue precedent.
 - **What is owed (D10 option A):** give `locations` a route into PostgreSQL — a sync
   action for locations in the sync vocabulary, or a location row pushed alongside the
   existing product/user copy — so the cloud quota detector's locations axis has
@@ -49,7 +86,7 @@
   writer `crates/kasirmu-core/src/db/locations.rs` (SQLite only), cloud ingest
   `apps/cloud-server/src/sync_store/pg.rs` + `materialize.rs` (coordinate —
   lane active), PG `locations` table exists with no writer, inert pin
-  `test_locations_axis_is_structurally_inert` in quota_detector tests.
+  `test_locations_axis_is_live` in quota_detector tests (the inert pin, renamed at closure).
   Acceptance: (1) location action admitted by gate/conflict/enqueue, produced
   on create/update, no terminal tenant stamp (D9); (2) cloud materialize
   upserts PG `locations` under authenticated tenant, idempotent on replay;

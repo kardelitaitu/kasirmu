@@ -16387,10 +16387,10 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 17408,
+   "lines": 17445,
    "headings": [
     "Audit Open Findings — Consolidated",
-    "LOCATIONS-QUOTA-AXIS-INERT-01 — OPEN (transferred 2026-12-25, manager D10-A)",
+    "LOCATIONS-QUOTA-AXIS-INERT-01 — CLOSED (2026-12-25, transferred 2026-12-25, manager D10-A discharged)",
     "RECEIVABLE-WRITTEN-AFTER-COMMIT-01 — CLOSED round 241 (2026-12-24)",
     "REFUND-CEILING-IS-THE-SALE-TOTAL-01 — CLOSED round 240 (2026-12-24)",
     "SUITE-FLAKE-UNDER-LOAD-01 — RESOLVED AS SHARED-TREE CHURN — round 239 (2026-12-24)",
