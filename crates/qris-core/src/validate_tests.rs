@@ -150,3 +150,55 @@ fn overlong_postal_code_fails_validation() {
     p.postal_code = Some("1234567890".to_string());
     assert!(validate(&p).is_ok(), "10-char boundary is legitimate");
 }
+
+#[test]
+fn validate_all_collects_every_missing_and_empty_field() {
+    let mut p = valid();
+    p.merchant_accounts.clear();
+    p.merchant_name.clear();
+    p.merchant_city.clear();
+    p.merchant_category_code.clear();
+    p.currency.clear();
+    p.country_code.clear();
+    p.initiation = crate::InitiationMethod::Dynamic;
+    p.amount = None;
+    let errors = validate_all(&p);
+    // NoMerchantAccount + 5 missing mandatory + missing dynamic amount.
+    assert_eq!(errors.len(), 7, "{errors:?}");
+    assert!(matches!(errors[0], QrisError::NoMerchantAccount));
+}
+
+#[test]
+fn empty_optional_fields_fail_validation() {
+    let mut p = valid();
+    p.merchant_accounts[0].nmid.clear();
+    assert!(matches!(validate(&p), Err(QrisError::MissingNmid)));
+
+    let mut p = valid();
+    p.merchant_accounts[0].guid.clear();
+    p.merchant_accounts[0].merchant_pan = Some(String::new());
+    p.merchant_accounts[0].criteria = Some(String::new());
+    assert_eq!(validate_all(&p).len(), 3);
+
+    let mut p = valid();
+    let mut ad = crate::AdditionalData::default();
+    ad.bill_number = Some(String::new());
+    ad.terminal_label = Some(String::new());
+    p.additional_data = Some(ad);
+    assert_eq!(validate_all(&p).len(), 2);
+}
+
+#[test]
+fn tip_variants_validate_wire_format() {
+    let mut p = valid();
+    p.tip = Some(crate::payload::Tip::Prompted);
+    assert!(validate(&p).is_ok());
+    p.tip = Some(crate::payload::Tip::Fixed {
+        amount: "1000".into(),
+    });
+    assert!(validate(&p).is_ok());
+    p.tip = Some(crate::payload::Tip::Fixed {
+        amount: "-5".into(),
+    });
+    assert!(matches!(validate(&p), Err(QrisError::InvalidAmount(_))));
+}

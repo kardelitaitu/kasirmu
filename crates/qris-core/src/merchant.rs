@@ -251,3 +251,7 @@ impl AdditionalData {
             && self.extra.is_empty()
     }
 }
+
+#[cfg(test)]
+#[path = "merchant_tests.rs"]
+mod tests;
