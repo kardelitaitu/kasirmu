@@ -39,12 +39,17 @@ impl Settings {
     /// `(now, sync_terminal_id)` as its winning origin stamp, so a
     /// remote write older than this edit cannot overwrite it on
     /// arrival. An unpaired terminal stamps an empty terminal id,
-    /// which sorts before any paired id at the same instant.
+    /// which sorts before any paired id at the same instant. The
+    /// stored id is trimmed to the identity `get_sync_terminal_id`
+    /// reads: a whitespace-only row stamps as unpaired and a padded
+    /// id stamps the id it names, never a pseudo-terminal no reader
+    /// recognises.
     pub fn set(conn: &Connection, key: &str, value: &str) -> Result<(), PlatformError> {
         match conn.execute(
             "INSERT INTO settings (key, value, origin_created_at, origin_terminal_id)
              VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-                     COALESCE((SELECT value FROM settings WHERE key = 'sync_terminal_id'), ''))
+                     TRIM(COALESCE((SELECT value FROM settings WHERE key = 'sync_terminal_id'), ''),
+                          char(9, 10, 11, 12, 13, 32)))
              ON CONFLICT(key) DO UPDATE SET value = excluded.value,
                                             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
                                             origin_created_at = excluded.origin_created_at,
@@ -56,7 +61,10 @@ impl Settings {
             // build the pre-G3.3 table shape) has no stamp columns;
             // degrade to the unstamped write there. A migrated
             // database never takes this arm.
-            Err(e) if e.to_string().contains("no column") => {
+            Err(e)
+                if (e.to_string().contains("no column")
+                    || e.to_string().contains("no such column")) =>
+            {
                 conn.execute(
                     "INSERT INTO settings (key, value) VALUES (?1, ?2)
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value,
@@ -80,7 +88,12 @@ impl Settings {
             .prepare("SELECT origin_created_at, origin_terminal_id FROM settings WHERE key = ?1")
         {
             Ok(stmt) => stmt,
-            Err(e) if e.to_string().contains("no column") => return Ok(None),
+            Err(e)
+                if (e.to_string().contains("no column")
+                    || e.to_string().contains("no such column")) =>
+            {
+                return Ok(None);
+            }
             Err(e) => return Err(e.into()),
         };
         let mut rows = stmt.query_map(params![key], |row| {
@@ -147,7 +160,10 @@ impl Settings {
             Ok(changed) => Ok(changed > 0),
             // Unmigrated fixture database: no stamp columns, degrade
             // to the unstamped policy write (see `set`).
-            Err(e) if e.to_string().contains("no column") => {
+            Err(e)
+                if (e.to_string().contains("no column")
+                    || e.to_string().contains("no such column")) =>
+            {
                 Self::set_with_policy(conn, key, value, policy)
             }
             Err(e) => Err(e.into()),

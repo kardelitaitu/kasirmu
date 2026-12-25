@@ -1162,3 +1162,681 @@ fn set_batch_tracked_refuses_garbage_typed_row_before_any_write() {
     );
     assert_eq!(Settings::get(&conn, keys::CREDIT_MAX_LIMIT).unwrap(), None);
 }
+
+// ── Origin-stamp LWW convergence (G3.3) ─────────────────────────────
+//
+// `fresh()` builds the pre-G3.3 table shape (no stamp columns), which
+// only exercises the degrade-to-unstamped fallback. The stamped
+// fixture below is the migrated shape (migration
+// 20261225_settings_origin_stamp): the same table plus the two
+// nullable `origin_*` columns. Every convergence case seeds the
+// stored stamp directly, so the comparison under test is the SQL
+// row-value ordering itself, never wall-clock timing.
+
+/// The migrated settings shape: `fresh()` plus the origin-stamp columns.
+fn fresh_stamped() -> rusqlite::Connection {
+    let conn = fresh();
+    conn.execute_batch(
+        "ALTER TABLE settings ADD COLUMN origin_created_at TEXT;
+         ALTER TABLE settings ADD COLUMN origin_terminal_id TEXT;",
+    )
+    .unwrap();
+    conn
+}
+
+/// Seed one row with an explicit stored stamp. `None` halves seed SQL
+/// NULL, which is how a pre-stamp (or partially stamped) row looks.
+fn seed_stamped(
+    conn: &rusqlite::Connection,
+    key: &str,
+    value: &str,
+    created_at: Option<&str>,
+    terminal_id: Option<&str>,
+) {
+    conn.execute(
+        "INSERT INTO settings (key, value, origin_created_at, origin_terminal_id)
+         VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![key, value, created_at, terminal_id],
+    )
+    .unwrap();
+}
+
+const T_OLD: &str = "2026-12-25T10:00:00.000Z";
+const T_MID: &str = "2026-12-25T11:00:00.000Z";
+const T_NEW: &str = "2026-12-25T12:00:00.000Z";
+
+/// A local `set` stamps itself: `(now, sync_terminal_id)` when paired,
+/// `(now, "")` when not — the empty id sorts before any paired id at
+/// the same instant, so an unpaired edit never beats a paired one on
+/// the tie-break. A re-set re-stamps, so the row always carries the
+/// stamp of the write that produced its value.
+#[test]
+fn origin_lww_set_stamps_paired_and_unpaired_terminals() {
+    let conn = fresh_stamped();
+    Settings::set(&conn, keys::STORE_NAME, "Unpaired").unwrap();
+    let (created_at, terminal_id) = Settings::origin_stamp(&conn, keys::STORE_NAME)
+        .unwrap()
+        .expect("a local set on the migrated shape must stamp the row");
+    assert_eq!(terminal_id, "", "unpaired stamps the empty terminal id");
+    assert_eq!(created_at.len(), 24, "millisecond UTC shape: {created_at}");
+    assert!(created_at.ends_with('Z') && created_at.contains('T'));
+
+    seed_stamped(&conn, keys::SYNC_TERMINAL_ID, "term-a", None, None);
+    // Backdate the stored stamp so the re-set's fresh stamp is
+    // provably newer than what it replaced, not just re-read.
+    conn.execute(
+        "UPDATE settings SET origin_created_at = '2020-01-01T00:00:00.000Z' WHERE key = ?1",
+        rusqlite::params![keys::STORE_NAME],
+    )
+    .unwrap();
+    Settings::set(&conn, keys::STORE_NAME, "Paired").unwrap();
+    let (created_at, terminal_id) = Settings::origin_stamp(&conn, keys::STORE_NAME)
+        .unwrap()
+        .unwrap();
+    assert_eq!(terminal_id, "term-a", "paired stamps the terminal id");
+    assert!(
+        created_at.as_str() > "2020-01-01T00:00:00.000Z",
+        "a re-set re-stamps with now, got {created_at}"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::STORE_NAME).unwrap().as_deref(),
+        Some("Paired")
+    );
+}
+
+/// The stamp must carry the terminal identity the rest of the system
+/// reads: `get_sync_terminal_id` trims, so a whitespace-only stored id
+/// is unpaired and a padded id means the id it names. Stamping the
+/// raw stored value would mint an origin no peer (and no local
+/// reader) recognises as this terminal — the whitespace row would
+/// sort as a distinct pseudo-terminal instead of the empty unpaired
+/// id, and a padded id would lose every equal-instant tie against
+/// its own trimmed spelling arriving from a peer.
+#[test]
+fn origin_lww_set_stamps_the_trimmed_terminal_id_the_getter_reads() {
+    let conn = fresh_stamped();
+    seed_stamped(&conn, keys::SYNC_TERMINAL_ID, "   ", None, None);
+    assert_eq!(Settings::get_sync_terminal_id(&conn).unwrap(), None);
+    Settings::set(&conn, keys::STORE_NAME, "Blank").unwrap();
+    assert_eq!(
+        Settings::origin_stamp(&conn, keys::STORE_NAME)
+            .unwrap()
+            .unwrap()
+            .1,
+        "",
+        "whitespace-only terminal id stamps as unpaired, like the getter reads it"
+    );
+
+    conn.execute(
+        "UPDATE settings SET value = '  term-42\t' WHERE key = ?1",
+        rusqlite::params![keys::SYNC_TERMINAL_ID],
+    )
+    .unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("term-42")
+    );
+    Settings::set(&conn, keys::STORE_NAME, "Padded").unwrap();
+    assert_eq!(
+        Settings::origin_stamp(&conn, keys::STORE_NAME)
+            .unwrap()
+            .unwrap()
+            .1,
+        "term-42",
+        "a padded terminal id stamps the id it names, trimmed"
+    );
+}
+
+/// `origin_stamp` answers only for a complete stamp: absent key,
+/// pre-stamp row, and either half NULL are all `None`, while an
+/// empty-string terminal (the unpaired stamp) is a real stamp and
+/// must not collapse into `None`.
+#[test]
+fn origin_lww_origin_stamp_cases() {
+    let conn = fresh_stamped();
+    assert_eq!(Settings::origin_stamp(&conn, "absent.key").unwrap(), None);
+
+    seed_stamped(&conn, "unstamped", "v", None, None);
+    assert_eq!(Settings::origin_stamp(&conn, "unstamped").unwrap(), None);
+
+    seed_stamped(&conn, "created.only", "v", Some(T_MID), None);
+    assert_eq!(
+        Settings::origin_stamp(&conn, "created.only").unwrap(),
+        None,
+        "a stamp missing its terminal half is no stamp"
+    );
+
+    seed_stamped(&conn, "terminal.only", "v", None, Some("term-a"));
+    assert_eq!(
+        Settings::origin_stamp(&conn, "terminal.only").unwrap(),
+        None,
+        "a stamp missing its instant half is no stamp"
+    );
+
+    seed_stamped(&conn, "unpaired", "v", Some(T_MID), Some(""));
+    assert_eq!(
+        Settings::origin_stamp(&conn, "unpaired").unwrap(),
+        Some((T_MID.to_string(), String::new())),
+        "the empty unpaired terminal is a stamp, distinct from NULL"
+    );
+
+    seed_stamped(&conn, "paired", "v", Some(T_MID), Some("term-a"));
+    assert_eq!(
+        Settings::origin_stamp(&conn, "paired").unwrap(),
+        Some((T_MID.to_string(), "term-a".to_string()))
+    );
+}
+
+/// The convergence rule itself: an older stamp loses even from a
+/// terminal that would win the tie-break (the instant dominates),
+/// value and stored stamp stay byte-identical, and a newer stamp
+/// wins even from a terminal that would lose the tie-break. The
+/// first write to an absent key lands whatever its stamp — there is
+/// nothing to converge against yet.
+#[test]
+fn origin_lww_older_stamp_loses_and_newer_stamp_wins() {
+    let conn = fresh_stamped();
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        keys::STORE_NAME,
+        "First",
+        IngestPolicy::RemoteSync,
+        T_OLD,
+        "term-a",
+    )
+    .unwrap();
+    assert!(landed, "an absent row accepts the first stamped write");
+    assert_eq!(
+        Settings::origin_stamp(&conn, keys::STORE_NAME).unwrap(),
+        Some((T_OLD.to_string(), "term-a".to_string()))
+    );
+
+    seed_stamped(&conn, "race.key", "Winner", Some(T_MID), Some("term-b"));
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "race.key",
+        "Stale",
+        IngestPolicy::RemoteSync,
+        T_OLD,
+        "term-z",
+    )
+    .unwrap();
+    assert!(!landed, "an older instant loses, tie-break terminal or not");
+    assert_eq!(
+        Settings::get(&conn, "race.key").unwrap().as_deref(),
+        Some("Winner"),
+        "a losing write changes no value"
+    );
+    assert_eq!(
+        Settings::origin_stamp(&conn, "race.key").unwrap(),
+        Some((T_MID.to_string(), "term-b".to_string())),
+        "a losing write changes no stamp"
+    );
+
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "race.key",
+        "Newer",
+        IngestPolicy::RemoteSync,
+        T_NEW,
+        "term-a",
+    )
+    .unwrap();
+    assert!(landed, "a newer instant wins, tie-break terminal or not");
+    assert_eq!(
+        Settings::get(&conn, "race.key").unwrap().as_deref(),
+        Some("Newer")
+    );
+    assert_eq!(
+        Settings::origin_stamp(&conn, "race.key").unwrap(),
+        Some((T_NEW.to_string(), "term-a".to_string())),
+        "the winning stamp replaces the stored one"
+    );
+}
+
+/// Equal instants from DIFFERENT terminals resolve by terminal id
+/// alone, in both directions — this is the deterministic tie-break
+/// two tills editing in the same millisecond converge on.
+#[test]
+fn origin_lww_equal_instant_resolves_by_terminal_id() {
+    let conn = fresh_stamped();
+    seed_stamped(&conn, "race.key", "From B", Some(T_MID), Some("term-b"));
+
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "race.key",
+        "From A",
+        IngestPolicy::RemoteSync,
+        T_MID,
+        "term-a",
+    )
+    .unwrap();
+    assert!(!landed, "same instant, lower terminal id loses");
+    assert_eq!(
+        Settings::get(&conn, "race.key").unwrap().as_deref(),
+        Some("From B")
+    );
+
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "race.key",
+        "From C",
+        IngestPolicy::RemoteSync,
+        T_MID,
+        "term-c",
+    )
+    .unwrap();
+    assert!(landed, "same instant, higher terminal id wins");
+    assert_eq!(
+        Settings::get(&conn, "race.key").unwrap().as_deref(),
+        Some("From C")
+    );
+    assert_eq!(
+        Settings::origin_stamp(&conn, "race.key").unwrap(),
+        Some((T_MID.to_string(), "term-c".to_string()))
+    );
+
+    // And the previous winner now loses the same tie it just won.
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "race.key",
+        "From B again",
+        IngestPolicy::RemoteSync,
+        T_MID,
+        "term-b",
+    )
+    .unwrap();
+    assert!(!landed, "the tie-break is a total order, not first-arrival");
+    assert_eq!(
+        Settings::get(&conn, "race.key").unwrap().as_deref(),
+        Some("From C")
+    );
+}
+
+/// An EQUAL stamp from the SAME terminal lands: two successive
+/// writes from one till inside one millisecond share a stamp and
+/// refusing the second would lose it, while a redelivery of the
+/// same write re-landing the same value is harmless. Both halves
+/// are pinned — the second write must land, and landing it again
+/// must leave value and stamp exactly as they were.
+#[test]
+fn origin_lww_equal_stamp_same_terminal_relands_idempotently() {
+    let conn = fresh_stamped();
+    seed_stamped(&conn, "race.key", "First", Some(T_MID), Some("term-a"));
+
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "race.key",
+        "Second same millisecond",
+        IngestPolicy::RemoteSync,
+        T_MID,
+        "term-a",
+    )
+    .unwrap();
+    assert!(
+        landed,
+        "the same terminal's equal stamp must not be refused"
+    );
+    assert_eq!(
+        Settings::get(&conn, "race.key").unwrap().as_deref(),
+        Some("Second same millisecond")
+    );
+
+    for _ in 0..2 {
+        let landed = Settings::set_with_policy_and_stamp(
+            &conn,
+            "race.key",
+            "Second same millisecond",
+            IngestPolicy::RemoteSync,
+            T_MID,
+            "term-a",
+        )
+        .unwrap();
+        assert!(landed, "a redelivery re-lands harmlessly");
+        assert_eq!(
+            Settings::get(&conn, "race.key").unwrap().as_deref(),
+            Some("Second same millisecond")
+        );
+        assert_eq!(
+            Settings::origin_stamp(&conn, "race.key").unwrap(),
+            Some((T_MID.to_string(), "term-a".to_string())),
+            "redelivery leaves the stamp exactly as it was"
+        );
+    }
+}
+
+/// A row with no stored instant (pre-stamp row) accepts any stamp,
+/// however old — there is no winner to defend. A row with an
+/// instant but a NULL terminal compares as the empty unpaired id:
+/// an older stamp still loses, the equal empty stamp re-lands, and
+/// any paired id wins the equal instant.
+#[test]
+fn origin_lww_null_origin_accepts_and_partial_null_compares_as_empty() {
+    let conn = fresh_stamped();
+    seed_stamped(&conn, "pre.stamp", "Legacy", None, None);
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "pre.stamp",
+        "Stamped",
+        IngestPolicy::RemoteSync,
+        T_OLD,
+        "term-a",
+    )
+    .unwrap();
+    assert!(landed, "an unstamped row accepts even an old stamp");
+    assert_eq!(
+        Settings::origin_stamp(&conn, "pre.stamp").unwrap(),
+        Some((T_OLD.to_string(), "term-a".to_string()))
+    );
+
+    seed_stamped(&conn, "terminal.only", "Legacy", None, Some("term-z"));
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "terminal.only",
+        "Stamped",
+        IngestPolicy::RemoteSync,
+        T_OLD,
+        "term-a",
+    )
+    .unwrap();
+    assert!(
+        landed,
+        "no stored instant means no winner, whatever terminal is stored"
+    );
+
+    seed_stamped(&conn, "created.only", "Winner", Some(T_MID), None);
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "created.only",
+        "Stale",
+        IngestPolicy::RemoteSync,
+        T_OLD,
+        "term-z",
+    )
+    .unwrap();
+    assert!(
+        !landed,
+        "a stored instant still defends against older writes"
+    );
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "created.only",
+        "Unpaired reland",
+        IngestPolicy::RemoteSync,
+        T_MID,
+        "",
+    )
+    .unwrap();
+    assert!(
+        landed,
+        "NULL terminal compares as the empty id, so the equal empty stamp re-lands"
+    );
+    assert_eq!(
+        Settings::origin_stamp(&conn, "created.only").unwrap(),
+        Some((T_MID.to_string(), String::new())),
+        "the re-land completes the stamp with the empty terminal"
+    );
+}
+
+/// Policy refusal precedes the stamp comparison: a refused key
+/// writes nothing however new its stamp, creates no row, and leaves
+/// an existing row's value AND stamp untouched. The same write
+/// under `TrustedLocal` lands, proving the policy — not the stamp
+/// machinery — did the refusing.
+#[test]
+fn origin_lww_policy_refused_stamp_write_writes_nothing() {
+    let conn = fresh_stamped();
+    seed_stamped(
+        &conn,
+        keys::MACHINE_ID,
+        "own-machine-fingerprint",
+        Some(T_OLD),
+        Some("term-a"),
+    );
+
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        keys::MACHINE_ID,
+        "from-foreign-source",
+        IngestPolicy::RemoteSync,
+        T_NEW,
+        "term-z",
+    )
+    .unwrap();
+    assert!(!landed, "a newer stamp does not buy past the policy");
+    assert_eq!(
+        Settings::get(&conn, keys::MACHINE_ID).unwrap().as_deref(),
+        Some("own-machine-fingerprint")
+    );
+    assert_eq!(
+        Settings::origin_stamp(&conn, keys::MACHINE_ID).unwrap(),
+        Some((T_OLD.to_string(), "term-a".to_string())),
+        "a refused write must not advance the stored stamp either"
+    );
+
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        "local_api.enabled",
+        "true",
+        IngestPolicy::PortablePackage,
+        T_NEW,
+        "term-z",
+    )
+    .unwrap();
+    assert!(!landed, "manager-owned keys refuse under the package lane");
+    assert_eq!(
+        Settings::get(&conn, "local_api.enabled").unwrap(),
+        None,
+        "a refused write creates no row"
+    );
+
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        keys::MACHINE_ID,
+        "minted-locally",
+        IngestPolicy::TrustedLocal,
+        T_NEW,
+        "term-z",
+    )
+    .unwrap();
+    assert!(
+        landed,
+        "TrustedLocal admits what the untrusted lanes refuse"
+    );
+    assert_eq!(
+        Settings::origin_stamp(&conn, keys::MACHINE_ID).unwrap(),
+        Some((T_NEW.to_string(), "term-z".to_string()))
+    );
+}
+
+/// The unmigrated fixture shape (no stamp columns) degrades to the
+/// unstamped write instead of erroring: `set` lands, `origin_stamp`
+/// answers `None`, and the stamped door falls back to the plain
+/// policy write — which means the stamp is IGNORED there, so even
+/// an ancient stamp overwrites. That last half is the documented
+/// fallback, pinned so it cannot silently become a refusal (a
+/// migrated database never takes this arm). Policy refusal still
+/// refuses on the fallback path.
+#[test]
+fn origin_lww_no_column_fixture_falls_back_to_unstamped_write() {
+    let conn = fresh();
+    Settings::set(&conn, keys::STORE_NAME, "Legacy").unwrap();
+    assert_eq!(
+        Settings::get(&conn, keys::STORE_NAME).unwrap().as_deref(),
+        Some("Legacy")
+    );
+    assert_eq!(
+        Settings::origin_stamp(&conn, keys::STORE_NAME).unwrap(),
+        None,
+        "no stamp columns, no stamp to report — not an error"
+    );
+
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        keys::STORE_NAME,
+        "Fallback overwrite",
+        IngestPolicy::RemoteSync,
+        T_OLD,
+        "term-a",
+    )
+    .unwrap();
+    assert!(landed, "the fallback is the unstamped policy write");
+    assert_eq!(
+        Settings::get(&conn, keys::STORE_NAME).unwrap().as_deref(),
+        Some("Fallback overwrite"),
+        "with no columns the stamp cannot be compared and does not gate"
+    );
+
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        keys::MACHINE_ID,
+        "from-foreign-source",
+        IngestPolicy::RemoteSync,
+        T_NEW,
+        "term-z",
+    )
+    .unwrap();
+    assert!(!landed, "policy refusal survives the fallback");
+    assert_eq!(Settings::get(&conn, keys::MACHINE_ID).unwrap(), None);
+}
+
+/// The manager-owned refusal as a question: `None` for ordinary
+/// keys (including near-miss spellings with no dot family), the one
+/// fixed sentence for manager keys — generic `dedicated` owner when
+/// the lane cannot name one, the named owner when it can. The
+/// predicate folds, so variant spellings refuse too, and the
+/// sentence names the key AS HANDED IN, never a value (it takes
+/// none). The audit-sweep marker rides the same predicate and
+/// refuses with the same sentence.
+#[test]
+fn manager_owned_key_refusal_names_the_owner_and_folds_variants() {
+    for key in [
+        keys::STORE_NAME,
+        keys::SMTP_CONFIG,
+        "local_api",
+        "local_apix.enabled",
+        "lan_server",
+    ] {
+        assert_eq!(
+            Settings::manager_owned_key_refusal(key, None),
+            None,
+            "{key} is not manager-owned and must not be refused"
+        );
+        assert_eq!(
+            Settings::manager_owned_key_refusal(key, Some("Local API")),
+            None,
+            "naming an owner must not widen the refusal to {key}"
+        );
+    }
+
+    assert_eq!(
+        Settings::manager_owned_key_refusal("local_api.enabled", None).as_deref(),
+        Some("local_api.enabled is managed by the dedicated controls — use those"),
+        "the unnamed lane gets the generic owner spelling"
+    );
+    assert_eq!(
+        Settings::manager_owned_key_refusal("local_api.enabled", Some("Local API")).as_deref(),
+        Some("local_api.enabled is managed by the Local API controls — use those"),
+        "the named lane gets its owner label in the same sentence"
+    );
+
+    for key in ["LAN_SERVER.BIND", "  Local_api.enabled\t"] {
+        let msg = Settings::manager_owned_key_refusal(key, None)
+            .unwrap_or_else(|| panic!("{key:?} is a folded manager key and must refuse"));
+        assert!(
+            msg.starts_with(key),
+            "the refusal names the key as handed in, got: {msg}"
+        );
+    }
+
+    assert_eq!(
+        Settings::manager_owned_key_refusal(keys::AUDIT_SWEEP_MARKER_KEY, None).as_deref(),
+        Some("audit.retention_sweep_active is managed by the dedicated controls — use those"),
+        "the sweep marker refuses through the same one sentence"
+    );
+}
+
+/// The typed-value gate's deliberate asymmetries, pinned as a set:
+/// currency and credit-limit values canonicalise the spelling
+/// variants a legitimate producer can emit (padding, case, sign,
+/// leading zeros), while `tax.rounding_mode` is exact — a padded or
+/// upper-case mode refuses rather than canonicalising, because no
+/// producer emits one. A padded KEY refuses but a padded TERMINAL
+/// passes (only an empty-after-trim terminal refuses): the key is
+/// the row identity a reader must match byte-for-byte, the terminal
+/// is an origin label the shells substitute. Unknown keys pass
+/// verbatim, hazard keys included — this gate is not the credential
+/// or manager refusal, and callers ask those first.
+#[test]
+fn validated_value_canonicalises_currency_and_credit_but_tax_is_exact() {
+    for key in [
+        keys::DEFAULT_CURRENCY,
+        "store.default_currency",
+        keys::RATE_SYNC_BASE_CURRENCY,
+    ] {
+        assert_eq!(
+            Settings::validated_value(key, " usd ", "term-a").unwrap(),
+            "USD",
+            "{key} canonicalises padding and case"
+        );
+        assert!(
+            Settings::validated_value(key, "us d", "term-a").is_err(),
+            "{key} still refuses a non-code"
+        );
+    }
+    assert_eq!(
+        Settings::validated_value(keys::CREDIT_MAX_LIMIT, " +007500 ", "term-a").unwrap(),
+        "7500",
+        "credit limit canonicalises padding, sign and leading zeros"
+    );
+    assert_eq!(
+        Settings::validated_value(keys::CREDIT_MAX_LIMIT, "0", "term-a").unwrap(),
+        "0",
+        "zero is a legitimate ceiling value, not a refusal"
+    );
+
+    for mode in ["half_up", "truncate"] {
+        assert_eq!(
+            Settings::validated_value(keys::TAX_ROUNDING_MODE, mode, "term-a").unwrap(),
+            mode
+        );
+    }
+    for mode in [" half_up", "half_up ", "HALF_UP", "Truncate"] {
+        assert!(
+            Settings::validated_value(keys::TAX_ROUNDING_MODE, mode, "term-a").is_err(),
+            "tax.rounding_mode is exact: {mode:?} refuses, never canonicalises"
+        );
+    }
+
+    assert!(
+        Settings::validated_value(" store.name", "Warung", "term-a").is_err(),
+        "a padded key writes a row no reader reads"
+    );
+    assert_eq!(
+        Settings::validated_value(keys::STORE_NAME, "Warung", " term-a ").unwrap(),
+        "Warung",
+        "a padded terminal passes: only empty-after-trim refuses"
+    );
+    let err = Settings::validated_value(keys::STORE_NAME, "Warung", "  ")
+        .expect_err("a whitespace-only terminal is no origin");
+    assert!(
+        err.to_string().contains("terminal_id"),
+        "the refusal names the terminal field, got: {err}"
+    );
+
+    assert_eq!(
+        Settings::validated_value("future.note", "  keep verbatim  ", "term-a").unwrap(),
+        "  keep verbatim  ",
+        "unknown keys pass byte-identical, padding included"
+    );
+    assert_eq!(
+        Settings::validated_value(keys::STRIPE_API_KEY, "sk_live_x", "term-a").unwrap(),
+        "sk_live_x",
+        "the typed gate alone does not refuse credentials — the funnel asks that first"
+    );
+    assert_eq!(
+        Settings::validated_value("local_api.enabled", "true", "term-a").unwrap(),
+        "true",
+        "nor manager keys — ordering of the refusals is the caller's contract"
+    );
+}
