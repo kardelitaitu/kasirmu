@@ -145,6 +145,36 @@ fn unknown_subcommand_is_a_usage_error() {
 }
 
 #[test]
+fn usage_errors_are_json_when_json_was_requested() {
+    let out = run_in(
+        Path::new("."),
+        &["--format", "json", "definitely-not-a-command"],
+    );
+    assert_eq!(code(&out), 2, "stderr: {}", stderr(&out));
+    assert!(
+        out.stdout.is_empty(),
+        "a usage error is not a data document"
+    );
+    let error: serde_json::Value =
+        serde_json::from_slice(&out.stderr).expect("one JSON error document");
+    assert_eq!(error["error"]["kind"], "usage", "{error}");
+    assert_eq!(error["error"]["code"], 2, "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("unrecognized subcommand")),
+        "{error}"
+    );
+
+    let help = run_in(Path::new("."), &["--format", "json", "--help"]);
+    assert_eq!(code(&help), 0);
+    assert!(
+        stdout(&help).contains("Usage"),
+        "help stays clap's human rendering on stdout"
+    );
+}
+
+#[test]
 fn migrate_is_idempotent_and_says_which_run_it_was() {
     let store = Store::new();
 

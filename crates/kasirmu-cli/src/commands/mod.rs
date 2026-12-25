@@ -604,7 +604,35 @@ pub(crate) fn page_bounds(
 
 /// Parse CLI arguments and dispatch to the matching subcommand.
 pub fn run() -> std::result::Result<(), CliError> {
-    let cli = Cli::parse();
+    // Parse with `try_parse_from` rather than `parse`: clap's own error path
+    // prints human text and exits, which would leave `--format json` consumers
+    // without the single JSON error document every other failure emits. Help
+    // and version keep clap's rendering on stdout and exit 0.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let wants_json = argv.iter().enumerate().any(|(index, arg)| {
+        arg == "--format=json"
+            || (arg == "--format" && argv.get(index + 1).is_some_and(|v| v == "json"))
+    });
+    let cli = match Cli::try_parse_from(&argv) {
+        Ok(cli) => cli,
+        Err(error) => {
+            use clap::error::ErrorKind;
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) {
+                let _ = error.print();
+                return Ok(());
+            }
+            // The parsed `Cli` never existed, so record the output mode from
+            // argv: `report` must know a JSON consumer is waiting.
+            if wants_json {
+                crate::output::set(crate::output::OutputFormat::Json, false);
+            }
+            let message = error.to_string().trim_end().to_string();
+            return Err(CliError::Usage(message));
+        }
+    };
     crate::output::set(cli.format, cli.quiet);
 
     // No subcommand means "show usage". Do it BEFORE opening anything: the

@@ -45,7 +45,10 @@ mode stdout carries exactly one document — a list is an array, an entity an
 object, a mutation `{"ok": true, ...}` — and diagnostics stay on stderr. Errors
 are one document on stderr, for example
 `{"error":{"kind":"not_found","code":3,"message":"Product not found: X","entity":"product","id":"X"}}`,
-and stdout stays empty. `--quiet` suppresses progress on stderr only.
+and stdout stays empty. A clap usage error (unknown flag or subcommand, missing argument)
+also renders as one document with `"kind":"usage"` and `"code":2` when JSON was requested;
+in text mode clap's own message is printed unchanged. `--quiet` suppresses progress on
+stderr only.
 
 Read lanes with JSON today: `product`, `category`, `customer`, `user`, `sale`,
 `inventory get`, `stock-variance`, `report margin`, `credential-deltas`, package

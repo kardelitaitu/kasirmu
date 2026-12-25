@@ -43,6 +43,14 @@ pub enum CliError {
         message: String,
     },
 
+    /// A clap usage error, rendered before dispatch (exit 2).
+    ///
+    /// `run` parses with `try_parse_from` so a machine consumer that asked for
+    /// JSON gets one `{"error": …}` document for a bad flag or subcommand
+    /// instead of clap's human-readable block. Text mode prints the rendered
+    /// clap message verbatim, so the bytes operators see are unchanged.
+    Usage(String),
+
     /// A runtime failure — I/O, SQLite, crypto, lock (exit 1).
     Runtime(AnyhowError),
 
@@ -65,6 +73,7 @@ impl fmt::Display for CliError {
             Self::Conflict { message } => write!(f, "Conflict: {message}"),
             Self::Runtime(error) => write!(f, "{error}"),
             Self::Finding(message) => write!(f, "{message}"),
+            Self::Usage(message) => f.write_str(message),
         }
     }
 }
@@ -76,6 +85,7 @@ impl std::error::Error for CliError {
             Self::NotFound { .. }
             | Self::Validation { .. }
             | Self::Conflict { .. }
+            | Self::Usage(_)
             | Self::Finding(_) => None,
         }
     }
@@ -109,6 +119,7 @@ impl CliError {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::NotFound { .. } => "not_found",
+            Self::Usage(_) => "usage",
             Self::Validation { .. } => "validation",
             Self::Conflict { .. } => "conflict",
             Self::Runtime(_) | Self::Finding(_) => "runtime",
@@ -119,6 +130,7 @@ impl CliError {
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::NotFound { .. } => 3,
+            Self::Usage(_) => 2,
             Self::Validation { .. } => 4,
             Self::Conflict { .. } => 5,
             Self::Runtime(_) | Self::Finding(_) => 1,
@@ -135,7 +147,12 @@ impl CliError {
         if matches!(self, Self::Finding(_)) {
             return;
         }
-        if !crate::output::is_json() {
+        if let Self::Usage(message) = self {
+            if !crate::output::is_json() {
+                eprintln!("{message}");
+                return;
+            }
+        } else if !crate::output::is_json() {
             eprintln!("Error: {self}");
             return;
         }
@@ -152,6 +169,7 @@ impl CliError {
                 error.insert("field".to_string(), serde_json::json!(field));
             }
             Self::Conflict { .. } | Self::Runtime(_) | Self::Finding(_) => {}
+            Self::Usage(_) => {}
         }
         let document = serde_json::json!({ "error": error });
         if let Ok(text) = serde_json::to_string(&document) {
