@@ -353,3 +353,132 @@ fn clear_removes_all_callbacks() {
     assert_eq!(bridge.event_count(), 0);
     assert_eq!(bridge.callback_count(), 0);
 }
+
+fn counting_callback(lua: &Lua) -> Function {
+    lua.create_function(|lua, ()| {
+        let n: i64 = lua.globals().get("fire_count")?;
+        lua.globals().set("fire_count", n + 1)?;
+        Ok(())
+    })
+    .unwrap()
+}
+
+fn fire_count(lua: &Lua) -> i64 {
+    lua.globals().get("fire_count").unwrap()
+}
+
+#[test]
+fn duplicate_registration_same_owner_same_function_fires_once() {
+    // Registering the identical closure twice for one event (e.g. a named
+    // local handler passed to oz.on twice) must not double-fire.
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    let f = counting_callback(&lua);
+
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), f.clone())
+        .unwrap();
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), f)
+        .unwrap();
+
+    assert_eq!(bridge.callback_count(), 1, "exact duplicate is a no-op");
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 1, "callback must fire exactly once");
+}
+
+#[test]
+fn duplicate_system_registration_fires_once() {
+    // Empty-owner (system) register() follows the same dedupe rule.
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    let f = counting_callback(&lua);
+
+    bridge.register(&lua, "evt".into(), f.clone()).unwrap();
+    bridge.register(&lua, "evt".into(), f).unwrap();
+
+    assert_eq!(bridge.callback_count(), 1);
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 1);
+}
+
+#[test]
+fn distinct_closures_same_owner_both_fire() {
+    // Two distinct closures are legitimate multiple handlers, even with
+    // identical bodies.
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), counting_callback(&lua))
+        .unwrap();
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), counting_callback(&lua))
+        .unwrap();
+
+    assert_eq!(bridge.callback_count(), 2);
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 2);
+}
+
+#[test]
+fn same_function_different_owner_or_event_fires_per_registration() {
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    let f = counting_callback(&lua);
+
+    bridge
+        .register_for("plug-a".into(), &lua, "evt".into(), f.clone())
+        .unwrap();
+    bridge
+        .register_for("plug-b".into(), &lua, "evt".into(), f.clone())
+        .unwrap();
+    bridge
+        .register_for("plug-a".into(), &lua, "other".into(), f)
+        .unwrap();
+
+    assert_eq!(bridge.callback_count(), 3);
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 2, "one firing per owner registration");
+    bridge.fire(&lua, "other", Value::Nil).unwrap();
+    assert_eq!(
+        fire_count(&lua),
+        3,
+        "different event is its own registration"
+    );
+}
+
+#[test]
+fn deduped_callback_removed_by_off_for_and_can_reregister() {
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    let f = counting_callback(&lua);
+
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), f.clone())
+        .unwrap();
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), f.clone())
+        .unwrap();
+    assert_eq!(bridge.callback_count(), 1);
+
+    bridge.off_for("plug", "evt");
+    assert_eq!(bridge.callback_count(), 0);
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 0);
+
+    // Dedupe is not a blacklist: after removal the same function registers
+    // and fires again. remove_owner likewise clears the single entry.
+    bridge
+        .register_for("plug".into(), &lua, "evt".into(), f)
+        .unwrap();
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 1);
+    bridge.remove_owner("plug");
+    assert_eq!(bridge.callback_count(), 0);
+}
