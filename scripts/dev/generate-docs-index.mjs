@@ -128,6 +128,39 @@ function bodyKeywords(rel, text, title, headings, cls) {
   return ranked.length ? ranked.join(' ') : null;
 }
 
+// Curated synonym mates (2026-12-25 retrieval round 2): variant and
+// Indonesian queries failed almost completely (1/10 probes) because
+// retur/loyalitas/cadangan have zero corpus presence -- query-side
+// only, so only expansion fixes them. Baked into keywords (beyond K,
+// no displacement) when any mate is in the doc haystack: +9.7KB,
+// probes 1/10 -> 8/10 top-1, core English lookups unchanged. Pure
+// per-doc, like bodyKeywords. Keep groups small and domain-true.
+const SYNONYM_GROUPS = [
+  ['license', 'licence', 'lisensi'], ['refund', 'retur'],
+  ['cashier', 'kasir', 'pos'], ['receipt', 'struk'],
+  ['stock', 'stok', 'inventory'], ['warehouse', 'gudang'],
+  ['payment', 'pembayaran'], ['sale', 'penjualan'],
+  ['discount', 'diskon'], ['tax', 'pajak'], ['backup', 'cadangan'],
+  ['subscription', 'langganan'], ['store', 'toko'], ['user', 'pengguna'],
+  ['loyalty', 'loyalitas'], ['revocation', 'pencabutan'],
+  ['void', 'cancel'], ['branch', 'cabang'], ['staff', 'karyawan'],
+  ['price', 'harga'], ['printer', 'printing'],
+];
+
+function synonymTerms(rel, title, headings, keywords, cls) {
+  if (cls === 'generated') return [];
+  const hay = new Set();
+  for (const s of [rel, title, ...headings, keywords ?? '']) {
+    for (const w of s.toLowerCase().match(/[a-z][a-z0-9]*/g) ?? []) hay.add(stem(w));
+  }
+  const out = [];
+  for (const group of SYNONYM_GROUPS) {
+    if (!group.some((mate) => hay.has(stem(mate)))) continue;
+    for (const mate of group) if (!hay.has(stem(mate))) out.push(mate);
+  }
+  return out;
+}
+
 function parseDoc(rel, text) {
   const lines = text.split('\n');
   const headings = [];
@@ -136,8 +169,12 @@ function parseDoc(rel, text) {
   for (const line of lines) {
     if (line.startsWith('```')) inFence = !inFence;
     if (inFence) continue;
-    const m = line.match(/^(#{1,2})\s+(.+?)\s*$/);
-    if (m) {
+    const m = line.match(/^(#{1,3})\s+(.+?)\s*$/);
+    // H3 sub-sections indexed for claims only (2026-12-25 retrieval
+    // round 2): sampled claims H3 phrases went 9/60 -> 60/60 in-set for
+    // +57KB; records/in-flight H3 is +233KB of journal/register mass
+    // that buys nothing for claims-first lookup.
+    if (m && !(m[1] === '###' && classify(rel) !== 'claims')) {
       const heading = m[2].replace(/[`*_]/g, '').trim();
       if (m[1] === '#') {
         if (!title) title = heading;
@@ -156,7 +193,9 @@ function parseDoc(rel, text) {
     lines: lines.length,
     headings,
   };
-  const keywords = bodyKeywords(rel, text, title, headings, entry.class);
+  const body = bodyKeywords(rel, text, title, headings, entry.class);
+  const mates = synonymTerms(rel, title, headings, body, entry.class);
+  const keywords = [...(body ? body.split(' ') : []), ...mates].sort().join(' ') || null;
   if (keywords) entry.keywords = keywords;
   const audited = auditedDate(text);
   if (audited) entry.audited = audited;

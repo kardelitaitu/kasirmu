@@ -58,6 +58,17 @@ function makeTree() {
     '', '```', 'fencedterm fencedterm', '```', '',
     '<!-- commentterm commentterm -->', '',
   ].join('\n'));
+  // H3 probe: claims sub-sections indexed, records H3s not (mass).
+  writeFileSync(join(root, 'docs/guides/subsectioned.md'), [
+    '# Subsectioned', '', '## Top', '', '### Deep claim heading', '', 'body', '',
+  ].join('\n'));
+  writeFileSync(join(root, 'docs/records/audits/subsectioned-record.md'), [
+    '# Record', '', '## Top', '', '### Deep record heading', '', 'body', '',
+  ].join('\n'));
+  // Synonym probe: licence/refund in body must pull their mates.
+  writeFileSync(join(root, 'docs/guides/synonymed.md'), [
+    '# Synonymed', '', 'The licence licence and refund refund paths.', '',
+  ].join('\n'));
   // Footer-only audit evidence.
   writeFileSync(join(root, 'docs/guides/footered.md'),
     '# Footered\n\n> last audited 29-09-26 by docs-auditor\n');
@@ -114,6 +125,30 @@ describe('generate-docs-index', () => {
       assert.deepEqual(terms, [...terms].sort(), 'alpha-sorted for stable diffs');
       const generated = idx.docs.find((d) => d.class === 'generated');
       if (generated) assert.equal(generated.keywords, undefined);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('indexes H3 sub-sections for claims only, not records mass', () => {
+    const root = makeTree();
+    try {
+      const idx = generate(root);
+      const claim = idx.docs.find((d) => d.path.endsWith('guides/subsectioned.md'));
+      assert.ok(claim.headings.includes('Deep claim heading'), JSON.stringify(claim.headings));
+      const record = idx.docs.find((d) => d.path.endsWith('subsectioned-record.md'));
+      assert.ok(!record.headings.includes('Deep record heading'), JSON.stringify(record.headings));
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('bakes curated synonym mates into keywords', () => {
+    const root = makeTree();
+    try {
+      const idx = generate(root);
+      const kw = idx.docs.find((d) => d.path.endsWith('synonymed.md')).keywords;
+      const terms = kw.split(' ');
+      for (const mate of ['license', 'lisensi', 'retur']) {
+        assert.ok(terms.includes(mate), mate + ' missing: ' + kw);
+      }
+      assert.deepEqual(terms, [...terms].sort(), 'alpha-sorted for stable diffs');
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

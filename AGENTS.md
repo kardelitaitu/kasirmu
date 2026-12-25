@@ -20,7 +20,7 @@ value smells stale, refresh via §7.5 folded into a call you already need.
 | Plan docs | Filename keeps the `todo-`/`plan-`/`prd-` token. The tracked plan corpus lives under `docs/plans/` (`_active/`, `_backlog/`, `_done/`) — moved out of the root 2026-12-07 (`ded55d5a3`), which keeps only the owner's `todo.md`. `done-` is earned only when the file's acceptance command ran and passed (§7.4). |
 | Paths | Forward slashes in tool args. Never hardcode the checkout root — resolve with `git rev-parse --show-toplevel`. |
 | Money / DB | `Money` (`i64` minor units), never float. SQLite writes only inside a rusqlite transaction. |
-| Docs lookup | Search `docs/index.json` (generated: path, class, title, lines, headings, keywords, audited, token for every `docs/**/*.md`; keywords are body terms absent from headings — search stems (migration, floor); filter `class: claims` first — records are 69% of entries and shadow live claims) before grepping the tree. Regenerate with `node scripts/dev/generate-docs-index.mjs`; `--check` gates drift. |
+| Docs lookup | Search `docs/index.json` (generated: path, class, title, lines, headings, keywords, audited, token for every `docs/**/*.md`; headings are H1/H2, plus H3 for `class: claims` only; keywords are body terms absent from headings plus curated synonym mates (licence/license/lisensi, retur/refund, struk/receipt) — search stems (migration, floor); filter `class: claims` first — records are 70% of entries and shadow live claims; if claims full-term match is empty, widen to in-flight/records before grepping) before grepping the tree. Regenerate with `node scripts/dev/generate-docs-index.mjs`; `--check` gates drift. |
 
 ## 1. Economy protocol — roundtrips are the scarce resource
 
