@@ -71,9 +71,10 @@ fn validate_candidate_refuses_a_candidate_whose_migration_rows_cannot_be_read() 
     assert_eq!(report.verdict, CandidateVerdict::Corrupt);
 }
 
-/// The documented behavior survives: a file with NO `schema_migrations` table
-/// is the oldest possible state (a pre-migration snapshot) and stays
-/// restorable. Absence must not be turned into a refusal.
+/// Wave 2 supersedes the old pin: a file with only an unrelated table and
+/// no core store tables is not a store snapshot, whatever its migration
+/// state, and is refused. (A genuine oldest-state backup still carries
+/// `settings`/`users` from the init migration.)
 #[test]
 fn validate_candidate_treats_a_missing_migration_table_as_the_oldest_state() {
     let s = Scratch::new("no_migrations_table");
@@ -88,11 +89,11 @@ fn validate_candidate_treats_a_missing_migration_table_as_the_oldest_state() {
 
     assert_eq!(
         report.verdict,
-        CandidateVerdict::OlderButAcceptable,
-        "a table-less candidate must stay the documented oldest state: {}",
+        CandidateVerdict::Corrupt,
+        "a candidate without core store tables must be refused: {}",
         report.reason
     );
-    assert!(report.verdict.is_restorable());
+    assert!(!report.verdict.is_restorable());
 }
 
 /// RESTORE-EMPTY-CANDIDATE-01: a zero-byte file opens as an empty SQLite
@@ -158,7 +159,9 @@ fn validate_candidate_still_reads_a_well_formed_migration_table() {
     {
         let conn = Connection::open(&candidate).unwrap();
         conn.execute_batch(
-            "CREATE TABLE schema_migrations (id TEXT NOT NULL);
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+             CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL, pin_hash TEXT NOT NULL, role_id TEXT NOT NULL);
+             CREATE TABLE schema_migrations (id TEXT NOT NULL);
              INSERT INTO schema_migrations (id) VALUES ('20200101_seed');",
         )
         .unwrap();
@@ -168,4 +171,109 @@ fn validate_candidate_still_reads_a_well_formed_migration_table() {
 
     assert_eq!(report.verdict, CandidateVerdict::OlderButAcceptable);
     assert_eq!(report.candidate_schema.as_deref(), Some("20200101_seed"));
+}
+
+/// A migrated candidate carrying the core tables a real backup has.
+fn candidate_with_core_tables(path: &Path) {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT \"\");
+         CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL, pin_hash TEXT NOT NULL, role_id TEXT NOT NULL);
+         CREATE TABLE schema_migrations (id TEXT NOT NULL);
+         INSERT INTO schema_migrations (id) VALUES ('20200101_seed');",
+    )
+    .unwrap();
+}
+
+/// Wave 2 restore integrity: a planted trigger in a candidate must refuse it.
+/// Triggers run on the live database after promotion with no operator action,
+/// so an unexpected one is code execution smuggled in a backup file.
+#[test]
+fn validate_candidate_refuses_a_candidate_with_an_unexpected_trigger() {
+    let s = Scratch::new("planted_trigger");
+    let candidate = s.join("candidate.db");
+    candidate_with_core_tables(&candidate);
+    {
+        let conn = Connection::open(&candidate).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER planted AFTER INSERT ON users BEGIN
+               UPDATE settings SET value = 'pwned' WHERE key = 'store.name';
+             END;",
+        )
+        .unwrap();
+    }
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::Corrupt,
+        "{}",
+        report.reason
+    );
+    assert!(report.reason.contains("planted"), "{}", report.reason);
+}
+
+/// Wave 2: an unexpected view likewise refuses (no migration creates views).
+#[test]
+fn validate_candidate_refuses_a_candidate_with_an_unexpected_view() {
+    let s = Scratch::new("planted_view");
+    let candidate = s.join("candidate.db");
+    candidate_with_core_tables(&candidate);
+    {
+        let conn = Connection::open(&candidate).unwrap();
+        conn.execute_batch("CREATE VIEW planted_view AS SELECT id FROM users;")
+            .unwrap();
+    }
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::Corrupt,
+        "{}",
+        report.reason
+    );
+    assert!(report.reason.contains("planted_view"), "{}", report.reason);
+}
+
+/// Wave 2: a SQLite file without the store core tables is not a store backup,
+/// however clean its integrity and however old its schema claim.
+#[test]
+fn validate_candidate_refuses_a_candidate_missing_core_tables() {
+    let s = Scratch::new("missing_core");
+    let candidate = s.join("candidate.db");
+    {
+        let conn = Connection::open(&candidate).unwrap();
+        conn.execute_batch("CREATE TABLE unrelated (id INTEGER);")
+            .unwrap();
+    }
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::Corrupt,
+        "{}",
+        report.reason
+    );
+    assert!(report.reason.contains("settings"), "{}", report.reason);
+}
+
+/// The audit admits the shape a real backup has, allowlisted trigger included.
+#[test]
+fn validate_candidate_admits_core_tables_with_an_allowlisted_trigger() {
+    let s = Scratch::new("core_ok");
+    let candidate = s.join("candidate.db");
+    candidate_with_core_tables(&candidate);
+    {
+        let conn = Connection::open(&candidate).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE audit_log (id INTEGER);
+             CREATE TRIGGER audit_log_immutable_delete BEFORE DELETE ON audit_log
+             BEGIN SELECT RAISE(ABORT, 'immutable'); END;",
+        )
+        .unwrap();
+    }
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::OlderButAcceptable,
+        "{}",
+        report.reason
+    );
 }
