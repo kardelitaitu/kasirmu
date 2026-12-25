@@ -59,9 +59,9 @@ describe('guides prose styling', () => {
     for (const src of [GUIDE_SLUG_SRC, GUIDE_HUB_SRC]) {
       expect(src).toContain("t(locale, 'guides.breadcrumb')");
       expect(src).toContain('aria-current="page"');
-      expect(src).toContain('"@type": "BreadcrumbList"');
+      expect(src).toContain('breadcrumbListSchema(');
     }
     // Article schema already existed; the visible nav must not duplicate it.
-    expect(GUIDE_SLUG_SRC.match(/"@type": "BreadcrumbList"/g)).toHaveLength(1);
+    expect(GUIDE_SLUG_SRC.match(/breadcrumbListSchema\(/g)).toHaveLength(1);
   });
 });

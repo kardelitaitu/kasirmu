@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BRAND, TITLE_BUDGET, fitDocumentTitle } from '../seo.ts';
+import { BRAND, TITLE_BUDGET, breadcrumbListSchema, fitDocumentTitle } from '../seo.ts';
 import en from '../../i18n/en.json';
 import id from '../../i18n/id.json';
 
@@ -133,5 +133,32 @@ describe('FAQPage schema honesty', () => {
       expect(readFileSync(file, 'utf8'), file).not.toMatch(/faqPageSchema|"@type":\s*"FAQPage"|'@type':\s*'FAQPage'/);
     }
     expect(readFileSync('src/pages/[locale]/cara.astro', 'utf8')).toContain('ItemList');
+  });
+});
+
+describe('breadcrumbListSchema', () => {
+  it('numbers positions from 1 and omits item on the current page', () => {
+    const schema = breadcrumbListSchema([
+      { name: 'Beranda', item: 'https://kasir.mu/id/' },
+      { name: 'Panduan', item: 'https://kasir.mu/id/panduan/' },
+      { name: 'Artikel' },
+    ]);
+    expect(schema['@type']).toBe('BreadcrumbList');
+    expect(schema.itemListElement).toEqual([
+      { '@type': 'ListItem', position: 1, name: 'Beranda', item: 'https://kasir.mu/id/' },
+      { '@type': 'ListItem', position: 2, name: 'Panduan', item: 'https://kasir.mu/id/panduan/' },
+      { '@type': 'ListItem', position: 3, name: 'Artikel' },
+    ]);
+  });
+});
+
+describe('pairing terminology matches the app', () => {
+  // App: EN "Pairing Code" (shared.ftl auth-pair-code-label), ID
+  // "Kode Penautan" (shared.id.ftl) — pemasangan means installation.
+  it('uses pairing code en / kode penautan id, never kode pemasangan', () => {
+    expect(en.pair.codeLabel).toBe('Pairing code');
+    expect(id.pair.codeLabel).toBe('Kode Penautan');
+    expect(JSON.stringify(id.pair)).not.toContain('pemasangan');
+    expect(JSON.stringify(id.pair)).not.toContain('Pemasangan');
   });
 });

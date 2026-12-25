@@ -1347,22 +1347,22 @@
     "downloadButton": "Unduh kasir.mu"
   },
   "pair": {
-    "title": "Hubungkan tablet",
-    "subtitle": "Konfirmasi kode pemasangan yang tampil di tablet untuk menghubungkannya ke akun Anda.",
-    "codeLabel": "Kode pemasangan",
-    "claimButton": "Hubungkan perangkat ini",
-    "claiming": "Menghubungkan…",
-    "successTitle": "Tablet terhubung!",
+    "title": "Tautkan tablet",
+    "subtitle": "Konfirmasi kode penautan yang tampil di tablet untuk menautkannya ke akun Anda.",
+    "codeLabel": "Kode Penautan",
+    "claimButton": "Tautkan perangkat ini",
+    "claiming": "Menautkan…",
+    "successTitle": "Tablet berhasil ditautkan!",
     "successHint": "Tablet Anda akan terhubung secara otomatis dalam beberapa detik.",
     "goToAccount": "Buka akun",
     "anonTitle": "Masuk untuk melanjutkan",
-    "anonHint": "Anda harus masuk untuk menghubungkan perangkat ini.",
+    "anonHint": "Anda harus masuk untuk menautkan perangkat ini.",
     "signIn": "Masuk",
-    "errorExpired": "Kode pemasangan ini telah kedaluwarsa. Buat kode baru di tablet lalu coba lagi.",
-    "errorUsed": "Kode pemasangan ini sudah pernah digunakan.",
-    "errorInvalid": "Kode pemasangan tidak valid. Silakan periksa kembali kode di tablet Anda.",
+    "errorExpired": "Kode penautan ini telah kedaluwarsa. Buat kode baru di tablet lalu coba lagi.",
+    "errorUsed": "Kode penautan ini sudah pernah digunakan.",
+    "errorInvalid": "Kode penautan tidak valid. Silakan periksa kembali kode di tablet Anda.",
     "errorNetwork": "Tidak dapat menghubungi server. Periksa koneksi internet Anda dan coba lagi.",
-    "noCode": "Kode pemasangan tidak ditemukan. Buka halaman ini dengan memindai kode QR di tablet Anda.",
-    "notConfigured": "Layanan pemasangan perangkat saat ini tidak tersedia."
+    "noCode": "Kode penautan tidak ditemukan. Buka halaman ini dengan memindai kode QR di tablet Anda.",
+    "notConfigured": "Layanan penautan perangkat saat ini tidak tersedia."
   }
 }

@@ -110,3 +110,32 @@ export function faqPageSchema(faq: FaqEntry[]) {
     })),
   };
 }
+
+/** One visible breadcrumb entry, as rendered by the breadcrumb navs. */
+export interface BreadcrumbEntry {
+  name: string;
+  /** Absolute URL; omitted for the current page, per schema.org guidance. */
+  item?: string;
+}
+
+/**
+ * BreadcrumbList JSON-LD from the SAME entries the visible nav renders.
+ *
+ * Position 1 used to be hard-coded `kasir.mu` -> site root in every
+ * template while the visible nav read Home/Beranda -> /{locale}/ — schema
+ * describing a trail the page does not show. Callers now pass the visible
+ * labels and locale URLs (nav.home first), so the two cannot diverge.
+ * Pinned in seo.test.ts.
+ */
+export function breadcrumbListSchema(entries: BreadcrumbEntry[]) {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: entries.map((entry, index) => ({
+      '@type': 'ListItem',
+      position: index + 1,
+      name: entry.name,
+      ...(entry.item ? { item: entry.item } : {}),
+    })),
+  };
+}

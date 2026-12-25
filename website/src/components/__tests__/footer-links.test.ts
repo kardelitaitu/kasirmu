@@ -187,7 +187,7 @@ describe('footer link targets exist', () => {
     const src = readFileSync(join(pagesDir, 'docs', 'index.astro'), 'utf8');
     // One schema instance, labels from the same dictionary keys the
     // visible nav renders (nav.home / docs.title), 44px home target.
-    expect(src.match(/"@type": "BreadcrumbList"/g)).toHaveLength(1);
+    expect(src.match(/breadcrumbListSchema\(/g)).toHaveLength(1);
     expect(src).toContain("t(locale, 'guides.breadcrumb')");
     expect(src).toContain("t(locale, 'nav.home')");
     expect(src).toContain('aria-current="page"');

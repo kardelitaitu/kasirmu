@@ -151,11 +151,10 @@ describe('docs-features setupDocsFeatures', () => {
 
   describe('visible breadcrumb', () => {
     it('matches the BreadcrumbList schema, emitted exactly once', () => {
-      // Schema: kasir.mu > docs.title (/{locale}/docs/) > title. The
-      // visible nav mirrors it with the Home label and locale URLs,
-      // the same pattern guide articles use.
-      expect(LAYOUT_SRC.match(/"@type": "BreadcrumbList"/g)).toHaveLength(1);
-      expect(LAYOUT_SRC).toContain('\"name\": \"kasir.mu\"');
+      // Schema and visible nav share entries: nav.home (/{locale}/) >
+      // docs.title (/{locale}/docs/) > title, via breadcrumbListSchema.
+      expect(LAYOUT_SRC.match(/breadcrumbListSchema\(/g)).toHaveLength(1);
+      expect(LAYOUT_SRC).not.toContain('"name": "kasir.mu", "item": "https://kasir.mu/"');
       expect(LAYOUT_SRC).toContain("t(locale, 'guides.breadcrumb')");
       expect(LAYOUT_SRC).toContain('href={`/${locale}/`}');
       expect(LAYOUT_SRC).toContain('href={`/${locale}/docs/`}');
