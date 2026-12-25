@@ -62,6 +62,16 @@ pub(super) fn remote_sync_admits(key: &str) -> bool {
 pub(super) struct SalePayload {
     #[serde(default)]
     pub(super) sale_id: Option<String>,
+    /// The sale's currency, carried by both producers (the settlement
+    /// outbox and `SaleSyncEnqueuer`) but absent on payloads minted
+    /// before the field existed — hence `Option`, like `sale_id`.
+    /// This arm writes no money, but a PRESENT currency is still
+    /// checked (see [`refuse_mismatched_complete_sale_currency`]):
+    /// a payload denominated unlike the local sale row is the same
+    /// not-comparable-money divergence the payment and refund arms
+    /// refuse, and receipting it as applied would hide it.
+    #[serde(default)]
+    pub(super) currency: Option<String>,
     /// REQUIRED, deliberately without `#[serde(default)]` — same reasoning
     /// as `SaleLinePayload::qty` below. Both producers (the settlement
     /// outbox and `SaleSyncEnqueuer`) always send `line_items`; with a
@@ -498,6 +508,112 @@ pub(super) fn refuse_empty_complete_sale_identity(payload: &SalePayload) -> Resu
     }
     for line in &payload.line_items {
         refuse_empty_identity("sku", &line.sku)?;
+    }
+    Ok(())
+}
+
+/// Parse a pull payload's currency into the typed [`foundation::Currency`],
+/// whose `FromStr` accepts any three ASCII letters and normalizes to
+/// uppercase — the same acceptance every producer door applies
+/// (`args.currency.parse()` in the bridge, typed `Money` everywhere
+/// else), so no legitimate payload is refused for its spelling, and
+/// no non-ISO-list code a producer minted (`XXX` and friends, which
+/// foundation deliberately admits) is quarantined here either.
+/// Trimming mirrors the payment arm's existing leniency: a local row
+/// spelled with padding must not dead-letter money denominated in
+/// the same currency. The PARSED value is what callers store, so
+/// the canonical code — never the payload bytes — reaches rows that
+/// exact-match SQL reads back.
+fn parse_pull_currency(field: &'static str, raw: &str) -> Result<foundation::Currency, CoreError> {
+    raw.trim()
+        .parse::<foundation::Currency>()
+        .map_err(|_| CoreError::Validation {
+            field,
+            message: format!("{field} {raw:?} is not an ISO-4217 code"),
+        })
+}
+
+/// Currency gate for `complete_sale`: a present currency must parse
+/// and, where the sale row exists here, be the sale's own currency
+/// (spelling variants accepted). Absent currency or absent sale
+/// applies exactly as before — the deduction is units, and only a
+/// proven divergence refuses.
+pub(super) fn refuse_mismatched_complete_sale_currency(
+    conn: &rusqlite::Connection,
+    payload: &SalePayload,
+) -> Result<(), CoreError> {
+    let Some(raw) = &payload.currency else {
+        return Ok(());
+    };
+    let parsed = parse_pull_currency("currency", raw)?;
+    let Some(sale_id) = &payload.sale_id else {
+        return Ok(());
+    };
+    let sale_currency: Option<String> = conn
+        .query_row(
+            "SELECT currency FROM sales WHERE id = ?1",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(sale_currency) = sale_currency
+        && sale_currency.trim().parse::<foundation::Currency>().ok() != Some(parsed)
+    {
+        return Err(CoreError::CurrencyMismatch(sale_currency, raw.clone()));
+    }
+    Ok(())
+}
+
+/// Currency gate for `payment.recorded`, run by both dispatchers
+/// BEFORE the sale-present branch: a tender whose sale is absent
+/// here is consumed without a row, but a garbage currency is not a
+/// topology fact — it is a payload no producer mints (the outbox
+/// carries the sale's typed `Currency` bytes), and receipting it as
+/// applied is the silent acceptance the garbage-`created_at` gate
+/// already refuses for this arm.
+pub(super) fn refuse_unparseable_payment_currency(
+    payload: &PaymentPayload,
+) -> Result<(), CoreError> {
+    parse_pull_currency("currency", &payload.currency)?;
+    Ok(())
+}
+
+/// Validate a refund's header AND line currencies, returning the
+/// header's canonical code for storage.
+///
+/// The header alone was checked against the sale; a line's currency
+/// was never read, so a USD refund whose line claimed EUR inserted
+/// that line verbatim and measured its `line_minor` against the USD
+/// per-line ceiling as if the units were comparable. The producer
+/// cannot mint the divergence: the bridge folds every line's parsed
+/// currency into the sale-currency total (`checked_add` refuses a
+/// mismatch) and the outbox carries those same bytes for header and
+/// lines. Runs on BOTH apply paths — absent-sale there is no row to
+/// constrain, only stock to credit, and a corrupt payload must not
+/// credit it.
+fn validated_refund_currency(payload: &RefundPayload) -> Result<foundation::Currency, CoreError> {
+    let header = parse_pull_currency("currency", &payload.currency)?;
+    for line in &payload.lines {
+        parse_pull_currency("refund_line.currency", &line.currency)?;
+    }
+    Ok(header)
+}
+
+/// The line-vs-header half of [`validated_refund_currency`], split
+/// out so the sale-present path can report a foreign HEADER against
+/// the sale first (the established `CurrencyMismatch(sale, got)`
+/// direction) and only then a line denominated unlike its header.
+fn refuse_refund_line_currency_mismatch(
+    payload: &RefundPayload,
+    header: foundation::Currency,
+) -> Result<(), CoreError> {
+    for line in &payload.lines {
+        if parse_pull_currency("refund_line.currency", &line.currency)? != header {
+            return Err(CoreError::CurrencyMismatch(
+                header.to_string(),
+                line.currency.clone(),
+            ));
+        }
     }
     Ok(())
 }
@@ -944,6 +1060,8 @@ pub(super) fn apply_refund_with_sale_in_tx(
 ) -> Result<(), CoreError> {
     refuse_negative_refund_total(payload)?;
     refuse_negative_refund_line_money(payload)?;
+    let refund_currency = validated_refund_currency(payload)?;
+    let refund_currency_code = refund_currency.to_string();
     // TENANT: read from the LOCAL SALE row this arm already required to exist
     // (the caller probes `sales` before dispatching here, and `refunds.sale_id`
     // is a real FK to it) — the same source the originator's create_refund
@@ -969,17 +1087,28 @@ pub(super) fn apply_refund_with_sale_in_tx(
     // currency). The wire is not a validator: a corrupt or buggy peer can
     // ship this payload. Measured 2026-12-22: a 5,000 refund applied against
     // a 1,000 sale because this arm inserted the payload unchecked.
-    if payload.currency != sale_currency {
+    // Spelling variants of the sale's currency are the same money
+    // (the payment arm's trim/case-insensitive comparison): a local
+    // sale row spelled `usd` must not quarantine a refund the
+    // originator minted as `USD`. What is stored and summed below
+    // is the canonical code, never the payload bytes.
+    if sale_currency.trim().parse::<foundation::Currency>().ok() != Some(refund_currency) {
         return Err(CoreError::CurrencyMismatch(
             sale_currency,
             payload.currency.clone(),
         ));
     }
+    refuse_refund_line_currency_mismatch(payload, refund_currency)?;
     // ORIGINATOR PARITY (COR-25): the cumulative money cap, read FAIL-CLOSED
     // (a failed SUM must abort, never read as "no refunds yet").
     let already_refunded: i64 = tx.query_row(
-        "SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1 AND currency = ?2",
-        rusqlite::params![payload.sale_id, payload.currency],
+        // UPPER(TRIM(...)): a prior refund stored under a spelling
+        // variant (before canonical storage, or by a divergent
+        // writer) is still money already refunded in this currency
+        // and must count against the cap.
+        "SELECT COALESCE(SUM(total_minor), 0) FROM refunds
+         WHERE sale_id = ?1 AND UPPER(TRIM(currency)) = ?2",
+        rusqlite::params![payload.sale_id, refund_currency_code],
         |row| row.get(0),
     )?;
     let after = already_refunded
@@ -1125,7 +1254,7 @@ pub(super) fn apply_refund_with_sale_in_tx(
             payload.id,
             payload.sale_id,
             payload.total_minor,
-            payload.currency,
+            refund_currency_code,
             payload.reason,
             payload.note,
             payload.processed_by,
@@ -1148,7 +1277,9 @@ pub(super) fn apply_refund_with_sale_in_tx(
                 line.qty,
                 line.unit_minor,
                 line.line_minor,
-                line.currency,
+                // Validated equal to the header above; store the
+                // canonical code, not the line's payload bytes.
+                refund_currency_code,
                 line.created_at,
             ])?;
         }
@@ -1170,9 +1301,14 @@ pub(super) fn apply_refund_with_sale_in_tx(
                          END,
                 updated_at = ?3
           WHERE sale_id = ?1
-            AND currency = ?4
+            AND UPPER(TRIM(currency)) = ?4
             AND status IN ('open','partial')",
-        rusqlite::params![payload.sale_id, payload.total_minor, &now, payload.currency],
+        rusqlite::params![
+            payload.sale_id,
+            payload.total_minor,
+            &now,
+            refund_currency_code
+        ],
     )?;
     if adjusted > 0 {
         let still_open: i64 = tx.query_row(
@@ -1262,7 +1398,7 @@ pub(super) fn apply_refund_with_sale_in_tx(
                     "refund_id": payload.id,
                     "reason": payload.reason,
                     "total_minor": payload.total_minor,
-                    "currency": payload.currency,
+                    "currency": refund_currency_code,
                     "line_count": payload.lines.len(),
                     "origin": "sync",
                 })
@@ -1474,20 +1610,13 @@ pub(super) fn insert_payment_in_tx(
             message: format!("payment amount must be >= 0, got {}", payload.amount_minor),
         });
     }
-    if payload
-        .currency
-        .trim()
-        .parse::<foundation::Currency>()
-        .is_err()
-    {
-        return Err(CoreError::Validation {
-            field: "currency",
-            message: format!(
-                "payment currency {:?} is not an ISO-4217 code",
-                payload.currency
-            ),
-        });
-    }
+    // The parsed value is stored, not the payload bytes: this arm
+    // accepts spelling variants (` usd ` against a `USD` sale), and
+    // a verbatim row would escape the exact-match SQL that reads
+    // payments back (the originator's uncollected-tender SUM,
+    // shift-close grouping).
+    let payment_currency = parse_pull_currency("currency", &payload.currency)?;
+    let payment_currency_code = payment_currency.to_string();
     // ORIGINATOR PARITY (validate_payment_splits_cover_total): only cash
     // change may exceed the bill; a non-cash tender above the sale total
     // is money taken twice, and the shift close reads it back as takings.
@@ -1515,11 +1644,7 @@ pub(super) fn insert_payment_in_tx(
         )
         .optional()?;
     if let Some((sale_total, sale_currency)) = sale {
-        if !payload
-            .currency
-            .trim()
-            .eq_ignore_ascii_case(sale_currency.trim())
-        {
+        if sale_currency.trim().parse::<foundation::Currency>().ok() != Some(payment_currency) {
             return Err(CoreError::CurrencyMismatch(
                 sale_currency,
                 payload.currency.clone(),
@@ -1576,7 +1701,7 @@ pub(super) fn insert_payment_in_tx(
             payload.sale_id,
             method,
             payload.amount_minor,
-            payload.currency,
+            payment_currency_code,
             payload.created_at,
             payload.gateway_reference,
             gateway_status,
@@ -1619,6 +1744,13 @@ pub(super) fn credit_refund_effect_without_sale(
 ) -> Result<(), CoreError> {
     refuse_negative_refund_total(payload)?;
     refuse_negative_refund_line_money(payload)?;
+    // Header and line currencies, for the same reason as the
+    // negative-money gates above: no row is written here to
+    // constrain them, so without this check a refund denominated in
+    // garbage — or in two currencies at once — credited stock and
+    // was receipted as applied.
+    let refund_currency = validated_refund_currency(payload)?;
+    refuse_refund_line_currency_mismatch(payload, refund_currency)?;
     for line in &payload.lines {
         if line.qty <= 0 {
             return Err(CoreError::Validation {

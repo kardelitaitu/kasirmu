@@ -55,7 +55,8 @@ use appliers::{
     refund_effect_already_applied, refuse_empty_complete_sale_identity,
     refuse_empty_payment_identity, refuse_empty_refund_identity, refuse_empty_sale_id,
     refuse_empty_settings_key, refuse_empty_stock_movement_identity,
-    refuse_stock_movement_delta_overflow, refuse_unparseable_created_at,
+    refuse_mismatched_complete_sale_currency, refuse_stock_movement_delta_overflow,
+    refuse_unparseable_created_at, refuse_unparseable_payment_currency,
     refuse_unparseable_refund_created_at, remote_effect_key, remote_sync_admits,
     sale_completed_here_in_tx,
 };
@@ -466,6 +467,7 @@ impl SyncQueue {
                         message: format!("invalid pull payload: {e}"),
                     })?;
                 refuse_empty_complete_sale_identity(&payload)?;
+                refuse_mismatched_complete_sale_currency(tx, &payload)?;
                 // C3 (slice S4) SECONDARY guard: the origin column is absent on
                 // every row written before the schema slice and on any producer
                 // that did not stamp it, so the pre-transaction gate cannot see
@@ -737,6 +739,7 @@ impl SyncQueue {
                 if payment_already_applied(tx, &payload)? {
                     return Ok(());
                 }
+                refuse_unparseable_payment_currency(&payload)?;
                 let sale_present: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM sales WHERE id = ?1)",
                     rusqlite::params![payload.sale_id],
@@ -784,6 +787,7 @@ impl SyncQueue {
                         message: format!("invalid pull payload: {e}"),
                     })?;
                 refuse_empty_complete_sale_identity(&payload)?;
+                refuse_mismatched_complete_sale_currency(store.conn(), &payload)?;
                 // Same deduction door as the atomic arm: negating qty
                 // unchecked here CREDITED stock for a negative line, silently
                 // consumed a zero line, and panicked on i64::MIN under the
@@ -1098,6 +1102,7 @@ impl SyncQueue {
                 if payment_already_applied(store.conn(), &payload)? {
                     return Ok(());
                 }
+                refuse_unparseable_payment_currency(&payload)?;
                 let sale_present: bool = store.conn().query_row(
                     "SELECT EXISTS(SELECT 1 FROM sales WHERE id = ?1)",
                     rusqlite::params![payload.sale_id],

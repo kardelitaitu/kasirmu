@@ -5461,3 +5461,392 @@ fn out_of_order_delete_and_update_before_create_pin_contract() {
         "an unimplemented action quarantines visibly, never silently drops"
     );
 }
+
+/// Currency/locale audit (2026-12-25): the refund HEADER was checked
+/// against the sale, but a refund LINE's currency was never read — a
+/// USD refund whose line claimed EUR (or garbage) inserted that line
+/// verbatim, and its `line_minor` was measured against the USD
+/// per-line ceiling as if the units were comparable. The producer
+/// cannot mint this: the bridge folds every line's parsed currency
+/// into the sale-currency total (`checked_add` refuses a mismatch)
+/// and the outbox carries those same bytes for header and lines.
+/// Refuse a foreign or unparseable line currency on BOTH paths —
+/// absent-sale there is no row to constrain, only stock to credit,
+/// and a corrupt payload must not credit it. A garbage HEADER
+/// currency on the absent-sale path refuses for the same reason
+/// (sale-present it already mismatches the sale).
+#[test]
+fn a_remote_refund_line_in_another_currency_is_refused_on_both_paths() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-line-cur-1", 1);
+    deduct_one_coffee(&store);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+    let queue = SyncQueue::new();
+
+    // Sale-present: header USD matches the sale, the line claims EUR.
+    let foreign_line = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-line-eur", "sale-line-cur-1").replace(
+            "\"line_minor\":350,\"currency\":\"USD\"",
+            "\"line_minor\":350,\"currency\":\"EUR\"",
+        ),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &foreign_line)
+        .expect_err("a refund line denominated unlike the sale must refuse");
+    assert!(
+        matches!(err, CoreError::CurrencyMismatch(ref expected, ref got) if expected == "USD" && got == "EUR"),
+        "expected CurrencyMismatch(USD, EUR), got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-line-eur"), 0);
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+
+    // Absent-sale: an unparseable line currency must not credit stock.
+    let garbage_line = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-line-garbage", "sale-not-here").replace(
+            "\"line_minor\":350,\"currency\":\"USD\"",
+            "\"line_minor\":350,\"currency\":\"U1D\"",
+        ),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &garbage_line)
+        .expect_err("an unparseable refund line currency must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "refund_line.currency"),
+        "expected Validation on refund_line.currency, got {err:?}"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+
+    // Absent-sale: a garbage header currency refuses too, even when
+    // the lines agree with it.
+    let garbage_header = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-header-garbage", "sale-not-here")
+            .replace("\"currency\":\"USD\"", "\"currency\":\"U1D\""),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &garbage_header)
+        .expect_err("an unparseable refund currency must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "currency"),
+        "expected Validation on currency, got {err:?}"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+}
+
+/// Currency/locale audit (2026-12-25): the payment arm already
+/// compares currencies trim/case-insensitively (a local sale row
+/// spelled `usd` must not quarantine a tender the originator minted
+/// as `USD`), but the refund arm compared exact bytes — the same
+/// spelling divergence dead-lettered a legitimate refund. Accept the
+/// spelling variants the payment arm accepts, and STORE the
+/// canonical code: exact-match SQL downstream (the cumulative
+/// refund SUM, the receivable shrink) reads these rows back, so a
+/// verbatim ` usd ` row would escape both.
+#[test]
+fn a_remote_refund_in_lowercase_applies_and_stores_the_canonical_currency() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-lower-1", 1);
+    deduct_one_coffee(&store);
+    // The receivable itself carries the lowercase spelling a
+    // divergent writer left behind; the shrink must still find it.
+    store
+        .conn()
+        .execute(
+            "INSERT INTO receivables (id, tenant_id, customer_id, sale_id, amount_minor,
+                                      paid_minor, currency, status)
+             VALUES ('recv-lower-1', 'default', 'cust-1', 'sale-lower-1', 1000, 0, 'usd', 'open')",
+            [],
+        )
+        .unwrap();
+    let queue = SyncQueue::new();
+
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-lower-1", "sale-lower-1")
+            .replace(
+                "\"currency\":\"USD\",\"reason\"",
+                "\"currency\":\" usd \",\"reason\"",
+            )
+            .replace(
+                "\"line_minor\":350,\"currency\":\"USD\"",
+                "\"line_minor\":350,\"currency\":\"usd\"",
+            ),
+    );
+    assert!(
+        queue
+            .apply_remote_atomic_full(&store, &remote)
+            .expect("a lowercase-spelled refund in the sale currency must apply")
+            .applied
+    );
+    let (header_currency, line_currency): (String, String) = store
+        .conn()
+        .query_row(
+            "SELECT r.currency, rl.currency FROM refunds r
+             JOIN refund_lines rl ON rl.refund_id = r.id WHERE r.id = 'refund-lower-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        header_currency, "USD",
+        "the header stores the canonical code"
+    );
+    assert_eq!(line_currency, "USD", "the line stores the canonical code");
+    let (amount, status): (i64, String) = store
+        .conn()
+        .query_row(
+            "SELECT amount_minor, status FROM receivables WHERE id = 'recv-lower-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(amount, 0, "the receivable shrink finds the lowercase row");
+    assert_eq!(status, "paid");
+}
+
+/// Currency/locale audit (2026-12-25): the cumulative money cap sums
+/// prior refunds with an exact `currency = ?` match, so a prior row
+/// stored lowercase (written before canonical storage, or by a
+/// divergent writer) was invisible to the cap — 700 already refunded
+/// plus a new 400 against a 1,000 sale applied. The cap must count
+/// every spelling of the sale currency.
+#[test]
+fn the_refund_cap_counts_a_prior_refund_stored_in_lowercase() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-cap-lower-1", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note,
+                                  processed_by, created_at, tenant_id)
+             VALUES ('refund-prior-lower', 'sale-cap-lower-1', 700, 'usd', 'damaged', '',
+                     'user-1', '2026-01-01T00:00:00.000Z', 'default')",
+            [],
+        )
+        .unwrap();
+    let queue = SyncQueue::new();
+
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-cap-lower-1", "sale-cap-lower-1", 400),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("700 already refunded + 400 exceeds the 1,000 sale");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "total"),
+        "expected the cumulative cap to refuse, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-cap-lower-1"), 0);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+}
+
+/// Currency/locale audit (2026-12-25): the payment arm validates the
+/// currency by parsing a TRIMMED copy and compares trim/case-
+/// insensitively, but then inserted the payload bytes verbatim — a
+/// ` usd ` tender landed as a ` usd ` row that exact-match SQL
+/// downstream (the originator's uncollected-tender SUM, shift-close
+/// grouping) cannot see. Store the canonical code the parse already
+/// produced. The IDR half pins the minor-unit scale: IDR is a
+/// 0-exponent currency, so 15,000 minor IS Rp15,000 and must land
+/// unscaled, exactly as a USD amount lands in cents.
+#[test]
+fn a_remote_payment_stores_the_canonical_currency_and_unscaled_minor_units() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_sale_row(&store, "sale-pay-lower-1", "completed");
+    store
+        .conn()
+        .execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method,
+                                tendered_minor, discount_percent, discount_label, user_id,
+                                created_at, updated_at, subtotal_minor, tax_total_minor, version)
+             VALUES ('sale-pay-idr-1', 15000, 'IDR', 1, 'completed', 'CASH', 15000, 0, NULL,
+                     'user-1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 15000, 0, 1)",
+            [],
+        )
+        .unwrap();
+    let queue = SyncQueue::new();
+
+    let padded = OfflineQueueItem::new(
+        "payment.recorded",
+        r#"{"id":"pay-padded-1","sale_id":"sale-pay-lower-1","method":"CARD","amount_minor":1000,"currency":" usd ","created_at":"2026-01-01T00:00:00Z"}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &padded).unwrap());
+    let stored: String = store
+        .conn()
+        .query_row(
+            "SELECT currency FROM payments WHERE id = 'pay-padded-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "USD", "the tender stores the canonical code");
+
+    let idr = OfflineQueueItem::new(
+        "payment.recorded",
+        r#"{"id":"pay-idr-1","sale_id":"sale-pay-idr-1","method":"CASH","amount_minor":15000,"currency":"IDR","created_at":"2026-01-01T00:00:00Z"}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &idr).unwrap());
+    let (amount, currency): (i64, String) = store
+        .conn()
+        .query_row(
+            "SELECT amount_minor, currency FROM payments WHERE id = 'pay-idr-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(amount, 15000, "IDR minor units land unscaled (0 exponent)");
+    assert_eq!(currency, "IDR");
+}
+
+/// Currency/locale audit (2026-12-25): a payment whose sale is absent
+/// here is consumed without a row — a topology fact. But its
+/// currency was only validated inside the insert, so a GARBAGE
+/// currency was receipted as applied on both dispatchers, exactly
+/// the silent acceptance the garbage-`created_at` refusal already
+/// rejects for this arm. No producer mints an unparseable currency
+/// (the outbox carries the sale's typed `Currency` bytes), so
+/// refusing cannot quarantine legitimate sync.
+#[test]
+fn a_remote_payment_with_a_garbage_currency_is_refused_without_its_sale() {
+    for legacy in [false, true] {
+        let store_conn = migrations::fresh_db();
+        let store = setup_store(&store_conn);
+        let queue = SyncQueue::new();
+        let remote = OfflineQueueItem::new(
+            "payment.recorded",
+            r#"{"id":"pay-garbage-1","sale_id":"sale-not-here","method":"CARD","amount_minor":1000,"currency":"U1D","created_at":"2026-01-01T00:00:00Z"}"#,
+        );
+        let result = if legacy {
+            #[allow(deprecated)]
+            queue.apply_remote(&store, &remote).map(|_| ())
+        } else {
+            queue.apply_remote_atomic(&store, &remote).map(|_| ())
+        };
+        assert!(
+            matches!(&result, Err(CoreError::Validation { field, .. }) if *field == "currency"),
+            "legacy={legacy}: expected Validation on currency, got {result:?}"
+        );
+        assert_eq!(payments_row_count(&store), 0);
+    }
+}
+
+/// Currency/locale audit (2026-12-25): both `complete_sale`
+/// producers carry the sale's `currency` (the settlement outbox and
+/// `SaleSyncEnqueuer`), but the arm never read it — a payload
+/// denominated unlike the local sale row, or carrying garbage,
+/// deducted stock and was receipted as applied, while the payment
+/// and refund arms refuse the same divergence as not-comparable
+/// money. Parity: a PRESENT currency must parse and, where the sale
+/// row exists here, match it (spelling variants accepted, as the
+/// payment arm accepts them). An ABSENT currency still applies —
+/// payloads minted before the field existed deduct exactly as
+/// today, and the arm writes no money either way.
+#[test]
+fn a_remote_complete_sale_in_another_currency_is_refused() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_sale_row(&store, "sale-complete-cur-1", "completed");
+    let queue = SyncQueue::new();
+
+    let foreign = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"sale_id":"sale-complete-cur-1","total_minor":1000,"currency":"EUR","line_items":[{"sku":"COFFEE","qty":1}]}"#,
+    );
+    let err = queue
+        .apply_remote_atomic(&store, &foreign)
+        .expect_err("a complete_sale denominated unlike the local sale must refuse");
+    assert!(
+        matches!(err, CoreError::CurrencyMismatch(ref expected, ref got) if expected == "USD" && got == "EUR"),
+        "expected CurrencyMismatch(USD, EUR), got {err:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "a refused complete_sale must not deduct stock"
+    );
+
+    let garbage = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"sale_id":"sale-complete-cur-1","currency":"U1D","line_items":[{"sku":"COFFEE","qty":1}]}"#,
+    );
+    let err = queue
+        .apply_remote_atomic(&store, &garbage)
+        .expect_err("an unparseable complete_sale currency must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "currency"),
+        "expected Validation on currency, got {err:?}"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+
+    // The same currency spelled lowercase is the same money and
+    // deducts; no currency at all (a pre-field payload) deducts too.
+    let lowercase = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"sale_id":"sale-complete-cur-1","currency":"usd","line_items":[{"sku":"COFFEE","qty":1}]}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &lowercase).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+    // A different sale id: the same id would dedupe on the
+    // `sale:<id>:deduct` effect key before reaching the arm.
+    let absent = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"sale_id":"sale-complete-cur-2","line_items":[{"sku":"COFFEE","qty":1}]}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &absent).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 48);
+}
+
+/// Pin (already correct): the `product.created` producer clones the
+/// caller's raw currency string into the event after parse-validating
+/// it, so a lowercase `idr` is a LEGITIMATE payload — the arm parses
+/// it into the typed `Currency`, which normalizes to `IDR`, and the
+/// 0-exponent price lands unscaled. A product priced in a currency
+/// other than the store default is likewise legitimate catalog data,
+/// not a mismatch: there is no sale here to be unlike.
+#[test]
+fn product_created_lowercase_currency_normalizes_and_minor_units_land_unscaled() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let idr = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"KOPI-1","name":"Kopi","price_minor":15000,"currency":"idr","initial_stock":3}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &idr).unwrap());
+    let (price, currency): (i64, String) = store
+        .conn()
+        .query_row(
+            "SELECT price_minor, currency FROM products WHERE sku = 'KOPI-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(price, 15000, "IDR minor units land unscaled (0 exponent)");
+    assert_eq!(currency, "IDR", "the stored code is canonical");
+
+    let eur = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"TEH-1","name":"Tea","price_minor":100,"currency":"EUR","initial_stock":0}"#,
+    );
+    assert!(
+        queue.apply_remote_atomic(&store, &eur).unwrap(),
+        "a foreign-currency product is catalog data, not a mismatch"
+    );
+}
