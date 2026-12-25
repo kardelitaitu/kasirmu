@@ -2384,3 +2384,133 @@ async fn harness_cursor_stall_stops_the_pull() {
         status.last_error
     );
 }
+
+/// Push rejection/conflict outcomes through the harness: one tick pushes
+/// three pending items and the script answers, in queue order, a genuine
+/// rejection, a duplicate-id replay rejection, and a conflict. Each must
+/// land in its own local state — failed with the reason, synced (the
+/// server already holds it), synced with an auditable resolution marker
+/// — and the cycle must still pull and report cleanly.
+#[tokio::test]
+async fn harness_push_rejection_and_conflict_outcomes() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let ids = {
+        let db_clone = db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db_clone.blocking_lock();
+            let store = Store::new(&conn);
+            let mut ids = Vec::new();
+            for (n, created_at) in [
+                "2026-01-01T00:00:01.000Z",
+                "2026-01-01T00:00:02.000Z",
+                "2026-01-01T00:00:03.000Z",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let item = store
+                    .enqueue_offline_with_tenant(
+                        "sale.create",
+                        &format!(r#"{{"total":{}}}"#, 100 + n),
+                        "tenant-a",
+                    )
+                    .unwrap();
+                // Push order is (priority, created_at, id): pin distinct
+                // created_at values so queue order is the enqueue order,
+                // not a UUID tiebreak.
+                conn.execute(
+                    "UPDATE offline_queue SET created_at = ?1 WHERE id = ?2",
+                    rusqlite::params![created_at, item.id],
+                )
+                .unwrap();
+                ids.push(item.id);
+            }
+            ids
+        })
+        .await
+        .unwrap()
+    };
+
+    let mut server_item = OfflineQueueItem::new("sale.create", r#"{"total":102}"#);
+    server_item.id = "pg-harness-server-copy".into();
+    server_item.created_at = "2030-01-01T00:00:00.000Z".into();
+    server_item.tenant_id = "tenant-a".into();
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![
+            PushOutcome::Rejected {
+                reason: "pg insert failed: deadlock detected".into(),
+            },
+            PushOutcome::Rejected {
+                reason: format!(
+                    "{}{}",
+                    kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX,
+                    ids[1]
+                ),
+            },
+            PushOutcome::Conflict(server_item),
+        ],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(
+        script.pushed_ids(),
+        ids,
+        "all three pending items are pushed in queue order"
+    );
+    let db_clone = db.clone();
+    let ids_for_check = ids.clone();
+    let rows = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        ids_for_check
+            .iter()
+            .map(|id| {
+                let err: Option<String> = conn
+                    .query_row(
+                        "SELECT last_error FROM offline_queue WHERE id = ?1",
+                        rusqlite::params![id],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                (status_of(&conn, id), err)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap();
+    assert_eq!(rows[0].0, "failed", "a genuine rejection dead-letters");
+    assert_eq!(
+        rows[0].1.as_deref(),
+        Some("pg insert failed: deadlock detected"),
+        "the rejection reason is stored"
+    );
+    assert_eq!(
+        rows[1].0, "synced",
+        "a duplicate-id replay is an earlier successful push, not a rejection"
+    );
+    assert_eq!(rows[2].0, "synced", "a conflict is resolved, not failed");
+    assert!(
+        rows[2]
+            .1
+            .as_deref()
+            .is_some_and(|e| e.starts_with("resolved: conflict")),
+        "the resolution leaves an auditable marker, got {:?}",
+        rows[2].1
+    );
+    let status = status.read().await;
+    assert_eq!(status.last_pushed, 3);
+    assert_eq!(status.pending_count, 0, "no outcome leaves an item pending");
+    assert!(
+        status.last_error.is_none(),
+        "per-item outcomes are not a failed cycle, got {:?}",
+        status.last_error
+    );
+}
