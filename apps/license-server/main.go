@@ -417,6 +417,9 @@ func main() {
 		se.Router.GET("/api/v1/web/identities", handleWebIdentities(app))
 		se.Router.DELETE("/api/v1/web/identities/{id}", handleWebUnlinkIdentity(app))
 		se.Router.POST("/api/v1/web/devices/{id}/revoke", handleWebRevokeDevice(app))
+		// Web-session subscription resume — the account-portal counterpart
+		// of /api/v1/license/resume (see resume.go). Tenant from session only.
+		se.Router.POST("/api/v1/web/subscription/resume", handleWebResumeSubscription(app))
 		// Admin dashboard (ADR #42 Phase 3) — OZ_ADMIN_KEY gated.
 		se.Router.GET("/api/v1/admin/tenants", handleAdminListTenants(app))
 		se.Router.GET("/api/v1/admin/tenants/{id}", handleAdminGetTenant(app))

@@ -47,6 +47,12 @@ func handleResume(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid API key"})
 		}
 
+		// Serialize resumes per tenant: the web-session resume endpoint
+		// and this one share resumeSubscription, and two concurrent
+		// resumes of the same pause must not extend expiry twice.
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+
 		// Find the paused subscription for this tenant
 		sub, err := app.FindFirstRecordByFilter("subscriptions",
 			"tenant_id = {:tenant_id} && status = 'paused'",
@@ -60,7 +66,7 @@ func handleResume(app core.App) func(e *core.RequestEvent) error {
 		// ── LSE-15: extend the billing window by the paused duration ──
 		// The pause is supposed to freeze the paid period, not consume it.
 		// Shared with the auto-resume scanner below.
-		payloadStr, signature, _, err := resumeSubscription(app, sub, time.Now().UTC())
+		payloadStr, signature, _, _, err := resumeSubscription(app, sub, time.Now().UTC())
 		if err != nil {
 			log.Printf("resume: failed to resume subscription %s: %v", sub.Id, err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
@@ -85,9 +91,11 @@ func handleResume(app core.App) func(e *core.RequestEvent) error {
 // Pausing freezes the paid period instead of consuming it, and the device's
 // offline-verified payload stays in sync with the server record.
 //
-// Used by handleResume (early manual resume) and runAutoResumeScanner
-// (paused_until passed with no resume call).
-func resumeSubscription(app core.App, sub *core.Record, now time.Time) (payloadStr, signature string, newExpiresAt time.Time, err error) {
+// Used by handleResume (early manual resume), handleWebResumeSubscription
+// (web-session manual resume), and runAutoResumeScanner (paused_until
+// passed with no resume call). extension is the paused duration actually
+// credited to expires_at, returned for the callers' audit/response.
+func resumeSubscription(app core.App, sub *core.Record, now time.Time) (payloadStr, signature string, newExpiresAt time.Time, extension time.Duration, err error) {
 	pausedAt := sub.GetDateTime("paused_at").Time()
 	pausedUntil := sub.GetDateTime("paused_until").Time()
 	oldExpiresAt := sub.GetDateTime("expires_at").Time()
@@ -96,7 +104,7 @@ func resumeSubscription(app core.App, sub *core.Record, now time.Time) (payloadS
 	// end: an early manual resume gets exactly the elapsed pause back; a
 	// late/auto resume (paused_until already past) gets the PLANNED pause
 	// length, not the extra time the record sat unresumed afterwards.
-	extension := time.Duration(0)
+	extension = time.Duration(0)
 	if !pausedAt.IsZero() {
 		end := now
 		if !pausedUntil.IsZero() && pausedUntil.Before(now) {
@@ -131,7 +139,7 @@ func resumeSubscription(app core.App, sub *core.Record, now time.Time) (payloadS
 	resumed.Features = featureGrantsForTenant(app, sub.GetString("tenant_id"))
 	payloadStr, signature, err = signSubscription(resumed)
 	if err != nil {
-		return "", "", time.Time{}, err
+		return "", "", time.Time{}, 0, err
 	}
 
 	sub.Set("status", "active")
@@ -143,12 +151,12 @@ func resumeSubscription(app core.App, sub *core.Record, now time.Time) (payloadS
 	sub.Set("signature", signature)
 
 	if err := app.Save(sub); err != nil {
-		return "", "", time.Time{}, err
+		return "", "", time.Time{}, 0, err
 	}
 
 	log.Printf("resume: subscription %s resumed — expires_at extended by %s to %s",
 		sub.Id, extension.Round(time.Minute), newExpiresAt.Format(time.RFC3339))
-	return payloadStr, signature, newExpiresAt, nil
+	return payloadStr, signature, newExpiresAt, extension, nil
 }
 
 // ── Auto-resume scanner (LSE-15) ─────────────────────────────────────
@@ -182,11 +190,145 @@ func runAutoResumeScanner(app core.App) {
 	log.Printf("auto-resume-scanner: resuming %d subscription(s) past their pause window", len(subs))
 	resumed := 0
 	for _, sub := range subs {
-		if _, _, _, err := resumeSubscription(app, sub, time.Now().UTC()); err != nil {
+		// Same per-tenant serialization as the manual resume paths: the
+		// scanner must not race a tenant's own resume of the same pause.
+		unlock := tenantLocks.lock(sub.GetString("tenant_id"))
+		_, _, _, _, err := resumeSubscription(app, sub, time.Now().UTC())
+		unlock()
+		if err != nil {
 			log.Printf("auto-resume-scanner: failed to resume subscription %s: %v", sub.Id, err)
 			continue
 		}
 		resumed++
 	}
 	log.Printf("auto-resume-scanner: scan complete — %d resumed", resumed)
+}
+
+// ── Web-session resume ──────────────────────────────────────────────
+
+// webResumeLimiter bounds POST /api/v1/web/subscription/resume to 5
+// calls per hour per tenant — the same budget the API-key resume gets
+// per IP (ipRateLimiter), keyed by the session's tenant instead because
+// the session, not the source IP, is the authenticated principal here.
+// In-memory windowLimiter like the other web budgets (web_otp.go).
+var webResumeLimiter = &windowLimiter{
+	entries: make(map[string]*windowEntry),
+	limit:   5,
+	window:  time.Hour,
+}
+
+// handleWebResumeSubscription implements
+// POST /api/v1/web/subscription/resume — the account-portal counterpart
+// of the API-key POST /api/v1/license/resume, for a tenant whose
+// subscription is paused and who wants to resume early from the website
+// instead of the POS.
+//
+// Auth is the web session, exactly like GET /api/v1/web/me
+// (resolveWebSession: Bearer session token + CORS origin allowlist).
+// The tenant is derived from the session ONLY — the request body is not
+// read, so a client-supplied tenant/subscription id can never redirect
+// the resume at another tenant's subscription.
+//
+// The record acted on is the tenant's latest subscription (by
+// starts_at) — the same record /me renders, so the state the portal
+// shows is the state this endpoint transitions:
+//
+//   - paused  → resume via the shared resumeSubscription core: expiry
+//     and grace extended by the ACTUAL elapsed pause (an early resume
+//     never grants the planned pause months), payload re-signed,
+//     status=active, pause fields cleared. 200, resumed=true.
+//   - active  → idempotent no-op. 200, resumed=false, current state.
+//   - none / revoked / expired / other (e.g. grace_period) → 409 with a
+//     stable machine-readable error code the website localizes:
+//     no_subscription / subscription_revoked / subscription_expired /
+//     subscription_not_paused.
+//
+// The signed payload is deliberately not returned: the website has no
+// use for it, and the device picks the re-signed payload up through its
+// normal /status sync.
+func handleWebResumeSubscription(app core.App) func(e *core.RequestEvent) error {
+	return func(e *core.RequestEvent) error {
+		// Cap request body at 64KB like the other resume path, even
+		// though the body is never read (tenant comes from the session).
+		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
+
+		tenant, ok := resolveWebSession(app, e)
+		if !ok {
+			return nil // response already sent
+		}
+
+		if !webResumeLimiter.allow(tenant.Id) {
+			return e.JSON(http.StatusTooManyRequests, map[string]any{
+				"error": "rate limit exceeded, try again later",
+			})
+		}
+
+		// Serialize per tenant (shared with the API-key resume and the
+		// auto-resume scanner) so a double-submit cannot credit the
+		// same pause twice; the second call then sees status=active
+		// and no-ops.
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+
+		subs, err := app.FindRecordsByFilter("subscriptions",
+			"tenant_id = {:tenant_id}", "-starts_at", 1, 0,
+			map[string]any{"tenant_id": tenant.Id})
+		if err != nil {
+			log.Printf("web-resume: subscription query failed for tenant %q: %v", tenant.Id, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "failed to resume subscription",
+			})
+		}
+		if len(subs) == 0 {
+			return e.JSON(http.StatusConflict, map[string]any{"error": "no_subscription"})
+		}
+		sub := subs[0]
+
+		switch sub.GetString("status") {
+		case "active":
+			// Idempotent no-op: already resumed (or never paused).
+			return e.JSON(http.StatusOK, webResumeState(sub, false, 0))
+		case "paused":
+			// fall through to the shared resume core below
+		case "revoked":
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription_revoked"})
+		case "expired":
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription_expired"})
+		default: // grace_period and any future non-paused state
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription_not_paused"})
+		}
+
+		_, _, newExpiresAt, extension, err := resumeSubscription(app, sub, time.Now().UTC())
+		if err != nil {
+			log.Printf("web-resume: failed to resume subscription %s for tenant %q: %v", sub.Id, tenant.Id, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "failed to resume subscription",
+			})
+		}
+
+		// Audit: who resumed what, and how much paused time was
+		// credited to the billing window.
+		log.Printf("web-resume audit: tenant=%s actor=%s subscription=%s paused_duration=%s expires_at=%s",
+			tenant.Id, tenant.GetString("email"), sub.Id,
+			extension.Round(time.Second), newExpiresAt.Format(time.RFC3339))
+
+		return e.JSON(http.StatusOK, webResumeState(sub, true, extension))
+	}
+}
+
+// webResumeState is the web resume response body: the subscription's
+// current state after the call (snake_case, matching the API-key
+// pause/resume responses). paused_at/paused_until are JSON null — a
+// resumed or already-active subscription is by definition not paused.
+func webResumeState(sub *core.Record, resumed bool, extension time.Duration) map[string]any {
+	return map[string]any{
+		"status":                  sub.GetString("status"),
+		"tier_key":                sub.GetString("tier_key"),
+		"expires_at":              formatDateField(sub, "expires_at"),
+		"grace_until":             formatDateField(sub, "grace_until"),
+		"paused_at":               nil,
+		"paused_until":            nil,
+		"resumed":                 resumed,
+		"paused_duration_seconds": int64(extension / time.Second),
+	}
 }
