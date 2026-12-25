@@ -943,3 +943,782 @@ async fn pull_fails_closed_when_a_revision_row_cannot_be_decoded() {
         "no partial revision list may be returned"
     );
 }
+
+// ── Lane C gap closure: diff / eligibility / signing / error arms ────
+
+fn workspace_node(id: &str, name: &str, type_key: &str, purpose: &str) -> Value {
+    serde_json::json!({
+        "id": id,
+        "type": "workspace",
+        "name": name,
+        "metadata": { "typeKey": type_key, "purposeKey": purpose }
+    })
+}
+
+#[test]
+fn diff_counts_create_update_archive_and_type_change() {
+    let previous = vec![
+        workspace_node("keep", "Register 1", "store-pos", "general"),
+        workspace_node("rename", "Old Name", "store-pos", "general"),
+        workspace_node("repurpose", "Kitchen", "kds", "general"),
+        workspace_node("retype", "Counter", "store-pos", "general"),
+        workspace_node("gone", "Closed", "store-pos", "general"),
+        // Non-workspace nodes never enter the workspace diff.
+        serde_json::json!({"id": "branch", "type": "branch-location", "name": "HQ"}),
+    ];
+    let desired = vec![
+        workspace_node("keep", "Register 1", "store-pos", "general"),
+        workspace_node("rename", "New Name", "store-pos", "general"),
+        workspace_node("repurpose", "Kitchen", "kds", "kitchen-display"),
+        workspace_node("retype", "Counter", "kds", "general"),
+        workspace_node("fresh", "Register 2", "store-pos", "general"),
+        serde_json::json!({"id": "branch", "type": "branch-location", "name": "HQ"}),
+    ];
+    let summary = compute_topology_plan_diff(&previous, &desired);
+    // fresh is the only plain create; retype is counted once as a type
+    // change, not again as create+archive.
+    assert_eq!(summary.created, 1);
+    assert_eq!(summary.updated, 2, "rename + repurpose");
+    assert_eq!(summary.archived, 1, "gone only");
+    assert_eq!(summary.type_changed, 1);
+}
+
+#[test]
+fn diff_defaults_missing_metadata_and_ignores_idless_workspaces() {
+    let bare = vec![serde_json::json!({"id": "w1", "type": "workspace"})];
+    // Same id, explicit defaults equal to the implicit ones: no diff.
+    let explicit = vec![workspace_node("w1", "", "store-pos", "general")];
+    assert_eq!(
+        compute_topology_plan_diff(&bare, &explicit),
+        TopologyDiffSummary::default()
+    );
+    // A workspace without an id cannot be tracked and is ignored, as is
+    // a node without a type.
+    let idless = vec![
+        serde_json::json!({"type": "workspace", "name": "No id"}),
+        serde_json::json!({"id": "w2", "name": "No type"}),
+    ];
+    assert_eq!(
+        compute_topology_plan_diff(&[], &idless),
+        TopologyDiffSummary::default()
+    );
+    assert_eq!(
+        compute_topology_plan_diff(&idless, &[]),
+        TopologyDiffSummary::default()
+    );
+}
+
+#[test]
+fn eligibility_tier_and_location_matrix() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    // No subscription row and no tenant_plan row: fail closed.
+    assert!(!check_tenant_multi_store_eligibility(&conn, "ghost").unwrap());
+    for (tenant, tier, max_locations, eligible) in [
+        ("t-free", "free", Some(5), false),
+        ("t-plus", "plus", Some(5), false),
+        ("t-standard", "standard", Some(5), false),
+        ("t-trial", "TRIAL", Some(5), false),
+        ("t-one-time", "one_time", Some(5), false),
+        ("t-pro-capped", "pro", Some(1), false),
+        ("t-pro", "pro", Some(2), true),
+        ("t-pro-uncapped", "Pro", Some(99), true),
+        ("t-premium", "premium", Some(99), true),
+        ("t-bundle-capped", "bundle", Some(1), false),
+        ("t-bundle", "bundle", Some(3), true),
+    ] {
+        match max_locations {
+            Some(max) => seed_tenant_plan(&conn, tenant, tier, max),
+            None => {
+                conn.execute(
+                    "INSERT INTO tenant_subscription (
+                        tenant_id, tier_key, status, max_locations, max_pos_instances,
+                        allowed_types_json, signature, signed_payload, api_key, updated_at
+                    ) VALUES (?1, ?2, 'active', NULL, 10, '[]', 'BOOTSTRAP', '{}', '', '')",
+                    params![tenant, tier],
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(
+            check_tenant_multi_store_eligibility(&conn, tenant).unwrap(),
+            eligible,
+            "{tier} max_locations={max_locations:?}"
+        );
+    }
+}
+
+#[test]
+fn eligibility_falls_back_to_tenant_plan_without_subscription() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    Store::new(&conn)
+        .set_tenant_plan("t-plan-pro", kasirmu_core::TenantPlan::Pro)
+        .unwrap();
+    Store::new(&conn)
+        .set_tenant_plan("t-plan-free", kasirmu_core::TenantPlan::Free)
+        .unwrap();
+    assert!(check_tenant_multi_store_eligibility(&conn, "t-plan-pro").unwrap());
+    assert!(!check_tenant_multi_store_eligibility(&conn, "t-plan-free").unwrap());
+}
+
+#[test]
+fn signing_roundtrip_and_refusals() {
+    let payload = canonical_topology_revision_payload("ten", "org", "br", 3, Some(2), "{}");
+    let payload_no_base = canonical_topology_revision_payload("ten", "org", "br", 1, None, "{}");
+    assert!(payload.starts_with("ten:org:br:3:2:"));
+    assert!(payload_no_base.starts_with("ten:org:br:1:none:"));
+    assert_ne!(payload, payload_no_base);
+
+    let sig = sign_topology_revision_payload(b"key-a", &payload);
+    assert!(verify_topology_revision_signature(b"key-a", &payload, &sig));
+    assert!(
+        !verify_topology_revision_signature(b"key-b", &payload, &sig),
+        "wrong key must not verify"
+    );
+    assert!(
+        !verify_topology_revision_signature(b"key-a", &payload_no_base, &sig),
+        "signature is bound to the canonical payload"
+    );
+    assert!(!verify_topology_revision_signature(
+        b"key-a", &payload, "not-hex"
+    ));
+    assert!(!verify_topology_revision_signature(b"key-a", &payload, ""));
+    // Empty key still signs/verifies (HMAC accepts any length) but a
+    // signature made with it must not verify under a real key.
+    let empty_sig = sign_topology_revision_payload(b"", &payload);
+    assert!(verify_topology_revision_signature(
+        b"", &payload, &empty_sig
+    ));
+    assert!(!verify_topology_revision_signature(
+        b"key-a", &payload, &empty_sig
+    ));
+}
+
+#[test]
+fn resolved_signing_key_falls_back_to_api_secret_then_dev_key() {
+    // Env overrides are process-global; only assert the fallback shape
+    // when neither override is set in this environment.
+    if std::env::var("OZ_TOPOLOGY_SIGNING_KEY").is_err()
+        && std::env::var("KASIRMU_TOPOLOGY_SIGNING_KEY").is_err()
+    {
+        let (key_id, key) = resolved_topology_signing_key("api-secret-value");
+        assert!(!key_id.is_empty());
+        assert_eq!(key, b"api-secret-value");
+        let (_, dev_key) = resolved_topology_signing_key("");
+        assert!(!dev_key.is_empty(), "dev fallback key is never empty");
+        assert_ne!(dev_key, b"api-secret-value");
+    }
+}
+
+#[tokio::test]
+async fn topology_routes_require_auth() {
+    let (app, _db) = test_app();
+    for (method, uri, body) in [
+        ("POST", "/api/v1/topology/plan", Some("{}")),
+        ("POST", "/api/v1/topology/publish", Some("{}")),
+        ("GET", "/api/v1/topology/revisions/pull?branch_id=b1", None),
+    ] {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if body.is_some() {
+            builder = builder.header("Content-Type", "application/json");
+        }
+        let resp = app
+            .clone()
+            .oneshot(builder.body(Body::from(body.unwrap_or(""))).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn plan_diff_against_published_revision_and_base_revision_echo() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-diff", "pro", 2);
+    }
+    let (nodes, wires) = sample_valid_graph("loc-diff");
+    let publish = serde_json::json!({
+        "branch_id": "loc-diff", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-diff"),
+            Some(&publish),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // Plan the identical graph: nothing to create/update/archive.
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/plan",
+            Some("tenant-diff"),
+            Some(&publish),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["summary"]["created"], 0);
+    assert_eq!(json["summary"]["updated"], 0);
+    assert_eq!(json["summary"]["archived"], 0);
+    assert!(json["contractSchemaVersion"].as_u64().unwrap() >= 1);
+
+    // Plan with a renamed workspace + base_revision: one update, and the
+    // caller's base_revision is echoed for the preview.
+    let (mut nodes2, wires2) = sample_valid_graph("loc-diff");
+    nodes2[1]["name"] = serde_json::json!("Register One");
+    let plan = serde_json::json!({
+        "branch_id": "loc-diff", "nodes": nodes2, "wires": wires2, "base_revision": 1
+    })
+    .to_string();
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/plan",
+            Some("tenant-diff"),
+            Some(&plan),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["summary"]["updated"], 1);
+    assert_eq!(json["baseRevision"], 1);
+}
+
+#[tokio::test]
+async fn publish_refuses_branch_mismatch_invalid_graph_and_blank_step_up_pin() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-refuse", "pro", 2);
+    }
+    // Branch mismatch on publish (plan already pins this refusal).
+    let (nodes, wires) = sample_valid_graph("loc-alpha");
+    let body = serde_json::json!({
+        "branch_id": "loc-beta", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-refuse"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(resp).await["error"], "branch_mismatch");
+
+    // Invalid semantic graph on publish.
+    let body = serde_json::json!({
+        "branch_id": "loc-main",
+        "nodes": [{
+            "id": "orphan", "type": "workspace", "name": "Orphan",
+            "store_profile_id": "loc-main", "metadata": {"typeKey": "store-pos"}
+        }],
+        "wires": []
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-refuse"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(resp).await["error"], "invalid_topology");
+
+    // Blank step-up PIN in the body, and blank via header.
+    let (nodes, wires) = sample_valid_graph("loc-main");
+    let body = serde_json::json!({
+        "branch_id": "loc-main", "nodes": nodes, "wires": wires, "step_up_pin": "   "
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-refuse"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(body_json(resp).await["error"], "invalid_step_up_pin");
+
+    let body = serde_json::json!({
+        "branch_id": "loc-main", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let token = crate::auth::create_token(
+        "test-user",
+        Some(1),
+        Some("tenant-refuse"),
+        Some(TEST_SECRET),
+    )
+    .unwrap()
+    .token;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/topology/publish")
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .header("X-Step-Up-PIN", " ")
+        .body(Body::from(body))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(body_json(resp).await["error"], "invalid_step_up_pin");
+
+    // Nothing was published by any refusal above.
+    let conn = db.lock().await;
+    let revs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(revs, 0);
+}
+
+#[tokio::test]
+async fn publish_with_supplied_envelope_stores_it_verbatim() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-envelope", "pro", 2);
+    }
+    let (nodes, wires) = sample_valid_graph("loc-env");
+    let envelope = serde_json::json!({
+        "schema_version": 1, "revision": 1, "nodes": nodes, "wires": wires,
+        "rendered": "pre-rendered-by-author"
+    });
+    let body = serde_json::json!({
+        "branch_id": "loc-env", "nodes": nodes, "wires": wires,
+        "envelope": envelope, "change_note": "with envelope", "step_up_pin": "1234"
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-envelope"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let json = body_json(resp).await;
+    assert_eq!(json["changeNote"], "with envelope");
+    assert_eq!(json["publishedBy"], "test-user");
+    assert!(json["id"].as_str().unwrap().starts_with("rev-"));
+
+    let resp = app
+        .oneshot(authed_req(
+            "GET",
+            "/api/v1/topology/revisions/pull?branch_id=loc-env",
+            Some("tenant-envelope"),
+            None,
+        ))
+        .await
+        .unwrap();
+    let json = body_json(resp).await;
+    let diagram: Value =
+        serde_json::from_str(json["revisions"][0]["diagram"].as_str().unwrap()).unwrap();
+    assert_eq!(diagram["rendered"], "pre-rendered-by-author");
+    assert_eq!(json["revisions"][0]["changeNote"], "with envelope");
+    assert_eq!(json["revisions"][0]["pinned"], false);
+}
+
+#[tokio::test]
+async fn pull_watermark_limit_clamp_and_empty_signature_mapping() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-pull", "pro", 2);
+    }
+    let (nodes, wires) = sample_valid_graph("loc-pull");
+    for base in [None, Some(1), Some(2)] {
+        let body = serde_json::json!({
+            "branch_id": "loc-pull", "nodes": nodes, "wires": wires,
+            "base_revision": base
+        })
+        .to_string();
+        let resp = app
+            .clone()
+            .oneshot(authed_req(
+                "POST",
+                "/api/v1/topology/publish",
+                Some("tenant-pull"),
+                Some(&body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED, "base {base:?}");
+    }
+    // Watermark: strictly greater than since_revision, ascending.
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "GET",
+            "/api/v1/topology/revisions/pull?branch_id=loc-pull&since_revision=1",
+            Some("tenant-pull"),
+            None,
+        ))
+        .await
+        .unwrap();
+    let json = body_json(resp).await;
+    let revisions: Vec<i64> = json["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["revision"].as_i64().unwrap())
+        .collect();
+    assert_eq!(revisions, vec![2, 3]);
+
+    // limit=0 clamps to 1; an oversized limit clamps to the page cap
+    // (all three rows fit under it).
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "GET",
+            "/api/v1/topology/revisions/pull?branch_id=loc-pull&limit=0",
+            Some("tenant-pull"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        body_json(resp).await["revisions"].as_array().unwrap().len(),
+        1
+    );
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "GET",
+            "/api/v1/topology/revisions/pull?branch_id=loc-pull&limit=10000",
+            Some("tenant-pull"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        body_json(resp).await["revisions"].as_array().unwrap().len(),
+        3
+    );
+
+    // Legacy rows with empty key/signature surface as null, not "".
+    {
+        let conn = db.lock().await;
+        conn.execute(
+            "UPDATE topology_revisions SET key_id = '', signature = '' WHERE revision = 1",
+            [],
+        )
+        .unwrap();
+    }
+    let resp = app
+        .oneshot(authed_req(
+            "GET",
+            "/api/v1/topology/revisions/pull?branch_id=loc-pull&limit=1",
+            Some("tenant-pull"),
+            None,
+        ))
+        .await
+        .unwrap();
+    let json = body_json(resp).await;
+    assert!(json["revisions"][0]["keyId"].is_null());
+    assert!(json["revisions"][0]["signature"].is_null());
+}
+
+#[tokio::test]
+async fn rollout_flag_vocabulary_true_and_off_values() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-flags", "pro", 2);
+        // "TRUE" (any case) is on; the kill switch refuses the plan.
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('topology:kill_switch', 'TRUE')",
+            [],
+        )
+        .unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-flags");
+    let body = serde_json::json!({
+        "branch_id": "loc-flags", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/plan",
+            Some("tenant-flags"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body_json(resp).await["error"], "kill_switch_active");
+
+    // Any other stored value is off — including "yes" and "0" — and a
+    // stored row wins over the environment fallback.
+    for value in ["0", "yes", "false", ""] {
+        {
+            let conn = db.lock().await;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('topology:kill_switch', ?1)",
+                params![value],
+            )
+            .unwrap();
+        }
+        let resp = app
+            .clone()
+            .oneshot(authed_req(
+                "POST",
+                "/api/v1/topology/plan",
+                Some("tenant-flags"),
+                Some(&body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "kill_switch={value:?} is off"
+        );
+    }
+}
+
+#[tokio::test]
+async fn eligibility_read_failure_is_500_not_a_plan_gate_refusal() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        conn.execute("DROP TABLE tenant_subscription", []).unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-elig-fail");
+    let body = serde_json::json!({
+        "branch_id": "loc-elig-fail", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    for uri in ["/api/v1/topology/plan", "/api/v1/topology/publish"] {
+        let resp = app
+            .clone()
+            .oneshot(authed_req("POST", uri, Some("tenant-x"), Some(&body)))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+        assert_eq!(body_json(resp).await["error"], "eligibility_check_failed");
+    }
+}
+
+#[tokio::test]
+async fn missing_revisions_table_fails_plan_publish_and_pull_closed() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-no-revs", "pro", 2);
+        conn.execute("DROP TABLE topology_revisions", []).unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-no-revs");
+    let body = serde_json::json!({
+        "branch_id": "loc-no-revs", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/plan",
+            Some("tenant-no-revs"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "database_error");
+
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-no-revs"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "concurrency_query_failed");
+
+    let resp = app
+        .oneshot(authed_req(
+            "GET",
+            "/api/v1/topology/revisions/pull?branch_id=loc-no-revs",
+            Some("tenant-no-revs"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "database_error");
+}
+
+#[tokio::test]
+async fn plan_tolerates_null_and_malformed_previous_diagram() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-diagram", "pro", 2);
+    }
+    let (nodes, wires) = sample_valid_graph("loc-diagram");
+    let body = serde_json::json!({
+        "branch_id": "loc-diagram", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-diagram"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // Deflated (NULL) and malformed diagrams both diff against empty:
+    // the one workspace reads as a fresh create, never a 500.
+    for diagram in [None, Some("not json"), Some("{}")] {
+        {
+            let conn = db.lock().await;
+            conn.execute(
+                "UPDATE topology_revisions SET diagram = ?1 WHERE branch_id = 'loc-diagram'",
+                params![diagram],
+            )
+            .unwrap();
+        }
+        let resp = app
+            .clone()
+            .oneshot(authed_req(
+                "POST",
+                "/api/v1/topology/plan",
+                Some("tenant-diagram"),
+                Some(&body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "diagram={diagram:?}");
+        assert_eq!(body_json(resp).await["summary"]["created"], 1);
+    }
+}
+
+#[tokio::test]
+async fn publish_insert_failure_rolls_back_without_audit_row() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-insert-fail", "pro", 2);
+        conn.execute_batch(
+            "CREATE TRIGGER fail_topology_insert BEFORE INSERT ON topology_revisions \
+             BEGIN SELECT RAISE(ABORT, 'insert blocked'); END;",
+        )
+        .unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-insert-fail");
+    let body = serde_json::json!({
+        "branch_id": "loc-insert-fail", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-insert-fail"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "revision_insert_failed");
+    let conn = db.lock().await;
+    let audits: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'topology.publish'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audits, 0, "a failed insert writes no audit record");
+}
+
+#[tokio::test]
+async fn publish_diff_summary_and_malformed_previous_diagram() {
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-pub-diff", "pro", 2);
+    }
+    let (nodes, wires) = sample_valid_graph("loc-pub-diff");
+    let body = serde_json::json!({
+        "branch_id": "loc-pub-diff", "nodes": nodes, "wires": wires
+    })
+    .to_string();
+    let resp = app
+        .clone()
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-pub-diff"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(body_json(resp).await["summary"]["created"], 1);
+
+    // Corrupt the stored diagram: the next publish diffs against empty
+    // rather than failing, and still advances the revision.
+    {
+        let conn = db.lock().await;
+        conn.execute(
+            "UPDATE topology_revisions SET diagram = 'not json' WHERE branch_id = 'loc-pub-diff'",
+            [],
+        )
+        .unwrap();
+    }
+    let body = serde_json::json!({
+        "branch_id": "loc-pub-diff", "nodes": nodes, "wires": wires, "base_revision": 1
+    })
+    .to_string();
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-pub-diff"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let json = body_json(resp).await;
+    assert_eq!(json["revision"], 2);
+    assert_eq!(json["summary"]["created"], 1);
+}
