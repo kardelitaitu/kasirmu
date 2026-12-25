@@ -961,3 +961,109 @@ fn custom_report_query_failure_propagates() {
         .expect_err("a store failure must surface, not read as an empty report");
     assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
 }
+
+// ── Report schedule: corrupt stored value + store failures ─────
+
+/// Settings store whose every operation fails, for propagation pins.
+struct FailingSettings;
+
+impl SettingsStore for FailingSettings {
+    type Error = ExportError;
+
+    fn get_setting(&self, _key: &str) -> Result<Option<String>, ExportError> {
+        Err(ExportError::Internal("settings unavailable".to_string()))
+    }
+
+    fn set_setting(&self, _key: &str, _value: &str) -> Result<(), ExportError> {
+        Err(ExportError::Internal("settings unavailable".to_string()))
+    }
+
+    fn delete_settings_with_prefix_except(
+        &self,
+        _prefix: &str,
+        _keep_prefix: &str,
+    ) -> Result<usize, ExportError> {
+        Err(ExportError::Internal("settings unavailable".to_string()))
+    }
+}
+
+#[test]
+fn schedule_corrupt_stored_value_refuses_instead_of_defaulting() {
+    // A stored-but-unreadable schedule must surface as an error: reading
+    // it as "no schedule" would silently stop scheduled delivery, and
+    // reading it as the default would send on a cadence nobody chose.
+    for raw in [
+        "",
+        "not json",
+        "[]",
+        "\"daily\"",
+        "null",
+        "{\"enabled\":true}",
+        "{\"enabled\":\"yes\",\"cadence\":\"daily\",\"report_types\":[],\
+         \"recipients\":[],\"send_at_time\":\"08:00\",\"timezone\":\"UTC\",\
+         \"lookback_days\":1}",
+        "{\"enabled\":true,\"cadence\":\"daily\",\"report_types\":[],\
+         \"recipients\":[],\"send_at_time\":\"08:00\",\"timezone\":\"UTC\",\
+         \"lookback_days\":-1}",
+    ] {
+        let s = FakeSettings::default();
+        s.set_setting(REPORT_SCHEDULE_SETTINGS_KEY, raw).unwrap();
+        let err = get_report_schedule(&s).expect_err("corrupt stored schedule must refuse");
+        assert!(
+            matches!(err, ExportError::Internal(_)),
+            "{raw:?}: expected Internal, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn schedule_stored_value_tolerates_unknown_fields() {
+    // Forward compatibility: a newer writer's extra field must not make
+    // the schedule unreadable to this build.
+    let s = FakeSettings::default();
+    s.set_setting(
+        REPORT_SCHEDULE_SETTINGS_KEY,
+        "{\"enabled\":true,\"cadence\":\"weekly\",\"report_types\":[\"daily_revenue\"],\
+         \"recipients\":[\"a@b.com\"],\"send_at_time\":\"06:30\",\
+         \"timezone\":\"Asia/Jakarta\",\"lookback_days\":7,\"future_field\":42}",
+    )
+    .unwrap();
+    let loaded = get_report_schedule(&s).unwrap().unwrap();
+    assert!(loaded.enabled);
+    assert_eq!(loaded.cadence, "weekly");
+    assert_eq!(loaded.lookback_days, 7);
+}
+
+#[test]
+fn schedule_save_writes_the_well_known_key_and_overwrites() {
+    let s = FakeSettings::default();
+    save_report_schedule(&s, &ReportScheduleConfig::default()).unwrap();
+    assert_eq!(s.keys(), vec![REPORT_SCHEDULE_SETTINGS_KEY.to_string()]);
+    let raw = s
+        .get_setting(REPORT_SCHEDULE_SETTINGS_KEY)
+        .unwrap()
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed["enabled"], false);
+    assert_eq!(parsed["cadence"], "daily");
+    assert_eq!(parsed["timezone"], "UTC");
+
+    let mut updated = ReportScheduleConfig::default();
+    updated.enabled = true;
+    updated.cadence = "monthly".to_string();
+    save_report_schedule(&s, &updated).unwrap();
+    assert_eq!(s.keys().len(), 1, "overwrite, not a second key");
+    let loaded = get_report_schedule(&s).unwrap().unwrap();
+    assert!(loaded.enabled);
+    assert_eq!(loaded.cadence, "monthly");
+}
+
+#[test]
+fn schedule_store_failures_propagate() {
+    let err = save_report_schedule(&FailingSettings, &ReportScheduleConfig::default())
+        .expect_err("a failed write must surface");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+    let err = get_report_schedule(&FailingSettings)
+        .expect_err("a failed read must surface, not read as no schedule");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+}
