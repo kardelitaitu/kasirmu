@@ -10,7 +10,7 @@
 //! Garbage `pg_sync.require_tls` used to be such a pin; it now refuses.
 
 use super::super::{Settings, keys, test_helpers::fresh};
-use super::{decrypt_or_fail_closed, is_legacy_local_api_secret_shape};
+use super::{decrypt_or_fail_closed, is_legacy_local_api_secret_shape, opportunistic_rewrap_with};
 use crate::error::PlatformError;
 use rusqlite::{Connection, params};
 
@@ -645,4 +645,41 @@ fn pc2_typed_decrypt_or_fail_closed_three_arms() {
         !msg.contains(&shaped),
         "error never carries the value: {msg}"
     );
+}
+
+#[test]
+fn opportunistic_rewrap_migrates_legacy_row_only_when_install_key_active() {
+    let conn = fresh();
+    seed(&conn, keys::SYNC_API_KEY, "sk-sync-legacy:0001");
+    assert!(!opportunistic_rewrap_with(
+        &conn,
+        keys::SYNC_API_KEY,
+        kasirmu_crypto::AtRestFamily::SyncApiKey,
+        "sk-sync-legacy:0001",
+        false
+    ));
+    assert_eq!(
+        raw(&conn, keys::SYNC_API_KEY).unwrap(),
+        "sk-sync-legacy:0001"
+    );
+    assert!(opportunistic_rewrap_with(
+        &conn,
+        keys::SYNC_API_KEY,
+        kasirmu_crypto::AtRestFamily::SyncApiKey,
+        "sk-sync-legacy:0001",
+        true
+    ));
+    let stored = raw(&conn, keys::SYNC_API_KEY).unwrap();
+    assert!(stored.starts_with("kasirmu.v2."), "rewrapped: {stored}");
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().unwrap(),
+        "sk-sync-legacy:0001"
+    );
+    assert!(!opportunistic_rewrap_with(
+        &conn,
+        keys::SYNC_API_KEY,
+        kasirmu_crypto::AtRestFamily::SyncApiKey,
+        &stored,
+        true
+    ));
 }
