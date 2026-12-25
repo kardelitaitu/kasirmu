@@ -8,24 +8,14 @@ next: none | perf: fine
 //!
 //! These commands are the IPC surface for the Staff Management UI.
 
-use rusqlite::OptionalExtension;
 use tauri::{State, command};
 
-use kasirmu_core::auth::hash_pin;
+#[cfg(test)]
 use kasirmu_core::db::Store;
-use kasirmu_core::db::audit_security::{
-    SECURITY_ACTION_USER_UPDATE, SECURITY_REASON_PIN_ROTATED, SECURITY_REASON_PROFILE_CHANGED,
-    SecurityEvent,
-};
-use kasirmu_core::db::profile::SensitiveWritePolicy;
-use kasirmu_core::permissions;
 
 #[cfg(test)]
 use kasirmu_core::Role;
 
-use foundation::validate_min_length;
-
-use crate::commands::authz::require_permission_for_user;
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -43,9 +33,7 @@ use crate::state::AppState;
 // instrument flags anyway, and each flag is spelling, not behaviour:
 // `bootstrap_owner` qualifies `SystemTime`/`sign_picker_ticket` where the
 // bridge imports them; `get_staff_profile_scoped` takes `user_id: String` where
-// the bridge takes `&str` and allocates; `update_staff_scoped` calls
-// `invalidate_user_sessions_except` as a `BridgeCtx` method where the shell had
-// a free fn. `create_role_scoped` and `update_role_scoped` take the bridge's
+// the bridge takes `&str` and allocates; `create_role_scoped` and `update_role_scoped` take the bridge's
 // `grants_json` parameter — the shell computes it and passes it in, which is
 // ADR #49 §Decision 2's own pattern (the bridge module doc names it as the one
 // exception: encoding needs `serde_json`, which is not an kasirmu-bridge
@@ -321,227 +309,23 @@ pub async fn create_staff_scoped(
 /// STAFF-03: optionally rotates the PIN when `args.pin` is a non-empty value.
 /// STAFF-05: the profile update, PIN rotation, and (optional) assignment
 /// scope run as one command inside a single global-DB transaction — any
-/// failure rolls the whole update back atomically. The legacy store-scoped
-/// `workspace_keys` write path (which needed cross-DB compensation) is
-/// retired; assignments ride the same transaction as the profile.
+/// failure rolls the whole update back atomically.
 ///
-/// ADR #49 §4: **not delegated**, and the pin
-/// `staff_security_events_tests::confirmed_free_records_nothing_even_in_a_debug_build`
-/// is the proof. The security-event recorder is the bridge's, but this
-/// shell passes `debug_upgrade: false` explicitly (the desktop injects
-/// `true` on its bridge ctx for the dev Free→Premium promotion), so a
-/// Free-tier staff update is never audited in a debug build on a client
-/// that deliberately never does. Delegating the body without that leg
-/// would start auditing exactly those rows.
+/// Delegated to the bridge like every other door here: the tablet ctx
+/// injects `debug_upgrade: false`, so the bridge recorder keeps the
+/// per-client policy (a Free-tier staff update is never audited in a debug
+/// build on a client that deliberately never promotes) — pinned by
+/// `staff_security_events_tests::confirmed_free_records_nothing_even_in_a_debug_build`.
 #[command]
 pub async fn update_staff_scoped(
     session_token: String,
     args: UpdateStaffScopedArgs,
     state: State<'_, AppState>,
 ) -> Result<StaffMemberDto, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    let db = state.db.lock().await;
-
-    // Permission + role-hierarchy checks run against the global identity DB.
-    // The `Store` borrows the (non-Sync) `Connection`, so it must be scoped in
-    // a block and dropped BEFORE any further `.await` — otherwise the command
-    // future is not `Send` and Tauri rejects it at compile time.
-    {
-        let store = Store::new(&db);
-        require_permission_for_user(&store, &session.user_id, permissions::STAFF_UPDATE)?;
-        enforce_role_assignment_policy(
-            &store,
-            &session.user_id,
-            Some(&args.id),
-            &args.role_id,
-            args.is_active,
-        )?;
-    }
-
-    // Snapshot the profile BEFORE the update. Used below ONLY to default the
-    // returned DTO's profile when the caller didn't send one — there is no
-    // restore/compensation path and none is needed: the legacy store-scoped
-    // `workspace_keys` write this snapshot once compensated was retired
-    // (50337ba1b), and the assignment scope now joins the same transaction
-    // as the user update below, so any later failure rolls both back.
-    let previous_profile = {
-        let store = Store::new(&db);
-        let user = store.get_user(&args.id)?;
-        let profile = store.get_user_profile(&args.id)?;
-        user.map(|u| {
-            (
-                u.username,
-                u.display_name,
-                u.role_id,
-                u.is_active,
-                u.pin_hash,
-                profile,
-            )
-        })
-    };
-
-    // STAFF-03: profile + PIN rotate atomically inside one transaction so a
-    // failed PIN hash never leaves the profile half-updated (STAFF-05). The
-    // transaction also borrows the non-Sync Connection, so it stays scoped in
-    // its own block too.
-    let (user, roles, pin_rotated) = {
-        let tx = db.unchecked_transaction()?;
-        let store = Store::new(&tx);
-        // ADR #35 D6 incomplete-profile semantics: assigning a role that
-        // grants sensitive permissions requires a complete profile.
-        store.require_role_assignable(&args.id, &args.role_id)?;
-        // C1.1 / W7-B: the reactivation door of the staff limit — the tablet's
-        // copy of the gate the desktop reaches through
-        // `kasirmu_bridge::staff::update_staff_scoped`. This door is NOT
-        // delegated (see this command's doc), so the gate has to exist here too
-        // or the tablet stays bypassable while the desktop is fixed: creating a
-        // member is capped, but switching one back ON adds exactly the same row
-        // to the same count, so deactivate -> create -> reactivate would exceed
-        // the plan with every individual step allowed.
-        //
-        // Only the INACTIVE -> ACTIVE transition is gated: that is the one that
-        // grows the counted set, and a plan at its cap must still let an
-        // operator edit an active member or deactivate one. The current state
-        // is read HERE, inside the transaction and with the same
-        // `deleted_at IS NULL` guard the write below uses, so a trashed or
-        // absent id answers NotFound from `update_user_in_tx` rather than
-        // being misreported as a quota failure.
-        let reactivating = args.is_active
-            && tx
-                .query_row(
-                    "SELECT is_active FROM users WHERE id = ?1 AND deleted_at IS NULL",
-                    rusqlite::params![args.id],
-                    |row| row.get::<_, bool>(0),
-                )
-                .optional()?
-                .is_some_and(|active| !active);
-        if reactivating {
-            // Arms the in-tx veto on the SAME Store that performs the write, so
-            // the verdict and the UPDATE commit or roll back together (the
-            // pre-tx form alone leaves a WAL-snapshot TOCTOU where two
-            // concurrent reactivations both pass).
-            let tier = store.resolve_tier_fail_closed()?;
-            store.enforce_staff_quota(&tier)?;
-        }
-        store.update_user_in_tx(
-            &args.id,
-            &args.username,
-            &args.display_name,
-            &args.role_id,
-            args.is_active,
-        )?;
-        // ADR #35 D6: the profile columns (validated, encrypted at rest by
-        // kasirmu-core) follow the same atomic update.
-        //
-        // The write is caller-aware, and both halves of the policy matter:
-        //
-        // * an editor WITHOUT `staff:read_identity` was shown an empty national
-        //   id and tax id because the read withheld them, not because they are
-        //   unset. The write must therefore keep the stored ones: requiring
-        //   them leaves no way to save except inventing a value for a document
-        //   the editor cannot see, and clearing them destroys the real one.
-        // * this screen does not manage payroll — the pay field belongs to its
-        //   own surface — so an update from here never moves the stored amount.
-        //   `keep_pay` is what makes that true; without it, omitting the field
-        //   would clear it, and requiring it would force a blank edit.
-        //
-        // This block is deliberately the same policy the desktop reaches through
-        // `kasirmu_bridge::staff::update_staff_scoped` (see the ADR #49 §4 note
-        // on that function's doc for why this door is not delegated): the two
-        // must move together, because the tablet and desktop edit the same rows.
-        if let Some(profile) = &args.profile {
-            let policy = SensitiveWritePolicy {
-                keep_identity_record: !store
-                    .holds_permission(&session.user_id, permissions::STAFF_READ_IDENTITY)?,
-                keep_pay: true,
-            };
-            store.write_user_profile_with(policy, &args.id, &profile.clone().into_profile())?;
-        }
-
-        // ADR #35 D5 (spec 0048): the assignment scope rides the same
-        // transaction — in-tx writer, no nested BEGIN. `update_user` above
-        // already synced the assignment role; this replaces only the scope.
-        if let Some(spec) = &args.assignment {
-            let spec = assignment_spec(spec)?;
-            store.write_assignment_scope(&args.id, &args.role_id, &spec)?;
-        }
-
-        // Hash server-side; never accept plaintext beyond the command boundary.
-        let pin_rotated = if let Some(pin) = args.pin.as_deref().filter(|p| !p.is_empty()) {
-            validate_min_length("pin", pin, 4).map_err(|e| AppError::Invalid(e.to_string()))?;
-            let pin_hash =
-                hash_pin(pin).map_err(|e| AppError::Internal(format!("hashing PIN: {e}")))?;
-            store.update_user_pin(&args.id, &pin_hash)?;
-            // A successful rotation also clears any accumulated failed-login
-            // lockout for this account (atomic with the rotation).
-            store.clear_login_attempts(&args.username.trim().to_lowercase())?;
-            true
-        } else {
-            false
-        };
-
-        let user = store
-            .get_user(&args.id)?
-            .ok_or_else(|| AppError::Internal(format!("updated user {} vanished", args.id)))?;
-        let roles = store.list_roles()?;
-        // Recorded INSIDE the transaction, so the audit row commits with the
-        // change it describes: a rolled-back edit leaves no phantom event, and
-        // a committed one can never be missing its trail.
-        kasirmu_bridge::auth::record_security_event(
-            &store,
-            &SecurityEvent::staff_change(
-                &session.user_id,
-                &args.id,
-                &user.username,
-                SECURITY_ACTION_USER_UPDATE,
-                SECURITY_REASON_PROFILE_CHANGED,
-            ),
-            false,
-        );
-        // A PIN rotation is a SECOND, distinct fact — it dropped every other
-        // session for the account (STAFF-03). It reuses the catalogued
-        // `user.update` action with its own classifier rather than inventing
-        // `user.pin_change`, which has no Fluent label and would strand one.
-        if pin_rotated {
-            kasirmu_bridge::auth::record_security_event(
-                &store,
-                &SecurityEvent::staff_change(
-                    &session.user_id,
-                    &args.id,
-                    &user.username,
-                    SECURITY_ACTION_USER_UPDATE,
-                    SECURITY_REASON_PIN_ROTATED,
-                ),
-                false,
-            );
-        }
-        tx.commit()?;
-        (user, roles, pin_rotated)
-    };
-    drop(db);
-
-    if pin_rotated {
-        // STAFF-03: a rotated PIN invalidates every OTHER session issued
-        // under the old PIN. The caller's own session is preserved — they
-        // authenticated moments ago and the UI reloads with the same token.
-        state.invalidate_user_sessions_except(&args.id, &session_token);
-    }
-
-    let profile = match &args.profile {
-        Some(p) => Some(p.clone().into_profile()),
-        None => previous_profile.and_then(|(_, _, _, _, _, p)| p),
-    };
-    let assignment = {
-        let db = state.db.lock().await;
-        let store = Store::new(&db);
-        store.assignment_for_user(&args.id)?
-    };
-    Ok(to_staff_dto(
-        &user,
-        &roles,
-        profile.as_ref(),
-        assignment.as_ref(),
-    ))
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::staff::update_staff_scoped(&ctx, &session_token, &args)
+        .await
+        .map_err(Into::into)
 }
 
 // ── Bootstrap first owner (no authentication required) ────────────────

@@ -751,11 +751,9 @@ async fn scoped_update_staff_rolls_back_user_and_assignment_on_late_failure() {
 
 // ── C1.1: the staff cap's REACTIVATION door (tablet copy) ───────────
 //
-// The tablet's `update_staff_scoped` is a FORK, not a delegate (see the
-// command's own doc: the desktop's recorder passes `debug_upgrade = true` and
-// the tablet's passes `false`), so the bridge's reactivation gate does not
-// reach this shell. These fixtures pin the tablet's own copy — a bridge test
-// cannot, because the tablet never calls that function.
+// The tablet's `update_staff_scoped` delegates to the bridge with
+// `debug_upgrade = false` on its ctx (desktop injects `true`), so these
+// fixtures pin the reactivation gate as reached through the tablet door.
 
 /// A second staff member, inactive, so a reactivation has a target while the
 /// cap is already full.
