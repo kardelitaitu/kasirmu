@@ -95,6 +95,6 @@ cost-of-goods figures are the input to
 
 For the full counting procedure — preparation, recount rules, variance classification, and a cycle schedule — see our [minimarket stock opname guide](/en/guides/minimarket-stock-opname-guide/).
 
-Scanning only works when every product carries a code — see [barcode labels for a small shop](/en/guides/barcode-labels-small-shop/) for assigning codes and labelling unbarcoded goods.
+Scanning only works when every product carries a code — see [barcode labels for a small shop](/en/guides/barcode-labels-small-shop/) for assigning codes and labelling unbarcoded goods. Returns move stock too — the [returns and refunds guide](/en/guides/customer-returns-refunds-small-shop/) covers restocking without phantom inventory.
 
 > last audited 08-12-26 by docs-auditor
