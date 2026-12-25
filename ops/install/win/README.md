@@ -80,9 +80,10 @@ all was found, and 2 when a deletion is refused.
    are checked against `SHA256SUMS.txt` published on the same release over
    HTTPS. A checksum mismatch aborts before anything is executed.
 3. **Sign** — the installer's Authenticode signature is reported when
-   present. Releases may legitimately be unsigned until a signing
-   certificate is configured, so an unsigned installer is a warning, not a
-   hard fail: the checksum is the integrity guarantee.
+   present. A pilot/release tag is required to be signed (G7.2 gate), so an unsigned
+   installer from a tagged release is a defect to report, not an expected state;
+   the script still only warns (the checksum is its integrity guarantee), which
+   is why the warning must not be waved through.
 4. **Run** — the NSIS installer executes silently (`/S`); `-System` uses
    `msiexec /i … /qn` for the per-machine MSI.
 

@@ -257,8 +257,7 @@ which over-ran the block: base64 -d into `kasirmu-release.keystore` at `:126`, t
 `keyAlias`/`password`/`storeFile` appended to `keystore.properties` at `:127-129`,
 from the `ANDROID_KEYSTORE_BASE64` / `KEY_ALIAS` / `KEYSTORE_PASSWORD` secrets).
 
-**With no keystore secret configured, the CI build is UNSIGNED** — which still
-proves the Android target compiles, and that is the job's actual assertion. For an
+On a `v*` tag the G7.2 pilot signing gate fails before building unless `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS` are all set, and the built APK must pass `apksigner verify` without a debug certificate. Only a `workflow_dispatch` compile check may produce an unsigned APK, and it must not be distributed. For an
 installable signed build, create `gen/android/keystore.properties` yourself as above;
 `release.yml` remains desktop-only by design (`release.yml:24`).
 

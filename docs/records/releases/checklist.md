@@ -194,3 +194,5 @@
 - [ ] Release announced to team/channel
 
 > last audited 18-12-26 by docs-auditor
+
+> The static verifier (`scripts/verify/verify-release-workflow.py`, incl. `--self-test` mutations) pins the G7.2 signing gate: softening it to a warning, dropping a route check, moving it out of `release-validate`, or dropping the Android `apksigner`/debug-cert refusal all fail verification.

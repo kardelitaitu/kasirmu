@@ -914,3 +914,5 @@ Post-deploy, the runbook's Google sign-in block is the check: one real sign-in i
   use Google Authorization APIs* (retrieved 2026-09-19).
 
 > last audited 11-10-26 by docs-auditor
+
+> **Correction (2026-12-25, G5.1 + licence fail-closed):** the unsealing rule is no longer "decrypt or fall back to plaintext". Since `c6b01e8f2` the sealed form is envelope v2 (`kasirmu.v2.<key-id>.…`, v1 still readable, unknown versions refused), and since `a1e5d71a6` `unseal_api_key` passes through only values with **no ciphertext shape**; a ciphertext-shaped `license.api_key` that fails decryption errors and must be re-activated, never sent as plaintext.

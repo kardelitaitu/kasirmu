@@ -15,8 +15,7 @@
 
 - [ ] **APK builds without errors**
   - Trigger: GitHub Actions **Android Build** workflow (`android.yml` — ✅ LIVE, runs on a `v*`
-    tag or `workflow_dispatch`; no PR trigger by design). **An absent keystore secret yields an
-    UNSIGNED apk**, which is still a valid compile proof but will fail the signing check below.
+    tag or `workflow_dispatch`; no PR trigger by design). On a `v*` tag the G7.2 pilot signing gate fails before building unless `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS` are all set, and the built APK must pass `apksigner verify` without a debug certificate. Only a `workflow_dispatch` compile check may produce an unsigned APK, and it must not be distributed.
   - Download the APK artifact
 - [ ] **APK is signed**
   - `apksigner verify --print-certs kasirmu-tablet-aarch64.apk`

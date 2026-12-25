@@ -888,3 +888,5 @@ Allow a user to have multiple workspaces open simultaneously in tabs.
 - ADR #6 — CRDT Delta Ledger & Offline Sync (planned)
 
 > last audited 11-10-26 by docs-auditor
+
+> **Update (2026-12-25):** the settings/licence fail-open asymmetry has closed. Settings reads fail closed on ciphertext-shaped values, and since `a1e5d71a6` so does `license.api_key` (`unseal_api_key`); only non-ciphertext-shaped legacy plaintext passes through. Since `c6b01e8f2` the sealed form is envelope v2 with a surveyable key-id.

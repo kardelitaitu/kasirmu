@@ -460,7 +460,7 @@ or first run the app:
 | Layer | Mechanism | How it's fixed | Status |
 |---|---|---|---|
 | UAC elevation prompt | Missing/ignored `requestedExecutionLevel` manifest → Windows installer-detection heuristics | Embed a manifest with `<requestedExecutionLevel level="asInvoker"/>` | ✅ **None** — shipped Tauri apps (numeric-24 via `tauri-winres`), `oz-cloud-server.exe` (embed-resource build.rs), the `kasir` CLI (`crates/kasirmu-cli`, same pattern), and the license-server Windows build (Go `.syso` via go-winres) all carry a loadable `asInvoker` manifest. |
-| SmartScreen / "Publisher: Unknown" | Unsigned Authenticode | Sign with a **publicly-trusted** certificate | ⚠️ **None only when** `UPDATER_CERT` **or** SignPath is configured |
+| SmartScreen / "Publisher: Unknown" | Unsigned Authenticode | Sign with a **publicly-trusted** certificate | ✅ **Route guaranteed on a tag** by the G7.2 gate (`UPDATER_CERT` or full SignPath); a new cert/identity may still prompt until reputation accrues |
 
 ### The free routes (no paid CA)
 
@@ -483,7 +483,7 @@ or first run the app:
    only free route that removes SmartScreen for **end users**.
 3. **Paid `UPDATER_CERT` (OV/EV).** The other Windows route the G7.2 gate accepts.
 
-### What still pops for end users if nothing is configured
+### What still pops for end users
 
 - **SmartScreen "Windows protected your PC" / "unknown publisher":** appears
   for **unsigned** installers, which a tag can no longer ship (G7.2 gate).
@@ -512,7 +512,10 @@ Summary of the one-time setup:
    **variables**.
 4. Verify the workflow's "Sign installers with SignPath" step runs on the
    next release (it's Windows-target only and skipped when the token is
-   unset). The step is `continue-on-error: true`, so a SignPath outage
-   degrades to the unsigned fallback upload instead of failing the release.
+   unset — i.e. only when `UPDATER_CERT` is the chosen Windows route). The step
+   is `continue-on-error: true` so the following step can decide: an outage
+   degrades to the `UPDATER_CERT`-signed fallback when that route exists, and
+   **fails the Windows leg** when SignPath was the only route (G7.2) — it never
+   uploads unsigned installers on a tag.
 
 > last audited 20-12-26 by docs-auditor

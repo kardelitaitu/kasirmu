@@ -1043,9 +1043,11 @@ transaction that opens with `SET LOCAL oz.tenant_id = '<tenant>'` (§6.3).
 
 This is a **dev-machine and locally-built-binary note, not an incident
 procedure.** Transparent encryption at rest for the sync / PG / rate-sync
-credentials arrived at `e105109f6` (2026-08-29), and it deliberately passes a
-legacy plaintext value through instead of failing, so an install already holding
-one keeps working. The key it now encrypts, `sync_api_key`, had been written raw
+credentials arrived at `e105109f6` (2026-08-29), and it deliberately passes a **legacy plaintext** value — one with no ciphertext
+shape — through instead of failing, so an install already holding one keeps
+working. A ciphertext-shaped value that will not decrypt (v1, v2, or an unknown
+`kasirmu.v<N>.` envelope) fails closed instead, `license.api_key` included; it is
+never handed back or sent as though it were the secret. The key it now encrypts, `sync_api_key`, had been written raw
 since it first existed at `2ea09a595` (2026-06-29) — a **61-day primary window**.
 A row written in that window and never re-saved is still stored in the clear
 today, and nothing converts it by itself. The published-release version of the
@@ -1068,8 +1070,10 @@ SELECT key,
        length(value) AS chars,
        CASE
          WHEN trim(value) = ''                       THEN 'EMPTY — never written, nothing to convert'
+         WHEN value GLOB 'kasirmu.v2.*'              THEN 'V2-SHAPED — sealed envelope; survey key-id, do not re-save as cleartext'
+         WHEN value GLOB 'kasirmu.v[0-9]*.*'         THEN 'UNKNOWN ENVELOPE — reader fails closed; do not edit the row'
          WHEN length(value) >= 38
-              AND value NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'BASE64-SHAPED — read step 2'
+              AND value NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'V1-BASE64-SHAPED — read step 2'
          ELSE 'NOT-SHAPED — cleartext, re-save it'
        END AS form
   FROM settings
@@ -1084,9 +1088,10 @@ SELECT key,
 That key list is `SECRET_KEY_DENY_LIST` in `platform/core/src/settings/keys.rs` —
 copy it from there if it has moved since this section was written, and note that
 the comparison in `is_non_exportable_setting_key` is trim-then-ASCII-case-fold,
-so an oddly spelled row is judged on its folded form. The 38-character floor comes
-from `looks_like_ciphertext` in `crates/kasirmu-crypto/src/lib.rs`: a 12-byte nonce and
-a 16-byte GCM tag minimum, base64url without padding. On PostgreSQL the same
+so an oddly spelled row is judged on its folded form. The 38-character floor is the **v1 payload** floor (12-byte nonce + 16-byte GCM
+tag, base64url without padding); envelope v2 (G5.1) prefixes it with a
+`kasirmu.v2.<key-id>.` header, so a v2 row is surveyable by version and key-id
+without decrypting (`kasirmu_crypto::survey_envelope`). On PostgreSQL the same
 thinking applies but `GLOB` does not exist — use `value !~ '^[A-Za-z0-9_-]+$'` for
 the inverted class.
 
@@ -1094,11 +1099,15 @@ the inverted class.
 than it sounds:
 
 - **`NOT-SHAPED`** → cleartext. Certain.
-- **`BASE64-SHAPED`** → either a genuine ciphertext or a plaintext that happens to
-  look like one. The stored bytes cannot tell you which, and the envelope carries no
-  prefix, no version byte and no marker to check: a hand-authored value in that
-  character class is indistinguishable by inspection.
-- **`BASE64-SHAPED` and it authenticates** → encrypted against someone who does not
+- **`V2-SHAPED`** → sealed in envelope v2; the key-id names the derivation that
+  wrote it. A malformed v2 value still fails closed on read — shape alone is not
+  proof it authenticates.
+- **`UNKNOWN ENVELOPE`** → a `kasirmu.v<N>.` value this build refuses; leave it
+  untouched for a newer build.
+- **`V1-BASE64-SHAPED`** → either a genuine pre-v2 ciphertext or a plaintext that
+  happens to look like one; the v1 envelope carries no prefix, version or marker,
+  so a hand-authored value in that character class is indistinguishable by inspection.
+- **`V1-BASE64-SHAPED` and it authenticates** → encrypted against someone who does not
   have the source. That is the whole of it; see the block below.
 
 > ⚠️ **The portable family keys are obfuscation, not confidentiality — and one rung
@@ -1111,7 +1120,7 @@ than it sounds:
 > decrypt every portable at-rest value in any deployment's database, and what the
 > encoding buys is protection against opportunistic inspection of the file, not
 > confidentiality. Read the ladder that way: a `NOT-SHAPED` row is cleartext to
-> anyone who can open it, and a `BASE64-SHAPED` row is cleartext to anyone holding
+> anyone who can open it, and a shaped row is cleartext to anyone holding
 > both the file and the source.
 >
 > And the branch no query can see. If `OZ_MASTER_KEY` (64 hex chars) was set in the
@@ -1196,11 +1205,14 @@ an envelope shape, not a conversion any of the four surfaces above performs.
 
 - **Do not hand-edit `settings.value`.** The encrypted form cannot be written by
   hand: it is produced by the setter, and a value you wrap yourself fails to
-  authenticate on read — and the read path tolerates that failure by handing the
-  malformed string back to the caller as though it were the secret. That behaviour
-  is pinned as a *known hazard*, not as a contract, by the `known_hazard_*` tests in
-  `platform/core/src/settings/tests.rs`; turning it into an error is that crate's
-  own recorded next step and a runbook cannot shortcut it.
+  authenticate on read — and the read path **fails closed** on any
+  ciphertext-shaped value that decrypts under no known derivation, rather than
+  handing it back as though it were the secret (pinned by the
+  `fail_closed_*_rejects_shaped_undecryptable_bytes` tests in
+  `platform/core/src/settings/tests.rs`, and for `license.api_key` by
+  `sealed_api_key_refuses_ciphertext_that_fails_decryption`). Only a value with no
+  ciphertext shape at all still reads as legacy plaintext. The remedy for a
+  refused row is to re-save/re-activate through its owning surface, not to edit it.
 - **Do not aim `kasir credential-deltas purge` at the settings table.** That lane
   walks the `setting_updated` delta ledger and its delete path belongs there; the
   live settings row is untouched by it on purpose, which is the property that makes

@@ -350,7 +350,7 @@
    "path": "docs/decisions/2026-07-10-workspace-type-instance-design.md",
    "class": "claims",
    "title": "ADR #4: Store-First Tenancy & Workspace Type/Instance Architecture",
-   "lines": 891,
+   "lines": 893,
    "headings": [
     "ADR #4: Store-First Tenancy & Workspace Type/Instance Architecture",
     "Context",
@@ -1811,7 +1811,7 @@
    "path": "docs/decisions/2026-09-19-adr54-google-sign-in.md",
    "class": "claims",
    "title": "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
-   "lines": 917,
+   "lines": 919,
    "headings": [
     "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
     "1. Context",
@@ -2843,7 +2843,7 @@
     "5. Keystore Rotation",
     "Security Notes"
    ],
-   "keywords": "above alias apps bak both correction days file gen git gradle kasirmu key kts live local longer mobile never password path properties read restored step storepass tauri true update value workflow yml",
+   "keywords": "above alias apps bak both correction days file gen git gradle kasirmu key kts live local longer mobile must never password path properties read restored set step storepass tauri value workflow yml",
    "audited": "2026-10-11"
   },
   {
@@ -3868,7 +3868,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1916,
+   "lines": 1928,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -3935,14 +3935,14 @@
     "11.9 Aftermath",
     "12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "api build cadangan candidate cashier commands copy core crates database github json kasirmu key licence license lisensi name nothing path pembayaran push read release scripts server set settings shell src status tauri three total verify workflow yml",
+   "keywords": "api build cadangan candidate cashier commands copy core crates database github json kasirmu key licence license lisensi name nothing path pembayaran push read release scripts server set settings shell src status still tauri three total workflow yml",
    "audited": "2026-12-17"
   },
   {
    "path": "docs/operations/upgrade-and-rollback-procedure.md",
    "class": "claims",
    "title": "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
-   "lines": 207,
+   "lines": 209,
    "headings": [
     "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
     "1. Cryptographic Signature & Manifest Verification",
@@ -18161,7 +18161,7 @@
    "path": "docs/records/releases/checklist.md",
    "class": "records",
    "title": "Release Checklist — kasir.mu",
-   "lines": 197,
+   "lines": 199,
    "headings": [
     "Release Checklist — kasir.mu",
     "Pre-Release",
@@ -18177,7 +18177,7 @@
    "path": "docs/records/releases/first-release-runbook.md",
    "class": "records",
    "title": "First-Release Runbook — kasir.mu",
-   "lines": 519,
+   "lines": 522,
    "headings": [
     "First-Release Runbook — kasir.mu",
     "0. The pipeline at a glance",
@@ -18195,7 +18195,7 @@
    "path": "docs/records/releases/mobile-checklist.md",
    "class": "records",
    "title": "Mobile Release Checklist",
-   "lines": 141,
+   "lines": 140,
    "headings": [
     "Mobile Release Checklist",
     "Android",
@@ -18225,7 +18225,7 @@
    "path": "docs/records/releases/signpath-onboarding.md",
    "class": "records",
    "title": "SignPath Onboarding — Free Windows Code Signing",
-   "lines": 267,
+   "lines": 271,
    "headings": [
     "SignPath Onboarding — Free Windows Code Signing",
     "0. What SignPath signs and how (the mechanics)",
@@ -18240,7 +18240,7 @@
     "9. Troubleshooting",
     "10. Teardown / revocation"
    ],
-   "keywords": "api installers msi must pencabutan slug token unsigned workflow",
+   "keywords": "api installers msi must pencabutan signed slug token workflow",
    "audited": "2026-10-11"
   },
   {

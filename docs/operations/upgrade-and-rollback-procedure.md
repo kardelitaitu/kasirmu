@@ -204,3 +204,5 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
    - Audit hash chain verifies with zero broken links.
 
 > last audited 18-12-26 by docs-auditor
+
+**Credential-envelope check (G5.1):** if the newer build wrote any `kasirmu.v2.…` credential rows (survey `settings.value` for that prefix), a pre-v2 binary cannot read them and must not be run against this database — restore the pre-upgrade snapshot or re-enter/re-activate every affected credential after downgrading. Never run a build older than the licence fail-closed fix against a database holding a v2 `license.api_key`: it would send the sealed value as a plaintext token.

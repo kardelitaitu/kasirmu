@@ -419,7 +419,7 @@ result in the progress ledger below in the same commit.
 | D1 | Accept the exit-code contract in §4.1 (not-found 0 → 3) | Yes; it is the defect |
 | D2 | Keep data documents bare (no JSON envelope) | Yes; avoids breaking `sale list` |
 | D3 | Settings allowlist contents | Sign off the exact keys before 3a |
-| D4 | Release signing/notarization for the CLI | Ship unsigned + checksum first, or extend the app pipeline; owner call |
+| D4 | Release signing/notarization for the CLI | **Landed unsigned + checksum** (`cli-package` job in release.yml) — but ADR-79 G7.4 rules CLI internal-only/no artifact for beta; owner decision needed on the tension |
 | D5 | New dependencies `clap_complete`, `clap_mangen` | Approve for Phase 4 |
 | D6 | Add `kasirmu-reporting` to the CLI graph | Approve for Phase 3c |
 

@@ -63,7 +63,7 @@ Add these secrets to the repository (Settings → Secrets and variables → Acti
 
 | Secret Name | Value | Required |
 |-------------|-------|----------|
-| `ANDROID_KEYSTORE_BASE64` | Contents of your keystore's `.b64` (e.g. `kasirmu-release.keystore.b64`) | **For a signed APK** — the live `android.yml` reads it (`:179`), but the decode step is guarded (`:177`), so an absent secret yields an UNSIGNED apk rather than a failure |
+| `ANDROID_KEYSTORE_BASE64` | Contents of your keystore's `.b64` (e.g. `kasirmu-release.keystore.b64`) | **For a signed APK** — the live `android.yml` reads it (`:179`), but the decode step is guarded (`:177`), so On a `v*` tag the G7.2 pilot signing gate fails before building unless `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS` are all set, and the built APK must pass `apksigner verify` without a debug certificate. Only a `workflow_dispatch` compile check (or a local build without `keystore.properties`) may produce an unsigned APK, and it must not be distributed. |
 | `KEYSTORE_PASSWORD` | The `-storepass` value (also used as key password — the Tauri v2 `keystore.properties` route has a single `password` field for both; generate the keystore with matching `-storepass`/`-keypass`) | **For a signed APK** — read at `:180` |
 | `KEY_ALIAS` | The `-alias` value (e.g. `kasirmu-key`) | **For a signed APK** — read at `:181` |
 
