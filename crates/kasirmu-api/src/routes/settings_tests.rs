@@ -1688,3 +1688,134 @@ fn resolution_is_independent_of_row_order() {
         );
     }
 }
+
+// ── Failure arms: storage gone, malformed rows ─────────────────
+
+/// The settings table is gone (broken migration, wrong database):
+/// reads and writes are 500s naming the failed phase — never a 200
+/// empty view that would tell the admin the tenant has no config, and
+/// never a 400 blaming the request.
+#[tokio::test]
+async fn settings_db_failure_is_500_with_phase_named() {
+    let state = state_with(Some("sekret"));
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("DROP TABLE settings").unwrap();
+    }
+    let app = router(state);
+
+    let resp = app
+        .clone()
+        .oneshot(get_settings(Some("tenant-a"), Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "settings_read_failed");
+
+    let resp = app
+        .clone()
+        .oneshot(put_settings(
+            r#"{"tenant":"tenant-a","store_name":"Store"}"#,
+            Some("sekret"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "settings_write_failed");
+
+    // The SMTP lane reads the stored blob first (keep-on-blank merge);
+    // that read failing is also a write-phase 500, before any write.
+    let body = format!(r#"{{"tenant":"tenant-a","smtp_config":{}}}"#, smtp_json());
+    let resp = app
+        .oneshot(put_settings(&body, Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "settings_write_failed");
+}
+
+/// Malformed stored rows degrade per-field to null: a corrupt
+/// smtp_config or report_schedule must not fail the whole read or hide
+/// the fields that did parse (the report loop tolerates per-tenant
+/// parse failures the same way).
+#[tokio::test]
+async fn malformed_stored_rows_degrade_to_null_per_field() {
+    let state = state_with(Some("sekret"));
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "INSERT INTO settings (key, value) VALUES
+                ('store.name:tenant-a', 'Good Store'),
+                ('smtp_config:tenant-a', 'not json at all'),
+                ('report_schedule:tenant-a', '{\"enabled\":\"yes\"}'),
+                ('report_last_sent_at:tenant-a', '2026-01-01T08:00:00Z')",
+        )
+        .unwrap();
+    }
+    let resp = router(state)
+        .oneshot(get_settings(Some("tenant-a"), Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["store_name"], "Good Store");
+    assert!(
+        json["smtp_config"].is_null(),
+        "malformed smtp -> null: {json}"
+    );
+    assert!(
+        json["report_schedule"].is_null(),
+        "malformed schedule -> null: {json}"
+    );
+}
+
+/// A stored SMTP password that is well-formed ciphertext shape but
+/// fails authentication (tampered / wrong key) must fail closed to a
+/// null config — never echo the ciphertext as if it were the secret.
+#[tokio::test]
+async fn tampered_smtp_ciphertext_fails_closed_to_null() {
+    let state = state_with(Some("sekret"));
+    // Provision a real config first so the stored password is genuine
+    // at-rest ciphertext, then flip characters in it.
+    let app = router(state.clone());
+    let body = format!(r#"{{"tenant":"tenant-a","smtp_config":{}}}"#, smtp_json());
+    let resp = app
+        .clone()
+        .oneshot(put_settings(&body, Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    {
+        let db = state.db.lock().await;
+        let raw: String = db
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'smtp_config:tenant-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let pwd = value["password"].as_str().unwrap().to_owned();
+        assert_ne!(pwd, "secret", "stored password must be ciphertext");
+        let mut chars: Vec<char> = pwd.chars().collect();
+        // Flip a character well inside the payload, keeping the shape.
+        let mid = chars.len() / 2;
+        chars[mid] = if chars[mid] == 'A' { 'B' } else { 'A' };
+        value["password"] = serde_json::Value::String(chars.into_iter().collect());
+        db.execute(
+            "UPDATE settings SET value = ?1 WHERE key = 'smtp_config:tenant-a'",
+            rusqlite::params![value.to_string()],
+        )
+        .unwrap();
+    }
+    let resp = app
+        .oneshot(get_settings(Some("tenant-a"), Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert!(
+        json["smtp_config"].is_null(),
+        "tampered ciphertext must not surface: {json}"
+    );
+}
