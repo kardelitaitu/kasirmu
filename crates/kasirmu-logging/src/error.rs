@@ -12,9 +12,18 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum LoggingError {
-    /// The configured log level is invalid.
-    #[error("invalid log level: {0}")]
-    InvalidLevel(String),
+    /// The configured retention is outside the supported range.
+    ///
+    /// `retention_days` is `0` (off) or `1..=MAX_RETENTION_DAYS`. An
+    /// absurd value (a caller passing `u32::MAX`, say) made the sweep
+    /// cutoff unrepresentable, so every sweep reported failure and
+    /// nothing was ever pruned -- retention silently off with hourly
+    /// stderr noise. Refused before anything is created. (This
+    /// replaced an `InvalidLevel` variant that no code path ever
+    /// constructed: an unparseable `RUST_LOG` falls back to `info`
+    /// with a warning by design, it is not an error.)
+    #[error("invalid retention_days {0}: must be 0 (off) or 1..=3650")]
+    InvalidRetentionDays(u32),
 
     /// The log directory could not be prepared for writing.
     ///

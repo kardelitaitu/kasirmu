@@ -6,9 +6,9 @@ Structured logging facade wrapping the `tracing` ecosystem.
 
 ## Public API
 
-Eleven public functions: five `try_*` initialisers that return `Result`, and six panicking
-wrappers for the cases where a failure to log is a startup failure. **The shells use the
-`try_*` side** — see *Which initialiser to call* below.
+Twelve public functions: five `try_*` initialisers that return `Result`, four panicking
+wrappers for the cases where a failure to log is a startup failure, and the shutdown/drop
+accounting trio. **The shells use the `try_*` side** — see *Which initialiser to call* below.
 
 | Function | Format | Output | On failure |
 |----------|--------|--------|-----------|
@@ -21,12 +21,15 @@ wrappers for the cases where a failure to log is a startup failure. **The shells
 | `init_json()` | Newline-delimited JSON | stdout | panics |
 | `init_with_file(dir, prefix, days)` | Human-readable text | rolling file | panics |
 | `init_json_with_file(dir, prefix, days)` | JSON | rolling file | panics |
+| `shutdown_file_logging()` | — | flushes/drains the file writer | returns `FileLogShutdown` |
+| `dropped_log_lines()` | — | lossy-writer drop total | — |
+| `retained_file_log_guards()` | — | retained guard count (ops/tests) | — |
 
 The file initialisers write to the file **only** — there is no stdout tee, and neither shell
 adds its own stdout layer; stdout is the fallback when no usable log directory resolves. File
 output carries no ANSI colour codes. The panicking forms are thin wrappers that `.expect()` the corresponding `try_*` call; they
 exist so a `main` can log without threading a `Result` through. Every initialiser reads
-`RUST_LOG` and falls back to `info` — including when `RUST_LOG` is set but unparseable, which
+`RUST_LOG` and falls back to `info` — including when `RUST_LOG` is set but unparseable or non-UTF8, which
 warns once on stderr rather than silencing the process.
 
 ### Which initialiser to call
@@ -51,7 +54,7 @@ kasirmu_logging::init();                                        // panics if std
 ### Retention
 
 The rolling appender rotates **hourly**, and a background retainer deletes files past
-`retention_days`. `retention_days == 0` keeps everything. The sweep is driven by
+`retention_days`. `retention_days == 0` keeps everything; values above `MAX_RETENTION_DAYS` (3650) are refused with `InvalidRetentionDays` before anything is created. The sweep is driven by
 `RETENTION_SWEEP_INTERVAL` (one hour) and nudged by `RETENTION_HEARTBEAT` (thirty minutes), so a
 pending sweep runs within half an interval even when nothing is being logged, and a laptop that
 was suspended runs one catch-up sweep on wake rather than one per missed interval. A sweep

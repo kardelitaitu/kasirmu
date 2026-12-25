@@ -175,14 +175,8 @@ fn logging_error_log_dir_unusable_display() {
 }
 
 #[test]
-fn logging_error_invalid_level_display() {
-    let err = LoggingError::InvalidLevel("bogus".into());
-    assert_eq!(err.to_string(), "invalid log level: bogus");
-}
-
-#[test]
 fn logging_error_is_debug() {
-    let err = LoggingError::InvalidLevel("x".into());
+    let err = LoggingError::InvalidRetentionDays(9_999);
     assert!(!format!("{err:?}").is_empty());
 }
 
@@ -796,4 +790,45 @@ fn non_utf8_log_dir_is_used_verbatim_not_lossy_mangled() {
     );
     #[cfg(target_os = "linux")]
     assert!(dir.is_dir(), "the exact non-UTF8 directory must be used");
+}
+
+// ── Config batch: non-UTF8 RUST_LOG, retention upper bound ──────────
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_rust_log_warns_instead_of_silent_default() {
+    use std::os::unix::ffi::OsStringExt as _;
+    // `env::var` returns Err(NotUnicode) here and `.ok()` turned it
+    // into "unset": silent info fallback, unlike an unparseable value
+    // which warns. A set-but-unreadable value must warn too.
+    let raw = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+    let (filter, warning) = filter_for_os(Some(raw));
+    let warning = warning.expect("a non-UTF8 RUST_LOG must be reported, not silently defaulted");
+    assert!(warning.contains("RUST_LOG"), "{warning}");
+    assert_eq!(
+        filter.max_level_hint(),
+        EnvFilter::new("info").max_level_hint()
+    );
+}
+
+#[test]
+fn absurd_retention_days_is_refused_before_anything_is_created() {
+    let (_scratch, base) = scratch("kasirmu-logging-retention-bound");
+    let dir = base.join("logs");
+    for days in [crate::MAX_RETENTION_DAYS + 1, u32::MAX] {
+        let result = crate::try_init_with_file(dir.to_str().unwrap(), "bound", days);
+        assert!(
+            matches!(result, Err(LoggingError::InvalidRetentionDays(_))),
+            "retention_days={days} must be refused: {result:?}"
+        );
+        let result = crate::try_init_json_with_file(dir.to_str().unwrap(), "bound", days);
+        assert!(
+            matches!(result, Err(LoggingError::InvalidRetentionDays(_))),
+            "JSON retention_days={days} must be refused: {result:?}"
+        );
+    }
+    assert!(
+        !dir.exists(),
+        "refusal must happen before the log directory is created"
+    );
 }

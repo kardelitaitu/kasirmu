@@ -75,6 +75,11 @@ mod retention;
 pub mod visitor;
 
 pub use error::LoggingError;
+
+/// Largest accepted `retention_days` (ten years of hourly files).
+/// `0` means retention off; anything above this is refused with
+/// [`LoggingError::InvalidRetentionDays`] before anything is created.
+pub const MAX_RETENTION_DAYS: u32 = 3650;
 use retention::Retainer;
 pub use retention::{RETENTION_HEARTBEAT, RETENTION_SWEEP_INTERVAL, SweepReport};
 use tracing_appender::non_blocking::WorkerGuard;
@@ -223,6 +228,27 @@ pub fn retained_file_log_guards() -> usize {
 /// value they never wrote is a misreport, not a diagnostic. The fallback level
 /// is the same either way, so this returns the message instead of printing it,
 /// and the four init paths share one implementation.
+/// [`filter_for`] for the raw environment value: a set-but-non-UTF8
+/// `RUST_LOG` warns and falls back, exactly like an unparseable one.
+/// (`env::var(..).ok()` collapsed `NotUnicode` into "unset", so the
+/// one misconfiguration an operator could not see in their shell was
+/// also the one applied silently.)
+fn filter_for_os(raw: Option<std::ffi::OsString>) -> (EnvFilter, Option<String>) {
+    match raw {
+        None => filter_for(None),
+        Some(raw) => match raw.into_string() {
+            Ok(raw) => filter_for(Some(&raw)),
+            Err(raw) => (
+                EnvFilter::new("info"),
+                Some(format!(
+                    "[kasirmu-logging] RUST_LOG={:?} is not valid UTF-8; falling back to info",
+                    raw.to_string_lossy()
+                )),
+            ),
+        },
+    }
+}
+
 fn filter_for(raw: Option<&str>) -> (EnvFilter, Option<String>) {
     let Some(raw) = raw.filter(|value| !value.trim().is_empty()) else {
         // Unset, or set to whitespace: the documented default, silently applied.
@@ -244,7 +270,7 @@ fn filter_for(raw: Option<&str>) -> (EnvFilter, Option<String>) {
 /// Returns `Err` (instead of panicking) if the global subscriber has
 /// already been set. All other behaviour is identical to [`init`].
 pub fn try_init() -> Result<(), LoggingError> {
-    let (filter, filter_warning) = filter_for(std::env::var("RUST_LOG").ok().as_deref());
+    let (filter, filter_warning) = filter_for_os(std::env::var_os("RUST_LOG"));
     if let Some(warning) = filter_warning {
         eprintln!("{warning}");
     }
@@ -303,7 +329,7 @@ pub fn try_init_with_file_or_stdout(
 /// Returns `Err` (instead of panicking) if the global subscriber has
 /// already been set. All other behaviour is identical to [`init_json`].
 pub fn try_init_json() -> Result<(), LoggingError> {
-    let (filter, filter_warning) = filter_for(std::env::var("RUST_LOG").ok().as_deref());
+    let (filter, filter_warning) = filter_for_os(std::env::var_os("RUST_LOG"));
     if let Some(warning) = filter_warning {
         eprintln!("{warning}");
     }
@@ -572,12 +598,15 @@ fn try_init_file_path(
     retention_days: u32,
     json: bool,
 ) -> Result<(), LoggingError> {
+    if retention_days > MAX_RETENTION_DAYS {
+        return Err(LoggingError::InvalidRetentionDays(retention_days));
+    }
     // The prefix names files inside `log_dir` and keys the retention
     // sweep; refuse one that could match or write outside it before
     // anything is created.
     retention::validate_file_prefix(file_prefix).map_err(LoggingError::InvalidFilePrefix)?;
 
-    let (filter, filter_warning) = filter_for(std::env::var("RUST_LOG").ok().as_deref());
+    let (filter, filter_warning) = filter_for_os(std::env::var_os("RUST_LOG"));
     if let Some(warning) = filter_warning {
         eprintln!("{warning}");
     }
