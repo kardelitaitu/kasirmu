@@ -1018,3 +1018,51 @@ fn calc_line_tax_boundary_rate_bps_are_accepted() {
         assert_eq!(result.unwrap().rate_bps, rate_bps);
     }
 }
+
+/// A `validate_order` name that is DEFINED but is not a function must
+/// fail closed, for the same reason a non-table return does: the hook
+/// lookup used to map every `globals.get::<Function>` error to "no
+/// hook", so `validate_order = true` (a plugin bug, a half-finished
+/// edit, a config table assigned to the wrong name) silently read as
+/// "no validation" and checkout proceeded — the bypass one door
+/// earlier than the return-value one. Absent or explicitly nil is
+/// still legitimately "no hook".
+#[test]
+fn validate_order_defined_as_non_function_fails_closed() {
+    for def in [
+        "validate_order = true",
+        "validate_order = \"yes\"",
+        "validate_order = 42",
+        "validate_order = {}",
+    ] {
+        let lua = runtime();
+        lua.load_str(def).unwrap();
+        let result = lua.validate_order(&[], 0, "USD");
+        assert!(
+            matches!(result, Err(LuaError::Script(_))),
+            "{def} must fail closed, got {result:?}"
+        );
+    }
+
+    let lua = runtime();
+    lua.load_str("validate_order = nil").unwrap();
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+/// The per-plugin env door must fail closed the same way: a plugin
+/// that defines `validate_order` as a non-function in its own
+/// environment must refuse the sale, not skip validation.
+#[test]
+fn validate_order_in_env_defined_as_non_function_fails_closed() {
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt));
+    lua.load_str_in_env("validate_order = true", &env).unwrap();
+    let result = lua.validate_order_in_env(&env, &[], 0, "USD");
+    assert!(
+        matches!(result, Err(LuaError::Script(_))),
+        "non-function hook via env door must fail closed, got {result:?}"
+    );
+}

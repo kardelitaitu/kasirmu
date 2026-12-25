@@ -376,12 +376,9 @@ impl LuaRuntime {
         total_minor: i64,
         currency: &str,
     ) -> Result<Vec<String>, LuaError> {
-        let hook: mlua::Function = {
-            let globals = self.lua.globals();
-            match globals.get("validate_order") {
-                Ok(f) => f,
-                Err(_) => return Ok(Vec::new()),
-            }
+        let hook = match validation_hook(self.lua.globals().get("validate_order"))? {
+            Some(f) => f,
+            None => return Ok(Vec::new()),
         };
         let table = build_lines_table(&self.lua, lines)?;
         let result: mlua::Value = hook
@@ -400,9 +397,9 @@ impl LuaRuntime {
         total_minor: i64,
         currency: &str,
     ) -> Result<Vec<String>, LuaError> {
-        let hook: mlua::Function = match env.get("validate_order") {
-            Ok(f) => f,
-            Err(_) => return Ok(Vec::new()),
+        let hook = match validation_hook(env.get("validate_order"))? {
+            Some(f) => f,
+            None => return Ok(Vec::new()),
         };
         let table = build_lines_table(&self.lua, lines)?;
         let result: mlua::Value = hook
@@ -413,6 +410,29 @@ impl LuaRuntime {
 }
 
 // ── Parsers ──────────────────────────────────────────────────────────────
+
+/// Resolve the `validate_order` hook value to a callable, failing closed.
+///
+/// Absent or nil is legitimately "no hook" (`Ok(None)`). A DEFINED
+/// non-function is a plugin bug and must refuse (`Err`), exactly as a
+/// non-table return does in [`parse_validation_errors`]: the old
+/// `get::<Function>` shape mapped both to "no hook", so
+/// `validate_order = true` silently skipped validation. A lookup error
+/// (e.g. a hostile `__index` metamethod on a plugin environment) is
+/// likewise a refusal, not an absence. The pricing hooks deliberately
+/// keep the opposite default — a non-function there is fail-safe
+/// `None`, falling back to DB pricing.
+fn validation_hook(value: mlua::Result<mlua::Value>) -> Result<Option<mlua::Function>, LuaError> {
+    match value {
+        Ok(mlua::Value::Nil) => Ok(None),
+        Ok(mlua::Value::Function(f)) => Ok(Some(f)),
+        Ok(other) => Err(LuaError::Script(format!(
+            "validate_order must be a function, got {}",
+            other.type_name()
+        ))),
+        Err(e) => Err(LuaError::Script(e.to_string())),
+    }
+}
 
 /// Parse a `validate_order` hook return into its error list.
 ///
