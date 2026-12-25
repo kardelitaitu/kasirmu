@@ -173,8 +173,14 @@ export function verdict(attemptStatuses, { promote = CSP_PROMOTE, kind = 'generi
   // header evidence and so raises no header problems.
   const status = last !== null && typeof last === 'object' ? last.status : last;
   // Status shape applies even to a bare-status probe; only header
-  // evidence needs the object form. (Generic 404 passed before this.)
-  const shape = last !== null && typeof last === 'object' ? statusProblem(kind, status, last.headers) : kind === 'generic' ? statusProblem(kind, status, {}) : null;
+  // evidence (content-type, redirect location) needs the object form.
+  // Bare marketing/admin 404 and redirect 200 passed before this: the
+  // shape check was wired for generic only.
+  const bareShape = typeof status !== 'number' ? null
+    : kind === 'marketing' || kind === 'admin' ? (status === 200 ? null : `expected 200, got ${status}`)
+    : kind === 'redirect' ? (status >= 300 && status < 400 ? null : `expected 3xx redirect to apex, got ${status}`)
+    : statusProblem('generic', status, {});
+  const shape = last !== null && typeof last === 'object' ? statusProblem(kind, status, last.headers) : bareShape;
   const problems = [
     ...(shape ? [shape] : []),
     ...(last !== null && typeof last === 'object'
@@ -503,6 +509,9 @@ const CASES = [
       assert(verdict([200, 503]).ok === false, 'a trailing 503 was forgiven');
       assert(verdict([200, 200]).ok === true, 'two 200s read as failed');
       assert(verdict([]).ok === false, 'zero attempts read as reachable');
+      assert(verdict([404], { kind: 'marketing' }).ok === false, 'bare marketing 404 passed');
+      assert(verdict([200], { kind: 'redirect' }).ok === false, 'bare redirect 200 passed');
+      assert(verdict([404], { kind: 'admin' }).ok === false, 'bare admin 404 passed');
     },
   },
 
@@ -646,7 +655,7 @@ const CASES = [
         toml: TOML_REAL,
         fetchStatus: async (origin) => {
           seen.push(origin);
-          return origin === 'https://dashboard.kasir.mu/' ? 302 : 200;
+          return origin.includes('www.') || origin.includes('dashboard.') ? 302 : 200;
         },
       });
       assert(r.exit === 0, `exit ${r.exit}, stderr: ${r.stderr}`);
@@ -659,7 +668,7 @@ const CASES = [
     run: async () => {
       const r = await runMain({
         toml: TOML_REAL,
-        fetchStatus: async (origin) => (origin === 'https://kasir.mu/' ? 522 : 200),
+        fetchStatus: async (origin) => (origin === 'https://kasir.mu/' ? 522 : origin.includes('www.') || origin.includes('dashboard.') ? 302 : 200),
       });
       assert(r.exit === 1, `exit ${r.exit}`);
       assert(/verify-deploy: 1 of 7 probe\(s\) failed verification/.test(r.stderr), r.stderr);
@@ -672,7 +681,7 @@ const CASES = [
       const r = await runMain({
         toml: TOML_REAL,
         // The seam returns what probeOf() returns on a throw: an 'error: <name>' string.
-        fetchStatus: async (origin) => (origin === 'https://www.kasir.mu/' ? 'error: TimeoutError' : 200),
+        fetchStatus: async (origin) => (origin === 'https://www.kasir.mu/' ? 'error: TimeoutError' : origin.includes('dashboard.') ? 302 : 200),
       });
       assert(r.exit === 1, `exit ${r.exit}`);
       assert(/never answered/.test(r.stderr), r.stderr);

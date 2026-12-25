@@ -185,10 +185,11 @@ export const featureRows: FeatureRow[] = [
   { label: 'Cloud sync', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Daily Sales Dashboard', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Reports & analytics', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
-  // Packaging intent (subscription-tiers.md §3), not yet tier-enforced:
-  // Memo, whitelabel, scheduled emails and priority support have no
-  // tier.rs accessor — permission gates only. Enforcement brief:
-  // tier-differentiators; parity test pins the unenforced set.
+  // Hand-pinned rows (parity test HAND_ROWS): Memo, whitelabel, scheduled
+  // emails and priority support are packaging intent with no tier.rs
+  // accessor; Full audit logging is enforced by the bridge audit
+  // predicate (Premium+), also outside tier.rs. Enforcement brief:
+  // tier-differentiators.
   { label: 'Memo', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
   { label: 'Full audit logging', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Audit log retention', values: { free: 'None', plus: '90 days', pro: '180 days', premium: '1 year', enterprise: '3 years' } },

@@ -125,7 +125,7 @@ export function statusProblem(kind, status, headers) {
   // Future/extra routes have no matrix yet, but their root is still a
   // declared surface: 404/401/403 is not a working route merely because
   // the host answered. 2xx/3xx remain the generic pass shape.
-  if (kind === 'generic' && !(status >= 200 && status < 400)) {
+  if (!(status >= 200 && status < 400)) { // generic, and any unknown kind fails closed
     return `expected 2xx/3xx for generic route, got ${status}`;
   }
   return null;

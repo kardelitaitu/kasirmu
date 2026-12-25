@@ -66,7 +66,21 @@ export function pageJsRefs(htmlByRel) {
   const out = {};
   for (const [rel, html] of Object.entries(htmlByRel)) {
     const refs = new Set();
-    for (const m of html.matchAll(/(?:src|href|component-url|renderer-url)="\/?(_astro\/[\w.-]+\.js)"/g)) refs.add(m[1]);
+    // Quoted or unquoted, any case/spacing: the double-quote-only form
+    // let a single-quoted or queried chunk escape every page budget and
+    // the missing-chunk verdict alike. Absolute refs count only on the
+    // own host; a foreign /_astro/ path is not a dist chunk.
+    const re = /(?<![-\w])(?:src|href|component-url|renderer-url)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi;
+    for (const m of html.matchAll(re)) {
+      const value = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+      if (/^(?:https?:)?\/\//i.test(value)) {
+        let host = '';
+        try { host = new URL(value.startsWith('//') ? `https:${value}` : value).hostname.toLowerCase().replace(/\.$/, ''); } catch { continue; }
+        if (host !== 'kasir.mu' && host !== 'www.kasir.mu') continue;
+      }
+      const chunk = /(?:^|\/)(_astro\/[^\s"'?#]+\.js)(?:[?#]|$)/.exec(value)?.[1];
+      if (chunk) refs.add(chunk);
+    }
     out[rel] = [...refs];
   }
   return out;
@@ -108,8 +122,17 @@ export function evaluate(entries, budgets) {
 /** Static (non-dynamic) chunk imports of one chunk's source. Pure. */
 export function staticImports(source) {
   const out = new Set();
-  for (const m of source.matchAll(/(?:from\s*|import\s*)["']\.\/([\w.-]+\.js)["']/g)) {
-    out.add(`_astro/${m[1]}`);
+  // Static only: `import(` is the deferred path and stays excluded.
+  // Absolute /_astro/ and queried specifiers resolve to the same chunk;
+  // the ./-only form let either shape escape the closure ceiling.
+  const re = /(?:from\s*|import\s*(?!\())(?:\/\*[\s\S]*?\*\/\s*)?["']([^"']+)["']/g;
+  for (const m of source.matchAll(re)) {
+    const spec = m[1].split(/[?#]/)[0];
+    if (!spec.endsWith('.js')) continue;
+    if (spec.startsWith('./')) out.add(`_astro/${spec.slice(2)}`);
+    else if (spec.startsWith('/_astro/')) out.add(spec.slice(1));
+    else if (spec.startsWith('../_astro/')) out.add(spec.slice(3));
+    else if (spec.startsWith('../')) out.add(spec.slice(3));
   }
   return [...out];
 }
@@ -264,6 +287,18 @@ function selfTest() {
       [],
     ).map((v) => v.budget),
     ['missing chunk _astro/a.js'],
+  );
+  want(
+    'page JS refs see single-quoted, spaced, uppercase, queried and absolute refs',
+    pageJsRefs({
+      'en/index.html': "<script SRC = '/_astro/a.js?v=1'></script><link href=https://kasir.mu/_astro/b.js><astro-island component-url=\"/_astro/c.js\"></astro-island>",
+    })['en/index.html'].sort(),
+    ['_astro/a.js', '_astro/b.js', '_astro/c.js'],
+  );
+  want(
+    'static imports see absolute and queried chunk paths',
+    staticImports('import {x} from "/_astro/b.js"; import "./c.js?v=2"; export {y} from \'./d.js\';').sort(),
+    ['_astro/b.js', '_astro/c.js', '_astro/d.js'],
   );
   want('no violations exits 0', exitCodeFor([]), 0);
   want('a breach exits 1 (failing gate)', exitCodeFor([{ rel: 'a.html' }]), 1);

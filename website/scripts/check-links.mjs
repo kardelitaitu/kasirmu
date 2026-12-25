@@ -4,7 +4,8 @@
 // found.
 //
 // Scope and skips (each deliberate):
-//   • INTERNAL links: `href=` and `src=` references on generated .html
+//   • INTERNAL links: `href=`/`src=`/`srcset=`/`imagesrcset=`/`poster=`/
+//     `action=` references (quoted or unquoted) on generated .html
 //     pages are checked, including absolute own-host URLs (kasir.mu /
 //     www.kasir.mu — canonical/hreflang shape, previously skipped as
 //     "external") and fragment targets (the id/name must exist on the
@@ -132,12 +133,13 @@ function normalizeRef(ref, pageUrl) {
   if (/^(?:https?:)?\/\//i.test(pathPart)) {
     let u;
     try { u = new URL(pathPart.startsWith('//') ? `https:${pathPart}` : pathPart); } catch { return null; }
-    if (!OWN_HOSTS.has(u.hostname.toLowerCase())) return { external: raw };
+    if (!OWN_HOSTS.has(u.hostname.toLowerCase().replace(/\.$/, ''))) return { external: raw };
     pathPart = u.pathname;
   } else if (/^[a-z][a-z0-9+.-]*:/i.test(pathPart)) {
     return { external: raw };
   }
   pathPart = pathPart.split('?')[0].replaceAll('\\', '/');
+  try { pathPart = decodeURIComponent(pathPart).replaceAll('\\', '/'); } catch { /* keep raw */ }
   if (!pathPart) return { abs: pageUrl, fragment };
   const pageDir = posix.dirname(pageUrl) + '/';
   const abs = pathPart.startsWith('/')
@@ -149,8 +151,9 @@ function normalizeRef(ref, pageUrl) {
 /** Every fragment target a page offers: id= and legacy name= anchors. */
 function idsInHtml(html) {
   const ids = new Set();
-  for (const m of html.matchAll(/(?<![-\w])(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
-    ids.add(m[1] ?? m[2]);
+  const rendered = html.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  for (const m of rendered.matchAll(/(?<![-\w])(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi)) {
+    ids.add(m[1] ?? m[2] ?? m[3]);
   }
   return ids;
 }
@@ -188,6 +191,55 @@ function resolvableUrls(fileUrls) {
   return ok;
 }
 
+/**
+ * Candidate URLs of a srcset/imagesrcset value. A data: URI carries a
+ * comma but no whitespace, so collecting to whitespace keeps it whole;
+ * descriptors (400w, 2x) are skipped to the next comma.
+ */
+function srcsetUrls(value) {
+  const urls = [];
+  let i = 0;
+  const text = String(value ?? '');
+  while (i < text.length) {
+    while (i < text.length && /[\s,]/.test(text[i])) i += 1;
+    if (i >= text.length) break;
+    const start = i;
+    while (i < text.length && !/\s/.test(text[i])) i += 1;
+    let url = text.slice(start, i);
+    if (url.endsWith(',')) {
+      url = url.replace(/,+$/, '');
+      if (url) urls.push(url);
+      continue;
+    }
+    if (url) urls.push(url);
+    while (i < text.length && text[i] !== ',') i += 1;
+  }
+  return urls;
+}
+
+/**
+ * Every checkable reference in a page: href/src/poster/action values and
+ * each srcset candidate, quoted or unquoted. Comments are stripped — a
+ * commented-out link is not a link a visitor can follow. The old
+ * href/src quoted-only scan let a broken responsive-image candidate, a
+ * poster, a form action, or any unquoted attribute ship unchecked.
+ */
+function refsInHtml(html) {
+  const rendered = html.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  const refs = [];
+  const re = /(?<![-\w])(href|src|srcset|imagesrcset|poster|action)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+  for (const m of rendered.matchAll(re)) {
+    const attr = m[1].toLowerCase();
+    const value = m[2] ?? m[3] ?? m[4] ?? '';
+    if (attr === 'srcset' || attr === 'imagesrcset') {
+      for (const url of srcsetUrls(value)) refs.push({ attr, value: url });
+    } else if (value) {
+      refs.push({ attr, value });
+    }
+  }
+  return refs;
+}
+
 /** Liveness proof for the two pure helpers above — no network, no dist/. */
 function runSelfTest() {
   const cases = [
@@ -223,6 +275,14 @@ function runSelfTest() {
     ['#top always resolves', missingFragment('/en/', 'top', new Map([['/en/', new Set()]])), null],
     ['clean-url form resolves', resolvableUrls(['/404.html']).has('/404/'), true],
     ['directory form resolves', resolvableUrls(['/en/index.html']).has('/en'), true],
+    ['srcset candidates extracted', srcsetUrls('/a-400.webp 400w, /a-800.webp 800w').join(','), '/a-400.webp,/a-800.webp'],
+    ['srcset data uri candidate kept whole', srcsetUrls('data:image/png;base64,iVBORw0KGgo= 1x, /b.webp 2x').join(','), 'data:image/png;base64,iVBORw0KGgo=,/b.webp'],
+    ['unquoted href/src extracted', refsInHtml('<a href=/en/pricing/>x</a><img src=/a.webp>').map((r) => r.value).join(','), '/en/pricing/,/a.webp'],
+    ['srcset/poster/action refs extracted', refsInHtml('<img srcset="/a.webp 1x"><video poster="/p.webp"></video><form action="/en/search/"></form>').map((r) => r.attr).join(','), 'srcset,poster,action'],
+    ['commented ref is not a link', refsInHtml('<!-- <a href="/ghost/"> --><a href="/en/">x</a>').length, 1],
+    ['unquoted id extracted', [...idsInHtml('<h2 id=main></h2>')].join(','), 'main'],
+    ['percent-encoded path decoded', normalizeRef('/en/my%20page/', '/id/')?.abs, '/en/my page/'],
+    ['trailing-dot own host is internal', normalizeRef('https://kasir.mu./en/pricing/', '/id/')?.abs, '/en/pricing/'],
   ];
   let bad = 0;
   for (const [name, got, want] of cases) {
@@ -289,11 +349,7 @@ const releaseTargets = new Map();
 for (const p of pages) {
   const html = readFileSync(p, 'utf8');
   const pageUrl = toUrl(p);
-  const re = /(?<![-\w])(href|src)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
-  let m;
-  while ((m = re.exec(html))) {
-    const attrName = m[1].toLowerCase();
-    const h = m[2] ?? m[3];
+  for (const { attr: attrName, value: h } of refsInHtml(html)) {
     const ref = normalizeRef(h, pageUrl);
     if (!ref) continue;
     if (ref.external) {

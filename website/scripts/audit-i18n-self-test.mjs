@@ -71,6 +71,10 @@ want('string vs boolean/null named', mentions(typeShapeProblems({ a: 'x', b: 'y'
 want('array element object vs string named', mentions(typeShapeProblems({ a: [{ q: 'x' }] }, { a: ['x'] }), 'a[0] en=object id=string'), true);
 want('object vs array named', mentions(typeShapeProblems({ a: { b: 'x' } }, { a: ['x'] }), 'a en=object id=array'), true);
 
+want('array-object key drift named both ways', mentions(typeShapeProblems({ a: [{ q: 'x', r: 'y' }] }, { a: [{ q: 'x', s: 'y' }] }), 'a[0].r en-only'), true);
+want('array-object extra id key named', mentions(typeShapeProblems({ a: [{ q: 'x' }] }, { a: [{ q: 'x', s: 'y' }] }), 'a[0].s id-only'), true);
+want('nested object key drift named', mentions(typeShapeProblems({ a: { b: 'x' } }, { a: { c: 'x' } }), 'a.b en-only'), true);
+
 // --- Numeric-token parity --------------------------------------------------
 want('identical numbers pass', numericParityProblems({ a: '14 days' }, { a: '14 hari' }, []), []);
 want(

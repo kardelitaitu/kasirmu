@@ -128,7 +128,17 @@ export function typeShapeProblems(en, id) {
     if (Array.isArray(a)) {
       for (let i = 0; i < Math.min(a.length, b.length); i++) walk(a[i], b[i], `${path}[${i}]`);
     } else if (isPlainObject(a)) {
-      for (const k of Object.keys(a)) if (k in b) walk(a[k], b[k], path ? `${path}.${k}` : k);
+      // Key-set parity too: flat-key parity treats arrays as leaves, so
+      // en [{q,r}] vs id [{q,s}] agreed on keys, lengths and shapes while
+      // one locale rendered undefined for the renamed field.
+      for (const k of Object.keys(a)) {
+        const child = path ? `${path}.${k}` : k;
+        if (k in b) walk(a[k], b[k], child);
+        else problems.push(`TYPE SHAPE: ${child} en-only`);
+      }
+      for (const k of Object.keys(b)) {
+        if (!(k in a)) problems.push(`TYPE SHAPE: ${path ? `${path}.${k}` : k} id-only`);
+      }
     }
   };
   walk(en, id, '');

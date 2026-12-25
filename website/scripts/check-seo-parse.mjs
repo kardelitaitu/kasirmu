@@ -30,13 +30,18 @@ export const collapse = (text) => text.replace(/\s+/g, ' ').trim();
 export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, readFileSync }) {
   return function parsePage(file) {
   const html = readFileSync(file, 'utf8');
+  // Rendered markup only: a commented-out canonical/description/title
+  // satisfied the head checks while the served page had none. Headings
+  // and the raw `html` field keep the original (their rules strip
+  // comments themselves); every extraction below reads `rendered`.
+  const rendered = html.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
   const url = builtUrl(file);
   const rec = classify(url);
   // The directory form is what the head checks compare against; carrying it on
   // the record keeps every check agreeing on "this page's own URL".
   if (rec) rec.path = dirUrl(url);
-  const links = all(html, /<link\b[^>]*>/gi);
-  const metas = all(html, /<meta\b[^>]*>/gi);
+  const links = all(rendered, /<link\b[^>]*>/gi);
+  const metas = all(rendered, /<meta\b[^>]*>/gi);
   const relHas = (t, tok) => (attr(t, 'rel') ?? '').toLowerCase().split(/\s+/).includes(tok);
   const canonical = links.filter((t) => relHas(t, 'canonical')).map((t) => attr(t, 'href'));
   const ogUrl = metas.filter((t) => (attr(t, 'property') ?? '').toLowerCase() === 'og:url').map((t) => attr(t, 'content'));
@@ -51,7 +56,7 @@ export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, 
   // no tags, whitespace collapsed — used to prove structured data describes
   // content that is actually on the page.
   const body = collapse(
-    decode(html.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ')),
+    decode(rendered.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ')),
   );
   // `<main>` only, for check 11. The body also carries the header nav and the
   // footer sitemap — about 130 words that are on every page — so measuring
@@ -62,7 +67,7 @@ export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, 
   // HTML before this script ever sees a build, and because a heading inside
   // `<noscript>`, `<template>` or a comment is what the extractor has to strip.
   const headings = renderedHeadings(html);
-  const mainHtml = /<main[^>]*>([\s\S]*?)<\/main>/i.exec(html)?.[1] ?? html;
+  const mainHtml = /<main[^>]*>([\s\S]*?)<\/main>/i.exec(rendered)?.[1] ?? rendered;
   const main = collapse(
     decode(mainHtml.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ')),
   );
@@ -90,24 +95,24 @@ export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, 
     // "SEO/HEAD OK" at exit 0, while this file's own header claims titles are
     // "unique site-wide". A non-global match cannot see a duplicate, and a gate whose
     // header claims an invariant it cannot observe is worse than one that omits it.
-    title: html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? '',
-    titles: [...html.matchAll(/<title[^>]*>([^<]*)<\/title>/gi)].map((m) => decode(m[1])),
+    title: rendered.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? '',
+    titles: [...rendered.matchAll(/<title[^>]*>([^<]*)<\/title>/gi)].map((m) => decode(m[1])),
     description: descriptions[0] ?? '',
     // Any attribute order/quoting: a script whose type is ld+json, however
     // the tag is written — the old prefix form missed id-before-type.
-    ld: [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
+    ld: [...rendered.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
       .filter((m) => (attr(`<script${m[1]}>`, 'type') ?? '').trim().toLowerCase() === 'application/ld+json')
       .map((m) => m[2]),
-    faqItems: (html.match(/class="faq-item/g) ?? []).length,
+    faqItems: (rendered.match(/class="faq-item/g) ?? []).length,
     headings,
     body,
     // Footer markup only, for check 8. Everything before the first `<footer` is
     // the page proper, which has no locale-copy invariant of its own here.
-    footer: html.slice(Math.max(0, html.search(/<footer/i))),
+    footer: rendered.slice(Math.max(0, rendered.search(/<footer/i))),
     // The docs article proper, for check 9 — the shared docs layout wraps the
     // rendered markdown in <article>, so this is the reader's body text and not
     // the sidebar, header or footer that surround it.
-    articleHtml: html.slice(Math.max(0, html.search(/<article/i)), html.search(/<\/article>/i) + 1),
+    articleHtml: rendered.slice(Math.max(0, rendered.search(/<article/i)), rendered.search(/<\/article>/i) + 1),
   };
   };
 }
@@ -230,6 +235,16 @@ function selfTest() {
   want('duplicate robots exposed', page3.robotsTags, ['noindex', 'index']);
   want('hreflang case normalised', page3.alternates.map((a) => a.lang), [undefined, 'en']);
   want('uppercase ld+json seen', page3.ld, ['{"@type":"Thing"}']);
+
+  const page4 = createParsePage({
+    builtUrl: (file) => '/index.html', dirUrl: (url) => url,
+    classify: () => ({ kind: 'home' }), renderedHeadings: () => [],
+    readFileSync: () =>
+      '<!-- <link rel="canonical" href="https://kasir.mu/ghost/"> -->' +
+      '<!-- <meta name="description" content="ghost"> -->' +
+      '<!-- <title>Ghost</title> --><title>Real</title><body>x</body>',
+  })('/tmp/fake4.html');
+  want('commented canonical/description/title are not head tags', [page4.canonical, page4.descriptions, page4.titles], [[], [], ['Real']]);
 
   for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
   const failed = rows.filter((r) => !r.ok).length;
