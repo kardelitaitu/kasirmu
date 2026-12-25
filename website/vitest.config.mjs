@@ -41,16 +41,16 @@ export default defineConfig({
     minThreads: parseInt(process.env.VITEST_MIN_THREADS ?? '4', 10),
     testTimeout: 20_000,
     // Coverage ratchet, same policy as Rust/UI: floors sit 2 points below
-    // the 2026-12-25 measurement over the widened scope below (lib +
-    // top-level components .tsx/.ts + account components): lines 89.65,
-    // statements 87.55, functions 88.65, branches 82.82. Enforced by the
+    // the 2026-12-25 re-measurement over the widened scope below (lib +
+    // top-level components .tsx/.ts + account components): lines 90.06,
+    // statements 88.15, functions 89.64, branches 84.00. Enforced by the
     // dev-ci website job's coverage step. Raise by re-measuring; lowering
     // is a deliberate, recorded act. Run: npm run test:coverage
     coverage: {
       provider: 'v8',
       include: ['src/lib/**', 'src/components/*.tsx', 'src/components/*.ts', 'src/components/account/*.tsx'],
       reporter: ['text-summary'],
-      thresholds: { lines: 87, statements: 85, functions: 86, branches: 80 },
+      thresholds: { lines: 88, statements: 86, functions: 87, branches: 82 },
     },
   },
 });

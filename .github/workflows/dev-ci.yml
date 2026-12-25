@@ -253,8 +253,8 @@ jobs:
       - name: Internal link check
         run: cd website && npm run check:links
       # The three self-tests the census requires beside the helpers they grade: the
-      # budgets and sizes checkers are warning-only gates over dist/, and the SEO
-      # parser's cases need no build at all.
+      # budgets checker grades dist/, the sizes checker is the file-size ratchet,
+      # and the SEO parser's cases need no build at all.
       - name: Website checker self-tests
         run: |
           node website/scripts/check-budgets.mjs --self-test
@@ -271,20 +271,27 @@ jobs:
       # ~0.2s, so it costs the job nothing.
       - name: SEO / head check
         run: cd website && npm run check:seo
-      # The budget/size checkers are warning-only (exit 0) by design, so
-      # running them live post-build blocks nothing; it makes size and
-      # budget regressions visible in the job log instead of only when a
-      # human remembers to run them. Their self-tests above grade the
-      # verdict logic. Making either fail the job is an owner decision.
+      # Both legs block (promoted 2026-12-25): budgets fail on any page
+      # over its gzip budget; sizes are a ratchet against
+      # website/scripts/file-size-baseline.json (growth past baseline or a
+      # new file over 25 KB fails, shrinking only warns). Their self-tests
+      # above grade the verdict logic.
+      # Gate: scripts/gates.json -> "website-budget-live", "website-size-live".
       - name: Website budget check (live, post-build)
         run: cd website && npm run check:budgets
       - name: Website file-size check (live, post-build)
         run: cd website && npm run check:sizes
       # Coverage floors (vitest.config.mjs) are a ratchet 2 points below
-      # the measured scope; this step is what enforces them. It re-runs
+      # the measured scope; this step is what enforces them.
+      # Gate: scripts/gates.json -> "website-coverage-floors". It re-runs
       # the suite prebuild already ran plain (~12s locally) because
       # prebuild has no coverage mode to swap in CI-only, and skipping
       # prebuild would drop its other gates. Failing floors fail the job.
+      # Gate: scripts/gates.json -> "website-admin-types". The admin
+      # panel scripts are served as-is outside astro check; checkJs
+      # (tsconfig.admin.json) is their only type gate.
+      - name: Website admin type check
+        run: cd website && npm run check:admin
       - name: Website coverage floors
         run: cd website && npm run test:coverage
 

@@ -147,9 +147,10 @@ jobs:
         run: cd website && npm run check:links
       - name: SEO / head check
         run: cd website && npm run check:seo
-      # Warning-only (exit 0) by design: visible in the deploy log,
-      # never blocking the deploy. Coverage floors are enforced in
-      # dev-ci.yml#website, not repeated here.
+      # Both legs block the deploy (promoted 2026-12-25): budgets fail
+      # over gzip budget; sizes ratchet against file-size-baseline.json.
+      # Coverage floors are enforced in dev-ci.yml#website, not repeated
+      # here.
       - name: Website budget check (live, post-build)
         run: cd website && npm run check:budgets
       - name: Website file-size check (live, post-build)

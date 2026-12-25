@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 /**
- * Soft performance budget for the built site (warning only, always exit 0).
+ * Performance budget for the built site — a failing gate (exit 1 on breach).
  *
  * Budgets are set from the 2026-12-24 measurements with headroom, so design
  * work can grow pages a little without noise, but a regression like
  * re-inlining global CSS into every page (+14.6 KB gzip each) trips it.
+ * Promoted from warning-only 2026-12-25 once every page sat within budget
+ * on a fresh build. A missing dist/ also fails: a gate that cannot grade
+ * must not report a pass.
  * Requires a build first: npm run build && npm run check:budgets
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -36,6 +39,11 @@ export function evaluate(entries, budgets) {
   return violations;
 }
 
+/** Exit code for a verdict: any breach fails the gate. Pure for the self-test. */
+export function exitCodeFor(violations) {
+  return violations.length === 0 ? 0 : 1;
+}
+
 function selfTest() {
   const budgets = [
     { label: 'html', pattern: /\.html$/, max: 100 },
@@ -56,6 +64,8 @@ function selfTest() {
     2,
   );
   want('a path no budget names is untouched', evaluate([{ rel: 'x.js', gzip: 999 }], budgets), []);
+  want('no violations exits 0', exitCodeFor([]), 0);
+  want('a breach exits 1 (failing gate)', exitCodeFor([{ rel: 'a.html' }]), 1);
   for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
   const failed = rows.filter((r) => !r.ok).length;
   console.log(`\ncheck-budgets self-test: ${rows.length - failed}/${rows.length} passed`);
@@ -74,7 +84,8 @@ function walk(dir) {
 
 function main() {
   if (!existsSync(DIST)) {
-    console.log('check-budgets: no dist/ yet — run npm run build first (warning only)');
+    console.log('check-budgets: no dist/ yet — run npm run build first');
+    process.exitCode = 1;
     return;
   }
   const entries = walk(DIST).map((path) => ({ rel: relative(DIST, path), gzip: gzipSync(readFileSync(path)).length }));
@@ -87,8 +98,9 @@ function main() {
   console.log(
     violations.length === 0
       ? 'check-budgets: all pages within budget'
-      : `check-budgets: ${violations.length} warning(s), see above (warning only)`,
+      : `check-budgets: ${violations.length} budget breach(es), see above`,
   );
+  process.exitCode = exitCodeFor(violations);
 }
 
 const invokedDirectly = invokedAsMain(process.argv[1], import.meta.url);
