@@ -1522,3 +1522,72 @@ fn crdt_winner_metadata_comes_from_the_local_item() {
     assert_eq!(winner.retry_count, 5, "retry ceiling is the max");
     assert_eq!(winner.last_error.as_deref(), Some("remote error"));
 }
+
+/// Versioned-delete contract (2026-12-25): the consumer side already
+/// honours a `version` on `product.deleted` — `resolve_version_lww`
+/// compares it like any `product.*` payload, so a delete carrying the
+/// deleted row's version + 1 beats the last update it supersedes, a
+/// stale delete loses to a newer update, and a tie goes to the remote
+/// side. What this build cannot do is PRODUCE that payload: the
+/// `ProductDeleted` event is `{sku}` alone (`foundation/src/events.rs`),
+/// the bridge publishes it after the row is gone
+/// (`crates/kasirmu-bridge/src/products.rs`), and the enqueuer writes
+/// `{"sku": …}` (`platform/startup/src/event_handlers.rs`) — all
+/// outside platform/sync. Until that producer chain carries the
+/// version, the unversioned matrix pinned above is the live contract
+/// and a versioned foreign update beats a local delete at any recency.
+/// This pin is the contract the producer fix must satisfy; it is not
+/// evidence the producer emits it.
+#[test]
+fn a_versioned_product_delete_resolves_by_version_against_updates() {
+    let delete = |ts: &str, version: i64| {
+        item_with_payload(
+            ts,
+            "product.deleted",
+            &format!(r#"{{"sku":"TEA","version":{version}}}"#),
+        )
+    };
+    let update = |ts: &str, version: i64| {
+        item_with_payload(
+            ts,
+            "product.updated",
+            &format!(r#"{{"sku":"TEA","price_minor":999,"version":{version}}}"#),
+        )
+    };
+    let newer = "2025-06-01T12:00:00.000Z";
+    let older = "2025-06-01T10:00:00.000Z";
+
+    // Delete at version 4 (the deleted row was version 3) beats the
+    // version-3 update it supersedes, from either side, at any recency.
+    let (local, remote) = (delete(older, 4), update(newer, 3));
+    assert_eq!(resolve_conflict(&local, &remote).winner.id, local.id);
+    let (local, remote) = (update(newer, 3), delete(older, 4));
+    assert_eq!(resolve_conflict(&local, &remote).winner.id, remote.id);
+
+    // A stale delete (version 2) loses to the version-3 update even
+    // when the delete is the newer item: no tombstone supremacy, so a
+    // product legitimately updated after an old delete survives it.
+    let (local, remote) = (delete(newer, 2), update(older, 3));
+    assert_eq!(resolve_conflict(&local, &remote).winner.id, remote.id);
+    let (local, remote) = (update(older, 3), delete(newer, 2));
+    assert_eq!(resolve_conflict(&local, &remote).winner.id, local.id);
+
+    // Equal versions tie to the remote side, whichever it is — which is
+    // why the producer must emit deleted-version + 1, not the deleted
+    // row's own version: at the row's version a remote update would
+    // resurrect the product.
+    let (local, remote) = (delete(newer, 3), update(older, 3));
+    assert_eq!(resolve_conflict(&local, &remote).winner.id, remote.id);
+    let (local, remote) = (update(newer, 3), delete(older, 3));
+    assert_eq!(resolve_conflict(&local, &remote).winner.id, remote.id);
+
+    // A versioned delete also beats an unversioned update at any
+    // recency (version presence), mirroring the pinned reverse cell.
+    let unversioned_update = item_with_payload(
+        newer,
+        "product.updated",
+        r#"{"sku":"TEA","price_minor":999}"#,
+    );
+    let (local, remote) = (delete(older, 1), unversioned_update);
+    assert_eq!(resolve_conflict(&local, &remote).winner.id, local.id);
+}

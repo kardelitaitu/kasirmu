@@ -5284,3 +5284,41 @@ fn extreme_stock_movement_deltas_refuse_instead_of_poisoning_the_ledger() {
     );
     assert_eq!(ledger_rows(&store), 1);
 }
+
+/// Versioned-delete contract (2026-12-25): when the producer chain
+/// learns to carry `version` on `product.deleted` (today it emits
+/// `{"sku": …}` alone — see the conflict-matrix pin), the applier must
+/// accept the versioned shape on both dispatchers: the extra field is
+/// conflict metadata, not payload drift, and must not dead-letter the
+/// deletion or leave the product sellable here.
+#[test]
+fn a_versioned_product_deleted_payload_applies_on_both_arms() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    for (id, sku) in [("prod-tea", "TEA"), ("prod-coffee", "COFFEE")] {
+        store
+            .conn()
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at,
+                                          product_type, version)
+                     VALUES (?1, ?2, ?2, 500, 'USD',
+                             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 'retail', 3)",
+                rusqlite::params![id, sku],
+            )
+            .unwrap();
+    }
+
+    let atomic = OfflineQueueItem::new("product.deleted", r#"{"sku":"TEA","version":4}"#);
+    assert!(
+        queue.apply_remote_atomic(&store, &atomic).unwrap(),
+        "a versioned deletion must apply on the atomic arm"
+    );
+    assert!(store.get_product("TEA").unwrap().is_none());
+
+    let legacy = OfflineQueueItem::new("product.deleted", r#"{"sku":"COFFEE","version":4}"#);
+    queue
+        .apply_remote(&store, &legacy)
+        .expect("a versioned deletion must apply on the legacy arm");
+    assert!(store.get_product("COFFEE").unwrap().is_none());
+}
