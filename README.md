@@ -179,6 +179,10 @@ through [`SECURITY.md`](./SECURITY.md).
 
 ## For investors and commercial partners
 
+<p align="center">
+  <img src="./assets/comparison.svg" width="920" alt="kasir.mu compared with other POS systems: offline checkout, no QRIS fee, existing hardware, flat pricing, data on your device">
+</p>
+
 Market research, commercial strategy, and the technical whitepaper are in
 [`docs/guides/product/`](./docs/guides/product/) —
 [Indonesia POS ecosystem research](./docs/guides/product/INDONESIA_POS_ECOSYSTEM_RESEARCH.md),
