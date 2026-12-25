@@ -87,6 +87,9 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 78 | sync | [ADR-78: A merged stock delta is deduped by its payload, not by its winner id](../decisions/2026-12-24-adr78-stock-delta-effect-keys.md) | PROPOSED — recommendation for owner; nothing implemented under freeze |
 | 79 | architecture | [ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared](../decisions/2026-12-25-adr79-phase0-gate-rulings-g5-g8-arch01.md) | ACCEPTED (2026-12-25) - owner rulings; implementation slices follow, none claimed done here |
 | 80 | sync | [ADR-80: Phase 0 G3.6 — platform-sync is canonical; core sync_client and LAN are frozen](../decisions/2026-12-25-adr80-phase0-g3-6-sync-canonicality.md) | ACCEPTED (2026-12-25) - owner declaration; no code moves under this record |
+| 81 | security | [ADR-81: Entitlement is the verified licence payload, never the row](../decisions/2026-12-26-adr81-licence-entitlement-is-the-verified-payload.md) | ACCEPTED (2026-12-26) - owner ruling; implementation follows this record |
+| 82 | security | [ADR-82: Gift-card redemption is a settlement operation, not a standalone debit](../decisions/2026-12-26-adr82-gift-card-redemption-is-settlement.md) | ACCEPTED (2026-12-26) - owner ruling; implementation follows this record |
+| 83 | security | [ADR-83: Production posture fails closed; OZ_PRODUCTION shapes the environment, not the guarantees](../decisions/2026-12-26-adr83-production-posture-fails-closed.md) | ACCEPTED (2026-12-26) - owner ruling; implementation follows this record |
 
 ### Research Notes
 

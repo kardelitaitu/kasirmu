@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1028,
+ "count": 1032,
  "docs": [
   {
    "path": "docs/README.md",
@@ -2539,10 +2539,52 @@
    "keywords": "any architecture behaviour belongs beta bounded callers change client code codebase compatibility conflict crates current deleted engine event extraction fixes freezes kasirmu keeps mobile month owner replication review sinkronisasi six slice surface transport"
   },
   {
+   "path": "docs/decisions/2026-12-26-adr81-licence-entitlement-is-the-verified-payload.md",
+   "class": "claims",
+   "title": "ADR-81: Entitlement is the verified licence payload, never the row",
+   "lines": 79,
+   "headings": [
+    "ADR-81: Entitlement is the verified licence payload, never the row",
+    "1. Context",
+    "2. Decision",
+    "3. Consequences",
+    "4. Alternatives rejected"
+   ],
+   "keywords": "accepted artefact because bind blocked boolean carries columns core crates free install kasirmu key license lisensi may must owner path refresh response ruling sentinel server signature signed src status support tier update verification write"
+  },
+  {
+   "path": "docs/decisions/2026-12-26-adr82-gift-card-redemption-is-settlement.md",
+   "class": "claims",
+   "title": "ADR-82: Gift-card redemption is a settlement operation, not a standalone debit",
+   "lines": 74,
+   "headings": [
+    "ADR-82: Gift-card redemption is a settlement operation, not a standalone debit",
+    "1. Context",
+    "2. Decision",
+    "3. Consequences",
+    "4. Alternatives rejected"
+   ],
+   "keywords": "accept accepted against already amount balance cap client core crates explicit fail inside kasirmu lane leaves ledger legacy money must open owner payments pembayaran penjualan refund retur row sale sales src tenant tender transaction writes"
+  },
+  {
+   "path": "docs/decisions/2026-12-26-adr83-production-posture-fails-closed.md",
+   "class": "claims",
+   "title": "ADR-83: Production posture fails closed",
+   "lines": 69,
+   "headings": [
+    "ADR-83: Production posture fails closed",
+    "1. Context",
+    "2. Decision",
+    "3. Consequences",
+    "4. Alternatives rejected"
+   ],
+   "keywords": "admin allow api apps behaviour boot cloud compose control cutover deployment enforced environment error escape every flag key local log mandatory ops owner refuse refuses rls secret server set src token without"
+  },
+  {
    "path": "docs/decisions/README.md",
    "class": "claims",
    "title": "Architectural Decision Records",
-   "lines": 269,
+   "lines": 272,
    "headings": [
     "Architectural Decision Records",
     "Numbered ADRs",
@@ -2551,7 +2593,7 @@
     "Trial & Billing Path — Cross-Reference",
     "Conventions"
    ],
-   "keywords": "accepted amended amplop architecture cloud command currency custom dev envelope every file files frontmatter gate implemented index key kuota langganan line payment pembayaran phase plan proposed quota read refund retur row scoped shipped sideload sideloading sinkronisasi status subscription sync table tier todo topology v2 v3",
+   "keywords": "accepted amended amplop architecture cloud command currency custom dev envelope every file files gate implemented index key kuota langganan owner payment pembayaran phase plan proposed quota read refund retur row ruling scoped shipped sideload sideloading sinkronisasi status subscription sync table tier todo topology v2 v3",
    "audited": "2026-12-08"
   },
   {
@@ -4368,6 +4410,22 @@
     "7. What this plan does not decide"
    ],
    "keywords": "acceptance adr close consent floor jan paths purge quiet recorded refund retur run schema slices specta tenant tree v0 work",
+   "token": "plan"
+  },
+  {
+   "path": "docs/plans/_active/plan-security-remediation-0.0.43.md",
+   "class": "in-flight",
+   "title": "Plan - Security remediation for the 2026-12-26 audit",
+   "lines": 85,
+   "headings": [
+    "Plan - Security remediation for the 2026-12-26 audit",
+    "1. Operating rules",
+    "2. Ledger",
+    "3. Waves",
+    "4. Acceptance for the plan as a whole",
+    "5. Non-goals"
+   ],
+   "keywords": "adr agents api bridge cargo cloud core files item kasirmu kuota lan medium quota server src test v1 v2 wave",
    "token": "plan"
   },
   {
@@ -6351,7 +6409,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 862,
+   "lines": 865,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
