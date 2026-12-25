@@ -101,9 +101,15 @@ pub struct LicensePingResult {
 /// connection pill uses it so it shows green as soon as the auth server is
 /// reachable, before any license is activated.
 pub async fn ping_license_server() -> LicensePingResult {
+    ping_license_server_at(&license_server_url()).await
+}
+
+/// `ping_license_server` against an explicit base URL — the seam tests
+/// drive with a loopback stub; production always passes the resolved origin.
+pub(crate) async fn ping_license_server_at(base_url: &str) -> LicensePingResult {
     use crate::service_health::{HealthState, classify_license_health};
 
-    let health_url = format!("{}/api/health", license_server_url().trim_end_matches('/'));
+    let health_url = format!("{}/api/health", base_url.trim_end_matches('/'));
     let start = std::time::Instant::now();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -445,7 +451,15 @@ pub use crl::{
 pub async fn activate_license(
     req: &ActivateLicenseRequest,
 ) -> Result<ActivateLicenseResponse, LicenseError> {
-    let url = format!("{}/api/v1/license/activate", license_server_url());
+    activate_license_at(&license_server_url(), req).await
+}
+
+/// `activate_license` against an explicit base URL (test seam).
+pub(crate) async fn activate_license_at(
+    base_url: &str,
+    req: &ActivateLicenseRequest,
+) -> Result<ActivateLicenseResponse, LicenseError> {
+    let url = format!("{}/api/v1/license/activate", base_url.trim_end_matches('/'));
     let client = reqwest::Client::new();
 
     let mut request = client.post(&url);
@@ -496,7 +510,15 @@ pub async fn activate_license(
 pub async fn renew_license(
     req: &RenewLicenseRequest,
 ) -> Result<RenewLicenseResponse, LicenseError> {
-    let url = format!("{}/api/v1/license/renew", license_server_url());
+    renew_license_at(&license_server_url(), req).await
+}
+
+/// `renew_license` against an explicit base URL (test seam).
+pub(crate) async fn renew_license_at(
+    base_url: &str,
+    req: &RenewLicenseRequest,
+) -> Result<RenewLicenseResponse, LicenseError> {
+    let url = format!("{}/api/v1/license/renew", base_url.trim_end_matches('/'));
     let client = reqwest::Client::new();
 
     let resp = client
@@ -570,7 +592,27 @@ pub async fn check_license_status(
     hardware_fingerprint: Option<&str>,
     hardware_token: Option<&str>,
 ) -> Result<LicenseStatusResponse, LicenseError> {
-    let url = format!("{}/api/v1/license/status", license_server_url());
+    check_license_status_at(
+        &license_server_url(),
+        api_key,
+        machine_id,
+        build_fingerprint,
+        hardware_fingerprint,
+        hardware_token,
+    )
+    .await
+}
+
+/// `check_license_status` against an explicit base URL (test seam).
+pub(crate) async fn check_license_status_at(
+    base_url: &str,
+    api_key: &str,
+    machine_id: &str,
+    build_fingerprint: Option<&str>,
+    hardware_fingerprint: Option<&str>,
+    hardware_token: Option<&str>,
+) -> Result<LicenseStatusResponse, LicenseError> {
+    let url = format!("{}/api/v1/license/status", base_url.trim_end_matches('/'));
     let client = reqwest::Client::new();
 
     // ADR #57 §2.1: the APK signing-certificate fingerprint rides this call.
@@ -643,7 +685,16 @@ pub async fn pause_subscription(
     api_key: &str,
     pause_months: u8,
 ) -> Result<PauseResumeResponse, LicenseError> {
-    let url = format!("{}/api/v1/license/pause", license_server_url());
+    pause_subscription_at(&license_server_url(), api_key, pause_months).await
+}
+
+/// `pause_subscription` against an explicit base URL (test seam).
+pub(crate) async fn pause_subscription_at(
+    base_url: &str,
+    api_key: &str,
+    pause_months: u8,
+) -> Result<PauseResumeResponse, LicenseError> {
+    let url = format!("{}/api/v1/license/pause", base_url.trim_end_matches('/'));
     let client = reqwest::Client::new();
     let body = serde_json::json!({ "pause_months": pause_months });
 
@@ -681,7 +732,15 @@ pub async fn pause_subscription(
 /// Calls `POST /api/v1/license/resume`. The subscription transitions
 /// back to `active` and the pause fields are cleared.
 pub async fn resume_subscription(api_key: &str) -> Result<PauseResumeResponse, LicenseError> {
-    let url = format!("{}/api/v1/license/resume", license_server_url());
+    resume_subscription_at(&license_server_url(), api_key).await
+}
+
+/// `resume_subscription` against an explicit base URL (test seam).
+pub(crate) async fn resume_subscription_at(
+    base_url: &str,
+    api_key: &str,
+) -> Result<PauseResumeResponse, LicenseError> {
+    let url = format!("{}/api/v1/license/resume", base_url.trim_end_matches('/'));
     let client = reqwest::Client::new();
 
     let resp = client
