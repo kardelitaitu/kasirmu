@@ -9,7 +9,7 @@
     "solutionsByIndustry": "Berdasarkan Industri",
     "solutionsBySystem": "Sistem & Inti",
     "solutionRestaurants": "Restoran",
-    "solutionRestaurantsDesc": "Manajemen meja, tagihan & dining",
+    "solutionRestaurantsDesc": "Meja, tagihan, dan makan di tempat",
     "solutionCafes": "Kafe & Kopi",
     "solutionCafesDesc": "Kasir cepat & tiket pesanan barista",
     "solutionRetail": "Ritel & Minimarket",
@@ -17,13 +17,13 @@
     "solutionWarung": "Warung & Kios",
     "solutionWarungDesc": "POS offline ringan & hemat biaya",
     "solutionKitchens": "Kitchen Display (KDS)",
-    "solutionKitchensDesc": "Antrean & routing tiket dapur live",
+    "solutionKitchensDesc": "Antrean tiket dapur secara langsung",
     "solutionWarehouses": "Gudang & Stok",
     "solutionWarehousesDesc": "Transfer stok & inventaris multi-cabang",
     "solutionAudits": "Audit & Keamanan",
     "solutionAuditsDesc": "Jurnal transaksi rusqlite anti-manipulasi",
     "solutionLogging": "Logging & Telemetri",
-    "solutionLoggingDesc": "Laporan crash lokal & jejak aktivitas",
+    "solutionLoggingDesc": "Laporan error lokal & jejak aktivitas",
     "pricing": "Harga",
     "download": "Unduh",
     "docs": "Dokumentasi",
@@ -42,7 +42,7 @@
     "pricing": "Lima paket — Gratis selamanya, Plus, Pro, Premium, dan Enterprise. Tahunan = 2 bulan gratis.",
     "download": "Unduh aplikasi kasir gratis untuk Windows — ringan dan mudah dipasang. Android dan tablet segera hadir.",
     "support": "Dapatkan bantuan kasir.mu — dukungan email dan jawaban untuk pertanyaan paling umum.",
-    "cara": "Panduan cara pakai kasir.mu langkah demi langkah: install, transaksi pertama, QRIS, stok, dan jualan offline.",
+    "cara": "Panduan cara pakai kasir.mu langkah demi langkah: instalasi, transaksi pertama, QRIS, stok, dan jualan offline.",
     "perbandingan": "Perbandingan jujur kasir.mu vs aplikasi kasir lain: Moka, Majoo, Olsera, Qasir, dan Pawoon — harga, fitur, dan offline.",
     "about": "Kenapa kasir.mu dibangun sebagai aplikasi native: offline sejak awal, akses langsung ke perangkat, dan tetap ringan di perangkat yang sudah Anda miliki.",
     "mediaKit": "Aset merek kasir.mu: cara menulis namanya, logo dan kartu sosial untuk diunduh, warna merek, dan tipografi.",
@@ -181,7 +181,7 @@
   "hero": {
     "badge": "Tidak didanai Y Combinator",
     "title": "Aplikasi Kasir yang Ringan, Mudah, dan Gratis",
-    "subtitle": "Sistem POS kelas korporasi yang tetap murah: jalan di Windows dan PC tua saat ini (Android segera hadir), ringan, dan tetap jualan tanpa internet — tanpa biaya tambahan yang tersembunyi.",
+    "subtitle": "Sistem POS kelas perusahaan yang tetap murah: jalan di Windows dan PC tua saat ini (Android segera hadir), ringan, dan tetap jualan tanpa internet — tanpa biaya tambahan yang tersembunyi.",
     "ctaPrimary": "Unduh Gratis",
     "ctaSecondary": "Lihat Harga",
     "carousel": {
@@ -211,7 +211,7 @@
       },
       {
         "title": "Tanpa Perangkat Mahal",
-        "description": "Dibangun dengan stack teknologi state-of-the-art (Rust & SQLite tertanam) yang sangat ringan dan efisien. Berjalan mulus pada PC, tablet, maupun hardware kasir spesifikasi paling rendah."
+        "description": "Dibangun dengan teknologi modern (Rust & SQLite tertanam) yang sangat ringan dan efisien. Berjalan mulus pada PC, tablet, maupun hardware kasir spesifikasi paling rendah."
       },
       {
         "title": "Multi-Toko & Multi-Kasir",
@@ -219,11 +219,11 @@
       },
       {
         "title": "Laporan & Analitik Lengkap",
-        "description": "Wawasan mendalam seputar tren penjualan, produk terlaris, analisis jam sibuk (rush-hour), dan margin laba bersih. Laporan & analitik tersedia mulai paket Pro."
+        "description": "Wawasan mendalam seputar tren penjualan, produk terlaris, analisis jam sibuk, dan margin laba bersih. Laporan & analitik tersedia mulai paket Pro."
       },
       {
         "title": "QRIS & Dompet Digital",
-        "description": "Terima QRIS dinamis di semua paket, langsung di layar tanpa perangkat EDC tambahan. Pembayaran e-wallet via Midtrans sedang dikerjakan (WIP) mulai paket Plus; settlement QRIS terkonfirmasi secara asinkron."
+        "description": "Terima QRIS dinamis di semua paket, langsung di layar tanpa perangkat EDC tambahan. Pembayaran e-wallet via Midtrans sedang dikerjakan (WIP) mulai paket Plus; penyelesaian QRIS terkonfirmasi otomatis."
       },
       {
         "title": "Kartu Debit & Kredit",
@@ -246,11 +246,11 @@
     "comparisonSubtitle": "Lihat mengapa kasir.mu tetap jualan tanpa internet, dengan fitur inti jualan sudah termasuk di semua paket — bukan dijual terpisah.",
     "comparisonKasirMu": "kasir.mu",
     "comparisonOthers": "POS Lainnya",
-    "comparisonHeaderFeature": "Fitur & Kapabilitas",
+    "comparisonHeaderFeature": "Fitur & Kemampuan",
     "comparisonRows": [
       {
         "feature": "Keandalan Saat Internet Mati",
-        "kasirMu": "100% Berjalan Penuh (Local SQLite di tiap perangkat)",
+        "kasirMu": "100% berjalan penuh (SQLite lokal di tiap perangkat)",
         "others": "Macet / Transaksi gagal saat offline",
         "highlight": true
       },
@@ -275,7 +275,7 @@
       {
         "feature": "Kustomisasi Aturan Bisnis",
         "kasirMu": "Mesin Skrip Lua mulai paket Premium",
-        "others": "Kaku, harus menunggu vendor update",
+        "others": "Kaku, harus menunggu pembaruan dari vendor",
         "highlight": true
       },
       {
@@ -307,7 +307,7 @@
     "subtitle": "Setiap paket bisa dipakai penuh tanpa internet. Tingkatkan untuk lebih banyak toko, register, dan otomatisasi.",
     "trust1": "Garansi uang kembali 14 hari untuk pembayaran pertama",
     "trust2": "Batalkan kapan saja — akses hingga akhir periode",
-    "note": "Lisensi satu kali (perpetual) belum tersedia — lihat peta jalan. Langganan Paddle diperpanjang otomatis hingga dibatalkan; pembayaran Midtrans berlaku untuk periode yang dipilih dan diperpanjang saat Anda membayar lagi.",
+    "note": "Lisensi sekali bayar belum tersedia — lihat peta jalan. Langganan Paddle diperpanjang otomatis hingga dibatalkan; pembayaran Midtrans berlaku untuk periode yang dipilih dan diperpanjang saat Anda membayar lagi.",
     "comparison": "Perbandingan fitur antar paket",
     "mostPopular": "Populer",
     "feature": "Fitur",
@@ -315,7 +315,7 @@
     "notIncluded": "Tidak termasuk",
     "planPricing": "Harga paket",
     "twoMonthsFree": "2 bulan gratis",
-    "qrisNote": "*QRIS memerlukan National Merchant ID (NMID), didapat dengan mendaftarkan usaha Anda ke bank.",
+    "qrisNote": "*QRIS memerlukan National Merchant ID (NMID), diperoleh dengan mendaftarkan usaha Anda ke bank.",
     "midtransNote": "*Gateway e-wallet/kartu Midtrans masih WIP — direncanakan mulai Plus, belum tersedia. Memerlukan akun Midtrans.",
     "stripeNote": "*Masih dalam pengerjaan — persyaratan penyiapan Stripe belum final.",
     "billing": {
@@ -339,7 +339,7 @@
       "Android 8.0 Oreo atau lebih baru — segera hadir",
       "RAM 4 GB · Disk kosong 1 GB"
     ],
-    "note": "Unduhan rilis dipublikasikan di GitHub Releases.",
+    "note": "Unduhan rilis diterbitkan di GitHub Releases.",
     "releaseLink": "Lihat GitHub Releases",
     "comingSoon": "Segera hadir",
     "platformAndroid": "Android (tablet & HP)",
@@ -351,7 +351,7 @@
       },
       {
         "title": "Mulai gratis, tanpa pendaftaran",
-        "body": "Paket Gratis tidak butuh akun atau kunci lisensi. Paket berbayar menempelkan kunci lisensi dari dashboard akun."
+        "body": "Paket Gratis tidak butuh akun atau kunci lisensi. Paket berbayar memasukkan kunci lisensi dari dasbor akun."
       },
       {
         "title": "Siap Digunakan Offline",
@@ -360,7 +360,7 @@
     ],
     "trialCallout": "Anda datang dari halaman kafe/restoran — kunci trial Anda membuka trial Pro 14 hari.",
     "trialCalloutEnterprise": "Referensi — kunci trial Anda membuka trial Pro 30 hari.",
-    "notifyMe": "tanya kami"
+    "notifyMe": "Tanya kami"
   },
   "login": {
     "title": "Masuk ke akun Anda",
@@ -372,9 +372,9 @@
     "codePlaceholder": "Kode 6 digit",
     "verify": "Verifikasi dan lanjutkan",
     "backToEmail": "Gunakan email lain",
-    "codeSent": "Kami mengirim kode verifikasi ke {email}. Periksa inbox atau folder spam Anda.",
-    "otpNote": "Verifikasi dibatasi kecepatannya untuk melindungi akun Anda.",
-    "newAccount": "Belum punya akun? Verifikasi kode Anda akan membuatkannya.",
+    "codeSent": "Kami mengirim kode verifikasi ke {email}. Periksa kotak masuk atau folder spam Anda.",
+    "otpNote": "Permintaan kode dibatasi demi keamanan akun Anda.",
+    "newAccount": "Belum punya akun? Verifikasi kode Anda akan membuat akun untuk Anda.",
     "errorSend": "Tidak dapat mengirim kode. Silakan coba lagi nanti.",
     "errorInvalidEmail": "Masukkan alamat email yang valid.",
     "loading": "Mohon tunggu…",
@@ -383,7 +383,7 @@
     "continueWithGoogle": "Lanjutkan dengan Google",
     "orUseEmail": "atau gunakan email Anda",
     "oauthFailed": "Masuk dengan Google tidak dapat diselesaikan. Coba lagi, atau gunakan email Anda.",
-    "oauthRefused": "Alamat Google itu tidak dapat digunakan untuk akun ini. Coba alamat lain, atau gunakan email Anda.",
+    "oauthRefused": "Akun Google itu tidak dapat digunakan untuk akun ini. Coba alamat lain, atau gunakan email Anda.",
     "oauthStateExpired": "Tautan masuk itu kedaluwarsa atau sudah dipakai. Mulai lagi.",
     "tabEmailCode": "Kode email",
     "tabPassword": "Kata sandi",
@@ -396,20 +396,20 @@
     "newHere": "Baru di sini?",
     "createAccount": "Buat akun",
     "resetTitle": "Atur ulang kata sandi",
-    "sendResetCode": "Kirim kode reset",
-    "resetCodeSent": "Kami mengirim kode reset ke email Anda. Silakan periksa inbox atau folder spam.",
+    "sendResetCode": "Kirim kode atur ulang",
+    "resetCodeSent": "Kami mengirim kode atur ulang kata sandi ke email Anda. Silakan periksa kotak masuk atau folder spam.",
     "newPassword": "Kata sandi baru",
     "resetPassword": "Atur ulang kata sandi",
     "backToLogin": "Kembali ke masuk",
-    "errorResetRequest": "Tidak dapat mengirim kode reset. Silakan coba lagi.",
+    "errorResetRequest": "Tidak dapat mengirim kode atur ulang. Silakan coba lagi.",
     "errorReset": "Tidak dapat mengatur ulang kata sandi. Periksa kode dan coba lagi.",
-    "cooldown": "Anda baru saja mengatur ulang kata sandi. Reset baru diblokir hingga",
+    "cooldown": "Anda baru saja mengatur ulang kata sandi. Atur ulang baru diblokir hingga",
     "resendCode": "Kirim ulang kode",
     "resendCooldown": "Kirim ulang kode dalam",
     "codeResent": "Kode verifikasi baru telah dikirim ke email Anda.",
     "errorRateLimit": "Demi keamanan, permintaan kode dibatasi — tunggu beberapa menit sebelum mencoba lagi.",
     "errorCors": "Permintaan diblokir oleh server. Silakan hubungi dukungan.",
-    "errorSmtp": "Pengiriman email belum dikonfigurasi pada deployment ini. Silakan hubungi dukungan.",
+    "errorSmtp": "Pengiriman email belum dikonfigurasi pada layanan ini. Silakan hubungi dukungan.",
     "errorUnavailable": "Layanan masuk kami sedang tidak tersedia untuk sementara. Silakan coba lagi dalam beberapa menit.",
     "errorOffline": "Anda tampaknya sedang offline. Periksa koneksi Anda lalu coba lagi.",
     "contactSupport": "Hubungi bantuan"
@@ -422,12 +422,12 @@
     "error": "Tidak dapat memuat akun Anda. Silakan coba lagi.",
     "license": "Lisensi",
     "licenseKey": "Kunci",
-    "methodUnlinked": "{provider} diputuskan. Kode email Anda tetap berfungsi.",
+    "methodUnlinked": "Tautan {provider} diputus. Kode email Anda tetap berfungsi.",
     "tier": "Paket",
     "status": "Status",
     "expires": "Berakhir",
     "logout": "Keluar",
-    "notConfigured": "API lisensi belum dikonfigurasi pada deployment ini.",
+    "notConfigured": "API lisensi belum dikonfigurasi pada layanan ini.",
     "noSubscription": "Anda belum memiliki langganan aktif. Pilih paket untuk memulai.",
     "checkoutUnavailable": "Pembayaran online belum tersedia — hubungi sales@kasir.mu untuk berlangganan.",
     "subscribe": "Berlangganan",
@@ -447,7 +447,7 @@
     "regionHint": "Menentukan metode pembayaran",
     "regionSaved": "Wilayah diperbarui.",
     "checkingSubscription": "Memeriksa langganan Anda…",
-    "subscriptionPending": "Pembayaran Anda berhasil, tetapi langganan belum terlihat — mungkin butuh satu menit. Muat ulang untuk memeriksa.",
+    "subscriptionPending": "Pembayaran Anda berhasil, tetapi langganan belum terlihat — mungkin perlu waktu sekitar satu menit. Muat ulang halaman untuk memeriksa.",
     "statusActive": "Aktif",
     "statusUnused": "Belum diaktifkan",
     "statusGracePeriod": "Dalam masa tenggang",
@@ -472,17 +472,17 @@
     "renewLink": "Perpanjang di halaman harga",
     "renewsInDays": "Perpanjang dalam {days} hari",
     "renewsInDay": "Perpanjang dalam 1 hari",
-    "bundleUpgrade": "Tingkatkan ke paket",
+    "bundleUpgrade": "Tingkatkan ke bundel",
     "bundleUpgradeHint": "Menambahkan Layar Dapur (KDS) ke paket Plus Anda.",
     "copyKey": "Salin kunci",
-    "copied": "Disalin!",
+    "copied": "Tersalin!",
     "quickActions": "Aksi cepat",
     "downloadApp": "Unduh aplikasi",
     "activationGuide": "Panduan aktivasi",
     "contactSupport": "Hubungi bantuan",
     "deviceRevoked": "Terminal {machine} dicabut. Tidak dapat masuk lagi.",
     "devices": "Terminal Terdaftar",
-    "devicesHint": "Terminal yang diotorisasi dengan kunci lisensi ini. Kelola mesin kasir aktif.",
+    "devicesHint": "Terminal yang terhubung dengan kunci lisensi ini. Kelola mesin kasir yang aktif.",
     "signInMethods": "Metode masuk",
     "signInMethodsHint": "Cara Anda dapat masuk ke akun ini.",
     "signInMethodsEmpty": "Belum ada metode masuk tertaut. Gunakan Lanjutkan dengan Google di halaman masuk untuk menambahkannya.",
@@ -500,7 +500,7 @@
     "registerTerminal": "Hubungkan terminal",
     "billingInvoices": "Tagihan & Kuitansi",
     "billingInvoicesHint": "Lihat kuitansi transaksi dan riwayat faktur pajak untuk akun Anda.",
-    "viewReceipts": "Akses Portal Tagihan & Kuitansi",
+    "viewReceipts": "Buka portal tagihan & kuitansi",
     "invoiceNote": "Butuh faktur pajak perusahaan resmi? Hubungi sales@kasir.mu dengan detail NPWP perusahaan Anda.",
     "invoiceSubject": "Permintaan Faktur - {email}"
   },
@@ -541,7 +541,7 @@
     "termsTitle": "Ketentuan Layanan",
     "effective": "Mulai berlaku",
     "version": "Versi",
-    "placeholder": "Halaman ini masih placeholder. Teks hukum akan ditambahkan sebelum peluncuran."
+    "placeholder": "Halaman ini masih sementara. Teks hukum akan ditambahkan sebelum peluncuran."
   },
   "about": {
     "title": "Kenapa kami membangun kasir.mu",
@@ -659,7 +659,7 @@
       },
       {
         "title": "Tanpa biaya tersembunyi per fitur",
-        "body": "Paket gratis kami adalah produk tersendiri, bukan uji coba, dan paket berbayar tidak menghitung fitur satu per satu."
+        "body": "Paket gratis kami adalah produk tersendiri, bukan masa trial, dan paket berbayar tidak menghitung fitur satu per satu."
       },
       {
         "title": "Dijawab oleh manusia",
@@ -747,12 +747,12 @@
     "noResults": "Tidak ditemukan hasil yang cocok untuk",
     "docsTitle": "Dokumentasi & Panduan",
     "pagesTitle": "Halaman & Fitur",
-    "shortcutHint": "Tekan ESC untuk tutup, ↑↓ untuk memilih, ENTER untuk buka",
+    "shortcutHint": "Tekan Esc untuk tutup, ↑↓ untuk memilih, Enter untuk buka",
     "quickSearch": "Pencarian cepat"
   },
   "checkout": {
     "signInToSubscribe": "Masuk untuk berlangganan",
-    "error": "Tidak dapat memulai checkout. Silakan coba lagi.",
+    "error": "Tidak dapat memulai pembayaran. Silakan coba lagi.",
     "unavailable": "Paket ini belum bisa dibeli online — hubungi sales@kasir.mu untuk berlangganan.",
     "paymentPending": "Pembayaran Anda tertunda — selesaikan dengan instruksi yang ditampilkan, lalu periksa akun Anda.",
     "paymentError": "Pembayaran tidak berhasil. Tidak ada tagihan yang selesai — silakan coba lagi."
@@ -810,7 +810,7 @@
       "h1": "Kasir QRIS Statis + Dinamis",
       "lede": "Pelanggan Anda sudah bayar pakai QR — kasir.mu menerima keduanya. Tampilkan QR dinamis dengan nominal transaksi, atau pakai stiker QR statis toko Anda. Keduanya tersedia di semua paket, termasuk Gratis.",
       "points": [
-        "QR dinamis: nominal terkunci per transaksi via Midtrans, settlement dipolling otomatis",
+        "QR dinamis: nominal terkunci per transaksi via Midtrans, penyelesaian diperiksa otomatis",
         "QR statis: pakai stiker NMID toko Anda, referensi dicatat dan direkonsiliasi untuk struk",
         "Tanpa EDC tambahan: cukup layar kasir atau tablet",
         "Masuk semua paket: Gratis, Plus, Pro, Premium, Enterprise"
@@ -847,7 +847,7 @@
         },
         {
           "q": "Bagaimana tahu pembayarannya benar-benar masuk?",
-          "a": "QR dinamis dipolling sampai setelmennya kembali, lalu dicocokkan ke transaksi itu. Untuk QR statis, referensinya dicatat dan server merekonsiliasi untuk struk."
+          "a": "QR dinamis diperiksa sampai penyelesaiannya kembali, lalu dicocokkan ke transaksi itu. Untuk QR statis, referensinya dicatat dan server merekonsiliasi untuk struk."
         }
       ]
     },
@@ -877,7 +877,7 @@
         },
         {
           "q": "Apa yang terjadi setelah riwayat 3 bulan?",
-          "a": "Data lama diarsipkan; upgrade ke paket berbayar untuk riwayat lebih panjang dan laporan terjadwal."
+          "a": "Data lama diarsipkan; naik ke paket berbayar untuk riwayat lebih panjang dan laporan terjadwal."
         },
         {
           "q": "Apakah paket Gratis butuh akun atau kartu?",
@@ -946,12 +946,12 @@
       "title": "Aplikasi Kasir Android & Tablet: Ringan untuk HP Murah",
       "description": "kasir.mu segera hadir di Android dan tablet: aplikasi kasir ringan yang mudah dipakai di HP murah, tetap jalan offline. Unduh versi Windows hari ini.",
       "h1": "Kasir Android & Tablet, Segera Hadir",
-      "lede": "Hari ini kasir.mu berjalan di Windows; aplikasi Android dan tablet native sedang dikerjakan. Kabar baiknya: antarmukanya sudah ramah sentuhan — target sentuh besar, layout menumpuk di layar portrait — jadi tim Anda siap sebelum APK-nya tiba.",
+      "lede": "Hari ini kasir.mu berjalan di Windows; aplikasi Android dan tablet native sedang dikerjakan. Kabar baiknya: antarmukanya sudah ramah sentuhan — target sentuh besar, tata letak menumpuk di layar potret — jadi tim Anda siap sebelum APK-nya tiba.",
       "points": [
         "Ringan: dirancang untuk HP dan tablet Android murah dengan RAM kecil",
         "Mudah: tombol besar, alur 3 langkah, tanpa pelatihan khusus",
         "Tanpa internet: tetap jualan di gudang atau area tanpa sinyal",
-        "Tablet-optimized: layout responsif dari desktop hingga portrait"
+        "Ramah tablet: tata letak responsif dari desktop hingga potret"
       ],
       "statusTitle": "Status hari ini",
       "status": "Windows tersedia sekarang. Android 8.0+ segera hadir — unduh versi Windows untuk mencoba alurnya, atau hubungi kami untuk kabar rilis Android.",
@@ -967,7 +967,7 @@
           "a": "Ya — kasir.mu dirancang ringan untuk tablet dan HP Android murah, dan tetap jualan offline."
         },
         {
-          "q": "Apakah bisa dipakai di HP kasir touchscreen?",
+          "q": "Apakah bisa dipakai di HP kasir layar sentuh?",
           "a": "Ya. Target sentuh mengikuti standar 44px dan layout beradaptasi ke layar kecil."
         },
         {
@@ -1137,13 +1137,13 @@
       "day": [
         "Buka shift dengan uang yang sudah ada di laci. Saldo awal opsional — isi saja, dan hitungan tutup nanti langsung cocok.",
         "Jualan cukup beberapa ketukan. Scanner barcode tetap didukung, tapi warung biasanya menjual dua puluh barang yang sama, jadi mengetik harga lebih cepat. Kembalian dihitung otomatis.",
-        "Biarkan pelanggan bayar QRIS saat tidak membawa tunai. Kode QR memuat nominal persisnya, dan setelmennnya dicocokkan kembali ke transaksi itu.",
+        "Biarkan pelanggan bayar QRIS saat tidak membawa tunai. Kode QR memuat nominal persisnya, dan penyelesaiannya dicocokkan kembali ke transaksi itu.",
         "Tutup dengan uang yang dihitung. kasir.mu membandingkan dengan jumlah seharusnya, menandai selisihnya Lebih atau Kurang, dan Laporan Akhir Hari bisa dicetak atau diekspor."
       ],
       "faq": [
         {
           "q": "Bagaimana kalau internet mati?",
-          "a": "Tidak ada yang berhenti. Semua transaksi, event shift, dan perubahan stok ditulis lebih dulu ke perangkat. Saat offline semuanya menunggu di antrean dan mengalir ke cloud sesuai urutan begitu koneksi kembali, dan tiap item tercatat pending, synced, atau failed — tidak ada yang hilang diam-diam."
+          "a": "Tidak ada yang berhenti. Semua transaksi, event shift, dan perubahan stok ditulis lebih dulu ke perangkat. Saat offline semuanya menunggu di antrean dan mengalir ke cloud sesuai urutan begitu koneksi kembali, dan tiap item tercatat menunggu, tersinkron, atau gagal — tidak ada yang hilang diam-diam."
         },
         {
           "q": "Apakah perlu scanner barcode atau mesin kasir khusus?",
@@ -1176,7 +1176,7 @@
         },
         {
           "title": "QRIS statis + dinamis di meja",
-          "description": "Tampilkan QR dinamis per tagihan untuk dipindai pelanggan, atau pakai stiker QR statis toko. Settlement Midtrans dipolling otomatis dan cocok ke transaksi — tanpa EDC tambahan."
+          "description": "Tampilkan QR dinamis per tagihan untuk dipindai pelanggan, atau pakai stiker QR statis toko. Penyelesaian Midtrans diperiksa otomatis dan dicocokkan ke transaksi — tanpa EDC tambahan."
         },
         {
           "title": "Poin loyalitas",
@@ -1206,7 +1206,7 @@
       "faq": [
         {
           "q": "Bisa dua terminal menerima pesanan bersamaan?",
-          "a": "Bisa. Setiap terminal menyimpan database lokalnya sendiri, jadi tidak saling menunggu, dan keduanya bertemu begitu terhubung ke cloud."
+          "a": "Bisa. Setiap terminal menyimpan basis data lokalnya sendiri, jadi tidak saling menunggu, dan keduanya bertemu begitu terhubung ke cloud."
         },
         {
           "q": "Pesanan yang salah tetap masuk pembukuan?",
@@ -1231,7 +1231,7 @@
       "features": [
         {
           "title": "Sinkronisasi Multi-Fasilitas",
-          "description": "Hubungkan pusat logistik, gudang transit, dan depo regional dalam satu topologi live."
+          "description": "Hubungkan pusat logistik, gudang transit, dan depo regional dalam satu topologi yang terhubung langsung."
         },
         {
           "title": "Transfer & Manifest Masuk",
@@ -1239,7 +1239,7 @@
         },
         {
           "title": "Gudang Pihak Ketiga (3PL)",
-          "description": "Workspace inventaris khusus untuk penyedia logistik yang menyimpan dan memilih stok atas nama klien."
+          "description": "Ruang kerja inventaris khusus untuk penyedia logistik yang menyimpan dan memilih stok atas nama klien."
         },
         {
           "title": "Inti tanpa internet",
@@ -1260,7 +1260,7 @@
       "faq": [
         {
           "q": "Bisa kerja tanpa internet?",
-          "a": "Bisa. Pergerakan stok ditulis lebih dulu ke database lokal dan mengantre saat offline; begitu koneksi kembali, semuanya tersinkron berurutan dan tiap item tercatat pending, synced, atau failed."
+          "a": "Bisa. Pergerakan stok ditulis lebih dulu ke basis data lokal dan mengantre saat offline; begitu koneksi kembali, semuanya tersinkron berurutan dan tiap item tercatat menunggu, tersinkron, atau gagal."
         },
         {
           "q": "Bagaimana melihat barang yang masih di jalan?",
@@ -1280,41 +1280,41 @@
   "enterpriseTrial": {
     "title": "Trial Enterprise Mandiri",
     "metaDesc": "Mulai trial Enterprise 30 hari kasir.mu dengan kode persetujuan Anda.",
-    "subtitle": "Masukkan kode persetujuan Anda untuk memulai trial Enterprise 30 hari dengan toko, staf, dan semua jenis workspace tanpa batas.",
+    "subtitle": "Masukkan kode persetujuan Anda untuk memulai trial Enterprise 30 hari dengan toko, staf, dan semua jenis ruang kerja tanpa batas.",
     "codeLabel": "Kode Persetujuan",
     "codePlaceholder": "ENT-XXXXXXXX",
     "emailLabel": "Email Kantor",
     "emailPlaceholder": "anda@perusahaan.com",
     "submitButton": "Minta Trial Enterprise",
     "successTitle": "Kunci Trial Enterprise Anda Siap!",
-    "successMessage": "Salin kunci di bawah dan tempel ke aplikasi kasir.mu saat diminta untuk mengaktifkan. Trial Anda mencakup toko, staf, dan semua jenis workspace tanpa batas selama 30 hari.",
+    "successMessage": "Salin kunci di bawah dan tempel ke aplikasi kasir.mu saat diminta untuk mengaktifkan. Trial Anda mencakup toko, staf, dan semua jenis ruang kerja tanpa batas selama 30 hari.",
     "yourKeyLabel": "Kunci Lisensi Anda",
     "copyButton": "Salin",
     "copiedButton": "Tersalin!",
     "invalidCode": "Masukkan kode persetujuan yang valid (minimal 8 karakter).",
     "invalidEmail": "Masukkan alamat email yang valid.",
     "processing": "Memproses…",
-    "requestFailed": "Gagal meminta uji coba. Silakan coba lagi.",
+    "requestFailed": "Gagal meminta trial. Silakan coba lagi.",
     "nextSteps": "Langkah berikutnya: Buka kasir.mu, tempel kunci ini bersama email Anda, dan mulai menggunakan fitur Enterprise segera.",
     "downloadButton": "Unduh kasir.mu"
   },
   "pair": {
     "title": "Hubungkan tablet",
-    "subtitle": "Konfirmasi kode pairing yang tampil di tablet untuk menghubungkannya ke akun Anda.",
-    "codeLabel": "Kode pairing",
+    "subtitle": "Konfirmasi kode pemasangan yang tampil di tablet untuk menghubungkannya ke akun Anda.",
+    "codeLabel": "Kode pemasangan",
     "claimButton": "Hubungkan perangkat ini",
     "claiming": "Menghubungkan…",
     "successTitle": "Tablet terhubung!",
     "successHint": "Tablet Anda akan terhubung secara otomatis dalam beberapa detik.",
     "goToAccount": "Buka akun",
     "anonTitle": "Masuk untuk melanjutkan",
-    "anonHint": "Anda harus masuk untuk mengklaim kode pairing ini.",
+    "anonHint": "Anda harus masuk untuk menghubungkan perangkat ini.",
     "signIn": "Masuk",
-    "errorExpired": "Kode pairing ini telah kedaluwarsa. Buat kode baru di tablet lalu coba lagi.",
-    "errorUsed": "Kode pairing ini sudah pernah digunakan.",
-    "errorInvalid": "Kode pairing tidak valid. Silakan periksa kembali kode di tablet Anda.",
+    "errorExpired": "Kode pemasangan ini telah kedaluwarsa. Buat kode baru di tablet lalu coba lagi.",
+    "errorUsed": "Kode pemasangan ini sudah pernah digunakan.",
+    "errorInvalid": "Kode pemasangan tidak valid. Silakan periksa kembali kode di tablet Anda.",
     "errorNetwork": "Tidak dapat menghubungi server. Periksa koneksi internet Anda dan coba lagi.",
-    "noCode": "Kode pairing tidak ditemukan. Buka halaman ini dengan memindai kode QR di tablet Anda.",
-    "notConfigured": "Layanan pairing saat ini tidak tersedia."
+    "noCode": "Kode pemasangan tidak ditemukan. Buka halaman ini dengan memindai kode QR di tablet Anda.",
+    "notConfigured": "Layanan pemasangan perangkat saat ini tidak tersedia."
   }
 }

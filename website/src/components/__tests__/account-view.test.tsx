@@ -2064,7 +2064,7 @@ describe('AccountView — billing invoice mailto', () => {
     try {
       const mailto = container.querySelector<HTMLAnchorElement>('a[href^="mailto:sales@kasir.mu"]');
       expect(mailto).not.toBeNull();
-      expect(mailto!.textContent).toContain('Akses Portal Tagihan & Kuitansi');
+      expect(mailto!.textContent).toContain('Buka portal tagihan & kuitansi');
     } finally {
       act(() => root.unmount());
       container.remove();
