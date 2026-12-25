@@ -1640,3 +1640,117 @@ async fn http_harness_snapshot_import_failure_retains_stale_anchor() {
     );
     assert_eq!(anchor.cursor, None);
 }
+
+/// ADR #11 during snapshot recovery: the pull answers AnchorExpired
+/// and the snapshot fetch itself answers ServerMigrated. The redirect
+/// must be persisted (next cycle connects to the new server), the
+/// stale anchor must NOT move (nothing was imported, so the gap is
+/// not repaired), already-pushed local work stays synced, and the
+/// cycle error must surface the failed recovery. The next tick then
+/// retries recovery from the same stale anchor and completes it —
+/// migration mid-recovery loses nothing.
+#[tokio::test]
+async fn http_harness_snapshot_server_migrated_persists_url_and_retains_anchor() {
+    use crate::transport::{PushOutcome, SyncTransport};
+
+    let db = http_harness_db(Some("2025-12-01T00:00:00.000Z"));
+    enqueue_local(&db, "local-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![
+            Err(crate::SyncError::AnchorExpired {
+                oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+            }),
+            Err(crate::SyncError::AnchorExpired {
+                oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+            }),
+        ],
+    );
+    script.set_snapshot(Err(crate::SyncError::ServerMigrated {
+        new_url: "https://migrated.example.test".into(),
+    }));
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "recovery fetches one snapshot");
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pushed, 1, "the push before recovery still counts");
+        assert_eq!(s.last_pulled, 0);
+        assert!(
+            s.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("snapshot recovery fetch failed")),
+            "migration during recovery surfaces as a failed recovery: {:?}",
+            s.last_error
+        );
+    }
+    {
+        let conn = db.lock().await;
+        assert_eq!(
+            Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+            Some("https://migrated.example.test"),
+            "the migration redirect from the snapshot fetch is persisted"
+        );
+        let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
+        assert_eq!(
+            anchor.since.as_deref(),
+            Some("2025-12-01T00:00:00.000Z"),
+            "no snapshot was imported, so the stale anchor must not move"
+        );
+        let local_status: String = conn
+            .query_row(
+                "SELECT status FROM offline_queue WHERE id = 'local-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(local_status, "synced", "pushed work is not lost");
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM products WHERE sku = 'HTTP-SNAPSHOT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "a migrated snapshot fetch imports nothing");
+    }
+
+    // Next tick (now configured for the migrated server): recovery
+    // retries from the retained stale anchor and completes.
+    script.set_snapshot(Ok(snapshot_fixture()));
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(script.snapshot_calls(), 2);
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [
+            (Some("2025-12-01T00:00:00.000Z".to_string()), None),
+            (Some("2025-12-01T00:00:00.000Z".to_string()), None),
+        ],
+        "both ticks pull from the stale anchor until recovery imports"
+    );
+    let s = status.read().await;
+    assert!(
+        s.last_error.is_none(),
+        "completed recovery is a clean cycle: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://migrated.example.test"),
+        "the migrated URL survives the completing tick"
+    );
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor moves only once the snapshot actually imports"
+    );
+}
