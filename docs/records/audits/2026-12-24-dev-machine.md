@@ -6,24 +6,32 @@ WORST shell (non-login, no profile sourced) rather than from an interactive term
 Method: raw measurement only — every row below was executed on this host; nothing is inferred
 from docs. Code-state findings (F3, F4) are reported, not repaired: they belong to the owning
 lanes. Host: macOS 26.5, Apple M4 Pro (12 cores), 24 GB RAM, 321 GiB free internal, 1.8 TiB
-external SSD (APFS). Measured at HEAD d7035f7f5; HEAD moved to ca119c0ad during the pass. -->
+external SSD (APFS). Original audit measured at HEAD d7035f7f5; HEAD moved to ca119c0ad during
+that pass. Follow-up configuration checks ran in the shared tree at HEADs 67b8ed1f1a5a and
+712168903215; the latter still omits the KDS test source. -->
 
 ## Verdict
 
-The machine is capable: every CI lane that was executed passes locally, including the full
-E2E suite (612 tests), the Tauri desktop bundle, and an Android APK. Cold builds are fast
-(2m17s cold workspace check) and the external SSD is not a bottleneck.
+The machine demonstrated that it can run the original audited gates, including the full
+E2E suite (612 tests), the Tauri desktop bundle, and an Android APK. Cold builds were fast
+(2m17s cold workspace check) and the external SSD was not a bottleneck. This follow-up
+revalidated the current shared working tree: `cargo check --workspace --all-targets
+--all-features` and `cargo clippy --workspace --all-targets -- -D warnings` pass with the
+current uncommitted files; these results are not clean-HEAD proof. Node 26 is now selected by
+`.nvmrc` and all seven live workflow selectors; Android preflight now discovers the installed
+JDK/SDK/pinned NDK from a clean non-login shell. Rust changes belong to a concurrent lane and
+were not edited here. Hooks remain disabled because the current HEAD lacks the KDS test file.
 
-Four gaps stood between "capable" and "a developer can just run the gates":
+The original machine gaps and remaining validation are tracked below:
 
 | # | Gap | Severity | Status |
 |---|---|---|---|
 | F1 | Rust toolchain invisible to non-login shells (hooks, agent shells, editors) | **Blocker** | **Fixed** — shims symlinked into `/opt/homebrew/bin` |
 | F2 | Pre-commit step 9 failed from any shell without a hand-exported PATH | Blocker | Fixed by F1, re-verified |
-| F3 | HEAD does not compile: `kds_lines_tests.rs` was never committed | **High (code)** | Reported — owner lane |
-| F4 | `cargo clippy --workspace --all-targets -- -D warnings` red at HEAD (23 lints) | High (code) | Reported — owner lane |
-| F5 | Android env (`JAVA_HOME`/`ANDROID_HOME`/`NDK`) exists only in login shells | Medium | Reported — recommendation below |
-| F6 | `core.hooksPath` unset in this clone; `.git/hooks/pre-commit` absent | Medium | Not enabled (see §Remediation) |
+| F3 | Current HEAD omits `kds_lines_tests.rs`, so a clean checkout cannot compile | **High (code)** | Still open at HEAD `712168903215`; owned by the concurrent Rust lane |
+| F4 | Clippy was red at the historical audit HEAD (23 lints) | High (code) | Current shared worktree Clippy passes; clean-HEAD status remains unverified while F3 is open |
+| F5 | Android env discovery in non-login macOS shells | Medium | Fixed in `scripts/android/android-preflight.sh`; clean-env test passes |
+| F6 | `core.hooksPath` unset in this clone | Medium | Intentionally disabled: the exact blocker is still missing from HEAD, and enabling hooks could reject other agents' commits |
 
 ## Environment baseline
 
@@ -33,7 +41,7 @@ Four gaps stood between "capable" and "a developer can just run the gates":
 | rustup / toolchain | 1.29.4 · active 1.98.1-aarch64-apple-darwin | ✅ `rust-toolchain.toml` = 1.98.1 |
 | Rust targets | aarch64-apple-darwin, x86_64-apple-darwin, aarch64-linux-android, x86_64-pc-windows-msvc | ✅ |
 | Rust components | clippy, rustfmt, llvm-tools, rust-docs | ✅ |
-| Node | v26.15.1 (Homebrew `/opt/homebrew/bin/node`) | ❌ `.nvmrc` = 24, CI = 24 — deliberate (user decision) |
+| Node | v26.15.1 (Homebrew `/opt/homebrew/bin/node`) | ✅ `.nvmrc` and all seven live CI selectors = 26 |
 | npm / pnpm | 11.21.3 / 12.30.1 | ✅ engines |
 | Python | 3.9.6 (`python3`) · 3.12.16 (`python3.12`) | ✅ gates need 3.12 |
 | JDK | 21.0.13.1 (`/opt/homebrew/opt/openjdk@21`) | ✅ |
@@ -53,7 +61,7 @@ clean-env bash **only `/usr/bin/java` (the stub that errors)**.
 |---|---|---|---|
 | `rust-fmt` | `cargo fmt --all -- --check` | PASS | 6.6 s |
 | `cargo-check` | `cargo check --workspace --all-targets --all-features` (clean HEAD) | PASS | 16.7 s warm · **2 m 17 s cold** (no sccache) |
-| `cargo-clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | **FAIL — 23 lints** (F4) | 18.4 s |
+| `cargo-clippy` | `cargo clippy --workspace --all-targets -- -D warnings` (follow-up, current shared tree) | PASS — clean-HEAD result unverified while F3 is open | 1.01 s warm |
 | `rust-doc` | `cargo doc --workspace --no-deps` | PASS | 38.1 s |
 | `cargo-nextest` | `cargo nextest run --workspace --all-features --partition hash:1/3` | PASS 4172/4172 | 4 m 17 s (74 s tests) |
 | doctests | `cargo test --doc --workspace` | PASS 14/14 | 1 m 14 s |
@@ -93,6 +101,8 @@ says so). Tauri's success banner prints a stale path (`app-universal-release.apk
 file is the renamed `…-unsigned.apk`.
 
 ## Findings in detail
+
+**Follow-up on 2026-12-24:** Node 26 was selected in `.nvmrc` and all seven active workflow selectors; the compatibility floors were left unchanged. Active Node 24 claims in the plan were marked historical/superseded, while full-matrix validation remains open. Android preflight now discovers JDK 21, a valid local SDK and the exact pinned NDK from a clean macOS shell; it supports `-- <command>` for builds under those values. Verified clean discovery, explicit SDK-root handoff, invalid explicit path and invalid project `sdk.dir` rejection, conflicting roots, malformed args, and child exit propagation. Hooks were not enabled because HEAD `ee4cadf78708` still omits `kds_lines_tests.rs`, preventing clean-checkout proof. Rust files are shared-lane work and were not changed.
 
 ### F1 — Toolchain invisible to non-login shells (fixed)
 
@@ -140,16 +150,17 @@ across the lib and lib-test targets: 12 × `variables can be used directly in th
 `sales_tax_tests.rs` (5), `workspaces_lifecycle_tests.rs` (14). The machine runs the gate in
 18 s; the red is source state.
 
-### F5 — Android env only in login shells (recommendation)
+### F5 — Android env only in login shells (fixed)
 
-`bash scripts/android/android-preflight.sh` prints **`Preflight OK` (rc=0)** from a login shell
-and **4 FAILs (rc=1)** from an agent shell: `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_NDK_HOME`
-unset and `cargo-ndk` not on PATH (it is at `~/.cargo/bin/cargo-ndk`). The values live only in
-`~/.zshrc`/`~/.zprofile`: `JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home`,
-`ANDROID_HOME=/Volumes/External/sdk`, `ANDROID_NDK_HOME=/Volumes/External/sdk/ndk/30.0.14904198`.
-The script's failure hints are Windows-shaped (`setx JAVA_HOME 'C:\…'`) on a macOS host.
-Recommendation: have `android-preflight.sh` fall back to those three paths when the vars are
-unset (guarded, existence-checked), and print macOS-shaped hints.
+The prior test showed the clean non-login shell lacked `JAVA_HOME`, `ANDROID_HOME`,
+`ANDROID_NDK_HOME`, and `cargo-ndk` on PATH. `scripts/android/android-preflight.sh` now discovers
+JDK 21, a valid SDK with platform 36 and NDK 30.0.14904198, and the corresponding NDK when vars
+are unset; it never overrides explicit values. It adds known tool directories to its own PATH,
+prints macOS-shaped remediation, and can run `-- <command>` under the discovered values because
+a child process cannot export variables into its parent shell. Verified with `env -i` clean PATH,
+explicit SDK-root handoff, explicit-invalid and conflicting-root rejection, malformed-argument early
+exit, and child exit propagation. A configured but invalid project `sdk.dir` is rejected rather
+than silently replaced by a different SDK.
 
 ### F6 — Hooks not enabled in this clone
 
@@ -159,12 +170,14 @@ the documented opt-in; it was left off because multiple agents commit from this 
 gate set is red for code reasons (F3/F4) — enabling it now would block every commit. Enable
 after F3/F4 close.
 
-### F7 — Node 26 vs the pinned 24
+### F7 — Node runtime baseline (resolved)
 
-Every UI/E2E/website gate passed on Node 26.15.1 (13 740 unit tests, 612 E2E, astro build), so
-26 is viable; the risk is divergence from CI, not an observed failure. `.nvmrc` and all five
-`node-version: '24'` pins (`dev-ci.yml:236,856,980,2301`, `android.yml:173`) still say 24.
-`fnm` has both v24.23.0 and v26.14.0, so `fnm use 24` is a one-liner if parity is preferred.
+At the original audit, local Node 26.15.1 passed the UI/E2E/website gates while `.nvmrc` and
+five then-counted CI selectors still used Node 24. Follow-up selected Node 26 consistently:
+`.nvmrc=26`, all seven live selectors in `dev-ci.yml`, `android.yml`, `website.yml`, and
+`release.yml` now say 26. The package engine floors remain `>=22`/`>=22.6` intentionally;
+this changes the standard CI/dev runtime, not the declared compatibility floor. A fresh
+Node-26 `npm ci` and GitHub-hosted workflow run remain unmeasured.
 
 ### F8 — Storage and cache placement (verified, no action)
 
@@ -186,14 +199,16 @@ lzma, libwebp). `psql` is worth adding only if DB work happens outside Docker.
 
 1. Symlinked the rustup shims and `cargo-nextest` into `/opt/homebrew/bin` (F1) — the single
    change that makes gates runnable from hooks and agent shells.
-2. Nothing else was modified: F3 and F4 are code-state and belong to the owning lanes; F5, F6
-   and F7 are recommendations with explicit trade-offs (F6 would block concurrent commits today).
+2. Follow-up changes are recorded below. Rust ownership was explicitly left with the existing
+   lane; no Rust files were changed by this audit. Hooks remain disabled because F3 is still
+   absent from current HEAD, so a clean-checkout build is not yet proven.
 
 ## Reproduce
 
 ```bash
 # from a NON-login shell, the way a hook or agent sees the world
-bash scripts/android/android-preflight.sh          # expect OK only after F5
+bash scripts/android/android-preflight.sh          # autodiscovers macOS JDK/SDK/NDK in a clean shell
+bash scripts/android/android-preflight.sh -- bash -c 'cd apps/mobile-tauri && cargo tauri android build --apk --target aarch64'
 cargo check --workspace --all-targets --all-features   # needs ui/dist*, see ci-pipeline.md
 cd ui && npm run lint && npm run typecheck && npm run test
 python3.12 scripts/verify/verify-ci-docs-drift.py
