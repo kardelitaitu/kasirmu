@@ -2232,10 +2232,52 @@ describe('Account security/billing audit (H3)', () => {
     const { default: AccountDevices } = await import('../account/AccountDevices');
     const { ACCOUNT_LABELS } = await import('../AccountView');
     act(() => {
-      root.render(<AccountDevices locale="en" labels={labelMap('en', ACCOUNT_LABELS)} devices={null} revokingId={null} revokeError={null} revokedMachine={null} onRevoke={() => {}} />);
+      root.render(<AccountDevices locale="en" labels={labelMap('en', ACCOUNT_LABELS)} devices={null} devicesState="loading" onRetryDevices={() => {}} revokingId={null} revokeError={null} revokedMachine={null} onRevoke={() => {}} />);
     });
     try {
       assertNoText(container, 'Terminal Slots');
+      assertText(container, 'Loading terminals');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('devices fetch failure shows localized error and retry recovers the list', async () => {
+    sessionStorage.setItem('oz_session', 'tok-devices-retry');
+    let deviceGets = 0;
+    mockFetch((url) => {
+      if (url.includes('/devices')) {
+        deviceGets++;
+        return deviceGets === 1
+          ? badRequest(500)
+          : okJson({ devices: [{ id: 'mac-1', machine_id: 'MACHINE-RETRY', created: '2026-08-01T00:00:00Z', revoked_at: null }] });
+      }
+      if (url.includes('/identities')) return okJson({ identities: [] });
+      return okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null });
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      assertText(container, 'Could not load your terminals.');
+      assertNoText(container, 'Terminal Slots');
+      const retry = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Try again');
+      expect(retry?.className).toContain('min-h-11');
+      clickButton(container, 'Try again');
+      await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+      expect(deviceGets).toBe(2);
+      assertText(container, 'MACHINE-RETRY');
+      assertNoText(container, 'Could not load your terminals.');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('devices fetch failure is localized in Indonesian', async () => {
+    sessionStorage.setItem('oz_session', 'tok-devices-retry-id');
+    mockFetch((url) => {
+      if (url.includes('/devices')) return badRequest(503);
+      if (url.includes('/identities')) return okJson({ identities: [] });
+      return okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null });
+    });
+    const { container, root } = await renderAccount('id');
+    try {
+      assertText(container, 'Tidak dapat memuat terminal Anda.');
+      expect(Array.from(container.querySelectorAll('button')).some((b) => b.textContent?.trim() === 'Coba lagi')).toBe(true);
     } finally { act(() => root.unmount()); container.remove(); }
   });
 

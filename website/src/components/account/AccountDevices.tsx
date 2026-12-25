@@ -12,11 +12,18 @@ export interface Device {
   status?: string;
 }
 
+/** Fetch lifecycle for the device list: loading and failure are distinct
+ * states, not the empty list — a failed fetch must say so and offer retry
+ * instead of silently showing the hint (or worse, the empty state). */
+export type DevicesState = 'loading' | 'error' | 'retrying' | 'ready';
+
 interface Props {
   locale: string;
   /** Strings this section reads; AccountView passes its own map. */
   labels: Labels;
   devices: Device[] | null;
+  devicesState: DevicesState;
+  onRetryDevices: () => void;
   /** License tier used for the "unlimited" entitlement hint when no live count exists. */
   licenseTierKey?: string;
   revokingId: string | null;
@@ -32,7 +39,7 @@ interface Props {
  * Presentational: revoke is a callback so the API + session lifecycle stays
  * in the parent.
  */
-export default function AccountDevices({ locale, labels, devices, licenseTierKey, revokingId, revokeError, revokedMachine, onRevoke }: Props) {
+export default function AccountDevices({ locale, labels, devices, devicesState, onRetryDevices, licenseTierKey, revokingId, revokeError, revokedMachine, onRevoke }: Props) {
   // Focus recovery. The button the user pressed removes itself — its row now
   // renders "Revoked" — and removing the focused element drops focus on <body>,
   // dumping a keyboard user at the top of the document. MEASURED 2026-09-23 in
@@ -109,7 +116,24 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
         </a>
       </div>
       <p className="mt-1 text-sm text-muted">{t(labels, 'account.devicesHint')}</p>
-      {devices === null ? null : devices.length > 0 ? (
+      {devices === null ? (
+        devicesState === 'loading' ? (
+          <p className="mt-4 text-sm text-muted" role="status">{t(labels, 'account.devicesLoading')}</p>
+        ) : (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger/5 p-3">
+            <p className="text-sm text-danger" role="alert">{t(labels, 'account.devicesLoadError')}</p>
+            <button
+              type="button"
+              onClick={() => { if (devicesState !== 'retrying') onRetryDevices(); }}
+              aria-disabled={devicesState === 'retrying'}
+              aria-busy={devicesState === 'retrying'}
+              className={`inline-flex min-h-11 items-center rounded-md border border-ink/15 bg-surface px-3 py-1 text-xs font-semibold text-ink transition hover:bg-ink/5 ${devicesState === 'retrying' ? 'opacity-50' : ''}`}
+            >
+              {t(labels, 'account.devicesRetry')}
+            </button>
+          </div>
+        )
+      ) : devices.length > 0 ? (
         <div className="mt-4 space-y-2">
           {devices.slice(0, 5).map((d) => (
             <div key={d.machine_id} className="rounded-lg border border-ink/10 bg-surface p-3 flex items-center justify-between">

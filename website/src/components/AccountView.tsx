@@ -9,7 +9,7 @@ import { clearSession, getSessionToken } from '../lib/session';
 import { authFetch, localizedNetworkError, localizedServerError, AUTH_FLOW_LABELS } from '../lib/auth-flow';
 import AccountProfile from './account/AccountProfile';
 import { fetchDevices, fetchIdentities, fetchMe, signOut, type MeResponse } from './account/accountApi';
-import type { Device } from './account/AccountDevices';
+import type { Device, DevicesState } from './account/AccountDevices';
 import type { PasswordMsg } from './account/AccountPassword';
 import type { SignInMethod } from './account/AccountSignInMethods';
 import { PASSWORD_FIELD_LABELS, PASSWORD_STRENGTH_LABELS } from '../lib/password-labels';
@@ -121,6 +121,9 @@ export const ACCOUNT_LABELS = [
   'account.deviceRevoked',
   'account.devices',
   'account.devicesHint',
+  'account.devicesLoading',
+  'account.devicesLoadError',
+  'account.devicesRetry',
   'account.downloadApp',
   'account.emailVerified',
   'account.error',
@@ -311,6 +314,11 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   const [state, setState] = useState<'loading' | 'anon' | 'error' | 'ready'>('loading');
   const [me, setMe] = useState<MeResponse | null>(null);
   const [devices, setDevices] = useState<Device[] | null>(null);
+  // Fetch lifecycle distinct from the list itself: null+loading is the
+  // in-flight first load, null+error/retrying is a failed load with a
+  // retry affordance. Collapsing both into null showed hint-only silence.
+  const [devicesState, setDevicesState] = useState<DevicesState>('loading');
+  const devicesInFlight = useRef(false);
   const [subscribing, setSubscribing] = useState<string | null>(null);
   const [subscribeError, setSubscribeError] = useState(false);
   // Post-checkout refresh: 'checking' polls /me after a completed purchase;
@@ -369,6 +377,27 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   // survive here for the section to name it (and localise "google" → "Google").
   const [unlinkedMethod, setUnlinkedMethod] = useState<{ id: string; provider: string } | null>(null);
 
+  /** Load (or retry) the device list; single-flight, failure is a state. */
+  const loadDevices = async (retry = false) => {
+    if (!API || devicesInFlight.current) return;
+    devicesInFlight.current = true;
+    setDevicesState(retry ? 'retrying' : 'loading');
+    try {
+      const list = await fetchDevices(API);
+      if (!mountedRef.current) return;
+      if (list) {
+        setDevices(list);
+        setDevicesState('ready');
+      } else {
+        setDevicesState('error');
+      }
+    } catch {
+      if (mountedRef.current) setDevicesState('error');
+    } finally {
+      devicesInFlight.current = false;
+    }
+  };
+
   useEffect(() => {
     // The URL comes from the render scope (`API`, a dependency below) rather
     // than a close over one captured at mount, so both paths land here: the
@@ -401,14 +430,11 @@ export default function AccountView({ locale, labels, pricing }: Props) {
       .catch(() => {
         if (mountedRef.current) setState('error');
       });
-    // Best-effort device list — a failure here must not fail the dashboard.
-    void fetchDevices(api)
-      .then((list) => {
-        if (mountedRef.current) setDevices(list);
-      })
-      .catch(() => {
-        if (mountedRef.current) setDevices(null);
-      });
+    // Best-effort device list — a failure here must not fail the dashboard,
+    // but it is no longer silent: loadDevices records error state and the
+    // section offers retry. (loadDevices closes over this render's API,
+    // which is the effect's dependency, so it is deliberately not a dep.)
+    void loadDevices();
     // Same contract for the linked sign-in methods.
     void fetchIdentities(api)
       .then((list) => {
@@ -860,6 +886,8 @@ export default function AccountView({ locale, labels, pricing }: Props) {
           locale={locale}
           labels={labels}
           devices={devices}
+          devicesState={devicesState}
+          onRetryDevices={() => void loadDevices(true)}
           licenseTierKey={effectiveTier}
           revokingId={revokingId}
           revokeError={revokeError}
