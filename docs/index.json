@@ -15108,7 +15108,7 @@
     "EOD-MOBILE-MIXED-CURRENCY-SUM-01 — VERIFIED",
     "CLI-IMPORT-SALES-BEFORE-CUSTOMERS-01 — import ran the sales arm before the customers arm, so a sale linked to its own package customer died on the FK (FIXED 2026-12-23 00e960854)",
     "CLI-EXPORT-CSV-UNKNOWN-KIND-01 — unknown export-csv kind printed its refusal twice (FIXED 2026-12-23 180ffb28b)",
-    "ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01 — OPEN (policy + schema)",
+    "ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01 — CLOSED (closed by co-change 2026-12-24; see the dated entry below)",
     "CLI-EXPORT-SALES-LINES-01 — the .kasirpkg sales arm exported headers with empty lines (FIXED 2026-12-23 fcb089ae5)",
     "CLI-IMPORT-SALE-TAX-RATE-FK-01 — a sale line naming a tax rate the target store lacks aborted the whole import (FIXED 2026-12-23 d0977f277)",
     "SHELL-PARITY-DUPLICATED-COMMANDS — FIXED (all four ported)",

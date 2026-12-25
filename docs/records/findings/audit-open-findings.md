@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here.
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 17 open + 5 partial H2, 10 open + 1 partial H3; 99 H2 / 78 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=17 h2-partial=5 h2-closed=431 h2-other=29 h2-unmarked=99 h3-open=10 h3-partial=1 h3-closed=33 h3-other=2 h3-unmarked=78 -->
 
 ---
 
@@ -10724,7 +10724,7 @@ sales-by-hour`, printed once by the shell.
 **Proof.** `run_export_csv_unknown_kind_names_the_valid_kinds_once` (`commands_tests.rs`); binary probe prints one line.
 `cargo test -p kasirmu-cli --lib` -> 207 passed; clippy clean.
 
-## ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01 — OPEN (policy + schema)
+## ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01 — CLOSED (closed by co-change 2026-12-24; see the dated entry below)
 
 **Decision memo:** See ADR-77 (PROPOSED) for the shared ruling with `SHIFT-DRAWER-CURRENCY-MIX-01`.
 
