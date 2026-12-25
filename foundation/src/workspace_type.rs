@@ -5,13 +5,13 @@
 //! A terminal's identity is described by two **independent** axes, and reading
 //! one as the other is a category error:
 //!
-//! * **`profile_type`** ([`crate::terminal_profile::TerminalProfile`]) is the
+//! * **`profile_type`** (`terminal_profile::TerminalProfile` in `kasirmu-core`) is the
 //!   *lockdown* axis — `unrestricted`, `counter_pos`, `kds_kiosk`,
 //!   `customer_display`. It answers "how much UI may this device show, and is
 //!   navigation restricted?". Its only consumer is `isKdsKiosk`, which forces
 //!   the KDS route. Both POS terminals are `counter_pos`, and that is correct:
 //!   neither is locked down.
-//! * **`type_key`** ([`crate::session::SessionContext`]) is the *vertical*
+//! * **`type_key`** (`session::SessionContext` in `kasirmu-core`) is the *vertical*
 //!   axis — the keys in this module. It answers "which business surface is this
 //!   session licensed for?".
 //!

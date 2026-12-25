@@ -1,7 +1,7 @@
 //! Semantic validation for the topology graph.
 /*
-last audited 25-07-26 by RSA-Agent (kasirmu-core slice C2: topology deep read)
-crate: kasirmu-core | status: SAFE | lint: CLEAN
+last audited 25-07-26 by RSA-Agent (kasirmu-core slice C2: topology deep read; moved to foundation 2026-12-25)
+crate: foundation | status: SAFE | lint: CLEAN
 findings: exemplary pure validation engine — vendored contract with fail-closed init (documented INVARIANT), every frontend-parity gate carries a rationale comment (direction deliberately ungated, zero-vs-multiple branch codes split), O(N+W) single indexing pass, closed semantic pairing matrix mirrored at the IPC boundary, purpose/type matrix, Kahn cycle detection, structured TopologyValidation error codes; zero findings
 next: none | perf: single index pass per validation
 */
@@ -9,7 +9,7 @@ next: none | perf: single index pass per validation
 //! The topology graph (nodes + wires as serde_json values) is validated
 //! against the shared semantic contract (`topologySemantics.json`) and the
 //! ADR #34 typed-connection gates. The contract is VENDORED here in
-//! `crates/kasirmu-core/src/topologySemantics.json` (embedded via `include_str!`)
+//! `foundation/src/topologySemantics.json` (embedded via `include_str!`)
 //! so server builds never depend on the UI tree; the UI copy in
 //! `ui/src/features/locations/` is kept byte-identical by a parity test and
 //! `scripts/verify/verify-topology-parity.py`. This module is the domain-level core
@@ -17,19 +17,18 @@ next: none | perf: single index pass per validation
 //! (desktop Apply, tablet preview, tooling) can run the same gates.
 //!
 //! The desktop command layer (`apps/desktop-tauri/src/commands/topology/semantics.rs`)
-//! delegates here and maps [`CoreError::TopologyValidation`] onto its own
-//! `AppError::TopologyValidation` wire shape.
+//! delegates here and maps [`TopologyValidationError`] onto its own
+//! `AppError::TopologyValidation` wire shape; `kasirmu-core` converts the same
+//! error into its `CoreError::TopologyValidation` variant, field for field.
 
 use crate::workspace_type::{KDS, RESTAURANT_POS, STORE_POS, WAREHOUSE};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use crate::error::CoreError;
-
 /// Shared semantic pairing contract consumed by the validation engine.
 ///
-/// Vendored into kasirmu-core (see the module doc) so compiling the server never
+/// Vendored into foundation (see the module doc) so compiling the server never
 /// touches the UI tree; `topology.rs` sits next to the file it embeds. The
 /// UI copy stays canonical for the TypeScript side, and
 /// `tests::vendored_contract_matches_ui_canonical` plus
@@ -396,15 +395,40 @@ fn semantic_wire_matches_contract(wire: &Value, from_node: &Value, to_node: &Val
     )
 }
 
-/// Build a structured [`CoreError::TopologyValidation`] failure.
+/// Structured validation failure raised by the topology compiler
+/// (ADR #34 semantic gates). Carries the stable machine-readable code
+/// and the offending element ids so callers can surface targeted
+/// guidance instead of a single message string.
+///
+/// Field-for-field identical to `kasirmu-core`'s
+/// `CoreError::TopologyValidation` variant — same fields, same
+/// `Display` — which `kasirmu-core` converts this into, so the wire
+/// shape above this tier is unchanged by the move to `foundation`
+/// (2026-12-25, core-ceiling policy E).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("topology validation error: {message}")]
+pub struct TopologyValidationError {
+    /// Stable machine-readable validation code.
+    pub code: String,
+    /// Node associated with the failure, when applicable.
+    pub node_id: Option<String>,
+    /// Wire associated with the failure, when applicable.
+    pub wire_id: Option<String>,
+    /// Port associated with the failure, when applicable.
+    pub port_id: Option<String>,
+    /// Human-readable fallback message.
+    pub message: String,
+}
+
+/// Build a structured [`TopologyValidationError`] failure.
 fn topology_validation(
     code: &str,
     node_id: Option<&str>,
     wire_id: Option<&str>,
     port_id: Option<&str>,
     message: impl Into<String>,
-) -> CoreError {
-    CoreError::TopologyValidation {
+) -> TopologyValidationError {
+    TopologyValidationError {
         code: code.into(),
         node_id: node_id.map(str::to_owned),
         wire_id: wire_id.map(str::to_owned),
@@ -421,7 +445,10 @@ fn topology_validation(
 /// one `location-out` to `location-in` edge, and every KDS must have exactly
 /// one Restaurant POS operation feed. Geometry and display names are never
 /// used to infer ownership here.
-pub fn validate_semantic_json(nodes: &[Value], wires: &[Value]) -> Result<(), CoreError> {
+pub fn validate_semantic_json(
+    nodes: &[Value],
+    wires: &[Value],
+) -> Result<(), TopologyValidationError> {
     // Index the graph once so the per-wire and per-node gates below are
     // O(N + W) instead of O(N × W). The id sets and the incoming-wire index
     // preserve wire order and first-match semantics, so no gate changes its

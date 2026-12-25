@@ -1,4 +1,4 @@
-//! Unit tests for the kasirmu-core semantic topology validation engine:
+//! Unit tests for the foundation semantic topology validation engine:
 //! the vendored contract parity check, semantic ownership gates,
 //! typed-connection gates, and cycle detection.
 //!
@@ -8,7 +8,7 @@
 use super::*;
 use serde_json::json;
 
-/// The semantic contract is vendored into kasirmu-core so server builds never
+/// The semantic contract is vendored into foundation so server builds never
 /// depend on the UI tree (the `include_str!` above resolves to the local
 /// copy). The UI file remains the TypeScript side's source, and this test is
 /// the in-suite twin of `scripts/verify/verify-topology-parity.py`: it requires the UI
@@ -25,11 +25,11 @@ use serde_json::json;
 #[test]
 fn vendored_contract_matches_ui_canonical() {
     let ui_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ui/src/features/locations/topologySemantics.json");
+        .join("../ui/src/features/locations/topologySemantics.json");
     assert!(
         ui_path.exists(),
         "topology parity: no UI canonical contract at {} — this test compares the \
-         vendored crates/kasirmu-core/src/topologySemantics.json against that file, so a \
+         vendored foundation/src/topologySemantics.json against that file, so a \
          missing path means it has checked nothing. Either the UI file was deleted or \
          this path went stale again (stores/ -> locations/ has already happened once); \
          scripts/verify/verify-topology-parity.py names the same pair.",
@@ -40,7 +40,7 @@ fn vendored_contract_matches_ui_canonical() {
     assert_eq!(
         SHARED_TOPOLOGY_SEMANTICS_JSON.as_bytes(),
         ui_bytes.as_slice(),
-        "vendored crates/kasirmu-core/src/topologySemantics.json drifted from \
+        "vendored foundation/src/topologySemantics.json drifted from \
          ui/src/features/locations/topologySemantics.json — copy the file \
          across (scripts/verify/verify-topology-parity.py enforces this too)"
     );
@@ -72,11 +72,8 @@ fn semantic_location_wire(id: &str, to_node_id: &str) -> Value {
     })
 }
 
-fn validation_code(err: &CoreError) -> &str {
-    match err {
-        CoreError::TopologyValidation { code, .. } => code,
-        other => panic!("expected TopologyValidation, got {other:?}"),
-    }
+fn validation_code(err: &TopologyValidationError) -> &str {
+    &err.code
 }
 
 #[test]
@@ -714,7 +711,7 @@ fn contract_gate_still_admits_both_declared_operation_feeds() {
 // pressing Apply.
 //
 // Regenerate with:
-//   TOPOLOGY_MATRIX_UPDATE=1 cargo test -p kasirmu-core --lib topology_matrix
+//   TOPOLOGY_MATRIX_UPDATE=1 cargo test -p foundation --lib topology_matrix
 //
 // The golden is Rust-generated on purpose: the backend is the persistence
 // authority, so it defines what a wire that survives means. The TypeScript side
@@ -799,7 +796,7 @@ fn topology_matrix_golden_matches_the_rust_evaluator() {
     assert!(
         path.exists(),
         "topology matrix golden missing at {} — regenerate with \
-         TOPOLOGY_MATRIX_UPDATE=1 cargo test -p kasirmu-core --lib topology_matrix",
+         TOPOLOGY_MATRIX_UPDATE=1 cargo test -p foundation --lib topology_matrix",
         path.display()
     );
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
@@ -807,7 +804,7 @@ fn topology_matrix_golden_matches_the_rust_evaluator() {
     assert_eq!(
         golden, expected,
         "the Rust topology evaluator no longer matches \
-         crates/kasirmu-core/src/topologySemantics.matrix.json — either restore the \
+         foundation/src/topologySemantics.matrix.json — either restore the \
          evaluator, or regenerate the golden deliberately and review the matrix \
          diff (ADR #45 §2)"
     );

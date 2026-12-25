@@ -204,6 +204,18 @@ impl From<platform_core::CurrencyError> for CoreError {
     }
 }
 
+impl From<foundation::TopologyValidationError> for CoreError {
+    fn from(e: foundation::TopologyValidationError) -> Self {
+        Self::TopologyValidation {
+            code: e.code,
+            node_id: e.node_id,
+            wire_id: e.wire_id,
+            port_id: e.port_id,
+            message: e.message,
+        }
+    }
+}
+
 impl From<kasirmu_crypto::CryptoError> for CoreError {
     fn from(e: kasirmu_crypto::CryptoError) -> Self {
         Self::Internal(e.to_string())

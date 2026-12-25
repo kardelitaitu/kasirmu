@@ -64,6 +64,8 @@ live work.
 //! - [`enums`] — shared enums ([`SaleStatus`], [`PaymentMethod`])
 //! - [`contracts`] — [`Module`], [`Service`], [`EventHandler`] traits
 //! - [`errors`] — shared error types
+//! - [`topology`] — semantic validation for the topology graph
+//! - [`workspace_type`] — workspace vertical keys
 
 #![deny(unsafe_code)]
 
@@ -85,7 +87,9 @@ pub mod sales;
 pub mod sku;
 pub mod tax;
 pub mod terminal;
+pub mod topology;
 pub mod validation;
+pub mod workspace_type;
 
 pub use barcode::Barcode;
 pub use cart::{Cart, CartError, CartId, CartLine, normalize_course};
@@ -113,6 +117,7 @@ pub use sales::{Refund, RefundLine, Sale, SaleLine, default_version};
 pub use sku::{LineId, Sku};
 pub use tax::{RoundingMode, TaxRate};
 pub use terminal::{Terminal, TerminalId};
+pub use topology::TopologyValidationError;
 pub use validation::{
     validate_alphanumeric, validate_ascii_alphanumeric, validate_email, validate_max_length,
     validate_min_length, validate_money_range, validate_non_empty_bounded, validate_not_empty,

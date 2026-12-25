@@ -253,13 +253,19 @@ pub mod terminal_override;
 pub mod terminal_profile;
 pub mod timezone;
 /// Semantic validation for the topology graph (ADR #34 contract gates).
-pub mod topology;
+///
+/// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);
+/// re-exported so `kasirmu_core::topology::…` call sites are unchanged.
+pub use foundation::topology;
 /// Staff user accounts and role-based access control.
 pub mod user;
 /// Per-user display preferences (card size, font size, etc.).
 pub mod user_preferences;
 /// Workspace type keys — the vertical a workspace instance is licensed for.
-pub mod workspace_type;
+///
+/// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);
+/// re-exported so `kasirmu_core::workspace_type::…` call sites are unchanged.
+pub use foundation::workspace_type;
 
 /// Generate a new time-ordered UUIDv7 primary key.
 ///

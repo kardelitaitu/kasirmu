@@ -20,43 +20,42 @@ use rusqlite::Connection;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use kasirmu_core::error::CoreError;
+use foundation::topology::TopologyValidationError;
 
 use crate::error::BridgeError;
 use crate::workspaces::CreateInstanceRequest;
 
 use super::model::*;
 
-// The pure semantic-validation core lives in kasirmu_core::topology (shared
-// domain contract); this module re-exports the value-level helpers the
-// desktop layers consume and adapts validate_semantic_json's CoreError
-// onto the AppError::TopologyValidation wire shape, which the shim mapper
-// rebuilds field-for-field from BridgeError::TopologyValidation.
+// The pure semantic-validation core lives in foundation::topology (shared
+// domain contract; re-exported as kasirmu_core::topology); this module
+// re-exports the value-level helpers the desktop layers consume and adapts
+// validate_semantic_json's TopologyValidationError onto the
+// AppError::TopologyValidation wire shape, which the shim mapper rebuilds
+// field-for-field from BridgeError::TopologyValidation.
 pub(crate) use kasirmu_core::topology::semantic_branch_profile_id;
 
-/// Validate the semantic ownership contract, mapping core failures onto the
+/// Validate the semantic ownership contract, mapping foundation failures onto the
 /// desktop AppError surface (same variant and fields as before the move).
 pub fn validate_semantic_json(nodes: &[Value], wires: &[Value]) -> Result<(), BridgeError> {
     kasirmu_core::topology::validate_semantic_json(nodes, wires).map_err(map_topology_error)
 }
 
-/// Map a core topology validation failure onto the desktop wire shape.
-fn map_topology_error(err: CoreError) -> BridgeError {
-    match err {
-        CoreError::TopologyValidation {
-            code,
-            node_id,
-            wire_id,
-            port_id,
-            message,
-        } => BridgeError::TopologyValidation {
-            code,
-            node_id,
-            wire_id,
-            port_id,
-            message,
-        },
-        other => BridgeError::Internal(format!("topology validation failed: {other}")),
+/// Map a foundation topology validation failure onto the desktop wire shape.
+fn map_topology_error(err: TopologyValidationError) -> BridgeError {
+    let TopologyValidationError {
+        code,
+        node_id,
+        wire_id,
+        port_id,
+        message,
+    } = err;
+    BridgeError::TopologyValidation {
+        code,
+        node_id,
+        wire_id,
+        port_id,
+        message,
     }
 }
 
