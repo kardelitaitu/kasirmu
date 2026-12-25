@@ -142,6 +142,11 @@ pub fn run() {
 
     if let Err(e) = result {
         tracing::error!(error = %e, "kasir.mu exited with error");
+        // Flush buffered file-log lines before exit(1) skips destructors.
+        kasirmu_logging::shutdown_file_logging();
         std::process::exit(1);
     }
+    // Orderly exit: drain the lossy file writer so the shutdown lines
+    // above reach disk; dropped-line total reports itself on stderr.
+    kasirmu_logging::shutdown_file_logging();
 }
