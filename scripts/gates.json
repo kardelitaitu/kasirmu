@@ -2327,7 +2327,7 @@
           "Sync serde-default budget self-test"
         ]
       },
-      "_note": "Wired 2026-12-25 (coordinated gate-add, Adikara approved). Verifier landed unwired in d025c90ba; this row replaces that ad-hoc/unwired status -- gate-budget: see shell-size-ratchet note, no unrelated gate retired. Per-file ceilings on #[serde(default)] in non-test platform/sync/src (baseline total 34: queue/appliers.rs 9, transport.rs 25), the silent-success bug class fixed arm-by-arm 2026-12-25: a producer-always-sent field that defaults receipts plausible wrong data. Increase or new file fails, decrease passes with re-baseline note, --update explicit. Required: ~0.1s, and advisory would let the count regrow unnoticed between audits."
+      "_note": "Wired 2026-12-25 (coordinated gate-add, Adikara approved). Verifier landed unwired in d025c90ba; this row replaces that ad-hoc/unwired status -- gate-budget: see shell-size-ratchet note, no unrelated gate retired. Per-file ceilings on #[serde(default)] in non-test platform/sync/src (baseline total 34: queue/appliers_payloads.rs 9, transport.rs 25), the silent-success bug class fixed arm-by-arm 2026-12-25: a producer-always-sent field that defaults receipts plausible wrong data. Increase or new file fails, decrease passes with re-baseline note, --update explicit. Required: ~0.1s, and advisory would let the count regrow unnoticed between audits."
     },
     {
       "id": "merged-lines",

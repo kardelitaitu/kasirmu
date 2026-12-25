@@ -2,7 +2,7 @@
   "schema": 1,
   "scope": "platform/sync/src",
   "counts": {
-    "platform/sync/src/queue/appliers.rs": 9,
+    "platform/sync/src/queue/appliers_payloads.rs": 9,
     "platform/sync/src/transport.rs": 25
   },
   "total": 34,

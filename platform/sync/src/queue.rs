@@ -44,6 +44,15 @@ use kasirmu_core::settings::IngestPolicyKind;
 use kasirmu_core::settings::Settings;
 use serde_json::Value;
 pub mod appliers;
+// Action-family siblings of `appliers` (split 2026-12-25, per-file size
+// budget): private modules, re-exported through `appliers` so the dispatcher's
+// import surface is unchanged and every item keeps `pub(super)` visibility.
+mod appliers_envelope;
+mod appliers_payloads;
+mod appliers_refund;
+mod appliers_sale;
+mod appliers_stock;
+mod appliers_validation;
 pub use appliers::{ApplyOutcome, ResolvedItem};
 // The appliers are private to the sync::queue MODULE: the dispatcher here calls
 // the ones it needs, and nothing outside needs the payload types.
