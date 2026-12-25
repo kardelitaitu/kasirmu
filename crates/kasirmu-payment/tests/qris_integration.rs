@@ -279,6 +279,19 @@ async fn capture_not_found() {
 async fn refund_happy_path() {
     let mock_server = MockServer::start().await;
 
+    Mock::given(method("GET"))
+        .and(path("/order-refund/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status_code": "200",
+            "status_message": "ok",
+            "transaction_id": "txn_refund_001",
+            "order_id": "order-refund",
+            "gross_amount": "25000.00",
+            "transaction_status": "settlement",
+            "currency": "IDR"
+        })))
+        .mount(&mock_server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/order-refund/refund"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -303,6 +316,19 @@ async fn refund_happy_path() {
 async fn refund_partial_amount_is_sent() {
     let mock_server = MockServer::start().await;
 
+    Mock::given(method("GET"))
+        .and(path("/order-partial/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status_code": "200",
+            "status_message": "ok",
+            "transaction_id": "txn_partial_001",
+            "order_id": "order-partial",
+            "gross_amount": "20000.00",
+            "transaction_status": "settlement",
+            "currency": "IDR"
+        })))
+        .mount(&mock_server)
+        .await;
     let expected = Mock::given(method("POST"))
         .and(path("/order-partial/refund"))
         // partial-JSON: the body also carries a random `refund_key`.
@@ -365,6 +391,21 @@ async fn refund_rejects_non_idr_amount() {
 async fn refund_declined() {
     let mock_server = MockServer::start().await;
 
+    // The original lookup passes (settled); the gateway still
+    // refuses the refund itself — that mapping stays pinned here.
+    Mock::given(method("GET"))
+        .and(path("/order-not-settled/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status_code": "200",
+            "status_message": "ok",
+            "transaction_id": "txn_not_settled",
+            "order_id": "order-not-settled",
+            "gross_amount": "25000.00",
+            "transaction_status": "settlement",
+            "currency": "IDR"
+        })))
+        .mount(&mock_server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/order-not-settled/refund"))
         .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
@@ -672,6 +713,19 @@ async fn authorize_blank_acquirer_falls_back_to_generic() {
 async fn refund_sends_correct_json_body() {
     let mock_server = MockServer::start().await;
 
+    Mock::given(method("GET"))
+        .and(path("/order-refund-body/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status_code": "200",
+            "status_message": "ok",
+            "transaction_id": "txn_refund_body",
+            "order_id": "order-refund-body",
+            "gross_amount": "5000.00",
+            "transaction_status": "settlement",
+            "currency": "IDR"
+        })))
+        .mount(&mock_server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/order-refund-body/refund"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -688,10 +742,12 @@ async fn refund_sends_correct_json_body() {
     let _ = proc.refund("order-refund-body", None, None).await.unwrap();
 
     let received = mock_server.received_requests().await.unwrap_or_default();
-    assert_eq!(received.len(), 1);
+    // Two requests: GET /order-refund-body/status (original lookup)
+    // then POST /order-refund-body/refund.
+    assert_eq!(received.len(), 2);
 
     let body: serde_json::Value =
-        serde_json::from_slice(&received[0].body).expect("request should be valid JSON");
+        serde_json::from_slice(&received[1].body).expect("request should be valid JSON");
 
     assert!(
         body["refund_key"]

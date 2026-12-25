@@ -970,7 +970,14 @@ impl PaymentProcessor for QrisPaymentProcessor {
     /// Rupiah, mirroring `to_amount_string`'s inverse). Non-IDR amounts
     /// are rejected before any network call (PAY-3: the amount parameter
     /// used to be ignored entirely, turning every partial refund into a
-    /// full refund).
+    /// full refund). The original transaction is fetched first: a
+    /// stated refund above the original gross amount, in another
+    /// currency than the original, or against a transaction that
+    /// never settled is refused locally instead of submitted for
+    /// Midtrans to reject — mirroring the Stripe/Square ceilings.
+    /// The ceiling is the original gross amount; cumulative partial
+    /// refunds already taken are not visible in the status body, so
+    /// the gateway remains the guard for the remaining balance.
     async fn refund(
         &self,
         transaction_id: &str,
@@ -991,6 +998,58 @@ impl PaymentProcessor for QrisPaymentProcessor {
                 serde_json::json!(m.minor_units)
             }
         };
+        // Fetch the original before submitting: QRIS was the only
+        // driver whose refund ceiling was purely gateway-guarded.
+        let original = self.fetch_status(transaction_id).await?;
+        if !original.order_id.is_empty()
+            && original.order_id != transaction_id
+            && original.transaction_id != transaction_id
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund lookup returned order {:?} for {transaction_id}",
+                original.order_id
+            )));
+        }
+        if !original.currency.is_empty() && original.currency != "IDR" {
+            return Err(PaymentError::InvalidAmount(format!(
+                "refund currency IDR differs from the original charge currency {}",
+                original.currency
+            )));
+        }
+        match original.transaction_status.as_str() {
+            // `partial_refund`: a further partial refund against the
+            // remaining balance is legitimate.
+            "settlement" | "capture" | "partial_refund" => {}
+            "pending" => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "QRIS transaction {transaction_id} is not yet settled; refund refused"
+                )));
+            }
+            "expire" => {
+                return Err(PaymentError::Expired(format!(
+                    "QRIS transaction {transaction_id} expired"
+                )));
+            }
+            "deny" | "cancel" | "failure" | "refund" => {
+                return Err(PaymentError::Declined(format!(
+                    "QRIS transaction {transaction_id} is {}; refund refused",
+                    original.transaction_status
+                )));
+            }
+            other => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "QRIS transaction {transaction_id} is in unexpected state {other:?}; refund refused"
+                )));
+            }
+        }
+        if let Some(expected) = expected_amount {
+            let original_minor = Self::parse_amount(&original.gross_amount)?;
+            if expected > original_minor {
+                return Err(PaymentError::InvalidAmount(format!(
+                    "refund amount {expected} exceeds the original charge amount {original_minor}"
+                )));
+            }
+        }
         // PAY-2: honor the caller-supplied idempotency key so a retried
         // refund resolves to the same Midtrans refund instead of refunding
         // twice. When absent, fall back to a transaction-prefixed fresh key

@@ -821,3 +821,94 @@ async fn qris_refund_body_verdict_failure_is_not_silent_non_success() {
         "got {err:?}"
     );
 }
+
+// ── Refund ceiling ────────────────────────────────────────────
+// QRIS was the only driver whose refund ceiling was purely
+// gateway-guarded: a stated refund above the original charge, or
+// against a transaction that never settled, was submitted and
+// left for Midtrans to reject. The status endpoint already
+// reports the original gross amount, currency, and state.
+
+async fn qris_refund_ceiling_case(
+    status_body: &str,
+    refund_minor: i64,
+) -> (Result<PaymentResult, PaymentError>, Vec<String>) {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-ceiling/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(status_body.to_string()))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/order-ceiling/refund"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"transaction_id":"tx-ceiling","order_id":"order-ceiling","refund_amount":"60000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let amount = Money {
+        minor_units: refund_minor,
+        currency: Currency(*b"IDR"),
+    };
+    let result = processor.refund("order-ceiling", Some(amount), None).await;
+    let paths = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect();
+    (result, paths)
+}
+
+#[tokio::test]
+async fn qris_refund_exceeding_original_is_refused_before_submitting() {
+    let (result, paths) = qris_refund_ceiling_case(
+        r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-ceiling","order_id":"order-ceiling","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+        60_000,
+    )
+    .await;
+    let err = result.expect_err("refund above the original charge must refuse locally");
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    assert_eq!(
+        paths,
+        vec!["GET /order-ceiling/status".to_string()],
+        "the refund must not be submitted"
+    );
+}
+
+#[tokio::test]
+async fn qris_refund_against_unsettled_or_foreign_original_is_refused() {
+    for (label, status_body) in [
+        (
+            "pending",
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-ceiling","order_id":"order-ceiling","gross_amount":"50000.00","transaction_status":"pending","currency":"IDR"}"#,
+        ),
+        (
+            "other currency",
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-ceiling","order_id":"order-ceiling","gross_amount":"50000.00","transaction_status":"settlement","currency":"USD"}"#,
+        ),
+        (
+            "other order",
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-other","order_id":"order-other","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+        ),
+    ] {
+        let (result, paths) = qris_refund_ceiling_case(status_body, 10_000).await;
+        let err = result.expect_err(&format!("{label}: refund must refuse locally"));
+        assert!(
+            matches!(
+                err,
+                PaymentError::InvalidAmount(_) | PaymentError::InvalidResponse(_)
+            ),
+            "{label}: got {err:?}"
+        );
+        assert_eq!(
+            paths,
+            vec!["GET /order-ceiling/status".to_string()],
+            "{label}: the refund must not be submitted"
+        );
+    }
+}
