@@ -40,6 +40,7 @@ export const SUPPORT_LABELS = [
   'support.formError',
   'support.formUnavailable',
   'support.message',
+  'support.messageHint',
   'support.messagePlaceholder',
   'support.name',
   'support.namePlaceholder',
@@ -266,8 +267,12 @@ export default function ContactForm({ labels }: Props) {
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           placeholder={t(labels, 'support.messagePlaceholder')}
+          aria-describedby="support-message-hint"
           className={`${inputClass} resize-y`}
         />
+        <span id="support-message-hint" className="mt-1 block text-xs text-muted">
+          {t(labels, 'support.messageHint')}
+        </span>
       </label>
       {/* Honeypot — visually hidden, bots fill it, humans can't tab to it. */}
       <label className="pointer-events-none absolute -left-[9999px] h-0 w-0 overflow-hidden" aria-hidden="true">
@@ -298,6 +303,7 @@ export default function ContactForm({ labels }: Props) {
         ref={submitRef}
         type="submit"
         disabled={status === 'sending'}
+        aria-busy={status === 'sending'}
         className="mt-5 min-h-11 w-full rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60 sm:w-auto"
       >
         {status === 'sending' ? t(labels, 'support.sending') : t(labels, 'support.submit')}

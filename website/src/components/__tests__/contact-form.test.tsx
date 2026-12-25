@@ -648,3 +648,16 @@ describe('ContactForm — notify-me platform', () => {
     }
   });
 });
+
+describe('ContactForm — funnel leftovers', () => {
+  it('message field carries the min-length hint, describedby-linked', async () => {
+    const { container, root } = await renderContact('id');
+    const area = container.querySelector('textarea');
+    expect(container.textContent).toContain('Minimal 10 karakter.');
+    const describedBy = area?.getAttribute('aria-describedby') ?? '';
+    expect(describedBy).not.toBe('');
+    expect(container.querySelector(`#${describedBy}`)?.textContent).toContain('Minimal 10 karakter.');
+    act(() => root.unmount());
+    container.remove();
+  });
+});

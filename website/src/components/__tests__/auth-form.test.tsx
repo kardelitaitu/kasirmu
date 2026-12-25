@@ -481,7 +481,7 @@ describe('AuthForm — Google sign-in entry', () => {
     const link = container.querySelector('a[href*="/api/v1/web/oauth/google/start"]');
     expect(link).not.toBeNull();
     expect(link?.getAttribute('href')).toBe(
-      'https://license.test/api/v1/web/oauth/google/start?next=/en/account',
+      'https://license.test/api/v1/web/oauth/google/start?next=%2Fen%2Faccount',
     );
     expect(link?.textContent).toContain('Continue with Google');
     // An anchor, never a cross-origin form: the Worker CSP sets form-action 'self'.
@@ -839,5 +839,68 @@ describe('AuthForm — input field styling regression', () => {
       act(() => root.unmount());
       container.remove();
     }
+  });
+});
+
+describe('AuthForm — funnel leftovers (server errors, Google next, loading)', () => {
+  it('Google entry preserves validated ?next= and tier', async () => {
+    const original = window.location.href;
+    Object.defineProperty(window, 'location', {
+      value: { href: original, search: '?next=/id/pricing&tier=pro&bundle=restaurant_starter', pathname: '/id/login', origin: 'https://kasir.mu' },
+      writable: true,
+    });
+    try {
+      const { container, root } = await renderAuthForm('id');
+      const link = container.querySelector('a[href*="/api/v1/web/oauth/google/start"]');
+      const href = link?.getAttribute('href') ?? '';
+      const next = new URL(href).searchParams.get('next');
+      expect(next).toBe('/id/pricing?tier=pro&bundle=restaurant_starter');
+      act(() => root.unmount());
+      container.remove();
+    } finally {
+      Object.defineProperty(window, 'location', { value: { href: original, search: '', pathname: '/en/login' }, writable: true });
+    }
+  });
+
+  it('unknown server error text is not appended verbatim; detail goes to console', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockFetch(() => ({ ok: false, status: 500, json: async () => ({ error: 'database exploded xyz' }) }));
+    const { container, root } = await renderAuthForm('id');
+    setEmail(container, 'alice@example.com');
+    clickSubmit(container);
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    expect(container.textContent).toContain('Tidak dapat mengirim kode');
+    expect(container.textContent).not.toContain('database exploded xyz');
+    expect(warn.mock.calls.flat().join(' ')).toContain('database exploded xyz');
+    warn.mockRestore();
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('known server error maps to localized copy', async () => {
+    mockFetch(() => ({ ok: false, status: 400, json: async () => ({ error: 'email must be a valid address' }) }));
+    const { container, root } = await renderAuthForm('id');
+    setEmail(container, 'alice@example.com');
+    clickSubmit(container);
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    expect(container.textContent).toContain('Masukkan alamat email yang valid.');
+    expect(container.textContent).not.toContain('email must be a valid address');
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('loading submit keeps a localized accessible name and aria-busy', async () => {
+    let resolveFetch: (v: unknown) => void = () => {};
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Promise((r) => { resolveFetch = r; })));
+    const { container, root } = await renderAuthForm('id');
+    setEmail(container, 'alice@example.com');
+    clickSubmit(container);
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const btn = container.querySelector('button[type="submit"]');
+    expect(btn?.textContent).toContain('Mohon tunggu…');
+    expect(btn?.getAttribute('aria-busy')).toBe('true');
+    await act(async () => { resolveFetch(okJson({ ok: true })); await new Promise((r) => setTimeout(r, 10)); });
+    act(() => root.unmount());
+    container.remove();
   });
 });

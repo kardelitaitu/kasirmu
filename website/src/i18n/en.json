@@ -63,6 +63,7 @@
     "namePlaceholder": "Your name",
     "message": "Message",
     "messagePlaceholder": "How can we help?",
+    "messageHint": "At least 10 characters.",
     "submit": "Send message",
     "sending": "Sending…",
     "success": "Thanks! Your message is on its way — we'll reply soon.",
@@ -371,6 +372,8 @@
     "otpNote": "Verification is rate-limited to protect your account.",
     "newAccount": "No account yet? Verifying your code will create one for you.",
     "errorSend": "Couldn't send the code. Please try again later.",
+    "errorInvalidEmail": "Please enter a valid email address.",
+    "loading": "Please wait…",
     "errorVerify": "Invalid or expired code. Please try again.",
     "notConfigured": "The auth API is not configured on this deployment.",
     "continueWithGoogle": "Continue with Google",
@@ -727,7 +730,7 @@
     "quickSearch": "Quick Search"
   },
   "checkout": {
-    "signInToSubscribe": "Subscribe",
+    "signInToSubscribe": "Sign in to subscribe",
     "error": "Couldn't start the checkout. Please try again.",
     "unavailable": "This plan isn't available to purchase online yet — contact sales@kasir.mu to subscribe."
   },
@@ -762,6 +765,7 @@
     "codeSent": "We sent a verification code to {email}. Enter it to activate your account — check spam if it does not arrive.",
     "verify": "Verify and create account",
     "errorRegister": "Couldn't create the account. Please try again.",
+    "errorPasswordPolicy": "Password must be at least 8 characters with at least 3 of: lowercase, uppercase, number, symbol.",
     "errorExists": "An account with this email already exists. Sign in instead.",
     "haveAccount": "Already have an account?",
     "signInLink": "Sign in",

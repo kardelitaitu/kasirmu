@@ -129,7 +129,7 @@ describe('SignupForm — Google entry (ADR #54 §2.4 P2)', () => {
     try {
       const link = container.querySelector('a[href*="/api/v1/web/oauth/google/start"]');
       expect(link).not.toBeNull();
-      expect(link?.getAttribute('href')).toContain('/api/v1/web/oauth/google/start?next=/en/account');
+      expect(link?.getAttribute('href')).toContain('/api/v1/web/oauth/google/start?next=%2Fen%2Faccount');
       expect(link?.textContent).toContain('Continue with Google');
       // The email path stays visible: Google is an addition, not a replacement (ADR #54 §1.2).
       expect(container.querySelector('input[type="email"]')).not.toBeNull();
@@ -644,5 +644,52 @@ describe('SignupForm — funnel friction fixes', () => {
       expect(container.querySelector('[role="listbox"]')).not.toBeNull();
       expect(container.querySelector('[role="option"][aria-selected="true"]')).not.toBeNull();
     } finally { act(() => root.unmount()); container.remove(); }
+  });
+});
+
+describe('SignupForm — funnel leftovers', () => {
+  it('Google entry preserves validated ?next= and bundle', async () => {
+    const original = window.location.href;
+    Object.defineProperty(window, 'location', {
+      value: { href: original, search: '?next=/id/pricing&bundle=restaurant_starter', pathname: '/id/signup', origin: 'https://kasir.mu' },
+      writable: true,
+    });
+    try {
+      const { container, root } = await renderSignupForm('id');
+      const link = container.querySelector('a[href*="/api/v1/web/oauth/google/start"]');
+      const next = new URL(link?.getAttribute('href') ?? '').searchParams.get('next');
+      expect(next).toBe('/id/pricing?bundle=restaurant_starter');
+      act(() => root.unmount());
+      container.remove();
+    } finally {
+      Object.defineProperty(window, 'location', { value: { href: original, search: '', pathname: '/en/signup' }, writable: true });
+    }
+  });
+
+  it('invalid email shows the localized hint instead of silent disable', async () => {
+    const { container, root } = await renderSignupForm('id');
+    setEmail(container, 'bukan-email');
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(container.textContent).toContain('Masukkan alamat email yang valid.');
+    const input = container.querySelector('input[type="email"]');
+    expect(input?.getAttribute('aria-invalid')).toBe('true');
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('unknown register server error is not appended verbatim', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockFetch(() => ({ ok: false, status: 500, json: async () => ({ error: 'tenant store melted qqq' }) }));
+    const { container, root } = await renderSignupForm('id');
+    setEmail(container, 'alice@example.com');
+    setPassword(container, 'Str0ngP@ss');
+    setConfirmPassword(container, 'Str0ngP@ss');
+    clickSubmit(container);
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    expect(container.textContent).not.toContain('tenant store melted qqq');
+    expect(warn.mock.calls.flat().join(' ')).toContain('tenant store melted qqq');
+    warn.mockRestore();
+    act(() => root.unmount());
+    container.remove();
   });
 });

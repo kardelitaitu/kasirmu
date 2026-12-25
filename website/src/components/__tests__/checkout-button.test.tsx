@@ -311,3 +311,36 @@ describe('CheckoutButton — double-submit guard', () => {
     await unmount();
   });
 });
+
+describe('CheckoutButton — funnel leftovers', () => {
+  it('signed-out CTA says sign in to subscribe (en/id)', async () => {
+    paddleMock.hasSession.mockResolvedValue(false);
+    for (const [locale, text] of [['en', 'Sign in to subscribe'], ['id', 'Masuk untuk berlangganan']] as const) {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(<CheckoutButton tier={sampleTier} locale={locale} labels={labelMap(locale, CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
+      });
+      expect(container.querySelector('button')?.textContent).toContain(text);
+      await act(async () => { root.unmount(); });
+      container.remove();
+    }
+  });
+
+  it('loading keeps localized label and aria-busy', async () => {
+    paddleMock.hasSession.mockImplementation(() => new Promise<boolean>(() => {}));
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<CheckoutButton tier={sampleTier} locale="id" labels={labelMap('id', CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
+    });
+    const button = container.querySelector('button');
+    await act(async () => { button?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(button?.textContent).toContain('Mohon tunggu…');
+    expect(button?.getAttribute('aria-busy')).toBe('true');
+    await act(async () => { root.unmount(); });
+    container.remove();
+  });
+});

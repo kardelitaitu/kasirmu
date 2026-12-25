@@ -6,7 +6,7 @@ import OtpInput, { OTP_LABELS } from './OtpInput';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
-import { sameOriginPath } from '../lib/safe-next';
+import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, googleStartHref, localizedServerError } from '../lib/auth-flow';
 import { useResendCooldown } from '../lib/use-resend-cooldown';
 import PasswordResetForm from './PasswordResetForm';
 
@@ -49,6 +49,7 @@ export const AUTH_FORM_LABELS = [
   'login.email',
   'login.emailPlaceholder',
   'login.errorCors',
+  'login.errorInvalidEmail',
   'login.errorLogin',
   'login.errorRateLimit',
   'login.errorReset',
@@ -57,6 +58,7 @@ export const AUTH_FORM_LABELS = [
   'login.errorSmtp',
   'login.errorVerify',
   'login.forgotPassword',
+  'login.loading',
   'login.forgotPasswordLink',
   'login.newAccount',
   'login.newHere',
@@ -86,6 +88,7 @@ export const AUTH_FORM_LABELS = [
   ...PASSWORD_STRENGTH_LABELS,
   'signup.errorExists',
   'signup.errorRegister',
+  ...AUTH_FLOW_LABELS,
 ] as const;
 
 interface Props {
@@ -140,6 +143,10 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
   // "auth API is not configured" flash before the real form swapped in.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
+  // Login↔signup cross-links keep the funnel query (next/tier/bundle);
+  // read after mount so SSR HTML and hydration agree.
+  const [authSuffix, setAuthSuffix] = useState('');
+  useEffect(() => setAuthSuffix(authQuerySuffix(window.location.search)), []);
 
   /**
    * Whether to put focus back into the sign-in OTP group once a failed
@@ -167,7 +174,6 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
     // Honor ?next= (e.g. back to pricing after the sign-in gate) but
     // only for same-site paths — never a protocol-relative or external
     // URL (open-redirect guard).
-    const next = new URLSearchParams(window.location.search).get('next');
     // Honor ?redirect= (from the dashboard auth gate, ADR #42) — a full
     // URL to a dashboard subdomain. Exchange the JWT for a short-lived
     // one-time code (hardening F1) so the real session token never appears
@@ -216,7 +222,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
     // Security: an origin check, not a prefix test. The previous guard returned
     // '/\evil.com' verbatim, and the URL parser resolves that to //evil.com — a
     // protocol-relative navigation to another origin. See lib/safe-next.ts.
-    const target = sameOriginPath(next, '/' + locale + '/account');
+    const target = authReturnTarget(locale, window.location.search);
     // R1: exchange the token so the Worker sets the httpOnly cookie on the
     // marketing host. The Worker catches ?code= on any path, consumes it,
     // sets the cookie, and redirects to a clean URL — the real session
@@ -292,7 +298,11 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
       });
-      if (!res.ok) throw new Error('login failed');
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({})) as { error?: string };
+        setError(localizedServerError(labels, res.status, body.error, 'login.errorLogin'));
+        return;
+      }
       const data = (await res.json()) as { token?: string };
       if (!data.token) throw new Error('no token');
       sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
@@ -319,16 +329,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({})) as { error?: string };
-        const msg = body.error || `HTTP ${res.status}`;
-        if (res.status === 429) {
-          setError(t(labels, 'login.errorRateLimit'));
-        } else if (res.status === 403) {
-          setError(t(labels, 'login.errorCors'));
-        } else if (res.status === 503) {
-          setError(t(labels, 'login.errorSmtp'));
-        } else {
-          setError(`${t(labels, 'login.errorSend')} (${msg})`);
-        }
+        setError(localizedServerError(labels, res.status, body.error, 'login.errorSend'));
         return;
       }
       startResendCooldown();
@@ -350,7 +351,12 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), code }),
       });
-      if (!res.ok) throw new Error('verify-otp failed');
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({})) as { error?: string };
+        setError(localizedServerError(labels, res.status, body.error, 'login.errorVerify'));
+        refocusOtpAfterFailure.current = true;
+        return;
+      }
       const data = (await res.json()) as { token?: string };
       if (!data.token) throw new Error('no token');
       sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
@@ -428,7 +434,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
             aria-busy={loading}
             className="w-full rounded-md bg-primary px-4 py-3 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60"
           >
-            {loading ? '…' : t(labels, 'login.verify')}
+            {loading ? t(labels, 'login.loading') : t(labels, 'login.verify')}
           </button>
           {resendCooldown > 0 ? (
             <p className="text-center text-xs text-muted" role="timer" aria-live="polite" aria-atomic="true">
@@ -449,16 +455,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
                     });
                     if (!res.ok) {
                       const body = await res.json().catch(() => ({})) as { error?: string };
-                      if (res.status === 429) {
-                        setError(t(labels, 'login.errorRateLimit'));
-                      } else if (res.status === 403) {
-                        setError(t(labels, 'login.errorCors'));
-                      } else if (res.status === 503) {
-                        setError(t(labels, 'login.errorSmtp'));
-                      } else {
-                        const msg = body.error;
-                        setError(msg ? `${t(labels, 'login.errorSend')} (${msg})` : t(labels, 'login.errorSend'));
-                      }
+                      setError(localizedServerError(labels, res.status, body.error, 'login.errorSend'));
                       return;
                     }
                     startResendCooldown();
@@ -511,7 +508,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
               server validates `next` itself (oauthNextPath), so passing the account
               path here is a convenience, not the guard. */}
           <a
-            href={API + '/api/v1/web/oauth/google/start?next=/' + locale + '/account'}
+            href={googleStartHref(API, locale, window.location.search)}
             className="mb-4 block w-full rounded-lg border border-ink/10 bg-surface/40 px-4 py-2.5 text-center text-sm font-medium hover:bg-ink/5"
           >
             {t(labels, 'login.continueWithGoogle')}
@@ -605,13 +602,14 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
           <button
             type="submit"
             disabled={loading}
+            aria-busy={loading}
             className="w-full rounded-md bg-primary px-4 py-3 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60"
           >
-            {loading ? '…' : t(labels, 'login.signIn')}
+            {loading ? t(labels, 'login.loading') : t(labels, 'login.signIn')}
           </button>
           <p className="text-center text-xs text-muted">
             {t(labels, 'login.newHere')}{' '}
-            <a href={`/${locale}/signup`} className="text-link transition hover:underline">
+            <a href={`/${locale}/signup${authSuffix}`} className="text-link transition hover:underline">
               {t(labels, 'login.createAccount')}
             </a>
           </p>
@@ -638,15 +636,16 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
           <button
             type="submit"
             disabled={loading}
+            aria-busy={loading}
             className="w-full rounded-md bg-primary px-4 py-3 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60"
           >
-            {loading ? '…' : t(labels, 'login.sendCode')}
+            {loading ? t(labels, 'login.loading') : t(labels, 'login.sendCode')}
           </button>
           <p className="text-xs text-muted">{t(labels, 'login.otpNote')}</p>
           <p className="text-xs text-muted">{t(labels, 'login.newAccount')}</p>
           <p className="text-center text-xs text-muted">
             {t(labels, 'login.newHere')}{' '}
-            <a href={`/${locale}/signup`} className="text-link transition hover:underline">
+            <a href={`/${locale}/signup${authSuffix}`} className="text-link transition hover:underline">
               {t(labels, 'login.createAccount')}
             </a>
           </p>

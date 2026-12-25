@@ -8,7 +8,7 @@ import OtpInput, { OTP_LABELS } from './OtpInput';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
-import { sameOriginPath } from '../lib/safe-next';
+import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, googleStartHref, localizedServerError } from '../lib/auth-flow';
 import { useResendCooldown } from '../lib/use-resend-cooldown';
 
 /**
@@ -43,6 +43,8 @@ export const SIGNUP_FORM_LABELS = [
   'login.codeResent',
   'login.continueWithGoogle',
   'login.errorCors',
+  'login.errorInvalidEmail',
+  'login.loading',
   'login.errorLogin',
   'login.errorRateLimit',
   'login.errorReset',
@@ -65,7 +67,9 @@ export const SIGNUP_FORM_LABELS = [
   'signup.emailPlaceholder',
   'signup.validEmailLabel',
   'signup.errorExists',
+  'signup.errorPasswordPolicy',
   'signup.errorRegister',
+  ...AUTH_FLOW_LABELS,
   'signup.haveAccount',
   'signup.password',
   'signup.passwordPlaceholder',
@@ -141,6 +145,8 @@ export default function SignupForm({ locale, labels }: Props) {
   }, [loading]);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
+  const [authSuffix, setAuthSuffix] = useState('');
+  useEffect(() => setAuthSuffix(authQuerySuffix(window.location.search)), []);
 
   if (!API && mounted) {
     return <p className="rounded-md border border-ink/10 p-4 text-sm text-muted">{t(labels, 'login.notConfigured')}</p>;
@@ -151,8 +157,7 @@ export default function SignupForm({ locale, labels }: Props) {
     // only for same-site paths — sameOriginPath rejects protocol-relative
     // URLs and the backslash/tab shapes the URL parser normalizes into
     // them (open-redirect guard; see lib/safe-next.ts).
-    const next = new URLSearchParams(window.location.search).get('next');
-    const target = sameOriginPath(next, `/${locale}/account`);
+    const target = authReturnTarget(locale, window.location.search);
     window.location.href = target;
   };
 
@@ -172,16 +177,7 @@ export default function SignupForm({ locale, labels }: Props) {
       }
       if (!res.ok) {
         const body = await res.json().catch(() => ({})) as { error?: string };
-        const msg = body.error || `HTTP ${res.status}`;
-        if (res.status === 429) {
-          setError(t(labels, 'login.errorRateLimit'));
-        } else if (res.status === 403) {
-          setError(t(labels, 'login.errorCors'));
-        } else if (res.status === 503) {
-          setError(t(labels, 'login.errorSmtp'));
-        } else {
-          setError(`${t(labels, 'signup.errorRegister')} (${msg})`);
-        }
+        setError(localizedServerError(labels, res.status, body.error, 'signup.errorRegister'));
         return;
       }
       startResendCooldown();
@@ -203,7 +199,12 @@ export default function SignupForm({ locale, labels }: Props) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), code }),
       });
-      if (!res.ok) throw new Error('verify-otp failed');
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({})) as { error?: string };
+        setError(localizedServerError(labels, res.status, body.error, 'login.errorVerify'));
+        refocusOtpAfterFailure.current = true;
+        return;
+      }
       const data = (await res.json()) as { token?: string };
       if (!data.token) throw new Error('no token');
       sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
@@ -254,7 +255,7 @@ export default function SignupForm({ locale, labels }: Props) {
             aria-busy={loading}
             className="w-full rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60"
           >
-            {loading ? '…' : t(labels, 'signup.verify')}
+            {loading ? t(labels, 'login.loading') : t(labels, 'signup.verify')}
           </button>
           {resendCooldown > 0 ? (
             <p className="text-center text-xs text-muted" role="timer" aria-live="polite" aria-atomic="true">
@@ -275,16 +276,7 @@ export default function SignupForm({ locale, labels }: Props) {
                     });
                     if (!res.ok) {
                       const body = await res.json().catch(() => ({})) as { error?: string };
-                      if (res.status === 429) {
-                        setError(t(labels, 'login.errorRateLimit'));
-                      } else if (res.status === 403) {
-                        setError(t(labels, 'login.errorCors'));
-                      } else if (res.status === 503) {
-                        setError(t(labels, 'login.errorSmtp'));
-                      } else {
-                        const msg = body.error;
-                        setError(msg ? `${t(labels, 'login.errorSend')} (${msg})` : t(labels, 'login.errorSend'));
-                      }
+                      setError(localizedServerError(labels, res.status, body.error, 'login.errorSend'));
                       return;
                     }
                     startResendCooldown();
@@ -328,7 +320,7 @@ export default function SignupForm({ locale, labels }: Props) {
       {mounted && API && (
         <>
           <a
-            href={API + '/api/v1/web/oauth/google/start?next=/' + locale + '/account'}
+            href={googleStartHref(API, locale, window.location.search)}
             className="mb-4 block w-full rounded-lg border border-ink/10 bg-surface/40 px-4 py-2.5 text-center text-sm font-medium hover:bg-ink/5"
           >
             {t(labels, 'login.continueWithGoogle')}
@@ -403,6 +395,8 @@ export default function SignupForm({ locale, labels }: Props) {
               }}
               onBlur={() => setEmailTouched(true)}
               placeholder={t(labels, 'signup.emailPlaceholder')}
+              aria-invalid={emailTouched && email.trim() !== '' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())}
+              aria-describedby={emailTouched && email.trim() !== '' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ? 'signup-email-hint' : undefined}
               className={`${inputClass} pr-10`}
             />
             {emailTouched && email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) && (
@@ -413,6 +407,11 @@ export default function SignupForm({ locale, labels }: Props) {
               </span>
             )}
           </span>
+          {emailTouched && email.trim() !== '' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) && (
+            <span id="signup-email-hint" className="mt-1 block text-xs text-danger">
+              {t(labels, 'login.errorInvalidEmail')}
+            </span>
+          )}
         </label>
         <PasswordField
           labels={labels}
@@ -430,10 +429,11 @@ export default function SignupForm({ locale, labels }: Props) {
         {error && <p className="text-sm text-danger" role="alert">{error}</p>}
         <button
           type="submit"
+          aria-busy={loading}
           disabled={loading || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || !isStrongPassword(password) || !passwordsMatch(password, confirm)}
           className="w-full rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60"
         >
-          {loading ? '…' : t(labels, 'signup.createAccount')}
+          {loading ? t(labels, 'login.loading') : t(labels, 'signup.createAccount')}
         </button>
         <p className="text-center text-xs text-muted">
           {t(labels, 'signup.agreeBefore')}{' '}
@@ -447,7 +447,7 @@ export default function SignupForm({ locale, labels }: Props) {
         </p>
         <p className="text-center text-xs text-muted">
           {t(labels, 'signup.haveAccount')}{' '}
-          <a href={`/${locale}/login`} className="text-link transition hover:underline">
+          <a href={`/${locale}/login${authSuffix}`} className="text-link transition hover:underline">
             {t(labels, 'signup.signInLink')}
           </a>
         </p>

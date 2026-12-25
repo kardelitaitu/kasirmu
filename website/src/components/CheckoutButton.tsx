@@ -60,6 +60,7 @@ interface Props {
 /** Keys this button reads — its owner shares them with the pricing island. */
 export const CHECKOUT_LABELS = [
   'checkout.error',
+  'login.loading',
   'checkout.signInToSubscribe',
   'checkout.unavailable',
   'support.emailLabel',
@@ -211,7 +212,7 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
             : 'flex h-11 w-full items-center justify-center rounded-md border border-ink/15 px-4 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30 disabled:opacity-60'
         }
       >
-        {loading ? '…' : signedIn ? tier.cta : t(labels, 'checkout.signInToSubscribe')}
+        {loading ? t(labels, 'login.loading') : signedIn ? tier.cta : t(labels, 'checkout.signInToSubscribe')}
       </button>
       {error && (
         <p className="text-xs text-link" role="alert">

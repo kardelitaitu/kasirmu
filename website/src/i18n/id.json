@@ -63,6 +63,7 @@
     "namePlaceholder": "Nama Anda",
     "message": "Pesan",
     "messagePlaceholder": "Apa yang bisa kami bantu?",
+    "messageHint": "Minimal 10 karakter.",
     "submit": "Kirim pesan",
     "sending": "Mengirim…",
     "success": "Terima kasih! Pesan Anda sedang dalam perjalanan — kami akan segera membalas.",
@@ -375,6 +376,8 @@
     "otpNote": "Verifikasi dibatasi kecepatannya untuk melindungi akun Anda.",
     "newAccount": "Belum punya akun? Verifikasi kode Anda akan membuatkannya.",
     "errorSend": "Tidak dapat mengirim kode. Silakan coba lagi nanti.",
+    "errorInvalidEmail": "Masukkan alamat email yang valid.",
+    "loading": "Mohon tunggu…",
     "errorVerify": "Kode tidak valid atau kedaluwarsa. Silakan coba lagi.",
     "notConfigured": "API autentikasi belum dikonfigurasi pada deployment ini.",
     "continueWithGoogle": "Lanjutkan dengan Google",
@@ -731,7 +734,7 @@
     "quickSearch": "Pencarian Cepat"
   },
   "checkout": {
-    "signInToSubscribe": "Berlangganan",
+    "signInToSubscribe": "Masuk untuk berlangganan",
     "error": "Tidak dapat memulai checkout. Silakan coba lagi.",
     "unavailable": "Paket ini belum bisa dibeli online — hubungi sales@kasir.mu untuk berlangganan."
   },
@@ -766,6 +769,7 @@
     "codeSent": "Kami mengirim kode verifikasi ke {email}. Masukkan untuk mengaktifkan akun — periksa folder spam bila belum tiba.",
     "verify": "Verifikasi dan buat akun",
     "errorRegister": "Tidak dapat membuat akun. Silakan coba lagi.",
+    "errorPasswordPolicy": "Kata sandi harus minimal 8 karakter dengan setidaknya 3 dari: huruf kecil, huruf besar, angka, simbol.",
     "errorExists": "Akun dengan email ini sudah ada. Masuk saja.",
     "haveAccount": "Sudah punya akun?",
     "signInLink": "Masuk",
