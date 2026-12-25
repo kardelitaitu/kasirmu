@@ -530,7 +530,7 @@ fn snapshot_dispatch_ignores_mid_dispatch_register_and_remove() {
     let second = counting_callback(&lua);
     bridge.register(&lua, "evt".into(), second).unwrap();
 
-    LuaEventBridge::fire_snapshot("evt", snapshot, Value::Nil).unwrap();
+    LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap();
     assert_eq!(fire_count(&lua), 1, "only the snapshotted callback fires");
 
     bridge.fire(&lua, "evt", Value::Nil).unwrap();

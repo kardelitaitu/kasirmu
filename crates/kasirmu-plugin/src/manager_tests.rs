@@ -106,6 +106,7 @@ fn line(sku: &str, qty: i64, unit_price_minor: i64, currency: &str) -> CartLineD
 #[test]
 fn pending_discount_new() {
     let d = PendingDiscount {
+        plugin_id: "test".into(),
         target: "COFFEE".into(),
         percent: 10,
     };
@@ -116,6 +117,7 @@ fn pending_discount_new() {
 #[test]
 fn pending_discount_debug() {
     let d = PendingDiscount {
+        plugin_id: "test".into(),
         target: "COFFEE".into(),
         percent: 10,
     };
@@ -127,6 +129,7 @@ fn pending_discount_debug() {
 #[test]
 fn pending_discount_clone() {
     let d = PendingDiscount {
+        plugin_id: "test".into(),
         target: "TEA".into(),
         percent: 25,
     };
@@ -138,6 +141,7 @@ fn pending_discount_clone() {
 #[test]
 fn pending_discount_zero_percent() {
     let d = PendingDiscount {
+        plugin_id: "test".into(),
         target: "ITEM".into(),
         percent: 0,
     };
@@ -147,6 +151,7 @@ fn pending_discount_zero_percent() {
 #[test]
 fn pending_discount_large_percent() {
     let d = PendingDiscount {
+        plugin_id: "test".into(),
         target: "ITEM".into(),
         percent: 100,
     };
@@ -1380,6 +1385,67 @@ fn manager_debug_hash_and_discount_snapshot() {
 /// safe to DB rates, and the load error stays operator-visible. An
 /// empty/missing plugins dir is NOT degraded — no-plugin installs
 /// check out normally.
+/// A discount queued outside a sale (at load time, or during a
+/// previous sale's events) must not leak into the next sale: the
+/// checkout sequence starts by evaluating the legacy hook, and that
+/// evaluation opens a fresh discount scope. Queued entries carry
+/// their owning plugin id for audit.
+#[test]
+fn queued_discount_does_not_leak_across_sales() {
+    let lua = "oz.apply_discount(\"cart\", 90)\n";
+    let (_dir, root) = create_plugin_dir("leaky-discount", lua, &["cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    // Load-time queue is visible before any sale scope opens...
+    assert_eq!(mgr.pending_discounts_snapshot().len(), 1);
+    assert_eq!(
+        mgr.pending_discounts_snapshot()[0].plugin_id,
+        "leaky-discount"
+    );
+    // ...but evaluating the legacy hook (checkout/preview sequence
+    // start) opens a fresh scope and discards it.
+    let _ = mgr.apply_discount(&[line("SKU", 1, 1000, "IDR")]).unwrap();
+    assert!(
+        mgr.drain_pending_discounts().is_empty(),
+        "stale queued discount must not reach the sale"
+    );
+}
+
+/// Each plugin's `sale.before_complete` hook receives its own copy of
+/// the sale table: one plugin mutating `total_minor`/`lines` must not
+/// change what the next plugin sees.
+#[test]
+fn sale_table_mutation_does_not_cross_plugins() {
+    let dir = kasirmu_test_support::tempdir();
+    for (name, lua) in [
+        (
+            "mutator",
+            "function h(sale)\n sale.total_minor = 0\n sale.lines[1].sku = \"HACKED\"\nend\noz.register_hook(\"sale.before_complete\", \"h\")\n",
+        ),
+        (
+            "observer",
+            "function h(sale)\n if sale.total_minor ~= 1000 then error(\"total mutated: \" .. tostring(sale.total_minor)) end\n if sale.lines[1].sku ~= \"SKU\" then error(\"sku mutated\") end\nend\noz.register_hook(\"sale.before_complete\", \"h\")\n",
+        ),
+    ] {
+        let plugin_dir = dir.path().join(name);
+        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            format!(
+                "[plugin]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"script.lua\"]\n\n[permissions]\nrequired_permissions = [\"cart:read\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(plugin_dir.join("script.lua"), lua).unwrap();
+    }
+    grant_all_declared(dir.path());
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
+    mgr.fire_sale_before_complete(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR", "user-1")
+        .expect("observer must see the unmutated sale table");
+}
+
 #[test]
 fn failed_plugin_load_fails_validation_closed() {
     let (_dir, root) = create_plugin_dir(
