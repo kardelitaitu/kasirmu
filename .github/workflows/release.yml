@@ -729,7 +729,11 @@ jobs:
       matrix:
         include:
           - target: linux-x86_64
-            os: ubuntu-latest
+            # 22.04, not `-latest`: a binary linked against the newest runner's
+            # glibc refuses to start on the older distributions most servers
+            # run (`GLIBC_2.39 not found`). Building on 22.04 sets the floor at
+            # glibc 2.35; the README states the floor for downloaders.
+            os: ubuntu-22.04
             archive: tar.gz
             bin: target/release/kasir
           - target: macos-universal

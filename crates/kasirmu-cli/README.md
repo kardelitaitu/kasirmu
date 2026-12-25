@@ -64,7 +64,9 @@ CLI contract change.
 Releases attach `kasir-<version>-<target>.tar.gz` (`.zip` on Windows) plus a
 per-asset `.sha256` and a `SHA256SUMS.txt` covering every binary asset. The
 builds are **unsigned** — the checksum is the trust boundary, not a code
-signature (D4 in the CLI production-readiness plan).
+signature (D4 in the CLI production-readiness plan). The Linux archive is built
+on Ubuntu 22.04, so it needs glibc 2.35 or newer; macOS is a universal binary
+(Apple Silicon + Intel), Windows is x86-64.
 
 ```bash
 VERSION=0.0.43
