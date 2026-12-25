@@ -8,13 +8,127 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 12 open + 19 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=12 h2-partial=19 h2-closed=515 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 12 open + 22 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=12 h2-partial=22 h2-closed=524 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
 - **Moved to [audit-closed-findings.md](./audit-closed-findings.md):** CRM-01–CRM-11 (`01-crm-module.md` — PARTIALLY REMEDIATED) — all closed 2026-08-31 (`7967cc2d`, `23b78594`, `841448ca`); the residual it names was found and fixed the same day.
 
 ---
+
+## `RESTORE-CANDIDATE-SCHEMA-AUDIT-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`03b727087`): restore candidate validation
+  audits the candidate schema and refuses planted triggers/views, so a
+  crafted backup cannot smuggle executable schema objects into the
+  promoted store. Sibling of `RESTORE-EMPTY-CANDIDATE-01` below.
+
+## `RESTORE-CANDIDATE-SHA-PIN-01` — PARTIAL (2026-12-26, mobile twin pending)
+
+- **PARTIAL 2026-12-26** (`5429f7083`): the restore request pins the
+  candidate hash and store name from prepare to boot, and the desktop
+  boot path refuses an unpinned or changed candidate — a hand-written
+  request carrying `candidate_path` alone is refused on desktop. The
+  mobile boot path does not yet verify the pin, so the same request is
+  still accepted there; that twin is the open half of this entry.
+
+## `LUA-INVOCATION-BUDGET-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`c6c6d892f`): every Lua invocation runs under a
+  per-invocation budget (100 000 instructions and 250 ms per hook, 2 s
+  per script load) whose abort is uncatchable — a `pcall` retry loop
+  cannot reset it, the VM stays poisoned until the outermost invocation
+  unwinds, and nested invocations share the outermost counter and the
+  tightest deadline.
+
+## `PLUGIN-TAX-WRITE-GATE-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`e14989ae7`): legacy hooks are
+  permission-gated — `validate_order` on `cart:read`, `apply_discount`
+  on `cart:write`, and `calc_line_tax` on the new `tax:write`
+  permission (`tax:read` does not arm rate override). A log-only plugin
+  can no longer block sales, discount 100%, or zero tax by defining
+  globals. Existing tax plugins must declare and be granted
+  `tax:write`.
+
+## `AUDIT-KEYED-CHAIN-01` — PARTIAL (2026-12-26, mobile startup twin pending)
+
+- **PARTIAL 2026-12-26** (`8897ce15b`): the audit chain is keyed —
+  HMAC `h1` hashes under the install key when installed, legacy
+  SHA-256 degraded mode documented without one — with a signed
+  `count|head` checkpoint in settings refreshed in the insert/sweep
+  transactions, so tail truncation and whole-chain recompute fail
+  verification; post-genesis empty-hash rows are detected;
+  security/failure events are never rate-limit dropped (`audit.gap`
+  marker plus dropped counter); desktop verifies the chain at startup.
+  The mobile startup verification twin is the open half.
+
+## `SETTINGS-ROW-CAPS-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`30cb1371c`): settings rows are bounded at the
+  shared funnels — key 128 B charset, value 64 KiB (`store.logo`
+  2 MiB), 8192 keys, 2048 per namespace, 16 MiB total, growth-only
+  refusal so existing rows can shrink. `PortablePackage` refuses
+  destination-bearing keys like `RemoteSync`; typed local setters via
+  `Settings::set` are exempt by design (no untrusted lane reaches that
+  door). Recorded in ADR-51/ADR-52 amendments of the same date.
+
+## `SET-SETTING-DOOR-01` — CLOSED (2026-12-26, bridge-body residue)
+
+- **CLOSED 2026-12-26** (`1244da16d`): the caller-named `set_setting`
+  IPC door was deleted; settings writes go through scoped/typed doors.
+  Residue, named not hidden: the bridge body `set_setting` remains in
+  `crates/kasirmu-bridge/src/settings.rs` with no IPC registration
+  reaching it. See also the BR-S6 annotation below.
+
+## `POCKETBASE-GENERIC-API-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`c2b0d20a9`): the PocketBase generic
+  collection API is superuser-only — a boot sweep normalizes every
+  non-system collection to nil rules and deletes the default `users`
+  auth collection when empty (kept, locked, with a warning when it
+  holds records). The prior `@request.auth.id != ""` rules admitted
+  any authenticated identity, not admins. Recorded as Deviation 3 in
+  the 2026-07-10 license-server ADR.
+
+## `ACCOUNT-PRE-HIJACK-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`89f2ec4bd`): password login generic-401s
+  while `email_verified=false` (after bcrypt, timing-uniform), and
+  first inbox proof clears any pre-verification password hash across
+  OTP, provider identity, and desktop email link, so a hash planted by
+  register-first signup on another address never becomes a working
+  credential.
+
+## `STRIPE-PRO-GRANT-ALLOWLIST-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`4b3db6681`): Stripe Pro grants bind to a
+  paid, allowlisted price — `checkout.session.completed` alone never
+  grants, a grant requires a price id from `STRIPE_PRO_PRICE_IDS`
+  (empty is fail-closed), `trialing`/`past_due` grant only with an
+  allowlisted price, and `invoice.paid` additionally requires paid
+  status, `amount_paid > 0`, and a subscription link. Downgrades
+  still apply regardless of price.
+
+## `WEB-SESSION-REVOCATION-CAP-01` — CLOSED (2026-12-26, residuals named)
+
+- **CLOSED 2026-12-26** (`c77266a4d`, `22ea742f0`): set-password drops
+  every other web session for the tenant, reset-password drops all
+  prior sessions, and sliding refresh is capped at a 30-day absolute
+  lifetime with exchange successors inheriting the original deadline;
+  `OZ_WEB_SESSION_TTL` must be positive and within the cap.
+  Residuals: the 30-second exchange code remains a bearer artefact,
+  and the session store is per-process in memory.
+
+## `DEPENDENCY-SCANNING-BLOCKING-01` — PARTIAL (2026-12-26, ruleset promotion pending)
+
+- **PARTIAL 2026-12-26** (`d58d1d0ac`): dependency scanning legs are
+  blocking — cargo-deny, npm audit, govulncheck and Trivy in the
+  path-gated `dependency-audit` job, gitleaks in `static-gates` —
+  with pre-existing findings dated in an expiring allowlist (valid
+  through 2027-01-25); anything new or expired fails. Open half: the
+  job is not yet a required ruleset context, so a red leg blocks the
+  job, not yet the merge, and the allowlist must empty before expiry.
 
 ## `LOCATIONS-QUOTA-AXIS-INERT-01` — CLOSED (2026-12-25, transferred 2026-12-25, manager D10-A discharged)
 
@@ -1015,8 +1129,12 @@ sibling lane may shift them, so re-grep the symbol before trusting a number.
 
 ### Security / authz-shaped — PARTIAL
 
-- **BR-S1** — **[PBD]** the ungated backup pair takes no session at all and writes a
-  `.backup.db` beside the live db: `apps/desktop-tauri/src/commands/data.rs:33`
+- ~~**BR-S1** — **[PBD]** the ungated backup pair takes no session at all and writes a
+  `.backup.db` beside the live db~~ — **CLOSED 2026-12-26.** The ungated
+  backup pair was deleted outright (`bda0832be`), the session-free export
+  twin now requires persisted revoked-state proof (`f8ae3371a`), and
+  export refuses to write onto an existing file or a database file
+  (`769b968e9`). Original row, kept as history: `apps/desktop-tauri/src/commands/data.rs:33`
   (`get_backup_status`), `:42` (`create_backup`) → `crates/kasirmu-bridge/src/data.rs:274` /
   `:294`, target derived at `crates/kasirmu-bridge/src/data.rs:148` (`set_extension("backup.db")`);
   `DATA_EXPORT` is held only by the twins `crates/kasirmu-bridge/src/data.rs:712` and `:725`.
@@ -1062,6 +1180,10 @@ sibling lane may shift them, so re-grep the symbol before trusting a number.
   (T11b option iii), resolving silent failures on rollback detection. Pinned by
   `set_setting_refuses_spoofed_identity_without_active_session` and
   `set_setting_accepts_user_with_active_session_and_permission` in `settings_tests.rs`.
+  **Annotation 2026-12-26:** the caller-named `set_setting` IPC door itself
+  was deleted (`1244da16d`); the bridge body `set_setting` in
+  `crates/kasirmu-bridge/src/settings.rs` remains as residue with no IPC
+  registration reaching it — closed at the door, residue named, not hidden.
 - ~~**BR-S7** — `resolve_report_scope` authorises against global db without re-check of store binding~~ —
   **CLOSED 2026-11-07** (`fix(reports): enforce scope-aware session permission and store binding in resolve_report_scope (BR-S7)`).
   `resolve_report_scope` in `crates/kasirmu-bridge/src/reports.rs:63-74` upgraded to call
@@ -6201,6 +6323,14 @@ Round 16 closed the modules census alongside the sales fix, so the sweep's area 
 **Fixture note worth not repeating:** the seeded chain row's `created_at` must precede the publish's real clock, because the walk is `ORDER BY created_at ASC, id ASC`. The first version of the pin seeded `2099-01-01` and failed on `is_valid` for a reason that had nothing to do with the defect — the publish legitimately chain-started the table and the seeded row then looked like a second, unrelated root.
 
 ## AUDIT-RATELIMIT-01 — the audit limiter's swallowed counter write is a documented guard rail, not a defect (`OBSERVATION`, verified 2026-12-10 round 17)
+
+**Annotation 2026-12-26:** the drop-on-limit behaviour described below
+no longer applies to security/failure events: since `8897ce15b` those
+are never rate-limit dropped — overflow writes an `audit.gap` marker
+row plus a dropped counter — and the chain they land in is keyed
+(HMAC `h1` under the install key, signed `count|head` checkpoint).
+The observation stands for ordinary events; see `AUDIT-KEYED-CHAIN-01`
+at the head of this register.
 
 The same grep that found `TOPOLOGY-AUDIT-01` surfaced one further candidate, and it is recorded here precisely so a future lane does not spend a round "repairing" it: `check_audit_rate_limit` (`crates/kasirmu-core/src/db/audit.rs:343`) throws away the `Result` of its counter write at `:358` (`let _ = conn.execute(...)` inside the `write_u64` closure, which upserts `audit.rate_limit.count` / `audit.rate_limit.window_start` into the `settings` table — schema at `crates/kasirmu-core/migrations/20260813_init.sql:633-637`, `key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT ''`, no CHECK constraints and no triggers on the table, so neither key can trip a constraint).
 
@@ -15431,6 +15561,13 @@ RetailCartPanel / CartFooterTotals; `npm run typecheck` clean; eslint clean;
 starts SENDING it must send this subtraction, not `floor(s * p / 100)`.
 
 ## RESTORE-EMPTY-CANDIDATE-01 — a zero-byte restore candidate replaced a live store with an empty database and exited 0 (FIXED 2026-12-24 round 52)
+
+**Annotation 2026-12-26:** the candidate gate this entry hardened now
+also audits candidate schema and refuses planted triggers/views
+(`03b727087`), and the desktop boot path requires the
+`candidate_sha256` pin recorded at prepare time (`5429f7083`); the
+mobile boot path does not yet verify the pin — see
+`RESTORE-CANDIDATE-SHA-PIN-01` at the head of this register.
 
 **Defect.** `kasirmu_core::db::validate_candidate` treats a candidate with no
 `schema_migrations` table as the oldest restorable state ("the oldest state,

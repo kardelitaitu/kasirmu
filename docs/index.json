@@ -16516,9 +16516,21 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 17445,
+   "lines": 17582,
    "headings": [
     "Audit Open Findings — Consolidated",
+    "RESTORE-CANDIDATE-SCHEMA-AUDIT-01 — CLOSED (2026-12-26)",
+    "RESTORE-CANDIDATE-SHA-PIN-01 — PARTIAL (2026-12-26, mobile twin pending)",
+    "LUA-INVOCATION-BUDGET-01 — CLOSED (2026-12-26)",
+    "PLUGIN-TAX-WRITE-GATE-01 — CLOSED (2026-12-26)",
+    "AUDIT-KEYED-CHAIN-01 — PARTIAL (2026-12-26, mobile startup twin pending)",
+    "SETTINGS-ROW-CAPS-01 — CLOSED (2026-12-26)",
+    "SET-SETTING-DOOR-01 — CLOSED (2026-12-26, bridge-body residue)",
+    "POCKETBASE-GENERIC-API-01 — CLOSED (2026-12-26)",
+    "ACCOUNT-PRE-HIJACK-01 — CLOSED (2026-12-26)",
+    "STRIPE-PRO-GRANT-ALLOWLIST-01 — CLOSED (2026-12-26)",
+    "WEB-SESSION-REVOCATION-CAP-01 — CLOSED (2026-12-26, residuals named)",
+    "DEPENDENCY-SCANNING-BLOCKING-01 — PARTIAL (2026-12-26, ruleset promotion pending)",
     "LOCATIONS-QUOTA-AXIS-INERT-01 — CLOSED (2026-12-25, transferred 2026-12-25, manager D10-A discharged)",
     "RECEIVABLE-WRITTEN-AFTER-COMMIT-01 — CLOSED round 241 (2026-12-24)",
     "REFUND-CEILING-IS-THE-SALE-TOTAL-01 — CLOSED round 240 (2026-12-24)",
@@ -17102,7 +17114,7 @@
     "INVENTORY-STAMPS-DEVICE-ZONE-01 — six inventory stamps read the till's clock instead of the store's day (FIXED 2026-12-25 round 124, UI lane)",
     "RETAIL-CLOSE-SHIFT-NO-EXPECTATION-01 — the retail till asked for counted cash without showing what it would be compared against (FIXED 2026-12-25 round 125, UI lane)"
    ],
-   "keywords": "amplop cabang cadangan call cancel cargo dinamis diskon follow harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pengguna penjualan printing produk resume retur scripts sinkronisasi src stok struk tauri toko tsx v1 v2 v7 verify",
+   "keywords": "amplop cabang cadangan call cancel cargo dinamis diskon follow harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pencabutan pengguna penjualan printing produk resume retur scripts sinkronisasi src stok struk tauri toko tsx v1 v2 v7 verify",
    "audited": "2026-09-29"
   },
   {
