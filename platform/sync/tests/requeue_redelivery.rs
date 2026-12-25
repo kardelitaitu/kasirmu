@@ -39,11 +39,23 @@ fn a_requeued_item_is_re_delivered_and_lands_after_the_data_is_fixed() {
         .set_sync_pull_state(Some("2026-12-22T12:00:00.000Z"), Some("cursor-9"))
         .unwrap();
 
-    // 1. The item fails permanently: its SKU does not exist yet.
+    // 1. The item DEFERS while its SKU does not exist yet (out-of-order
+    //    audit 2026-12-25): a missing product is a causal-ordering fact,
+    //    so it keeps the three-attempt budget instead of quarantining on
+    //    the first failure. The product never arrives in this window, so
+    //    the third failure dead-letters — the quarantine an operator
+    //    finds in the dashboard.
+    for attempt in 1..=2 {
+        assert!(queue.apply_remote_atomic(&store, &item).is_err());
+        assert!(
+            !store.is_remote_failure_dead_lettered(&item.id).unwrap(),
+            "attempt {attempt}: a missing SKU defers, it does not quarantine yet"
+        );
+    }
     assert!(queue.apply_remote_atomic(&store, &item).is_err());
     assert!(
         store.is_remote_failure_dead_lettered(&item.id).unwrap(),
-        "a missing SKU is NotFound — permanent, quarantined on the first failure"
+        "a product that never arrives dead-letters after the three-attempt budget"
     );
 
     // 2. Requeuing rewinds the anchor so the fixed item is inside the next pull.

@@ -281,19 +281,37 @@ fn apply_pulled_page_retains_anchor_on_retryable_failure() {
 fn apply_pulled_page_dead_letters_then_advances() {
     let conn = migrations::fresh_db();
     let store = Store::new(&conn);
-    // A missing referenced product is a PERMANENT failure, so the item is
-    // quarantined on its first failure and the anchor advances at once.
+    // A missing referenced product DEFERS (out-of-order audit 2026-12-25):
+    // the identical sale succeeds once `product.created` lands, so it
+    // keeps the three-attempt budget and the anchor is retained while
+    // deferring. Only when the product never arrives does it dead-letter
+    // — and only then may the anchor advance past it.
     let page = vec![remote_poison_sale("pg-poison-2")];
+
+    for attempt in 1..=2 {
+        let new_since = apply_pulled_page(&store, &page, None, None, &noop_settings_sink());
+        assert!(
+            new_since.is_none(),
+            "attempt {attempt}: a deferring sale must retain the pull anchor"
+        );
+        assert!(
+            !store
+                .is_remote_failure_dead_lettered("pg-poison-2")
+                .unwrap(),
+            "attempt {attempt}: deferral must not quarantine before the budget is spent"
+        );
+    }
 
     let new_since = apply_pulled_page(&store, &page, None, None, &noop_settings_sink());
     assert!(
         new_since.is_some(),
-        "a permanent failure may advance the anchor on the first attempt"
+        "the third failure dead-letters, so the anchor may advance"
     );
     assert!(
         store
             .is_remote_failure_dead_lettered("pg-poison-2")
-            .unwrap()
+            .unwrap(),
+        "a product that never arrives still dead-letters visibly after the budget"
     );
 }
 
