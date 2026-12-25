@@ -822,3 +822,317 @@ fn print_sales_receipt_args_without_adjustments_keep_them_absent() {
     assert!(args.tip.is_none());
     assert!(args.service_charge.is_none());
 }
+
+// ── HAL error / refusal paths (bridge coverage slice 2) ──────────────
+// Device-bound residue, honestly untested here: discover_hardware_scoped's
+// probe_all success arm (real USB enumeration), scanner poll loop against a
+// live driver, and display connect/show/clear HAL failures —
+// MockCustomerDisplay has no failure injection, so only its registry
+// refusal and success arms are pinned below rather than mocking fiction.
+
+fn seed_session(bridge: &TestBridge, token: &str) {
+    bridge.sessions().write().unwrap().insert(
+        token.into(),
+        kasirmu_core::session::SessionContext::new(
+            "user-1".into(),
+            "role-1".into(),
+            "terminal-1".into(),
+            "default".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+}
+
+#[tokio::test]
+async fn unregistered_devices_refuse_by_name() {
+    let bridge = TestBridge::new();
+    seed_session(&bridge, "tok");
+    let ctx = bridge.ctx();
+
+    let err = open_cash_drawer(
+        &ctx,
+        OpenCashDrawerArgs {
+            device_id: Some("drawer:ghost".into()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("drawer:ghost")),
+        "{err:?}"
+    );
+
+    let err = print_receipt(&ctx, PrintReceiptArgs { body: "x".into() })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("no receipt printer")),
+        "{err:?}"
+    );
+
+    let err = display_show_scoped(
+        &ctx,
+        DisplayShowArgs {
+            display_id: "pole-9".into(),
+            line1: "a".into(),
+            line2: "b".into(),
+        },
+        "tok",
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("pole-9")),
+        "{err:?}"
+    );
+
+    let err = display_clear_scoped(&ctx, "pole-9", "tok")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("pole-9")),
+        "{err:?}"
+    );
+
+    let err = start_scanner_scoped(&ctx, "scanner:ghost", "tok")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("scanner:ghost")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn drawer_hal_failure_surfaces_as_hardware_and_recovers() {
+    let bridge = TestBridge::new();
+    let drawer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockCashDrawer::default());
+    drawer.set_next_error(kasirmu_hal::HalError::Timeout(250));
+    bridge
+        .registry()
+        .register_cash_drawer("default", drawer.clone())
+        .await;
+    let ctx = bridge.ctx();
+
+    let err = open_cash_drawer(&ctx, OpenCashDrawerArgs { device_id: None })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Hardware {
+                sub_kind: kasirmu_hal::HalErrorKind::Timeout,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    // One-shot programmed error: the retry succeeds.
+    let ok = open_cash_drawer(&ctx, OpenCashDrawerArgs { device_id: None })
+        .await
+        .unwrap();
+    assert!(ok.opened);
+    assert_eq!(
+        drawer.open_calls.load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+}
+
+#[tokio::test]
+async fn printer_fault_refuses_before_printing_but_low_paper_continues() {
+    let bridge = TestBridge::new();
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bridge
+        .registry()
+        .register_printer("default", printer.clone())
+        .await;
+    let ctx = bridge.ctx();
+
+    for status in [
+        kasirmu_hal::PrinterStatus {
+            paper: kasirmu_hal::PaperStatus::Empty,
+            cover_open: false,
+            drawer_open: false,
+        },
+        kasirmu_hal::PrinterStatus {
+            paper: kasirmu_hal::PaperStatus::Ok,
+            cover_open: true,
+            drawer_open: false,
+        },
+    ] {
+        printer.set_status(status);
+        let err = print_receipt(
+            &ctx,
+            PrintReceiptArgs {
+                body: "line".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("not ready")),
+            "{err:?}"
+        );
+    }
+    assert!(printer.printed.lock().unwrap().is_empty());
+
+    printer.set_status(kasirmu_hal::PrinterStatus {
+        paper: kasirmu_hal::PaperStatus::Low,
+        cover_open: false,
+        drawer_open: false,
+    });
+    let ok = print_receipt(
+        &ctx,
+        PrintReceiptArgs {
+            body: "a\nb".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.printed_lines, 2);
+    assert_eq!(printer.printed.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn printer_hal_failure_surfaces_as_hardware_and_recovers() {
+    let bridge = TestBridge::new();
+    seed_session(&bridge, "tok");
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    printer.set_next_error(kasirmu_hal::HalError::Protocol(
+        "malformed status response".into(),
+    ));
+    bridge
+        .registry()
+        .register_printer("default", printer.clone())
+        .await;
+    let ctx = bridge.ctx();
+
+    let err = print_receipt_scoped(
+        &ctx,
+        PrintReceiptArgs {
+            body: "line".into(),
+        },
+        "tok",
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Hardware {
+                sub_kind: kasirmu_hal::HalErrorKind::Protocol,
+                message,
+            } if message.contains("malformed status response")
+        ),
+        "{err:?}"
+    );
+    assert!(printer.printed.lock().unwrap().is_empty());
+
+    let ok = print_receipt_scoped(
+        &ctx,
+        PrintReceiptArgs {
+            body: "line".into(),
+        },
+        "tok",
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.printed_lines, 1);
+}
+
+#[tokio::test]
+async fn display_show_clear_and_listing_use_registered_mock() {
+    let bridge = TestBridge::new();
+    seed_session(&bridge, "tok");
+    let display = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockCustomerDisplay::default());
+    bridge
+        .registry()
+        .register_display("pole-1", display.clone())
+        .await;
+    let ctx = bridge.ctx();
+
+    assert_eq!(list_displays_scoped(&ctx, "tok").await.unwrap(), ["pole-1"]);
+    display_show_scoped(
+        &ctx,
+        DisplayShowArgs {
+            display_id: "pole-1".into(),
+            line1: "TOTAL".into(),
+            line2: "Rp15.000".into(),
+        },
+        "tok",
+    )
+    .await
+    .unwrap();
+    let shown = display.last_content().expect("content shown");
+    assert_eq!(shown.line1, "TOTAL");
+    assert_eq!(shown.line2, "Rp15.000");
+
+    display_clear_scoped(&ctx, "pole-1", "tok").await.unwrap();
+    assert!(display.last_content().is_none());
+    assert_eq!(
+        display
+            .clear_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}
+
+#[tokio::test]
+async fn scanner_listing_and_stop_are_safe_without_a_running_scanner() {
+    let bridge = TestBridge::new();
+    seed_session(&bridge, "tok");
+    bridge
+        .registry()
+        .register_scanner(
+            "scanner:hid:1",
+            std::sync::Arc::new(kasirmu_hal::drivers::mock::MockBarcodeScanner::default()),
+        )
+        .await;
+    let ctx = bridge.ctx();
+
+    let listed = list_scanners_scoped(&ctx, "tok").await.unwrap();
+    assert_eq!(
+        listed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["scanner:hid:1"]
+    );
+    // Stopping with nothing running is a no-op, not an error.
+    stop_scanner_scoped(&ctx, "tok").await.unwrap();
+}
+
+#[tokio::test]
+async fn scoped_hardware_commands_refuse_unknown_session() {
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+    for err in [
+        print_receipt_scoped(&ctx, PrintReceiptArgs { body: "x".into() }, "nope")
+            .await
+            .unwrap_err(),
+        list_scanners_scoped(&ctx, "nope").await.unwrap_err(),
+        list_displays_scoped(&ctx, "nope").await.unwrap_err(),
+        stop_scanner_scoped(&ctx, "nope").await.unwrap_err(),
+        discover_hardware_scoped(&ctx, "nope").await.unwrap_err(),
+    ] {
+        assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
+    }
+}
+
+#[test]
+fn settlement_currency_refuses_malformed_explicit_code() {
+    let err = settlement_currency(Some("RUPIAH!"), "IDR").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("RUPIAH!")),
+        "{err:?}"
+    );
+    // Corrupt stored default falls back so a shift can always close.
+    assert_eq!(
+        settlement_currency(None, "not-a-currency").unwrap(),
+        kasirmu_core::Currency(*b"IDR")
+    );
+    assert_eq!(
+        settlement_currency(None, "USD").unwrap(),
+        kasirmu_core::Currency(*b"USD")
+    );
+}
