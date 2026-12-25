@@ -1,3 +1,10 @@
+---
+num: 62
+area: architecture
+title: "ADR-62: Module Seam Taxonomy — command contributors, projection subscribers, and the reporting-facade exception"
+status: Accepted (2026-09-30) — the taxonomy is written and grounded in the Phase 0 handler census; the check that enforces it IS BUILT (scripts/verify-namespace-governance.py, Rule 2, registered as `namespace-governance` in scripts/gates.json). Amended 2026-10-07: this line and the body said the gate "is not built" and that it "must be registered when built" — both were true on 2026-09-30 and stale by 2026-10-05, when the gate was registered.
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-30-adr62-module-seam-taxonomy-audit-stamps.md -->
 
 # ADR-62: Module Seam Taxonomy

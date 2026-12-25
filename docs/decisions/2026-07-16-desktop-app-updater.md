@@ -1,3 +1,10 @@
+---
+num: 13
+area: release
+title: ADR #13: Desktop App Updater — Tauri Plugin + Settings Page Integration
+status: Partially Implemented (2026-07-16) — Settings About page UI is live; see ADR #14 for release automation
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-16-desktop-app-updater-audit-stamps.md -->
 
 # ADR #13: Desktop App Updater — Tauri Plugin + Settings Page Integration

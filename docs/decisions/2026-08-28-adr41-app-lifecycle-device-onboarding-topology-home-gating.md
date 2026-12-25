@@ -1,3 +1,10 @@
+---
+num: 41
+area: topology
+title: ADR #41: App Lifecycle, Device Onboarding, Dynamic Topology Workspaces, and Two-Layer Gated Home Experience (Tier & RBAC)
+status: Accepted (2026-08-28)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-08-28-adr41-app-lifecycle-device-onboarding-topology-home-gating-audit-stamps.md -->
 
 # ADR #41: App Lifecycle, Device Onboarding, Dynamic Topology Workspaces, and Two-Layer Gated Home Experience (Tier & RBAC)

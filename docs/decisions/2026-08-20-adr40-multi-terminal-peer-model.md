@@ -1,3 +1,10 @@
+---
+num: 40
+area: topology
+title: ADR #40: Multi-Terminal Peer Model
+status: Implemented (2026-08-20)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-08-20-adr40-multi-terminal-peer-model-audit-stamps.md -->
 
 # ADR #40: Multi-Terminal Peer Model

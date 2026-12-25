@@ -1,3 +1,10 @@
+---
+num: 65
+area: compliance
+title: "ADR-65: The Compliance Chain — where fiscal integrity attaches, and the three seams a second market will exercise"
+status: Proposed (2026-10-02) — the anchor point is decided; no chain, no certification module and no second locale is built
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-10-02-adr65-compliance-chain-audit-stamps.md -->
 
 # ADR-65: The Compliance Chain

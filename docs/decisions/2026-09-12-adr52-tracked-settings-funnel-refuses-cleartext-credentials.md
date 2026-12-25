@@ -1,3 +1,10 @@
+---
+num: 52
+area: settings
+title: ADR #52: Tracked Settings Funnel Refuses Cleartext Credentials
+status: Accepted (2026-09-12)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials-audit-stamps.md -->
 
 # ADR #52: Tracked Settings Funnel Refuses Cleartext Credentials

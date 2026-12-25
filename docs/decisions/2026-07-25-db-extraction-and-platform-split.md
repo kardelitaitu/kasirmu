@@ -1,3 +1,10 @@
+---
+num: 32
+area: database
+title: ADR #32: DB Layer Extraction (R2) & Platform File Split (R5)
+status: Implemented (amended 2026-12-08)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-25-db-extraction-and-platform-split-audit-stamps.md -->
 
 # ADR #32: DB Layer Extraction (R2) & Platform File Split (R5)

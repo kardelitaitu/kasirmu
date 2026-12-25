@@ -1,3 +1,10 @@
+---
+num: 3
+area: ui
+title: ADR #3: Frontend Restructure
+status: Implemented (2026-07-15)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-03-01-frontend-restructure-audit-stamps.md -->
 
 # ADR #3: Frontend Restructure

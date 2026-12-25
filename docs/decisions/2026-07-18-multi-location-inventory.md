@@ -1,3 +1,10 @@
+---
+num: 18
+area: inventory
+title: ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail
+status: Implemented (2026-07-19)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-18-multi-location-inventory-audit-stamps.md -->
 
 # ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail

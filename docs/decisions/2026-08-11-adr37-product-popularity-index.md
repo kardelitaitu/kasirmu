@@ -1,3 +1,10 @@
+---
+num: 37
+area: products
+title: ADR #37: Product Popularity Index — Weighted Activity Score for Retail Sorting
+status: Implemented (2026-08-12)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-08-11-adr37-product-popularity-index-audit-stamps.md -->
 
 # ADR #37: Product Popularity Index — Weighted Activity Score for Retail Sorting

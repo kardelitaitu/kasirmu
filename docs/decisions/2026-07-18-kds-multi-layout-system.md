@@ -1,3 +1,10 @@
+---
+num: 17
+area: kds
+title: ADR #17: KDS Multi-Layout System — Switchable Kitchen Display Layouts with Per-User Preferences
+status: Implemented (2026-07-26) — layout half retired 2026-07, successor kds-redesign-ux.md
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-18-kds-multi-layout-system-audit-stamps.md -->
 
 # ADR #17: KDS Multi-Layout System — Switchable Kitchen Display Layouts with Per-User Preferences

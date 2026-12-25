@@ -1,3 +1,10 @@
+---
+num: 55
+area: security
+title: "ADR #55: One Server Origin — the compiled list, the fallback pair and the allowlists that must agree with it"
+status: Implemented (2026-09-19) — resolver, literal collapse, drift gate, attestation (endpoint and client) and the boot-time cascade are all shipped
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-19-adr55-server-origin-model-audit-stamps.md -->
 
 # ADR #55: One Server Origin

@@ -1,3 +1,10 @@
+---
+num: 59
+area: topology
+title: "ADR #59: Regional Topology and Modular Delivery — market scope on the Legal Entity, residency on the Organization, and the built-vs-module seam"
+status: Proposed (2026-09-21) — the region field, admin route and audit trail are IMPLEMENTED; topology and modules are not
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-21-adr59-regional-topology-and-modular-delivery-audit-stamps.md -->
 
 # ADR #59: Regional Topology and Modular Delivery

@@ -1,3 +1,10 @@
+---
+num: 45
+area: topology
+title: ADR #45: Topology Semantic Contract v2 — Endpoint Predicates, Kind Registry, Deliberate Cold Start, and Theme Parity
+status: Accepted — §1–§3, §4.1, §5, §4.2 storage + IPC + migration function, §4.3 ordering rule + backend parity implemented (2026-09-02); §4.2 UI swap and §4.3 checklist UI proposed
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-02-adr45-topology-semantic-contract-v2-audit-stamps.md -->
 
 # ADR #45: Topology Semantic Contract v2

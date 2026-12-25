@@ -1,3 +1,10 @@
+---
+num: 56
+area: topology
+title: "ADR #56: First-Run Provisioning — identity-first onboarding, one provisioning transaction, and the retirement of the multi-boolean boot gate"
+status: Partially implemented (2026-09-21; status re-audited 2026-09-22; §2.3 amended 2026-09-23) — §2.1, §2.2, §2.5, §2.6, §5 Q2 tablet licence gate, and the `local` tier of §2.3/§2.4 are IMPLEMENTED; only §2.3's `identify` leg for the `linked` tier is NOT
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-21-adr56-first-run-provisioning-audit-stamps.md -->
 
 # ADR #56: First-Run Provisioning

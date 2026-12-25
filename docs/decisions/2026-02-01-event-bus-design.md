@@ -1,3 +1,10 @@
+---
+num: 2
+area: module-system
+title: ADR #2: Event Bus Design
+status: Implemented (2026-07-15)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-02-01-event-bus-design-audit-stamps.md -->
 
 # ADR #2: Event Bus Design

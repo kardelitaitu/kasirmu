@@ -13,7 +13,65 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 
 | # | Area | Title | Status |
 | --- | --- | --- | --- |
+| 1 | module-system | [ADR #1: Module System Design](../decisions/2026-01-15-module-system-design.md) | Implemented (2026-07-15) |
+| 2 | module-system | [ADR #2: Event Bus Design](../decisions/2026-02-01-event-bus-design.md) | Implemented (2026-07-15) |
+| 3 | ui | [ADR #3: Frontend Restructure](../decisions/2026-03-01-frontend-restructure.md) | Implemented (2026-07-15) |
+| 4 | architecture | [ADR #4: Store-First Tenancy & Workspace Type/Instance Architecture](../decisions/2026-07-10-workspace-type-instance-design.md) | Implemented (2026-07-10) |
+| 5 | subscription | [ADR #5: Subscription Tier & Entitlement Architecture](../decisions/archived/2026-07-10-subscription-tier-entitlement.md) | Archived — Superseded (2026-07-10) — tier lineup & quotas superseded by subscription-tiers.md (FINAL, approved 2026-08-17) |
+| 6 | sync | [ADR #6: CRDT Delta Ledger & Offline Sync](../decisions/2026-07-10-crdt-delta-ledger-offline-sync.md) | Implemented (2026-07-15) |
+| 7 | architecture | [ADR #7: Data Scope Guard & Query Enforcement](../decisions/2026-07-10-data-scope-guard.md) | Implemented (2026-07-10) |
+| 8 | module-system | [ADR #8: Scoped Real-Time Event Bus](../decisions/2026-07-10-scoped-event-bus.md) | Implemented (2026-07-10) |
+| 9 | subscription | [ADR #9: License Server Architecture (PocketBase on Northflank)](../decisions/2026-07-10-license-server.md) | Implemented (2026-07-15) |
+| 10 | sync | [ADR #10: Sync Performance Strategy](../decisions/2026-07-13-sync-performance-compression-batching.md) | Implemented (all 3 phases complete as of 2026-07-15) |
+| 11 | release | [ADR #11: Zero-Downtime VPS Migration Strategy](../decisions/2026-07-13-zero-downtime-vps-migration.md) | Implemented (2026-07-15) |
+| 12 | theming | [ADR #12: Whitelabel Branding System — Manifest-Driven Asset Pipeline & Multi-Tenant Theming](../decisions/2026-07-15-whitelabel-branding-system.md) | Implemented (2026-07-15) |
+| 13 | release | [ADR #13: Desktop App Updater — Tauri Plugin + Settings Page Integration](../decisions/2026-07-16-desktop-app-updater.md) | Partially Implemented (2026-07-16) — Settings About page UI is live; see ADR #14 for release automation |
+| 14 | release | [ADR #14: Release Automation — GitHub Actions Build & Publish Pipeline](../decisions/2026-07-16-release-automation.md) | Implemented (amended 2026-12-08) |
+| 15 | theming | [ADR #15: Shadow Banding Mitigation — Single-Layer Uniform Blur & CSS Noise Dithering](../decisions/2026-07-18-shadow-banding-css-dither.md) | Implemented (2026-07-26) — partially superseded 2026-08-27 (shadow tokens + gradient reverted; noise dither kept) |
+| 17 | kds | [ADR #17: KDS Multi-Layout System — Switchable Kitchen Display Layouts with Per-User Preferences](../decisions/2026-07-18-kds-multi-layout-system.md) | Implemented (2026-07-26) — layout half retired 2026-07, successor kds-redesign-ux.md |
+| 18 | inventory | [ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail](../decisions/2026-07-18-multi-location-inventory.md) | Implemented (2026-07-19) |
+| 19 | inventory | [ADR #19: Sale-Deduction Flow for Multi-Location Inventory](../decisions/2026-07-19-sale-deduction-multi-location.md) | Implemented (2026-07-19) (see [status](../decisions/2026-07-19-sale-deduction-multi-location.status.md)) |
+| 20 | payments | [ADR #20: Payment-Capture Ordering — Stock Reservation Before Payment Capture](../decisions/2026-07-19-payment-capture-ordering.md) | Implemented (2026-07-19) (see [status](../decisions/2026-07-19-payment-capture-ordering.status.md)) |
+| 21 | sync | [ADR #21: Sync Conflict Resolution Strategy](../decisions/2026-07-20-sync-conflict-resolution-strategy.md) | Approved — Phase 1 implemented (2026-07-20; re-audited 2026-08-08 by docs-auditor) |
+| 22 | topology | [ADR #22: Visual Node-Based Store & Workspace Topology Builder](../decisions/2026-07-20-node-based-store-topology-builder.md) | Implemented (2026-07-22) — Amended (2026-07-23) |
+| 23 | subscription | [ADR #23: Free Trial Lifecycle & License Activation Workflow](../decisions/archived/2026-07-20-free-trial-lifecycle-and-license-activation-workflow.md) | Archived — Re-scoped — superseded by subscription-tiers.md §4 (FINAL, approved 2026-08-17) |
+| 30 | module-system | [ADR #30: Domain Module Extraction & oz-core Decomposition](../decisions/2026-07-24-domain-module-extraction.md) | Accepted — Phase 4 (Currency) Complete (2026-07-25) |
+| 31 | module-system | [ADR #31: Decentralized UI Feature Module Registration](../decisions/2026-07-24-decentralized-ui-module-registration.md) | Accepted (2026-07-24) |
+| 32 | database | [ADR #32: DB Layer Extraction (R2) & Platform File Split (R5)](../decisions/2026-07-25-db-extraction-and-platform-split.md) | Implemented (amended 2026-12-08) |
+| 33 | architecture | [ADR #33: Panic Policy & Production unwrap/expect Enforcement](../decisions/2026-08-03-panic-policy.md) | Implemented (2026-08-03) |
+| 34 | topology | [ADR #34: Topology Editor as the Business Logic Builder](../decisions/2026-08-07-adr34-business-logic-topology-builder.md) | Proposed |
+| 35 | staff | [ADR #35: RBAC — Role Assignments with Branch/Workspace Scopes and User Profile Data](../decisions/2026-08-11-adr35-rbac-role-assignments-user-profile.md) | Accepted (ratified 2026-08-11; implementation sequence in D9) |
+| 36 | products | [ADR #36: Retail POS Product Attributes — Cost, Brand, Rack, Notes + Configurable Columns](../decisions/2026-08-11-adr36-retail-product-attributes.md) | Implemented (2026-08-12) |
+| 37 | products | [ADR #37: Product Popularity Index — Weighted Activity Score for Retail Sorting](../decisions/2026-08-11-adr37-product-popularity-index.md) | Implemented (2026-08-12) |
+| 38 | products | [ADR #38: Retail POS Row Context Menu — View Product Images in Browser](../decisions/2026-08-11-adr38-retail-row-context-menu-browser-images.md) | Implemented (2026-08-12) |
+| 39 | subscription | [ADR #39: Midtrans QRIS Subscription Payments (Phase 2)](../decisions/2026-08-18-adr39-midtrans-subscription-payments.md) | Implemented (2026-08-18) — docs/plans/_done/done-plan-todo.md C3.1; Phase C complete (C0-C4.3 shipped) |
+| 40 | topology | [ADR #40: Multi-Terminal Peer Model](../decisions/2026-08-20-adr40-multi-terminal-peer-model.md) | Implemented (2026-08-20) |
+| 41 | topology | [ADR #41: App Lifecycle, Device Onboarding, Dynamic Topology Workspaces, and Two-Layer Gated Home Experience (Tier & RBA…](../decisions/2026-08-28-adr41-app-lifecycle-device-onboarding-topology-home-gating.md) | Accepted (2026-08-28) |
+| 42 | website | [ADR #42: Website Admin Dashboard & User Dashboard (Subdomain Architecture)](../decisions/2026-08-28-adr42-website-admin-and-user-dashboard.md) | Partially Implemented — subdomain routing + auth gate + password rotation + dashboard/admin SPAs complete (2026-08-28); invoice history and webhook delivery log remain future work (see §5 Open Questions) |
+| 43 | ui | [ADR #43 – React‑only UI decision](../decisions/2026-07-24-react-only-decision.md) | Accepted (2026-07-24) |
+| 43 | cloud | [ADR #43: Cloud Sync Performance & Scale-Out Roadmap](../decisions/2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md) | Implemented (D1–D4, D7, D9-ready) — remaining items deferred or infra-only (2026-09-02) |
+| 44 | topology | [ADR #44: Typed Connection Gating & Live Validation (Implementation)](../decisions/2026-08-08-adr44-typed-connection-gating.md) | Implemented (2026-08-08) |
+| 45 | topology | [ADR #45: Topology Semantic Contract v2 — Endpoint Predicates, Kind Registry, Deliberate Cold Start, and Theme Parity](../decisions/2026-09-02-adr45-topology-semantic-contract-v2.md) | Accepted — §1–§3, §4.1, §5, §4.2 storage + IPC + migration function, §4.3 ordering rule + backend parity implemented (2026-09-02); §4.2 UI swap and §4.3 checklist UI proposed |
+| 46 | topology | [ADR #46: Topology Revision History, Change Notes, and Draft Restore](../decisions/2026-09-07-adr46-topology-revision-history-and-restore.md) | Accepted — phased; Phase 1 complete (racing-publishes gate met per 9b9a1d8a; change-note 8ce2c805, immutable revision 313157be, deflate 93e519cd), **Phase 2 COMPLETE 2026-09-08** (see "Phase 2 completion" below; graph differ topologyRevisionDiff.ts, browser TopologyRevisionBrowser.tsx, restore-to-draft via NodeTopologyEditor.tsx's restoreSeed). Amended 2026-10-07: this line read "Phase 2 in progress (graph differ 51ad987f)" while the body already recorded the completion the next day. |
+| 47 | authorization | [ADR #47: Scoped Authorization — Role Assignments with Explicit Scopes](../decisions/2026-09-07-adr47-scoped-authorization-assignments.md) | Accepted — ruled 2026-09-07 (all five recommendations adopted) |
+| 48 | regional | [ADR #48: Location Timezone Representation & as_of Semantics](../decisions/2026-09-09-adr48-timezone-representation.md) | Accepted (2026-09-09) |
+| 49 | desktop-client | [ADR #49: Headless Command Bridge — Moving Command Bodies into crates/oz-bridge](../decisions/2026-09-11-adr49-headless-command-bridge.md) | Accepted (2026-09-11) — implemented for the desktop shell; the tablet migration has since largely LANDED. Amended 2026-10-07: "tablet client not started" was true on 2026-09-11 and is false now — 53 of the tablet's 60 command files use kasirmu_bridge::, and the 2026-10-04 amendments below (AppState::bridge_ctx() at apps/mobile-tauri/src/state.rs:473) record the migration as mostly done. The 7 that do not delegate are largely tablet-native by design (sync.rs, updater.rs, picker_ticket.rs). What genuinely remains is §"What was NOT done" item 1 — the tablet still keeps its own copy of some bodies. |
+| 50 | sync | [ADR #50: Sync Authentication Hardening (token refresh, gating, terminal credentials)](../decisions/2026-09-11-adr50-sync-auth-hardening.md) | Accepted (2026-09-11) - partially implemented |
+| 51 | settings | [ADR #51: Sealed Settings Ingest Policy — One Funnel for Every Untrusted Settings Lane](../decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md) | Accepted (2026-09-11) |
+| 52 | settings | [ADR #52: Tracked Settings Funnel Refuses Cleartext Credentials](../decisions/2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials.md) | Accepted (2026-09-12) |
+| 53 | architecture | [ADR #53: The UI Vocabulary Boundary — what the application layer may say about a renderer](../decisions/2026-09-15-adr53-ui-vocabulary-boundary.md) | Adopted (2026-09-15) — Option A implemented as rule ui-framework-vocabulary at 0ca2c0f27, landing at zero findings with no baseline; the Option A premise was corrected ~22:55, see Correction |
+| 54 | security | [ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking](../decisions/2026-09-19-adr54-google-sign-in.md) | Proposed (2026-09-19) — PARTLY LANDED. Amended 2026-10-07: §2.5 (desktop loopback + PKCE) is implemented — crates/kasirmu-core/src/desktop_link.rs (523 lines, generate_pkce/pkce_challenge), the Go side apps/license-server/.../desktop_link_google.go with /start, /callback and /consume, and the Tauri link_device_google command. §2.4 (the web server-side redirect) is NOT implemented: the website Worker has no Google path. So "nothing implemented" is false for desktop and true for web. Amended 2026-12-14: the served loopback page no longer navigates to an unregistered URL scheme — the return route is declared per shell (BrowserHandoff), which is what made Safari report "the address is invalid" on macOS after a link that had succeeded; see §2.5. |
+| 55 | security | [ADR #55: One Server Origin — the compiled list, the fallback pair and the allowlists that must agree with it](../decisions/2026-09-19-adr55-server-origin-model.md) | Implemented (2026-09-19) — resolver, literal collapse, drift gate, attestation (endpoint and client) and the boot-time cascade are all shipped |
+| 56 | topology | [ADR #56: First-Run Provisioning — identity-first onboarding, one provisioning transaction, and the retirement of the mu…](../decisions/2026-09-21-adr56-first-run-provisioning.md) | Partially implemented (2026-09-21; status re-audited 2026-09-22; §2.3 amended 2026-09-23) — §2.1, §2.2, §2.5, §2.6, §5 Q2 tablet licence gate, and the local tier of §2.3/§2.4 are IMPLEMENTED; only §2.3's identify leg for the linked tier is NOT |
+| 57 | security | [ADR #57: Client Tamper Resistance Without Play Integrity — signature pinning, a bounded grace ceiling, and server-side…](../decisions/2026-09-21-adr57-client-tamper-resistance.md) | Proposed (2026-09-21) — §2.1 (client reporting + server classification, verified on a real device), §2.2's verdict rule, §2.3's grace ceiling, §2.5's per-device renewal refusal, §2.6's sentinel guard, §Q4's escalation fold, §Q-B's pin store and §2.4's notification AND dashboard rows for the fingerprint + device-quota signals are implemented; §2.4's product/staff/location quota signals are implemented in apps/cloud-server/src/quota_detector.rs |
+| 58 | licensing | [ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State](../decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md) | Implemented, with one residual (2026-09-21; status re-audited 2026-09-22, re-verified 2026-10-11) — the Revoked state, the session lock, the export twin command, the ride-along, the per-device renewal refusal, and the §2.3/§2.5 Rust-side pre-expiry re-auth session obligation in create_session are IMPLEMENTED; and the 2026-09-22 qualifier that "the export twin has NO UI caller, so §2.6's promise is not reachable" is NO LONGER TRUE — ui/src/features/auth/RevokedScreen.tsx:54 calls exportDataWithoutSession, which AppShell.tsx:579 and TabletAppShell.tsx:449 render when the subscription state is revoked. §2.6 is reachable in the product |
+| 59 | topology | [ADR #59: Regional Topology and Modular Delivery — market scope on the Legal Entity, residency on the Organization, and…](../decisions/2026-09-21-adr59-regional-topology-and-modular-delivery.md) | Proposed (2026-09-21) — the region field, admin route and audit trail are IMPLEMENTED; topology and modules are not |
+| 60 | frontend-architecture | [ADR-60: Orientation & Adaptive Layout Strategy — the hybrid ladder (shell media queries, container queries, a declared…](../decisions/2026-09-21-adr60-orientation-and-adaptive-layout-strategy.md) | Implemented (2026-09-21) — all four tiers landed and gated; 7 sheets migrated |
+| 61 | architecture | [ADR-61: Architecture Boundary Rule Tiers — a named rule for re-export-only edges and a governed expiry](../decisions/2026-09-28-adr61-architecture-boundary-rule-tiers.md) | Implemented (2026-09-28) — the core-type-shim rule, the quarter-renewal invariant and the baseline re-tier, the currency edge closure and all seven type-shim edges closed and the baseline emptied (0 tracked findings); the deadline that made the seven shims is sequenced, not done |
+| 62 | architecture | [ADR-62: Module Seam Taxonomy — command contributors, projection subscribers, and the reporting-facade exception](../decisions/2026-09-30-adr62-module-seam-taxonomy.md) | Accepted (2026-09-30) — the taxonomy is written and grounded in the Phase 0 handler census; the check that enforces it IS BUILT (scripts/verify-namespace-governance.py, Rule 2, registered as namespace-governance in scripts/gates.json). Amended 2026-10-07: this line and the body said the gate "is not built" and that it "must be registered when built" — both were true on 2026-09-30 and stale by 2026-10-05, when the gate was registered. |
 | 63 | architecture | [ADR-63: The EventSink Seam — grading R10 #3 with a rule that arrived at zero](../decisions/2026-10-01-adr63-event-sink-seam.md) | Implemented (2026-10-04) — rule event-sink-seam landed in scripts/verify-architecture-boundaries.py at zero findings with no baseline; the four remaining raw-handle broadcasts were routed through BridgeCtx::emitter; R10's other three invariants are disposed of by measurement (D6 — #1 a written convention, #2/#4 struck) |
+| 64 | payments | [ADR-64: The Tender Vocabulary and the Offline Tender State — one classification per payment, and no electronic tender s…](../decisions/2026-10-02-adr64-tender-vocabulary-and-offline-tender-state.md) | Proposed (2026-10-02) — MOSTLY LANDED. D1's method vocabulary, D2's union unification, D3's two-phase PaymentResult and D4's gateway_status vocabulary have SHIPPED (migrations 20261017_payments_method_check.sql and 20261018_gateway_status_adr64_vocabulary.sql; the UI side landed in 4de069c47, the payment types in e2a323dfa). STILL TO BUILD: D1's method_kind/method_mode classification columns do NOT exist anywhere (0 hits tree-wide), and D4's RULES 1–4 (who may write settled, what sets settled_at/settled_by) are not enforced by anything. Read this record as: the vocabulary and the presentation types shipped; the classification axis and the state machine did not. Amended 2026-10-07 and re-measured 2026-10-11 — see §2.2. |
+| 65 | compliance | [ADR-65: The Compliance Chain — where fiscal integrity attaches, and the three seams a second market will exercise](../decisions/2026-10-02-adr65-compliance-chain.md) | Proposed (2026-10-02) — the anchor point is decided; no chain, no certification module and no second locale is built |
 | 66 | topology | [ADR-66: Centralized Topology Authoring — Desired-State Authority Model, Signed-Revision Contract, and Multi-Store Eligi…](../decisions/2026-10-22-adr66-centralized-topology-authoring-authority-model.md) | Ratified (2026-10-22) — ratifies D1–D5 and establishes the architectural contract for docs/plans/_done/done-plan-topology-web-authoring.md |
 | 67 | architecture | [ADR-67: The core-size ratchet — what it can and cannot measure, and the ruling it needs](../decisions/2026-10-24-adr67-core-size-ratchet-measurement.md) | D2 Implemented (2026-10-24, 4054871f9) — the two-budget split is live and graded on both halves; D1 and D3 await an owner ruling |
 | 68 | pos | [ADR-68: Course Firing Architecture — Cart Pre-Checkout Persistence vs KDS Event Pipeline](../decisions/2026-11-10-adr68-course-firing-architecture.md) | ACCEPTED — Option 1 (Cart-Level State Persistence) |
@@ -37,21 +95,7 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 
 ### Phased Implementation Docs
 
-**module-system:**
-- [ADR #1: Module System Design](../decisions/2026-01-15-module-system-design.md)
-- [ADR #2: Event Bus Design](../decisions/2026-02-01-event-bus-design.md)
-- [ADR #8: Scoped Real-Time Event Bus](../decisions/2026-07-10-scoped-event-bus.md)
-- [ADR #31: Decentralized UI Feature Module Registration](../decisions/2026-07-24-decentralized-ui-module-registration.md)
-- [ADR #30: Domain Module Extraction & oz-core Decomposition](../decisions/2026-07-24-domain-module-extraction.md)
-
-**ui:**
-- [ADR #3: Frontend Restructure](../decisions/2026-03-01-frontend-restructure.md)
-- [ADR #43 – React‑only UI decision](../decisions/2026-07-24-react-only-decision.md)
-
 **sync:**
-- [ADR #6: CRDT Delta Ledger & Offline Sync](../decisions/2026-07-10-crdt-delta-ledger-offline-sync.md)
-- [ADR #10: Sync Performance Strategy](../decisions/2026-07-13-sync-performance-compression-batching.md)
-- [ADR #21: Sync Conflict Resolution Strategy](../decisions/2026-07-20-sync-conflict-resolution-strategy.md)
 - [Isolated Local Sync End-to-End Harness](../decisions/2026-08-09-local-sync-isolated-e2e-harness.md)
 - [Phase 1 — Local Docker and Dev Tauri Sync Diagnostics](../decisions/2026-08-09-local-sync-phase1-diagnostics.md)
 - [Phase 2 — Deterministic Local Sync Startup](../decisions/2026-08-09-local-sync-phase2-startup.md)
@@ -59,45 +103,8 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 - [Phase 4 — Local Sync End-to-End Verification](../decisions/2026-08-09-local-sync-phase4-verification.md)
 - [Local Sync Status Retry](../decisions/2026-08-09-local-sync-status-retry.md)
 - [ADR: Gate cloud sync behind a paid plan](../decisions/2026-08-09-sync-plan-gating.md)
-- [ADR #43: Cloud Sync Performance & Scale-Out Roadmap](../decisions/2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md)
-- [ADR #50: Sync Authentication Hardening (token refresh, gating, terminal credentials)](../decisions/2026-09-11-adr50-sync-auth-hardening.md)
-- [ADR-64: The Tender Vocabulary and the Offline Tender State](../decisions/2026-10-02-adr64-tender-vocabulary-and-offline-tender-state.md)
-
-**architecture:**
-- [ADR #7: Data Scope Guard & Query Enforcement](../decisions/2026-07-10-data-scope-guard.md)
-- [ADR #4: Store-First Tenancy & Workspace Type/Instance Architecture](../decisions/2026-07-10-workspace-type-instance-design.md)
-- [ADR #33: Panic Policy & Production unwrap/expect Enforcement](../decisions/2026-08-03-panic-policy.md)
-
-**subscription:**
-- [ADR #9: License Server Architecture (PocketBase on Northflank)](../decisions/2026-07-10-license-server.md)
-- [ADR #39: Midtrans QRIS Subscription Payments (Phase 2)](../decisions/2026-08-18-adr39-midtrans-subscription-payments.md)
-- [ADR-61: Architecture Boundary Rule Tiers](../decisions/2026-09-28-adr61-architecture-boundary-rule-tiers.md)
-- [ADR #5: Subscription Tier & Entitlement Architecture](../decisions/archived/2026-07-10-subscription-tier-entitlement.md)
-- [ADR #23: Free Trial Lifecycle & License Activation Workflow](../decisions/archived/2026-07-20-free-trial-lifecycle-and-license-activation-workflow.md)
-
-**release:**
-- [ADR #11: Zero-Downtime VPS Migration Strategy](../decisions/2026-07-13-zero-downtime-vps-migration.md)
-- [ADR #13: Desktop App Updater — Tauri Plugin + Settings Page Integration](../decisions/2026-07-16-desktop-app-updater.md)
-- [ADR #14: Release Automation — GitHub Actions Build & Publish Pipeline](../decisions/2026-07-16-release-automation.md)
-
-**theming:**
-- [ADR #12: Whitelabel Branding System — Manifest-Driven Asset Pipeline & Multi-Tenant Theming](../decisions/2026-07-15-whitelabel-branding-system.md)
-- [ADR #15: Shadow Banding Mitigation — Single-Layer Uniform Blur & CSS Noise Dithering](../decisions/2026-07-18-shadow-banding-css-dither.md)
-
-**kds:**
-- [ADR #17: KDS Multi-Layout System — Switchable Kitchen Display Layouts with Per-User Preferences](../decisions/2026-07-18-kds-multi-layout-system.md)
-
-**inventory:**
-- [ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail](../decisions/2026-07-18-multi-location-inventory.md)
-- [ADR #19: Sale-Deduction Flow for Multi-Location Inventory](../decisions/2026-07-19-sale-deduction-multi-location.md)
-
-**payments:**
-- [ADR #20: Payment-Capture Ordering — Stock Reservation Before Payment Capture](../decisions/2026-07-19-payment-capture-ordering.md)
 
 **topology:**
-- [ADR #22: Visual Node-Based Store & Workspace Topology Builder](../decisions/2026-07-20-node-based-store-topology-builder.md)
-- [ADR #34: Topology Editor as the Business Logic Builder](../decisions/2026-08-07-adr34-business-logic-topology-builder.md)
-- [ADR #44: Typed Connection Gating & Live Validation (Implementation)](../decisions/2026-08-08-adr44-typed-connection-gating.md)
 - [ADR: Topology Phase 1 — Branch-Scoped Persistence](../decisions/2026-08-09-topology-phase1-branch-persistence.md)
 - [ADR: Topology Phase 10 — Multi-Warehouse Stock Allocation](../decisions/2026-08-09-topology-phase10-multi-warehouse-allocation.md)
 - [ADR: Topology Phase 2 — KDS Operation Source Parity](../decisions/2026-08-09-topology-phase2-kds-source-parity.md)
@@ -108,47 +115,10 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 - [ADR: Topology Phase 7 — KDS Runtime Consumer](../decisions/2026-08-09-topology-phase7-kds-runtime-consumer.md)
 - [ADR: Topology Phase 8 — KDS Fan-Out](../decisions/2026-08-09-topology-phase8-kds-fanout.md)
 - [ADR: Topology Phase 9 — Stock Routing Consumer](../decisions/2026-08-09-topology-phase9-stock-routing.md)
-- [ADR #40: Multi-Terminal Peer Model](../decisions/2026-08-20-adr40-multi-terminal-peer-model.md)
-- [ADR #41: App Lifecycle, Device Onboarding, Dynamic Topology Workspaces, and Two-Layer Gated Home Experience (Tier & RBA…](../decisions/2026-08-28-adr41-app-lifecycle-device-onboarding-topology-home-gating.md)
-- [ADR #45: Topology Semantic Contract v2](../decisions/2026-09-02-adr45-topology-semantic-contract-v2.md)
-- [ADR #46: Topology Revision History, Change Notes, and Draft Restore](../decisions/2026-09-07-adr46-topology-revision-history-and-restore.md)
-- [ADR #59: Regional Topology and Modular Delivery](../decisions/2026-09-21-adr59-regional-topology-and-modular-delivery.md)
-
-**database:**
-- [ADR #32: DB Layer Extraction (R2) & Platform File Split (R5)](../decisions/2026-07-25-db-extraction-and-platform-split.md)
-
-**staff:**
-- [ADR #35: RBAC — Role Assignments with Branch/Workspace Scopes and User Profile Data](../decisions/2026-08-11-adr35-rbac-role-assignments-user-profile.md)
-
-**products:**
-- [ADR #36: Retail POS Product Attributes — Cost, Brand, Rack, Notes + Configurable Columns](../decisions/2026-08-11-adr36-retail-product-attributes.md)
-- [ADR #37: Product Popularity Index — Weighted Activity Score for Retail Sorting](../decisions/2026-08-11-adr37-product-popularity-index.md)
-- [ADR #38: Retail POS Row Context Menu — View Product Images in Browser](../decisions/2026-08-11-adr38-retail-row-context-menu-browser-images.md)
-- [ADR #52: Tracked Settings Funnel Refuses Cleartext Credentials](../decisions/2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials.md)
-
-**website:**
-- [ADR #42: Website Admin Dashboard & User Dashboard (Subdomain Architecture)](../decisions/2026-08-28-adr42-website-admin-and-user-dashboard.md)
-
-**security:**
-- [ADR #47: Scoped Authorization — Role Assignments with Explicit Scopes](../decisions/2026-09-07-adr47-scoped-authorization-assignments.md)
 
 **general:**
-- [ADR #48: Location Timezone Representation & as_of Semantics](../decisions/2026-09-09-adr48-timezone-representation.md)
-- [ADR #49: Headless Command Bridge — Moving Command Bodies into crates/oz-bridge](../decisions/2026-09-11-adr49-headless-command-bridge.md)
-- [ADR #51: Sealed Settings Ingest Policy](../decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md)
-- [ADR #53: The UI Vocabulary Boundary](../decisions/2026-09-15-adr53-ui-vocabulary-boundary.md)
-- [ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking](../decisions/2026-09-19-adr54-google-sign-in.md)
-- [ADR #55: One Server Origin](../decisions/2026-09-19-adr55-server-origin-model.md)
-- [ADR #56: First-Run Provisioning](../decisions/2026-09-21-adr56-first-run-provisioning.md)
-- [ADR #57: Client Tamper Resistance Without Play Integrity](../decisions/2026-09-21-adr57-client-tamper-resistance.md)
-- [ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State](../decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md)
-- [ADR-60: Orientation & Adaptive Layout Strategy](../decisions/2026-09-21-adr60-orientation-and-adaptive-layout-strategy.md)
-- [ADR-65: The Compliance Chain](../decisions/2026-10-02-adr65-compliance-chain.md)
 - [Global Kernel and Region Packs — strategy note](../decisions/2026-10-02-global-kernel-and-region-pack-strategy.md)
 - [BRIDGE-7 — the hardware commands take a session but name no permission](../decisions/2026-10-23-bridge7-hardware-permission-gap.md)
-
-**tax:**
-- [ADR-62: Module Seam Taxonomy](../decisions/2026-09-30-adr62-module-seam-taxonomy.md)
 
 ## Engineering Records (`docs/records/`)
 

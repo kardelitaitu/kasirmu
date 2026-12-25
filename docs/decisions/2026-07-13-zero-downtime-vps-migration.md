@@ -1,3 +1,10 @@
+---
+num: 11
+area: release
+title: ADR #11: Zero-Downtime VPS Migration Strategy
+status: Implemented (2026-07-15)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-13-zero-downtime-vps-migration-audit-stamps.md -->
 
 # ADR #11: Zero-Downtime VPS Migration Strategy

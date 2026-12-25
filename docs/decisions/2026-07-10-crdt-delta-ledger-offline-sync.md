@@ -1,3 +1,10 @@
+---
+num: 6
+area: sync
+title: ADR #6: CRDT Delta Ledger & Offline Sync
+status: Implemented (2026-07-15)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-10-crdt-delta-ledger-offline-sync-audit-stamps.md -->
 
 # ADR #6: CRDT Delta Ledger & Offline Sync

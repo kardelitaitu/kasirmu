@@ -1,3 +1,10 @@
+---
+num: 4
+area: architecture
+title: ADR #4: Store-First Tenancy & Workspace Type/Instance Architecture
+status: Implemented (2026-07-10)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-10-workspace-type-instance-design-audit-stamps.md -->
 
 # ADR #4: Store-First Tenancy & Workspace Type/Instance Architecture

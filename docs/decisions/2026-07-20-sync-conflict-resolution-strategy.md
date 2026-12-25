@@ -1,3 +1,10 @@
+---
+num: 21
+area: sync
+title: ADR #21: Sync Conflict Resolution Strategy
+status: Approved — Phase 1 implemented (2026-07-20; re-audited 2026-08-08 by docs-auditor)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-20-sync-conflict-resolution-strategy-audit-stamps.md -->
 
 # ADR #21: Sync Conflict Resolution Strategy

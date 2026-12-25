@@ -1,3 +1,10 @@
+---
+num: 49
+area: desktop-client
+title: ADR #49: Headless Command Bridge — Moving Command Bodies into crates/oz-bridge
+status: Accepted (2026-09-11) — implemented for the desktop shell; the tablet migration has since largely LANDED. Amended 2026-10-07: "tablet client not started" was true on 2026-09-11 and is false now — 53 of the tablet's 60 command files use `kasirmu_bridge::`, and the 2026-10-04 amendments below (`AppState::bridge_ctx()` at `apps/mobile-tauri/src/state.rs:473`) record the migration as mostly done. The 7 that do not delegate are largely tablet-native by design (`sync.rs`, `updater.rs`, `picker_ticket.rs`). What genuinely remains is §"What was NOT done" item 1 — the tablet still keeps its own copy of some bodies.
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-11-adr49-headless-command-bridge-audit-stamps.md -->
 
 # ADR #49: Headless Command Bridge — Moving Command Bodies into crates/oz-bridge

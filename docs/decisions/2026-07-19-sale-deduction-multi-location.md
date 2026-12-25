@@ -1,3 +1,10 @@
+---
+num: 19
+area: inventory
+title: ADR #19: Sale-Deduction Flow for Multi-Location Inventory
+status: Implemented (2026-07-19)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-19-sale-deduction-multi-location-audit-stamps.md -->
 
 # ADR #19: Sale-Deduction Flow for Multi-Location Inventory

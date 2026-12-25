@@ -1,3 +1,10 @@
+---
+num: 61
+area: architecture
+title: ADR-61: Architecture Boundary Rule Tiers — a named rule for re-export-only edges and a governed expiry
+status: Implemented (2026-09-28) — the core-type-shim rule, the quarter-renewal invariant and the baseline re-tier, the currency edge closure and all seven type-shim edges closed and the baseline emptied (0 tracked findings); the deadline that made the seven shims is sequenced, not done
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-28-adr61-architecture-boundary-rule-tiers-audit-stamps.md -->
 
 # ADR-61: Architecture Boundary Rule Tiers

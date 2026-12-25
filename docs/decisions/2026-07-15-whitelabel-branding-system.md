@@ -1,3 +1,10 @@
+---
+num: 12
+area: theming
+title: ADR #12: Whitelabel Branding System — Manifest-Driven Asset Pipeline & Multi-Tenant Theming
+status: Implemented (2026-07-15)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-15-whitelabel-branding-system-audit-stamps.md -->
 
 # ADR #12: Whitelabel Branding System — Manifest-Driven Asset Pipeline & Multi-Tenant Theming

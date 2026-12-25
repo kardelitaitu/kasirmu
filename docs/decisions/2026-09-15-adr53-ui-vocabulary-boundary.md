@@ -1,3 +1,10 @@
+---
+num: 53
+area: architecture
+title: ADR #53: The UI Vocabulary Boundary — what the application layer may say about a renderer
+status: Adopted (2026-09-15) — Option A implemented as rule `ui-framework-vocabulary` at `0ca2c0f27`, landing at zero findings with no baseline; the Option A premise was corrected ~22:55, see Correction
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-15-adr53-ui-vocabulary-boundary-audit-stamps.md -->
 
 # ADR #53: The UI Vocabulary Boundary

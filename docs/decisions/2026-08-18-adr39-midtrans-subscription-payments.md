@@ -1,3 +1,10 @@
+---
+num: 39
+area: subscription
+title: ADR #39: Midtrans QRIS Subscription Payments (Phase 2)
+status: Implemented (2026-08-18) — `docs/plans/_done/done-plan-todo.md` C3.1; Phase C complete (C0-C4.3 shipped)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-08-18-adr39-midtrans-subscription-payments-audit-stamps.md -->
 
 # ADR #39: Midtrans QRIS Subscription Payments (Phase 2)

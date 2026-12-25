@@ -1,3 +1,10 @@
+---
+num: 14
+area: release
+title: ADR #14: Release Automation — GitHub Actions Build & Publish Pipeline
+status: Implemented (amended 2026-12-08)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-16-release-automation-audit-stamps.md -->
 
 # ADR #14: Release Automation — GitHub Actions Build & Publish Pipeline

@@ -1,3 +1,10 @@
+---
+num: 8
+area: module-system
+title: ADR #8: Scoped Real-Time Event Bus
+status: Implemented (2026-07-10)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-10-scoped-event-bus-audit-stamps.md -->
 
 # ADR #8: Scoped Real-Time Event Bus

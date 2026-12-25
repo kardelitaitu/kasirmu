@@ -1,3 +1,10 @@
+---
+num: 15
+area: theming
+title: ADR #15: Shadow Banding Mitigation — Single-Layer Uniform Blur & CSS Noise Dithering
+status: Implemented (2026-07-26) — partially superseded 2026-08-27 (shadow tokens + gradient reverted; noise dither kept)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-18-shadow-banding-css-dither-audit-stamps.md -->
 
 # ADR #15: Shadow Banding Mitigation — Single-Layer Uniform Blur & CSS Noise Dithering

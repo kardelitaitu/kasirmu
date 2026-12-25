@@ -1,3 +1,10 @@
+---
+num: 54
+area: security
+title: "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking"
+status: Proposed (2026-09-19) — PARTLY LANDED. Amended 2026-10-07: §2.5 (desktop loopback + PKCE) is implemented — `crates/kasirmu-core/src/desktop_link.rs` (523 lines, `generate_pkce`/`pkce_challenge`), the Go side `apps/license-server/.../desktop_link_google.go` with `/start`, `/callback` and `/consume`, and the Tauri `link_device_google` command. §2.4 (the web server-side redirect) is NOT implemented: the website Worker has no Google path. So "nothing implemented" is false for desktop and true for web. Amended 2026-12-14: the served loopback page no longer navigates to an unregistered URL scheme — the return route is declared per shell (`BrowserHandoff`), which is what made Safari report "the address is invalid" on macOS after a link that had succeeded; see §2.5.
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-19-adr54-google-sign-in-audit-stamps.md -->
 
 # ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking

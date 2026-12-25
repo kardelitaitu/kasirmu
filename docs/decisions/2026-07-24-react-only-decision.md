@@ -1,3 +1,10 @@
+---
+num: 43
+area: ui
+title: ADR #43 – React‑only UI decision
+status: Accepted (2026-07-24)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-24-react-only-decision-audit-stamps.md -->
 
 # ADR #43 – React‑only UI decision

@@ -1,3 +1,10 @@
+---
+num: 42
+area: website
+title: ADR #42: Website Admin Dashboard & User Dashboard (Subdomain Architecture)
+status: Partially Implemented — subdomain routing + auth gate + password rotation + dashboard/admin SPAs complete (2026-08-28); invoice history and webhook delivery log remain future work (see §5 Open Questions)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-08-28-adr42-website-admin-and-user-dashboard-audit-stamps.md -->
 
 # ADR #42: Website Admin Dashboard & User Dashboard (Subdomain Architecture)

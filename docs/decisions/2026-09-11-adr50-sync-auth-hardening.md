@@ -1,3 +1,10 @@
+---
+num: 50
+area: sync
+title: ADR #50: Sync Authentication Hardening (token refresh, gating, terminal credentials)
+status: Accepted (2026-09-11) - partially implemented
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-11-adr50-sync-auth-hardening-audit-stamps.md -->
 
 # ADR #50: Sync Authentication Hardening (token refresh, gating, terminal credentials)

@@ -1,3 +1,10 @@
+---
+num: 10
+area: sync
+title: ADR #10: Sync Performance Strategy
+status: Implemented (all 3 phases complete as of 2026-07-15)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-13-sync-performance-compression-batching-audit-stamps.md -->
 
 # ADR #10: Sync Performance Strategy

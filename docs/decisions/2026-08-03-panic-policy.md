@@ -1,3 +1,10 @@
+---
+num: 33
+area: architecture
+title: ADR #33: Panic Policy & Production unwrap/expect Enforcement
+status: Implemented (2026-08-03)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-08-03-panic-policy-audit-stamps.md -->
 
 # ADR #33: Panic Policy & Production unwrap/expect Enforcement

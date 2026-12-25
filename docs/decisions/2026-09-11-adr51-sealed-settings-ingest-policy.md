@@ -1,3 +1,10 @@
+---
+num: 51
+area: settings
+title: ADR #51: Sealed Settings Ingest Policy — One Funnel for Every Untrusted Settings Lane
+status: Accepted (2026-09-11)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-11-adr51-sealed-settings-ingest-policy-audit-stamps.md -->
 
 # ADR #51: Sealed Settings Ingest Policy

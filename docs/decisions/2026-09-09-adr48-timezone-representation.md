@@ -1,3 +1,10 @@
+---
+num: 48
+area: regional
+title: ADR #48: Location Timezone Representation & as_of Semantics
+status: Accepted (2026-09-09)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-09-adr48-timezone-representation-audit-stamps.md -->
 
 # ADR #48: Location Timezone Representation & as_of Semantics

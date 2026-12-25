@@ -1,3 +1,10 @@
+---
+num: 44
+area: topology
+title: ADR #44: Typed Connection Gating & Live Validation (Implementation)
+status: Implemented (2026-08-08)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-08-08-adr44-typed-connection-gating-audit-stamps.md -->
 
 # ADR #44: Typed Connection Gating & Live Validation (Implementation)

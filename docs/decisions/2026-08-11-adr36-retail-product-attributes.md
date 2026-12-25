@@ -1,3 +1,10 @@
+---
+num: 36
+area: products
+title: ADR #36: Retail POS Product Attributes — Cost, Brand, Rack, Notes + Configurable Columns
+status: Implemented (2026-08-12)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-08-11-adr36-retail-product-attributes-audit-stamps.md -->
 
 # ADR #36: Retail POS Product Attributes — Cost, Brand, Rack, Notes + Configurable Columns

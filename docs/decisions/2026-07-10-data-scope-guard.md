@@ -1,3 +1,10 @@
+---
+num: 7
+area: architecture
+title: ADR #7: Data Scope Guard & Query Enforcement
+status: Implemented (2026-07-10)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-10-data-scope-guard-audit-stamps.md -->
 
 # ADR #7: Data Scope Guard & Query Enforcement
