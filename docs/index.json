@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 944,
+ "count": 955,
  "docs": [
   {
    "path": "docs/README.md",
@@ -395,13 +395,13 @@
    "path": "docs/decisions/2026-07-19-payment-capture-ordering.md",
    "class": "claims",
    "title": "ADR #20: Payment-Capture Ordering — Stock Reservation Before Payment Capture",
-   "lines": 396,
+   "lines": 391,
    "headings": [
     "ADR #20: Payment-Capture Ordering — Stock Reservation Before Payment Capture",
     "Context",
     "Decision"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-19"
   },
   {
    "path": "docs/decisions/2026-07-19-payment-capture-ordering.status.md",
@@ -478,7 +478,7 @@
    "path": "docs/decisions/2026-07-20-cloud-warehouse-analytics-research.md",
    "class": "claims",
    "title": "ADR: Cloud Warehouse Analytics Export",
-   "lines": 136,
+   "lines": 132,
    "headings": [
     "ADR: Cloud Warehouse Analytics Export",
     "Context",
@@ -487,13 +487,13 @@
     "Cost Comparison",
     "References"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-20"
   },
   {
    "path": "docs/decisions/2026-07-20-crdt-sync-research.md",
    "class": "claims",
    "title": "Research: CRDT-Based Conflict-Free Replication",
-   "lines": 187,
+   "lines": 183,
    "headings": [
     "Research: CRDT-Based Conflict-Free Replication",
     "Context",
@@ -504,13 +504,13 @@
     "Recommendation",
     "Related"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-20"
   },
   {
    "path": "docs/decisions/2026-07-20-node-based-store-topology-builder.md",
    "class": "claims",
    "title": "ADR #22: Visual Node-Based Store & Workspace Topology Builder",
-   "lines": 287,
+   "lines": 282,
    "headings": [
     "ADR #22: Visual Node-Based Store & Workspace Topology Builder",
     "Context",
@@ -519,7 +519,7 @@
     "Verification Plan",
     "Amendment 1 (2026-07-23) — Atomic Commit & Type-Change Handling"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-20"
   },
   {
    "path": "docs/decisions/2026-07-20-sync-conflict-resolution-strategy.md",
@@ -558,7 +558,7 @@
    "path": "docs/decisions/2026-07-20-voice-controlled-checkout-research.md",
    "class": "claims",
    "title": "ADR: Voice-Controlled Checkout Research",
-   "lines": 108,
+   "lines": 104,
    "headings": [
     "ADR: Voice-Controlled Checkout Research",
     "Context",
@@ -568,7 +568,7 @@
     "Recommendation",
     "References"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-20"
   },
   {
    "path": "docs/decisions/2026-07-24-decentralized-ui-module-registration.md",
@@ -665,7 +665,7 @@
    "path": "docs/decisions/2026-08-08-adr44-typed-connection-gating.md",
    "class": "claims",
    "title": "ADR #44: Typed Connection Gating & Live Validation (Implementation)",
-   "lines": 417,
+   "lines": 412,
    "headings": [
     "ADR #44: Typed Connection Gating & Live Validation (Implementation)",
     "Context",
@@ -677,7 +677,7 @@
     "Verification",
     "Related decisions"
    ],
-   "audited": "2026-09-29"
+   "audited": "2026-08-08"
   },
   {
    "path": "docs/decisions/2026-08-09-local-sync-isolated-e2e-harness.md",
@@ -1041,7 +1041,7 @@
    "path": "docs/decisions/2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md",
    "class": "claims",
    "title": "ADR #43: Cloud Sync Performance & Scale-Out Roadmap",
-   "lines": 275,
+   "lines": 270,
    "headings": [
     "ADR #43: Cloud Sync Performance & Scale-Out Roadmap",
     "1. Context & Motivation",
@@ -1052,7 +1052,7 @@
     "6. Related Documents",
     "Where D4/D5/D7 stand now (appended 2026-10-04)"
    ],
-   "audited": "2026-09-29"
+   "audited": "2026-09-02"
   },
   {
    "path": "docs/decisions/2026-09-02-adr45-topology-semantic-contract-v2.md",
@@ -1378,7 +1378,7 @@
    "path": "docs/decisions/2026-10-02-adr64-tender-vocabulary-and-offline-tender-state.md",
    "class": "claims",
    "title": "ADR-64: The Tender Vocabulary and the Offline Tender State",
-   "lines": 341,
+   "lines": 334,
    "headings": [
     "ADR-64: The Tender Vocabulary and the Offline Tender State",
     "1. Context",
@@ -1387,13 +1387,13 @@
     "4. Non-Goals",
     "References"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-10-02"
   },
   {
    "path": "docs/decisions/2026-10-02-adr65-compliance-chain.md",
    "class": "claims",
    "title": "ADR-65: The Compliance Chain",
-   "lines": 153,
+   "lines": 146,
    "headings": [
     "ADR-65: The Compliance Chain",
     "1. Context",
@@ -1402,7 +1402,7 @@
     "4. Consequences",
     "References"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-10-02"
   },
   {
    "path": "docs/decisions/2026-10-02-global-kernel-and-region-pack-strategy.md",
@@ -1667,7 +1667,7 @@
    "path": "docs/decisions/archived/2026-07-20-free-trial-lifecycle-and-license-activation-workflow.md",
    "class": "claims",
    "title": "ADR #23: Free Trial Lifecycle & License Activation Workflow",
-   "lines": 200,
+   "lines": 191,
    "headings": [
     "ADR #23: Free Trial Lifecycle & License Activation Workflow",
     "1. Context and Problem Statement",
@@ -1675,7 +1675,7 @@
     "3. Detailed Workflow Specifications",
     "4. Consequences and Compliance"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-20"
   },
   {
    "path": "docs/guides/developer/EXTENDING.md",
@@ -2307,7 +2307,7 @@
    "path": "docs/operations/agent-lanes.md",
    "class": "claims",
    "title": "Agent Lanes — parallel work without collisions",
-   "lines": 133,
+   "lines": 134,
    "headings": [
     "Agent Lanes — parallel work without collisions",
     "1. What actually collides",
@@ -2317,7 +2317,7 @@
     "5. Deliberately not automated (yet)",
     "6. When a rule has to bend"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-10-08"
   },
   {
    "path": "docs/operations/ci-pipeline.md",
@@ -7740,12 +7740,52 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-07-19-payment-capture-ordering-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-19-payment-capture-ordering.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-19-payment-capture-ordering.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-07-20-ai-demand-forecasting-research-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-20-ai-demand-forecasting-research.md",
    "lines": 13,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-20-ai-demand-forecasting-research.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-20-cloud-warehouse-analytics-research-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-20-cloud-warehouse-analytics-research.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-20-cloud-warehouse-analytics-research.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-20-crdt-sync-research-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-20-crdt-sync-research.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-20-crdt-sync-research.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-20-node-based-store-topology-builder-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-20-node-based-store-topology-builder.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-20-node-based-store-topology-builder.md"
    ],
    "audited": "2026-10-11"
   },
@@ -7758,6 +7798,16 @@
     "Audit stamps relocated from docs/decisions/2026-07-20-sync-conflict-resolution-strategy.md"
    ],
    "audited": "2026-08-08"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-20-voice-controlled-checkout-research-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-20-voice-controlled-checkout-research.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-20-voice-controlled-checkout-research.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/decisions-2026-07-24-decentralized-ui-module-registration-audit-stamps.md",
@@ -7818,6 +7868,16 @@
     "Audit stamps relocated from docs/decisions/2026-08-07-adr34-business-logic-topology-builder.md"
    ],
    "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-08-adr44-typed-connection-gating-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-08-adr44-typed-connection-gating.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-08-adr44-typed-connection-gating.md"
+   ],
+   "audited": "2026-09-29"
   },
   {
    "path": "docs/records/audits/decisions-2026-08-09-local-sync-isolated-e2e-harness-audit-stamps.md",
@@ -8051,6 +8111,16 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md"
+   ],
+   "audited": "2026-09-29"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-09-02-adr45-topology-semantic-contract-v2-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-02-adr45-topology-semantic-contract-v2.md",
@@ -8171,6 +8241,26 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-10-02-adr64-tender-vocabulary-and-offline-tender-state-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-10-02-adr64-tender-vocabulary-and-offline-tender-state.md",
+   "lines": 16,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-10-02-adr64-tender-vocabulary-and-offline-tender-state.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-10-02-adr65-compliance-chain-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-10-02-adr65-compliance-chain.md",
+   "lines": 16,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-10-02-adr65-compliance-chain.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-archived-2026-07-10-subscription-tier-entitlement-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/archived/2026-07-10-subscription-tier-entitlement.md",
@@ -8179,6 +8269,16 @@
     "Audit stamps relocated from docs/decisions/archived/2026-07-10-subscription-tier-entitlement.md"
    ],
    "audited": "2026-07-22"
+  },
+  {
+   "path": "docs/records/audits/decisions-archived-2026-07-20-free-trial-lifecycle-and-license-activation-workflow-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/archived/2026-07-20-free-trial-lifecycle-and-license-activation-workflow.md",
+   "lines": 19,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/archived/2026-07-20-free-trial-lifecycle-and-license-activation-workflow.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/deduction-badge-trace.md",
@@ -9832,6 +9932,16 @@
     "Verified",
     "What this adds to round 294"
    ]
+  },
+  {
+   "path": "docs/records/audits/operations-agent-lanes-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/operations/agent-lanes.md",
+   "lines": 9,
+   "headings": [
+    "Audit stamps relocated from docs/operations/agent-lanes.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/operations-docker-deployment-audit-stamps.md",
