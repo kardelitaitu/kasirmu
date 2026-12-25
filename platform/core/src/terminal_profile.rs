@@ -197,7 +197,23 @@ impl TerminalProfile {
     pub fn load(path: &Path) -> Result<Option<Self>, PlatformError> {
         match fs::read_to_string(path) {
             Ok(json) => {
-                let profile: TerminalProfile = serde_json::from_str(&json).map_err(|e| {
+                // PC4: require a JSON object before the typed parse. The
+                // derived Deserialize also accepts the seq form, and every
+                // field has a default, so a corrupt "[]" used to load as a
+                // silently-defaulted profile instead of the documented Err.
+                let value: serde_json::Value = serde_json::from_str(&json).map_err(|e| {
+                    PlatformError::Internal(format!(
+                        "failed to parse terminal profile {}: {e}",
+                        path.display()
+                    ))
+                })?;
+                if !value.is_object() {
+                    return Err(PlatformError::Internal(format!(
+                        "failed to parse terminal profile {}: expected a JSON object",
+                        path.display()
+                    )));
+                }
+                let profile: TerminalProfile = serde_json::from_value(value).map_err(|e| {
                     PlatformError::Internal(format!(
                         "failed to parse terminal profile {}: {e}",
                         path.display()

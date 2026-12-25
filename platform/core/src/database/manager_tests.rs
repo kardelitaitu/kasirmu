@@ -463,3 +463,110 @@ fn concurrent_open_store_different_ids_all_succeed() {
     }
     assert_eq!(manager.open_store_ids().len(), 8);
 }
+
+// ── PC4 pins: store-id predicate boundaries and lifecycle edges ──
+
+#[test]
+fn pc4_is_safe_store_id_length_and_dot_boundaries() {
+    // Length is 1..=128 inclusive.
+    assert!(StoreDatabaseManager::is_safe_store_id("a"));
+    assert!(StoreDatabaseManager::is_safe_store_id(&"a".repeat(128)));
+    assert!(!StoreDatabaseManager::is_safe_store_id(&"a".repeat(129)));
+    assert!(StoreDatabaseManager::is_safe_store_id(&format!(
+        "{}.",
+        "a".repeat(127)
+    )));
+    assert!(!StoreDatabaseManager::is_safe_store_id(&format!(
+        "{}.",
+        "a".repeat(128)
+    )));
+    assert!(!StoreDatabaseManager::is_safe_store_id(""));
+
+    // Single dots are ordinary filename characters; ".." anywhere is not.
+    for id in [".", ".a", "a.", "a.b", "-", "_", "-_-", "A9-_.z"] {
+        assert!(
+            StoreDatabaseManager::is_safe_store_id(id),
+            "{id:?} must be safe"
+        );
+    }
+    for id in ["..", "...", "a..b", "..a", "a.."] {
+        assert!(
+            !StoreDatabaseManager::is_safe_store_id(id),
+            "{id:?} must be refused"
+        );
+    }
+
+    // The boundary holds at the checked-path door too.
+    let (manager, _dir) = setup();
+    assert!(manager.checked_store_db_path(&"a".repeat(128)).is_ok());
+    assert!(manager.checked_store_db_path(&"a".repeat(129)).is_err());
+    assert!(!manager.store_db_exists(&"a".repeat(129)));
+}
+
+#[test]
+fn pc4_is_safe_store_id_rejects_unicode_nul_and_separators() {
+    // ASCII alphanumeric plus '-', '_' and '.' only: unicode letters
+    // (even alphanumeric ones), NUL, whitespace and separators refuse.
+    for id in [
+        "café",
+        "店-1",
+        "store-😀",
+        "ＡＢ",
+        "a\u{0}b",
+        "\u{0}",
+        "a b",
+        "a\tb",
+        "a\nb",
+        "a/b",
+        "a\\b",
+        "a:b",
+        "a*b",
+    ] {
+        assert!(
+            !StoreDatabaseManager::is_safe_store_id(id),
+            "{id:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn pc4_delete_store_db_directory_at_db_path_is_err() {
+    // A directory sitting where the database file belongs cannot be
+    // remove_file'd: that is a real failure (not NotFound), so the
+    // delete must report Err and leave the directory in place rather
+    // than claim the store is gone.
+    let (manager, _dir) = setup();
+    let path = manager.store_db_path("dir-store");
+    std::fs::create_dir_all(&path).unwrap();
+    assert!(manager.delete_store_db("dir-store").is_err());
+    assert!(
+        path.is_dir(),
+        "the directory must survive the failed delete"
+    );
+}
+
+#[test]
+fn pc4_close_unknown_store_and_open_store_ids() {
+    let (manager, _dir) = setup();
+    assert!(manager.open_store_ids().is_empty());
+    // Closing a store that was never opened is a no-op, not a panic
+    // and not an eviction of anything else.
+    manager.close_store("never-opened");
+    manager.close_all();
+    assert!(manager.open_store_ids().is_empty());
+
+    drop(manager.open_store("store-one").unwrap());
+    drop(manager.open_store("store-two").unwrap());
+    let mut ids = manager.open_store_ids();
+    ids.sort();
+    assert_eq!(ids, ["store-one", "store-two"]);
+
+    manager.close_store("never-opened");
+    assert_eq!(manager.open_store_ids().len(), 2);
+
+    manager.close_store("store-one");
+    assert_eq!(manager.open_store_ids(), ["store-two"]);
+    // Second close of the same id is the unknown case again.
+    manager.close_store("store-one");
+    assert_eq!(manager.open_store_ids(), ["store-two"]);
+}
