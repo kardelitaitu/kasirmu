@@ -110,7 +110,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 48.9,
     "kasirmu-plugin": 60.4,
-    "kasirmu-bridge": 63.5,
+    "kasirmu-bridge": 71.1,
     "kasirmu-lua": 91.1
   },
   "_measured_bridge_2026_12_25": {
@@ -134,6 +134,17 @@
     "repeatability": "Twice identical exactly: same covered/total, same 91 files, per-file line summaries identical. Per-file denominators sanity-checked against file sizes; no phantom.",
     "floor": "58.1 -> 63.5 = measured 65.58 minus 2, rounded down. Rise since the 60.18 baseline is slices 4-6 refusal/DTO-validation coverage (covered lines 13664 -> 14901). Platform/API target stays 85; the floor is the ratchet, not the target.",
     "caveat": "Per-crate method, graded in CI from a workspace nextest run that includes bridge. Feature unification in the workspace run can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
+  },
+  "_measured_bridge_slice10_2026_12_26": {
+    "date": "2026-12-26",
+    "method": "Canonical protocol per _measurement_protocol: full cargo llvm-cov clean first (stale-object phantom guard), then cargo llvm-cov -p kasirmu-bridge --all-features --json, dev profile, macOS, sequential; repeat runs after clean --profraw-only. Suite green (1791 passed, 1 ignored, run 1).",
+    "head": "slice10 tests 6fda6ecf3 at run 1; other lanes landed bridge changes between runs, so denominators grew run over run",
+    "covered_total": "16729/22728 (run 1), 16731/22886 (run 2), 17103/23205 (run 3)",
+    "line_pct": 73.11,
+    "regions_pct": 68.56,
+    "repeatability": "NOT twice identical: concurrent lanes landed bridge production changes during the measurement window (denominator 22728 -> 22886 -> 23205, covered lines rose every run, line pct 73.61 / 73.11 / 73.70). Floor is therefore set from the LOWEST of the three runs, not the latest, and the non-identity is recorded rather than smoothed over. 91 files every run; no phantom denominators.",
+    "floor": "63.5 -> 71.1 = lowest measured 73.11 minus 2, rounded down. Rise since slice 6 (65.58, covered 14901) is slices 7-10 scoped-door coverage plus concurrent lane tests. Platform/API target stays 85; the floor is the ratchet, not the target.",
+    "caveat": "Per-crate method, graded in CI from a workspace nextest run that includes bridge. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
   "_ratchet_2026_12_26": {
     "date": "2026-12-26",
