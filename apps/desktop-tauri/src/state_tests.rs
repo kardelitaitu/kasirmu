@@ -342,7 +342,7 @@ required_permissions = ["cart:read"]
 fn plugin_manager_is_only_built_at_startup() {
     let src = include_str!("state.rs");
     assert_eq!(
-        src.matches("PluginManager::new").count(),
+        src.matches("PluginManager::load_or_degraded").count(),
         1,
         "only the startup load may build a manager; a second call site means an automatic reload path is back"
     );

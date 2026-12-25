@@ -1374,6 +1374,41 @@ fn manager_debug_hash_and_discount_snapshot() {
 /// Legacy hooks are capability doors like the `oz` bindings: a plugin
 /// granted only `log:write` must not be able to zero tax, discount, or
 /// block sales by merely defining the legacy globals.
+/// A plugin set that fails to load must not silently become "no
+/// plugins": checkout validation fails closed (a merchant rule that
+/// cannot run must not read as "order is valid"), pricing hooks fail
+/// safe to DB rates, and the load error stays operator-visible. An
+/// empty/missing plugins dir is NOT degraded — no-plugin installs
+/// check out normally.
+#[test]
+fn failed_plugin_load_fails_validation_closed() {
+    let (_dir, root) = create_plugin_dir(
+        "broken-validator",
+        "function validate_order( return {} end",
+        &["cart:read"],
+    );
+    let mgr = PluginManager::load_or_degraded_with_signing_policy(
+        &root,
+        SigningPolicy::AllowUnsignedDevMode,
+    );
+    assert!(mgr.load_error().is_some(), "load failure must be visible");
+    assert!(
+        mgr.validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+            .is_err(),
+        "validate_order must fail closed when plugins failed to load"
+    );
+    assert!(mgr.apply_discount(&[]).unwrap().is_none());
+    assert!(mgr.calc_line_tax("SKU", 1, 1000, "IDR").unwrap().is_none());
+
+    let empty = kasirmu_test_support::tempdir();
+    let mgr = PluginManager::load_or_degraded_with_signing_policy(
+        empty.path(),
+        SigningPolicy::AllowUnsignedDevMode,
+    );
+    assert!(mgr.load_error().is_none(), "empty dir is not a failure");
+    assert!(mgr.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
 #[test]
 fn legacy_hooks_require_declared_permissions() {
     let lua = r#"

@@ -432,16 +432,15 @@ impl AppState {
 
         // Load plugins from <app_data_dir>/plugins/.
         let plugins_dir = app.path().app_data_dir().ok().map(|d| d.join("plugins"));
-        let plugins: Arc<Mutex<Option<PluginManager>>> =
-            Arc::new(Mutex::new(plugins_dir.as_ref().and_then(
-                |dir| match PluginManager::new(dir) {
-                    Ok(pm) => Some(pm),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "initialising plugin manager");
-                        None
-                    }
-                },
-            )));
+        // A failed plugin load yields a degraded manager, not None:
+        // None means "no plugins", and mapping a broken set to it let
+        // checkout proceed unvalidated. The degraded manager fails
+        // validate_order closed and keeps the error visible.
+        let plugins: Arc<Mutex<Option<PluginManager>>> = Arc::new(Mutex::new(
+            plugins_dir
+                .as_ref()
+                .map(|dir| PluginManager::load_or_degraded(dir)),
+        ));
 
         // Start the plugin change watcher (C2). It refuses rather than reloads:
         // a changed plugin set is never swapped into the live runtime.

@@ -176,6 +176,11 @@ pub struct PluginManager {
     content_hash: u64,
     /// Map from plugin id to index in `plugins` for O(1) sandbox lookup (O-L17).
     plugin_index: HashMap<String, usize>,
+    /// Why the plugin set failed to load, when this manager is the
+    /// degraded stand-in built by
+    /// [`PluginManager::load_or_degraded`]. `None` on a healthy load
+    /// (including the empty/missing-dir no-plugin case).
+    load_error: Option<String>,
     /// Shared Lua VM. Declared LAST so it drops AFTER the per-plugin env
     /// `RegistryKey`s above: mlua 0.9's `RegistryKey::drop` touches the Lua
     /// state, so freeing the VM before the keys would be a use-after-free.
@@ -212,6 +217,53 @@ impl PluginManager {
     pub fn new(plugins_dir: &Path) -> Result<Self, PluginError> {
         let policy = signing_policy_from_env(std::env::var(DEV_MODE_ENV).ok().as_deref());
         Self::new_with_signing_policy(plugins_dir, policy)
+    }
+
+    /// Load plugins, or return a degraded manager recording why the
+    /// load failed.
+    ///
+    /// The shell used to map a load error to `None` — indistinguishable
+    /// from "no plugins installed" — so one broken plugin silently
+    /// disabled every merchant rule and checkout proceeded
+    /// unvalidated. The degraded manager keeps the failure
+    /// operator-visible ([`Self::load_error`], plus an error log) and
+    /// fails [`Self::validate_order`] closed, while pricing hooks
+    /// fail safe to DB rates. An empty or missing `plugins_dir` is a
+    /// healthy no-plugin load, not a failure.
+    pub fn load_or_degraded(plugins_dir: &Path) -> Self {
+        let policy = signing_policy_from_env(std::env::var(DEV_MODE_ENV).ok().as_deref());
+        Self::load_or_degraded_with_signing_policy(plugins_dir, policy)
+    }
+
+    /// [`Self::load_or_degraded`] with an explicit signing policy.
+    pub fn load_or_degraded_with_signing_policy(plugins_dir: &Path, policy: SigningPolicy) -> Self {
+        match Self::new_with_signing_policy(plugins_dir, policy) {
+            Ok(manager) => manager,
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    plugins_dir = %plugins_dir.display(),
+                    "plugin load failed — checkout validation will refuse                      until the plugin set is fixed or removed"
+                );
+                Self {
+                    plugins: Vec::new(),
+                    plugin_index: HashMap::new(),
+                    hook_names: Arc::new(Mutex::new(HashMap::new())),
+                    pending_discounts: Arc::new(Mutex::new(Vec::new())),
+                    bridge: Arc::new(Mutex::new(LuaEventBridge::new())),
+                    content_hash: 0,
+                    load_error: Some(e.to_string()),
+                    // A fresh VM with no plugins loaded; construction
+                    // only fails on VM-init programming errors.
+                    runtime: LuaRuntime::default(),
+                }
+            }
+        }
+    }
+
+    /// Why the plugin set failed to load, if this manager is degraded.
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
     }
 
     /// Create a new `PluginManager` with an explicit signing policy.
@@ -653,6 +705,7 @@ impl PluginManager {
             pending_discounts,
             bridge,
             content_hash,
+            load_error: None,
             runtime,
         })
     }
@@ -672,6 +725,11 @@ impl PluginManager {
         total_minor: i64,
         currency: &str,
     ) -> Result<Vec<String>, LuaError> {
+        if let Some(error) = &self.load_error {
+            return Err(LuaError::Script(format!(
+                "plugins failed to load, refusing to validate checkout                  without merchant rules: {error}"
+            )));
+        }
         let lua = self.runtime.inner();
         let mut errors = Vec::new();
         for sandbox in &self.plugins {
