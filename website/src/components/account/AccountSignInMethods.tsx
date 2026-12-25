@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { fmtDate } from './accountShared';
 import { t, type Labels } from '../../i18n/labels';
 
 /** A linked sign-in method from GET /api/v1/web/identities. */
@@ -10,6 +11,7 @@ export interface SignInMethod {
 }
 
 interface Props {
+  locale?: string;
   /** Strings this section reads; AccountView passes its own map. */
   labels: Labels;
   identities: SignInMethod[] | null;
@@ -28,7 +30,7 @@ interface Props {
  * states the property that makes the Unlink button safe to press: the account's
  * email code always works, so removing a linked method cannot lock anyone out.
  */
-export default function AccountSignInMethods({ labels, identities, unlinkingId, unlinkError, unlinkedMethod, onUnlink }: Props) {
+export default function AccountSignInMethods({ locale = 'en', labels, identities, unlinkingId, unlinkError, unlinkedMethod, onUnlink }: Props) {
   // Focus recovery, same reason as AccountDevices: a successful unlink removes
   // the whole row, including the button that was pressed, and focus would
   // otherwise land on <body>. Here the row goes away entirely, so this waits for
@@ -36,6 +38,7 @@ export default function AccountSignInMethods({ labels, identities, unlinkingId, 
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const unlinkButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const focusedFor = useRef<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!unlinkedMethod || focusedFor.current === unlinkedMethod.id) return;
@@ -66,18 +69,26 @@ export default function AccountSignInMethods({ labels, identities, unlinkingId, 
               <div className="min-w-0">
                 <p className="text-sm font-medium text-ink truncate">{providerName(labels, method.provider)}</p>
                 {method.email && <p className="text-xs text-muted truncate">{method.email}</p>}
+                {method.lastLogin && <p className="text-xs text-muted">{t(labels, 'account.lastLogin').replace('{date}', fmtDate(method.lastLogin, locale))}</p>}
               </div>
+              {confirmingId === method.id ? (
+                <span className="ml-2 inline-flex flex-shrink-0 items-center gap-1">
+                  <button type="button" onClick={() => { setConfirmingId(null); onUnlink(method); }} disabled={unlinkingId === method.id} className="inline-flex min-h-11 items-center rounded border border-danger/40 bg-danger/10 px-2 py-1 text-xs font-semibold text-danger disabled:opacity-50">{t(labels, 'account.unlinkConfirm')}</button>
+                  <button type="button" onClick={() => setConfirmingId(null)} className="inline-flex min-h-11 items-center rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-ink">{t(labels, 'account.cancelAction')}</button>
+                </span>
+              ) : (
               <button
                 type="button"
                 ref={(el) => {
                   unlinkButtonRefs.current[method.id] = el;
                 }}
-                onClick={() => onUnlink(method)}
+                onClick={() => setConfirmingId(method.id)}
                 disabled={unlinkingId === method.id}
-                className="ml-2 inline-flex flex-shrink-0 items-center gap-1 rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-muted hover:bg-ink/5 disabled:opacity-50"
+                className="ml-2 inline-flex min-h-11 flex-shrink-0 items-center gap-1 rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-muted hover:bg-ink/5 disabled:opacity-50"
               >
                 {unlinkingId === method.id ? t(labels, 'account.unlinking') : t(labels, 'account.unlink')}
               </button>
+              )}
             </div>
           ))}
         </div>

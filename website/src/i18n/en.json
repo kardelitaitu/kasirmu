@@ -489,9 +489,9 @@
     "noLicenseKey": "No licence key yet — the Free plan does not need one.",
     "graceHint": "Your access continues until {date}. Renew before then to avoid interruption.",
     "graceHintNoDate": "Your access continues for the rest of the paid period. Renew before it ends to avoid interruption.",
-    "pausedHint": "Your subscription is paused. Need help resuming it?",
+    "pausedHint": "Your subscription is paused and will resume automatically when the pause ends. Want to resume sooner? ",
     "revokedHint": "This subscription was revoked. Need help?",
-    "pastDueHint": "A payment is past due. Resolve it before access ends — need help?",
+    "pastDueHint": "A payment is past due. There is no saved card to update — pay again from the pricing page to keep access, or get help: ",
     "pendingHint": "Your payment is still pending. Reload later to check whether it has completed.",
     "unknownStatusHint": "We couldn't confirm this subscription status. Reload to check again, or get help if it doesn't clear.",
     "renewHint": "Your subscription is no longer active.",
@@ -528,7 +528,13 @@
     "billingInvoicesHint": "View transaction receipts and tax invoice history for your account.",
     "viewReceipts": "Access Billing Portal & Receipts",
     "invoiceNote": "Need a formal corporate tax invoice? Contact sales@kasir.mu with your company NPWP/VAT details.",
-    "invoiceSubject": "Invoice Request - {email}"
+    "invoiceSubject": "Invoice Request - {email}",
+    "revokeConfirm": "Confirm revoke",
+    "revokeError": "Could not revoke that terminal. Please try again.",
+    "moreDevices": "+{count} more",
+    "lastLogin": "Last sign-in {date}",
+    "unlinkConfirm": "Confirm unlink",
+    "cancelAction": "Cancel"
   },
   "cara": {
     "title": "How to Use kasir.mu: Step-by-Step Guides"

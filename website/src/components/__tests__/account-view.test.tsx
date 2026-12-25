@@ -1204,6 +1204,7 @@ describe('AccountView — Devices & Invoices', () => {
       act(() => {
         revokeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       });
+      clickButton(container, 'Confirm revoke');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
@@ -1253,6 +1254,7 @@ describe('AccountView — Devices & Invoices', () => {
       act(() => {
         revokeBtns[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
       });
+      clickButton(container, 'Confirm revoke');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
@@ -1299,6 +1301,7 @@ describe('AccountView — Devices & Invoices', () => {
       act(() => {
         unlinkBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       });
+      clickButton(container, 'Confirm unlink');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
@@ -1353,6 +1356,7 @@ describe('AccountView — Devices & Invoices', () => {
       act(() => {
         unlinkBtns[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
       });
+      clickButton(container, 'Confirm unlink');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
@@ -1363,6 +1367,58 @@ describe('AccountView — Devices & Invoices', () => {
       act(() => root.unmount());
       container.remove();
     }
+  });
+
+
+  it('revoke requires an inline confirm and errors are localized, count is active-only', async () => {
+    sessionStorage.setItem('oz_session', 'tok-revoke-confirm');
+    let posts = 0;
+    mockFetch((url, init) => {
+      if (url.includes('/devices') && init?.method === 'POST') { posts++; return badRequest(500); }
+      if (url.includes('/devices')) return okJson({ devices: [
+        { id: 'mac-1', machine_id: 'MACHINE-001', created: '2026-08-01T00:00:00Z', revoked_at: null },
+        { id: 'mac-2', machine_id: 'MACHINE-002', created: '2026-08-01T00:00:00Z', revoked_at: '2026-08-02T00:00:00Z' },
+      ]});
+      if (url.includes('/identities')) return okJson({ identities: [{ id: 'g1', provider: 'google', email: 'test@example.com', lastLogin: '2026-08-03T00:00:00Z' }] });
+      return okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null });
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      assertText(container, '1 terminal');
+      assertText(container, 'Last sign-in');
+      const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Revoke');
+      act(() => { btn!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+      expect(posts).toBe(0);
+      const confirm = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Confirm revoke');
+      expect(confirm).not.toBeUndefined();
+      act(() => { confirm!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+      expect(posts).toBe(1);
+      const alert = container.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain('Could not revoke');
+      expect(alert?.textContent).not.toContain('500');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('401 on revoke clears the session and shows the signed-out state', async () => {
+    sessionStorage.setItem('oz_session', 'tok-revoke-401');
+    mockFetch((url, init) => {
+      if (url.includes('/devices') && init?.method === 'POST') return badRequest(401);
+      if (url.includes('/devices')) return okJson({ devices: [{ id: 'mac-1', machine_id: 'MACHINE-001', created: '2026-08-01T00:00:00Z', revoked_at: null }] });
+      if (url.includes('/identities')) return okJson({ identities: [] });
+      return okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null });
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Revoke');
+      act(() => { btn!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      const confirm = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Confirm revoke');
+      act(() => { confirm?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(container.textContent).not.toContain('MACHINE-001');
+    } finally { act(() => root.unmount()); container.remove(); }
   });
 
   it('shows overflow hint when more than 5 devices exist', async () => {
@@ -1439,12 +1495,13 @@ describe('AccountView — Devices & Invoices', () => {
       const revokeBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Revoke');
       expect(revokeBtn).not.toBeNull();
       act(() => revokeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      clickButton(container, 'Confirm revoke');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
       expect(revokeAttempted).toBe(true);
       // The error message should appear (contains the HTTP status code).
-      assertText(container, '500');
+      assertText(container, 'Could not revoke that terminal');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -1484,6 +1541,7 @@ describe('AccountView — Devices & Invoices', () => {
       const revokeBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Revoke');
       expect(revokeBtn).not.toBeNull();
       act(() => revokeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      clickButton(container, 'Confirm revoke');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
@@ -2330,9 +2388,9 @@ describe('AccountView — subscription edge-state matrix', () => {
   it.each([
     ['grace_period', 'In grace period', 'Your access continues until Jan 15, 2027. Renew before then to avoid interruption.', true],
     ['canceled', 'Cancelled', 'Your access continues until Jan 15, 2027. Renew before then to avoid interruption.', true],
-    ['paused', 'Paused', 'Your subscription is paused. Need help resuming it?', false],
+    ['paused', 'Paused', 'will resume automatically when the pause ends', false],
     ['revoked', 'Revoked', 'This subscription was revoked. Need help?', false],
-    ['past_due', 'Payment past due', 'A payment is past due. Resolve it before access ends — need help?', false],
+    ['past_due', 'Payment past due', 'no saved card to update', false],
     ['pending', 'Payment pending', 'Your purchase is confirmed, but the subscription isn\'t visible yet', false],
     ['future_status', 'Status unavailable', "We couldn't confirm this subscription status. Reload to check again, or get help if it doesn't clear.", false],
   ])('renders %s honestly with the correct CTA', async (status, label, hint, renew) => {

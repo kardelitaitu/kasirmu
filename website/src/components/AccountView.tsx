@@ -257,6 +257,12 @@ export const ACCOUNT_LABELS = [
   'account.renewsInDay',
   'account.renewsInDays',
   'account.revokeDevice',
+  'account.revokeConfirm',
+  'account.revokeError',
+  'account.moreDevices',
+  'account.lastLogin',
+  'account.unlinkConfirm',
+  'account.cancelAction',
   'account.signIn',
   'account.signInMethods',
   'account.signInMethodsAlwaysEmail',
@@ -635,7 +641,8 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!res.ok) throw new Error(`revoke failed (${res.status})`);
+      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (!res.ok) throw new Error(t(labels, 'account.revokeError'));
       // The revoke is a destructive action with no navigation and no dialog to
       // dismiss, so without this the only feedback was a badge flipping in a
       // list the user may not be looking at. Measured 2026-09-23: the response
@@ -652,8 +659,8 @@ export default function AccountView({ locale, labels, pricing }: Props) {
           return list.map((d) => (d.id === device.id ? { ...d, revoked_at: d.revoked_at ?? new Date().toISOString() } : d));
         });
       }
-    } catch (err) {
-      if (mountedRef.current) setRevokeError(err instanceof Error ? err.message : String(err));
+    } catch {
+      if (mountedRef.current) setRevokeError(t(labels, 'account.revokeError'));
     } finally {
       if (mountedRef.current) setRevokingId(null);
     }
@@ -672,6 +679,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
       if (!res.ok) throw new Error(String(res.status));
       // Same reason as the revoke line above: the row disappearing IS the only
       // feedback otherwise, and it is silent to a screen reader.
@@ -882,6 +890,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
       {/* Linked sign-in methods (ADR #54) */}
       {tenant && (
         <DeferredSection><AccountSignInMethods
+          locale={locale}
           labels={labels}
           identities={identities}
           unlinkingId={unlinkingId}

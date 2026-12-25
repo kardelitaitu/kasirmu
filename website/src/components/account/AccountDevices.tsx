@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { t, type Labels } from '../../i18n/labels';
 import { fmtDate } from './accountShared';
 
@@ -41,6 +41,7 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const revokeButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const focusedFor = useRef<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!revokedMachine || focusedFor.current === revokedMachine) return;
@@ -75,7 +76,7 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
           </h2>
           <span className="rounded-full bg-accent/15 px-2.5 py-0.5 text-xs font-semibold text-link">
             {devices !== null
-              ? t(labels, 'account.terminalCountLive').replace('{count}', String(devices.length))
+              ? t(labels, 'account.terminalCountLive').replace('{count}', String(devices.filter((d) => !d.revoked_at).length))
               : licenseTierKey === 'pro' || licenseTierKey === 'enterprise' || licenseTierKey === 'premium'
                 ? t(labels, 'account.terminalUnlimited')
                 : t(labels, 'account.terminalCount')}
@@ -116,15 +117,21 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
                 }`}>
                   {d.revoked_at ? t(labels, 'account.statusRevoked') : t(labels, 'account.statusActive')}
                 </span>
-                {!d.revoked_at && d.id && (
+                {!d.revoked_at && d.id && confirmingId === d.id && (
+                  <>
+                    <button type="button" onClick={() => { setConfirmingId(null); onRevoke(d); }} disabled={revokingId === d.id} className="inline-flex min-h-11 items-center rounded border border-danger/40 bg-danger/10 px-2 py-1 text-xs font-semibold text-danger disabled:opacity-50">{t(labels, 'account.revokeConfirm')}</button>
+                    <button type="button" onClick={() => setConfirmingId(null)} className="inline-flex min-h-11 items-center rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-ink">{t(labels, 'account.cancelAction')}</button>
+                  </>
+                )}
+                {!d.revoked_at && d.id && confirmingId !== d.id && (
                   <button
                     type="button"
                     ref={(el) => {
                       if (d.id) revokeButtonRefs.current[d.id] = el;
                     }}
-                    onClick={() => onRevoke(d)}
+                    onClick={() => setConfirmingId(d.id ?? null)}
                     disabled={revokingId === d.id}
-                    className="inline-flex items-center gap-1 rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-ink transition hover:bg-ink/5 hover:border-danger/40 disabled:opacity-50"
+                    className="inline-flex min-h-11 items-center gap-1 rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-ink transition hover:bg-ink/5 hover:border-danger/40 disabled:opacity-50"
                   >
                     {revokingId === d.id ? '…' : t(labels, 'account.revokeDevice')}
                   </button>
@@ -144,7 +151,7 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
             </p>
           )}
           {devices.length > 5 && (
-            <p className="text-xs text-muted text-center pt-1">+{devices.length - 5} more</p>
+            <p className="text-xs text-muted text-center pt-1">{t(labels, 'account.moreDevices').replace('{count}', String(devices.length - 5))}</p>
           )}
         </div>
       ) : (

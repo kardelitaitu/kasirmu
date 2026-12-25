@@ -493,9 +493,9 @@
     "noLicenseKey": "Belum ada kunci lisensi — paket Gratis tidak memerlukannya.",
     "graceHint": "Akses Anda berlanjut hingga {date}. Perpanjang sebelum tanggal tersebut agar tidak terputus.",
     "graceHintNoDate": "Akses Anda berlanjut hingga akhir periode yang sudah dibayar. Perpanjang sebelum berakhir agar tidak terputus.",
-    "pausedHint": "Langganan Anda sedang ditangguhkan. Perlu bantuan untuk melanjutkannya?",
+    "pausedHint": "Langganan Anda ditangguhkan dan akan berlanjut otomatis saat masa tangguh berakhir. Ingin melanjutkan lebih cepat? ",
     "revokedHint": "Langganan ini telah dicabut. Perlu bantuan?",
-    "pastDueHint": "Ada pembayaran yang tertunggak. Selesaikan sebelum akses berakhir — perlu bantuan?",
+    "pastDueHint": "Ada pembayaran yang tertunggak. Tidak ada kartu tersimpan untuk diperbarui — bayar lagi dari halaman harga agar akses berlanjut, atau minta bantuan: ",
     "pendingHint": "Pembayaran Anda masih tertunda. Muat ulang nanti untuk memeriksa apakah sudah selesai.",
     "unknownStatusHint": "Kami tidak dapat memastikan status langganan ini. Muat ulang untuk memeriksa lagi, atau minta bantuan jika tetap tidak jelas.",
     "renewHint": "Langganan Anda tidak lagi aktif.",
@@ -532,7 +532,13 @@
     "billingInvoicesHint": "Lihat kuitansi transaksi dan riwayat faktur pajak untuk akun Anda.",
     "viewReceipts": "Buka portal tagihan & kuitansi",
     "invoiceNote": "Butuh faktur pajak perusahaan resmi? Hubungi sales@kasir.mu dengan detail NPWP perusahaan Anda.",
-    "invoiceSubject": "Permintaan Faktur - {email}"
+    "invoiceSubject": "Permintaan Faktur - {email}",
+    "revokeConfirm": "Konfirmasi cabut",
+    "revokeError": "Tidak dapat mencabut terminal itu. Silakan coba lagi.",
+    "moreDevices": "+{count} lainnya",
+    "lastLogin": "Terakhir masuk {date}",
+    "unlinkConfirm": "Konfirmasi putuskan",
+    "cancelAction": "Batal"
   },
   "cara": {
     "title": "Cara Pakai kasir.mu: Panduan Langkah demi Langkah"
