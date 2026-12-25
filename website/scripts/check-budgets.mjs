@@ -62,6 +62,16 @@ function selfTest() {
   return failed === 0;
 }
 
+function walk(dir) {
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walk(path));
+    else if (entry.isFile()) out.push(path);
+  }
+  return out;
+}
+
 function main() {
   if (!existsSync(DIST)) {
     console.log('check-budgets: no dist/ yet — run npm run build first (warning only)');
