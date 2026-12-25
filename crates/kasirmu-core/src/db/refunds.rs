@@ -569,13 +569,15 @@ impl Store<'_> {
         if let Some(customer_id) = sale_customer_id.as_deref()
             && let Err(e) = reverse_customer_spend_on_refund(
                 &tx,
-                customer_id,
-                &refund.sale_id,
-                &refund.id,
-                refund.total.minor_units,
-                sale_total,
-                sale_base_total,
-                &refund.created_at,
+                CustomerSpendReversal {
+                    customer_id,
+                    sale_id: &refund.sale_id,
+                    refund_id: &refund.id,
+                    refund_total_minor: refund.total.minor_units,
+                    sale_total_minor: sale_total,
+                    sale_base_total_minor: sale_base_total,
+                    at: &refund.created_at,
+                },
             )
         {
             tracing::warn!(
@@ -962,6 +964,35 @@ impl Store<'_> {
     }
 }
 
+/// Arguments for [`reverse_customer_spend_on_refund`], all of them required.
+///
+/// Bundled into a struct so the three ids and the three minor-unit totals
+/// are named at every call site and cannot be transposed positionally —
+/// the originator and the sync lane assemble the same values from
+/// different rows (a `Refund` plus its sale row, a replicated payload plus
+/// its sale row), which is exactly where a swapped pair would hide.
+#[derive(Debug, Clone, Copy)]
+pub struct CustomerSpendReversal<'a> {
+    /// `customers.id` whose lifetime spend is reversed.
+    pub customer_id: &'a str,
+    /// `sales.id` the refund belongs to.
+    pub sale_id: &'a str,
+    /// `refunds.id` being applied; distinguishes an already-recorded
+    /// refund row from one the caller has yet to record.
+    pub refund_id: &'a str,
+    /// This refund's total in minor units; a negative value is clamped
+    /// to zero rather than credited (see the function doc).
+    pub refund_total_minor: i64,
+    /// The original sale total in minor units — the denominator the
+    /// refund's share of the base-currency accrual is measured against.
+    pub sale_total_minor: i64,
+    /// The sale total in base currency, minor units, when the sale
+    /// recorded one; `None` reverses against the sale total itself.
+    pub sale_base_total_minor: Option<i64>,
+    /// The refund's timestamp, stamped on the customer row.
+    pub at: &'a str,
+}
+
 /// CRM-06: reverse the customer's lifetime spend for a refund — the ONE
 /// writer of this money value.
 ///
@@ -993,13 +1024,7 @@ impl Store<'_> {
 /// and stock already credited.
 pub fn reverse_customer_spend_on_refund(
     conn: &rusqlite::Connection,
-    customer_id: &str,
-    sale_id: &str,
-    refund_id: &str,
-    refund_total_minor: i64,
-    sale_total_minor: i64,
-    sale_base_total_minor: Option<i64>,
-    at: &str,
+    args: CustomerSpendReversal<'_>,
 ) -> Result<(), CoreError> {
     // A NEGATIVE reversal amount would run the clamp the wrong way. The clamped
     // UPDATE is `MAX(total_spent_minor - ?1, 0)`, so subtracting a negative
@@ -1013,37 +1038,34 @@ pub fn reverse_customer_spend_on_refund(
     // Clamped at the source rather than in the SQL: `max(0)` here also covers the
     // base-currency conversion below, which is where a sign would otherwise be
     // reintroduced.
-    if refund_total_minor < 0 {
+    if args.refund_total_minor < 0 {
         tracing::warn!(
-            customer_id,
-            refund_total_minor,
+            customer_id = args.customer_id,
+            refund_total_minor = args.refund_total_minor,
             "negative refund total on a spend reversal; clamping to zero rather than crediting the customer"
         );
     }
-    let refund_total_minor = refund_total_minor.max(0);
+    let refund_total_minor = args.refund_total_minor.max(0);
     // Cumulative share, mirroring reverse_loyalty_on_refund: callers
     // record the refund row first; an unrecorded caller adds its own.
     // `prior` is the cumulative share before this refund either way, so
     // the delta telescopes across partials and caps at the base total.
-    let (recorded_total, this_recorded): (i64, bool) = conn
-        .query_row(
-            "SELECT COALESCE(SUM(total_minor), 0), EXISTS(SELECT 1 FROM refunds WHERE id = ?2) FROM refunds WHERE sale_id = ?1",
-            params![sale_id, refund_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(CoreError::Db)?;
+    let (recorded_total, this_recorded): (i64, bool) = conn.query_row(
+        "SELECT COALESCE(SUM(total_minor), 0), EXISTS(SELECT 1 FROM refunds WHERE id = ?2) FROM refunds WHERE sale_id = ?1",
+        params![args.sale_id, args.refund_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
     let cumulative_refunded =
         recorded_total.saturating_add(if this_recorded { 0 } else { refund_total_minor });
     let refund_base = crate::foundation::lifetime_spend_reversal_delta(
-        sale_base_total_minor,
+        args.sale_base_total_minor,
         cumulative_refunded,
-        sale_total_minor,
+        args.sale_total_minor,
         cumulative_refunded.saturating_sub(refund_total_minor),
     );
     // Phase 5 P5.3: through the core-owned crm surface, the single writer of
     // `customers.total_spent_minor` (the mirror of the completion accrual).
-    crate::db::Store::reverse_lifetime_spend_in_tx(conn, customer_id, refund_base, at)?;
-    Ok(())
+    Store::reverse_lifetime_spend_in_tx(conn, args.customer_id, refund_base, args.at).map(|_| ())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────

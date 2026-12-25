@@ -6,6 +6,7 @@
 
 use kasirmu_core::AuditEntry;
 use kasirmu_core::db::Store;
+use kasirmu_core::db::refunds::{CustomerSpendReversal, reverse_customer_spend_on_refund};
 use kasirmu_core::error::CoreError;
 use rusqlite::OptionalExtension;
 
@@ -611,15 +612,17 @@ pub(super) fn reverse_customer_spend_for_refund_in_tx(
     let Some(customer_id) = sale_customer_id.as_deref() else {
         return Ok(());
     };
-    kasirmu_core::db::refunds::reverse_customer_spend_on_refund(
+    reverse_customer_spend_on_refund(
         tx,
-        customer_id,
-        &payload.sale_id,
-        &payload.id,
-        payload.total_minor,
-        sale_total,
-        sale_base_total,
-        &payload.created_at,
+        CustomerSpendReversal {
+            customer_id,
+            sale_id: &payload.sale_id,
+            refund_id: &payload.id,
+            refund_total_minor: payload.total_minor,
+            sale_total_minor: sale_total,
+            sale_base_total_minor: sale_base_total,
+            at: &payload.created_at,
+        },
     )
 }
 

@@ -1059,13 +1059,15 @@ fn a_negative_refund_total_does_not_credit_lifetime_spend() {
     // A negative total, as a corrupt replicated payload would carry it.
     crate::db::refunds::reverse_customer_spend_on_refund(
         &conn,
-        "cust-neg",
-        "ref-sale-1",
-        "refund-neg",
-        -1000,
-        700,
-        None,
-        "2025-02-01T00:00:00.000Z",
+        CustomerSpendReversal {
+            customer_id: "cust-neg",
+            sale_id: "ref-sale-1",
+            refund_id: "refund-neg",
+            refund_total_minor: -1000,
+            sale_total_minor: 700,
+            sale_base_total_minor: None,
+            at: "2025-02-01T00:00:00.000Z",
+        },
     )
     .unwrap();
 
@@ -1107,13 +1109,15 @@ fn a_base_currency_conversion_cannot_wrap_into_a_credit() {
 
     crate::db::refunds::reverse_customer_spend_on_refund(
         &conn,
-        "cust-wrap",
-        "ref-sale-1",
-        "refund-wrap",
-        1000,
-        1,
-        Some(i64::MAX),
-        "2025-02-01T00:00:00.000Z",
+        CustomerSpendReversal {
+            customer_id: "cust-wrap",
+            sale_id: "ref-sale-1",
+            refund_id: "refund-wrap",
+            refund_total_minor: 1000,
+            sale_total_minor: 1,
+            sale_base_total_minor: Some(i64::MAX),
+            at: "2025-02-01T00:00:00.000Z",
+        },
     )
     .unwrap();
 
