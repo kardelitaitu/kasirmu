@@ -139,3 +139,19 @@ fn is_stamped_requires_a_well_formed_vector() {
     assert!(is_stamped(r#"{"_vector":{"a":18446744073709551615}}"#));
     assert!(is_stamped(&stamp_payload("{}", "t1", u64::MAX)));
 }
+
+/// Ceiling counters survive stamping exactly: stamping at
+/// u64::MAX writes MAX (never a wrapped small value), and
+/// re-stamping a payload whose entries already sit at MAX with a
+/// small counter keeps MAX for this terminal and its peer — the
+/// pointwise maximum, not the latest write.
+#[test]
+fn stamping_at_the_ceiling_never_wraps_or_regresses() {
+    let value = fields(&stamp_payload("{}", "t1", u64::MAX));
+    assert_eq!(value[VECTOR_FIELD]["t1"].as_u64(), Some(u64::MAX));
+
+    let payload = r#"{"_vector":{"t1":18446744073709551615,"t2":18446744073709551615},"x":1}"#;
+    let value = fields(&stamp_payload(payload, "t1", 1));
+    assert_eq!(value[VECTOR_FIELD]["t1"].as_u64(), Some(u64::MAX));
+    assert_eq!(value[VECTOR_FIELD]["t2"].as_u64(), Some(u64::MAX));
+}

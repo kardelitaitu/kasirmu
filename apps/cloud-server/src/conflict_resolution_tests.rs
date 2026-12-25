@@ -253,6 +253,39 @@ fn tie_break_prefers_the_vector_that_saw_more_events() {
     assert_eq!(tie_break(&busier, &quieter), std::cmp::Ordering::Greater);
 }
 
+/// Counter ceilings must not wrap the event total. A vector seeded
+/// at u64::MAX is reachable without 2^64 events: `parse_counter`
+/// accepts the ceiling from a restored/corrupt clock row and
+/// `extract_vector` accepts it from a peer payload. Summing the
+/// counters in u64 wrapped {a: MAX, b: 1} to a total of 0 (and
+/// panicked under debug overflow checks), so the vector that saw
+/// the most events lost the tie-break to a single-event vector —
+/// causality inverted at exactly the ceiling. The total is exact,
+/// so {a: MAX, b: MAX} also beats {a: MAX, c: 1}; a saturating
+/// u64 sum would tie those and let the terminal set decide.
+#[test]
+fn tie_break_counter_total_never_wraps_at_the_ceiling() {
+    let maxed = vector(&[("a", u64::MAX), ("b", 1)]);
+    let single = vector(&[("c", 1)]);
+    assert_eq!(tie_break(&maxed, &single), std::cmp::Ordering::Greater);
+    assert_eq!(tie_break(&single, &maxed), std::cmp::Ordering::Less);
+
+    let double_max = vector(&[("a", u64::MAX), ("b", u64::MAX)]);
+    let max_plus_one = vector(&[("a", u64::MAX), ("c", 1)]);
+    assert_eq!(
+        tie_break(&double_max, &max_plus_one),
+        std::cmp::Ordering::Greater
+    );
+    assert_eq!(
+        tie_break(&max_plus_one, &double_max),
+        std::cmp::Ordering::Less
+    );
+    assert_eq!(
+        tie_break(&double_max, &double_max),
+        std::cmp::Ordering::Equal
+    );
+}
+
 #[test]
 fn a_customer_edit_to_different_fields_merges() {
     let stored = vector(&[("a", 2), ("b", 1)]);
