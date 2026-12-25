@@ -166,3 +166,122 @@ fn csv_cell_escaping() {
     assert_eq!(csv_cell("hello, world"), "\"hello, world\"");
     assert_eq!(csv_cell("say \"hi\""), "\"say \"\"hi\"\"\"");
 }
+
+// ── CSV escaping: formula injection + bare CR ──────────────────
+//
+// CLI-EXPORT-CSV-FORMULA-01 neutralised OWASP CSV formula injection in
+// the CLI writer and the UI escapers (a cell starting with `=`, `+`,
+// `-`, `@`, TAB or CR gets a leading `'`). The bundle writer below is
+// the third CSV surface and wrote user-controlled names/SKUs raw, so a
+// package-imported product named `=HYPERLINK(...)` evaluated as a
+// formula when the bundle was opened in a spreadsheet. A bare CR
+// mid-cell was also written unquoted, which record-splitting parsers
+// read as a row break.
+
+#[test]
+fn csv_cell_neutralises_formula_leading_cells() {
+    assert_eq!(csv_cell("=HYPERLINK(\"x\")"), "\"'=HYPERLINK(\"\"x\"\")\"");
+    assert_eq!(csv_cell("+1"), "'+1");
+    assert_eq!(csv_cell("-2"), "'-2");
+    assert_eq!(csv_cell("@SUM(A1)"), "'@SUM(A1)");
+    assert_eq!(csv_cell("\tfoo"), "'\tfoo");
+    assert_eq!(csv_cell("plain"), "plain");
+    assert_eq!(csv_cell(""), "");
+}
+
+#[test]
+fn csv_cell_quotes_bare_carriage_return() {
+    // Mid-cell CR: quoting is what keeps it inside the field.
+    assert_eq!(csv_cell("a\rb"), "\"a\rb\"");
+    // Leading CR is both neutralised and quoted.
+    assert_eq!(csv_cell("\rfoo"), "\"'\rfoo\"");
+    assert_eq!(csv_cell("a\nb"), "\"a\nb\"");
+}
+
+#[test]
+fn csv_row_joins_escaped_cells() {
+    let row = csv_row(["plain".to_string(), "a,b".to_string(), "=x".to_string()].into_iter());
+    assert_eq!(row, "plain,\"a,b\",'=x");
+    assert_eq!(csv_row(std::iter::empty::<String>()), "");
+}
+
+#[test]
+fn write_csv_cell_matches_csv_cell() {
+    for value in [
+        "plain",
+        "a,b",
+        "say \"hi\"",
+        "a\nb",
+        "a\rb",
+        "=formula",
+        "-5",
+        "",
+    ] {
+        let mut buf: Vec<u8> = Vec::new();
+        write_csv_cell(&mut buf, value).unwrap();
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            csv_cell(value),
+            "streaming and string escapers must agree on {value:?}"
+        );
+    }
+}
+
+#[test]
+fn bundle_csv_neutralises_formula_product_name_end_to_end() {
+    let mut bundle = empty_bundle();
+    bundle.top_products.push(TopProductRow {
+        currency: "IDR".to_string(),
+        product_id: "p1".to_string(),
+        sku: "=cmd".to_string(),
+        name: "=HYPERLINK(\"https://example.invalid\")".to_string(),
+        total_qty: 1,
+        total_minor: -500,
+        cogs_minor: 0,
+        gross_profit_minor: -500,
+        gross_margin_percent: 0.0,
+    });
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-formula");
+    let files = write_analytics_bundle_csv(&bundle, scratch.path().to_str().unwrap()).unwrap();
+    let path = files
+        .iter()
+        .find(|f| f.ends_with("top_products.csv"))
+        .unwrap();
+    let contents = std::fs::read_to_string(path).unwrap();
+    assert!(
+        contents.contains("'=cmd"),
+        "formula SKU must carry the neutralising prefix:\n{contents}"
+    );
+    assert!(
+        contents.contains("\"'=HYPERLINK"),
+        "formula name must be neutralised then quoted:\n{contents}"
+    );
+    // Negative totals take the same prefix the CLI/UI rule applies, so
+    // the three CSV surfaces cannot disagree about a cell.
+    assert!(
+        contents.contains(",'-500\n"),
+        "negative total must be neutralised like the CLI writer:\n{contents}"
+    );
+}
+
+/// A bundle with metadata only — every report section empty.
+fn empty_bundle() -> AnalyticsBundle {
+    AnalyticsBundle {
+        metadata: ExportMetadata {
+            exported_at: "2026-01-01T00:00:00Z".to_string(),
+            tenant_id: "t1".to_string(),
+            store_name: "S1".to_string(),
+            version: "test".to_string(),
+        },
+        daily_revenue: Vec::new(),
+        weekly_revenue: Vec::new(),
+        monthly_revenue: Vec::new(),
+        top_products: Vec::new(),
+        hourly_heatmap: Vec::new(),
+        category_breakdown: Vec::new(),
+        low_stock_alerts: Vec::new(),
+        active_stock_alerts: Vec::new(),
+        category_popularity: Vec::new(),
+        category_forecast: Vec::new(),
+    }
+}

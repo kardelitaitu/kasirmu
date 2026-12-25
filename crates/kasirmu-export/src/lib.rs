@@ -279,12 +279,33 @@ pub const REPORT_SCHEDULE_SETTINGS_KEY: &str = "report_schedule";
 /// Settings key used to persist the cloud export config.
 pub const CLOUD_EXPORT_SETTINGS_KEY: &str = "cloud_export_config";
 
-/// CSV escape — wraps a cell in quotes and escapes internal quotes.
+/// Neutralising prefix for a cell a spreadsheet would evaluate as a
+/// formula. The rule matches the CLI writer and the UI escapers
+/// (CLI-EXPORT-CSV-FORMULA-01): a cell beginning with `=`, `+`, `-`,
+/// `@`, TAB or CR gets a leading `'`, so the three CSV surfaces cannot
+/// disagree about a cell — negative totals included, deliberately.
+fn csv_formula_prefix(value: &str) -> &'static str {
+    match value.chars().next() {
+        Some('=' | '+' | '-' | '@' | '\t' | '\r') => "'",
+        _ => "",
+    }
+}
+
+/// Whether a cell must be quoted: it contains the delimiter, a quote,
+/// or a line break. A bare CR counts — record-splitting parsers read
+/// an unquoted CR as a row break, tearing the field across rows.
+fn csv_needs_quotes(value: &str) -> bool {
+    value.contains([',', '"', '\n', '\r'])
+}
+
+/// CSV escape — neutralises a formula-leading cell, then wraps it in
+/// quotes (escaping internal quotes) when it needs them.
 fn csv_cell(value: &str) -> String {
-    if value.contains(',') || value.contains('"') || value.contains('\n') {
-        format!("\"{}\"", value.replace('"', "\"\""))
+    let prefix = csv_formula_prefix(value);
+    if csv_needs_quotes(value) {
+        format!("\"{prefix}{}\"", value.replace('"', "\"\""))
     } else {
-        value.to_string()
+        format!("{prefix}{value}")
     }
 }
 
@@ -295,8 +316,11 @@ fn csv_row(cells: impl Iterator<Item = String>) -> String {
 }
 
 fn write_csv_cell<W: std::io::Write>(w: &mut W, value: &str) -> std::io::Result<()> {
-    if value.contains(',') || value.contains('"') || value.contains('\n') {
+    // Streaming twin of `csv_cell` — same neutralisation, same quoting.
+    let prefix = csv_formula_prefix(value);
+    if csv_needs_quotes(value) {
         w.write_all(b"\"")?;
+        w.write_all(prefix.as_bytes())?;
         for byte in value.bytes() {
             if byte == b'"' {
                 w.write_all(b"\"\"")?;
@@ -306,6 +330,7 @@ fn write_csv_cell<W: std::io::Write>(w: &mut W, value: &str) -> std::io::Result<
         }
         w.write_all(b"\"")?;
     } else {
+        w.write_all(prefix.as_bytes())?;
         w.write_all(value.as_bytes())?;
     }
     Ok(())
