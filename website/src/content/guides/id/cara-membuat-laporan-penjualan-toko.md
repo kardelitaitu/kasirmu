@@ -108,4 +108,6 @@ Laporan harian menunjukkan apa yang terjual; mengubahnya menjadi laba bersih
 butuh satu langkah lagi, dibahas di
 [cara menghitung omzet dan laba harian](/id/panduan/cara-hitung-omzet-laba-harian/).
 
+Tiga puluh laporan harian menjadi satu halaman bulanan: lihat [panduan laporan laba rugi sederhana](/id/panduan/cara-membuat-laporan-laba-rugi-sederhana/) untuk pendapatan, HPP dari persediaan, dan beban operasional dalam satu laporan.
+
 > last audited 08-12-26 by docs-auditor

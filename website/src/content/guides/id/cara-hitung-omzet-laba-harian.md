@@ -88,4 +88,6 @@ Dengan memisahkan omzet dari laba bersih, disiplin mencatat HPP modal, dan meman
 
 Untuk kafe, sisi HPP dimulai dari resep: panduan [cara hitung HPP menu kafe](/id/panduan/cara-hitung-hpp-menu-kafe/) mengerjakan contoh latte dari harga bahan sampai target persentase food cost.
 
+Laba harian adalah kebiasaannya; laporan bulanan adalah putusannya. [Panduan laporan laba rugi sederhana](/id/panduan/cara-membuat-laporan-laba-rugi-sederhana/) menyusun pendapatan, HPP, dan beban operasional sebulan menjadi satu halaman.
+
 > last audited 08-12-26 by docs-auditor

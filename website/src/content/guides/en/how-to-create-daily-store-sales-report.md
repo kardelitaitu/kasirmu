@@ -117,4 +117,6 @@ A daily report tells you what sold; turning that into a bottom line takes
 one more step, worked through in
 [how to calculate daily business profit and revenue](/en/guides/calculate-daily-business-profit/).
 
+Thirty daily reports become one monthly page: see the [simple profit and loss statement guide](/en/guides/simple-profit-and-loss-statement/) for revenue, COGS from inventory, and operating expenses in a single statement.
+
 > last audited 08-12-26 by docs-auditor

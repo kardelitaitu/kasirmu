@@ -88,4 +88,6 @@ By isolating top-line revenue from net earnings, tracking cost of goods sold wit
 
 For cafes, the COGS side starts at the recipe: our [cafe menu costing guide](/en/guides/cafe-menu-costing-food-cost/) works a latte example from ingredient prices to a target food-cost percentage.
 
+Daily profit is the habit; the monthly statement is the verdict. Our [simple profit and loss statement guide](/en/guides/simple-profit-and-loss-statement/) assembles a month of revenue, COGS, and operating expenses into one page.
+
 > last audited 08-12-26 by docs-auditor
