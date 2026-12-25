@@ -84,4 +84,17 @@ const alternatePaths = Object.fromEntries(locales.map((code) => [code, `${segmen
       }
     </ul>
   </div>
+    <script is:inline>
+      // Offline reading for docs/guides (public/sw.js): registered only
+      // from docs/guide pages, deferred to idle so it never competes
+      // with first paint. Scope "/" covers docs<->guide navigation; the
+      // worker itself refuses to cache auth/account/pricing/API.
+      (() => {
+        if (!('serviceWorker' in navigator)) return;
+        const register = () =>
+          navigator.serviceWorker.register('/sw.js').catch(() => {});
+        if ('requestIdleCallback' in window) requestIdleCallback(register);
+        else window.addEventListener('load', register, { once: true });
+      })();
+    </script>
 </Base>

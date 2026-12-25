@@ -68,6 +68,11 @@
   Cache-Control: public, max-age=604800
 /favicon.svg
   Cache-Control: public, max-age=604800
+# The offline docs worker must never be HTTP-cached: a stale sw.js
+# would pin readers to old cache versions. no-cache (revalidate every
+# update check) rather than no-store, so unchanged workers stay cheap.
+/sw.js
+  Cache-Control: no-cache
 /*
   Cache-Control: public, max-age=0, must-revalidate
   X-Content-Type-Options: nosniff
