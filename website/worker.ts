@@ -105,6 +105,24 @@ const PRIVILEGED_OZ_PATHS = new Set([
   TRAFFIC_PATH,
 ]);
 const JSON_HEADERS = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } as const;
+
+/** JSON response carrying JSON_HEADERS; `status` defaults to 200. */
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+}
+
+/** The Health-tab failure shape: `{ ok: false, error }`, always 502. */
+function healthError(error: string): Response {
+  return jsonResponse({ ok: false, error }, 502);
+}
+
+/** 302 that must not be cached and must not leak the referring URL. */
+function redirectNoStore(location: string): Response {
+  return new Response(null, {
+    status: 302,
+    headers: { Location: location, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
+  });
+}
 const COOKIE_NAME = 'kasirmu_session';
 const LEGACY_COOKIE_NAME = 'oz_session';
 
@@ -190,6 +208,9 @@ const ADMIN_LOGIN_ENTRY_PATHS = new Set([
   '/admin/login.html',
 ]);
 
+/** Extensions served as static assets on the admin host (login gate + SPA). */
+const STATIC_ASSET_RE = /\.(css|js|svg|png|jpg|jpeg|webp|gif|ico|woff2?|ttf|map)$/i;
+
 /** Where an unauthenticated admin path is sent (see ADMIN_LOGIN_ENTRY_PATHS). */
 const ADMIN_LOGIN_PATH = '/admin/login';
 
@@ -229,7 +250,7 @@ function getCookieWithLegacy(headers: Headers, name: string, legacyName: string)
 
 /** The 401 every /__oz route that needs a verified session answers. */
 function notSignedIn(): Response {
-  return new Response(JSON.stringify({ error: 'not signed in' }), { status: 401, headers: JSON_HEADERS });
+  return jsonResponse({ error: 'not signed in' }, 401);
 }
 
 /**
@@ -367,7 +388,7 @@ async function exchangeCodeForSession(opts: {
  */
 function sessionResponse(request: Request, hintDomain?: string): Response {
   const sessionCookie = getCookieWithLegacy(request.headers, COOKIE_NAME, LEGACY_COOKIE_NAME);
-  const headers = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  const headers = new Headers(JSON_HEADERS);
   if (hintDomain) {
     headers.append('Set-Cookie', signedInHintHeader(hintDomain, Boolean(sessionCookie)));
   }
@@ -495,12 +516,7 @@ function withStrictCSP(resp: Response): Response {
  */
 async function serveStatic(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
-  let resp: Response;
-  try {
-    resp = await env.ASSETS.fetch(request);
-  } catch {
-    return assetsUnavailable();
-  }
+  const resp = await assetsFetch(env, request);
 
   // Copy original headers into a plain object we can pass to the Response
   // constructor. Using resp.headers directly sometimes fails in Workers
@@ -637,14 +653,7 @@ export default {
     if (hostname === CUSTOMER_DASHBOARD_HOST) {
       const isLoginPath = url.pathname.includes('login');
       const target = isLoginPath ? CUSTOMER_LOGIN_URL : CUSTOMER_ACCOUNT_URL;
-      return new Response(null, {
-        status: 302,
-        headers: {
-          Location: target,
-          'Cache-Control': 'no-store',
-          'Referrer-Policy': 'no-referrer',
-        },
-      });
+      return redirectNoStore(target);
     }
 
     // ── Hostname-based auth gate ──────────────────────────────────
@@ -679,10 +688,7 @@ export default {
             signal: AbortSignal.timeout(30000),
           });
         } catch {
-          return new Response(JSON.stringify({ error: 'license api unreachable' }), {
-            status: 502,
-            headers: JSON_HEADERS,
-          });
+          return jsonResponse({ error: 'license api unreachable' }, 502);
         }
         const respHeaders = new Headers(res.headers);
         // WEB-2: echo a fixed allow-list origin instead of `*`. The
@@ -762,12 +768,8 @@ export default {
       // recent lines from the running pod(s); the worker sorts ascending
       // so the panel reads chronologically (oldest at top).
       if (url.pathname === NF_LOGS_PATH) {
-        // Session gate: PRIVILEGED_OZ_PATHS check above.
         if (!env.NF_API_KEY) {
-          return new Response(JSON.stringify({ error: 'log proxy not configured (missing NF_API_KEY)' }), {
-            status: 503,
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-          });
+          return jsonResponse({ error: 'log proxy not configured (missing NF_API_KEY)' }, 503);
         }
         const requested = parseInt(url.searchParams.get('lines') ?? '100', 10);
         const lineLimit = Math.min(Math.max(Number.isFinite(requested) ? requested : 100, 1), 500);
@@ -782,10 +784,7 @@ export default {
             const detail = nfRes.status === 401
               ? 'Northflank denied the log read — the logging API role needs Project > Services > Deployment > View Observability'
               : `Northflank responded ${nfRes.status}`;
-            return new Response(JSON.stringify({ ok: false, error: detail }), {
-              status: 502,
-              headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-            });
+            return healthError(detail);
           }
           const nfBody = await nfRes.json() as { data?: Array<{ ts?: string; log?: string; containerId?: string }> };
           const raw = Array.isArray(nfBody.data) ? nfBody.data : [];
@@ -793,14 +792,9 @@ export default {
             .map(l => ({ ts: String(l.ts ?? ''), log: String(l.log ?? ''), containerId: String(l.containerId ?? '') }))
             .sort((a, b) => a.ts.localeCompare(b.ts))
             .slice(-lineLimit);
-          return new Response(JSON.stringify({ ok: true, lines: out }), {
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-          });
+          return jsonResponse({ ok: true, lines: out });
         } catch {
-          return new Response(JSON.stringify({ ok: false, error: 'could not reach Northflank' }), {
-            status: 502,
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-          });
+          return healthError('could not reach Northflank');
         }
       }
 
@@ -810,12 +804,8 @@ export default {
       // Returns the latest deployments (message, author, trigger, version)
       // newest-first; capped at 10 entries.
       if (url.pathname === CF_DEPLOYS_PATH) {
-        // Session gate: PRIVILEGED_OZ_PATHS check above.
         if (!env.CF_API_KEY) {
-          return new Response(JSON.stringify({ error: 'deployments proxy not configured (missing CF_API_KEY)' }), {
-            status: 503,
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-          });
+          return jsonResponse({ error: 'deployments proxy not configured (missing CF_API_KEY)' }, 503);
         }
         const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${CF_SCRIPT_NAME}/deployments`;
         try {
@@ -824,10 +814,7 @@ export default {
             signal: AbortSignal.timeout(8000),
           });
           if (!cfRes.ok) {
-            return new Response(JSON.stringify({ ok: false, error: `Cloudflare responded ${cfRes.status}` }), {
-              status: 502,
-              headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-            });
+            return healthError(`Cloudflare responded ${cfRes.status}`);
           }
           const cfBody = await cfRes.json() as {
             success?: boolean;
@@ -840,10 +827,7 @@ export default {
           };
           if (!cfBody.success) {
             const msg = cfBody.errors && cfBody.errors[0] && cfBody.errors[0].message ? `: ${cfBody.errors[0].message}` : '';
-            return new Response(JSON.stringify({ ok: false, error: `Cloudflare API error${msg}` }), {
-              status: 502,
-              headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-            });
+            return healthError(`Cloudflare API error${msg}`);
           }
           const deploys = (cfBody.result?.deployments ?? []).slice(0, 10).map(d => ({
             id: String(d.id ?? ''),
@@ -853,14 +837,9 @@ export default {
             message: String(d.annotations?.['workers/message'] ?? ''),
             versionId: String(d.versions?.[0]?.version_id ?? ''),
           }));
-          return new Response(JSON.stringify({ ok: true, deploys }), {
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-          });
+          return jsonResponse({ ok: true, deploys });
         } catch {
-          return new Response(JSON.stringify({ ok: false, error: 'could not reach Cloudflare' }), {
-            status: 502,
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-          });
+          return healthError('could not reach Cloudflare');
         }
       }
 
@@ -869,15 +848,14 @@ export default {
       // running git sha, branch, region, instances) — the full service
       // payload is deliberately NOT relayed.
       if (url.pathname === NF_STATUS_PATH) {
-        // Session gate: PRIVILEGED_OZ_PATHS check above.
-        if (!env.NF_API_KEY) return new Response(JSON.stringify({ error: 'status proxy not configured (missing NF_API_KEY)' }), { status: 503, headers: JSON_HEADERS });
+        if (!env.NF_API_KEY) return jsonResponse({ error: 'status proxy not configured (missing NF_API_KEY)' }, 503);
         try {
           const res = await fetch(`https://api.northflank.com/v1/projects/${NF_PROJECT}/services/${NF_SERVICE}`, {
             headers: { Authorization: `Bearer ${env.NF_API_KEY}` },
             signal: AbortSignal.timeout(8000),
           });
           if (!res.ok) {
-            return new Response(JSON.stringify({ ok: false, error: `Northflank responded ${res.status}` }), { status: 502, headers: JSON_HEADERS });
+            return healthError(`Northflank responded ${res.status}`);
           }
           const b = await res.json() as {
             data?: {
@@ -888,7 +866,7 @@ export default {
             };
           };
           const s = b.data ?? {};
-          return new Response(JSON.stringify({
+          return jsonResponse({
             ok: true,
             status: {
               serviceType: String(s.serviceType ?? ''),
@@ -903,9 +881,9 @@ export default {
               region: String(s.cluster?.id ?? ''),
               instances: Number(s.deployment?.instances ?? 0),
             },
-          }), { headers: JSON_HEADERS });
+          });
         } catch {
-          return new Response(JSON.stringify({ ok: false, error: 'could not reach Northflank' }), { status: 502, headers: JSON_HEADERS });
+          return healthError('could not reach Northflank');
         }
       }
 
@@ -919,7 +897,6 @@ export default {
       // probed from the BROWSER instead (admin.js no-cors fetch, allowed
       // by the CSP's first-party connect-src entries).
       if (url.pathname === UPTIME_PATH) {
-        // Session gate: PRIVILEGED_OZ_PATHS check above.
         const checks = await Promise.all([['license api', 'https://license.kasir.mu/api/health']].map(async ([name, target]) => {
           const t0 = Date.now();
           try {
@@ -930,7 +907,7 @@ export default {
             return { name, up: false, ms: Date.now() - t0, status: 0, error: e instanceof Error ? e.message : 'network error', vantage: 'edge' as const };
           }
         }));
-        return new Response(JSON.stringify({ ok: true, checks }), { headers: JSON_HEADERS });
+        return jsonResponse({ ok: true, checks });
       }
 
       // Step 1b-6: WORKER_LOGS_PATH — this Worker's own runtime logs via
@@ -938,8 +915,7 @@ export default {
       // [observability.logs] enabled). Returns the last hour of events,
       // newest first, trimmed to the fields the panel renders.
       if (url.pathname === WORKER_LOGS_PATH) {
-        // Session gate: PRIVILEGED_OZ_PATHS check above.
-        if (!env.CF_API_KEY) return new Response(JSON.stringify({ error: 'worker logs proxy not configured (missing CF_API_KEY)' }), { status: 503, headers: JSON_HEADERS });
+        if (!env.CF_API_KEY) return jsonResponse({ error: 'worker logs proxy not configured (missing CF_API_KEY)' }, 503);
         try {
           const to = Date.now();
           const from = to - 3600000;
@@ -957,7 +933,7 @@ export default {
             signal: AbortSignal.timeout(10000),
           });
           if (!res.ok) {
-            return new Response(JSON.stringify({ ok: false, error: `Cloudflare responded ${res.status}` }), { status: 502, headers: JSON_HEADERS });
+            return healthError(`Cloudflare responded ${res.status}`);
           }
           const b = await res.json() as {
             success?: boolean;
@@ -968,7 +944,7 @@ export default {
             }> } };
           };
           if (!b.success) {
-            return new Response(JSON.stringify({ ok: false, error: 'Cloudflare telemetry query failed' }), { status: 502, headers: JSON_HEADERS });
+            return healthError('Cloudflare telemetry query failed');
           }
           const evs = b.result?.events?.events ?? [];
           const events = evs
@@ -982,9 +958,9 @@ export default {
             .filter(e => e.ts !== '1970-01-01T00:00:00.000Z')
             .sort((a, c) => c.ts.localeCompare(a.ts))
             .slice(0, 100);
-          return new Response(JSON.stringify({ ok: true, events }), { headers: JSON_HEADERS });
+          return jsonResponse({ ok: true, events });
         } catch {
-          return new Response(JSON.stringify({ ok: false, error: 'could not reach Cloudflare' }), { status: 502, headers: JSON_HEADERS });
+          return healthError('could not reach Cloudflare');
         }
       }
 
@@ -992,8 +968,7 @@ export default {
       // last 24h from the Workers GraphQL analytics dataset. The worker
       // aggregates into the buckets the sparkline needs.
       if (url.pathname === TRAFFIC_PATH) {
-        // Session gate: PRIVILEGED_OZ_PATHS check above.
-        if (!env.CF_API_KEY) return new Response(JSON.stringify({ error: 'traffic proxy not configured (missing CF_API_KEY)' }), { status: 503, headers: JSON_HEADERS });
+        if (!env.CF_API_KEY) return jsonResponse({ error: 'traffic proxy not configured (missing CF_API_KEY)' }, 503);
         try {
           const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
           const fromIso = new Date(Date.now() - 86400000).toISOString().slice(0, 19) + 'Z';
@@ -1008,7 +983,7 @@ export default {
             signal: AbortSignal.timeout(10000),
           });
           if (!res.ok) {
-            return new Response(JSON.stringify({ ok: false, error: `Cloudflare responded ${res.status}` }), { status: 502, headers: JSON_HEADERS });
+            return healthError(`Cloudflare responded ${res.status}`);
           }
           const g = await res.json() as {
             errors?: Array<{ message?: string }>;
@@ -1016,7 +991,7 @@ export default {
           };
           if (g.errors && g.errors.length > 0) {
             const msg = g.errors[0].message ? `: ${g.errors[0].message}` : '';
-            return new Response(JSON.stringify({ ok: false, error: `Cloudflare analytics error${msg}` }), { status: 502, headers: JSON_HEADERS });
+            return healthError(`Cloudflare analytics error${msg}`);
           }
           const rows = g.data?.viewer?.accounts?.[0]?.workersInvocationsAdaptive ?? [];
           const buckets = rows.map(r => ({
@@ -1024,9 +999,9 @@ export default {
             req: Number(r.sum?.requests ?? 0),
             err: Number(r.sum?.errors ?? 0),
           })).filter(b => b.t);
-          return new Response(JSON.stringify({ ok: true, buckets }), { headers: JSON_HEADERS });
+          return jsonResponse({ ok: true, buckets });
         } catch {
-          return new Response(JSON.stringify({ ok: false, error: 'could not reach Cloudflare' }), { status: 502, headers: JSON_HEADERS });
+          return healthError('could not reach Cloudflare');
         }
       }
 
@@ -1053,7 +1028,7 @@ export default {
       // the Worker's /api/v1/ proxy. The marketing host has no proxy.
       if (!sessionCookie) {
         if (hostname === 'admin.kasir.mu') {
-          const isStatic = /\.(css|js|svg|png|jpg|jpeg|webp|gif|ico|woff2?|ttf|map)$/i.test(url.pathname);
+          const isStatic = STATIC_ASSET_RE.test(url.pathname);
           if (isStatic) {
             const asset = new URL(request.url);
             asset.hostname = MARKETING_HOST;
@@ -1065,14 +1040,7 @@ export default {
           // byte-identical HTML. Redirect to the login URL instead, so the
           // host has exactly one 200 URL. See ADMIN_LOGIN_ENTRY_PATHS.
           if (!ADMIN_LOGIN_ENTRY_PATHS.has(url.pathname)) {
-            return new Response(null, {
-              status: 302,
-              headers: {
-                Location: ADMIN_LOGIN_PATH,
-                'Cache-Control': 'no-store',
-                'Referrer-Policy': 'no-referrer',
-              },
-            });
+            return redirectNoStore(ADMIN_LOGIN_PATH);
           }
           const rewritten = new URL(request.url);
           rewritten.hostname = MARKETING_HOST;
@@ -1093,7 +1061,7 @@ export default {
       const rewritten = new URL(request.url);
       rewritten.hostname = MARKETING_HOST;
       const p = url.pathname;
-      const isAsset = /\.(css|js|svg|png|jpg|jpeg|webp|gif|ico|woff2?|ttf|map)$/i.test(p);
+      const isAsset = STATIC_ASSET_RE.test(p);
       // Static assets carry their correct /admin/* path already. Only prepend /admin for HTML paths.
       rewritten.pathname = isAsset ? p : (p === '/' || !p.startsWith('/admin') ? '/admin' + p : p);
       rewritten.search = isAsset ? url.search : '';
@@ -1119,14 +1087,7 @@ export default {
     // owns the proxy. The admin host's own asset loads call env.ASSETS.fetch
     // directly (a binding call, not this handler), so they are unaffected.
     if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
-      return new Response(null, {
-        status: 302,
-        headers: {
-          Location: `https://admin.kasir.mu${url.pathname}${url.search}`,
-          'Cache-Control': 'no-store',
-          'Referrer-Policy': 'no-referrer',
-        },
-      });
+      return redirectNoStore(`https://admin.kasir.mu${url.pathname}${url.search}`);
     }
 
     // One-time exchange code (hardening F1, R1): the login page
