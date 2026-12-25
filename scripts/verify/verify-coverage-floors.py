@@ -50,6 +50,7 @@ import argparse
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -73,6 +74,31 @@ def fixture_root():
     if root:
         os.makedirs(root, exist_ok=True)
     return root
+
+
+class _FixtureDir:
+    """A self-deleting temp directory that also works on Python 3.9.
+
+    `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)` is 3.10+, and a
+    bare `python3` on this host is 3.9.6 -- so a direct self-test run died with
+    `TypeError: __init__() got an unexpected keyword argument
+    'ignore_cleanup_errors'` before grading a single case (measured 2026-12-26).
+    mkdtemp plus an ignore-errors rmtree is the same behaviour with no version
+    floor, and it is the substitution check-docs-budget.py and
+    verify-component-docs.py already made.
+    """
+
+    def __init__(self, dir=None):
+        self._parent = dir
+        self._path = None
+
+    def __enter__(self):
+        self._path = tempfile.mkdtemp(dir=self._parent)
+        return self._path
+
+    def __exit__(self, *exc_info):
+        shutil.rmtree(self._path, ignore_errors=True)
+        return False
 
 
 FLOORS_PATH = ROOT / "scripts" / "coverage-floors.json"
@@ -572,8 +598,7 @@ def _shell_ladder_body() -> int:
                 rc = se.code
         return rc, out.getvalue() + err.getvalue()
 
-    with tempfile.TemporaryDirectory(dir=fixture_root(),
-                                     ignore_cleanup_errors=True) as td:
+    with _FixtureDir(dir=fixture_root()) as td:
         base = Path(td).resolve()
         floors_doc = {"scripts/coverage-floors.json": FLOORS_DOC}
 
