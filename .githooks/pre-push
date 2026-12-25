@@ -41,16 +41,20 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 # A hook that never sourced ~/.zprofile sees neither. Probe the usual
 # install prefixes before falling back to PATH order so the gate runs the
 # same toolchain a login shell would.
+# Version-gated: accept first candidate >= 3.12 (gate scripts use f-string
+# backslashes). Probing PATH names first is the bug this replaces: python3
+# (3.9.6) exists on PATH while python3.12 only exists under Homebrew, so a
+# name-first probe selected 3.9 and four gates died at import.
 PYTHON=""
-for cand in python3.12 python3 python; do
-    if command -v "$cand" >/dev/null 2>&1; then PYTHON="$cand"; break; fi
+for cand in /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 \
+            /usr/local/bin/python3.13 /usr/local/bin/python3.12 \
+            python3.13 python3.12 python3.11 python3.10 python3 python \
+            /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+    if command -v "$cand" >/dev/null 2>&1 && \
+       "$cand" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)' 2>/dev/null; then
+        PYTHON="$cand"; break
+    fi
 done
-if [ -z "$PYTHON" ]; then
-    for cand in /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3 \
-                /usr/local/bin/python3.12 /usr/local/bin/python3; do
-        if [ -x "$cand" ]; then PYTHON="$cand"; break; fi
-    done
-fi
 if [ -z "$PYTHON" ]; then
     for cand in python3 python; do
         if command -v "$cand" >/dev/null 2>&1; then PYTHON="$cand"; break; fi
