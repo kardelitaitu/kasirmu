@@ -517,3 +517,620 @@ async fn add_count_line_rejects_a_blank_sku() {
         }
     }
 }
+
+// ── Slice 13b: refusal doors ──────────────────────────────────────
+//
+// The tests above prove the happy paths, two invalid-session doors and
+// three staff-denied doors. The block below pins the remaining doors of
+// every scoped command: session resolution, the exact
+// `inventory:count` gate, quantity validation order, unknown /
+// non-editable counts and lines, status transitions, and the
+// adjustment a completion actually writes.
+
+fn owner_bridge() -> TestBridge {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1")
+}
+
+fn staff_bridge() -> TestBridge {
+    let conn = crate::testing::temp_conn();
+    seed_staff(&conn);
+    scoped_bridge(conn, "tok", "user-staff", "role-staff", "s1")
+}
+
+fn expect_invalid<T: std::fmt::Debug>(result: Result<T, BridgeError>, needle: &str) {
+    match result {
+        Err(BridgeError::Invalid(msg)) => assert!(
+            msg.contains(needle),
+            "refusal must mention {needle:?}; got: {msg}"
+        ),
+        other => panic!("expected Invalid({needle:?}), got {other:?}"),
+    }
+}
+
+fn expect_denied<T: std::fmt::Debug>(result: Result<T, BridgeError>) {
+    match result {
+        Err(BridgeError::PermissionDenied(msg)) => assert!(
+            msg.contains("inventory:count"),
+            "the gate must name the exact permission it enforces; got: {msg}"
+        ),
+        other => panic!("expected PermissionDenied(inventory:count), got {other:?}"),
+    }
+}
+
+/// Owner bridge with one product, one draft count and one line on it.
+/// Returns (bridge, count_id, line_id); expected_qty is 10, uncounted.
+async fn bridge_with_line() -> (TestBridge, String, String) {
+    let bridge = owner_bridge();
+    create_product_in_store(&bridge, "WG-001", "Widget");
+    let count = create_stock_count_scoped(&bridge.ctx(), "tok", make_count_args("full"))
+        .await
+        .unwrap();
+    let line = add_count_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        AddCountLineArgs {
+            count_id: count.id.clone(),
+            sku: "WG-001".into(),
+            product_name: "Widget".into(),
+            expected_qty: 10,
+        },
+    )
+    .await
+    .unwrap();
+    (bridge, count.id, line.id)
+}
+
+#[tokio::test]
+async fn invalid_session_refused_by_every_scoped_door() {
+    let bridge = owner_bridge();
+    let ctx = bridge.ctx();
+    let bad = "no-such-token";
+    assert!(matches!(
+        create_stock_count_scoped(&ctx, bad, make_count_args("full")).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_count_lines_scoped(&ctx, bad, "count-1").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        add_count_line_scoped(
+            &ctx,
+            bad,
+            AddCountLineArgs {
+                count_id: "count-1".into(),
+                sku: "WG-001".into(),
+                product_name: "Widget".into(),
+                expected_qty: 1,
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_count_line_scoped(
+            &ctx,
+            bad,
+            UpdateCountLineArgs {
+                line_id: "line-1".into(),
+                counted_qty: Some(1),
+                notes: String::new(),
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        remove_count_line_scoped(
+            &ctx,
+            bad,
+            RemoveCountLineArgs {
+                line_id: "line-1".into()
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        complete_stock_count_scoped(
+            &ctx,
+            bad,
+            CompleteStockCountArgs {
+                count_id: "count-1".into()
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_stock_count_status_scoped(&ctx, bad, "count-1", "in_progress").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_stock_adjustments_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+/// Quantity validation runs BEFORE session resolution in add/update, so
+/// a negative quantity is refused as Invalid even with a dead token —
+/// and a staff session cannot use the order to probe either door.
+#[tokio::test]
+async fn quantity_validation_precedes_session_and_gate() {
+    let bridge = staff_bridge();
+    expect_invalid(
+        add_count_line_scoped(
+            &bridge.ctx(),
+            "no-such-token",
+            AddCountLineArgs {
+                count_id: "count-1".into(),
+                sku: "WG-001".into(),
+                product_name: "Widget".into(),
+                expected_qty: -1,
+            },
+        )
+        .await,
+        "expected_qty must be non-negative",
+    );
+    expect_invalid(
+        update_count_line_scoped(
+            &bridge.ctx(),
+            "tok",
+            UpdateCountLineArgs {
+                line_id: "line-1".into(),
+                counted_qty: Some(i64::MIN),
+                notes: String::new(),
+            },
+        )
+        .await,
+        "counted_qty must be non-negative",
+    );
+    // Boundary values of the pure validator itself.
+    assert!(validate_quantity("expected_qty", i64::MAX).is_ok());
+    expect_invalid(
+        validate_quantity("expected_qty", -1),
+        "expected_qty must be non-negative",
+    );
+}
+
+/// Staff hold operational permissions but not `inventory:count`; every
+/// scoped door must refuse them naming that exact permission, before
+/// any existence check can leak whether a count or line exists.
+#[tokio::test]
+async fn staff_denied_at_every_scoped_door() {
+    let bridge = staff_bridge();
+    let ctx = bridge.ctx();
+    expect_denied(get_stock_count_scoped(&ctx, "tok", "count-1").await);
+    expect_denied(list_stock_counts_scoped(&ctx, "tok").await);
+    expect_denied(get_count_lines_scoped(&ctx, "tok", "count-1").await);
+    expect_denied(
+        update_count_line_scoped(
+            &ctx,
+            "tok",
+            UpdateCountLineArgs {
+                line_id: "line-1".into(),
+                counted_qty: Some(1),
+                notes: String::new(),
+            },
+        )
+        .await,
+    );
+    expect_denied(
+        remove_count_line_scoped(
+            &ctx,
+            "tok",
+            RemoveCountLineArgs {
+                line_id: "line-1".into(),
+            },
+        )
+        .await,
+    );
+    expect_denied(update_stock_count_status_scoped(&ctx, "tok", "count-1", "cancelled").await);
+    expect_denied(list_stock_adjustments_scoped(&ctx, "tok").await);
+}
+
+#[tokio::test]
+async fn create_rejects_unknown_and_mis_cased_count_types() {
+    let bridge = owner_bridge();
+    for bad in ["FULL", "Full", "", " full", "spot-check"] {
+        expect_invalid(
+            create_stock_count_scoped(&bridge.ctx(), "tok", make_count_args(bad)).await,
+            &format!("invalid count type: {bad}"),
+        );
+    }
+    // The one type no earlier test creates, with DTO fields pinned.
+    let spot = create_stock_count_scoped(&bridge.ctx(), "tok", make_count_args("spot"))
+        .await
+        .unwrap();
+    assert_eq!(spot.count_type, "spot");
+    assert_eq!(spot.status, "draft");
+    assert_eq!(spot.counted_by.as_deref(), Some("user-owner"));
+    assert_eq!(spot.notes, "Test count: spot");
+    assert!(spot.completed_at.is_none());
+    assert!(
+        spot.count_number.starts_with("CNT-"),
+        "count number must be generated, got {:?}",
+        spot.count_number
+    );
+    assert!(!spot.created_at.is_empty() && !spot.updated_at.is_empty());
+}
+
+#[tokio::test]
+async fn line_doors_refuse_unknown_count_and_unknown_line() {
+    let (bridge, count_id, _line_id) = bridge_with_line().await;
+    let ctx = bridge.ctx();
+    expect_invalid(
+        get_count_lines_scoped(&ctx, "tok", "no-such-count").await,
+        "stock count not found",
+    );
+    expect_invalid(
+        add_count_line_scoped(
+            &ctx,
+            "tok",
+            AddCountLineArgs {
+                count_id: "no-such-count".into(),
+                sku: "WG-001".into(),
+                product_name: "Widget".into(),
+                expected_qty: 1,
+            },
+        )
+        .await,
+        "stock count not found",
+    );
+    expect_invalid(
+        update_count_line_scoped(
+            &ctx,
+            "tok",
+            UpdateCountLineArgs {
+                line_id: "no-such-line".into(),
+                counted_qty: Some(1),
+                notes: String::new(),
+            },
+        )
+        .await,
+        "count line not found",
+    );
+    expect_invalid(
+        remove_count_line_scoped(
+            &ctx,
+            "tok",
+            RemoveCountLineArgs {
+                line_id: "no-such-line".into(),
+            },
+        )
+        .await,
+        "count line not found",
+    );
+    expect_invalid(
+        complete_stock_count_scoped(
+            &ctx,
+            "tok",
+            CompleteStockCountArgs {
+                count_id: "no-such-count".into(),
+            },
+        )
+        .await,
+        "stock count not found",
+    );
+    expect_invalid(
+        update_stock_count_status_scoped(&ctx, "tok", "no-such-count", "in_progress").await,
+        "stock count not found",
+    );
+    // None of the refusals disturbed the real count.
+    let lines = get_count_lines_scoped(&ctx, "tok", &count_id)
+        .await
+        .unwrap();
+    assert_eq!(lines.len(), 1);
+}
+
+/// A completed count is read-only for every mutating door, but its
+/// lines stay readable; completing it again is refused, not a no-op.
+#[tokio::test]
+async fn completed_count_refuses_every_mutation_but_stays_readable() {
+    let (bridge, count_id, line_id) = bridge_with_line().await;
+    let ctx = bridge.ctx();
+    complete_stock_count_scoped(
+        &ctx,
+        "tok",
+        CompleteStockCountArgs {
+            count_id: count_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+
+    expect_invalid(
+        add_count_line_scoped(
+            &ctx,
+            "tok",
+            AddCountLineArgs {
+                count_id: count_id.clone(),
+                sku: "WG-001".into(),
+                product_name: "Widget".into(),
+                expected_qty: 1,
+            },
+        )
+        .await,
+        "stock count is no longer editable",
+    );
+    expect_invalid(
+        update_count_line_scoped(
+            &ctx,
+            "tok",
+            UpdateCountLineArgs {
+                line_id: line_id.clone(),
+                counted_qty: Some(3),
+                notes: String::new(),
+            },
+        )
+        .await,
+        "stock count is no longer editable",
+    );
+    expect_invalid(
+        remove_count_line_scoped(
+            &ctx,
+            "tok",
+            RemoveCountLineArgs {
+                line_id: line_id.clone(),
+            },
+        )
+        .await,
+        "stock count is no longer editable",
+    );
+    expect_invalid(
+        complete_stock_count_scoped(
+            &ctx,
+            "tok",
+            CompleteStockCountArgs {
+                count_id: count_id.clone(),
+            },
+        )
+        .await,
+        "stock count is no longer editable",
+    );
+    expect_invalid(
+        update_stock_count_status_scoped(&ctx, "tok", &count_id, "cancelled").await,
+        "stock count is no longer editable",
+    );
+    // Editability is checked before the status string is even parsed.
+    expect_invalid(
+        update_stock_count_status_scoped(&ctx, "tok", &count_id, "bogus").await,
+        "stock count is no longer editable",
+    );
+
+    let lines = get_count_lines_scoped(&ctx, "tok", &count_id)
+        .await
+        .unwrap();
+    assert_eq!(lines.len(), 1, "completed lines remain readable");
+    assert_eq!(lines[0].id, line_id);
+}
+
+/// A cancelled count is likewise frozen, and cannot be completed.
+#[tokio::test]
+async fn cancelled_count_refuses_mutation_and_completion() {
+    let (bridge, count_id, line_id) = bridge_with_line().await;
+    let ctx = bridge.ctx();
+    update_stock_count_status_scoped(&ctx, "tok", &count_id, "cancelled")
+        .await
+        .unwrap();
+    expect_invalid(
+        complete_stock_count_scoped(
+            &ctx,
+            "tok",
+            CompleteStockCountArgs {
+                count_id: count_id.clone(),
+            },
+        )
+        .await,
+        "stock count is no longer editable",
+    );
+    expect_invalid(
+        remove_count_line_scoped(&ctx, "tok", RemoveCountLineArgs { line_id }).await,
+        "stock count is no longer editable",
+    );
+    let fetched = get_stock_count_scoped(&ctx, "tok", &count_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.status, "cancelled");
+    assert!(fetched.completed_at.is_none());
+}
+
+#[tokio::test]
+async fn status_transition_matrix() {
+    let bridge = owner_bridge();
+    let ctx = bridge.ctx();
+    async fn mk(bridge: &TestBridge) -> String {
+        create_stock_count_scoped(&bridge.ctx(), "tok", make_count_args("full"))
+            .await
+            .unwrap()
+            .id
+    }
+
+    // Allowed: draft->draft, draft->in_progress, in_progress->in_progress,
+    // in_progress->cancelled (draft->cancelled is covered above).
+    let id = mk(&bridge).await;
+    update_stock_count_status_scoped(&ctx, "tok", &id, "draft")
+        .await
+        .unwrap();
+    update_stock_count_status_scoped(&ctx, "tok", &id, "in_progress")
+        .await
+        .unwrap();
+    update_stock_count_status_scoped(&ctx, "tok", &id, "in_progress")
+        .await
+        .unwrap();
+    // Refused: back to draft, or straight to completed (completion is
+    // its own door because it writes adjustments).
+    expect_invalid(
+        update_stock_count_status_scoped(&ctx, "tok", &id, "draft").await,
+        "invalid stock count status transition",
+    );
+    expect_invalid(
+        update_stock_count_status_scoped(&ctx, "tok", &id, "completed").await,
+        "invalid stock count status transition",
+    );
+    update_stock_count_status_scoped(&ctx, "tok", &id, "cancelled")
+        .await
+        .unwrap();
+
+    let id = mk(&bridge).await;
+    expect_invalid(
+        update_stock_count_status_scoped(&ctx, "tok", &id, "completed").await,
+        "invalid stock count status transition",
+    );
+    for bogus in ["", "COMPLETED", "in-progress", "done"] {
+        expect_invalid(
+            update_stock_count_status_scoped(&ctx, "tok", &id, bogus).await,
+            &format!("invalid status: {bogus}"),
+        );
+    }
+    // Refused transitions leave the count untouched.
+    let fetched = get_stock_count_scoped(&ctx, "tok", &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.status, "draft");
+}
+
+/// Update computes difference = counted - expected (either sign), and
+/// clearing counted_qty resets both fields; notes ride along.
+#[tokio::test]
+async fn update_line_difference_and_clearing() {
+    let (bridge, count_id, line_id) = bridge_with_line().await;
+    let ctx = bridge.ctx();
+    async fn read_line(bridge: &TestBridge, count_id: &str) -> StockCountLineDto {
+        get_count_lines_scoped(&bridge.ctx(), "tok", count_id)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+    }
+
+    update_count_line_scoped(
+        &ctx,
+        "tok",
+        UpdateCountLineArgs {
+            line_id: line_id.clone(),
+            counted_qty: Some(13),
+            notes: "3 extra".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let line = read_line(&bridge, &count_id).await;
+    assert_eq!(line.counted_qty, Some(13));
+    assert_eq!(line.difference, 3);
+    assert_eq!(line.expected_qty, 10);
+    assert_eq!(line.notes, "3 extra");
+    assert_eq!(line.sku, "WG-001");
+    assert_eq!(line.product_name, "Widget");
+    assert_eq!(line.count_id, count_id);
+
+    update_count_line_scoped(
+        &ctx,
+        "tok",
+        UpdateCountLineArgs {
+            line_id: line_id.clone(),
+            counted_qty: Some(0),
+            notes: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let line = read_line(&bridge, &count_id).await;
+    assert_eq!(line.counted_qty, Some(0));
+    assert_eq!(line.difference, -10);
+
+    update_count_line_scoped(
+        &ctx,
+        "tok",
+        UpdateCountLineArgs {
+            line_id,
+            counted_qty: None,
+            notes: "recount".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let line = read_line(&bridge, &count_id).await;
+    assert_eq!(line.counted_qty, None);
+    assert_eq!(line.difference, 0);
+    assert_eq!(line.notes, "recount");
+}
+
+/// Completing a count whose counted quantity differs from live stock
+/// writes exactly one adjustment, attributed to the session user, and
+/// the adjustments list returns that same row. An uncounted line on a
+/// second count produces no adjustment.
+#[tokio::test]
+async fn completion_writes_and_lists_the_adjustment() {
+    let (bridge, count_id, line_id) = bridge_with_line().await;
+    let ctx = bridge.ctx();
+    update_count_line_scoped(
+        &ctx,
+        "tok",
+        UpdateCountLineArgs {
+            line_id,
+            counted_qty: Some(8),
+            notes: "2 missing".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let adjustments = complete_stock_count_scoped(
+        &ctx,
+        "tok",
+        CompleteStockCountArgs {
+            count_id: count_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(adjustments.len(), 1, "one differing line, one adjustment");
+    let adj = &adjustments[0];
+    assert_eq!(adj.count_id.as_deref(), Some(count_id.as_str()));
+    assert_eq!(adj.sku, "WG-001");
+    assert_eq!(adj.product_name, "Widget");
+    assert_eq!(adj.previous_qty, 10);
+    assert_eq!(adj.adjusted_qty, 8);
+    assert_eq!(adj.created_by.as_deref(), Some("user-owner"));
+    assert!(
+        adj.reason.contains("stock count CNT-") && adj.reason.contains("2 missing"),
+        "reason must cite the count and the line note; got {:?}",
+        adj.reason
+    );
+    assert!(!adj.id.is_empty() && !adj.created_at.is_empty());
+
+    let listed = list_stock_adjustments_scoped(&ctx, "tok").await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, adj.id);
+    assert_eq!(listed[0].adjusted_qty, 8);
+
+    let completed = get_stock_count_scoped(&ctx, "tok", &count_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(completed.status, "completed");
+    assert!(completed.completed_at.is_some());
+}
+
+/// A count completed with no counted lines adjusts nothing: uncounted
+/// means "no information", not "counted as expected".
+#[tokio::test]
+async fn completion_with_uncounted_line_writes_no_adjustment() {
+    let (bridge, count_id, _line_id) = bridge_with_line().await;
+    let adjustments =
+        complete_stock_count_scoped(&bridge.ctx(), "tok", CompleteStockCountArgs { count_id })
+            .await
+            .unwrap();
+    assert!(adjustments.is_empty());
+    assert!(
+        list_stock_adjustments_scoped(&bridge.ctx(), "tok")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
