@@ -61,6 +61,101 @@ use appliers::{
     sale_completed_here_in_tx,
 };
 
+/// Validate an enqueue `action` + `payload` pair and return the
+/// payload canonicalised (object keys sorted recursively, array
+/// order preserved — array order is meaning).
+///
+/// `action` must be a bare name the dispatcher could match verbatim:
+/// non-empty, starting alphanumeric, then alphanumerics, `.`, `_` or
+/// `-`. Whitespace-padded or punctuated actions are unknown actions
+/// wearing a known one's clothes. `payload` must parse as a JSON
+/// object; every producer writes objects and every pull arm parses
+/// objects, so a scalar, array or unparseable payload is drift that
+/// would only dead-letter after a round-trip to the server.
+fn validate_enqueue(action: &str, payload: &str) -> Result<String, CoreError> {
+    let mut chars = action.chars();
+    let action_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && action
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !action_ok {
+        return Err(CoreError::Validation {
+            field: "action",
+            message: format!("not a bare sync action name: {action:?}"),
+        });
+    }
+    let value: Value = serde_json::from_str(payload).map_err(|e| CoreError::Validation {
+        field: "payload",
+        message: format!("payload is not valid JSON: {e}"),
+    })?;
+    if !value.is_object() {
+        return Err(CoreError::Validation {
+            field: "payload",
+            message: "payload must be a JSON object".to_string(),
+        });
+    }
+    let mut canonical = String::with_capacity(payload.len());
+    write_canonical_json(&value, &mut canonical);
+    Ok(canonical)
+}
+
+/// Validate an enqueue tenant stamp: non-empty, unpadded, no control
+/// characters. A row stamped with a tenant no push ever lists for
+/// (`""`, `" store-a"`) strands silently, so the stamp is checked
+/// where it is applied rather than discovered at sync time.
+fn validate_tenant_id(tenant_id: &str) -> Result<(), CoreError> {
+    if tenant_id.is_empty()
+        || tenant_id.trim() != tenant_id
+        || tenant_id.chars().any(char::is_control)
+    {
+        return Err(CoreError::Validation {
+            field: "tenant_id",
+            message: format!("not a usable tenant id: {tenant_id:?}"),
+        });
+    }
+    Ok(())
+}
+
+/// Serialise `value` with object keys sorted at every depth, so two
+/// serialisations of the same JSON value produce the same bytes.
+/// Written by hand rather than trusting `serde_json::Map` ordering,
+/// which flips with the `preserve_order` feature another crate in
+/// the workspace may unify in.
+fn write_canonical_json(value: &Value, out: &mut String) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::String(s) => {
+            out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()));
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string()));
+                out.push(':');
+                write_canonical_json(&map[*key], out);
+            }
+            out.push('}');
+        }
+    }
+}
+
 /// Wraps the offline queue database operations with sync-specific helpers.
 pub struct SyncQueue;
 
@@ -80,29 +175,123 @@ impl SyncQueue {
         store.list_all_offline()
     }
 
-    /// Enqueue a new offline transaction.
+    /// Enqueue a new offline transaction (default tenant).
+    ///
+    /// The door validates before anything is queued: `action` must be
+    /// a bare action name and `payload` a JSON object — the only
+    /// shape every producer writes and every pull arm parses. A
+    /// garbage item accepted here rides to the server, is rejected
+    /// there, and lands in push-side `failed`, which has no requeue
+    /// path: a terminal row for an effect that never happened,
+    /// discovered only at sync time. Refusing at enqueue makes the
+    /// caller's bug visible at the call site instead. The payload is
+    /// stored canonicalised (object keys sorted recursively), so the
+    /// stored bytes name the effect, not one serialisation of it.
     pub fn enqueue(
         &self,
         store: &Store<'_>,
         action: &str,
         payload: &str,
     ) -> Result<OfflineQueueItem, CoreError> {
-        store.enqueue_offline(action, payload)
+        self.enqueue_for_tenant(store, action, payload, "default")
     }
 
-    /// Enqueue a transaction with dedup by action + payload.
+    /// Enqueue a new offline transaction stamped with `tenant_id`.
     ///
-    /// If a pending item with the same `action` and `payload` already
-    /// exists, returns `Ok(None)` — no duplicate is created.
-    /// This prevents duplicate entries when the same event is enqueued
-    /// multiple times across different terminals or due to retry logic.
+    /// Same validation as [`SyncQueue::enqueue`], plus the tenant: an
+    /// empty or whitespace-padded tenant refuses, because a row under
+    /// tenant `""` (or `" store-a"`) is listed by no tenant push and
+    /// strands silently — the plain doors stamping `default` is the
+    /// only implicit tenant this queue allows.
+    pub fn enqueue_for_tenant(
+        &self,
+        store: &Store<'_>,
+        action: &str,
+        payload: &str,
+        tenant_id: &str,
+    ) -> Result<OfflineQueueItem, CoreError> {
+        let canonical = validate_enqueue(action, payload)?;
+        validate_tenant_id(tenant_id)?;
+        store.enqueue_offline_with_tenant(action, &canonical, tenant_id)
+    }
+
+    /// Enqueue a transaction with dedup by action + payload
+    /// (default tenant). See [`SyncQueue::enqueue_dedup_for_tenant`].
     pub fn enqueue_dedup(
         &self,
         store: &Store<'_>,
         action: &str,
         payload: &str,
     ) -> Result<Option<OfflineQueueItem>, CoreError> {
-        store.enqueue_offline_dedup(action, payload)
+        self.enqueue_dedup_for_tenant(store, action, payload, "default")
+    }
+
+    /// Enqueue a transaction with dedup by action + payload, scoped
+    /// to `tenant_id`.
+    ///
+    /// If a pending item for the SAME tenant with the same `action`
+    /// and a semantically identical `payload` already exists, returns
+    /// `Ok(None)` — no duplicate is created. Identity is semantic,
+    /// not bytewise: key order, whitespace and unicode escapes are
+    /// serialisation, not meaning, so a retry that rebuilds the
+    /// payload still dedups. The tenant scope is load-bearing in
+    /// both directions: another tenant's pending row must never
+    /// suppress this tenant's effect, and this tenant's row must
+    /// never suppress theirs. A `failed` (dead-lettered) row does
+    /// not block re-enqueue — the fresh pending row is the push-side
+    /// recovery path, since `failed` rows are never re-pushed.
+    ///
+    /// The canonical-byte probe is the fast path (the exact-retry
+    /// case); on a miss, pending payloads for this action + tenant
+    /// are compared as parsed JSON so a row written by a core outbox
+    /// producer in its own key order still dedups against a rebuilt
+    /// payload. That scan is why this door is for retry/cross-
+    /// terminal propagation, not the hot producer path — the outbox
+    /// writers in `kasirmu-core` do not call it. Check-then-insert
+    /// is not atomic, exactly as the core dedup it replaces; the
+    /// server's effect ledger remains the backstop.
+    pub fn enqueue_dedup_for_tenant(
+        &self,
+        store: &Store<'_>,
+        action: &str,
+        payload: &str,
+        tenant_id: &str,
+    ) -> Result<Option<OfflineQueueItem>, CoreError> {
+        let canonical = validate_enqueue(action, payload)?;
+        validate_tenant_id(tenant_id)?;
+        let conn = store.conn();
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM offline_queue \
+              WHERE status = 'pending' AND action = ?1 AND payload = ?2 AND tenant_id = ?3)",
+            rusqlite::params![action, canonical, tenant_id],
+            |row| row.get(0),
+        )?;
+        if exists {
+            return Ok(None);
+        }
+        // Semantic fallback: a pending row for this action + tenant
+        // whose payload parses to the same JSON value is the same
+        // effect however it was serialised. Unparseable legacy rows
+        // cannot be this effect and are skipped, not matched.
+        let wanted: Value = serde_json::from_str(&canonical).unwrap_or(Value::Null);
+        let mut stmt = conn.prepare(
+            "SELECT payload FROM offline_queue \
+             WHERE status = 'pending' AND action = ?1 AND tenant_id = ?2",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![action, tenant_id], |row| {
+            row.get::<_, String>(0)
+        })?;
+        for row in rows {
+            if let Ok(existing) = serde_json::from_str::<Value>(&row?)
+                && existing == wanted
+            {
+                return Ok(None);
+            }
+        }
+        drop(stmt);
+        store
+            .enqueue_offline_with_tenant(action, &canonical, tenant_id)
+            .map(Some)
     }
 
     /// Mark an item as successfully synced.
@@ -116,8 +305,23 @@ impl SyncQueue {
     }
 
     /// Mark an item as failed with an error message.
+    ///
+    /// Compare-and-set on `pending`/`failed`, like the sibling
+    /// transitions: a stale outcome applier must not flip a row that
+    /// already SYNCED into `failed` — the server holds that item,
+    /// and a push-side `failed` row has no requeue path, so the flip
+    /// would strand a landed mutation behind a failure marker.
+    /// Re-marking a `failed` row still increments `retry_count` and
+    /// records the newest error (the retry-budget accounting), and
+    /// an unknown id stays the lenient no-op the core door defines.
     pub fn mark_failed(&self, store: &Store<'_>, id: &str, error: &str) -> Result<(), CoreError> {
-        store.mark_offline_failed(id, error)
+        store.conn().execute(
+            "UPDATE offline_queue SET status = 'failed', last_error = ?1, \
+             retry_count = retry_count + 1 \
+             WHERE id = ?2 AND status IN ('pending', 'failed')",
+            rusqlite::params![error, id],
+        )?;
+        Ok(())
     }
 
     /// Get the count of pending items.

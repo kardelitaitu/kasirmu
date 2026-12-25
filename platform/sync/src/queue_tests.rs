@@ -5850,3 +5850,303 @@ fn product_created_lowercase_currency_normalizes_and_minor_units_land_unscaled()
         "a foreign-currency product is catalog data, not a mismatch"
     );
 }
+
+// ── Push-side enqueue audit (2026-12-25) ──────────────────────────
+
+/// A garbage item accepted into the push queue is not harmless: it
+/// rides to the server, is rejected there, and lands in push-side
+/// `failed`, which has no requeue path — a terminal row for an effect
+/// that never happened, discovered only at sync time. The enqueue
+/// door must refuse what no applier could ever consume: an empty or
+/// whitespace-padded action (the dispatcher matches verbatim, so
+/// `" complete_sale "` is an unknown action), and a payload that is
+/// not a JSON object (every producer and every pull arm speaks
+/// object payloads; a scalar/array/garbage payload is drift).
+/// Refusal must queue NOTHING, on both doors.
+#[test]
+fn enqueue_refuses_garbage_action_and_payload_and_queues_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    for action in [
+        "",
+        "   ",
+        " complete_sale",
+        "complete_sale ",
+        "complete sale",
+        "!!!",
+    ] {
+        let err = queue.enqueue(&store, action, "{}").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "action",
+                    ..
+                }
+            ),
+            "action {action:?} must refuse as Validation on action, got {err:?}"
+        );
+        let err = queue.enqueue_dedup(&store, action, "{}").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "action",
+                    ..
+                }
+            ),
+            "dedup action {action:?} must refuse as Validation on action, got {err:?}"
+        );
+    }
+    for payload in [
+        "", "   ", "not json", "{", "[]", "[1,2]", "42", "\"sale\"", "null", "true",
+    ] {
+        let err = queue.enqueue(&store, "complete_sale", payload).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "payload",
+                    ..
+                }
+            ),
+            "payload {payload:?} must refuse as Validation on payload, got {err:?}"
+        );
+        let err = queue
+            .enqueue_dedup(&store, "complete_sale", payload)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "payload",
+                    ..
+                }
+            ),
+            "dedup payload {payload:?} must refuse as Validation on payload, got {err:?}"
+        );
+    }
+    assert_eq!(
+        queue.pending_count(&store).unwrap(),
+        0,
+        "a refused enqueue must queue nothing"
+    );
+    assert!(queue.list_all(&store).unwrap().is_empty());
+}
+
+/// Dedup keyed on payload BYTES misses the same effect re-serialised:
+/// key order, whitespace and unicode escapes are not identity. A
+/// retry that rebuilds the payload (another terminal, a JSON
+/// round-trip) must still dedup, or the same sale pushes twice and
+/// only the server's effect ledger saves the stock.
+#[test]
+fn enqueue_dedup_matches_semantically_identical_payloads() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let first = queue
+        .enqueue_dedup(
+            &store,
+            "complete_sale",
+            r#"{"sale_id":"s-1","total_minor":100,"line_items":[{"sku":"COFFEE","qty":2}]}"#,
+        )
+        .unwrap();
+    assert!(first.is_some());
+
+    for variant in [
+        // key order + whitespace
+        r#"{ "total_minor" : 100, "line_items" : [ { "qty" : 2, "sku" : "COFFEE" } ], "sale_id" : "s-1" }"#,
+        // unicode escape spelling of the same string
+        r#"{"sale_id":"s-1","total_minor":100,"line_items":[{"sku":"COFF\u0045E","qty":2}]}"#,
+    ] {
+        let again = queue
+            .enqueue_dedup(&store, "complete_sale", variant)
+            .unwrap();
+        assert!(
+            again.is_none(),
+            "semantically identical payload must dedup: {variant}"
+        );
+    }
+    assert_eq!(queue.pending_count(&store).unwrap(), 1);
+
+    // A genuinely different effect still enqueues: array order is
+    // meaning, and a different total is a different sale.
+    let different = queue
+        .enqueue_dedup(
+            &store,
+            "complete_sale",
+            r#"{"sale_id":"s-1","total_minor":101,"line_items":[{"sku":"COFFEE","qty":2}]}"#,
+        )
+        .unwrap();
+    assert!(
+        different.is_some(),
+        "a different payload is not a duplicate"
+    );
+    assert_eq!(queue.pending_count(&store).unwrap(), 2);
+}
+
+/// Dead-letter semantics, push side: `mark_failed` is the terminal
+/// transition for a rejected push, but a stale outcome applier must
+/// not flip a row that already SYNCED into `failed` — the server
+/// holds that item, and a `failed` row has no requeue path, so the
+/// flip strands a landed mutation behind a failure marker. The
+/// sibling transitions (`mark_synced`, `mark_resolved`) are already
+/// compare-and-set on `pending`; this is the same guard. Re-marking
+/// a `failed` row still increments (the retry-budget pin above).
+#[test]
+fn mark_failed_never_flips_a_synced_row() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let item = queue.enqueue(&store, "complete_sale", "{}").unwrap();
+    queue.mark_synced(&store, &item.id).unwrap();
+
+    queue
+        .mark_failed(&store, &item.id, "stale rejection")
+        .unwrap();
+
+    let all = queue.list_all(&store).unwrap();
+    assert_eq!(
+        all[0].status,
+        OfflineQueueStatus::Synced,
+        "a synced row must stay synced under a stale mark_failed"
+    );
+    assert_eq!(all[0].retry_count, 0, "no failure may be recorded");
+    assert!(all[0].last_error.is_none());
+    assert!(all[0].synced_at.is_some());
+}
+
+/// Pin: a `failed` (dead-lettered) row does not block re-enqueue of
+/// the same effect through the dedup door — that fresh pending row
+/// IS the push-side recovery path, since `failed` rows themselves
+/// are never re-pushed. The failed row stays as the audit record.
+#[test]
+fn enqueue_dedup_after_failure_requeues_as_a_fresh_pending_row() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let payload = r#"{"sale_id":"s-failed"}"#;
+
+    let first = queue
+        .enqueue_dedup(&store, "complete_sale", payload)
+        .unwrap()
+        .unwrap();
+    queue.mark_failed(&store, &first.id, "rejected").unwrap();
+    assert_eq!(queue.pending_count(&store).unwrap(), 0);
+
+    let second = queue
+        .enqueue_dedup(&store, "complete_sale", payload)
+        .unwrap();
+    assert!(
+        second.is_some(),
+        "a dead-lettered effect must be re-enqueueable, not deduped away"
+    );
+    assert_ne!(second.unwrap().id, first.id, "recovery is a fresh row");
+    assert_eq!(queue.pending_count(&store).unwrap(), 1);
+    let summary = queue.status_summary(&store).unwrap();
+    assert_eq!(summary.failed_count, 1, "the failed row remains the record");
+}
+
+/// Pin: enqueue order is push order for the pending list — a rapid
+/// burst (same-millisecond `created_at` ties are the common case)
+/// lists in the order it was enqueued, so a causal chain
+/// (create → adjust → sale) cannot be reordered by the listing.
+#[test]
+fn list_pending_preserves_enqueue_sequence_in_a_rapid_burst() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let mut ids = Vec::new();
+    for n in 0..20 {
+        let item = queue
+            .enqueue(&store, "stock.adjusted", &format!(r#"{{"seq":{n}}}"#))
+            .unwrap();
+        ids.push(item.id);
+    }
+    let pending = queue.list_pending(&store).unwrap();
+    let listed: Vec<String> = pending.into_iter().map(|i| i.id).collect();
+    assert_eq!(listed, ids, "pending list must preserve enqueue sequence");
+}
+/// Tenant stamping: the plain doors stamp `default`, the tenant
+/// doors stamp the caller's tenant, an empty/whitespace tenant
+/// refuses (a row under tenant `""` is listed by no tenant push and
+/// strands silently), and dedup must not cross tenants — a pending
+/// store-a row must never suppress the same effect for store-b or
+/// for `default`.
+#[test]
+fn enqueue_tenant_stamping_and_dedup_never_crosses_tenants() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let payload = r#"{"sale_id":"s-tenant"}"#;
+
+    let a = queue
+        .enqueue_dedup_for_tenant(&store, "complete_sale", payload, "store-a")
+        .unwrap()
+        .expect("first store-a enqueue lands");
+    assert_eq!(
+        a.tenant_id, "store-a",
+        "the row carries the caller's tenant"
+    );
+
+    let b = queue
+        .enqueue_dedup_for_tenant(&store, "complete_sale", payload, "store-b")
+        .unwrap();
+    assert!(
+        b.is_some(),
+        "store-a's pending row must not suppress store-b's same effect"
+    );
+
+    let d = queue
+        .enqueue_dedup(&store, "complete_sale", payload)
+        .unwrap();
+    assert!(
+        d.is_some(),
+        "a tenant row must not suppress the default tenant's same effect"
+    );
+    assert_eq!(d.unwrap().tenant_id, "default");
+
+    let a_again = queue
+        .enqueue_dedup_for_tenant(&store, "complete_sale", payload, "store-a")
+        .unwrap();
+    assert!(a_again.is_none(), "same tenant + same effect still dedups");
+    assert_eq!(queue.pending_count(&store).unwrap(), 3);
+
+    for tenant in ["", "   ", " store-a", "store-a "] {
+        let err = queue
+            .enqueue_for_tenant(&store, "complete_sale", payload, tenant)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "tenant_id",
+                    ..
+                }
+            ),
+            "tenant {tenant:?} must refuse as Validation on tenant_id, got {err:?}"
+        );
+        let err = queue
+            .enqueue_dedup_for_tenant(&store, "complete_sale", payload, tenant)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "tenant_id",
+                    ..
+                }
+            ),
+            "dedup tenant {tenant:?} must refuse, got {err:?}"
+        );
+    }
+    assert_eq!(
+        queue.pending_count(&store).unwrap(),
+        3,
+        "a refused tenant enqueue must queue nothing"
+    );
+}
