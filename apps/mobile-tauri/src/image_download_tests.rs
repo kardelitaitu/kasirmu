@@ -401,3 +401,38 @@ async fn run_cycle_retries_a_zero_byte_cached_file() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+// ── Pull knob bounds (mirror of the image-push knob fix) ─────────────
+
+#[test]
+fn pull_knobs_are_bounded_and_inverted_jitter_does_not_panic() {
+    // Cycle cap: 0 downloads nothing every cycle (cache never fills);
+    // an unbounded value queues the whole catalog in one cycle.
+    assert_eq!(parse_bounded_knob(Some("0"), 40, 1, 1024), 40);
+    assert_eq!(parse_bounded_knob(Some("1025"), 40, 1, 1024), 40);
+    assert_eq!(parse_bounded_knob(Some("1"), 40, 1, 1024), 1);
+    assert_eq!(parse_bounded_knob(Some(" 80 "), 40, 1, 1024), 80);
+    // Jitter: 0/0 is a busy loop; a millisecond typo sleeps for days.
+    assert_eq!(parse_bounded_knob(Some("0"), 60, 1, 3600), 60);
+    assert_eq!(parse_bounded_knob(Some("300000"), 300, 1, 3600), 300);
+    // In-flight: 0 stalls the cycle semaphore forever.
+    assert_eq!(parse_bounded_knob(Some("0"), 2, 1, 32), 2);
+    assert_eq!(parse_bounded_knob(Some("999"), 2, 1, 32), 2);
+    // Budget: 0 evicts the whole cache every cycle.
+    assert_eq!(
+        parse_bounded_knob(
+            Some("0"),
+            256 * 1024 * 1024,
+            1024 * 1024,
+            16 * 1024 * 1024 * 1024
+        ),
+        256 * 1024 * 1024
+    );
+    // Absent / unparseable keep the long-standing default fallback.
+    assert_eq!(parse_bounded_knob(None, 40, 1, 1024), 40);
+    assert_eq!(parse_bounded_knob(Some("forty"), 40, 1, 1024), 40);
+    // A misconfigured MIN > MAX pair must not panic the scheduler task
+    // (gen_range on an empty range panics); the pair is swapped.
+    let d = rand_jitter(300, 60);
+    assert!((60..=300).contains(&d.as_secs()), "got {d:?}");
+}

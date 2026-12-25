@@ -32,36 +32,83 @@ use kasirmu_core::sync_client::SyncConfig;
 /// | `default_budget_bytes()` | 256 MB | `OZ_IMG_PULL_BUDGET_BYTES` | LRU eviction budget |
 #[allow(dead_code)]
 pub(crate) fn jitter_min() -> u64 {
-    env_or("OZ_IMG_PULL_JITTER_MIN", 60)
+    // Bounded, mirroring the image-push knobs: 0/0 is a busy loop
+    // hammering the server, and a typo'd millisecond value (300000)
+    // sleeps the scheduler for days. Spec cadence is 60..300 s; an
+    // hour is generous override room.
+    env_knob("OZ_IMG_PULL_JITTER_MIN", 60, 1, 3600)
 }
 #[allow(dead_code)]
 pub(crate) fn jitter_max() -> u64 {
-    env_or("OZ_IMG_PULL_JITTER_MAX", 300)
+    env_knob("OZ_IMG_PULL_JITTER_MAX", 300, 1, 3600)
 }
 fn cycle_cap() -> usize {
-    env_or("OZ_IMG_PULL_CYCLE_CAP", 40)
+    // Bounded: 0 downloads nothing every cycle (the cache silently
+    // never fills); an unbounded value queues the whole catalog into
+    // one cycle.
+    env_knob("OZ_IMG_PULL_CYCLE_CAP", 40, 1, 1024) as usize
 }
 fn max_in_flight() -> usize {
-    env_or("OZ_IMG_PULL_MAX_IN_FLIGHT", 2)
+    // Bounded: 0 stalls the download semaphore forever; an unbounded
+    // value opens that many concurrent GETs against the server.
+    env_knob("OZ_IMG_PULL_MAX_IN_FLIGHT", 2, 1, 32) as usize
 }
 fn default_budget_bytes() -> u64 {
-    env_or("OZ_IMG_PULL_BUDGET_BYTES", 256 * 1024 * 1024)
+    // Bounded: 0 (or a sub-image budget) evicts the whole cache every
+    // cycle, re-downloading it forever; 16 GiB is generous headroom
+    // over the 256 MB default.
+    env_knob(
+        "OZ_IMG_PULL_BUDGET_BYTES",
+        256 * 1024 * 1024,
+        1024 * 1024,
+        16 * 1024 * 1024 * 1024,
+    )
 }
 
 /// Generate a uniform random delay in [min, max] seconds.
 #[allow(dead_code)]
 pub(crate) fn rand_jitter(min: u64, max: u64) -> std::time::Duration {
     use rand::Rng;
-    let secs = rand::thread_rng().gen_range(min..=max);
+    // A misconfigured MIN > MAX pair must not panic the scheduler
+    // task (gen_range on an empty range panics); swap, as image-push
+    // does.
+    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+    let secs = rand::thread_rng().gen_range(lo..=hi);
     std::time::Duration::from_secs(secs)
 }
 
-/// Read a parseable value from the environment, falling back to `default`.
-fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+/// Read a bounded knob from the environment. An absent, unparseable,
+/// or out-of-range value falls back to `default` — the same treatment
+/// an unparseable value always had — with a warning when a present
+/// value was rejected, so a misconfiguration is visible in the log
+/// instead of silently stalling or busy-looping the scheduler.
+/// Mirror of the image-push knob gate in platform-sync.
+fn env_knob(name: &str, default: u64, min: u64, max: u64) -> u64 {
+    let raw = std::env::var(name).ok();
+    let value = parse_bounded_knob(raw.as_deref(), default, min, max);
+    if let Some(raw) = raw.as_deref()
+        && raw.trim().parse::<u64>() != Ok(value)
+    {
+        tracing::warn!(
+            knob = name,
+            value = raw,
+            default,
+            min,
+            max,
+            "image download: ignoring out-of-range knob value, using default"
+        );
+    }
+    value
+}
+
+/// Pure half of [`env_knob`], split out so the bounds are testable
+/// without mutating process environment (which would race parallel
+/// tests reading the same knobs).
+fn parse_bounded_knob(raw: Option<&str>, default: u64, min: u64, max: u64) -> u64 {
+    match raw.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(v) if (min..=max).contains(&v) => v,
+        _ => default,
+    }
 }
 
 // ── LRU tracker ────────────────────────────────────────────────────────
