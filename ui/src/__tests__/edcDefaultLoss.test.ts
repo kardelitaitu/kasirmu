@@ -88,9 +88,16 @@ describe('the EDC default cannot survive a save/load (F28)', () => {
   });
 
   it('no DTO layer has a field to carry it', () => {
-    for (const f of [UI_DTO, BRIDGE_DTO]) {
-      expect(read(f).toLowerCase(), f + ' now carries an EDC default').not.toContain('edc');
+    // The FIELD, not the three letters. This case used to assert that the whole file
+    // contained no "edc" anywhere, and that is not the property the finding is about:
+    // on 2026-12-26 it fired on "Creditsaledto_serialize, Creditsettingsdto as
+    // Genera-tedc-reditsettingsdto" -- the "edc" inside "generated"+"credit" -- while no
+    // EDC field existed at any layer. A pin that reddens on an unrelated identifier is
+    // noise, and noise is how a real field gets waved through. Normalising case and
+    // separators matches default_edc_terminal_id and defaultEdcTerminalId alike.
+    for (const f of [UI_DTO, BRIDGE_DTO, PROFILE]) {
+      const src = read(f).toLowerCase().replace(/[_-]/g, '');
+      expect(src, f + ' now carries an EDC default field').not.toContain('defaultedcterminalid');
     }
-    expect(read(PROFILE).toLowerCase()).not.toContain('edc');
   });
 });

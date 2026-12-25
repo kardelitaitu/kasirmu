@@ -2592,9 +2592,9 @@ describe('PaymentModal — local payment rails gating', () => {
     );
 
   const rail = (enabled: boolean, railCode = 'qris') => ({
-    rail_code: railCode,
+    railCode: railCode,
     label: railCode === 'qris' ? 'QRIS' : railCode,
-    is_enabled: enabled,
+    isEnabled: enabled,
     scope: 'location' as const,
     parameters: '{}',
   });
@@ -2678,7 +2678,7 @@ describe('PaymentModal — local payment rails gating', () => {
 
   it('a populated list with NO cash row keeps the tab (the no-row case the ruling relies on)', async () => {
     const { view, restore } = await mountWithRails([
-      { rail_code: 'qris', label: 'QRIS', is_enabled: true, scope: 'location', parameters: '{}' },
+      { railCode: 'qris', label: 'QRIS', isEnabled: true, scope: 'location', parameters: '{}' },
     ]);
     try {
       await waitFor(() =>
@@ -2704,7 +2704,7 @@ describe('PaymentModal — local payment rails gating', () => {
 
   it('a populated list WITHOUT the qris rail hides it (authoritative list)', async () => {
     const { view, restore } = await mountWithRails([
-      { rail_code: 'va-bca', label: 'BCA VA', is_enabled: true, scope: 'location', parameters: '{}' },
+      { railCode: 'va-bca', label: 'BCA VA', isEnabled: true, scope: 'location', parameters: '{}' },
     ]);
     try {
       await waitFor(() =>
@@ -2763,9 +2763,9 @@ describe('PaymentModal — local payment rails gating', () => {
     const payload = '00020101021226580012ID.CO.QRIS.WWW5204581253033605802ID6304ABCD';
     const { view, restore } = await mountWithRails([
       {
-        rail_code: 'qris',
+        railCode: 'qris',
         label: 'QRIS',
-        is_enabled: true,
+        isEnabled: true,
         scope: 'location',
         parameters: JSON.stringify({ static_qr_payload: payload }),
       },
@@ -2921,9 +2921,9 @@ describe('PaymentModal — local payment rails gating', () => {
     // Only an EXPLICIT `is_enabled: false` may hide it (`coreRailWithheld`).
     const noOpenBillRow = [
       rail(true),
-      { rail_code: 'edc', label: 'EDC', is_enabled: true, scope: 'location', parameters: '{}' },
+      { railCode: 'edc', label: 'EDC', isEnabled: true, scope: 'location', parameters: '{}' },
     ];
-    expect(noOpenBillRow.some((r) => r.rail_code === 'open_bill')).toBe(false);
+    expect(noOpenBillRow.some((r) => r.railCode === 'open_bill')).toBe(false);
     expect(await renderedTenders(noOpenBillRow)).toContain('open_bill');
   });
   // ── The drawer kick must honour the settings toggle (F18) ────────
@@ -2954,9 +2954,9 @@ describe('PaymentModal — local payment rails gating', () => {
   };
 
   const cashRailWith = (autoKick: boolean) => ({
-    rail_code: 'cash',
+    railCode: 'cash',
     label: 'Cash',
-    is_enabled: true,
+    isEnabled: true,
     scope: 'location' as const,
     parameters: JSON.stringify({ autoKick }),
   });
@@ -2996,7 +2996,7 @@ describe('PaymentModal — local payment rails gating', () => {
     // unshippable: every store whose cash rail predates the toggle must keep the
     // kick. A default of `false` would silently stop kicking the drawer everywhere.
     const { view, restore } = await mountWithRails([
-      { rail_code: 'cash', label: 'Cash', is_enabled: true, scope: 'location', parameters: '{}' },
+      { railCode: 'cash', label: 'Cash', isEnabled: true, scope: 'location', parameters: '{}' },
       rail(true),
     ]);
     try {
@@ -3015,7 +3015,7 @@ describe('PaymentModal — local payment rails gating', () => {
     expect(
       await renderedTenders([
         rail(true),
-        { rail_code: 'edc', label: 'EDC', is_enabled: true, scope: 'location', parameters: '{}' },
+        { railCode: 'edc', label: 'EDC', isEnabled: true, scope: 'location', parameters: '{}' },
       ]),
     ).toEqual(ALL_TENDERS);
   });
@@ -3023,7 +3023,7 @@ describe('PaymentModal — local payment rails gating', () => {
   it('PINNED: an edc-withheld site renders the SAME tender list (the rail gates the terminal button, not the card tab)', async () => {
     const edcWithheld = [
       rail(true),
-      { rail_code: 'edc', label: 'EDC', is_enabled: false, scope: 'location', parameters: '{}' },
+      { railCode: 'edc', label: 'EDC', isEnabled: false, scope: 'location', parameters: '{}' },
     ];
     // Same ordered set as the all-rails-on configuration above.
     expect(await renderedTenders(edcWithheld)).toEqual(ALL_TENDERS);
@@ -3069,7 +3069,7 @@ describe('PaymentModal — local payment rails gating', () => {
   it('PINNED: every tender tab renders its own label text, in order', async () => {
     const { view, restore } = await mountWithRails([
       rail(true),
-      { rail_code: 'edc', label: 'EDC', is_enabled: true, scope: 'location', parameters: '{}' },
+      { railCode: 'edc', label: 'EDC', isEnabled: true, scope: 'location', parameters: '{}' },
     ]);
     const labelOf: string[] = [];
     try {
@@ -3408,8 +3408,8 @@ describe('PaymentModal — a points redemption cannot ride on a split or gateway
       // A rail row makes the Card tab and its on-terminal button render.
       if (c === 'get_local_payment_methods_scoped') {
         return Promise.resolve([
-          { rail_code: 'card', label: 'Card', is_enabled: true, scope: 'location', parameters: '{}' },
-          { rail_code: 'edc', label: 'EDC', is_enabled: true, scope: 'location', parameters: '{}' },
+          { railCode: 'card', label: 'Card', isEnabled: true, scope: 'location', parameters: '{}' },
+          { railCode: 'edc', label: 'EDC', isEnabled: true, scope: 'location', parameters: '{}' },
         ]);
       }
       if (c === 'get_enabled_features') return Promise.resolve({ features: ['loyalty-program'] });
