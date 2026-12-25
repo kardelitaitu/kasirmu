@@ -26,7 +26,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// Status of the Android / Desktop QRIS push notification listener.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct QrisListenerStatusDto {
     /// Whether background push notification listening is supported on this platform.
@@ -41,7 +41,7 @@ pub struct QrisListenerStatusDto {
 }
 
 /// Parsed payment record extracted from a banking push alert.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct QrisRecentPaymentDto {
     /// Canonical provider name (e.g. "BCA", "Mandiri", "BRI", "Bank Jatim", "GoPay", "ShopeePay").
@@ -75,7 +75,7 @@ impl From<qris_core::BankNotification> for QrisRecentPaymentDto {
 }
 
 /// Arguments for [`simulate_qris_notification_scoped`].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SimulateQrisNotificationArgs {
     /// Optional package name override (defaults to `"com.bca"`).

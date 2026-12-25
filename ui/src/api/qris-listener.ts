@@ -1,40 +1,35 @@
-import { loggedInvoke } from '@/utils/logged-invoke';
+// Specta money slice 1 (2026-12-25): DTO types and command functions
+// are generated from Rust (generated/tablet.ts; both shells register
+// the same commands with identical signatures). Generated calls route
+// through loggedInvoke. Do not hand-mirror these DTOs here.
 
-export interface QrisListenerStatus {
-  isSupported: boolean;
-  isEnabled: boolean;
-  isConnected: boolean;
-  platform: string;
-}
+import { commands } from './generated/tablet';
+import type {
+  QrisListenerStatusDto,
+  QrisRecentPaymentDto_Serialize,
+  SimulateQrisNotificationArgs_Deserialize,
+} from './generated/tablet';
 
-export interface QrisRecentPayment {
-  provider: string;
-  amountMinor: number;
-  amountFormatted: string;
-  rawText: string;
-  packageName: string;
-  timestampMs: number;
-  senderName?: string | null;
-}
+/** QRIS notification-listener status. */
+export type QrisListenerStatus = QrisListenerStatusDto;
+/** Parsed payment record extracted from a banking push alert. */
+export type QrisRecentPayment = QrisRecentPaymentDto_Serialize;
+/** Arguments for simulating a QRIS notification. */
+export type SimulateQrisNotificationArgs = SimulateQrisNotificationArgs_Deserialize;
 
-export interface SimulateQrisNotificationArgs {
-  packageName?: string;
-  title?: string;
-  text: string;
-  timestampMs?: number;
-}
-
-export async function getQrisListenerStatusScoped(sessionToken: string): Promise<QrisListenerStatus> {
-  return loggedInvoke<QrisListenerStatus>('get_qris_listener_status_scoped', { sessionToken });
+export async function getQrisListenerStatusScoped(
+  sessionToken: string,
+): Promise<QrisListenerStatus> {
+  return commands.getQrisListenerStatusScoped(sessionToken);
 }
 
 export async function openQrisListenerSettingsScoped(sessionToken: string): Promise<void> {
-  return loggedInvoke<void>('open_qris_listener_settings_scoped', { sessionToken });
+  await commands.openQrisListenerSettingsScoped(sessionToken);
 }
 
 export async function simulateQrisNotificationScoped(
   sessionToken: string,
   args: SimulateQrisNotificationArgs,
 ): Promise<QrisRecentPayment | null> {
-  return loggedInvoke<QrisRecentPayment | null>('simulate_qris_notification_scoped', { sessionToken, args });
+  return commands.simulateQrisNotificationScoped(sessionToken, args);
 }

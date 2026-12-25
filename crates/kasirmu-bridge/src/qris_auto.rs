@@ -21,7 +21,7 @@ use crate::error::BridgeError;
 
 /// IPC view of a charge issue. `status` is `qr_issued` — rendering the QR
 /// is not payment; the cashier waits on [`qris_auto_status_scoped`].
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct QrisAutoChargeDto {
     /// Midtrans order id (cloud ledger key, status-poll handle).
@@ -41,7 +41,7 @@ pub struct QrisAutoChargeDto {
 }
 
 /// IPC view of a settlement poll.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct QrisAutoStatusDto {
     /// Echo of the queried order id.

@@ -13,6 +13,7 @@ use crate::state::AppState;
 
 /// Query status of the QRIS notification listener on Android.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_qris_listener_status_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -30,6 +31,7 @@ pub async fn get_qris_listener_status_scoped(
 
 /// Open Android Notification Listener system settings.
 #[tauri::command]
+#[specta::specta]
 pub async fn open_qris_listener_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -42,6 +44,7 @@ pub async fn open_qris_listener_settings_scoped(
 
 /// Simulate an incoming bank push notification for test / development.
 #[tauri::command]
+#[specta::specta]
 pub async fn simulate_qris_notification_scoped(
     session_token: String,
     args: SimulateQrisNotificationArgs,

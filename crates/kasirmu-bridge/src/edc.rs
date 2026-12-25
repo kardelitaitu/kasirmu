@@ -40,14 +40,14 @@ pub const DEFAULT_TERMINAL_ID: &str = "default";
 /// `TerminalStatus` is `#[serde(rename_all = "camelCase")]`, so this emits
 /// the same `"ready" | "busy" | "offline" | "paperError" | "error"` strings
 /// the previous hand-written match produced and `ui/src/api/edc.ts` expects.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 pub struct EdcStatusDto {
     /// Current status as the terminal reported it.
     pub status: TerminalStatus,
 }
 
 /// Result of a card-present sale/refund/void/inquiry.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EdcResultDto {
     /// Whether the transaction was approved.
@@ -78,7 +78,7 @@ impl From<EdcPaymentResult> for EdcResultDto {
 }
 
 /// Result of an EDC batch settlement operation.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EdcSettlementDto {
     /// Whether the batch was successfully closed.
@@ -109,7 +109,7 @@ impl From<EdcSettlementResult> for EdcSettlementDto {
 }
 
 /// DTO for a configured EDC card-payment terminal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EdcTerminalDto {
     /// Database UUID v7 identifier.
@@ -152,7 +152,7 @@ impl From<EdcTerminalConfig> for EdcTerminalDto {
 }
 
 /// Arguments to create a new EDC card-payment terminal.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateEdcTerminalArgs {
     /// Human-readable label.
@@ -172,7 +172,7 @@ pub struct CreateEdcTerminalArgs {
 }
 
 /// Arguments to update an existing EDC card-payment terminal.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateEdcTerminalArgs {
     /// ID of the terminal to update.

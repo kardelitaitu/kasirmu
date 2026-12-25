@@ -216,7 +216,7 @@ pub const DEFAULT_CURRENCY: &str = "USD";
 /// Ordered narrowest-first; BuiltIn means no scope carried a value and the
 /// resolver fell back to the documented default. Serialized as snake_case so
 /// the IPC DTOs of later slices reuse these names verbatim.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfigScope {
     /// The location's own row.

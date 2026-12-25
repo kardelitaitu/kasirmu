@@ -25,7 +25,7 @@ use crate::error::HalError;
 use crate::types::DeviceInfo;
 
 /// Status of a card-payment terminal, as reported by the device itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum TerminalStatus {
     /// Terminal is idle and ready to accept a transaction.
