@@ -141,10 +141,48 @@ describe('BFF deploy-A additive worker slice', () => {
   });
 
   it('session identity + legacy token (deploy A)', async () => {
+    global.fetch = upstream({ email: 'a@b.co', tenant_id: 't1', expires_at: 'x', absolute_expires_at: 'y' }) as never;
     const req = new Request('https://kasir.mu/__oz/session', { headers: { Cookie: 'kasirmu_session=tok', 'Sec-Fetch-Site': 'same-origin' } });
     const res = await worker.fetch(req, env);
-    expect(await res.json()).toEqual({ signedIn: true, email: null, token: 'tok' });
+    expect(await res.json()).toEqual({ signedIn: true, email: 'a@b.co', token: 'tok' });
+    const [url, init] = (global.fetch as never as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(url).toBe('https://license.test.kasir.mu/api/v1/web/session');
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer tok');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
     const anon = await worker.fetch(new Request('https://kasir.mu/__oz/session', { headers: { 'Sec-Fetch-Site': 'same-origin' } }), env);
     expect(await anon.json()).toEqual({ signedIn: false, email: null, token: null });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('session dead cookie clears every scope + hint', async () => {
+    global.fetch = upstream({ error: 'invalid or expired session' }, 401) as never;
+    const res = await worker.fetch(new Request('https://kasir.mu/__oz/session', {
+      headers: { Cookie: 'kasirmu_session=dead', 'Sec-Fetch-Site': 'same-origin' },
+    }), env);
+    expect(await res.json()).toEqual({ signedIn: false, email: null, token: null });
+    const cookies = res.headers.getSetCookie();
+    expect(cookies.filter((c) => c.startsWith('kasirmu_session=;'))).toHaveLength(2);
+    expect(cookies.filter((c) => c.startsWith('oz_session=;'))).toHaveLength(2);
+    expect(cookies.join('\n')).toContain('Domain=kasir.mu');
+    expect(cookies.join('\n')).toContain('oz_signed_in=;');
+    expect(cookies.every((c) => c.includes('Max-Age=0'))).toBe(true);
+  });
+
+  it('session upstream failure or malformed identity fails open on presence', async () => {
+    const req = () => new Request('https://admin.kasir.mu/__oz/session', {
+      headers: { Cookie: 'kasirmu_session=tok', 'Sec-Fetch-Site': 'same-origin' },
+    });
+    for (const impl of [
+      upstream({ error: 'down' }, 503),
+      vi.fn(async () => { throw new Error('down'); }),
+      upstream({ email: 42 }),
+      upstream({ email: '' }),
+      vi.fn(async () => new Response('not json', { status: 200 })),
+    ]) {
+      global.fetch = impl as never;
+      const res = await worker.fetch(req(), env);
+      expect(await res.json()).toEqual({ signedIn: true, email: null, token: 'tok' });
+      expect(res.headers.getSetCookie()).toHaveLength(0);
+    }
   });
 });

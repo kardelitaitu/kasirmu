@@ -27,13 +27,10 @@
  * signed-in hint (marketing only) and failure destinations differ, each
  * parameterized at the call site.
  *
- * Runtime config: /__oz/runtime-config.js is backed by the LICENSE_API_URL
- * [vars] binding, so changing the backend URL needs no rebuild. It also
- * states contactEndpoint as '/api/contact' only when CONTACT_WEBHOOK_URL is
- * configured, null otherwise, so the support page leads with mailto rather
- * than a form that can only answer 503. src/lib/runtime-config.ts reads
- * window.__OZ_CONFIG__ and falls back to the build-time PUBLIC_LICENSE_API_URL
- * when the endpoint is absent.
+ * Runtime config: /__oz/runtime-config.js from LICENSE_API_URL [vars]
+ * (no rebuild to change backend); contactEndpoint '/api/contact' only
+ * when CONTACT_WEBHOOK_URL set, else null (support leads with mailto).
+ * src/lib/runtime-config.ts falls back to build-time URL when absent.
 */
 
 interface Env {
@@ -371,31 +368,45 @@ async function exchangeCodeForSession(opts: {
 }
 
 /**
- * /__oz/session, shared by both hosts: expose the httpOnly cookie token
- * same-origin so page JS can authenticate with a Bearer header without
- * holding the token in JS-readable storage. A missing cookie is
- * 200 {token:null}, not 401 — this is a session QUERY asked on every page,
- * and a 401 would be a browser console error for every signed-out visitor.
- * `hintDomain` (marketing only) refreshes the signed-in hint on each probe;
- * admin passes none and mints no hint.
+ * /__oz/session, both hosts. Cookie present: licence GET
+ * /api/v1/web/session (non-touching probe) -> {signedIn,email,token}
+ * (token legacy deploy A); 401 = dead, expire cookie all scopes + hint;
+ * any other upstream outcome fails OPEN on presence, email null (a
+ * licence blip must not sign everyone out). No cookie: no upstream call.
  */
-function sessionResponse(request: Request, hintDomain?: string): Response {
-  // Token disclosure is same-origin page JS only: reject non-GET and any
-  // fetch metadata that is not same-origin (absent/none = direct navigation
-  // or non-browser client, which CORS already leaves unreadable cross-site).
+async function sessionResponse(request: Request, env: Env, hintDomain?: string, cookieScopes: Array<string | undefined> = []): Promise<Response> {
+  // Same-origin page JS only (absent/none = navigation/non-browser).
   const site = request.headers.get('sec-fetch-site');
   if (request.method !== 'GET' || (site && site !== 'same-origin' && site !== 'none')) {
     return new Response(JSON.stringify({ signedIn: false, email: null, token: null }), { status: 403, headers: JSON_HEADERS });
   }
-  const sessionCookie = getCookieWithLegacy(request.headers, COOKIE_NAME, LEGACY_COOKIE_NAME);
+  const token = getCookieWithLegacy(request.headers, COOKIE_NAME, LEGACY_COOKIE_NAME);
   const headers = new Headers(JSON_HEADERS);
-  if (hintDomain) {
-    headers.append('Set-Cookie', signedInHintHeader(hintDomain, Boolean(sessionCookie)));
+  let signedIn = Boolean(token);
+  let email: string | null = null;
+  if (token) {
+    try {
+      const res = await fetch((env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/web/session', {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(3000),
+      });
+      if (res.status === 401) {
+        signedIn = false;
+        for (const scope of cookieScopes) {
+          headers.append('Set-Cookie', clearCookieHeader(scope));
+          headers.append('Set-Cookie', clearCookieHeader(scope, LEGACY_COOKIE_NAME));
+        }
+      } else if (res.status === 200) {
+        const body = await res.json() as Record<string, unknown>;
+        if (body && typeof body === 'object' && typeof body.email === 'string' && body.email.trim()
+          && typeof body.expires_at === 'string' && typeof body.absolute_expires_at === 'string') {
+          email = body.email;
+        }
+      }
+    } catch { /* fail open on presence */ }
   }
-  // Deploy A: identity (presence-only; no /web/me probe — that would touch
-  // the sliding TTL per page view) plus legacy token for open tabs.
-  // Deploy B drops `token`. email stays null until licence /web/session.
-  return new Response(JSON.stringify({ signedIn: Boolean(sessionCookie), email: null, token: sessionCookie ?? null }), { headers });
+  if (hintDomain) headers.append('Set-Cookie', signedInHintHeader(hintDomain, signedIn));
+  return new Response(JSON.stringify({ signedIn, email, token: signedIn ? token : null }), { headers });
 }
 
 /**
@@ -859,16 +870,9 @@ export default {
         });
       }
 
-      // Step 1b: The dashboard SPA calls /__oz/session to obtain the JWT
-      // from the httpOnly cookie (so it can authenticate to the license API
-      // with a Bearer header). Same-origin, so the token never leaks to
-      // third-party JS. A missing cookie returns 200 {token:null} rather
-      // than 401: this endpoint is a session QUERY (the header asks it on
-      // every page), and a 401 here is logged by the browser as a console
-      // error for every signed-out visitor. Callers already treat a missing
-      // `token` as signed-out.
+      // Step 1b: session identity query (see sessionResponse).
       if (url.pathname === SESSION_PATH) {
-        return sessionResponse(request);
+        return sessionResponse(request, env, undefined, [hostname]);
       }
       // Step 1b-2: the shared session gate for every route below that spends
       // a Worker secret or probes the internet on the admin's behalf.
@@ -1236,16 +1240,14 @@ export default {
       });
     }
 
-    // /__oz/session — expose the httpOnly cookie token same-origin so the
-    // account dashboard can authenticate to the license API with a Bearer
-    // header without ever holding the token in JS-readable storage.
+    // /__oz/session identity query (see sessionResponse).
     const bff = await bffRoute(request, env, url, undefined, hostname);
     if (bff) return bff;
 
     if (url.pathname === SESSION_PATH) {
       // Hint refreshed on every probe, so a pre-existing session picks the
       // flag up without a re-login (see sessionResponse).
-      return sessionResponse(request, hostname);
+      return sessionResponse(request, env, hostname, [undefined, hostname]);
     }
 
     // /__oz/logout — clear the httpOnly cookie and redirect to login. The

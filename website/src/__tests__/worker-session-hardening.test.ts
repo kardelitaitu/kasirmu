@@ -5,9 +5,7 @@ import worker from '../../worker';
 /** The inline pre-paint script's side of the hint-cookie contract. */
 const HEADER_SRC = readFileSync(new URL('../components/Header.astro', import.meta.url), 'utf-8');
 
-// Split out of worker.test.ts for the file-size ratchet: the session-
-// validation, signed-in hint, hardening and re-audit describes, moved
-// verbatim with the same mockEnv / restoreAllMocks setup they had there.
+// Split from worker.test.ts for the size ratchet.
 describe('Cloudflare Worker — session & hardening', () => {
   const mockEnv = {
     ASSETS: {
@@ -21,14 +19,8 @@ describe('Cloudflare Worker — session & hardening', () => {
     vi.restoreAllMocks();
   });
 
-  // ── WEB-COOKIEAUTH-01: a cookie that merely EXISTS is not a session ──
-  //
-  // These routes relay a Worker secret (NF_API_KEY / CF_API_KEY) or probe the
-  // internet from the edge. The measured defect (live, 2026-12-10) was that
-  // each one guarded on `if (!sessionCookie)` alone, so any request carrying
-  // `Cookie: kasirmu_session=<anything>` reached Northflank/Cloudflare with
-  // the Worker's own key. Presence is not authentication: the token must be
-  // validated against the license server that minted it.
+  // WEB-COOKIEAUTH-01: cookie existence is not a session — secret-relaying
+  // routes must validate the token at the licence server (live 2026-12-10).
 
   describe('session validation on the privileged /__oz routes', () => {
     const SECRET_RELAY_PATHS = [
@@ -157,13 +149,14 @@ describe('Cloudflare Worker — session & hardening', () => {
     });
 
     it('is set to 1 by /__oz/session when a session cookie is present', async () => {
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
       const req = new Request('https://kasir.mu/__oz/session', {
         headers: { Cookie: 'kasirmu_session=abc123' },
       });
       const res = await worker.fetch(req, mockEnv);
 
       expect(res.status).toBe(200);
-      expect(JSON.parse(await res.text())).toEqual({ signedIn: true, email: null, token: 'abc123' });
+      expect(JSON.parse(await res.text())).toEqual({ signedIn: true, email: 'a@b.co', token: 'abc123' });
       const cookies = res.headers.get('Set-Cookie') ?? '';
       expect(cookies).toContain(`${hintName}=1`);
       expect(cookies).not.toContain('HttpOnly');
@@ -182,6 +175,7 @@ describe('Cloudflare Worker — session & hardening', () => {
       // The point of setting it here rather than only at login: a visitor who
       // signed in before this shipped gets the flag on their next page view
       // instead of at their next login.
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
       const legacy = new Request('https://kasir.mu/__oz/session', {
         headers: { Cookie: 'oz_session=legacy-token' },
       });
@@ -221,6 +215,7 @@ describe('Cloudflare Worker — session & hardening', () => {
       for (const c of scopes) expect(c).toContain('Max-Age=0');
     });
     it('carries no token — only the boolean', async () => {
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
       const req = new Request('https://kasir.mu/__oz/session', {
         headers: { Cookie: 'kasirmu_session=SUPER-SECRET-TOKEN' },
       });
@@ -356,6 +351,7 @@ describe('Cloudflare Worker — session & hardening', () => {
     });
 
     it('session/logout semantics stay host-specific after dedupe', async () => {
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
       const adminSession = await worker.fetch(
         new Request('https://admin.kasir.mu/__oz/session', {
           headers: { Cookie: 'kasirmu_session=t.jwt' },

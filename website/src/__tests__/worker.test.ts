@@ -305,6 +305,7 @@ describe('Cloudflare Worker — worker.ts', () => {
   });
 
   it('returns token from /__oz/session when cookie present', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
     const req = new Request('https://admin.kasir.mu/__oz/session', {
       headers: { Cookie: 'oz_session=my.jwt.token' },
     });
@@ -515,6 +516,7 @@ describe('Cloudflare Worker — worker.ts', () => {
   // ── R1: account-portal httpOnly cookie on the marketing host ────────
 
   it('R1: serves /__oz/session on the marketing host from the cookie', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
     const req = new Request('https://kasir.mu/__oz/session', {
       headers: { Cookie: 'oz_session=cookie.jwt.token' },
     });
@@ -545,6 +547,7 @@ describe('Cloudflare Worker — worker.ts', () => {
       expect(res.status).toBe(403);
       expect(await res.text()).not.toContain('"t"');
     }
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
     const ok = await worker.fetch(new Request('https://kasir.mu/__oz/session', {
       headers: { Cookie: 'oz_session=t', 'Sec-Fetch-Site': 'same-origin' },
     }), mockEnv);
