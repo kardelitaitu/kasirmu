@@ -1481,7 +1481,7 @@ fn settlement_body(order_id: &str, gross: &str, sig: &str) -> serde_json::Value 
     serde_json::json!({
         "transaction_id": "txn-x",
         "transaction_status": "settlement",
-        "transaction_status_code": "200",
+        "status_code": "200",
         "order_id": order_id,
         "gross_amount": gross,
         "currency": "IDR",
@@ -1611,7 +1611,7 @@ async fn midtrans_expire_records_but_never_finalizes() {
         serde_json::json!({
             "order_id": "QRIS-w5",
             "transaction_status": "expire",
-            "transaction_status_code": "203",
+            "status_code": "203",
             "gross_amount": "20000.00",
             "signature_type": "sha512",
             "signature_key": sig,
@@ -1625,6 +1625,68 @@ async fn midtrans_expire_records_but_never_finalizes() {
         pg: None,
     };
     assert_eq!(l.lookup("QRIS-w5").await.unwrap().unwrap().status, "expire");
+}
+
+#[tokio::test]
+async fn midtrans_pending_mutated_to_settlement_never_finalizes() {
+    // transaction_status is NOT covered by the signature; status_code is.
+    // A genuine pending notification (code 201) with its unsigned status
+    // flipped to "settlement" must not settle an unpaid sale.
+    let state = midtrans_state();
+    issue_order(&state, "QRIS-mutated", 15000).await;
+    let sig = midtrans_sig("QRIS-mutated", "201", "15000.00", MID_KEY);
+    let resp = notify(
+        state.clone(),
+        serde_json::json!({
+            "order_id": "QRIS-mutated",
+            "transaction_status": "settlement",
+            "status_code": "201",
+            "gross_amount": "15000.00",
+            "currency": "IDR",
+            "signature_type": "sha512",
+            "signature_key": sig,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        queue_depth(&state).await,
+        0,
+        "a mutated pending notification must not enqueue finalize_sale"
+    );
+    let l = LedgerDb {
+        db: state.db.clone(),
+        pg: None,
+    };
+    assert_ne!(
+        l.lookup("QRIS-mutated").await.unwrap().unwrap().status,
+        "settlement"
+    );
+}
+
+#[tokio::test]
+async fn midtrans_fraud_challenge_never_finalizes() {
+    // capture + fraud_status=challenge is held for review by Midtrans; it
+    // is not money captured and must not finalize.
+    let state = midtrans_state();
+    issue_order(&state, "QRIS-fraud", 15000).await;
+    let sig = midtrans_sig("QRIS-fraud", "200", "15000.00", MID_KEY);
+    let resp = notify(
+        state.clone(),
+        serde_json::json!({
+            "order_id": "QRIS-fraud",
+            "transaction_status": "capture",
+            "status_code": "200",
+            "fraud_status": "challenge",
+            "gross_amount": "15000.00",
+            "currency": "IDR",
+            "signature_type": "sha512",
+            "signature_key": sig,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(queue_depth(&state).await, 0);
 }
 
 #[tokio::test]

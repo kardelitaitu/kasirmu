@@ -42,9 +42,17 @@ struct MidtransNotification {
     /// Lifecycle status: `pending`, `authorize`, `capture`, `settlement`,
     /// `expire`, `cancel`, `refund`, `void`.
     transaction_status: String,
-    /// Numeric status code as sent (part of the signed preimage).
+    /// Numeric status code as sent (part of the signed preimage). The
+    /// wire name is `status_code`; this struct previously read a
+    /// `transaction_status_code` field Midtrans never sends, so genuine
+    /// settlements verified against an empty code and 401'd.
     #[serde(default)]
-    transaction_status_code: Option<String>,
+    status_code: Option<String>,
+    /// Fraud screening verdict (`accept` / `challenge` / `deny`) on
+    /// capture notifications. Unsigned, so it can only ever *withhold*
+    /// settlement, never grant it.
+    #[serde(default)]
+    fraud_status: Option<String>,
     /// Signed amount string, verbatim (part of the signed preimage).
     #[serde(default)]
     gross_amount: Option<String>,
@@ -157,7 +165,7 @@ pub(super) async fn midtrans_webhook_handler(
         .as_deref()
         .ok_or((StatusCode::UNAUTHORIZED, "missing signature_key".into()))?;
 
-    let status_code = event.transaction_status_code.as_deref().unwrap_or("");
+    let status_code = event.status_code.as_deref().unwrap_or("");
     let gross = event.gross_amount.as_deref().unwrap_or("");
     if !verify_midtrans_signature(&event.order_id, status_code, gross, server_key, provided) {
         tracing::warn!(
@@ -188,7 +196,31 @@ pub(super) async fn midtrans_webhook_handler(
     };
 
     let status = event.transaction_status.to_ascii_lowercase();
-    let settle_like = status == "settlement" || status == "capture";
+    // `transaction_status` is unsigned: anyone holding one genuine
+    // notification can flip it. Settlement therefore also requires the
+    // SIGNED status_code to be "200" (a pending notification carries
+    // "201" in the signed preimage) and no fraud hold. A settle-shaped
+    // status failing either check is ignored without touching the
+    // ledger, so a later genuine settlement still lands.
+    let fraud_ok = match event.fraud_status.as_deref() {
+        None => true,
+        Some(f) => f.eq_ignore_ascii_case("accept"),
+    };
+    let settle_like =
+        (status == "settlement" || status == "capture") && status_code == "200" && fraud_ok;
+    if (status == "settlement" || status == "capture") && !settle_like {
+        tracing::warn!(
+            order_id = %event.order_id,
+            transaction_status = %status,
+            status_code,
+            fraud_status = ?event.fraud_status,
+            "midtrans settle-shaped notification without signed 200/fraud-accept — ignored"
+        );
+        return Ok(axum::Json(serde_json::json!({
+            "status": "ignored", "reason": "status_code_not_settled",
+            "order_id": event.order_id,
+        })));
+    }
 
     if settle_like {
         // Amount policy (fail closed): a settlement whose signed amount
