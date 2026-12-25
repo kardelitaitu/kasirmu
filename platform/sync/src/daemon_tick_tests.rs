@@ -736,3 +736,82 @@ async fn licence_ride_along_records_a_revoked_verdict() {
         "the tenant verdict must refresh the cached row"
     );
 }
+
+#[tokio::test]
+async fn licence_ride_along_fails_open_when_server_unreachable() {
+    use kasirmu_core::settings::keys;
+    let db = licence_db();
+    {
+        let conn = db.lock().await;
+        Settings::set(&conn, keys::DEVICE_REVOKED, "false").unwrap();
+    }
+    let source = ScriptedLicenceSource::new(
+        vec![Err(kasirmu_core::CoreError::Internal(
+            "license server unreachable".into(),
+        ))],
+        vec![],
+    );
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.status_calls(), 1);
+    assert_eq!(
+        source.crl_calls(),
+        0,
+        "a failed status check returns before the CRL poll"
+    );
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get(&conn, keys::DEVICE_REVOKED)
+            .unwrap()
+            .as_deref(),
+        Some("false"),
+        "fail-open: the cached verdict stands when the server is unreachable"
+    );
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "active", "fail-open: subscription row untouched");
+}
+
+#[tokio::test]
+async fn licence_ride_along_crl_poll_unchanged_payload_only_restamps() {
+    use kasirmu_core::settings::keys;
+    let db = licence_db();
+    let stale = "2026-01-01T00:00:00+00:00";
+    {
+        let conn = db.lock().await;
+        Settings::set(&conn, keys::CRL_CHECKED_AT, stale).unwrap();
+        Settings::set(&conn, keys::CRL_CACHE_JSON, "{\"revoked\":[]}").unwrap();
+    }
+    let source = ScriptedLicenceSource::new(
+        vec![Ok(licence_status("active", false))],
+        vec![Ok(kasirmu_core::license_verification::CrlResponse {
+            payload: "{\"revoked\":[]}".into(),
+            signature: "unused-when-unchanged".into(),
+        })],
+    );
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.crl_calls(), 1, "a stale CRL stamp is due a poll");
+    let conn = db.lock().await;
+    let checked = Settings::get(&conn, keys::CRL_CHECKED_AT)
+        .unwrap()
+        .expect("checked-at stamp present");
+    assert_ne!(
+        checked, stale,
+        "an unchanged CRL payload re-stamps the TTL window"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::CRL_CACHE_JSON)
+            .unwrap()
+            .as_deref(),
+        Some("{\"revoked\":[]}"),
+        "unchanged payload leaves the cached CRL alone"
+    );
+}
