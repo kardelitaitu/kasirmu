@@ -707,6 +707,45 @@ fn a_checked_write_refuses_to_seal_under_legacy_when_the_key_is_malformed() {
     );
 }
 
+/// Confidential-write policy: with no install/master key the legacy arm
+/// refuses; install or master still seal.
+#[test]
+fn confidential_write_policy_refuses_legacy_derivation() {
+    let absent = master_key_state_from(None, None);
+    let err = portable_key_checked_policy_from(
+        SMTP_AT_REST_DOMAIN,
+        None,
+        &absent,
+        true,
+        derive_static_key,
+    )
+    .expect_err("legacy write must refuse under the policy");
+    assert!(matches!(err, CryptoError::LegacyDerivationRefused));
+    let install = [0x07u8; 32];
+    assert!(
+        portable_key_checked_policy_from(
+            SMTP_AT_REST_DOMAIN,
+            Some(&install),
+            &absent,
+            true,
+            derive_static_key
+        )
+        .is_ok(),
+        "install key satisfies the policy"
+    );
+    assert!(
+        portable_key_checked_policy_from(
+            SMTP_AT_REST_DOMAIN,
+            None,
+            &absent,
+            false,
+            derive_static_key
+        )
+        .is_ok(),
+        "policy off keeps documented legacy behaviour"
+    );
+}
+
 /// A valid key keeps selecting the master family on the write path, and the
 /// install key keeps winning over it (D1), unchanged.
 #[test]

@@ -84,6 +84,41 @@ pub enum CryptoError {
     /// variable and the expected format and never echoes the value.
     #[error(transparent)]
     MalformedMasterKey(MasterKeyError),
+    /// Confidential writes are required in this process (boot found no
+    /// durable keyring) and neither an install key nor a master key is
+    /// available, so sealing under the public-constant legacy derivation
+    /// was refused instead of silently downgrading.
+    #[error(
+        "refusing to seal a credential under the legacy public-constant derivation:          no per-install key is installed and no master key is configured. The OS          keychain/Keystore was unavailable at boot; fix it and restart. Existing          rows remain readable."
+    )]
+    LegacyDerivationRefused,
+}
+
+/// Whether this process refuses new writes under the legacy derivation.
+///
+/// Set once at boot by the shell when the per-install key could not be
+/// resolved from a durable keyring (Android Keystore / iOS-macOS Keychain /
+/// Windows Credential Manager / Linux Secret Service). Default off so
+/// library consumers, tests and the CLI keep the documented legacy
+/// behaviour; the shipped shells turn it on exactly when they would
+/// otherwise silently downgrade every credential family to a key anyone
+/// with the source can recompute.
+static REQUIRE_CONFIDENTIAL_WRITES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Require confidential at-rest writes for the rest of this process:
+/// [`portable_key_checked`] refuses the legacy derivation when neither an
+/// install key nor a valid master key is present. Reads are unaffected —
+/// legacy rows keep opening so a later boot with a working keyring can
+/// rewrap them.
+pub fn require_confidential_at_rest_writes() {
+    REQUIRE_CONFIDENTIAL_WRITES.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether [`require_confidential_at_rest_writes`] has been called.
+#[must_use]
+pub fn confidential_at_rest_writes_required() -> bool {
+    REQUIRE_CONFIDENTIAL_WRITES.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 // ── Key derivation ───────────────────────────────────────────────────
@@ -367,10 +402,11 @@ fn portable_key_checked(
     domain: &[u8],
     legacy: impl FnOnce(&[u8]) -> [u8; 32],
 ) -> Result<[u8; 32], CryptoError> {
-    portable_key_checked_from(
+    portable_key_checked_policy_from(
         domain,
         install_key_from_process().as_ref(),
         master_key_state(),
+        confidential_at_rest_writes_required(),
         legacy,
     )
 }
@@ -380,10 +416,24 @@ fn portable_key_checked(
 /// Split out for the same reason [`portable_key_from`] is: the install key lives
 /// in a process global that cannot be un-set, and the master-key state is cached
 /// from an environment no test may mutate without racing its siblings.
+#[cfg(test)]
 fn portable_key_checked_from(
     domain: &[u8],
     install: Option<&[u8; 32]>,
     state: &MasterKeyState,
+    legacy: impl FnOnce(&[u8]) -> [u8; 32],
+) -> Result<[u8; 32], CryptoError> {
+    portable_key_checked_policy_from(domain, install, state, false, legacy)
+}
+
+/// [`portable_key_checked_from`] plus the confidential-write policy: when
+/// `require_confidential` holds and the only available derivation is the
+/// legacy public constant, refuse instead of sealing.
+fn portable_key_checked_policy_from(
+    domain: &[u8],
+    install: Option<&[u8; 32]>,
+    state: &MasterKeyState,
+    require_confidential: bool,
     legacy: impl FnOnce(&[u8]) -> [u8; 32],
 ) -> Result<[u8; 32], CryptoError> {
     match state {
@@ -393,10 +443,11 @@ fn portable_key_checked_from(
             // through the legacy arm.
             Ok(hmac_key(install.unwrap_or(master.as_array()), domain))
         }
-        MasterKeyState::Absent => Ok(match install {
-            Some(secret) => hmac_key(secret, domain),
-            None => legacy(domain),
-        }),
+        MasterKeyState::Absent => match install {
+            Some(secret) => Ok(hmac_key(secret, domain)),
+            None if require_confidential => Err(CryptoError::LegacyDerivationRefused),
+            None => Ok(legacy(domain)),
+        },
     }
 }
 

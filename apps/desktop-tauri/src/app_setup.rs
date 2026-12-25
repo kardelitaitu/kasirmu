@@ -123,17 +123,17 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             // cannot hold a key across a restart, so generating one
             // would orphan every row written under it — including two
             // families that have no production setter to re-enter.
-            tracing::warn!(
+            tracing::error!(
                 "the OS keychain is not durable on this machine, so no \
                          per-install at-rest key was created; at-rest values keep \
                          using the previous derivation"
             );
         }
         kasirmu_bridge::security::InstallKeyOutcome::Unavailable(reason) => {
-            tracing::warn!(
+            tracing::error!(
                 reason = %reason,
                 "could not reach the OS keychain for the per-install at-rest \
-                 key; at-rest values keep using the previous derivation"
+                 key; at-rest values keep using the previous derivation for READS; new credential writes are REFUSED until the keychain works"
             );
         }
         // `InstallKeyOutcome` is `#[non_exhaustive]`, so a future variant
