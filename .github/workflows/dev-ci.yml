@@ -58,11 +58,11 @@ jobs:
   # This costs one ~15s job to route the rest.
   #
   # TIMEOUTS: every job carries timeout-minutes sized with headroom over
-# its typical duration (added 2026-12-25) so a hung job fails in minutes,
-# not at the 360-minute default. northflank-deploy is the deliberate
-# exception: a timeout must never kill a deploy mid-flight.
-#
-# NOTE ON BRANCH PROTECTION: since 2026-12-24 the "only from merge"
+  # its typical duration (added 2026-12-25) so a hung job fails in minutes,
+  # not at the 360-minute default. northflank-deploy is the deliberate
+  # exception: a timeout must never kill a deploy mid-flight.
+  #
+  # NOTE ON BRANCH PROTECTION: since 2026-12-24 the "only from merge"
   # ruleset requires every Dev CI job below (except the Northflank deploy,
   # which runs only on main) as a status check before a PR can merge.
   # Workflow-level `paths:` would strand PRs (the check never reports), and
