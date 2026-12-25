@@ -995,3 +995,100 @@ fn whatsapp_wiring_blank_phone_number_id_boots_without_handlers() {
     // same fail-closed skip as missing env.
     assert_eq!(boot_handler_counts(), (5, 9));
 }
+
+// ── init_rate_sync / init_rate_sync_at entry points ─────────────────────
+//
+// The shells call init_rate_sync_at from their synchronous setup hook;
+// init_rate_sync is the handle-returning half it delegates to. Both are
+// exercised here with rate sync DISABLED (the migrated default), so the
+// daemon ticks once, reads the setting, and returns before any network
+// call — no fetch can leak out of these tests.
+
+#[tokio::test]
+async fn init_rate_sync_starts_a_disabled_daemon_that_stops_cleanly() {
+    let (_dir, db_path) = create_temp_db();
+    let conn = open_handler_connection(&db_path).unwrap();
+
+    let daemon = init_rate_sync(conn).await;
+    assert!(
+        daemon.is_running().await,
+        "init_rate_sync must return a started daemon"
+    );
+
+    // The first tick runs immediately: it records the base currency,
+    // sees rate_sync.enabled is off, and returns without fetching.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let status = daemon.status().await;
+        if !status.base_currency.is_empty() {
+            assert!(status.running);
+            assert_eq!(status.rates_updated, 0, "a disabled tick updates nothing");
+            assert!(
+                status.last_error.is_none(),
+                "a disabled tick must not error, got {:?}",
+                status.last_error
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the disabled daemon never ticked"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    daemon.stop().await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while daemon.is_running().await {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the daemon never reported stopped"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!daemon.status().await.running);
+}
+
+/// The valid-path half of the shell entry point: opening the app DB and
+/// starting the (disabled) daemon is a one-shot that completes, recorded
+/// as Completed in the process-global registry — not a dead daemon.
+#[test]
+#[serial_test::serial]
+fn init_rate_sync_at_on_a_valid_db_completes() {
+    let (_dir, db_path) = create_temp_db();
+    init_rate_sync_at(&db_path);
+
+    let state = wait_for_state(daemon_registry(), "rate-sync", |s| {
+        s == DaemonState::Completed
+    });
+    assert_eq!(state, DaemonState::Completed);
+    assert!(
+        !daemon_registry().dead().contains(&"rate-sync".to_string()),
+        "a completed rate-sync start must not be filed as dead"
+    );
+}
+
+/// The refusal half: an unopenable DB path skips the daemon with an
+/// error log instead of crashing boot — a missing rate feed must never
+/// stop a POS from starting. The one-shot still completes (it does not
+/// panic), so the registry must show Completed, never Panicked.
+#[test]
+#[serial_test::serial]
+fn init_rate_sync_at_on_an_unopenable_db_skips_without_panicking() {
+    let dir = kasirmu_test_support::tempdir();
+    let bad_path = dir.path().join("nonexistent_subdir").join("db.sqlite");
+    init_rate_sync_at(&bad_path);
+
+    let state = wait_for_state(daemon_registry(), "rate-sync", |s| {
+        s == DaemonState::Completed
+    });
+    assert_eq!(
+        state,
+        DaemonState::Completed,
+        "an unopenable DB must be a logged skip, not a panic"
+    );
+    assert!(
+        !daemon_registry().dead().contains(&"rate-sync".to_string()),
+        "a skipped rate-sync start must not be filed as dead"
+    );
+}
