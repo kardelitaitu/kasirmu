@@ -806,10 +806,25 @@ fn parse_server_migrated(body: &str) -> Option<String> {
         // the next tick treat sync as unconfigured and skip it silently while
         // the backlog grows. Reject it so the 421 falls through to the ordinary
         // transport error the operator can see.
-        v.get("new_url")?
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_owned)
+        //
+        // The same argument covers every target that is not an absolute
+        // http(s) BASE url: the caller persists this string as
+        // `sync_server_url` and sends the bearer key to whatever it holds,
+        // so garbage, a relative path, a non-http scheme, a hostless or
+        // credential-bearing authority, or a query/fragment suffix would
+        // overwrite a working server with an address every later request
+        // fails against (or one that smuggles credentials into the base).
+        // A path prefix stays legitimate (reverse-proxy mounts); the
+        // canonical form matches how `try_new` reads the value back.
+        let target = v.get("new_url")?.as_str()?.trim();
+        let url = reqwest::Url::parse(target).ok()?;
+        let is_base = matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some_and(|host| !host.is_empty())
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none();
+        is_base.then(|| target.trim_end_matches('/').to_owned())
     } else {
         None
     }

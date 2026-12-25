@@ -1040,3 +1040,43 @@ fn try_new_refuses_a_configured_api_key_it_cannot_send() {
     assert!(SyncTransport::try_new("http://localhost:3099", None).is_ok());
     assert!(SyncTransport::try_new("http://localhost:3099", Some("sk-test")).is_ok());
 }
+
+/// ADR #11: the redirect target is PERSISTED as `sync_server_url`
+/// and the bearer key is sent to whatever it holds, so a target
+/// that is not an absolute http(s) base URL must not parse as a
+/// migration. Blank was already refused; garbage, relative,
+/// non-http, hostless, credential-bearing, and query/fragment
+/// targets were accepted verbatim and overwrote a working server
+/// with an address every later request fails against.
+#[test]
+fn parse_server_migrated_rejects_a_target_that_is_not_a_base_url() {
+    for target in [
+        "garbage",
+        "/api/sync",
+        "ftp://new.example.com",
+        "https://",
+        "https://user:pass@new.example.com",
+        "https://new.example.com?x=1",
+        "https://new.example.com#frag",
+        "https://new example.com",
+    ] {
+        let body = serde_json::json!({"error": "server_migrated", "new_url": target}).to_string();
+        assert_eq!(
+            super::parse_server_migrated(&body),
+            None,
+            "target {target:?} must not overwrite the configured server"
+        );
+    }
+    // A real base URL still migrates, canonicalised the way
+    // try_new will read it back.
+    let body = r#"{"error":"server_migrated","new_url":"  https://new.example.com/  "}"#;
+    assert_eq!(
+        super::parse_server_migrated(body),
+        Some("https://new.example.com".into())
+    );
+    let body = r#"{"error":"server_migrated","new_url":"http://localhost:3099"}"#;
+    assert_eq!(
+        super::parse_server_migrated(body),
+        Some("http://localhost:3099".into())
+    );
+}
