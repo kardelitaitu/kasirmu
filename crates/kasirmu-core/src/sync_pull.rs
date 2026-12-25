@@ -283,6 +283,179 @@ pub async fn fetch_snapshot_from_server(_config: &SyncConfig) -> Result<Snapshot
     Err(crate::sync_client::sync_http_disabled_error())
 }
 
+/// The barcode a snapshot product lands with: trimmed, blank as NULL.
+///
+/// Mirrors the local door's `normalise_barcode` (MSL-45) and the twin
+/// applier's `snapshot_barcode` (`platform/sync/src/lib.rs`): a blank
+/// value must not occupy the UNIQUE barcode slot while reading back
+/// as absent. A server row carrying `''` travels as `Some("")` — the
+/// producers omit only NULL optionals — so without this the bulk path
+/// stored a barcode no other door would accept. The trim/blank rule
+/// itself is foundation's [`foundation::Barcode`], shared by both
+/// appliers.
+fn snapshot_barcode(raw: Option<&str>) -> Option<String> {
+    raw.and_then(|barcode| foundation::Barcode::new(barcode).ok())
+        .map(|barcode| barcode.as_str().to_owned())
+}
+
+/// Whether a snapshot tax rate's validity window can be honoured.
+///
+/// Mirrors the authoring rule (`TaxRateWindow::validate` in
+/// `crate::db::tax`) and the twin applier's
+/// `snapshot_tax_rate_window_is_applicable`
+/// (`platform/sync/src/lib.rs`): a present bound must be a real
+/// business date `YYYY-MM-DD`, and the exclusive end must fall after
+/// the start. The resolver treats an unparseable window as "does not
+/// cover", so importing one over a good local row would silently
+/// disable that rate; the import arm therefore skips the row
+/// (warned), the same convention as scope/ceiling/rounding refusals.
+/// The shape check mirrors `parse_effective_date`, which is not
+/// exported outside `crate::db::tax` in a non-test build.
+fn snapshot_tax_rate_window_is_applicable(rate: &SnapshotTaxRate) -> bool {
+    fn parse(value: &str) -> Option<chrono::NaiveDate> {
+        let b = value.as_bytes();
+        let shape_ok = b.len() == 10
+            && b[..4].iter().all(u8::is_ascii_digit)
+            && b[4] == b'-'
+            && b[5..7].iter().all(u8::is_ascii_digit)
+            && b[7] == b'-'
+            && b[8..].iter().all(u8::is_ascii_digit);
+        if !shape_ok {
+            return None;
+        }
+        chrono::NaiveDate::from_ymd_opt(
+            value.get(0..4)?.parse().ok()?,
+            value.get(5..7)?.parse().ok()?,
+            value.get(8..10)?.parse().ok()?,
+        )
+    }
+    let from = match &rate.effective_from {
+        None => None,
+        Some(v) => match parse(v) {
+            Some(d) => Some(d),
+            None => return false,
+        },
+    };
+    let to = match &rate.effective_to {
+        None => None,
+        Some(v) => match parse(v) {
+            Some(d) => Some(d),
+            None => return false,
+        },
+    };
+    match (from, to) {
+        (Some(from), Some(to)) => from < to,
+        _ => true,
+    }
+}
+
+/// Refuse a snapshot carrying garbage or duplicate rows, before the
+/// transaction opens — the whole snapshot, never a partial apply.
+///
+/// This is the same policy the twin applier enforces in
+/// `platform/sync/src/lib.rs::import_snapshot` (b79b347e4); the two
+/// must stay in lockstep. It is mirrored rather than shared because
+/// the wire row shapes differ (here product/user `id` is optional —
+/// absent generates a UUID, present-but-blank refuses — where the
+/// twin's is required), so a single validator would need an adapter
+/// per applier anyway; the primitives that can be shared already
+/// are ([`foundation::Currency`], [`foundation::Barcode`]).
+///
+/// Duplicate identities inside one snapshot refuse the whole import:
+/// both producers select a single tenant's rows from tables carrying
+/// UNIQUE(tenant_id, sku) / UNIQUE(tenant_id, username) / PK(id), so
+/// a duplicate cannot come from an honest producer — it is tenant
+/// mixing or corruption, and the upserts' last-wins would silently
+/// pick one row's price/role/rate while the pulled count claimed
+/// both. Currency is a free TEXT column server-side, so garbage can
+/// travel; every queue arm parses it through [`foundation::Currency`]
+/// (trim, three ASCII letters, canonical uppercase), and this path
+/// must not store the payload bytes verbatim. The sku/name ceilings
+/// are the local door's (`create_product_with_attributes`).
+fn validate_snapshot(snapshot: &Snapshot) -> Result<(), CoreError> {
+    let mut seen_product_skus = std::collections::HashSet::new();
+    let mut seen_product_ids = std::collections::HashSet::new();
+    let mut seen_barcodes = std::collections::HashSet::new();
+    for p in &snapshot.products {
+        if p.id.as_deref().is_some_and(|id| id.trim().is_empty())
+            || p.sku.trim().is_empty()
+            || p.name.trim().is_empty()
+            || p.currency.trim().is_empty()
+        {
+            return Err(CoreError::Internal(format!(
+                "snapshot product has blank required field (id='{}', sku='{}', name='{}', currency='{}')",
+                p.id.as_deref().unwrap_or_default(),
+                p.sku,
+                p.name,
+                p.currency
+            )));
+        }
+        if p.sku.chars().count() > 50 || p.name.chars().count() > 255 {
+            return Err(CoreError::Internal(format!(
+                "snapshot product '{}' has oversize sku or name ({} / {} chars, caps 50 / 255)",
+                p.sku,
+                p.sku.chars().count(),
+                p.name.chars().count()
+            )));
+        }
+        if p.currency.trim().parse::<foundation::Currency>().is_err() {
+            return Err(CoreError::Internal(format!(
+                "snapshot product '{}' has invalid currency '{}'",
+                p.sku, p.currency
+            )));
+        }
+        if !seen_product_skus.insert(p.sku.as_str())
+            || p.id
+                .as_deref()
+                .is_some_and(|id| !seen_product_ids.insert(id))
+            || snapshot_barcode(p.barcode.as_deref())
+                .is_some_and(|barcode| !seen_barcodes.insert(barcode))
+        {
+            return Err(CoreError::Internal(format!(
+                "snapshot product '{}' duplicates an earlier row's sku, id, or barcode",
+                p.sku
+            )));
+        }
+    }
+    let mut seen_tax_rate_ids = std::collections::HashSet::new();
+    for r in &snapshot.tax_rates {
+        if !seen_tax_rate_ids.insert(r.id.as_str()) {
+            return Err(CoreError::Internal(format!(
+                "snapshot tax rate '{}' duplicates an earlier row's id",
+                r.id
+            )));
+        }
+        if r.id.trim().is_empty() || r.name.trim().is_empty() {
+            return Err(CoreError::Internal(
+                "snapshot tax rate has blank id or name".to_owned(),
+            ));
+        }
+    }
+    let mut seen_usernames = std::collections::HashSet::new();
+    let mut seen_user_ids = std::collections::HashSet::new();
+    for u in &snapshot.users {
+        if u.id.as_deref().is_some_and(|id| id.trim().is_empty())
+            || u.username.trim().is_empty()
+            || u.display_name.trim().is_empty()
+            || u.role_id.trim().is_empty()
+        {
+            return Err(CoreError::Internal(format!(
+                "snapshot user '{}' has blank id/username/display_name/role_id",
+                u.username
+            )));
+        }
+        if !seen_usernames.insert(u.username.as_str())
+            || u.id.as_deref().is_some_and(|id| !seen_user_ids.insert(id))
+        {
+            return Err(CoreError::Internal(format!(
+                "snapshot user '{}' duplicates an earlier row's username or id",
+                u.username
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Apply a fetched snapshot to the local database inside a single
 /// transaction. This is the DB-only phase that runs after the async
 /// `fetch_snapshot_from_server` call completes.
@@ -296,6 +469,7 @@ pub fn apply_snapshot(store: &Store, snapshot: &Snapshot) -> Result<PullResult, 
             snapshot.version
         )));
     }
+    validate_snapshot(snapshot)?;
     let tx = store.conn.unchecked_transaction()?;
 
     let products_pulled = upsert_products(&tx, &snapshot.products)?;
@@ -361,14 +535,24 @@ fn upsert_products(
         let id =
             p.id.clone()
                 .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+        // Validated in `validate_snapshot`; store the canonical code,
+        // never the payload spelling (the queue arms'
+        // parse_pull_currency ruling, mirrored from the twin applier).
+        let currency = p
+            .currency
+            .trim()
+            .parse::<foundation::Currency>()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|_| p.currency.clone());
+        let barcode = snapshot_barcode(p.barcode.as_deref());
         stmt.execute(rusqlite::params![
             id,
             p.sku,
             p.name,
             p.price_minor,
-            p.currency,
+            currency,
             p.category_id,
-            p.barcode,
+            barcode.as_deref(),
             p.created_at,
             p.updated_at,
             p.price_updated_at,
@@ -430,6 +614,7 @@ fn upsert_tax_rates(
     let mut skipped: Vec<String> = Vec::new();
     let mut skipped_rounding: Vec<(String, String)> = Vec::new();
     let mut skipped_rate: Vec<(String, i64)> = Vec::new();
+    let mut skipped_window: Vec<(String, Option<String>, Option<String>)> = Vec::new();
     let mut stmt = tx.prepare(
         "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive,
                                 created_at, updated_at,
@@ -472,6 +657,19 @@ fn upsert_tax_rates(
             skipped_rate.push((r.id.clone(), r.rate_bps));
             continue;
         }
+        // A malformed or inverted validity window is refused the
+        // same way: the resolver reads an unparseable window as
+        // "does not cover", so writing it over a good local row
+        // would silently disable the rate. Skip and warn; the
+        // local copy, if any, keeps its window.
+        if !snapshot_tax_rate_window_is_applicable(r) {
+            skipped_window.push((
+                r.id.clone(),
+                r.effective_from.clone(),
+                r.effective_to.clone(),
+            ));
+            continue;
+        }
         // The four scope/window columns are assigned UNCONDITIONALLY on
         // conflict, deliberately NOT COALESCE(excluded.x, tax_rates.x). The
         // server is the authoritative copy here (that is the whole premise of
@@ -507,6 +705,13 @@ fn upsert_tax_rates(
             skipped = ?skipped_rounding,
             count = skipped_rounding.len(),
             "snapshot tax rates skipped: rounding_mode outside the statutory              alphabet ('', 'half_up', 'truncate'). Flattening it to '' would round a              statutory rate with the store preference, so the row is refused and the              local copy, if any, keeps its current value."
+        );
+    }
+    if !skipped_window.is_empty() {
+        tracing::warn!(
+            skipped = ?skipped_window,
+            count = skipped_window.len(),
+            "snapshot tax rates skipped: validity window malformed or inverted; the local copy, if any, keeps its window"
         );
     }
     if !skipped_rate.is_empty() {
