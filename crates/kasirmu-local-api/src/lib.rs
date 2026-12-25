@@ -416,9 +416,11 @@ pub fn rotate_secret(conn: &Connection) -> Result<String, String> {
 /// Mint an API token signed with the local secret.
 ///
 /// `expiry_hours` is clamped to `1..=MAX_TOKEN_HOURS`. The token carries
-/// no `permissions` claim (legacy full-read) — on a loopback-only bind
-/// the operator is the tenant. Master-data writes still additionally
-/// require `X-Admin-Key: <secret>` (the operator tier, D1).
+/// no `permissions` claim (legacy) — on this loopback-only bind the
+/// operator is the tenant, so it is full-read/full-write here; on the
+/// multi-tenant cloud mount the same token is read-only (ADR-75).
+/// Master-data writes still additionally require
+/// `X-Admin-Key: <secret>` (the operator tier, D1).
 pub fn mint_token(
     secret: &str,
     label: &str,
@@ -513,6 +515,9 @@ pub async fn start_with_audit(
         // terminal secret must not become a local-API credential the
         // operator never minted (review MED-5).
         allow_terminal_credentials: false,
+        // ADR-75: loopback-only bind — the operator is the tenant, so a
+        // legacy (unscoped) local token keeps full write on this mount.
+        multi_tenant: false,
         // Fail-closed: no browser origin may call the local API. Local
         // scripts (curl/Python/Node) do not send CORS preflights.
         cors_origins: Vec::new(),
