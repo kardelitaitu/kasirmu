@@ -69,6 +69,8 @@
     "sendAnother": "Send another message",
     "formError": "Couldn't send your message. Please try again later.",
     "formUnavailable": "The contact form isn't available right now. Please email us instead.",
+    "notifyPlatform": "Notify me: {platform}",
+    "notifyMessage": "Please notify me when kasir.mu is available for {platform}.",
     "faqTitle": "Frequently asked questions",
     "faq": [
       {
@@ -77,7 +79,7 @@
       },
       {
         "q": "Does kasir.mu work without internet?",
-        "a": "Yes. Every feature works offline and syncs to the cloud when the connection returns."
+        "a": "Yes. Selling keeps working offline on every plan. Paid plans sync to the cloud when the connection returns; the Free plan keeps its data on the device."
       },
       {
         "q": "How do I activate my license key?",
@@ -101,11 +103,11 @@
       },
       {
         "q": "Is there a free POS app that works offline?",
-        "a": "Yes. The free kasir.mu plan runs 100% offline on your device and syncs to the cloud when you're back online."
+        "a": "Yes. The free kasir.mu plan runs 100% offline on your device. Cloud sync is a paid-plan feature, so Free data stays on that device."
       },
       {
         "q": "Does kasir.mu accept QRIS?",
-        "a": "Yes. kasir.mu accepts dynamic QRIS and digital wallets right on screen, with no extra hardware."
+        "a": "Yes. Dynamic QRIS works on every plan, right on screen with no extra hardware. E-wallet and card gateway payments are in progress (WIP) from Plus."
       }
     ]
   },
@@ -200,7 +202,7 @@
     "items": [
       {
         "title": "Works Offline",
-        "description": "Sales, checkout, and inventory keep working without internet, and sync when the connection returns — an outage does not halt checkout."
+        "description": "Sales, checkout, and inventory keep working without internet — an outage does not halt checkout. Paid plans sync when the connection returns."
       },
       {
         "title": "No Hardware Barrier",
@@ -208,35 +210,35 @@
       },
       {
         "title": "Multi-Store & Multi-Terminal",
-        "description": "Manage multiple branch locations, cashier registers, and backroom warehouses in one unified topology with seamless sync."
+        "description": "Manage multiple branch locations and cashier registers in one unified topology, with warehouse workspaces on Premium and sync on paid plans."
       },
       {
         "title": "Advanced Reports & Analytics",
-        "description": "Deep insights into sales velocity, top-performing items, rush-hour peak times, and net profit margins across shifts."
+        "description": "Deep insights into sales velocity, top-performing items, rush-hour peak times, and net profit margins across shifts. Reports & analytics come with Pro and above."
       },
       {
         "title": "E-Wallets & Native QRIS",
-        "description": "Accept dynamic QRIS and digital wallet payments directly on screen with instant verification and zero extra hardware fees."
+        "description": "Accept dynamic QRIS on every plan, directly on screen with no extra hardware. E-wallet payments via Midtrans are in progress (WIP) from Plus; QRIS settlement is confirmed asynchronously."
       },
       {
         "title": "Debit & Credit Card",
-        "description": "Seamless EDC and payment gateway integrations for chip, contactless tap, and swipe card transactions."
+        "description": "Card payments via the Midtrans gateway are in progress (WIP) from Plus, and supported EDC terminals can take chip, contactless tap, and swipe cards."
       },
       {
         "title": "Whitelabel",
-        "description": "Full branding control over receipts, business logos, and print layouts available on Premium, without needing a custom Enterprise contract."
+        "description": "Full branding control over receipts, business logos, and print layouts on Enterprise."
       },
       {
         "title": "Lua Scripting",
-        "description": "Embedded Lua engine for limitless flexibility: tiered discounts, happy-hour promos, BOGO deals, and custom tax rules."
+        "description": "Embedded Lua engine for tiered discounts, happy-hour promos, BOGO deals, and custom tax rules. Lua scripting comes with Premium and above."
       },
       {
         "title": "Full Audit Logging & Shift",
-        "description": "Tamper-evident audit trail for every cash drawer event, line void, manager override, and shift reconciliation."
+        "description": "Tamper-evident audit trail for every cash drawer event, line void, manager override, and shift reconciliation. Full audit logging comes with Premium and above."
       }
     ],
     "comparisonTitle": "kasir.mu vs Conventional Cloud POS",
-    "comparisonSubtitle": "See why kasir.mu keeps selling without internet and includes every feature — instead of selling add-ons.",
+    "comparisonSubtitle": "See why kasir.mu keeps selling without internet, with core selling included in every plan — instead of selling add-ons.",
     "comparisonKasirMu": "kasir.mu",
     "comparisonOthers": "Other POS",
     "comparisonHeaderFeature": "Features & Capabilities",
@@ -261,25 +263,25 @@
       },
       {
         "feature": "Multi-Store & Warehouses",
-        "kasirMu": "Available directly on regular plans",
+        "kasirMu": "Multi-store on paid plans; warehouse workspaces on Premium",
         "others": "Locked behind expensive Enterprise contracts",
         "highlight": false
       },
       {
         "feature": "Business Rule Customization",
-        "kasirMu": "Embedded Lua Scripting for custom promos",
+        "kasirMu": "Embedded Lua scripting on Premium and above",
         "others": "Rigid, requires waiting for vendor updates",
         "highlight": true
       },
       {
         "feature": "Audit Trail & Fraud Prevention",
-        "kasirMu": "Full tamper-evident audit logging on all actions",
+        "kasirMu": "Full tamper-evident audit logging on Premium and above",
         "others": "Basic reports without sensitive action logs",
         "highlight": false
       },
       {
         "feature": "Pricing Model",
-        "kasirMu": "Transparent & scale-based, no gated features",
+        "kasirMu": "Transparent per-plan pricing, core selling in every plan",
         "others": "Hidden fees per add-on feature & register",
         "highlight": false
       }
@@ -841,7 +843,7 @@
         },
         {
           "q": "Does the free POS work without internet?",
-          "a": "Yes. Every kasir.mu plan, including free, runs 100% offline and syncs when you're back online."
+          "a": "Yes. Every kasir.mu plan, including Free, keeps selling 100% offline. Cloud sync starts on paid plans; Free data stays on the device."
         },
         {
           "q": "What happens after the 3-month history?",
@@ -867,7 +869,7 @@
       "title": "Cheap POS App: From Rp0, Plus at Rp49k per Month",
       "description": "Transparent POS pricing: Free Rp0, Plus Rp49k, Pro Rp99k per month. No hidden per-feature fees — cheap for warung to restaurants.",
       "h1": "Cheap POS With No Hidden Fees",
-      "lede": "Start free, upgrade when ready. Every kasir.mu plan keeps selling without internet, with QRIS and the audit trail included — only capacity differs, never locked features.",
+      "lede": "Start free, upgrade when ready. Every kasir.mu plan keeps selling without internet with QRIS included; higher plans add capacity and advanced features such as analytics, Lua scripting, and full audit logging.",
       "tiersTitle": "Three price steps",
       "tiers": [
         "Free — Rp0 forever: one store, one register",
@@ -888,7 +890,7 @@
         },
         {
           "q": "Are there hidden per-feature or per-register fees?",
-          "a": "No. Pricing is per plan and transparent — core features like working without internet, QRIS, and the audit trail are in every plan."
+          "a": "No. Pricing is per plan and transparent — core features like working without internet and QRIS are in every plan; advanced features are named on the pricing page."
         },
         {
           "q": "Is there a yearly discount?",
@@ -896,7 +898,7 @@
         },
         {
           "q": "Will a cheaper plan take features away?",
-          "a": "No. Every plan carries the core — sales, QRIS, shifts, stock and the offline queue — and only capacity differs: stores, registers, warehouses, history and screens."
+          "a": "Every plan carries the core — sales, QRIS, shifts, stock and the offline queue. Higher plans add capacity (stores, registers, history and screens) and advanced features; warehouse workspaces come with Premium."
         },
         {
           "q": "How am I billed?",
@@ -1022,7 +1024,7 @@
     "minimarket": {
       "label": "Minimarkets",
       "title": "POS App and Stock Control for Your Minimarket",
-      "tagline": "Warehouses, multi-terminal, and live stock visibility.",
+      "tagline": "Multi-terminal and live stock visibility for your minimarket — warehouse workspaces on Premium.",
       "tierAnchor": "pro",
       "ctaPrimary": "See the Pro plan",
       "features": [
@@ -1046,7 +1048,7 @@
       "benefits": [
         "No more stockouts or over-ordering — see what's moving.",
         "QRIS at the counter without extra hardware.",
-        "Cloud backup so your data is never lost."
+        "Paid-plan cloud sync keeps your branches in step."
       ],
       "day": [
         "Scan as you go. Barcodes clear a full basket in one pass, and every item sold comes off stock automatically.",
@@ -1089,8 +1091,8 @@
           "description": "Accept the QR payments your customers already use — no extra hardware."
         },
         {
-          "title": "Cloud backup",
-          "description": "Your sales history is backed up and safe, even if the device breaks."
+          "title": "Cloud sync on paid plans",
+          "description": "Paid plans sync sales history to the cloud, so your history also lives beyond one device."
         },
         {
           "title": "Free forever",
@@ -1100,7 +1102,7 @@
       "benefits": [
         "Simple enough for a warung — no training needed.",
         "Track what sells so you stock smarter.",
-        "Works offline: keep selling during an outage, sync when it ends."
+        "Works offline: keep selling during an outage; paid plans sync when it ends."
       ],
       "day": [
         "Open the shift with the cash that is already in the drawer. The opening float is optional — enter it, and the evening count reconciles itself.",

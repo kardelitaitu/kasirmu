@@ -364,11 +364,53 @@ describe('marketing claim invariants', () => {
     // Offline-first sync is eventual: sales record locally and sync when a
     // connection returns. "Never lose data" / "instant sync" overpromise
     // what the architecture guarantees, so the copy must not say it.
-    const BANNED = ['tidak pernah hilang', 'never lose a sale', 'sinkronisasi instan', 'instant sync'];
+    const BANNED = [
+      'tidak pernah hilang',
+      'never lose a sale',
+      'never lost',
+      'cloud backup',
+      'cadangan cloud',
+      'sinkronisasi instan',
+      'instant sync',
+    ];
     for (const locale of LOCALES) {
       for (const leaf of stringLeaves(DICTS[locale])) {
         for (const phrase of BANNED) {
           expect(leaf.toLowerCase(), `${locale} copy must not claim "${phrase}"`).not.toContain(phrase);
+        }
+      }
+    }
+  });
+
+  it('whitelabel is Enterprise-only on the features grid too', () => {
+    // R36-14: whitelabel branding is Enterprise-only. The pricing cards and
+    // matrix already say so; the dictionary features grid must not sell it
+    // as a Premium feature.
+    for (const locale of LOCALES) {
+      const item = DICTS[locale].features.items.find((entry: { title: string }) =>
+        /whitelabel/i.test(entry.title),
+      );
+      expect(item, `${locale} features grid has a whitelabel item`).toBeDefined();
+      expect(item.description, `${locale} whitelabel tier`).toContain('Enterprise');
+      expect(item.description, `${locale} whitelabel tier`).not.toContain('Premium');
+    }
+  });
+
+  it('Free is not claimed to cloud-sync', () => {
+    // Cloud sync starts on paid plans (pricing matrix: free=false). FAQ and
+    // landing copy must not promise it to the Free plan.
+    const CLAIM_SHAPES = [
+      /free[^.]*\bsyncs\b/i,
+      /including free[^.]*\bsyncs\b/i,
+      /gratis[^.]*\btersinkron\b/i,
+      /termasuk yang gratis[^.]*\btersinkron\b/i,
+      /every feature works offline and syncs/i,
+      /semua fitur berjalan offline dan tersinkron/i,
+    ];
+    for (const locale of LOCALES) {
+      for (const leaf of stringLeaves(DICTS[locale])) {
+        for (const shape of CLAIM_SHAPES) {
+          expect(leaf, `${locale} copy must not claim Free cloud-sync: "${leaf}"`).not.toMatch(shape);
         }
       }
     }

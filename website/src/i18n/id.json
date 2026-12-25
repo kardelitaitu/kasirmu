@@ -69,6 +69,8 @@
     "sendAnother": "Kirim pesan lain",
     "formError": "Tidak dapat mengirim pesan. Silakan coba lagi nanti.",
     "formUnavailable": "Formulir kontak tidak tersedia saat ini. Silakan kirim email kepada kami.",
+    "notifyPlatform": "Kabari saya: {platform}",
+    "notifyMessage": "Tolong kabari saya saat kasir.mu tersedia untuk {platform}.",
     "faqTitle": "Pertanyaan yang sering diajukan",
     "faq": [
       {
@@ -77,7 +79,7 @@
       },
       {
         "q": "Apakah kasir.mu berfungsi tanpa internet?",
-        "a": "Ya. Semua fitur berjalan offline dan tersinkron ke cloud saat koneksi kembali."
+        "a": "Ya. Penjualan tetap berjalan offline di semua paket. Paket berbayar tersinkron ke cloud saat koneksi kembali; data paket Gratis tetap di perangkat."
       },
       {
         "q": "Bagaimana cara mengaktifkan kunci lisensi saya?",
@@ -101,11 +103,11 @@
       },
       {
         "q": "Apakah ada aplikasi kasir gratis tanpa internet?",
-        "a": "Ya. Paket gratis kasir.mu berjalan 100% offline di perangkat Anda dan tersinkron ke cloud saat koneksi kembali."
+        "a": "Ya. Paket gratis kasir.mu berjalan 100% offline di perangkat Anda. Sinkron cloud adalah fitur paket berbayar, jadi data Gratis tetap di perangkat itu."
       },
       {
         "q": "Apakah kasir.mu bisa terima QRIS?",
-        "a": "Ya. kasir.mu menerima QRIS dinamis dan dompet digital langsung di layar, tanpa perangkat tambahan."
+        "a": "Ya. QRIS dinamis tersedia di semua paket, langsung di layar tanpa perangkat tambahan. Pembayaran e-wallet dan kartu via gateway sedang dikerjakan (WIP) mulai paket Plus."
       },
       {
         "q": "Apakah kasir.mu sama dengan kasirmu atau kasir mu?",
@@ -204,7 +206,7 @@
     "items": [
       {
         "title": "Bisa Dipakai Offline",
-        "description": "Penjualan, kasir, dan stok tetap bekerja tanpa koneksi internet, lalu tersinkron saat koneksi kembali."
+        "description": "Penjualan, kasir, dan stok tetap bekerja tanpa koneksi internet. Paket berbayar tersinkron saat koneksi kembali."
       },
       {
         "title": "Tanpa Perangkat Mahal",
@@ -212,35 +214,35 @@
       },
       {
         "title": "Multi-Toko & Multi-Kasir",
-        "description": "Kelola banyak cabang toko, register kasir, dan gudang dalam satu topologi terpadu, tersinkron saat koneksi tersedia."
+        "description": "Kelola banyak cabang toko dan register kasir dalam satu topologi terpadu, dengan ruang kerja gudang di paket Premium dan sinkronisasi di paket berbayar."
       },
       {
         "title": "Laporan & Analitik Lengkap",
-        "description": "Wawasan mendalam seputar tren penjualan, produk terlaris, analisis jam sibuk (rush-hour), dan margin laba bersih."
+        "description": "Wawasan mendalam seputar tren penjualan, produk terlaris, analisis jam sibuk (rush-hour), dan margin laba bersih. Laporan & analitik tersedia mulai paket Pro."
       },
       {
         "title": "QRIS & Dompet Digital",
-        "description": "Terima pembayaran QRIS langsung di layar dan berbagai dompet digital tanpa perlu sewa perangkat EDC tambahan."
+        "description": "Terima QRIS dinamis di semua paket, langsung di layar tanpa perangkat EDC tambahan. Pembayaran e-wallet via Midtrans sedang dikerjakan (WIP) mulai paket Plus; settlement QRIS terkonfirmasi secara asinkron."
       },
       {
         "title": "Kartu Debit & Kredit",
-        "description": "Integrasi mulus dengan terminal EDC dan payment gateway modern untuk kartu chip, contactless, dan gesek."
+        "description": "Pembayaran kartu via gateway Midtrans sedang dikerjakan (WIP) mulai paket Plus, dan terminal EDC yang didukung dapat menerima kartu chip, contactless, dan gesek."
       },
       {
         "title": "Whitelabel (Merek Sendiri)",
-        "description": "Kustomisasi penuh untuk logo bisnis, header struk belanja, dan format cetak kasir Anda mulai dari paket Premium, tanpa perlu kontrak Enterprise khusus."
+        "description": "Kustomisasi penuh untuk logo bisnis, header struk belanja, dan format cetak kasir di paket Enterprise."
       },
       {
         "title": "Skrip Otomatis (Lua)",
-        "description": "Mesin skrip Lua tertanam untuk fleksibilitas tanpa batas: logika diskon bertingkat, promo happy hour, BOGO, dan aturan pajak kustom."
+        "description": "Mesin skrip Lua tertanam untuk logika diskon bertingkat, promo happy hour, BOGO, dan aturan pajak kustom. Skrip Lua tersedia mulai paket Premium."
       },
       {
         "title": "Audit Lengkap & Shift Kasir",
-        "description": "Catatan riwayat lengkap dan anti-manipulasi untuk setiap pembukaan laci kas, void, pembatalan, dan pergantian shift kasir."
+        "description": "Catatan riwayat lengkap dan anti-manipulasi untuk setiap pembukaan laci kas, void, pembatalan, dan pergantian shift kasir. Log audit lengkap tersedia mulai paket Premium."
       }
     ],
     "comparisonTitle": "kasir.mu vs POS Cloud Konvensional",
-    "comparisonSubtitle": "Lihat mengapa kasir.mu tetap jualan tanpa internet dan semua fiturnya sudah termasuk — bukan dijual terpisah.",
+    "comparisonSubtitle": "Lihat mengapa kasir.mu tetap jualan tanpa internet, dengan fitur inti jualan sudah termasuk di semua paket — bukan dijual terpisah.",
     "comparisonKasirMu": "kasir.mu",
     "comparisonOthers": "POS Lainnya",
     "comparisonHeaderFeature": "Fitur & Kapabilitas",
@@ -265,25 +267,25 @@
       },
       {
         "feature": "Multi-Toko & Gudang",
-        "kasirMu": "Tersedia langsung di paket reguler",
+        "kasirMu": "Multi-toko di paket berbayar; ruang kerja gudang di paket Premium",
         "others": "Terkunci di paket Enterprise jutaan rupiah",
         "highlight": false
       },
       {
         "feature": "Kustomisasi Aturan Bisnis",
-        "kasirMu": "Mesin Skrip Lua bebas atur promo kustom",
+        "kasirMu": "Mesin Skrip Lua mulai paket Premium",
         "others": "Kaku, harus menunggu vendor update",
         "highlight": true
       },
       {
         "feature": "Jejak Audit & Pencegahan Kecurangan",
-        "kasirMu": "Full audit logging tamper-evident untuk tiap aksi kasir",
+        "kasirMu": "Log audit lengkap anti-manipulasi mulai paket Premium",
         "others": "Laporan dasar tanpa log aksi sensitif",
         "highlight": false
       },
       {
         "feature": "Struktur Biaya",
-        "kasirMu": "Transparan & bayar sesuai skala, bukan mengunci fitur",
+        "kasirMu": "Transparan per paket, fitur inti jualan di semua paket",
         "others": "Banyak biaya tersembunyi per-fitur tambahan",
         "highlight": false
       }
@@ -845,7 +847,7 @@
         },
         {
           "q": "Apakah kasir gratis ini jalan tanpa internet?",
-          "a": "Ya. Semua paket kasir.mu, termasuk yang gratis, berjalan 100% offline dan tersinkron saat koneksi kembali."
+          "a": "Ya. Semua paket kasir.mu, termasuk Gratis, tetap bisa jualan 100% offline. Sinkron cloud mulai di paket berbayar; data Gratis tetap di perangkat."
         },
         {
           "q": "Apa yang terjadi setelah riwayat 3 bulan?",
@@ -871,7 +873,7 @@
       "title": "Aplikasi Kasir Murah: Mulai Rp0, Plus Rp49rb per Bulan",
       "description": "Harga kasir transparan: Gratis Rp0, Plus Rp49rb, Pro Rp99rb per bulan. Tanpa biaya per-fitur tersembunyi — murah untuk warung sampai restoran.",
       "h1": "Kasir Murah Tanpa Biaya Tersembunyi",
-      "lede": "Mulai gratis, naik kelas saat siap. Setiap paket kasir.mu sudah bisa jualan tanpa internet, lengkap dengan QRIS dan jejak audit — yang membedakan hanya kapasitas, bukan fitur yang dikunci.",
+      "lede": "Mulai gratis, naik kelas saat siap. Setiap paket kasir.mu sudah bisa jualan tanpa internet lengkap dengan QRIS; paket yang lebih tinggi menambah kapasitas dan fitur lanjutan seperti analitik, skrip Lua, dan log audit lengkap.",
       "tiersTitle": "Tiga langkah harga",
       "tiers": [
         "Gratis — Rp0 selamanya: satu toko, satu register",
@@ -892,7 +894,7 @@
         },
         {
           "q": "Apakah ada biaya per-fitur atau per register tersembunyi?",
-          "a": "Tidak. Harga per paket, transparan — fitur inti seperti jualan tanpa internet, QRIS, dan jejak audit ada di semua paket."
+          "a": "Tidak. Harga per paket, transparan — fitur inti seperti jualan tanpa internet dan QRIS ada di semua paket; fitur lanjutan disebutkan di halaman harga."
         },
         {
           "q": "Apakah ada diskon tahunan?",
@@ -900,7 +902,7 @@
         },
         {
           "q": "Apakah paket lebih murah mengurangi fitur?",
-          "a": "Tidak. Semua paket memuat fitur intinya — penjualan, QRIS, shift, stok, dan antrean offline — yang berbeda hanya kapasitas: jumlah toko, register, gudang, riwayat, dan layar."
+          "a": "Semua paket memuat fitur intinya — penjualan, QRIS, shift, stok, dan antrean offline. Paket yang lebih tinggi menambah kapasitas (toko, register, riwayat, dan layar) serta fitur lanjutan; ruang kerja gudang mulai paket Premium."
         },
         {
           "q": "Bagaimana pembayarannya?",
@@ -1026,7 +1028,7 @@
     "minimarket": {
       "label": "Minimarket",
       "title": "Aplikasi Kasir dan Kontrol Stok untuk Minimarket",
-      "tagline": "Gudang, multi-terminal, dan visibilitas stok real-time.",
+      "tagline": "Multi-terminal dan visibilitas stok real-time untuk minimarket Anda — ruang kerja gudang di paket Premium.",
       "tierAnchor": "pro",
       "ctaPrimary": "Lihat paket Pro",
       "features": [
@@ -1050,7 +1052,7 @@
       "benefits": [
         "Tidak ada lagi stok kosong atau salah belanja — lihat produk yang bergerak cepat.",
         "QRIS di kasir tanpa perangkat tambahan.",
-        "Cadangan cloud untuk melindungi data Anda."
+        "Sinkron cloud di paket berbayar menjaga cabang tetap selaras."
       ],
       "day": [
         "Scan sambil jalan. Barcode membuat satu keranjang penuh selesai sekali lewat, dan stok berkurang otomatis tiap barang terjual.",
@@ -1093,8 +1095,8 @@
           "description": "Terima pembayaran QR yang sudah dipakai pelanggan Anda — tanpa perangkat tambahan."
         },
         {
-          "title": "Cadangan cloud",
-          "description": "Riwayat penjualan Anda aman tersimpan, meski perangkat rusak."
+          "title": "Sinkron cloud di paket berbayar",
+          "description": "Paket berbayar menyinkronkan riwayat penjualan ke cloud, jadi riwayat Anda juga tersimpan di luar satu perangkat."
         },
         {
           "title": "Gratis selamanya",
@@ -1104,7 +1106,7 @@
       "benefits": [
         "Cukup sederhana untuk warung — tanpa perlu pelatihan.",
         "Lacak produk yang laris agar stok lebih cerdas.",
-        "Tanpa internet: jangan pernah kehilangan penjualan saat gangguan."
+        "Tanpa internet: tetap jualan saat gangguan; paket berbayar tersinkron saat koneksi kembali."
       ],
       "day": [
         "Buka shift dengan uang yang sudah ada di laci. Saldo awal opsional — isi saja, dan hitungan tutup nanti langsung cocok.",

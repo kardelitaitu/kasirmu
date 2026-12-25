@@ -43,6 +43,8 @@ export const SUPPORT_LABELS = [
   'support.messagePlaceholder',
   'support.name',
   'support.namePlaceholder',
+  'support.notifyMessage',
+  'support.notifyPlatform',
   'support.sendAnother',
   'support.sending',
   'support.submit',
@@ -50,6 +52,19 @@ export const SUPPORT_LABELS = [
 ] as const;
 
 type Status = 'idle' | 'sending' | 'success' | 'error';
+
+/**
+ * Platforms the download page links here with `?platform=<p>` (notify-me for
+ * the coming-soon platforms). The param is visitor-controlled, so only these
+ * allowlisted values are ever shown or submitted; anything else is ignored.
+ */
+const NOTIFY_PLATFORMS: Record<string, string> = {
+  windows: 'Windows',
+  macos: 'macOS',
+  linux: 'Linux',
+  android: 'Android',
+  ios: 'iOS',
+};
 
 export default function ContactForm({ labels }: Props) {
   const [name, setName] = useState('');
@@ -61,11 +76,27 @@ export default function ContactForm({ labels }: Props) {
   // config can land ~1s after first paint, and a form swapped out from under
   // the field a keyboard user is sitting in strands focus on <body>.
   const [touched, setTouched] = useState(false);
+  const [platform, setPlatform] = useState<string | null>(null);
   const submitRef = useRef<HTMLButtonElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
   const successRef = useRef<HTMLParagraphElement | null>(null);
   const previousStatus = useRef<Status>('idle');
   const route = useContactRoute();
+
+  // Notify-me arrival (?platform=macos from the download page): name the
+  // platform in the form and prefill the message with it, so the signup is
+  // segmented without the visitor retyping what they clicked. Runs on mount
+  // only — the URL is not known at static-render time.
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get('platform')?.toLowerCase();
+    const name = raw ? NOTIFY_PLATFORMS[raw] : undefined;
+    if (!name) return;
+    setPlatform(name);
+    setMessage((prev) =>
+      prev || t(labels, 'support.notifyMessage').replace('{platform}', name),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only URL read
+  }, []);
   const routeMissing = route === 'unconfigured';
   const engaged = touched || Boolean(name || email || message);
 
@@ -106,6 +137,12 @@ export default function ContactForm({ labels }: Props) {
       return;
     }
     setStatus('sending');
+    // The platform rides in the message itself (no backend field exists), and
+    // stays there even if the visitor edited the prefilled text.
+    const submittedMessage =
+      platform && !message.includes(platform)
+        ? `${message.trim()}\n\nPlatform: ${platform}`
+        : message.trim();
 
     const endpoint = contactEndpoint();
     if (!endpoint) {
@@ -122,7 +159,7 @@ export default function ContactForm({ labels }: Props) {
         body: JSON.stringify({
           name: name.trim(),
           email: email.trim().toLowerCase(),
-          message: message.trim(),
+          message: submittedMessage,
         }),
       });
       if (!res.ok) throw new Error('contact failed');
@@ -157,7 +194,7 @@ export default function ContactForm({ labels }: Props) {
       <div className="rounded-xl border border-ink/10 bg-surface/40 p-6 text-center">
         <p className="text-sm text-muted">{t(labels, 'support.formUnavailable')}</p>
         <a
-          href={`mailto:${SUPPORT_EMAIL}`}
+          href={`mailto:${SUPPORT_EMAIL}${platform ? `?subject=${encodeURIComponent(t(labels, 'support.notifyPlatform').replace('{platform}', platform))}&body=${encodeURIComponent(message)}` : ''}`}
           className="mt-4 inline-block rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover"
         >
           {SUPPORT_EMAIL}
@@ -179,6 +216,11 @@ export default function ContactForm({ labels }: Props) {
       {routeMissing && (
         <p className="mb-4 text-sm text-muted" role="status">
           {t(labels, 'support.formUnavailable')}
+        </p>
+      )}
+      {platform && (
+        <p className="mb-4 inline-block rounded-full border border-ink/15 bg-surface px-3 py-1 text-sm font-medium text-ink">
+          {t(labels, 'support.notifyPlatform').replace('{platform}', platform)}
         </p>
       )}
       <div className="grid gap-4 sm:grid-cols-2">
@@ -240,7 +282,7 @@ export default function ContactForm({ labels }: Props) {
           <p>{t(labels, 'support.formError')}</p>
           <p className="mt-1 text-xs text-muted">
             <a
-              href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Support: ${name || 'Inquiry'}`)}&body=${encodeURIComponent(message)}`}
+              href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(platform ? t(labels, 'support.notifyPlatform').replace('{platform}', platform) : `Support: ${name || 'Inquiry'}`)}&body=${encodeURIComponent(platform && !message.includes(platform) ? `${message}\n\nPlatform: ${platform}` : message)}`}
               className="text-link underline"
             >
               {SUPPORT_EMAIL}
