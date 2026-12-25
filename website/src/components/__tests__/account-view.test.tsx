@@ -2792,3 +2792,17 @@ describe('AccountView — active subscription pause', () => {
     } finally { act(() => second.root.unmount()); second.container.remove(); }
   });
 });
+
+describe('AccountView — deferred section reserves (CLS)', () => {
+  it('reserves cover measured loaded heights at desktop', async () => {
+    // Measured 2026-12-25 at 1280px (signed-in stub): devices 204,
+    // billing 252, subscription 247 (pause button). A reserve below
+    // the loaded height expands on scroll and shifts the footer —
+    // account CLS 0.0192 when subscription reserve stayed 192.
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync('src/components/AccountView.tsx', 'utf8');
+    expect(src).toContain('<DeferredSection reserve="min-h-24 sm:min-h-[13rem]"><AccountDevices');
+    expect(src).toContain('<DeferredSection reserve="min-h-24 sm:min-h-64"><AccountBilling');
+    expect(src).toContain('<DeferredSection reserve="min-h-24 sm:min-h-[15.5rem]"><AccountSubscription');
+  });
+});

@@ -28,10 +28,12 @@ const AccountQuickActions = lazy(() => import('./account/AccountQuickActions'));
 const AccountSubscription = lazy(() => import('./account/AccountSubscription'));
 
 // Reserve approximates the section's rendered height (measured
-// 2026-12-25 at 1280px: license 203, quick 196, devices 188,
-// sign-in 166, billing 204, password 380, region 152, subscription
-// 187). The old flat min-h-24 placeholder expanded 100-280px per
-// section during scroll — account CLS 0.107 at 1280px.
+// 2026-12-25 at 1280px: license 208, quick 196, devices 204,
+// sign-in 166, billing 252, password 384, region 160, subscription
+// 247 with the pause button). The old flat min-h-24 placeholder
+// expanded 100-280px per section during scroll — account CLS 0.107
+// at 1280px; a stale 192 subscription reserve after the pause
+// button landed reintroduced 0.0192 via the footer.
 function DeferredSection({ children, reserve = 'min-h-24' }: { children: ReactNode; reserve?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(
@@ -1043,7 +1045,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
 
       {/* Device / Terminal Management */}
       {tenant && (
-        <DeferredSection reserve="min-h-24 sm:min-h-48"><AccountDevices
+        <DeferredSection reserve="min-h-24 sm:min-h-[13rem]"><AccountDevices
           locale={locale}
           labels={labels}
           devices={devices}
@@ -1069,7 +1071,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
       )}
 
       {/* Billing & Tax Invoices */}
-      {tenant && <DeferredSection reserve="min-h-24 sm:min-h-52"><AccountBilling labels={labels} tenantEmail={tenant.email} /></DeferredSection>}
+      {tenant && <DeferredSection reserve="min-h-24 sm:min-h-64"><AccountBilling labels={labels} tenantEmail={tenant.email} /></DeferredSection>}
 
       {tenant && (
         <DeferredSection reserve="min-h-24 sm:min-h-96"><AccountPassword
@@ -1104,7 +1106,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         /></DeferredSection>
       )}
 
-      <DeferredSection reserve="min-h-24 sm:min-h-48"><AccountSubscription
+      <DeferredSection reserve="min-h-24 sm:min-h-[15.5rem]"><AccountSubscription
         locale={locale}
         labels={labels}
         subscription={subscription ?? null}
