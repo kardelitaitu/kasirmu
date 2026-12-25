@@ -140,6 +140,23 @@ struct DiscoverMsg {
     device_id: Option<String>,
 }
 
+/// Build the subscription one `discover` line negotiates.
+///
+/// An empty `device_id` spells "no identity" here exactly as it does
+/// in [`uplink_identity_claims`] (an empty claim claims nothing) and
+/// in [`dispatch_uplink`] (an empty binding is unbound): it must not
+/// manufacture a subscription, erase an identity bound earlier, or
+/// key the offline-replay queue by a shared `Device("")` that every
+/// empty-id peer would drain and fill. Normalising at this single
+/// ingestion point keeps the subscription, the identity binding and
+/// the replay key in agreement.
+fn subscription_from_discover(
+    station_ids: Vec<String>,
+    device_id: Option<String>,
+) -> Option<PeerSubscription> {
+    kds_sync::subscription_from_wire(station_ids, device_id.filter(|id| !id.is_empty()))
+}
+
 // ── Peer handler ─────────────────────────────────────────────────────
 
 /// Read events from the broadcast channel and forward them to one peer.
@@ -322,7 +339,7 @@ pub(crate) async fn handle_peer(
                                 // `want_queue` opts the response into a
                                 // live active-queue snapshot.
                                 if let Some(sub) =
-                                    kds_sync::subscription_from_wire(d.station_ids, d.device_id)
+                                    subscription_from_discover(d.station_ids, d.device_id)
                                 {
                                     subscription = crate::kds_sync::merge_refined_subscription(
                                         subscription.take(),
@@ -416,7 +433,7 @@ pub(crate) async fn handle_peer(
                             // snapshot injection (see the noise branch
                             // above for the same rules on PSK binds).
                             if let Some(sub) =
-                                kds_sync::subscription_from_wire(d.station_ids, d.device_id)
+                                subscription_from_discover(d.station_ids, d.device_id)
                             {
                                 subscription = crate::kds_sync::merge_refined_subscription(
                                     subscription.take(),
@@ -736,3 +753,7 @@ pub(crate) async fn handle_peer(
 /// gone. A peer that stops reading blocks `send_line` on its socket buffer
 /// forever, pinning its task and starving the broadcast receiver behind it.
 const PEER_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+#[cfg(test)]
+#[path = "peer_tests.rs"]
+mod tests;

@@ -1,0 +1,524 @@
+//! Direct unit matrix for the pure peer-identity / discover surface in
+//! `peer.rs`: `uplink_identity_claims`, `dispatch_uplink`,
+//! `is_uplink_line` and `DiscoverMsg` parsing.
+//!
+//! The socket-driving `handle_peer` phases are covered end to end by
+//! `lib_tests.rs`; these tests pin the decision functions those phases
+//! delegate to, field by field, so a claim field or a malformed-wire
+//! spelling cannot silently change meaning.
+
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use crate::kds_sync::merge_refined_subscription;
+use crate::replay::ReplayKey;
+use crate::{PeerSubscription, UplinkHandler};
+
+const CLAIM_FIELDS: [&str; 5] = [
+    "terminal_id",
+    "device_id",
+    "requester_terminal_id",
+    "origin_terminal_id",
+    "bumped_by",
+];
+
+fn claims(line: &str) -> Result<Vec<String>, ()> {
+    uplink_identity_claims(line)
+}
+
+fn one_claim(field: &str, value_json: &str) -> String {
+    format!(r#"{{"type":"kds.x","{field}":{value_json}}}"#)
+}
+
+fn recorder() -> (UplinkHandler, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let handler: UplinkHandler = Arc::new(move |line: String| {
+        sink.lock().expect("recorder lock").push(line);
+    });
+    (handler, seen)
+}
+
+/// Dispatch one line and return what the handler actually received.
+fn dispatched(subscription: Option<&PeerSubscription>, line: &str) -> Vec<String> {
+    let (handler, seen) = recorder();
+    dispatch_uplink(&handler, subscription, line, "127.0.0.1:5000");
+    seen.lock().expect("recorder lock").clone()
+}
+
+fn sub(device_id: Option<&str>, station_ids: &[&str]) -> PeerSubscription {
+    PeerSubscription {
+        device_id: device_id.map(str::to_string),
+        station_ids: station_ids.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+// ── uplink_identity_claims: the five claim fields ───────────────────
+
+#[test]
+fn each_claim_field_alone_claims_its_value() {
+    for field in CLAIM_FIELDS {
+        assert_eq!(
+            claims(&one_claim(field, r#""term-1""#)),
+            Ok(vec!["term-1".to_string()]),
+            "field {field} must claim its string value"
+        );
+    }
+}
+
+#[test]
+fn claims_follow_field_order_not_wire_order() {
+    // Wire order is the reverse of IDENTITY_CLAIM_FIELDS; the collected
+    // order is the field-table order, which the rejection log prints.
+    let line = r#"{"bumped_by":"e","origin_terminal_id":"d","requester_terminal_id":"c","device_id":"b","terminal_id":"a"}"#;
+    assert_eq!(
+        claims(line),
+        Ok(vec![
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "d".to_string(),
+            "e".to_string()
+        ])
+    );
+}
+
+#[test]
+fn absent_null_and_empty_claims_claim_nothing() {
+    assert_eq!(claims("{}"), Ok(vec![]));
+    assert_eq!(claims(r#"{"type":"table.status"}"#), Ok(vec![]));
+    for field in CLAIM_FIELDS {
+        assert_eq!(
+            claims(&one_claim(field, "null")),
+            Ok(vec![]),
+            "null {field} claims nothing"
+        );
+        assert_eq!(
+            claims(&one_claim(field, r#""""#)),
+            Ok(vec![]),
+            "empty {field} claims nothing"
+        );
+    }
+    // Mixed spellings of "no claim" beside one real claim.
+    let line = r#"{"terminal_id":null,"device_id":"","bumped_by":"term-1"}"#;
+    assert_eq!(claims(line), Ok(vec!["term-1".to_string()]));
+}
+
+#[test]
+fn non_string_claim_in_any_field_is_malformed() {
+    for field in CLAIM_FIELDS {
+        for value in ["42", "true", "[]", "{}", r#"["term-1"]"#, "1.5"] {
+            assert_eq!(
+                claims(&one_claim(field, value)),
+                Err(()),
+                "non-string {field}={value} must be malformed, not leniently parsed"
+            );
+        }
+    }
+    // A malformed claim poisons the line even beside a valid claim:
+    // the handler must never see a partially-checked identity set.
+    let line = r#"{"terminal_id":"term-1","bumped_by":42}"#;
+    assert_eq!(claims(line), Err(()));
+}
+
+#[test]
+fn non_object_and_unparsable_lines_are_malformed() {
+    for line in [
+        "",
+        "not json",
+        "[]",
+        r#"[{"terminal_id":"term-1"}]"#,
+        "42",
+        r#""term-1""#,
+        "null",
+        "true",
+        r#"{"terminal_id":"term-1""#,
+        r#"{"terminal_id":"term-1"} trailing"#,
+    ] {
+        assert_eq!(claims(line), Err(()), "line {line:?} must be malformed");
+    }
+}
+
+#[test]
+fn only_top_level_exactly_named_claims_count() {
+    // Surrounding whitespace is fine (callers trim, the parser tolerates).
+    assert_eq!(
+        claims("  {\"terminal_id\":\"term-1\"}\n"),
+        Ok(vec!["term-1".to_string()])
+    );
+    // Nested or differently-cased spellings assert no top-level identity;
+    // downstream handlers read the same top-level fields.
+    assert_eq!(claims(r#"{"payload":{"terminal_id":"evil"}}"#), Ok(vec![]));
+    assert_eq!(claims(r#"{"Terminal_ID":"evil"}"#), Ok(vec![]));
+    assert_eq!(claims(r#"{"terminalId":"evil"}"#), Ok(vec![]));
+    // A whitespace-only id is a real (if odd) claim: only the empty
+    // string spells "no claim", nothing is trimmed.
+    assert_eq!(claims(r#"{"terminal_id":" "}"#), Ok(vec![" ".to_string()]));
+    // Duplicate keys: serde_json keeps the last, and that is the claim
+    // the handler's own parse would also see.
+    assert_eq!(
+        claims(r#"{"terminal_id":"first","terminal_id":"second"}"#),
+        Ok(vec!["second".to_string()])
+    );
+}
+
+// ── uplink_identity_claims: CRDT batch items ────────────────────────
+
+#[test]
+fn batch_item_origins_claim_alongside_top_level() {
+    let line = r#"{"origin_terminal_id":"term-1","batch":[{"origin_terminal_id":"term-1"},{"origin_terminal_id":"term-2"}]}"#;
+    assert_eq!(
+        claims(line),
+        Ok(vec![
+            "term-1".to_string(),
+            "term-1".to_string(),
+            "term-2".to_string()
+        ])
+    );
+    // Absent / null / empty item origins claim nothing.
+    let line = r#"{"batch":[{},{"origin_terminal_id":null},{"origin_terminal_id":""}]}"#;
+    assert_eq!(claims(line), Ok(vec![]));
+    assert_eq!(claims(r#"{"batch":[]}"#), Ok(vec![]));
+}
+
+#[test]
+fn batch_non_array_and_non_object_items_claim_nothing() {
+    // `batch` is a Vec on the CRDT wire type, so a non-array batch is
+    // rejected by the handler's own parse; the identity gate simply
+    // finds no item claims in it rather than inventing one.
+    for batch in [
+        r#"{"origin_terminal_id":"evil"}"#,
+        r#""evil""#,
+        "42",
+        "null",
+        "true",
+    ] {
+        let line = format!(r#"{{"batch":{batch}}}"#);
+        assert_eq!(claims(&line), Ok(vec![]), "batch={batch}");
+    }
+    // Non-object items carry no origin; object items still count.
+    let line = r#"{"batch":[42,"x",null,[],{"origin_terminal_id":"term-1"}]}"#;
+    assert_eq!(claims(line), Ok(vec!["term-1".to_string()]));
+    // Only `origin_terminal_id` is read inside items: other claim-field
+    // spellings there are payload, not identity.
+    let line = r#"{"batch":[{"terminal_id":"evil","device_id":"evil","bumped_by":"evil"}]}"#;
+    assert_eq!(claims(line), Ok(vec![]));
+}
+
+#[test]
+fn batch_item_non_string_origin_is_malformed() {
+    for value in ["42", "true", "[]", "{}"] {
+        let line = format!(r#"{{"batch":[{{"origin_terminal_id":{value}}}]}}"#);
+        assert_eq!(claims(&line), Err(()), "item origin {value}");
+    }
+    // Even when the top-level claim is valid.
+    let line = r#"{"origin_terminal_id":"term-1","batch":[{"origin_terminal_id":42}]}"#;
+    assert_eq!(claims(line), Err(()));
+}
+
+// ── dispatch_uplink: bound identity ─────────────────────────────────
+
+#[test]
+fn bound_peer_may_claim_its_own_id_in_any_field() {
+    let bound = sub(Some("term-1"), &[]);
+    for field in CLAIM_FIELDS {
+        let line = one_claim(field, r#""term-1""#);
+        assert_eq!(
+            dispatched(Some(&bound), &line),
+            vec![line.clone()],
+            "own id via {field} must flow verbatim"
+        );
+    }
+    // Repeated own-id claims and identity-less lines flow too.
+    let line = r#"{"terminal_id":"term-1","bumped_by":"term-1"}"#;
+    assert_eq!(dispatched(Some(&bound), line), vec![line.to_string()]);
+    let line = r#"{"type":"kds.order_placed"}"#;
+    assert_eq!(dispatched(Some(&bound), line), vec![line.to_string()]);
+}
+
+#[test]
+fn bound_peer_claiming_another_id_in_any_field_is_rejected() {
+    let bound = sub(Some("term-1"), &[]);
+    for field in CLAIM_FIELDS {
+        let line = one_claim(field, r#""term-2""#);
+        assert!(
+            dispatched(Some(&bound), &line).is_empty(),
+            "another id via {field} must be rejected"
+        );
+    }
+    // One foreign claim among own-id claims rejects the whole line.
+    let line = r#"{"terminal_id":"term-1","bumped_by":"term-2"}"#;
+    assert!(dispatched(Some(&bound), line).is_empty());
+    // Case differs = different terminal; ids are not normalised.
+    let line = r#"{"terminal_id":"TERM-1"}"#;
+    assert!(dispatched(Some(&bound), line).is_empty());
+}
+
+#[test]
+fn bound_peer_cannot_smuggle_foreign_batch_items() {
+    let bound = sub(Some("term-1"), &[]);
+    let own = r#"{"origin_terminal_id":"term-1","batch":[{"origin_terminal_id":"term-1"}]}"#;
+    assert_eq!(dispatched(Some(&bound), own), vec![own.to_string()]);
+    let smuggled = r#"{"origin_terminal_id":"term-1","batch":[{"origin_terminal_id":"term-2"}]}"#;
+    assert!(dispatched(Some(&bound), smuggled).is_empty());
+    // No top-level claim does not hide a foreign item claim.
+    let bare_batch = r#"{"batch":[{"origin_terminal_id":"term-2"}]}"#;
+    assert!(dispatched(Some(&bound), bare_batch).is_empty());
+}
+
+// ── dispatch_uplink: unbound identity (fail closed) ─────────────────
+
+#[test]
+fn unbound_peer_may_make_no_identity_claim() {
+    // Three spellings of unbound: no subscription, a subscription with
+    // no device id, and one whose device id is the empty string (the
+    // empty claim spelling applied to the binding itself).
+    let no_device = sub(None, &["grill"]);
+    let empty_device = sub(Some(""), &[]);
+    for subscription in [None, Some(&no_device), Some(&empty_device)] {
+        for field in CLAIM_FIELDS {
+            let line = one_claim(field, r#""term-1""#);
+            assert!(
+                dispatched(subscription, &line).is_empty(),
+                "unbound claim via {field} must be rejected"
+            );
+        }
+        let batch = r#"{"batch":[{"origin_terminal_id":"term-1"}]}"#;
+        assert!(dispatched(subscription, batch).is_empty());
+        // Identity-less, null-claim and empty-claim lines still flow:
+        // within the trusted shop they assert no one's identity.
+        for line in [
+            r#"{"type":"kds.order_placed"}"#,
+            r#"{"terminal_id":null}"#,
+            r#"{"terminal_id":""}"#,
+            r#"{"batch":[{"origin_terminal_id":""}]}"#,
+        ] {
+            assert_eq!(
+                dispatched(subscription, line),
+                vec![line.to_string()],
+                "identity-less line {line} must flow unbound"
+            );
+        }
+    }
+}
+
+#[test]
+fn whitespace_bound_id_is_a_real_binding() {
+    // Nothing trims ids: a peer bound to " " may claim " " and no
+    // other id, while an empty claim still asserts nothing.
+    let bound = sub(Some(" "), &[]);
+    let own = r#"{"terminal_id":" "}"#;
+    assert_eq!(dispatched(Some(&bound), own), vec![own.to_string()]);
+    let empty = r#"{"terminal_id":""}"#;
+    assert_eq!(dispatched(Some(&bound), empty), vec![empty.to_string()]);
+    let other = r#"{"terminal_id":"term-1"}"#;
+    assert!(dispatched(Some(&bound), other).is_empty());
+}
+
+#[test]
+fn malformed_uplink_never_reaches_handler() {
+    let bound = sub(Some("term-1"), &[]);
+    for line in [
+        "not json",
+        "[]",
+        r#"{"terminal_id":"term-1","bumped_by":42}"#,
+        r#"{"batch":[{"origin_terminal_id":42}]}"#,
+    ] {
+        assert!(
+            dispatched(Some(&bound), line).is_empty(),
+            "malformed {line:?} must be dropped"
+        );
+        assert!(dispatched(None, line).is_empty());
+    }
+}
+
+// ── is_uplink_line ──────────────────────────────────────────────────
+
+#[test]
+fn uplink_prefixes_are_recognised_exactly() {
+    for line in [
+        r#"{"type":"kds.order_placed"}"#,
+        r#"{"type":"table.lock_acquired"}"#,
+        r#"{"type":"crdt.delta_broadcast"}"#,
+        // The bare prefix alone already routes to dispatch, where the
+        // identity gate then rejects it as malformed JSON.
+        r#"{"type":"kds."#,
+        r#"{"type":"table."#,
+        r#"{"type":"crdt."#,
+    ] {
+        assert!(is_uplink_line(line), "{line} must be an uplink line");
+    }
+}
+
+#[test]
+fn non_uplink_spellings_are_not_uplink_lines() {
+    // Callers trim before asking, so leading whitespace is not this
+    // function's concern; key order and spacing are the wire contract
+    // every in-tree sender produces via serde field order.
+    for line in [
+        "",
+        r#"{"op":"discover"}"#,
+        r#" {"type":"kds.order_placed"}"#,
+        r#"{"type": "kds.order_placed"}"#,
+        r#"{"x":1,"type":"kds.order_placed"}"#,
+        r#"{"type":"KDS.order_placed"}"#,
+        r#"{"type":"kds"}"#,
+        r#"{"type":"kdsx.order"}"#,
+        r#"{"type":"other.event"}"#,
+        r#"{"type":"table"}"#,
+        r#"{"type":"crdt"}"#,
+        r#"{"type":"kd"#,
+    ] {
+        assert!(!is_uplink_line(line), "{line:?} must not be an uplink line");
+    }
+}
+
+// ── DiscoverMsg parsing ─────────────────────────────────────────────
+
+fn discover(line: &str) -> Result<DiscoverMsg, serde_json::Error> {
+    serde_json::from_str(line)
+}
+
+#[test]
+fn legacy_discover_defaults_everything() {
+    let msg = discover(r#"{"op":"discover"}"#).expect("legacy discover parses");
+    assert_eq!(msg.op, "discover");
+    assert!(!msg.want_queue);
+    assert!(!msg.want_tables);
+    assert!(msg.station_ids.is_empty());
+    assert_eq!(msg.device_id, None);
+}
+
+#[test]
+fn full_discover_parses_every_field_any_key_order() {
+    let msg = discover(
+        r#"{"device_id":"term-1","station_ids":["grill","fryer"],"want_tables":true,"want_queue":true,"op":"discover","future_field":{"x":1}}"#,
+    )
+    .expect("full discover parses, unknown fields ignored");
+    assert_eq!(msg.op, "discover");
+    assert!(msg.want_queue);
+    assert!(msg.want_tables);
+    assert_eq!(
+        msg.station_ids,
+        vec!["grill".to_string(), "fryer".to_string()]
+    );
+    assert_eq!(msg.device_id.as_deref(), Some("term-1"));
+    // Explicit null device id is the absent spelling.
+    let msg = discover(r#"{"op":"discover","device_id":null}"#).expect("null device parses");
+    assert_eq!(msg.device_id, None);
+    // Empty station list and empty device id parse as given; what they
+    // mean is decided when the subscription is built (below).
+    let msg = discover(r#"{"op":"discover","station_ids":[],"device_id":""}"#)
+        .expect("empty fields parse");
+    assert!(msg.station_ids.is_empty());
+    assert_eq!(msg.device_id.as_deref(), Some(""));
+}
+
+#[test]
+fn discover_with_other_op_parses_but_is_not_discovery() {
+    // The caller compares `op == "discover"`; other ops must parse far
+    // enough to fall through to the uplink check, not error the peer.
+    for op in ["hello", "Discover", "DISCOVER", "", "discover "] {
+        let line = format!(r#"{{"op":"{op}"}}"#);
+        let msg = discover(&line).expect("other op parses");
+        assert_ne!(msg.op, "discover");
+    }
+}
+
+#[test]
+fn malformed_discover_field_types_are_rejected() {
+    for line in [
+        r#"{}"#, // op missing
+        r#"{"op":42}"#,
+        r#"{"op":null}"#,
+        r#"{"op":"discover","want_queue":"yes"}"#,
+        r#"{"op":"discover","want_queue":1}"#,
+        r#"{"op":"discover","want_queue":null}"#,
+        r#"{"op":"discover","want_tables":"true"}"#,
+        r#"{"op":"discover","want_tables":null}"#,
+        r#"{"op":"discover","station_ids":"grill"}"#,
+        r#"{"op":"discover","station_ids":[42]}"#,
+        r#"{"op":"discover","station_ids":[null]}"#,
+        r#"{"op":"discover","station_ids":null}"#,
+        r#"{"op":"discover","device_id":42}"#,
+        r#"{"op":"discover","device_id":true}"#,
+        r#"{"op":"discover","device_id":[]}"#,
+        r#"{"op":"discover","device_id":{}}"#,
+        "not json",
+        "[]",
+    ] {
+        assert!(discover(line).is_err(), "discover {line} must be rejected");
+    }
+}
+
+// ── Empty device_id: subscription / replay identity ─────────────────
+
+#[test]
+fn empty_discover_device_id_binds_no_identity() {
+    // Regression: an empty `device_id` is the no-claim spelling
+    // everywhere else in this module (empty claims claim nothing, an
+    // empty binding is unbound in dispatch), so building a
+    // subscription from it must not manufacture a shared identity:
+    // a bare empty-id discover is a legacy discover (no
+    // subscription), and its replay queue keys by address, not by a
+    // `Device("")` queue every empty-id peer would drain and fill.
+    let bare = subscription_from_discover(vec![], Some(String::new()));
+    assert!(bare.is_none(), "empty device id alone is no signal");
+
+    let scoped = subscription_from_discover(vec!["grill".to_string()], Some(String::new()))
+        .expect("station scope still subscribes");
+    assert_eq!(scoped.device_id, None);
+    assert_eq!(scoped.station_ids, vec!["grill".to_string()]);
+    assert_eq!(
+        ReplayKey::from_subscription(Some(&scoped), "127.0.0.1:5000"),
+        ReplayKey::Addr("127.0.0.1:5000".to_string())
+    );
+    // Two empty-id peers at different addresses share no replay queue.
+    assert_ne!(
+        ReplayKey::from_subscription(bare.as_ref(), "127.0.0.1:5000"),
+        ReplayKey::from_subscription(bare.as_ref(), "127.0.0.1:5001")
+    );
+}
+
+#[test]
+fn empty_discover_device_id_does_not_erase_bound_identity() {
+    // A refinement discover restating no identity (empty spelling)
+    // must not erase the identity an earlier hello/discover bound,
+    // matching merge_refined_subscription's no-erase rule for an
+    // omitted device_id.
+    let existing = sub(Some("term-1"), &["grill"]);
+    let refinement = subscription_from_discover(vec!["grill".to_string()], Some(String::new()));
+    let merged =
+        merge_refined_subscription(Some(existing), refinement).expect("merged subscription");
+    assert_eq!(merged.device_id.as_deref(), Some("term-1"));
+
+    let existing = sub(Some("term-1"), &["grill"]);
+    let merged = merge_refined_subscription(
+        Some(existing),
+        subscription_from_discover(vec![], Some(String::new())),
+    )
+    .expect("merged subscription");
+    assert_eq!(merged.device_id.as_deref(), Some("term-1"));
+    assert_eq!(merged.station_ids, vec!["grill".to_string()]);
+}
+
+#[test]
+fn non_empty_discover_device_id_binds_and_keys_replay() {
+    let expo = subscription_from_discover(vec![], Some("term-1".to_string()))
+        .expect("device id alone subscribes");
+    assert_eq!(expo.device_id.as_deref(), Some("term-1"));
+    assert_eq!(
+        ReplayKey::from_subscription(Some(&expo), "127.0.0.1:5000"),
+        ReplayKey::Device("term-1".to_string())
+    );
+    // Whitespace-only is a presented id, preserved verbatim like a
+    // whitespace claim; only the empty string spells "none".
+    let spaced = subscription_from_discover(vec![], Some(" ".to_string()))
+        .expect("whitespace device id subscribes");
+    assert_eq!(spaced.device_id.as_deref(), Some(" "));
+    // No fields at all stays the legacy no-subscription discover.
+    assert!(subscription_from_discover(vec![], None).is_none());
+    let scoped = subscription_from_discover(vec!["grill".to_string()], None)
+        .expect("station scope alone subscribes");
+    assert_eq!(scoped.device_id, None);
+}
