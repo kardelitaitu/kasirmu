@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tests"
 )
 
 func TestCRL_EndpointReturnsSignedList(t *testing.T) {
@@ -227,5 +228,25 @@ func TestCRL_EmptyAndDeviceRevocations(t *testing.T) {
 	}
 	if !foundDevice {
 		t.Errorf("stolen-tablet-999 was not found in revoked_devices: %+v", payload.RevokedDevices)
+	}
+}
+
+// TestCRL_BuildFailsClosedOnQueryError: a CRL built from a failed query
+// must error, never sign a possibly-empty list that silently un-revokes
+// every key/tenant/device until the next successful fetch. A bare test
+// app has no business collections, so every query fails.
+func TestCRL_BuildFailsClosedOnQueryError(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("failed to create test app: %v", err)
+	}
+	defer app.Cleanup()
+
+	payload, err := buildCrlPayload(app)
+	if err == nil {
+		t.Fatalf("expected error when CRL queries fail, got payload %+v", payload)
+	}
+	if payload != nil {
+		t.Errorf("payload must be nil on query failure, got %+v", payload)
 	}
 }
