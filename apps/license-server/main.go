@@ -420,6 +420,7 @@ func main() {
 		// Web-session subscription resume — the account-portal counterpart
 		// of /api/v1/license/resume (see resume.go). Tenant from session only.
 		se.Router.POST("/api/v1/web/subscription/resume", handleWebResumeSubscription(app))
+		se.Router.POST("/api/v1/web/subscription/pause", handleWebPauseSubscription(app))
 		// Admin dashboard (ADR #42 Phase 3) — OZ_ADMIN_KEY gated.
 		se.Router.GET("/api/v1/admin/tenants", handleAdminListTenants(app))
 		se.Router.GET("/api/v1/admin/tenants/{id}", handleAdminGetTenant(app))

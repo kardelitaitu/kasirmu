@@ -73,16 +73,9 @@ func handlePause(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
-		// Calculate pause duration
 		now := time.Now().UTC()
-		pausedUntil := now.AddDate(0, req.PauseMonths, 0)
-
-		// Update subscription status
-		sub.Set("status", "paused")
-		sub.Set("paused_at", now)
-		sub.Set("paused_until", pausedUntil)
-
-		if err := app.Save(sub); err != nil {
+		pausedUntil, err := pauseSubscription(app, sub, req.PauseMonths, now)
+		if err != nil {
 			log.Printf("pause: failed to save subscription %s: %v", sub.Id, err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "failed to pause subscription",
@@ -98,5 +91,104 @@ func handlePause(app core.App) func(e *core.RequestEvent) error {
 			"paused_until": pausedUntil.Format(time.RFC3339),
 			"tier_key":     sub.GetString("tier_key"),
 		})
+	}
+}
+
+// pauseSubscription is the shared pause core (API-key + web-session):
+// status=paused, paused_at=now, paused_until=now+N months, tier and
+// signed payload preserved for resume. No remaining-period check, by
+// design and matching the API-key endpoint since introduction: resume
+// credits the ACTUAL elapsed pause to expires_at (resume.go), so a
+// pause longer than the remaining paid period is moot — the remaining
+// period is frozen, not consumed, and auto-resume caps credit at the
+// planned pause end.
+func pauseSubscription(app core.App, sub *core.Record, months int, now time.Time) (pausedUntil time.Time, err error) {
+	pausedUntil = now.AddDate(0, months, 0)
+	sub.Set("status", "paused")
+	sub.Set("paused_at", now)
+	sub.Set("paused_until", pausedUntil)
+	if err := app.Save(sub); err != nil {
+		return time.Time{}, err
+	}
+	return pausedUntil, nil
+}
+
+var webPauseLimiter = &windowLimiter{
+	entries: make(map[string]*windowEntry),
+	limit:   5,
+	window:  time.Hour,
+}
+
+// handleWebPauseSubscription implements
+// POST /api/v1/web/subscription/pause — account-portal counterpart of
+// the API-key pause, mirroring web resume: session-derived tenant
+// (body tenant ids ignored), latest subscription, 5/hr/tenant.
+// active -> paused, paused:true. already paused -> idempotent no-op
+// 200 paused:false, paused_at/paused_until never moved. none/revoked/
+// expired/other -> 409 no_subscription/subscription_revoked/
+// subscription_expired/subscription_not_active. Invalid months ->
+// 400 invalid_pause_months. Pause longer than remaining paid period
+// is allowed (see pauseSubscription: elapsed-credit freezes it).
+func handleWebPauseSubscription(app core.App) func(e *core.RequestEvent) error {
+	return func(e *core.RequestEvent) error {
+		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
+		tenant, ok := resolveWebSession(app, e)
+		if !ok {
+			return nil
+		}
+		if !webPauseLimiter.allow(tenant.Id) {
+			return e.JSON(http.StatusTooManyRequests, map[string]any{
+				"error": "rate limit exceeded, try again later",
+			})
+		}
+		var req PauseRequest
+		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil || req.PauseMonths < 1 || req.PauseMonths > 3 {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid_pause_months"})
+		}
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+		subs, err := app.FindRecordsByFilter("subscriptions",
+			"tenant_id = {:tenant_id}", "-starts_at", 1, 0,
+			map[string]any{"tenant_id": tenant.Id})
+		if err != nil {
+			log.Printf("web-pause: subscription query failed for tenant %q: %v", tenant.Id, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "failed to pause subscription"})
+		}
+		if len(subs) == 0 {
+			return e.JSON(http.StatusConflict, map[string]any{"error": "no_subscription"})
+		}
+		sub := subs[0]
+		switch sub.GetString("status") {
+		case "paused":
+			return e.JSON(http.StatusOK, webPauseState(sub, false))
+		case "active":
+		case "revoked":
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription_revoked"})
+		case "expired":
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription_expired"})
+		default:
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription_not_active"})
+		}
+		now := time.Now().UTC()
+		pausedUntil, err := pauseSubscription(app, sub, req.PauseMonths, now)
+		if err != nil {
+			log.Printf("web-pause: failed to pause subscription %s for tenant %q: %v", sub.Id, tenant.Id, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "failed to pause subscription"})
+		}
+		log.Printf("web-pause audit: tenant=%s actor=%s subscription=%s pause_months=%d paused_until=%s",
+			tenant.Id, tenant.GetString("email"), sub.Id, req.PauseMonths, pausedUntil.Format(time.RFC3339))
+		return e.JSON(http.StatusOK, webPauseState(sub, true))
+	}
+}
+
+func webPauseState(sub *core.Record, paused bool) map[string]any {
+	return map[string]any{
+		"status":       sub.GetString("status"),
+		"tier_key":     sub.GetString("tier_key"),
+		"expires_at":   formatDateField(sub, "expires_at"),
+		"grace_until":  formatDateField(sub, "grace_until"),
+		"paused_at":    formatDateField(sub, "paused_at"),
+		"paused_until": formatDateField(sub, "paused_until"),
+		"paused":       paused,
 	}
 }

@@ -315,6 +315,7 @@ func windowSweepLoop() {
 		exchangeConsumeLimiter.sweep()
 		oauthStartLimiter.sweep()
 		webResumeLimiter.sweep()
+		webPauseLimiter.sweep()
 	}
 }
 
