@@ -30,7 +30,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
 
 /** Distinct executable inline bodies in production dist HTML. Pin: bump deliberately. */
 export const EXPECTED_PRODUCTION_BODIES = 7;
@@ -184,8 +184,7 @@ function selfTest() {
   return failed.length === 0;
 }
 
-const invokedDirectly =
-  process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+const invokedDirectly = invokedAsMain(process.argv[1], import.meta.url);
 if (invokedDirectly) {
   process.exitCode = process.argv.includes('--self-test')
     ? selfTest()
