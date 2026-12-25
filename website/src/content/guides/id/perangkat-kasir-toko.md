@@ -93,4 +93,6 @@ lainnya, seperti ditunjukkan [cara mengelola pesanan kafe saat jam sibuk](/id/pa
 
 Untuk sisi pemindai di meja kasir — kode, label, dan pemindaian saat penjualan — lihat [label barcode untuk toko kecil](/id/panduan/cara-membuat-label-barcode-toko/).
 
+
+Jika layar dapur masuk daftar, rencanakan sebagai stasiun — panduan [layar dapur kafe](/id/panduan/cara-pakai-layar-dapur-kafe/) membahas layar per paket dan pengarahan.
 > last audited 08-12-26 by docs-auditor

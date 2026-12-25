@@ -80,4 +80,6 @@ By formalizing counter order workflows, embracing digital kitchen displays, and 
 
 Regulars are the cheapest growth a cafe has; our [loyalty points guide](/en/guides/loyalty-points-small-shop/) prices an earn rate against margin before the first member signs up.
 
+
+The kitchen side of the rush has its own queue — [setting up a kitchen display](/en/guides/kitchen-display-system-cafe/) covers station routing and ticket discipline.
 > last audited 08-12-26 by docs-auditor

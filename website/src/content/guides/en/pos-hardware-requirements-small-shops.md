@@ -99,4 +99,6 @@ Hardware is only half of a fast counter — workflow is the other half, as
 
 For the scanner side of the counter — codes, labels, and checkout scanning — see [barcode labels for a small shop](/en/guides/barcode-labels-small-shop/).
 
+
+If a kitchen display is on the list, plan it as a station — [kitchen display setup](/en/guides/kitchen-display-system-cafe/) covers screens per plan and routing.
 > last audited 08-12-26 by docs-auditor

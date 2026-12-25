@@ -72,4 +72,6 @@ Dengan alur kerja pesanan yang jelas, pemisahan tagihan yang rapi, dan teknologi
 
 Pelanggan tetap adalah pertumbuhan termurah bagi kafe; panduan [program poin member](/id/panduan/cara-membuat-program-poin-member/) menghitung tarif poin dari margin sebelum member pertama mendaftar.
 
+
+Sisi dapur saat jam sibuk punya antreannya sendiri — panduan [layar dapur kafe](/id/panduan/cara-pakai-layar-dapur-kafe/) membahas pengarahan stasiun dan disiplin tiket.
 > last audited 08-12-26 by docs-auditor

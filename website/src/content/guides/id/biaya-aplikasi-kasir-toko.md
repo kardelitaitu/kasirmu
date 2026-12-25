@@ -112,4 +112,6 @@ sistem-sistem itu sendiri dibandingkan dalam
 
 Membuka lokasi kedua mengubah gambaran biayanya lagi — [kasir multi-cabang](/id/panduan/cara-kelola-kasir-multi-cabang/) membahas kuota lokasi dan yang perlu diperiksa sebelum menandatangani sewa.
 
+
+Diskon juga baris biaya — panduan [promo tanpa mengorbankan margin](/id/panduan/cara-buat-promo-diskon-toko/) menghitung pengembaliannya sebelum Anda mengumumkan.
 > last audited 08-12-26 by docs-auditor
