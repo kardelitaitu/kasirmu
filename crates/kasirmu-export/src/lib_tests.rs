@@ -560,3 +560,404 @@ fn bundle_csv_refuses_when_section_path_is_a_directory() {
     // Metadata was already written before the refusal.
     assert!(scratch.path().join("metadata.json").exists());
 }
+
+// ── Custom report builder ──────────────────────────────────────
+
+/// Recording [`CustomReportStore`] double: captures the constructed
+/// SQL/params and the date-bound checks, serves canned rows, and can
+/// be told to refuse a date bound or fail the query.
+#[derive(Default)]
+struct FakeReportStore {
+    rows: std::cell::RefCell<Vec<Vec<String>>>,
+    queries: std::cell::RefCell<Vec<(String, Vec<String>)>>,
+    date_checks: std::cell::RefCell<Vec<(&'static str, String)>>,
+    refuse_dates: bool,
+    fail_query: bool,
+}
+
+impl CustomReportStore for FakeReportStore {
+    type Error = ExportError;
+
+    fn tz_modifier(&self) -> String {
+        "+07:00".to_string()
+    }
+
+    fn check_date_bound(&self, field: &'static str, value: &str) -> Result<(), ExportError> {
+        self.date_checks
+            .borrow_mut()
+            .push((field, value.to_string()));
+        if self.refuse_dates {
+            return Err(ExportError::Validation {
+                field,
+                message: "not a YYYY-MM-DD date".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn query_custom_report(
+        &self,
+        sql: &str,
+        params: &[String],
+    ) -> Result<Vec<Vec<String>>, ExportError> {
+        self.queries
+            .borrow_mut()
+            .push((sql.to_string(), params.to_vec()));
+        if self.fail_query {
+            return Err(ExportError::Internal("database unavailable".to_string()));
+        }
+        Ok(self.rows.borrow().clone())
+    }
+}
+
+fn report_req(dataset: &str, columns: &[&str]) -> CustomReportRequest {
+    CustomReportRequest {
+        dataset: dataset.to_string(),
+        columns: columns.iter().map(|c| c.to_string()).collect(),
+        start_date: None,
+        end_date: None,
+        limit: None,
+        offset: None,
+    }
+}
+
+#[test]
+fn custom_report_every_dataset_accepts_its_full_whitelist() {
+    // (dataset, table, every whitelisted column, date column if any)
+    let cases: &[(&str, &str, &[&str], Option<&str>)] = &[
+        (
+            "sales",
+            "sales",
+            &["id", "total_minor", "created_at", "status", "customer_id"],
+            Some("created_at"),
+        ),
+        (
+            "inventory",
+            "products",
+            &[
+                "sku",
+                "name",
+                "price_minor",
+                "category_id",
+                "barcode",
+                "product_type",
+            ],
+            None,
+        ),
+        (
+            "customers",
+            "customers",
+            &[
+                "id",
+                "name",
+                "email",
+                "phone",
+                "loyalty_points",
+                "total_spent_minor",
+                "created_at",
+            ],
+            Some("created_at"),
+        ),
+        (
+            "staff",
+            "users",
+            &["id", "username", "display_name", "is_active", "created_at"],
+            None,
+        ),
+        (
+            "tax_rates",
+            "tax_rates",
+            &["id", "name", "rate_bps", "is_default", "created_at"],
+            None,
+        ),
+        (
+            "shifts",
+            "shifts",
+            &[
+                "id",
+                "user_id",
+                "opened_at",
+                "closed_at",
+                "status",
+                "total_sales_minor",
+                "opening_balance_minor",
+                "closing_balance_minor",
+            ],
+            Some("opened_at"),
+        ),
+    ];
+    for (dataset, table, columns, date_col) in cases {
+        let store = FakeReportStore::default();
+        let resp = build_custom_report(&store, report_req(dataset, columns)).unwrap();
+        assert_eq!(resp.columns, *columns, "{dataset} columns echo");
+        assert!(resp.rows.is_empty() && !resp.truncated);
+        let queries = store.queries.borrow();
+        assert_eq!(queries.len(), 1, "{dataset} runs exactly one query");
+        let (sql, params) = &queries[0];
+        assert!(
+            sql.starts_with(&format!("SELECT {} FROM {table}", columns.join(", "))),
+            "{dataset} sql: {sql}"
+        );
+        assert!(
+            sql.ends_with("ORDER BY id LIMIT 1001 OFFSET 0"),
+            "{dataset} total order + default page: {sql}"
+        );
+        match date_col {
+            Some(col) => {
+                assert!(
+                    sql.contains(&format!("WHERE DATE({col}, ?1) BETWEEN ?2 AND ?3")),
+                    "{dataset} store-local date filter: {sql}"
+                );
+                assert_eq!(
+                    params,
+                    &vec![
+                        "+07:00".to_string(),
+                        "0000-01-01".to_string(),
+                        "9999-12-31".to_string()
+                    ],
+                    "{dataset} open-ended defaults travel as params"
+                );
+            }
+            None => {
+                assert!(!sql.contains("WHERE"), "{dataset} has no filter: {sql}");
+                assert!(params.is_empty(), "{dataset} binds nothing");
+            }
+        }
+    }
+}
+
+#[test]
+fn custom_report_refuses_unknown_dataset() {
+    for key in ["orders", "Sales", "SALES", "", "sales; DROP TABLE sales"] {
+        let store = FakeReportStore::default();
+        let err = build_custom_report(&store, report_req(key, &["id"]))
+            .expect_err("unknown dataset must refuse");
+        assert!(
+            matches!(
+                err,
+                ExportError::Validation {
+                    field: "dataset",
+                    ..
+                }
+            ),
+            "{key:?}: expected dataset validation, got {err:?}"
+        );
+        assert!(store.queries.borrow().is_empty(), "{key:?} must not query");
+    }
+}
+
+#[test]
+fn custom_report_refuses_unknown_columns_by_name() {
+    let store = FakeReportStore::default();
+    // `currency` exists in the data but not on this dataset — the
+    // silent-drop shape COLUMN-WHITELIST-SILENT-DROP-01 removed.
+    let err = build_custom_report(&store, report_req("sales", &["id", "currency", "nope"]))
+        .expect_err("unknown columns must refuse, not vanish");
+    match err {
+        ExportError::Validation { field, message } => {
+            assert_eq!(field, "columns");
+            assert!(message.contains("currency"), "{message}");
+            assert!(message.contains("nope"), "{message}");
+            assert!(message.contains("total_minor"), "supported list: {message}");
+        }
+        other => panic!("expected columns validation, got {other:?}"),
+    }
+    assert!(store.queries.borrow().is_empty());
+}
+
+#[test]
+fn custom_report_column_order_and_dedup() {
+    let store = FakeReportStore::default();
+    let resp = build_custom_report(
+        &store,
+        report_req("sales", &["status", "id", "status", "total_minor", "id"]),
+    )
+    .unwrap();
+    assert_eq!(resp.columns, vec!["status", "id", "total_minor"]);
+    let queries = store.queries.borrow();
+    assert!(
+        queries[0]
+            .0
+            .starts_with("SELECT status, id, total_minor FROM sales"),
+        "{}",
+        queries[0].0
+    );
+}
+
+#[test]
+fn custom_report_empty_columns_short_circuits() {
+    let store = FakeReportStore {
+        refuse_dates: true,
+        ..Default::default()
+    };
+    let mut req = report_req("sales", &[]);
+    req.start_date = Some("not-a-date".to_string());
+    let resp = build_custom_report(&store, req).unwrap();
+    assert!(resp.columns.is_empty() && resp.rows.is_empty() && !resp.truncated);
+    assert!(store.queries.borrow().is_empty(), "no query for no columns");
+    assert!(
+        store.date_checks.borrow().is_empty(),
+        "the empty-columns return precedes date validation"
+    );
+}
+
+#[test]
+fn custom_report_date_bounds_are_checked_and_bound() {
+    let store = FakeReportStore::default();
+    let mut req = report_req("shifts", &["id"]);
+    req.start_date = Some("2026-01-01".to_string());
+    req.end_date = Some("2026-01-31".to_string());
+    build_custom_report(&store, req).unwrap();
+    assert_eq!(
+        *store.date_checks.borrow(),
+        vec![
+            ("start_date", "2026-01-01".to_string()),
+            ("end_date", "2026-01-31".to_string())
+        ]
+    );
+    let queries = store.queries.borrow();
+    assert!(
+        queries[0].0.contains("DATE(opened_at, ?1)"),
+        "{}",
+        queries[0].0
+    );
+    assert_eq!(
+        queries[0].1,
+        vec![
+            "+07:00".to_string(),
+            "2026-01-01".to_string(),
+            "2026-01-31".to_string()
+        ]
+    );
+}
+
+#[test]
+fn custom_report_one_sided_date_bound_widens_the_other_end() {
+    for (start, end, expected) in [
+        (
+            Some("2026-02-01"),
+            None,
+            ["+07:00", "2026-02-01", "9999-12-31"],
+        ),
+        (
+            None,
+            Some("2026-02-28"),
+            ["+07:00", "0000-01-01", "2026-02-28"],
+        ),
+    ] {
+        let store = FakeReportStore::default();
+        let mut req = report_req("customers", &["id"]);
+        req.start_date = start.map(str::to_string);
+        req.end_date = end.map(str::to_string);
+        build_custom_report(&store, req).unwrap();
+        assert_eq!(
+            store.date_checks.borrow().len(),
+            1,
+            "only the given bound is checked"
+        );
+        assert_eq!(
+            store.queries.borrow()[0].1,
+            expected.map(str::to_string).to_vec()
+        );
+    }
+}
+
+#[test]
+fn custom_report_date_refusal_propagates_without_querying() {
+    let store = FakeReportStore {
+        refuse_dates: true,
+        ..Default::default()
+    };
+    let mut req = report_req("sales", &["id"]);
+    req.start_date = Some("2026-13-40".to_string());
+    let err = build_custom_report(&store, req).expect_err("bad bound must refuse at the door");
+    assert!(
+        matches!(
+            err,
+            ExportError::Validation {
+                field: "start_date",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert!(store.queries.borrow().is_empty());
+}
+
+#[test]
+fn custom_report_non_date_dataset_ignores_date_bounds() {
+    // Pinned current behaviour: inventory/staff/tax_rates have no date
+    // filter, so supplied bounds are neither checked nor applied.
+    let store = FakeReportStore {
+        refuse_dates: true,
+        ..Default::default()
+    };
+    let mut req = report_req("inventory", &["sku"]);
+    req.start_date = Some("not-a-date".to_string());
+    req.end_date = Some("also-not".to_string());
+    build_custom_report(&store, req).unwrap();
+    assert!(store.date_checks.borrow().is_empty());
+    let queries = store.queries.borrow();
+    assert!(!queries[0].0.contains("WHERE"), "{}", queries[0].0);
+    assert!(queries[0].1.is_empty());
+}
+
+#[test]
+fn custom_report_limit_clamp_offset_and_truncation() {
+    // Limit above the cap clamps to 1000 (fetching one extra row).
+    let store = FakeReportStore::default();
+    let mut req = report_req("inventory", &["sku"]);
+    req.limit = Some(u32::MAX);
+    req.offset = Some(40);
+    build_custom_report(&store, req).unwrap();
+    assert!(
+        store.queries.borrow()[0]
+            .0
+            .ends_with("ORDER BY id LIMIT 1001 OFFSET 40"),
+        "{}",
+        store.queries.borrow()[0].0
+    );
+
+    // Exactly `limit` rows back: nothing withheld, not truncated.
+    let store = FakeReportStore::default();
+    *store.rows.borrow_mut() = vec![vec!["a".into()], vec!["b".into()]];
+    let mut req = report_req("inventory", &["sku"]);
+    req.limit = Some(2);
+    let resp = build_custom_report(&store, req).unwrap();
+    assert_eq!(resp.rows.len(), 2);
+    assert!(!resp.truncated);
+    assert!(store.queries.borrow()[0].0.ends_with("LIMIT 3 OFFSET 0"));
+
+    // The extra probe row answers the flag and is trimmed from the page.
+    let store = FakeReportStore::default();
+    *store.rows.borrow_mut() = vec![vec!["a".into()], vec!["b".into()], vec!["c".into()]];
+    let mut req = report_req("inventory", &["sku"]);
+    req.limit = Some(2);
+    let resp = build_custom_report(&store, req).unwrap();
+    assert_eq!(
+        resp.rows,
+        vec![vec!["a".to_string()], vec!["b".to_string()]]
+    );
+    assert!(resp.truncated);
+
+    // Limit zero: an empty page that still reports withheld rows.
+    let store = FakeReportStore::default();
+    *store.rows.borrow_mut() = vec![vec!["a".into()]];
+    let mut req = report_req("inventory", &["sku"]);
+    req.limit = Some(0);
+    let resp = build_custom_report(&store, req).unwrap();
+    assert!(resp.rows.is_empty());
+    assert!(resp.truncated);
+    assert!(store.queries.borrow()[0].0.ends_with("LIMIT 1 OFFSET 0"));
+}
+
+#[test]
+fn custom_report_query_failure_propagates() {
+    let store = FakeReportStore {
+        fail_query: true,
+        ..Default::default()
+    };
+    let err = build_custom_report(&store, report_req("sales", &["id"]))
+        .expect_err("a store failure must surface, not read as an empty report");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+}
