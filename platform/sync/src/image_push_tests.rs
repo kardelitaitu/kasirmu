@@ -340,6 +340,34 @@ fn rand_jitter_tolerates_inverted_bounds() {
     assert_eq!(rand_jitter(42, 42).as_secs(), 42);
 }
 
+/// Env knobs are bounded: a present-but-unusable value falls back to
+/// the default instead of stalling or busy-looping the scheduler.
+/// Batch 0 peeks LIMIT 0 (queue never drains, silently); jitter 0/0
+/// is a busy loop; a millisecond typo sleeps for days; a batch past
+/// i64 makes the peek itself refuse every cycle.
+#[test]
+fn bounded_knobs_reject_zero_and_unbounded_values() {
+    // Batch knob: default 16, range 1..=1024.
+    assert_eq!(parse_bounded_knob(Some("0"), 16, 1, 1024), 16);
+    assert_eq!(parse_bounded_knob(Some("1025"), 16, 1, 1024), 16);
+    assert_eq!(
+        parse_bounded_knob(Some("18446744073709551615"), 16, 1, 1024),
+        16
+    );
+    assert_eq!(parse_bounded_knob(Some("1"), 16, 1, 1024), 1);
+    assert_eq!(parse_bounded_knob(Some("1024"), 16, 1, 1024), 1024);
+    assert_eq!(parse_bounded_knob(Some(" 32 "), 16, 1, 1024), 32);
+    // Jitter knobs: defaults 60/300, range 1..=3600.
+    assert_eq!(parse_bounded_knob(Some("0"), 60, 1, 3600), 60);
+    assert_eq!(parse_bounded_knob(Some("300000"), 300, 1, 3600), 300);
+    assert_eq!(parse_bounded_knob(Some("3600"), 300, 1, 3600), 3600);
+    // Absent / unparseable keep the long-standing default fallback.
+    assert_eq!(parse_bounded_knob(None, 16, 1, 1024), 16);
+    assert_eq!(parse_bounded_knob(Some(""), 16, 1, 1024), 16);
+    assert_eq!(parse_bounded_knob(Some("-1"), 16, 1, 1024), 16);
+    assert_eq!(parse_bounded_knob(Some("sixteen"), 16, 1, 1024), 16);
+}
+
 /// Success drain end-to-end: the missing-set nudge reorders the batch,
 /// `stored`/`duplicate` outcomes remove their queue rows, and a
 /// `rejected` outcome keeps its row with a bumped attempt counter.
