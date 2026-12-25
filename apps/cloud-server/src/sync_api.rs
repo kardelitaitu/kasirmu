@@ -376,6 +376,22 @@ pub fn sync_router_with_plan_enforcement_with_cache(
     enforce_plans: bool,
     plan_cache: Option<Arc<crate::sync_store::PlanCache>>,
 ) -> Router {
+    sync_router_with_floor(state, enforce_plans, plan_cache, None)
+}
+
+/// [`sync_router_with_plan_enforcement_with_cache`] plus the G3.5
+/// min-version floor: `Some(min)` makes every sync endpoint answer
+/// HTTP 426 `upgrade_required` to clients below `min` (missing or
+/// unparseable `x-kasirmu-app-version` counts as below — it cannot
+/// prove it is new enough). `None` is permissive. Sync only: local
+/// selling never calls this server, so a floored terminal keeps
+/// selling and queues; the client surfaces sync-paused/upgrade.
+pub fn sync_router_with_floor(
+    state: SyncState,
+    enforce_plans: bool,
+    plan_cache: Option<Arc<crate::sync_store::PlanCache>>,
+    min_app_version: Option<String>,
+) -> Router {
     let rate_limiter = state.rate_limiter.clone();
     let store = state.store();
     let plan_cache = plan_cache.unwrap_or_default();
@@ -392,12 +408,93 @@ pub fn sync_router_with_plan_enforcement_with_cache(
         .with_state(state)
         .layer(middleware::from_fn(rate_limit_middleware))
         .layer(middleware::from_fn(plan_middleware))
+        .layer(middleware::from_fn(version_floor_middleware))
         .layer(middleware::from_fn(require_tenant_claim_middleware))
         .layer(middleware::from_fn(auth_middleware))
         .layer(axum::Extension(rate_limiter))
         .layer(axum::Extension(store))
         .layer(axum::Extension(plan_cache))
         .layer(axum::Extension(enforce_plans))
+        .layer(axum::Extension(MinAppVersion(min_app_version)))
+}
+
+/// G3.5 floor value carried as a router extension.
+#[derive(Clone)]
+pub struct MinAppVersion(pub Option<String>);
+
+/// Parse a dotted numeric version (`0.1.0`, `1.2`) into comparable
+/// components. A `-prerelease`/`+build` suffix is ignored for ordering
+/// (a prerelease of the floor version is treated as the floor — the
+/// floor is an operator knob, not a semver oracle). `None` for
+/// anything non-numeric or empty.
+pub fn parse_app_version(raw: &str) -> Option<Vec<u64>> {
+    let core = raw.trim().split(['-', '+']).next()?;
+    if core.is_empty() {
+        return None;
+    }
+    core.split('.')
+        .map(|part| {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                None
+            } else {
+                part.parse::<u64>().ok()
+            }
+        })
+        .collect()
+}
+
+/// Whether `app` meets `min` (missing components count as 0).
+fn version_meets_floor(app: &[u64], min: &[u64]) -> bool {
+    for i in 0..app.len().max(min.len()) {
+        let a = app.get(i).copied().unwrap_or(0);
+        let m = min.get(i).copied().unwrap_or(0);
+        if a != m {
+            return a > m;
+        }
+    }
+    true
+}
+
+/// G3.5: 426 floor. Runs after auth, before plan/rate-limit/handler,
+/// so a floored client costs no store read. No floor configured =
+/// permissive pass-through (the default deployment shape).
+#[allow(clippy::result_large_err)]
+pub async fn version_floor_middleware(
+    Extension(MinAppVersion(min)): Extension<MinAppVersion>,
+    request: Request,
+    next: middleware::Next,
+) -> Result<axum::response::Response, axum::response::Response> {
+    let Some(min) = min else {
+        return Ok(next.run(request).await);
+    };
+    let app_raw = request
+        .headers()
+        .get("x-kasirmu-app-version")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let meets = match (
+        app_raw.as_deref().and_then(parse_app_version),
+        parse_app_version(&min),
+    ) {
+        (Some(app), Some(floor)) => version_meets_floor(&app, &floor),
+        // Missing/unparseable client version cannot prove it meets the
+        // floor; an unparseable floor cannot happen (config validates)
+        // and fails closed here rather than open.
+        _ => false,
+    };
+    if meets {
+        return Ok(next.run(request).await);
+    }
+    Err((
+        StatusCode::UPGRADE_REQUIRED,
+        Json(serde_json::json!({
+            "error": "upgrade_required",
+            "min_app_version": min,
+            "app_version": app_raw,
+            "message": "sync paused: this app version is below the server minimum; update the app to resume sync (local selling is unaffected)",
+        })),
+    )
+        .into_response())
 }
 
 /// Plan gate (ADR sync-plan-gating): when enforcement is enabled, a tenant

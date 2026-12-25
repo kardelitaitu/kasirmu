@@ -3403,3 +3403,95 @@ async fn resolve_conflict_route_reports_404_for_an_unknown_id() {
         "an unknown conflict id is a 404, not a server error"
     );
 }
+
+// ── G3.5 min-version floor (426) ──────────────────────────────
+
+fn test_router_with_floor(min: Option<&str>) -> Router {
+    let state = SyncState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        snapshot_cache: SnapshotCache::new(),
+        rate_limiter: RateLimiterState::new(),
+        pg: None,
+        skip_push_validation: false,
+        tenant_count_cache: TenantCountCache::default(),
+    };
+    sync_router_with_floor(state, false, None, min.map(str::to_owned))
+}
+
+async fn status_with_version(
+    app: Router,
+    version: Option<&str>,
+) -> (StatusCode, serde_json::Value) {
+    let token = test_token(Some("default"));
+    let mut builder = Request::builder()
+        .method("GET")
+        .uri("/api/sync/status")
+        .header("Authorization", format!("Bearer {token}"));
+    if let Some(v) = version {
+        builder = builder.header("x-kasirmu-app-version", v);
+    }
+    let resp = app
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or_default())
+}
+
+#[tokio::test]
+async fn version_floor_below_min_gets_426_upgrade_required() {
+    let (status, json) =
+        status_with_version(test_router_with_floor(Some("0.1.0")), Some("0.0.43")).await;
+    assert_eq!(status, StatusCode::UPGRADE_REQUIRED);
+    assert_eq!(json["error"], "upgrade_required");
+    assert_eq!(json["min_app_version"], "0.1.0");
+    assert_eq!(json["app_version"], "0.0.43");
+}
+
+#[tokio::test]
+async fn version_floor_at_and_above_min_pass() {
+    for v in ["0.1.0", "0.1.1", "1.0.0", "0.2"] {
+        let (status, _) = status_with_version(test_router_with_floor(Some("0.1.0")), Some(v)).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "version {v} must pass the 0.1.0 floor"
+        );
+    }
+}
+
+#[tokio::test]
+async fn version_floor_missing_or_garbage_version_gets_426() {
+    for v in [None, Some(""), Some("banana"), Some("0.x.1")] {
+        let (status, json) = status_with_version(test_router_with_floor(Some("0.1.0")), v).await;
+        assert_eq!(
+            status,
+            StatusCode::UPGRADE_REQUIRED,
+            "version {v:?} cannot prove it meets the floor"
+        );
+        assert_eq!(json["error"], "upgrade_required");
+    }
+}
+
+#[tokio::test]
+async fn version_floor_unset_is_permissive() {
+    for v in [None, Some("0.0.1"), Some("banana")] {
+        let (status, _) = status_with_version(test_router_with_floor(None), v).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "no floor configured must permit {v:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_app_version_shapes() {
+    assert_eq!(parse_app_version("0.0.43"), Some(vec![0, 0, 43]));
+    assert_eq!(parse_app_version("1.2"), Some(vec![1, 2]));
+    assert_eq!(parse_app_version("1.2.3-beta.1"), Some(vec![1, 2, 3]));
+    assert_eq!(parse_app_version(""), None);
+    assert_eq!(parse_app_version("1..2"), None);
+    assert_eq!(parse_app_version("v1.2.3"), None);
+}

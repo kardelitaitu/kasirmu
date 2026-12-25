@@ -125,6 +125,16 @@ pub enum SyncError {
     #[error("cloud sync requires a paid plan (HTTP 403 plan_required)")]
     PlanRequired,
 
+    /// The server's G3.5 min-version floor refused this build
+    /// (HTTP 426 + `upgrade_required`). Sync is paused until the app
+    /// is updated; local selling is unaffected and queued items stay
+    /// pending. Terminal per tick: no refresh, no retry loop.
+    #[error("sync paused: app upgrade required (HTTP 426, server requires >= {})", min_app_version.as_deref().unwrap_or("a newer version"))]
+    UpgradeRequired {
+        /// Server-stated minimum app version, when it sent one.
+        min_app_version: Option<String>,
+    },
+
     /// Database error from the underlying kasirmu-core store.
     #[error("database error: {0}")]
     Database(#[from] kasirmu_core::error::CoreError),

@@ -387,9 +387,9 @@ impl SyncTransport {
         let mut headers = reqwest::header::HeaderMap::new();
         // G3.5: stamp the client app version and the sync envelope
         // version on every sync request, so the server can see which
-        // builds are still talking to it. Enforcement (a 426 floor that
-        // blocks sync, never selling) is deferred; this slice only
-        // makes the versions visible. Both values are compile-time
+        // builds are still talking to it. Enforcement is the server's
+        // G3.5 426 floor (blocks sync, never selling); a 426 answer
+        // classifies as SyncError::UpgradeRequired below. Both values are compile-time
         // constants, so the header construction cannot fail.
         headers.insert(
             "x-kasirmu-app-version",
@@ -624,6 +624,10 @@ impl SyncTransport {
             if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
                 return Err(SyncError::PlanRequired);
             }
+            // G3.5: 426 upgrade_required is terminal sync-paused.
+            if status == reqwest::StatusCode::UPGRADE_REQUIRED {
+                return Err(classify_upgrade_required(&body));
+            }
 
             // ADR #11: Detect server migration redirect.
             if let Some(new_url) = parse_server_migrated(&body) {
@@ -707,6 +711,10 @@ impl SyncTransport {
             // ADR sync-plan-gating: a 403 plan_required is terminal.
             if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
                 return Err(SyncError::PlanRequired);
+            }
+            // G3.5: 426 upgrade_required is terminal sync-paused.
+            if status == reqwest::StatusCode::UPGRADE_REQUIRED {
+                return Err(classify_upgrade_required(&body));
             }
 
             // ADR #11: Detect server migration redirect.
@@ -801,6 +809,10 @@ impl SyncTransport {
             if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
                 return Err(SyncError::PlanRequired);
             }
+            // G3.5: 426 upgrade_required is terminal sync-paused.
+            if status == reqwest::StatusCode::UPGRADE_REQUIRED {
+                return Err(classify_upgrade_required(&body));
+            }
 
             // ADR #11: Detect server migration redirect.
             if let Some(new_url) = parse_server_migrated(&body) {
@@ -819,6 +831,19 @@ impl SyncTransport {
 
         Ok(snapshot)
     }
+}
+
+/// Classify a 426 body: extract the server-stated minimum version
+/// when present; a bare 426 still means upgrade-required.
+fn classify_upgrade_required(body: &str) -> SyncError {
+    let min_app_version = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("min_app_version")
+                .and_then(|m| m.as_str())
+                .map(str::to_owned)
+        });
+    SyncError::UpgradeRequired { min_app_version }
 }
 
 /// Classify a 401 response body (ADR sync-auth-hardening P4): explicit

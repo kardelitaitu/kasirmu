@@ -1281,3 +1281,32 @@ async fn push_stamping_saturates_at_u64_max_without_wrapping() {
     );
     assert_eq!(transport.last_stamped_counter(), Some(42));
 }
+
+#[tokio::test]
+async fn push_items_maps_426_upgrade_required() {
+    use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    async fn reject_push() -> impl IntoResponse {
+        (
+            StatusCode::UPGRADE_REQUIRED,
+            Json(serde_json::json!({"error": "upgrade_required", "min_app_version": "0.1.0"})),
+        )
+    }
+
+    let app = Router::new().route("/api/sync/push", post(reject_push));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+    let transport = SyncTransport::new(&format!("http://localhost:{port}"), Some("tok"));
+    let item = OfflineQueueItem::new("complete_sale", r#"{"id":6}"#);
+    let err = transport.push_items(&[item]).await.unwrap_err();
+
+    assert!(
+        matches!(&err, SyncError::UpgradeRequired { min_app_version: Some(v) } if v == "0.1.0"),
+        "a 426 must surface as UpgradeRequired with the floor, got: {err:?}"
+    );
+    assert!(err.to_string().contains("sync paused"), "clear paused state: {err}");
+}

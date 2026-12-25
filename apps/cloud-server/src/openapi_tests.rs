@@ -343,6 +343,7 @@ fn test_full_router() -> axum::Router {
         port: 3099,
         admin_key: None,
         enforce_plans: false,
+        sync_min_app_version: None,
         production: false,
         log_format: crate::config::LogFormat::Plain,
         redirect_only: false,

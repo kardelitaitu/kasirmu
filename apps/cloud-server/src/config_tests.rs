@@ -484,3 +484,19 @@ fn plan_gating_warning_is_conditional_on_production_and_the_flag() {
     );
     assert!(!should_warn_plan_gating_disabled(false, true));
 }
+
+#[test]
+fn sync_min_app_version_unset_or_blank_is_permissive() {
+    assert_eq!(parse_sync_min_app_version(None).unwrap(), None);
+    assert_eq!(parse_sync_min_app_version(Some("  ".into())).unwrap(), None);
+    assert_eq!(
+        parse_sync_min_app_version(Some(" 0.1.0 ".into())).unwrap(),
+        Some("0.1.0".to_string())
+    );
+}
+
+#[test]
+fn sync_min_app_version_garbage_refuses_startup() {
+    assert!(parse_sync_min_app_version(Some("banana".into())).is_err());
+    assert!(parse_sync_min_app_version(Some("v0.1".into())).is_err());
+}
