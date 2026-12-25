@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { t, type Labels } from '../i18n/labels';
-import { pricingFor } from '../content/pricing';
+import type { PricingTier } from '../content/pricing';
 import { clearSession, getSessionEmail, isPaddleConfigured, isPlaceholderPriceId, openPaddleCheckout } from './paddle';
 import { openMidtransCheckout } from './midtrans';
 import { type Region, getRegion, getExplicitRegion, setRegion } from '../lib/region';
@@ -250,13 +250,71 @@ export const ACCOUNT_LABELS = [
   ...PASSWORD_STRENGTH_LABELS,
 ] as const;
 
+/**
+ * The slice of the pricing catalogue this island actually reads. The full
+ * catalogue (both locales: descriptions, feature lists, CTAs, product ids)
+ * used to ride the island chunk via `pricingFor` — several KB gzip for
+ * fields the account page never renders. `account.astro` now slim-extracts
+ * both catalogues at build time and passes them as a prop, the same
+ * travel-with-the-document pattern as `labels`; the provider/locale money
+ * merge below is unchanged.
+ */
+export interface AccountTierPrice {
+  price: string;
+  period: string;
+  priceId?: string;
+}
+export interface AccountTier {
+  tierKey: string;
+  name: string;
+  prices: { monthly: AccountTierPrice; yearly: AccountTierPrice };
+  bundle?: {
+    id: string;
+    label: string;
+    note: string;
+    prices: { monthly: AccountTierPrice; yearly: AccountTierPrice };
+  };
+}
+export interface AccountPricing {
+  en: AccountTier[];
+  id: AccountTier[];
+}
+
+function slimPrice(price: PricingTier['prices']['yearly']): AccountTierPrice {
+  return { price: price.price, period: price.period, priceId: price.priceId };
+}
+
+/** Build-time extraction used by account.astro (and tests). */
+export function slimAccountPricing(en: PricingTier[], id: PricingTier[]): AccountPricing {
+  const slim = (tiers: PricingTier[]): AccountTier[] =>
+    tiers.map((tier) => ({
+      tierKey: tier.tierKey,
+      name: tier.name,
+      prices: { monthly: slimPrice(tier.prices.monthly), yearly: slimPrice(tier.prices.yearly) },
+      bundle: tier.bundle
+        ? {
+            id: tier.bundle.id,
+            label: tier.bundle.label,
+            note: tier.bundle.note,
+            prices: {
+              monthly: slimPrice(tier.bundle.prices.monthly),
+              yearly: slimPrice(tier.bundle.prices.yearly),
+            },
+          }
+        : undefined,
+    }));
+  return { en: slim(en), id: slim(id) };
+}
+
 interface Props {
   locale: string;
   /** Strings this island reads; see `ACCOUNT_LABELS`. */
   labels: Labels;
+  /** Slim pricing catalogues for both locales; see `AccountPricing`. */
+  pricing: AccountPricing;
 }
 
-export default function AccountView({ locale, labels }: Props) {
+export default function AccountView({ locale, labels, pricing }: Props) {
   // Read API at component level so window.__OZ_CONFIG__ is available after hydration
   const API = licenseApiUrl();
   // ... and re-render if that read happened before the config script finished,
@@ -685,8 +743,8 @@ export default function AccountView({ locale, labels }: Props) {
   // name and period suffix stay in the locale. Keying the whole catalogue
   // on locale showed Rp on /id/account for a stored-global buyer Paddle
   // would charge in USD once real pri_ ids land.
-  const providerTiers = pricingFor(useMidtrans ? 'id' : 'en') ?? [];
-  const subscribable = (pricingFor(locale) ?? [])
+  const providerTiers = pricing[useMidtrans ? 'id' : 'en'];
+  const subscribable = pricing[locale === 'id' ? 'id' : 'en']
     .filter((tier) => tier.tierKey === 'plus' || tier.tierKey === 'pro' || tier.tierKey === 'premium')
     .map((tier) => {
       const yearly = tier.prices.yearly;
@@ -712,7 +770,7 @@ export default function AccountView({ locale, labels }: Props) {
   // WIP: bundle checkout needs a real Paddle bundle price id (currently
   // pri_placeholder_plus_bundle_*) — the card stays hidden until then.
   // Bundle money follows the provider too; label/note stay locale copy.
-  const localeBundle = (pricingFor(locale) ?? []).find((tier) => tier.tierKey === 'plus')?.bundle;
+  const localeBundle = pricing[locale === 'id' ? 'id' : 'en'].find((tier) => tier.tierKey === 'plus')?.bundle;
   const providerBundle = providerTiers.find((tier) => tier.tierKey === 'plus')?.bundle;
   const plusBundle =
     localeBundle && providerBundle

@@ -3,6 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { labelMap } from '../../i18n';
+import { slimAccountPricing } from '../AccountView';
+import { pricingFor } from '../../content/pricing';
+
+const ACCOUNT_PRICING = slimAccountPricing(pricingFor('en'), pricingFor('id'));
 
 // React 19 requires the act environment flag for async act() to work.
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -60,7 +64,7 @@ async function renderAccount(locale: string) {
   // /me fetch's microtask updates escape and trips React's "not wrapped in
   // act" warning.
   act(() => {
-    root.render(<AccountView locale={locale} labels={labelMap(locale, ACCOUNT_LABELS)} />);
+    root.render(<AccountView locale={locale} labels={labelMap(locale, ACCOUNT_LABELS)} pricing={ACCOUNT_PRICING} />);
   });
   await act(async () => {
     await new Promise((r) => setTimeout(r, 50));

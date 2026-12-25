@@ -3,6 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { labelMap } from '../../i18n';
+import { slimAccountPricing } from '../AccountView';
+import { pricingFor } from '../../content/pricing';
+
+const ACCOUNT_PRICING = slimAccountPricing(pricingFor('en'), pricingFor('id'));
 import { RUNTIME_CONFIG_EVENT } from '../../lib/runtime-config';
 
 // React 19 requires the act environment flag for async act() to work.
@@ -67,7 +71,7 @@ async function renderAccount(locale: string) {
   const root = createRoot(container);
   const { default: AccountView, ACCOUNT_LABELS } = await import('../AccountView');
   act(() => {
-    root.render(<AccountView locale={locale} labels={labelMap(locale, ACCOUNT_LABELS)} />);
+    root.render(<AccountView locale={locale} labels={labelMap(locale, ACCOUNT_LABELS)} pricing={ACCOUNT_PRICING} />);
   });
   await act(async () => {
     await new Promise((r) => setTimeout(r, 50));
@@ -252,7 +256,7 @@ describe('AccountView — the URL the island fetches against', () => {
       window.__OZ_CONFIG__ = { licenseApiUrl: 'https://runtime.example' };
     });
     act(() => {
-      root.render(<AccountView locale="en" labels={labels} />);
+      root.render(<AccountView locale="en" labels={labels} pricing={ACCOUNT_PRICING} />);
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
@@ -296,7 +300,7 @@ describe('AccountView — the URL the island fetches against', () => {
     const { default: AccountView, ACCOUNT_LABELS } = await import('../AccountView');
     const labels = labelMap('en', ACCOUNT_LABELS);
     act(() => {
-      root.render(<AccountView locale="en" labels={labels} />);
+      root.render(<AccountView locale="en" labels={labels} pricing={ACCOUNT_PRICING} />);
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
@@ -2086,7 +2090,7 @@ describe('AccountView — post-checkout poll timeout', () => {
       const root = createRoot(container);
       const { default: AccountView, ACCOUNT_LABELS } = await import('../AccountView');
       act(() => {
-        root.render(<AccountView locale="id" labels={labelMap('id', ACCOUNT_LABELS)} />);
+        root.render(<AccountView locale="id" labels={labelMap('id', ACCOUNT_LABELS)} pricing={ACCOUNT_PRICING} />);
       });
       // Let the initial /me + /devices fetches settle under fake timers.
       await act(async () => {
@@ -2164,7 +2168,7 @@ describe('AccountView — post-checkout poll timeout', () => {
       const root = createRoot(container);
       const { default: AccountView, ACCOUNT_LABELS } = await import('../AccountView');
       act(() => {
-        root.render(<AccountView locale="id" labels={labelMap('id', ACCOUNT_LABELS)} />);
+        root.render(<AccountView locale="id" labels={labelMap('id', ACCOUNT_LABELS)} pricing={ACCOUNT_PRICING} />);
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(50);
