@@ -387,15 +387,7 @@ impl LuaRuntime {
         let result: mlua::Value = hook
             .call((table, total_minor as f64, currency))
             .map_err(|e| LuaError::Script(e.to_string()))?;
-        let mut errors = Vec::new();
-        if let mlua::Value::Table(tbl) = &result {
-            for pair in tbl.clone().pairs() {
-                let (_, val): (mlua::Value, String) =
-                    pair.map_err(|e| LuaError::Script(e.to_string()))?;
-                errors.push(val);
-            }
-        }
-        Ok(errors)
+        parse_validation_errors(result)
     }
 
     /// Call the `validate_order` hook defined in a specific environment.
@@ -416,19 +408,46 @@ impl LuaRuntime {
         let result: mlua::Value = hook
             .call((table, total_minor as f64, currency))
             .map_err(|e| LuaError::Script(e.to_string()))?;
-        let mut errors = Vec::new();
-        if let mlua::Value::Table(tbl) = &result {
-            for pair in tbl.clone().pairs() {
-                let (_, val): (mlua::Value, String) =
-                    pair.map_err(|e| LuaError::Script(e.to_string()))?;
-                errors.push(val);
-            }
-        }
-        Ok(errors)
+        parse_validation_errors(result)
     }
 }
 
 // ── Parsers ──────────────────────────────────────────────────────────────
+
+/// Parse a `validate_order` hook return into its error list.
+///
+/// The documented contract is `string[]` — unlike `apply_discount` and
+/// `calc_line_tax`, nil is not a documented "nothing" return; an empty
+/// table is how a hook says the order is valid. A non-table return is
+/// therefore a plugin bug, and it must fail CLOSED: treating it as an
+/// empty list (the old shape) read garbage — a stray string, a boolean,
+/// a forgotten return — as "order is valid" and let checkout proceed,
+/// which is a validation bypass for exactly the hooks (age gates, house
+/// rules) merchants rely on to refuse a sale.
+///
+/// `Err(LuaError::Script)` is the shape callers already honour: the
+/// plugin manager propagates it with `?` and the bridge refuses the
+/// sale, as for a hook that raises. A synthetic validation entry would
+/// present a plugin bug to the cashier as a merchant rule instead.
+/// Non-string entries inside a table already error the same way via the
+/// typed `pairs()` read below.
+fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
+    match val {
+        mlua::Value::Table(tbl) => {
+            let mut errors = Vec::new();
+            for pair in tbl.pairs() {
+                let (_, val): (mlua::Value, String) =
+                    pair.map_err(|e| LuaError::Script(e.to_string()))?;
+                errors.push(val);
+            }
+            Ok(errors)
+        }
+        other => Err(LuaError::Script(format!(
+            "validate_order must return a table of error strings, got {}",
+            other.type_name()
+        ))),
+    }
+}
 
 fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
     match val {
