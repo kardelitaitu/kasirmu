@@ -55,7 +55,8 @@ use appliers::{
     refund_effect_already_applied, refuse_empty_complete_sale_identity,
     refuse_empty_payment_identity, refuse_empty_refund_identity, refuse_empty_sale_id,
     refuse_empty_settings_key, refuse_empty_stock_movement_identity,
-    refuse_stock_movement_delta_overflow, remote_effect_key, remote_sync_admits,
+    refuse_stock_movement_delta_overflow, refuse_unparseable_created_at,
+    refuse_unparseable_refund_created_at, remote_effect_key, remote_sync_admits,
     sale_completed_here_in_tx,
 };
 
@@ -602,6 +603,7 @@ impl SyncQueue {
                                 message: format!("invalid pull payload: {e}"),
                             })?;
                         refuse_empty_stock_movement_identity(&m)?;
+                        refuse_unparseable_created_at(&m.created_at)?;
                         refuse_stock_movement_delta_overflow(tx, &m)?;
                         Store::new(tx).insert_stock_movement_in_tx(
                             tx,
@@ -676,6 +678,7 @@ impl SyncQueue {
                         message: format!("invalid pull payload: {e}"),
                     })?;
                 refuse_empty_refund_identity(&payload)?;
+                refuse_unparseable_refund_created_at(&payload)?;
                 if refund_already_applied(tx, &payload.id)? {
                     return Ok(());
                 }
@@ -730,6 +733,7 @@ impl SyncQueue {
                         message: format!("invalid pull payload: {e}"),
                     })?;
                 refuse_empty_payment_identity(&payload)?;
+                refuse_unparseable_created_at(&payload.created_at)?;
                 if payment_already_applied(tx, &payload)? {
                     return Ok(());
                 }
@@ -959,6 +963,7 @@ impl SyncQueue {
                                 message: format!("invalid pull payload: {e}"),
                             })?;
                         refuse_empty_stock_movement_identity(&m)?;
+                        refuse_unparseable_created_at(&m.created_at)?;
                         refuse_stock_movement_delta_overflow(store.conn(), &m)?;
                         store.insert_stock_movement(
                             &m.id,
@@ -1039,6 +1044,7 @@ impl SyncQueue {
                         message: format!("invalid pull payload: {e}"),
                     })?;
                 refuse_empty_refund_identity(&payload)?;
+                refuse_unparseable_refund_created_at(&payload)?;
                 let already: i64 = store.conn().query_row(
                     "SELECT EXISTS(SELECT 1 FROM refunds WHERE id = ?1)",
                     rusqlite::params![payload.id],
@@ -1088,6 +1094,7 @@ impl SyncQueue {
                         message: format!("invalid pull payload: {e}"),
                     })?;
                 refuse_empty_payment_identity(&payload)?;
+                refuse_unparseable_created_at(&payload.created_at)?;
                 if payment_already_applied(store.conn(), &payload)? {
                     return Ok(());
                 }

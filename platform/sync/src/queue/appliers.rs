@@ -425,6 +425,46 @@ pub(super) fn refuse_empty_payment_identity(payload: &PaymentPayload) -> Result<
     Ok(())
 }
 
+/// Refuse a `created_at` no legitimate producer emits.
+///
+/// Producer evidence (2026-12-25): originators mint RFC3339 —
+/// `Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)` in core,
+/// SQLite `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` column defaults, JS
+/// `Date.toISOString()` — and the payload carries that string verbatim
+/// into ledger/payment/refund rows ordered by `(created_at, id)`.
+/// Garbage inserted verbatim is an unorderable row receipted as applied.
+/// Conservative by design, because refusing a real producer format
+/// would quarantine real sync: RFC3339 with any offset/fractional
+/// precision parses, and the legacy SQLite space-separated naive form
+/// (`YYYY-MM-DD HH:MM:SS[.fff]`) is accepted; anything else is drift
+/// and refuses permanently, naming the field.
+pub(super) fn refuse_unparseable_created_at(created_at: &str) -> Result<(), CoreError> {
+    let trimmed = created_at.trim();
+    let rfc3339 = chrono::DateTime::parse_from_rfc3339(trimmed).is_ok();
+    let sqlite_naive = ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"]
+        .iter()
+        .any(|fmt| chrono::NaiveDateTime::parse_from_str(trimmed, fmt).is_ok());
+    if rfc3339 || sqlite_naive {
+        return Ok(());
+    }
+    Err(CoreError::Validation {
+        field: "created_at",
+        message: format!("created_at is not a producer timestamp: {created_at:?}"),
+    })
+}
+
+/// Timestamp gate for `refund_sale`: header and every line, checked
+/// before any stock credit moves.
+pub(super) fn refuse_unparseable_refund_created_at(
+    payload: &RefundPayload,
+) -> Result<(), CoreError> {
+    refuse_unparseable_created_at(&payload.created_at)?;
+    for line in &payload.lines {
+        refuse_unparseable_created_at(&line.created_at)?;
+    }
+    Ok(())
+}
+
 /// Identity gate for `settings.update`/`settings.change`: an empty key
 /// writes a settings row naming nothing and reports a change for it.
 pub(super) fn refuse_empty_settings_key(payload: &SettingsUpdatePayload) -> Result<(), CoreError> {

@@ -560,3 +560,93 @@ fn mistyped_pull_fields_refuse_instead_of_coercing() {
         }
     }
 }
+
+/// `created_at` is minted by the originator (RFC3339 millis-Z from
+/// `Utc::now().to_rfc3339_opts(Millis, true)`, SQLite
+/// `strftime('%Y-%m-%dT%H:%M:%fZ')` defaults, JS `toISOString()`), carried
+/// verbatim in the payload, and inserted verbatim here. Garbage no
+/// legitimate producer emits must refuse permanently instead of landing
+/// as an unorderable ledger/payment/refund row; every producer format
+/// must keep applying. Conservative on purpose: RFC3339 with any offset
+/// or fractional precision, plus the legacy SQLite space-separated
+/// naive form, are accepted.
+#[test]
+fn garbage_created_at_refuses_and_producer_formats_apply() {
+    let movement = |created_at: &str| {
+        format!(
+            r#"{{"id":"mov-1","item_id":"item-1","delta":5,"store_id":"store-1","created_at":"{created_at}"}}"#
+        )
+    };
+    let refund = |created_at: &str| {
+        format!(
+            r#"{{"id":"refund-1","sale_id":"sale-absent","total_minor":350,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"{created_at}","lines":[]}}"#
+        )
+    };
+    let payment = |created_at: &str| {
+        format!(
+            r#"{{"id":"pay-1","sale_id":"sale-absent","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"{created_at}"}}"#
+        )
+    };
+    for garbage in [
+        "",
+        "not-a-timestamp",
+        "2026-13-45T99:99:99Z",
+        "2026-01-01",
+        "01/02/2026 10:00",
+        "1700000000",
+    ] {
+        for (action, payload) in [
+            ("stock.movement", movement(garbage)),
+            ("refund_sale", refund(garbage)),
+            ("payment.recorded", payment(garbage)),
+        ] {
+            for legacy in [false, true] {
+                let conn = kasirmu_core::migrations::fresh_db();
+                let store = Store::new(&conn);
+                let queue = SyncQueue::new();
+                let it = item(action, &payload, "ts-garbage");
+                let result = if legacy {
+                    #[allow(deprecated)]
+                    queue.apply_remote(&store, &it).map(|_| ())
+                } else {
+                    queue.apply_remote_atomic_full(&store, &it).map(|_| ())
+                };
+                match result {
+                    Err(CoreError::Validation { field, .. }) => {
+                        assert_eq!(field, "created_at", "{action} garbage {garbage:?}")
+                    }
+                    other => panic!(
+                        "{action} garbage created_at {garbage:?} (legacy={legacy}): \
+                         expected Validation, got {other:?}"
+                    ),
+                }
+                assert_eq!(
+                    count(&conn, "sync_applied_items"),
+                    0,
+                    "no receipt for a refusal"
+                );
+            }
+        }
+    }
+    // Producer formats: RFC3339 Z with/without millis, numeric offset,
+    // microsecond precision, legacy SQLite naive space form.
+    for legit in [
+        "2026-01-02T00:00:00Z",
+        "2026-01-02T00:00:00.000Z",
+        "2026-01-02T07:00:00+07:00",
+        "2026-01-02T00:00:00.123456Z",
+        "2026-01-02 00:00:00",
+        "2026-01-02 00:00:00.123",
+    ] {
+        let conn = kasirmu_core::migrations::fresh_db();
+        let store = Store::new(&conn);
+        let queue = SyncQueue::new();
+        queue
+            .apply_remote_atomic_full(
+                &store,
+                &item("stock.movement", &movement(legit), "ts-legit"),
+            )
+            .unwrap_or_else(|e| panic!("producer format {legit:?} must apply: {e:?}"));
+        assert_eq!(count(&conn, "stock_movements"), 1, "{legit}");
+    }
+}
