@@ -666,3 +666,50 @@ async fn receipt_unsettled_intent_is_invalid_response() {
         "got {err:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refund_exceeding_original_is_refused_locally() {
+    // The original intent is already fetched to check refund currency;
+    // a stated refund above the captured amount must refuse locally
+    // (InvalidAmount, terminal) instead of relying on the gateway.
+    let mock_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_small"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_small",
+            "amount": 1500,
+            "amount_received": 1500,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "re_too_big",
+            "amount": 2000,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = stripe_processor(&mock_server.uri(), false);
+    let err = proc
+        .refund(
+            "pi_small",
+            Some(Money {
+                minor_units: 2000,
+                currency: usd(),
+            }),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    let received = mock_server.received_requests().await.unwrap();
+    assert!(
+        received.iter().all(|r| r.url.path() != "/refunds"),
+        "refund must be refused before submitting"
+    );
+}

@@ -739,3 +739,53 @@ async fn receipt_unsettled_payment_is_invalid_response() {
         "got {err:?}"
     );
 }
+
+#[tokio::test]
+async fn refund_exceeding_original_is_refused_locally() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payments/sq_small"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "payment": {
+                "id": "sq_small",
+                "status": "COMPLETED",
+                "amount_money": {"amount": 1500, "currency": "USD"},
+                "created_at": "2026-06-30T12:00:00Z"
+            }
+        })))
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "refund": {
+                "id": "sq_refund_too_big",
+                "status": "COMPLETED",
+                "amount_money": {"amount": 2000, "currency": "USD"}
+            }
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        MOCK_API_KEY,
+        MOCK_LOCATION_ID,
+        &mock_server.uri(),
+    );
+    let err = proc
+        .refund(
+            "sq_small",
+            Some(Money {
+                minor_units: 2000,
+                currency: usd(),
+            }),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    let received = mock_server.received_requests().await.unwrap();
+    assert!(
+        received.iter().all(|r| r.url.path() != "/refunds"),
+        "refund must be refused before submitting"
+    );
+}

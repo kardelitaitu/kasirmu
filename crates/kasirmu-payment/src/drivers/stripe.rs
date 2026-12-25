@@ -533,6 +533,21 @@ impl PaymentProcessor for StripePaymentProcessor {
                     a.currency, original_currency
                 )));
             }
+            // Refundable ceiling is what was captured: amount_received
+            // once non-zero (partial capture), else the authorized
+            // amount. Above it, refuse locally rather than submit a
+            // refund the gateway can only reject — or worse, honour
+            // against a different balance.
+            let refundable = intent
+                .amount_received
+                .filter(|v| *v > 0)
+                .unwrap_or(intent.amount);
+            if a.minor_units > refundable {
+                return Err(PaymentError::InvalidAmount(format!(
+                    "refund amount {} exceeds the original captured amount {refundable}",
+                    a.minor_units
+                )));
+            }
         }
         let mut form: Vec<(&str, String)> = vec![("payment_intent", transaction_id.to_string())];
         if let Some(ref a) = amount {

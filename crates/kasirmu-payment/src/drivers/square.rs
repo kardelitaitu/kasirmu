@@ -530,6 +530,12 @@ impl PaymentProcessor for SquarePaymentProcessor {
                         a.currency, original.currency
                     )));
                 }
+                if a.minor_units > original.minor_units {
+                    return Err(PaymentError::InvalidAmount(format!(
+                        "refund amount {} exceeds the original charge amount {}",
+                        a.minor_units, original.minor_units
+                    )));
+                }
                 a
             }
             None => original,
