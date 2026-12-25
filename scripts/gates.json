@@ -1746,6 +1746,24 @@
       "_note": "Added 2026-09-23 by the documentation audit. The freshness gate docs/records/README.md and docs/README.md both described as 'unbuilt by decision' is now built, and the decision log reverses with it: --check was RED at wiring time (148 generated vs 158 committed lines, ADR #60 missing) and a run of it surfaced the generator defect behind seven dead snapshots/ rows -- a gate deferred to avoid crying wolf had let the wolf in. Wired blocking in check.sh AND dev-ci.yml#ci-docs-drift because the drift was repaired in the same change, so the step has a green baseline from day one (the inverse of ci-docs-drift's advisory->required arc, for the same stated reason: a known-red baseline gets disabled)."
     },
     {
+      "id": "docs-index",
+      "label": "Docs index freshness",
+      "status": "required",
+      "runners": {
+        "check.sh": [
+          "docs index freshness"
+        ]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "ci-docs-drift",
+        "steps": [
+          "Docs index freshness"
+        ]
+      },
+      "_note": "Added 2026-12-25. docs/index.json became a generated artifact with a freshness gate in ci-docs-drift and in .githooks/pre-commit, and nothing declared it: check-gate-runners.py reported the step as 'recorded nowhere', which is the blind spot it exists to find -- a checker CI runs that no row names and check.sh never runs is invisible to every gate-iterating checker. The pre-commit hook is the local gate that matters here (it grades the COMMIT, so a sibling lane's dirty doc cannot stale it the way it stales a working-tree --check); this row adds the check.sh step and the CI step so the roster can see both."
+    },
+    {
       "id": "adr-status",
       "label": "ADR status-table drift",
       "status": "required",

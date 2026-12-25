@@ -1718,6 +1718,15 @@ step "api drift table self-test" "$PYTHON scripts/checks/check-api-drift-table.p
 # deferred to avoid crying wolf had let the wolf in.
 # Gate: scripts/gates.json -> "records-index".
 step "records index freshness" "node scripts/dev/generate-records-index.mjs --check" node scripts/dev/generate-records-index.mjs --check
+# Same shape, same reason, for the generated docs index: docs/index.json is
+# written by scripts/dev/generate-docs-index.mjs, gated in ci-docs-drift and in
+# .githooks/pre-commit, and had no row in scripts/gates.json -- so no gate-roster
+# checker could see it. The pre-commit step grades the COMMIT (staged docs tree,
+# not the working one) because this shared checkout almost always carries another
+# lane's uncommitted doc; this step grades the working tree, so run it on a clean
+# one or expect a sibling lane's edit to be the red.
+# Gate: scripts/gates.json -> "docs-index".
+step "docs index freshness" "node scripts/dev/generate-docs-index.mjs --check" node scripts/dev/generate-docs-index.mjs --check
 # The generator above RUNS, so it cannot say anything about whether its cell
 # sanitizer still bites: --check is happy with whatever the generator writes. That
 # guard is scripts/tests/test-records-index-escaping.sh, and it ran in no runner at all --
