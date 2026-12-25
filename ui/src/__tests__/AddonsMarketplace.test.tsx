@@ -124,7 +124,7 @@ describe('AddonsMarketplace', () => {
   // ── Tier filtering tests ──────────────────────────────────
 
   it('shows different addons for different tiers', () => {
-    // Pro tier should see extra_storage and priority_support, NOT advanced_analytics
+    // Pro tier should see extra_storage, NOT advanced_analytics or the withdrawn priority_support
     vi.mocked(useSubscription).mockReturnValue({
       caps: makeSubscriptionCaps({
         tier: 'pro',
@@ -136,7 +136,7 @@ describe('AddonsMarketplace', () => {
     renderWithProvidersSync(<AddonsMarketplace />, settingsFtl);
 
     expect(screen.getByText('Extra Cloud Storage')).toBeInTheDocument();
-    expect(screen.getByText('Priority Support')).toBeInTheDocument();
+    expect(screen.queryByText('Priority Support')).not.toBeInTheDocument();
     // advanced_analytics targets Plus only
     expect(screen.queryByText('Advanced Analytics')).not.toBeInTheDocument();
   });
@@ -166,7 +166,7 @@ describe('AddonsMarketplace', () => {
   // ── Empty state ───────────────────────────────────────────
 
   it('shows empty state when no addons match the tier', () => {
-    // Free tier only sees priority_support (all-tier)
+    // Priority support was the only all-tier add-on and is withdrawn from sale.
     vi.mocked(useSubscription).mockReturnValue({
       caps: makeSubscriptionCaps({
         tier: 'free',
@@ -177,8 +177,24 @@ describe('AddonsMarketplace', () => {
     });
     renderWithProvidersSync(<AddonsMarketplace />, settingsFtl);
 
-    // Free tier still sees priority_support (all-tier addon)
+    expect(screen.queryByText('Priority Support')).not.toBeInTheDocument();
+    expect(screen.getByText(/no add-ons available/i)).toBeInTheDocument();
+  });
+
+  it('still shows withdrawn priority support as active when already owned', () => {
+    vi.mocked(useSubscription).mockReturnValue({
+      caps: makeSubscriptionCaps({
+        tier: 'free',
+        addons: ['priority_support'],
+      }),
+      loading: false,
+      refresh: vi.fn(),
+    });
+    renderWithProvidersSync(<AddonsMarketplace />, settingsFtl);
+
     expect(screen.getByText('Priority Support')).toBeInTheDocument();
+    expect(screen.getByText('Active')).toBeInTheDocument();
+    expect(screen.queryByText('Add')).not.toBeInTheDocument();
   });
 
   // ── The purchase door ─────────────────────────────────────

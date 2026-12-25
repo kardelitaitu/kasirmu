@@ -22,8 +22,9 @@ import {
 } from '@/api/addons';
 
 describe('addons.ts catalog', () => {
-  it('has 4 addons in catalog', () => {
-    expect(ADDON_CATALOG).toHaveLength(4);
+  it('has 3 addons for sale in catalog', () => {
+    expect(ADDON_CATALOG).toHaveLength(3);
+    expect(ADDON_CATALOG.some((a) => a.id === 'priority_support')).toBe(false);
   });
 
   it('each addon has required fields', () => {
@@ -52,6 +53,10 @@ describe('getAddonById', () => {
     expect(addon?.priceUsd).toBe(2.99);
   });
 
+  it('still resolves a withdrawn add-on for historical entitlement handling', () => {
+    expect(getAddonById('priority_support')?.id).toBe('priority_support');
+  });
+
   it('returns undefined for unknown id', () => {
     expect(getAddonById('nonexistent')).toBeUndefined();
   });
@@ -64,8 +69,14 @@ describe('getAddonsForTier', () => {
     expect(addons.some((a) => a.id === 'advanced_analytics')).toBe(true);
   });
 
-  it('returns addons with empty targetTiers (all tiers)', () => {
-    const addons = getAddonsForTier('free');
+  it('does not offer the withdrawn priority support add-on for sale', () => {
+    for (const tier of ['free', 'plus', 'pro', 'premium']) {
+      expect(getAddonsForTier(tier).some((a) => a.id === 'priority_support')).toBe(false);
+    }
+  });
+
+  it('still shows priority support to a tenant who already owns it', () => {
+    const addons = getAddonsForTier('free', ['priority_support']);
     expect(addons.some((a) => a.id === 'priority_support')).toBe(true);
   });
 
@@ -85,6 +96,10 @@ describe('tenantHasAddon', () => {
 
   it('returns false when addon is absent', () => {
     expect(tenantHasAddon(['advanced_analytics'], 'priority_support')).toBe(false);
+  });
+
+  it('preserves a historical priority support entitlement', () => {
+    expect(tenantHasAddon(['priority_support'], 'priority_support')).toBe(true);
   });
 
   it('is case-insensitive', () => {
