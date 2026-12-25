@@ -385,9 +385,26 @@ impl SyncTransport {
     /// daemon) use this and degrade the cycle gracefully.
     pub fn try_new(server_url: &str, api_key: Option<&str>) -> Result<Self, SyncError> {
         let mut headers = reqwest::header::HeaderMap::new();
-        if let Some(key) = api_key
-            && let Ok(val) = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
-        {
+        if let Some(key) = api_key {
+            // A configured key that cannot be sent is a configuration
+            // error, never a reason to build an unauthenticated client:
+            // the old `if let Ok(val)` silently dropped a key carrying
+            // a control character and every request then rode without
+            // auth into a 401 loop that reads as a server problem.
+            // No producer mints a key with whitespace in it, and an
+            // empty configured key (`Bearer `) is not a credential;
+            // `None` remains the deliberate unauthenticated shape.
+            // The key itself is never echoed into the error.
+            if key.is_empty() || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(SyncError::Config(
+                    "configured sync api_key is empty or contains whitespace/control characters"
+                        .into(),
+                ));
+            }
+            let val =
+                reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
+                    SyncError::Config("configured sync api_key is not a valid bearer token".into())
+                })?;
             headers.insert(reqwest::header::AUTHORIZATION, val);
         }
         let client = reqwest::Client::builder()

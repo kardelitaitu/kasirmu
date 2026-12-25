@@ -1013,3 +1013,30 @@ fn classify_auth_401_matrix() {
         crate::SyncError::AuthExpired
     ));
 }
+
+/// RUST-05 fail-closed: a CONFIGURED api key that cannot become a
+/// bearer header must refuse construction, never silently build an
+/// unauthenticated client. The old `if let Ok(val)` dropped a key
+/// carrying a control character (pasted with a newline, corrupted
+/// store) and every push then rode without auth into a 401 loop
+/// that reads as a server problem. An empty configured key is the
+/// same shape: `Bearer ` is not a credential. `None` stays the
+/// deliberate unauthenticated local-server configuration.
+#[test]
+fn try_new_refuses_a_configured_api_key_it_cannot_send() {
+    for key in ["", "   ", "sk-test\n", "sk\ttest"] {
+        let err = SyncTransport::try_new("http://localhost:3099", Some(key))
+            .err()
+            .unwrap_or_else(|| panic!("configured key {key:?} must refuse, not drop auth"));
+        assert!(
+            matches!(err, crate::SyncError::Config(_)),
+            "key {key:?}: expected Config refusal, got {err:?}"
+        );
+        assert!(
+            !format!("{err}").contains("sk"),
+            "the refusal must never echo the credential"
+        );
+    }
+    assert!(SyncTransport::try_new("http://localhost:3099", None).is_ok());
+    assert!(SyncTransport::try_new("http://localhost:3099", Some("sk-test")).is_ok());
+}
