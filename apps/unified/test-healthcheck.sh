@@ -131,7 +131,16 @@ expect "broken smtp + ok paddle run 1" 0 "$(run_health "$PADDLE_OK_WITH_BROKEN_S
 expect "ok smtp + missing paddle run 1" 0 "$(run_health "$PADDLE_MISSING")"
 [ -f "$PSTATE" ] && [ ! -f "$STATE" ] && echo "PASS: only the paddle counter incremented" || { echo "FAIL: gate counters should be independent"; FAIL=$((FAIL + 1)); }
 
-# 13. Old payload without the paddle block -> healthy (backward compatible).
+PADDLE_DISABLED='{"status":"ok","smtp":{"configured":true,"error":"","verified":true},"paddle":{"enabled":false,"secret_configured":false,"price_tiers_configured":false,"price_tiers_mappings":0,"error":""}}'
+
+# 13. Declared disabled mode (PADDLE_ENABLED=false) -> healthy even with
+#     max-fails=1, and any prior paddle counter is cleared.
+rm -f "$PSTATE"
+expect "paddle missing run 1 (seed counter)" 0 "$(run_health "$PADDLE_MISSING")"
+expect "paddle disabled is healthy at max-fails=1" 0 "$(run_health "$PADDLE_DISABLED" 0 0 1)"
+[ ! -f "$PSTATE" ] && echo "PASS: paddle disabled cleared the counter" || { echo "FAIL: disabled mode should clear paddle counter"; FAIL=$((FAIL + 1)); }
+
+# 14. Old payload without the paddle block -> healthy (backward compatible).
 expect "old payload without paddle block" 0 "$(run_health "$OLD_IMAGE")"
 
 echo
