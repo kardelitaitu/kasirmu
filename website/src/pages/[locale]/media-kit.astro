@@ -18,8 +18,10 @@ export function getStaticPaths() {
  * instead of pointing at files that may not exist.
  *
  * The colours are the real tokens from `src/styles/global.css`
- * (`--color-primary`, `--color-accent`, `--color-ink`, `--color-surface`),
- * spelled as hex because a third party cannot use a CSS custom property.
+ * (`--color-primary`, `--color-accent`, `--color-yellow`, `--color-ink`,
+ * `--color-surface`), spelled as hex because a third party cannot use a
+ * CSS custom property. The accent IS the primary blue; yellow is a
+ * decorative palette colour, listed as its own swatch.
  */
 import Base from '../../layouts/Base.astro';
 import { getRelativeLocaleUrl } from 'astro:i18n';
@@ -44,7 +46,8 @@ const copy = dict(locale).mediaKit as MediaKitCopy;
 // The design-system tokens: values live here, labels in the dictionary.
 const COLORS = [
   { label: t(locale, 'mediaKit.colorPrimary'), hex: '#1170EC', swatch: 'bg-[#1170EC]' },
-  { label: t(locale, 'mediaKit.colorAccent'), hex: '#FECB2E', swatch: 'bg-[#FECB2E]' },
+  { label: t(locale, 'mediaKit.colorAccent'), hex: '#1170EC', swatch: 'bg-[#1170EC]' },
+  { label: t(locale, 'mediaKit.colorYellow'), hex: '#FECB2E', swatch: 'bg-[#FECB2E]' },
   { label: t(locale, 'mediaKit.colorInk'), hex: '#1A1D23', swatch: 'bg-[#1A1D23]' },
   {
     label: t(locale, 'mediaKit.colorSurface'),

@@ -204,3 +204,29 @@ describe('Download trial i18n keys', () => {
     expect(enJson.download.trialCalloutEnterprise).not.toBe(idJson.download.trialCalloutEnterprise);
   });
 });
+
+describe('Download version single source', () => {
+  const enJson = JSON.parse(
+    readFileSync(join(import.meta.dirname, '..', 'i18n', 'en.json'), 'utf-8'),
+  );
+  const idJson = JSON.parse(
+    readFileSync(join(import.meta.dirname, '..', 'i18n', 'id.json'), 'utf-8'),
+  );
+  const pkg = JSON.parse(
+    readFileSync(join(import.meta.dirname, '..', '..', 'package.json'), 'utf-8'),
+  );
+
+  it('download.astro imports the version from package.json', () => {
+    expect(DOWNLOAD_SRC).toContain("from '../../../package.json'");
+    expect(DOWNLOAD_SRC).toContain('pkg.version');
+  });
+
+  it('dictionaries carry a {version} placeholder, not the literal', () => {
+    expect(enJson.download.subtitle).toContain('{version}');
+    expect(idJson.download.subtitle).toContain('{version}');
+    expect(JSON.stringify(enJson)).not.toContain(pkg.version);
+    expect(JSON.stringify(idJson)).not.toContain(pkg.version);
+    expect(enJson.download.versionValue).toBeUndefined();
+    expect(idJson.download.versionValue).toBeUndefined();
+  });
+});

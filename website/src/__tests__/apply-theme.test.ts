@@ -10,7 +10,8 @@ import { join } from 'node:path';
  * document.documentElement.dataset.theme before first paint.
  * It also re-applies on astro:after-swap for SPA navigation.
  *
- * Dark is the default; light is the fallback.
+ * A stored choice wins; with none stored, the default follows
+ * prefers-color-scheme (dark system -> dark, otherwise light).
  *
  * Migration: reads legacy `oz_theme` key, copies to `kasirmu_theme`,
  * and removes the legacy key on first run.
@@ -43,7 +44,7 @@ function extractApplyThemeScript(): string {
 // same store the script actually used.
 const SCRIPT_STORAGE_ATTR = 'data-script-storage';
 
-function injectScript(body: string, seed: Record<string, string> = {}): void {
+function injectScript(body: string, seed: Record<string, string> = {}, prelude = ''): void {
   const seedLines = Object.entries(seed)
     .map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`)
     .join('\n');
@@ -53,6 +54,7 @@ function injectScript(body: string, seed: Record<string, string> = {}): void {
   // Record<...>`, `key(i)!`) were syntax errors in the injected realm.
   script.textContent = `(() => {
     ${seedLines}
+    ${prelude}
     ${body}
     var snap = {};
     for (var i = 0; i < localStorage.length; i++) {
@@ -93,8 +95,8 @@ describe('Base.astro applyTheme', () => {
       expect(LAYOUT_SRC).toContain('document.documentElement.dataset.theme');
     });
 
-    it('defaults to light when localStorage is empty', () => {
-      expect(LAYOUT_SRC).toContain("=== 'dark' ? 'dark' : 'light'");
+    it('falls back to prefers-color-scheme when nothing is stored', () => {
+      expect(LAYOUT_SRC).toContain("matchMedia('(prefers-color-scheme: dark)')");
     });
 
     it('calls applyTheme immediately', () => {
@@ -136,10 +138,35 @@ describe('Base.astro applyTheme', () => {
     });
 
     it('defaults to light when localStorage has unknown value', () => {
-      localStorage.setItem('kasirmu_theme', 'blue');
       const script = extractApplyThemeScript();
-      injectScript(script);
+      injectScript(script, { kasirmu_theme: 'blue' });
       expect(document.documentElement.dataset.theme).toBe('light');
+    });
+
+    it('defaults to dark when nothing is stored and the system prefers dark', () => {
+      const script = extractApplyThemeScript();
+      injectScript(script, {}, "window.matchMedia = (q) => ({ matches: q.includes('dark'), media: q });");
+      expect(document.documentElement.dataset.theme).toBe('dark');
+    });
+
+    it('stored light wins over a dark system preference', () => {
+      const script = extractApplyThemeScript();
+      injectScript(script, { kasirmu_theme: 'light' }, "window.matchMedia = (q) => ({ matches: q.includes('dark'), media: q });");
+      expect(document.documentElement.dataset.theme).toBe('light');
+    });
+
+    it('stored dark wins over a light system preference', () => {
+      const script = extractApplyThemeScript();
+      injectScript(script, { kasirmu_theme: 'dark' }, "window.matchMedia = () => ({ matches: false, media: '' });");
+      expect(document.documentElement.dataset.theme).toBe('dark');
+    });
+
+    it('kasirmu_theme wins over a stale legacy oz_theme', () => {
+      const script = extractApplyThemeScript();
+      injectScript(script, { kasirmu_theme: 'light', oz_theme: 'dark' });
+      expect(document.documentElement.dataset.theme).toBe('light');
+      expect(scriptStorage()['kasirmu_theme']).toBe('light');
+      expect(scriptStorage()['oz_theme'] ?? null).toBeNull();
     });
 
     it('overwrites existing theme on page load', () => {

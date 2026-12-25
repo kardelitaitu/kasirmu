@@ -5,12 +5,18 @@ export function getStaticPaths() {
 import Base from '../../layouts/Base.astro';
 import PlatformIcon from '../../components/PlatformIcon.astro';
 import { t, dict } from '../../i18n';
+import pkg from '../../../package.json';
 
 const locale = Astro.currentLocale ?? 'en';
 // The dictionary value already names the brand ("Unduh kasir.mu" / "Download
 // kasir.mu"), so it is the whole title — prefixing it produced
 // "kasir.mu — Unduh kasir.mu" on the same search result.
 const pageTitle = t(locale, 'download.title');
+// Single source for the displayed version: website/package.json, whose
+// version is locked in step with the app manifests. The dictionaries carry
+// a {version} placeholder so the literal lives in exactly one place.
+const appVersion = pkg.version;
+const subtitle = t(locale, 'download.subtitle').replace('{version}', appVersion);
 const releaseUrl = 'https://github.com/kardelitaitu/kasirmu/releases';
 // Only Windows ships today; the other four are on the roadmap and render a
 // "coming soon" badge instead of a download link. Flip `ready` to true when
@@ -39,7 +45,7 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
   <section class="mx-auto max-w-6xl px-4 py-16">
     <div data-reveal class="text-center">
       <h1 class="text-4xl font-bold tracking-tight sm:text-5xl">{t(locale, 'download.title')}</h1>
-      <p class="mt-3 text-muted">{t(locale, 'download.subtitle')}</p>
+      <p class="mt-3 text-muted">{subtitle}</p>
       <!-- Segmented-trial callout (C2.1): hidden until the client-side
            script sees a vertical landing-page param (?v=...). The localized
            copy rides in data-* attributes so the inline script needs no
@@ -109,7 +115,7 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
     <div class="mt-14 grid gap-8 md:grid-cols-2">
       <section data-reveal aria-label={t(locale, 'download.version')}>
         <h2 class="text-lg font-semibold">{t(locale, 'download.version')}</h2>
-        <p class="mt-3 text-2xl font-semibold">{t(locale, 'download.versionValue')}</p>
+        <p class="mt-3 text-2xl font-semibold">{appVersion}</p>
         <p class="mt-4 text-sm text-muted">{t(locale, 'download.note')}</p>
         <a
           href={releaseUrl}

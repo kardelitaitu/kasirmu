@@ -69,8 +69,8 @@
     "sendAnother": "Kirim pesan lain",
     "formError": "Tidak dapat mengirim pesan. Silakan coba lagi nanti.",
     "formUnavailable": "Formulir kontak tidak tersedia saat ini. Silakan kirim email kepada kami.",
-    "notifyPlatform": "Kabari saya: {platform}",
-    "notifyMessage": "Tolong kabari saya saat kasir.mu tersedia untuk {platform}.",
+    "notifyPlatform": "Tertarik dengan {platform}",
+    "notifyMessage": "Saya tertarik dengan kasir.mu untuk {platform}. Mohon kabari saya bila ada kabar rilisnya.",
     "faqTitle": "Pertanyaan yang sering diajukan",
     "faq": [
       {
@@ -193,8 +193,7 @@
       "retailDesc": "Kasir cepat dengan pencarian produk dan scan barcode",
       "kitchenDesc": "Antrean pesanan KDS untuk dapur",
       "warehouseDesc": "Stok, transfer antar gudang, dan PO",
-      "topologyDesc": "Editor visual untuk toko, terminal, dan gudang",
-      "screenshotComingSoon": "Tangkapan layar segera hadir"
+      "topologyDesc": "Editor visual untuk toko, terminal, dan gudang"
     }
   },
   "techStack": {
@@ -304,9 +303,9 @@
   "pricingPage": {
     "title": "Harga",
     "subtitle": "Setiap paket bisa dipakai penuh tanpa internet. Tingkatkan untuk lebih banyak toko, register, dan otomatisasi.",
-    "trust1": "Garansi uang kembali 14 hari",
-    "trust2": "Batalkan kapan saja",
-    "note": "Lisensi satu kali (perpetual) belum tersedia — lihat peta jalan.",
+    "trust1": "Garansi uang kembali 14 hari untuk pembayaran pertama",
+    "trust2": "Batalkan kapan saja — akses hingga akhir periode",
+    "note": "Lisensi satu kali (perpetual) belum tersedia — lihat peta jalan. Langganan Paddle diperpanjang otomatis hingga dibatalkan; pembayaran Midtrans berlaku untuk periode yang dipilih dan diperpanjang saat Anda membayar lagi.",
     "comparison": "Perbandingan fitur antar paket",
     "mostPopular": "Populer",
     "feature": "Fitur",
@@ -327,9 +326,8 @@
   },
   "download": {
     "title": "Unduh kasir.mu",
-    "subtitle": "Versi 0.0.43 — gratis selamanya, tanpa pendaftaran.",
+    "subtitle": "Versi {version} — gratis selamanya, tanpa pendaftaran.",
     "version": "Versi saat ini",
-    "versionValue": "0.0.43",
     "platformsTitle": "Pilih platform Anda",
     "requirementsTitle": "Persyaratan sistem",
     "requirements": [
@@ -362,7 +360,7 @@
     ],
     "trialCallout": "Anda datang dari halaman kafe/restoran — kunci trial Anda membuka trial Pro 14 hari.",
     "trialCalloutEnterprise": "Referensi — kunci trial Anda membuka trial Pro 30 hari.",
-    "notifyMe": "kabari saya"
+    "notifyMe": "tanya kami"
   },
   "login": {
     "title": "Masuk ke akun Anda",
@@ -674,9 +672,10 @@
     "previewAlt": "Logo mark kasir.mu",
     "socialPreviewAlt": "Kartu berbagi sosial kasir.mu",
     "colorsTitle": "Warna",
-    "colorsIntro": "Antarmuka kami dibangun di atas token ini. Kalau hanya memakai satu warna, pakai biru primernya.",
+    "colorsIntro": "Antarmuka kami dibangun di atas token ini. Warna aksennya adalah biru primer; kuning adalah warna palet dekoratif. Kalau hanya memakai satu warna, pakai biru primernya.",
     "colorPrimary": "Primer",
     "colorAccent": "Aksen",
+    "colorYellow": "Kuning (dekoratif)",
     "colorInk": "Teks",
     "colorSurface": "Permukaan",
     "typoTitle": "Tipografi",

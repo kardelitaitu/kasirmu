@@ -69,8 +69,8 @@
     "sendAnother": "Send another message",
     "formError": "Couldn't send your message. Please try again later.",
     "formUnavailable": "The contact form isn't available right now. Please email us instead.",
-    "notifyPlatform": "Notify me: {platform}",
-    "notifyMessage": "Please notify me when kasir.mu is available for {platform}.",
+    "notifyPlatform": "Interested in {platform}",
+    "notifyMessage": "I am interested in kasir.mu for {platform}. Please let me know if there is release news.",
     "faqTitle": "Frequently asked questions",
     "faq": [
       {
@@ -189,8 +189,7 @@
       "retailDesc": "Ring up sales with product search and barcode scan",
       "kitchenDesc": "KDS order queue for the kitchen line",
       "warehouseDesc": "Stock, transfers, and purchase orders",
-      "topologyDesc": "Visual editor for stores, terminals, and warehouses",
-      "screenshotComingSoon": "Screenshot coming soon"
+      "topologyDesc": "Visual editor for stores, terminals, and warehouses"
     }
   },
   "techStack": {
@@ -300,9 +299,9 @@
   "pricingPage": {
     "title": "Pricing",
     "subtitle": "Every plan works fully without internet. Upgrade for more stores, registers, and automation.",
-    "trust1": "14-day money back",
-    "trust2": "Cancel anytime",
-    "note": "One-time (perpetual) licensing is not available yet — see the roadmap.",
+    "trust1": "14-day money back on your first payment",
+    "trust2": "Cancel anytime — access runs to period end",
+    "note": "One-time (perpetual) licensing is not available yet — see the roadmap. Paddle subscriptions auto-renew until cancelled; Midtrans payments cover the selected period and renew when you pay again.",
     "comparison": "Feature comparison across plans",
     "mostPopular": "Popular",
     "feature": "Feature",
@@ -323,9 +322,8 @@
   },
   "download": {
     "title": "Download kasir.mu",
-    "subtitle": "Version 0.0.43 — free forever, no signup required.",
+    "subtitle": "Version {version} — free forever, no signup required.",
     "version": "Current version",
-    "versionValue": "0.0.43",
     "platformsTitle": "Choose your platform",
     "requirementsTitle": "System requirements",
     "requirements": [
@@ -358,7 +356,7 @@
     ],
     "trialCallout": "You came from a restaurant/cafe page — your trial key unlocks a 14-day Pro trial.",
     "trialCalloutEnterprise": "Referral — your trial key unlocks a 30-day Pro trial.",
-    "notifyMe": "notify me"
+    "notifyMe": "ask us"
   },
   "login": {
     "title": "Sign in to your account",
@@ -670,9 +668,10 @@
     "previewAlt": "The kasir.mu brand mark",
     "socialPreviewAlt": "The kasir.mu social share card",
     "colorsTitle": "Colours",
-    "colorsIntro": "The interface is built on these tokens. If you use one colour, use the primary blue.",
+    "colorsIntro": "The interface is built on these tokens. The accent is the primary blue; yellow is a decorative palette colour. If you use one colour, use the primary blue.",
     "colorPrimary": "Primary",
     "colorAccent": "Accent",
+    "colorYellow": "Yellow (decorative)",
     "colorInk": "Text",
     "colorSurface": "Surface",
     "typoTitle": "Typography",

@@ -107,18 +107,27 @@ const path = !rawPath || rawPath.replace(/^\/+/, '').startsWith('404') ? '/' : r
 <!-- Inter + JetBrains Mono are self-hosted (fontsource, bundled into
      global.css as the 'Inter Variable' / 'JetBrains Mono Variable'
      families) — no third-party font origin, no blocking font CSS. -->
-<!-- Apply the stored theme before first paint and on SPA swaps. -->
+<!-- Apply the theme before first paint and on SPA swaps: a stored choice
+     wins; with none stored, prefers-color-scheme decides. -->
 <script is:inline>
   (() => {
     const applyTheme = () => {
       // Read new key first, fall back to legacy key for migration
-      const t = localStorage.getItem('kasirmu_theme') ?? localStorage.getItem('oz_theme');
-      // Migrate legacy key if present
-      if (localStorage.getItem('oz_theme') !== null) {
-        localStorage.setItem('kasirmu_theme', localStorage.getItem('oz_theme'));
+      const stored = localStorage.getItem('kasirmu_theme');
+      const legacy = localStorage.getItem('oz_theme');
+      // Migrate legacy key only when no current choice exists, so a stale
+      // oz_theme can never overwrite a kasirmu_theme the user picked since.
+      if (legacy !== null) {
+        if (stored === null) localStorage.setItem('kasirmu_theme', legacy);
         localStorage.removeItem('oz_theme');
       }
-      document.documentElement.dataset.theme = t === 'dark' ? 'dark' : 'light';
+      const t = stored ?? legacy;
+      // Stored choice wins; otherwise follow the system preference.
+      const prefersDark =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.dataset.theme =
+        t === 'dark' || t === 'light' ? t : prefersDark ? 'dark' : 'light';
     };
     applyTheme();
     document.addEventListener('astro:after-swap', applyTheme);

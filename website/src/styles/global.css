@@ -44,7 +44,7 @@
   --color-warning: #92400E;
   --color-info: #075985;
   --color-alert: #A4133C;
-  --color-accent: #FECB2E; /* Yellow — decorative only, never for actions */
+  --color-accent: #1170EC; /* Official accent = primary blue. Yellow #FECB2E is a decorative palette colour (--color-yellow), not the accent. */
   /* Surfaces — light */
   --color-bg: #F4F5F7;
   --color-surface: #FFFFFF;
@@ -97,7 +97,7 @@
   --tooltip-bg: #1A1D23;
   /* Tailwind utility aliases — map old names to design language tokens
      so existing bg-accent, text-muted, border-ink/* classes keep working */
-  --color-accent: #1170EC; /* Alias: accent tokens map to primary for backwards compat */
+  --color-accent: #1170EC; /* Official accent: primary blue (same value as @theme) */
   --color-link: #0D5FD6;
 }
 
@@ -131,7 +131,7 @@
   --callout-tip: #6FE884;
   --callout-danger: #FF8580;
   /* Tailwind utility aliases — dark mode overrides */
-  --color-accent: #1170EC;
+  --color-accent: #1170EC; /* Official accent: primary blue in both themes */
   --color-link: #2088FF;
 }
 
@@ -249,11 +249,11 @@ body {
 }
 
 /* Prose styles for the docs pages. The accent token (--color-accent) is the
-   lime brand color in dark mode and green-600 in light mode; every rule here
-   consumes it via var(), so links/callouts adapt to both themes automatically.
+   primary blue in both themes; every rule here consumes it via var(), so
+   links/callouts adapt to both themes automatically.
 
    Markdown authors can use:
-     - links:          [text](https://…)  → lime underlined
+     - links:          [text](https://…)  → accent underlined
      - callouts:       > **Note:** …      → accent-left-border box;
                        the leading **Label:** renders as the accent label
                        (GitBook-style). Any leading bold word works.
