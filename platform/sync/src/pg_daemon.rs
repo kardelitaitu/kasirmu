@@ -276,7 +276,14 @@ impl PgSyncDaemon {
                 let conn = db_clone.blocking_lock();
                 let store = Store::new(&conn);
 
-                let enabled = Settings::is_pg_sync_enabled(&conn).unwrap_or(false);
+                // An unreadable enabled flag is NOT a deliberate OFF:
+                // `.unwrap_or(false)` reported the explicit PgSyncDisabled
+                // idle state for a settings-table failure, clean and
+                // error-free while the backlog grew. Propagate like every
+                // other settings read below (and like the HTTP lane's
+                // sync_enabled read).
+                let enabled = Settings::is_pg_sync_enabled(&conn)
+                    .map_err(|e| format!("could not read pg_sync.enabled: {e}"))?;
                 // A queue read that failed must NOT collapse into an empty push
                 // list: `pending.is_empty()` gates the whole push phase below, so
                 // a failed read would skip the push and report a clean cycle while

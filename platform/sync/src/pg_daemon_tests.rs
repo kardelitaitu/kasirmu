@@ -3091,3 +3091,62 @@ async fn harness_snapshot_import_failure_retains_stale_anchor() {
         status.last_error
     );
 }
+
+/// An UNREADABLE `pg_sync.enabled` is not a deliberate OFF. The read
+/// used to collapse to `false`, so a settings-table failure reported
+/// the explicit PgSyncDisabled idle state — clean, error-free, and
+/// indistinguishable from an operator switching sync off — while the
+/// backlog grew. Every other settings read in the tick propagates to
+/// `read_error`, and the HTTP lane propagates `sync_enabled` the same
+/// way; this read now does too.
+#[tokio::test]
+async fn harness_pg_unreadable_enabled_setting_is_an_error_not_disabled_idle() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let local_id = {
+        let conn = db.lock().await;
+        let id = enqueue_item(&conn, "settings.update", "{}");
+        conn.execute_batch("DROP TABLE settings").unwrap();
+        id
+    };
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+    assert!(script.pushed_ids().is_empty(), "no push attempted");
+    assert!(script.pull_calls().is_empty(), "no pull attempted");
+    assert_eq!(script.snapshot_calls(), 0, "no snapshot attempted");
+    let s = status.read().await;
+    assert_eq!(
+        s.idle_reason, None,
+        "an unreadable enabled flag must not claim deliberate idle"
+    );
+    let err = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        err.contains("pg_sync.enabled"),
+        "the error names the unreadable setting: {err:?}"
+    );
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(s.last_pulled, 0);
+    assert_eq!(s.pending_count, 1, "the backlog is still there");
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a failed read must not move the durable anchor"
+    );
+    assert_eq!(status_of(&conn, &local_id), "pending");
+}
