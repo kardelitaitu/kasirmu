@@ -333,3 +333,287 @@ fn quiet_suppresses_progress_but_not_the_outcome() {
         stderr(&quiet)
     );
 }
+
+/// The read lanes' JSON key sets are a CLI contract: a rename in a core entity
+/// must fail here rather than silently change what scripts consume.
+#[test]
+fn read_lane_key_sets_are_frozen() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    let created = store.run(&["category", "create", "CAT-1", "Cat One", "#ff0000"]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+    let created = store.run(&[
+        "product",
+        "create",
+        "SKU-1",
+        "Prod One",
+        "500",
+        "--category-id",
+        "CAT-1",
+    ]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+    let adjusted = store.run(&["inventory", "adjust", "SKU-1", "3"]);
+    assert_eq!(code(&adjusted), 0, "stderr: {}", stderr(&adjusted));
+    let created = store.run(&["customer", "create", "Cust One", "--email", "a@b.co"]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+
+    let keys = |out: &std::process::Output| -> Vec<String> {
+        let value: serde_json::Value =
+            serde_json::from_slice(&out.stdout).expect("stdout must be JSON");
+        let mut keys: Vec<String> = value
+            .as_object()
+            .expect("one object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    };
+
+    let product = store.run(&["product", "get", "SKU-1", "--format", "json"]);
+    assert_eq!(
+        keys(&product),
+        [
+            "barcode",
+            "brand",
+            "category_id",
+            "category_name",
+            "cost_minor",
+            "created_at",
+            "default_supplier_id",
+            "id",
+            "images",
+            "is_active",
+            "name",
+            "notes",
+            "popularity_score",
+            "price",
+            "price_updated_at",
+            "product_type",
+            "rack_location",
+            "sku",
+            "stock_qty",
+            "track_serial",
+            "unit",
+            "updated_at",
+            "version",
+        ]
+        .map(String::from)
+        .to_vec()
+    );
+
+    let category = store.run(&["category", "get", "CAT-1", "--format", "json"]);
+    assert_eq!(
+        keys(&category),
+        ["colour", "icon", "id", "name"].map(String::from).to_vec()
+    );
+
+    let customer = store.run(&["customer", "list", "--format", "json"]);
+    let customer_rows: serde_json::Value =
+        serde_json::from_slice(&customer.stdout).expect("JSON array");
+    let mut customer_keys: Vec<String> = customer_rows
+        .as_array()
+        .and_then(|rows| rows.first())
+        .and_then(|row| row.as_object())
+        .expect("one customer row")
+        .keys()
+        .cloned()
+        .collect();
+    customer_keys.sort();
+    assert_eq!(
+        customer_keys,
+        [
+            "created_at",
+            "currency",
+            "email",
+            "id",
+            "loyalty_points",
+            "name",
+            "notes",
+            "phone",
+            "total_spent_minor",
+            "updated_at",
+        ]
+        .map(String::from)
+        .to_vec()
+    );
+
+    let user = store.run(&["user", "list", "--format", "json"]);
+    let user_rows: serde_json::Value = serde_json::from_slice(&user.stdout).expect("JSON array");
+    let mut user_keys: Vec<String> = user_rows
+        .as_array()
+        .and_then(|rows| rows.first())
+        .and_then(|row| row.as_object())
+        .expect("one user row")
+        .keys()
+        .cloned()
+        .collect();
+    user_keys.sort();
+    assert_eq!(
+        user_keys,
+        [
+            "created_at",
+            "display_name",
+            "id",
+            "is_active",
+            "role_id",
+            "updated_at",
+            "username",
+        ]
+        .map(String::from)
+        .to_vec()
+    );
+
+    let inventory = store.run(&["inventory", "get", "SKU-1", "--format", "json"]);
+    assert_eq!(
+        keys(&inventory),
+        keys(&product),
+        "inventory get mirrors product get"
+    );
+}
+
+#[test]
+fn mutation_json_reports_the_result_object() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let created = store.run(&[
+        "product", "create", "SKU-M", "Mutated", "750", "--format", "json",
+    ]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+    let value: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["sku"], "SKU-M");
+    assert_eq!(value["name"], "Mutated");
+
+    let updated = store.run(&[
+        "product",
+        "update",
+        "SKU-M",
+        "Mutated 2",
+        "900",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&updated), 0, "stderr: {}", stderr(&updated));
+    let value: serde_json::Value = serde_json::from_slice(&updated.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["name"], "Mutated 2");
+
+    let deleted = store.run(&["product", "delete", "SKU-M", "--format", "json"]);
+    assert_eq!(code(&deleted), 0, "stderr: {}", stderr(&deleted));
+    let value: serde_json::Value = serde_json::from_slice(&deleted.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["sku"], "SKU-M");
+
+    let gone = store.run(&["product", "get", "SKU-M", "--format", "json"]);
+    assert_eq!(code(&gone), 3);
+}
+
+#[test]
+fn validation_matrix_exits_four_and_names_the_field() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let cases: &[(&[&str], &str, &str)] = &[
+        (
+            &["product", "create", "P-1", "P", "-5"],
+            "price",
+            "negative price",
+        ),
+        (
+            &["product", "create", "P-2", "P", "100", "--currency", "NOPE"],
+            "currency",
+            "bad currency",
+        ),
+        (
+            &[
+                "product",
+                "create",
+                "P-3",
+                "P",
+                "100",
+                "--product-type",
+                "wizard",
+            ],
+            "product_type",
+            "bad product type",
+        ),
+        (
+            &["customer", "create", "C", "--email", "not-an-email"],
+            "email",
+            "bad email",
+        ),
+        (&["inventory", "adjust", "ANY", "0"], "delta", "zero delta"),
+        (
+            &["sale", "update-status", "any-id", "bogus"],
+            "status",
+            "bad sale status",
+        ),
+    ];
+
+    for (args, field, label) in cases {
+        let mut argv = vec!["--format", "json"];
+        argv.extend_from_slice(args);
+        let out = store.run(&argv);
+        assert_eq!(code(&out), 4, "{label}: stderr {}", stderr(&out));
+        assert!(out.stdout.is_empty(), "{label}: stdout must stay empty");
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr)
+            .unwrap_or_else(|_| panic!("{label}: stderr must be JSON, got: {}", stderr(&out)));
+        assert_eq!(error["error"]["kind"], "validation", "{label}");
+        assert_eq!(error["error"]["field"], *field, "{label}");
+    }
+}
+
+#[test]
+fn mutations_report_a_missing_target_as_three() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    for (args, entity) in [
+        (vec!["product", "update", "NOPE", "N", "100"], "product"),
+        (vec!["product", "delete", "NOPE"], "product"),
+        (vec!["category", "delete", "NOPE"], "category"),
+    ] {
+        let mut argv = vec!["--format", "json"];
+        argv.extend_from_slice(&args);
+        let out = store.run(&argv);
+        assert_eq!(code(&out), 3, "stderr: {}", stderr(&out));
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["kind"], "not_found");
+        assert_eq!(error["error"]["entity"], entity);
+    }
+}
+
+#[test]
+fn migrate_json_reports_the_applied_counts() {
+    let store = Store::new();
+    let first = store.run(&["migrate", "--format", "json"]);
+    assert_eq!(code(&first), 0, "stderr: {}", stderr(&first));
+    let value: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert!(value["after"].as_i64().unwrap() > 0);
+    assert_eq!(
+        value["applied"],
+        value["after"].as_i64().unwrap() - value["before"].as_i64().unwrap()
+    );
+
+    let second = store.run(&["migrate", "--format", "json"]);
+    assert_eq!(code(&second), 0);
+    let value: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(value["applied"], 0);
+    assert_eq!(value["before"], value["after"]);
+}
+
+#[test]
+fn empty_stock_variance_is_an_empty_json_array() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let out = store.run(&["stock-variance", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value, serde_json::json!([]));
+    assert!(stderr(&out).is_empty(), "stderr: {}", stderr(&out));
+}

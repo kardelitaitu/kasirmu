@@ -23,11 +23,12 @@ use crate::error::CliError;
 /// Anything else is refused with a validation error that names all three
 /// instead of being written to `products.product_type` and silently read
 /// back as `retail` by `parse_stored_or_default`.
-pub(crate) fn parse_product_type(raw: &str) -> Result<ProductType> {
-    ProductType::parse_str(raw).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Validation error: invalid product type '{raw}'; expected one of: retail, restaurant, service"
-        )
+pub(crate) fn parse_product_type(raw: &str) -> std::result::Result<ProductType, CliError> {
+    ProductType::parse_str(raw).ok_or_else(|| CliError::Validation {
+        field: "product_type",
+        message: format!(
+            "invalid product type '{raw}'; expected one of: retail, restaurant, service"
+        ),
     })
 }
 
@@ -200,8 +201,10 @@ pub(crate) fn run_product_create(
     barcode: Option<&str>,
     product_type: Option<&str>,
 ) -> Result<()> {
-    let currency = Currency::from_str(currency_code)
-        .with_context(|| format!("invalid currency code: {currency_code}"))?;
+    let currency = Currency::from_str(currency_code).map_err(|_| CliError::Validation {
+        field: "currency",
+        message: format!("invalid currency code: {currency_code}"),
+    })?;
     let money = Money {
         minor_units: price_minor,
         currency,
@@ -230,11 +233,17 @@ pub(crate) fn run_product_create(
         .create_product(sku, name, money, category, barcode, 0, product_type)
         .map_err(|e| CliError::from_core(&e))?;
 
-    println!(
-        "Created product: {} ({})",
-        product.name,
-        product.sku.as_str()
-    );
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "sku": product.sku.as_str(),
+        "name": product.name,
+    }))? {
+        println!(
+            "Created product: {} ({})",
+            product.name,
+            product.sku.as_str()
+        );
+    }
     Ok(())
 }
 
@@ -268,12 +277,13 @@ pub(crate) fn run_product_update(
     // 15000 IDR became 15000 USD — and the money unit is the field no warning
     // can undo. With the flag present, the explicit value wins.
     let currency = match currency_code {
-        Some(code) => {
-            Currency::from_str(code).with_context(|| format!("invalid currency code: {code}"))?
-        }
+        Some(code) => Currency::from_str(code).map_err(|_| CliError::Validation {
+            field: "currency",
+            message: format!("invalid currency code: {code}"),
+        })?,
         None => match current.as_ref() {
             Some(p) => p.product.price.currency,
-            None => anyhow::bail!("Product not found: {sku}"),
+            None => return Err(CliError::not_found("product", sku).into()),
         },
     };
     let money = Money {
@@ -315,21 +325,29 @@ pub(crate) fn run_product_update(
             _ => CliError::from_core(&e),
         })?;
 
-    println!(
-        "Updated product: {} ({})",
-        product.name,
-        product.sku.as_str()
-    );
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "sku": product.sku.as_str(),
+        "name": product.name,
+    }))? {
+        println!(
+            "Updated product: {} ({})",
+            product.name,
+            product.sku.as_str()
+        );
+    }
     Ok(())
 }
 
 /// Delete a product.
 pub(crate) fn run_product_delete(store: &Store<'_>, sku: &str) -> Result<()> {
     store.delete_product(sku).map_err(|e| match &e {
-        CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
-        _ => anyhow::anyhow!("{e}"),
+        CoreError::NotFound { .. } => CliError::not_found("product", sku),
+        _ => CliError::from_core(&e),
     })?;
 
-    println!("Deleted product: {sku}");
+    if !crate::output::mutation(serde_json::json!({"ok": true, "sku": sku}))? {
+        println!("Deleted product: {sku}");
+    }
     Ok(())
 }

@@ -117,7 +117,14 @@ pub(crate) fn run_migrate(mut conn: Connection) -> Result<()> {
     let before = applied_migration_count(&conn)?;
     kasirmu_core::migrations::run(&mut conn).context("applying migrations")?;
     let after = applied_migration_count(&conn)?;
-    eprintln!("{}", migrate_outcome_line(before, after));
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "before": before,
+        "after": after,
+        "applied": after - before,
+    }))? {
+        eprintln!("{}", migrate_outcome_line(before, after));
+    }
     Ok(())
 }
 

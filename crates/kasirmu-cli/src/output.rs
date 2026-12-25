@@ -79,6 +79,18 @@ pub(crate) fn json<T: serde::Serialize>(value: &T) -> Result<(), serde_json::Err
     Ok(())
 }
 
+/// Emit a mutation result object in JSON mode.
+///
+/// Returns `true` when the object was written, so a caller can keep its
+/// human sentence for text mode without duplicating the `is_json` check.
+pub(crate) fn mutation(value: serde_json::Value) -> Result<bool, serde_json::Error> {
+    if !is_json() {
+        return Ok(false);
+    }
+    json(&value)?;
+    Ok(true)
+}
+
 /// Print a status/progress line on stderr unless `--quiet` is active.
 pub(crate) fn status_line(args: fmt::Arguments<'_>) {
     if !quiet() {

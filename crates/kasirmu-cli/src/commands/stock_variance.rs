@@ -17,14 +17,41 @@
 //! This is a bounded triage view of at most
 //! [`STOCK_VARIANCE_MAX_ROWS`] rows, which is the same shape as `kasir sale get`
 //! (a fixed-width table). The core row type carries no `Serialize`, and core is
-//! out of scope here, so a hand-rolled second serialization would be a second
-//! definition of the row — the drift this codebase avoids.
+//! out of scope here, so JSON mode uses a small CLI-side DTO
+//! ([`StockVarianceJson`]) whose key set a black-box test freezes; the text
+//! table remains the default and the only human-shaped output.
 //!
 //! READ-ONLY IN CONTENT, NOT BYTE-FOR-BYTE: the report issues one `SELECT` and
 //! writes no row, but [`crate::commands::open_db`] sets `PRAGMA
 //! journal_mode=WAL` on every CLI path, so a run persists WAL in the file header
 //! and creates `<db>-wal` / `<db>-shm` beside it. See
 //! [`HELP_BYTES_NOT_CONTENT`].
+
+/// JSON mirror of one [`StockVarianceRow`] for `--format json`.
+///
+/// The core row type deliberately carries no `Serialize` (it is a database
+/// report, not a wire type), so the CLI owns this projection. The key set is
+/// frozen by `tests/cli_black_box.rs`; a rename here is a CLI contract change.
+#[derive(serde::Serialize)]
+struct StockVarianceJson {
+    item_id: String,
+    location_id: String,
+    stored_qty: i64,
+    ledger_qty: i64,
+    difference: i64,
+}
+
+impl From<&kasirmu_core::stock_variance::StockVarianceRow> for StockVarianceJson {
+    fn from(row: &kasirmu_core::stock_variance::StockVarianceRow) -> Self {
+        Self {
+            item_id: row.item_id.clone(),
+            location_id: row.location_id.clone(),
+            stored_qty: row.stored_qty,
+            ledger_qty: row.ledger_qty,
+            difference: row.difference,
+        }
+    }
+}
 
 use std::path::Path;
 
@@ -237,6 +264,12 @@ pub(crate) fn run_stock_variance(conn: &Connection, args: &StockVarianceArgs) ->
                 args.min_difference, args.limit
             )
         })?;
+
+    if crate::output::is_json() {
+        let document: Vec<StockVarianceJson> = rows.iter().map(StockVarianceJson::from).collect();
+        crate::output::json(&document)?;
+        return Ok(());
+    }
 
     if rows.is_empty() {
         // CLI-STOCK-VARIANCE-VACUOUS-EMPTY-01: the empty line asserted

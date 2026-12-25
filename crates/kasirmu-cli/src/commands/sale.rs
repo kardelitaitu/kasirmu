@@ -224,10 +224,11 @@ pub(crate) fn run_sale_update_status(store: &Store<'_>, id: &str, status_str: &s
     } else {
         lower.as_str()
     };
-    let to = SaleStatus::from_stored_str(normalized).ok_or_else(|| {
-        anyhow::anyhow!(
+    let to = SaleStatus::from_stored_str(normalized).ok_or_else(|| CliError::Validation {
+        field: "status",
+        message: format!(
             "invalid status '{status_str}'; expected one of: pending, active, completed (or done), voided"
-        )
+        ),
     })?;
 
     // CLI-SALE-VOID-LOCAL-ONLY-01: `update_sale_status` is a bare status flip.
@@ -248,9 +249,15 @@ pub(crate) fn run_sale_update_status(store: &Store<'_>, id: &str, status_str: &s
         _ => CliError::from_core(&e),
     })?;
 
-    println!(
-        "Sale {id} status updated to {}",
-        sale_status_word(sale.status)
-    );
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "id": id,
+        "status": sale_status_word(sale.status),
+    }))? {
+        println!(
+            "Sale {id} status updated to {}",
+            sale_status_word(sale.status)
+        );
+    }
     Ok(())
 }

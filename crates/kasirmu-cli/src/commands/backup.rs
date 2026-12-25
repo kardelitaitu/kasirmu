@@ -28,7 +28,9 @@ pub(crate) fn run_backup(conn: &Connection, output: &str) -> Result<()> {
     store
         .backup(output)
         .with_context(|| format!("backup to {output}"))?;
-    eprintln!("backup complete");
+    if !crate::output::mutation(serde_json::json!({"ok": true, "output": output}))? {
+        eprintln!("backup complete");
+    }
     Ok(())
 }
 
@@ -326,9 +328,15 @@ pub(crate) fn run_restore(conn: Connection, input: &str) -> Result<()> {
     let applied_after = applied_migration_count(&restored)?;
     let migrated = applied_after - applied_before;
     drop(restored);
-    eprintln!("restore complete — database replaced with backup");
-    if migrated > 0 {
-        eprintln!("  applied {migrated} migration(s) to bring the restored database forward");
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "input": input,
+        "migrated": migrated,
+    }))? {
+        eprintln!("restore complete — database replaced with backup");
+        if migrated > 0 {
+            eprintln!("  applied {migrated} migration(s) to bring the restored database forward");
+        }
     }
     Ok(())
 }

@@ -125,16 +125,28 @@ pub(crate) fn run_customer_create(
     notes: Option<&str>,
 ) -> Result<()> {
     if let Some(e) = email {
-        foundation::Email::new(e).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        foundation::Email::new(e).map_err(|e| CliError::Validation {
+            field: "email",
+            message: e.message,
+        })?;
     }
     if let Some(p) = phone {
-        foundation::Phone::new(p).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        foundation::Phone::new(p).map_err(|e| CliError::Validation {
+            field: "phone",
+            message: e.message,
+        })?;
     }
 
     let c = store
         .create_customer(name, email, phone, notes)
         .map_err(|e| CliError::from_core(&e))?;
 
-    println!("Created customer: {} ({})", c.name, c.id);
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "id": c.id,
+        "name": c.name,
+    }))? {
+        println!("Created customer: {} ({})", c.name, c.id);
+    }
     Ok(())
 }
