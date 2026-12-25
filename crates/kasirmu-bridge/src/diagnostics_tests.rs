@@ -511,6 +511,52 @@ fn sanitize_log_text_edge_cases() {
     assert_eq!(multi.matches("[REDACTED]").count(), 3);
 }
 
+#[test]
+fn sanitize_log_text_redacts_every_secret_on_a_line() {
+    // Every occurrence on the line, not just the first of each kind:
+    // a retry log line can carry the old and the new credential.
+    assert_eq!(
+        sanitize_log_text("Bearer first-secret Bearer second-secret BEARER third-secret"),
+        "Bearer [REDACTED] Bearer [REDACTED] BEARER [REDACTED]\n"
+    );
+    assert_eq!(
+        sanitize_log_text(r#"auth="Bearer first-secret" auth="Bearer second-secret""#),
+        "auth=\"Bearer [REDACTED]\" auth=\"Bearer [REDACTED]\"\n"
+    );
+    assert_eq!(
+        sanitize_log_text(
+            r#"{"pin": "1111", "pin": "2222", "password": "pw-one", "password": "pw-two", "session_token": "tok-one", "sessionToken": "tok-two", "session_token": "tok-three"}"#
+        ),
+        "{\"pin\": \"[REDACTED]\", \"pin\": \"[REDACTED]\", \"password\": \"[REDACTED]\", \"password\": \"[REDACTED]\", \"session_token\": \"[REDACTED]\", \"sessionToken\": \"[REDACTED]\", \"session_token\": \"[REDACTED]\"}\n"
+    );
+}
+
+#[test]
+fn sanitize_log_text_offsets_survive_length_changing_lowercase() {
+    // Offsets must be measured on the original line. Lowercasing is not
+    // length-preserving: 'İ' (2 bytes) lowercases to 'i' plus a combining
+    // dot above (3 bytes), and 'K' (3 bytes) lowercases to 'k' (1 byte).
+    // Reusing an offset from a lowercased copy shifts the redaction window
+    // off the secret (leaking it, in whole or in part) or into the middle
+    // of a character (panicking on the slice).
+    assert_eq!(
+        sanitize_log_text("İ Bearer expanding-secret ok"),
+        "İ Bearer [REDACTED] ok\n"
+    );
+    assert_eq!(
+        sanitize_log_text("K Bearer shrinking-secret ok"),
+        "K Bearer [REDACTED] ok\n"
+    );
+    assert_eq!(
+        sanitize_log_text("K{\"pin\": \"1234\", \"password\": \"hunter2\"}"),
+        "K{\"pin\": \"[REDACTED]\", \"password\": \"[REDACTED]\"}\n"
+    );
+    assert_eq!(
+        sanitize_log_text("İ Bearer first-secret K Bearer second-secret"),
+        "İ Bearer [REDACTED] K Bearer [REDACTED]\n"
+    );
+}
+
 async fn export_to(
     bridge: &TestBridge,
     token: &str,
