@@ -11,8 +11,11 @@
  * - advances every `DWELL_MS`, wrapping from the last slide back to the first;
  * - a pill click jumps straight to that slide with a `MANUAL_MS` transform;
  * - any pill click (including on the current pill) restarts the dwell countdown;
- * - the pill bar pauses on hover (WCAG 2.2.2) while the stage deliberately does
- *   not, so a resting cursor on the mockup never stalls the carousel.
+ * - the pill bar pauses on hover and on focus-within (WCAG 2.2.2) while the
+ *   stage deliberately does not, so a resting cursor on the mockup never
+ *   stalls the carousel;
+ * - under `prefers-reduced-motion` it never auto-advances and manual jumps
+ *   are instant (no transform animation).
  *
  * Markup contract, fulfilled by `HeroCarousel.astro`: a `[data-carousel]` root
  * containing the `[data-carousel-track]` sliding track, one `[data-slide-id]`
@@ -53,12 +56,19 @@ export function initHeroCarousel(root: HTMLElement): (() => void) | null {
   if (!track || !pillBar || slides.length === 0 || pills.length !== slides.length) return null;
 
   let index = 0;
-  let paused = false;
+  // Pause is reason-tracked: hover and focus can overlap, and releasing one
+  // must not resume while the other still holds.
+  const pauseReasons = new Set<'hover' | 'focus'>();
+  const paused = (): boolean => pauseReasons.size > 0;
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const draw = (next: number, durationMs: number): void => {
     index = next;
-    track.style.transition = `transform ${durationMs}ms cubic-bezier(0.2, 0, 0, 1)`;
+    track.style.transition = `transform ${reducedMotion ? 0 : durationMs}ms cubic-bezier(0.2, 0, 0, 1)`;
     track.style.transform = `translateX(-${index * 100}%)`;
     slides.forEach((slide, i) => slide.setAttribute('aria-hidden', String(i !== index)));
     pills.forEach((pill, i) => {
@@ -77,7 +87,7 @@ export function initHeroCarousel(root: HTMLElement): (() => void) | null {
     .filter((i) => i >= 0);
   const schedule = (): void => {
     clearTimeout(timer);
-    if (paused || readyIndexes.length < 2) return;
+    if (paused() || reducedMotion || readyIndexes.length < 2) return;
     timer = setTimeout(() => {
       const next = readyIndexes.find((i) => i > index) ?? readyIndexes[0];
       draw(next, AUTO_MS);
@@ -92,20 +102,30 @@ export function initHeroCarousel(root: HTMLElement): (() => void) | null {
     });
   });
 
-  pillBar.addEventListener('mouseenter', () => {
-    paused = true;
+  const pause = (reason: 'hover' | 'focus'): void => {
+    pauseReasons.add(reason);
     clearTimeout(timer);
-  });
-  pillBar.addEventListener('mouseleave', () => {
-    if (!paused) return; // pointer events on an unpaused bar must not reset the dwell
-    paused = false;
-    schedule();
+  };
+  const resume = (reason: 'hover' | 'focus'): void => {
+    if (!pauseReasons.delete(reason)) return; // releasing an unheld pause must not reset the dwell
+    if (!paused()) schedule();
+  };
+
+  pillBar.addEventListener('mouseenter', () => pause('hover'));
+  pillBar.addEventListener('mouseleave', () => resume('hover'));
+  pillBar.addEventListener('focusin', () => pause('focus'));
+  pillBar.addEventListener('focusout', (event) => {
+    // Moving between pills keeps the pause; only focus leaving the bar resumes.
+    const next = (event as FocusEvent).relatedTarget;
+    if (next instanceof Node && pillBar.contains(next)) return;
+    resume('focus');
   });
 
   schedule();
 
   return () => {
-    paused = true;
+    pauseReasons.add('hover');
+    pauseReasons.add('focus');
     clearTimeout(timer);
   };
 }

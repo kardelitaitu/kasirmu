@@ -135,42 +135,5 @@ const desc = description ?? t(locale, 'meta.description');
       <slot />
     </main>
     <Footer locale={locale} />
-    <script>
-      // Scroll-reveal: observe elements with [data-reveal] and add .revealed class
-      function initScrollReveal() {
-        const elements = document.querySelectorAll('[data-reveal]:not(.revealed)');
-        if (!elements.length) return;
-
-        const observer = new IntersectionObserver(
-          (entries) => {
-            entries.forEach((entry) => {
-              if (entry.isIntersecting) {
-                entry.target.classList.add('revealed');
-                observer.unobserve(entry.target);
-              }
-            });
-          },
-          { threshold: 0.05, rootMargin: '0px 0px -20px 0px' }
-        );
-
-        elements.forEach((el) => {
-          // Check if element is already in viewport on load
-          const rect = el.getBoundingClientRect();
-          const isInView = rect.top < window.innerHeight + 20 && rect.bottom > -20;
-          if (isInView) {
-            // Small delay to ensure smooth animation on page load
-            setTimeout(() => el.classList.add('revealed'), 50);
-          } else {
-            observer.observe(el);
-          }
-        });
-      }
-
-      document.addEventListener('DOMContentLoaded', initScrollReveal);
-      document.addEventListener('astro:page-load', () => {
-        // Small delay to ensure DOM is ready after Astro navigation
-        setTimeout(initScrollReveal, 100);
-      });
-    </script>
   </body>
 </html>

@@ -34,7 +34,13 @@ function skeleton(): string {
     </div>`;
 }
 
-function mount() {
+function mount(reducedMotion = false) {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: reducedMotion && query.includes('prefers-reduced-motion'),
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
   document.body.innerHTML = skeleton();
   const root = document.querySelector<HTMLElement>('[data-carousel]')!;
   const dispose = initHeroCarousel(root);
@@ -151,6 +157,42 @@ describe('hero carousel', () => {
     pillsBar.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
     vi.advanceTimersByTime(DWELL_MS);
     expect(pills[2].getAttribute('aria-current')).toBe('true');
+    dispose();
+  });
+
+  it('does not auto-advance under prefers-reduced-motion; manual jump is instant', () => {
+    const { track, pills, dispose } = mount(true);
+    vi.advanceTimersByTime(3 * DWELL_MS);
+    expect(pills[0].getAttribute('aria-current')).toBe('true');
+
+    pills[2].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(pills[2].getAttribute('aria-current')).toBe('true');
+    expect(track.style.transition).toMatch(/transform 0ms/);
+    vi.advanceTimersByTime(3 * DWELL_MS);
+    expect(pills[2].getAttribute('aria-current')).toBe('true');
+    dispose();
+  });
+
+  it('pauses while focus is inside the pill bar, resumes when focus leaves', () => {
+    const { pillsBar, pills, dispose } = mount();
+    pills[0].dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    vi.advanceTimersByTime(3 * DWELL_MS);
+    expect(pills[0].getAttribute('aria-current')).toBe('true');
+
+    // Moving focus between pills keeps the pause.
+    pills[0].dispatchEvent(
+      new FocusEvent('focusout', { bubbles: true, relatedTarget: pills[1] }),
+    );
+    vi.advanceTimersByTime(DWELL_MS);
+    expect(pills[0].getAttribute('aria-current')).toBe('true');
+
+    // Focus leaving the bar entirely resumes the dwell.
+    pills[1].dispatchEvent(
+      new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }),
+    );
+    expect(pillsBar.contains(document.activeElement)).toBe(false);
+    vi.advanceTimersByTime(DWELL_MS);
+    expect(pills[1].getAttribute('aria-current')).toBe('true');
     dispose();
   });
 

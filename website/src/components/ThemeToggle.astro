@@ -1,7 +1,8 @@
 ---
-// Header theme toggle. Dark is the default; the stored choice lives in
-// localStorage (key oz_theme) and is applied to <html data-theme> by an
-// inline script in the layout head (before first paint, so no flash). The
+// Header theme toggle. Light is the default; the stored choice lives in
+// localStorage (key kasirmu_theme — the key SiteHead reads first, with
+// legacy oz_theme migrated on read) and is applied to <html data-theme>
+// by SiteHead's inline script (before first paint, so no flash). The
 // icon swaps via CSS (.icon-sun/.icon-moon rules in global.css).
 import { t } from '../i18n';
 
@@ -49,6 +50,6 @@ const locale = Astro.props.locale ?? Astro.currentLocale ?? 'en';
     const html = document.documentElement;
     const next = html.dataset.theme === 'light' ? 'dark' : 'light';
     document.documentElement.dataset.theme = next;
-    localStorage.setItem('oz_theme', next);
+    localStorage.setItem('kasirmu_theme', next);
   });
 </script>
