@@ -155,7 +155,8 @@ describe('AuthForm — OTP login flow', () => {
     }
   });
 
-  it('stores session and cached email after OTP verify', async () => {
+  it('verifies via BFF mint and stores nothing after OTP verify', async () => {
+    const calls: Array<[string, RequestInit | undefined]> = [];
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -163,18 +164,20 @@ describe('AuthForm — OTP login flow', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      // Switch fetch mock to return a token on verify-otp.
-      mockFetch((url) => {
-        if (url.includes('verify-otp')) return okJson({ token: 'tok-otp-001' });
-        return okJson({ ok: true });
+      // Mint response carries no token — the Worker set the cookie.
+      mockFetch((url, init) => {
+        calls.push([url, init]);
+        return okJson({});
       });
       setCode(container, '123456');
       clickSubmit(container);
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      expect(sessionStorage.getItem('oz_session')).toBe('tok-otp-001');
-      expect(sessionStorage.getItem('oz_email')).toBe('alice@example.com');
+      expect(calls.map(([u]) => u)).toEqual(['/__oz/auth/verify-otp']);
+      expect(new Headers(calls[0][1]?.headers).get('x-oz-bff')).toBe('1');
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(sessionStorage.getItem('oz_email')).toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -337,10 +340,11 @@ describe('AuthForm — resend OTP cooldown', () => {
 // ── Password login ─
 
 describe('AuthForm — password login', () => {
-  it('logs in via password tab and sets session', async () => {
+  it('logs in via password tab through the BFF mint', async () => {
+    const calls: string[] = [];
     mockFetch((url) => {
-      if (url.includes('login')) return okJson({ token: 'tok-pw-001' });
-      return okJson({ ok: true });
+      calls.push(url);
+      return okJson({});
     });
     const { container, root } = await renderAuthForm('en');
     try {
@@ -352,8 +356,9 @@ describe('AuthForm — password login', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      expect(sessionStorage.getItem('oz_session')).toBe('tok-pw-001');
-      expect(sessionStorage.getItem('oz_email')).toBe('bob@example.com');
+      expect(calls).toEqual(['/__oz/auth/login']);
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(sessionStorage.getItem('oz_email')).toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -442,10 +447,11 @@ describe('AuthForm — forgot password flow', () => {
     }
   });
 
-  it('submits reset password and sets session', async () => {
+  it('submits reset password through the BFF mint', async () => {
+    const calls: string[] = [];
     mockFetch((url) => {
-      if (url.includes('reset-password')) return okJson({ token: 'tok-reset-001' });
-      return okJson({ ok: true });
+      calls.push(url);
+      return okJson({});
     });
     const { container, root } = await renderAuthForm('en');
     try {
@@ -473,8 +479,9 @@ describe('AuthForm — forgot password flow', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      expect(sessionStorage.getItem('oz_session')).toBe('tok-reset-001');
-      expect(sessionStorage.getItem('oz_email')).toBe('reset@example.com');
+      expect(calls).toEqual(['/__oz/auth/request-password-reset', '/__oz/auth/reset-password']);
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(sessionStorage.getItem('oz_email')).toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -526,7 +533,7 @@ describe('AuthForm — Google sign-in entry', () => {
 describe('AuthForm — open redirect guard', () => {
   it('blocks external URLs in ?next= and defaults to account page', async () => {
     mockFetch((url) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-redirect-001' });
+      if (url.includes('verify-otp')) return okJson({});
       return okJson({ ok: true });
     });
     const originalHref = window.location.href;
@@ -554,7 +561,7 @@ describe('AuthForm — open redirect guard', () => {
 
   it('allows same-site paths in ?next=', async () => {
     mockFetch((url) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-next-002' });
+      if (url.includes('verify-otp')) return okJson({});
       return okJson({ ok: true });
     });
     const loc = stubLocation('?next=/en/pricing');
@@ -582,15 +589,13 @@ describe('AuthForm — open redirect guard', () => {
     // Hardening F1 dashboard gate: after auth, ?redirect=https://dashboard…
     // must exchange the JWT for a short-lived code via /exchange-issue and
     // redirect with ?code= — the real token never appears in the URL.
-    let exchangeCalled = false;
+    let exchangeInit: RequestInit | undefined;
     mockFetch((url, init) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-dash-001' });
-      if (url.includes('exchange-issue')) {
-        exchangeCalled = true;
-        expect(init?.headers).toBeDefined();
+      if (url === '/__oz/auth/exchange-issue') {
+        exchangeInit = init;
         return okJson({ code: 'one-time-code-123' });
       }
-      return okJson({ ok: true });
+      return okJson({});
     });
     const loc = stubLocation('?redirect=https://dashboard.kasir.mu/settings');
     const { container, root } = await renderAuthForm('en');
@@ -605,7 +610,9 @@ describe('AuthForm — open redirect guard', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 30));
       });
-      expect(exchangeCalled).toBe(true);
+      expect(exchangeInit?.method).toBe('POST');
+      expect(new Headers(exchangeInit?.headers).get('x-oz-bff')).toBe('1');
+      expect(new Headers(exchangeInit?.headers).get('authorization')).toBeNull();
       expect(loc.href).toContain('https://dashboard.kasir.mu/settings');
       expect(loc.href).toContain('code=one-time-code-123');
       expect(loc.href).not.toContain('token=');
@@ -616,17 +623,14 @@ describe('AuthForm — open redirect guard', () => {
     }
   });
 
-  it('uses the token this login just minted, not a cookie token (why the local read is exempt)', async () => {
-    const authHeaders: string[] = [];
+  it('dashboard handoff exchanges the fresh cookie identity, no token in JS', async () => {
+    // BFF mint overwrote the cookie with the just-authenticated identity,
+    // so exchange-issue needs no credential from page JS at all.
+    const calls: Array<[string, RequestInit | undefined]> = [];
     mockFetch((url, init) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-fresh-identity' });
-      // An older, different identity still sitting in the httpOnly cookie.
-      if (url.includes('/__oz/session')) return okJson({ token: 'cookie-old-identity' });
-      if (url.includes('exchange-issue')) {
-        authHeaders.push(String((init?.headers as Record<string, string>)?.Authorization ?? ''));
-        return okJson({ code: 'code-fresh' });
-      }
-      return okJson({ ok: true });
+      calls.push([url, init]);
+      if (url === '/__oz/auth/exchange-issue') return okJson({ code: 'code-fresh' });
+      return okJson({});
     });
     const loc = stubLocation('?redirect=https://dashboard.kasir.mu/settings');
     const { container, root } = await renderAuthForm('en');
@@ -641,8 +645,13 @@ describe('AuthForm — open redirect guard', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 30));
       });
-      expect(sessionStorage.getItem('oz_session')).toBe('tok-fresh-identity');
-      expect(authHeaders).toEqual(['Bearer tok-fresh-identity']);
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(calls.map(([u]) => u)).toEqual([
+        '/__oz/auth/request-otp', '/__oz/auth/verify-otp', '/__oz/auth/exchange-issue',
+      ]);
+      for (const [, init] of calls) {
+        expect(new Headers(init?.headers).get('authorization')).toBeNull();
+      }
       expect(loc.href).toContain('code=code-fresh');
     } finally {
       act(() => root.unmount());
@@ -651,13 +660,13 @@ describe('AuthForm — open redirect guard', () => {
     }
   });
 
-  it('clears stale cookie when same-origin exchange fails so fresh storage identity wins', async () => {
+  it('same-origin target redirects plainly — no exchange, no logout', async () => {
+    // Mint overwrote any stale cookie; exchanging or expiring it here
+    // would undo the sign-in that just happened.
     const calls: string[] = [];
     mockFetch((url, init) => {
       calls.push(`${init?.method ?? 'GET'} ${url}`);
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-fresh-b' });
-      if (url.includes('exchange-issue')) return badRequest(500);
-      return okJson({ ok: true });
+      return okJson({});
     });
     const loc = stubLocation('', '', 'https://kasir.mu');
     const { container, root } = await renderAuthForm('en');
@@ -666,20 +675,19 @@ describe('AuthForm — open redirect guard', () => {
       await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
       setCode(container, '123456'); clickSubmit(container);
       await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
-      expect(calls).toContain('POST /__oz/logout');
-      expect(sessionStorage.getItem('oz_session')).toBe('tok-fresh-b');
+      expect(calls).toEqual(['POST /__oz/auth/request-otp', 'POST /__oz/auth/verify-otp']);
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
       expect(loc.href).toBe('/en/account');
     } finally { act(() => root.unmount()); container.remove(); stubLocation(); }
   });
 
-  it('keeps the form disabled while the fresh-identity exchange is pending', async () => {
-    // redirectAfterAuth now awaits a bounded exchange (up to 15s) plus a
-    // possible 3s stale-cookie expiry. If loading cleared first, the form
-    // re-enabled mid-exchange and a second submit could race a different
-    // identity against the first exchange/clear.
+  it('keeps the form disabled while the dashboard exchange is pending', async () => {
+    // redirectAfterAuth awaits the bounded exchange-issue call. If loading
+    // cleared first, the form re-enabled mid-exchange and a second submit
+    // could race a different identity against the first handoff.
     let releaseExchange: (() => void) | undefined;
     mockFetch((url) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-pending-b' });
+      if (url.includes('verify-otp')) return okJson({});
       if (url.includes('exchange-issue')) {
         return new Promise((resolve) => {
           releaseExchange = () => resolve(okJson({ code: 'code-b' }));
@@ -687,7 +695,7 @@ describe('AuthForm — open redirect guard', () => {
       }
       return okJson({ ok: true });
     });
-    const loc = stubLocation('', '', 'https://kasir.mu');
+    const loc = stubLocation('?redirect=https://dashboard.kasir.mu/settings', '', 'https://kasir.mu');
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'b@example.com'); clickSubmit(container);
@@ -697,13 +705,13 @@ describe('AuthForm — open redirect guard', () => {
       const submit = container.querySelector('button[type="submit"]') as HTMLButtonElement;
       expect(submit.disabled).toBe(true);
       await act(async () => { releaseExchange?.(); await new Promise((r) => setTimeout(r, 10)); });
-      expect(loc.href).toContain('code=code-b');
+      expect(loc.href).toContain('https://dashboard.kasir.mu/settings?code=code-b');
     } finally { act(() => root.unmount()); container.remove(); stubLocation(); }
   });
 
   it('lands on the clean dashboard URL when the exchange fails (no token in URL)', async () => {
     mockFetch((url) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-dash-002' });
+      if (url.includes('verify-otp')) return okJson({});
       if (url.includes('exchange-issue')) return badRequest(500);
       return okJson({ ok: true });
     });
@@ -733,7 +741,7 @@ describe('AuthForm — open redirect guard', () => {
   it('blocks ?redirect= to a non-dashboard host (host allowlist)', async () => {
     let exchangeCalled = false;
     mockFetch((url) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-dash-003' });
+      if (url.includes('verify-otp')) return okJson({});
       if (url.includes('exchange-issue')) { exchangeCalled = true; return okJson({ code: 'x' }); }
       return okJson({ ok: true });
     });
@@ -753,9 +761,9 @@ describe('AuthForm — open redirect guard', () => {
       // The open-redirect guard holds: never redirected to the evil host.
       expect(loc.href).not.toContain('evil.example.com');
       expect(loc.href.startsWith('/')).toBe(true);
-      // R1: the account-portal exchange now runs (so the Worker can set the
-      // httpOnly cookie) — the target is same-origin, never the evil host.
-      expect(exchangeCalled).toBe(true);
+      // The mint already set the cookie; an invalid redirect target gets
+      // the plain same-origin landing and no exchange call at all.
+      expect(exchangeCalled).toBe(false);
     } finally {
       act(() => root.unmount());
       container.remove();

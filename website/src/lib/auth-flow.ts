@@ -89,67 +89,28 @@ export function localizedNetworkError(labels: Labels): string {
 }
 
 /**
- * Auth requests time out instead of spinning forever on a hung connection;
- * the abort lands in the caller's catch as a service fault. 15s is generous
- * for an OTP round-trip on a slow mobile link.
+ * Timed fetch for non-BFF auth-adjacent calls. BFF routes (/__oz/auth/*,
+ * /__oz/api/*) go through session.ts `bffFetch`, which adds the X-Oz-Bff
+ * header and same-origin credentials on top of the same 15s bound.
  */
 export function authFetch(url: string, init: RequestInit, timeoutMs = 15_000): Promise<Response> {
   return timedFetch(url, init, timeoutMs);
 }
 
 /**
- * Establish the just-authenticated identity as the cookie identity.
+ * A server-confirmed dead session (401): expire the cookie identity at the
+ * Worker and drop local hints (clearSession). Clearing hints alone would
+ * leave the dead cookie to resurrect on the next identity probe — header
+ * said signed-in while the account page said anon, looping through the
+ * same 401. Bounded tighter than a user-pressed sign-out: the caller is
+ * already rendering the signed-out state.
  *
- * Cookie-first session resolution means a stale cookie for account A would
- * otherwise shadow fresh sessionStorage for account B after signup, or after
- * login when exchange issuance fails. Exchange B into the cookie; if that
- * cannot be done, expire A's cookie so B's stored token is the fallback.
- */
-export async function freshSessionTarget(
-  api: string | undefined,
-  token: string | null,
-  target: string,
-): Promise<string> {
-  if (api && token) {
-    try {
-      const res = await authFetch(`${api}/api/v1/web/exchange-issue`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const body = await res.json() as { code?: unknown };
-        // Validate, never cast: a truthy non-string code would navigate
-        // with code=[object Object], skip stale-cookie expiry, and let
-        // the previous cookie identity win over the fresh token.
-        if (typeof body.code === 'string' && body.code) {
-          const u = new URL(target, window.location.origin);
-          u.searchParams.set('code', body.code);
-          return u.pathname + u.search + u.hash;
-        }
-      }
-    } catch { /* fall through to stale-cookie expiry */ }
-  }
-  await clearStaleSessionCookie();
-  return target;
-}
-
-/** Expire any prior cookie identity without touching fresh sessionStorage. */
-export async function clearStaleSessionCookie(timeoutMs = 3_000): Promise<void> {
-  try {
-    await authFetch('/__oz/logout', { method: 'POST', redirect: 'manual' }, timeoutMs);
-  } catch { /* no Worker: storage fallback already owns identity */ }
-}
-
-/**
- * A server-confirmed dead session (401): clear storage AND expire the
- * cookie. Clearing storage alone left the dead cookie token to resurrect
- * on the next cookie-first probe — header/checkout said signed-in while
- * the account page said anon, looping through the same 401. Storage
- * clears synchronously; cookie expiry is bounded best-effort.
+ * (The fresh-identity exchange this file used to own is gone: BFF mint
+ * routes overwrite the cookie with the just-authenticated identity, so a
+ * stale cookie can no longer shadow a fresh sign-in.)
  */
 export async function expireDeadSession(): Promise<void> {
-  clearSession();
-  await clearStaleSessionCookie(1_000);
+  await clearSession(1_000);
 }
 
 /** Tier/bundle hints the pricing gate carries; shape-checked, never trusted raw. */

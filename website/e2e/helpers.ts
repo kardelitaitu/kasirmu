@@ -41,12 +41,12 @@ export async function expectNoHorizontalOverflow(page: Page): Promise<void> {
 }
 
 /**
- * Stub factory (2026-12-25): the Worker runtime-config and licence
- * API stubs were hand-rolled, byte-identical, in a11y/cls/form-flow/
+ * Stub factory (2026-12-25): the Worker runtime-config and BFF API
+ * stubs were hand-rolled, byte-identical, in a11y/cls/form-flow/
  * keyboard specs. Shapes here are the single copy, matching what the
- * Worker's /__oz/runtime-config.js emits and what AccountView's /me
- * parser accepts (tenant/license/subscription, snake_case device
- * rows). Overrides merge per section so a spec can vary one field
+ * Worker's /__oz/runtime-config.js emits and what AccountView's
+ * /__oz/api/web/me parser accepts (tenant/license/subscription,
+ * snake_case device rows). Overrides merge per section so a spec can vary one field
  * (e.g. a paused subscription) without restating the whole shape —
  * a shape drift then fails in one place, loudly, instead of four
  * specs silently grading different deployments.
@@ -68,6 +68,10 @@ export async function stubRuntimeConfig(
   // Static preview has no Worker: serve the same shape the Worker
   // emits, else auth islands render their not-configured fallback
   // and the spec grades a preview artefact, not the deployment.
+  // The identity probe gets the signed-out shape by default for the
+  // same reason; signed-in specs register their identity stub after
+  // this one, and Playwright's last-registered route wins.
+  await stubSessionIdentity(page, { signedIn: false });
   await page.route('**/__oz/runtime-config.js', (route) =>
     route.fulfill({
       contentType: 'text/javascript',
@@ -107,6 +111,86 @@ function jsonRoute(body: unknown) {
   };
 }
 
+export interface SessionIdentity {
+  signedIn: boolean;
+  email: string | null;
+}
+
+/**
+ * Stub the Worker's identity probe. The BFF session cookie is
+ * httpOnly and invisible to page JS, so /__oz/session answers
+ * identity only — { signedIn, email }, never a token. Specs that
+ * mint a session mid-flow (signup, admin login) register their own
+ * stateful route after this one and flip it on the mint response,
+ * as the Worker setting the cookie would.
+ */
+export async function stubSessionIdentity(
+  page: Page,
+  identity: Partial<SessionIdentity> = {},
+): Promise<void> {
+  const signedIn = identity.signedIn ?? false;
+  const body: SessionIdentity = {
+    signedIn,
+    email:
+      identity.email === undefined
+        ? signedIn
+          ? 'owner@example.com'
+          : null
+        : identity.email,
+  };
+  await page.route('**/__oz/session', (route) =>
+    route.fulfill(jsonRoute(body)),
+  );
+}
+
+/**
+ * The BFF invariant in storage form: neither the legacy session
+ * token key nor its cached-email companion is ever written (the
+ * client scrubs both on load). Call after the page under test has
+ * settled; polls because the scrub/identity probe are async.
+ */
+export async function expectNoSessionTokenStorage(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => ({
+        oz_session: sessionStorage.getItem('oz_session'),
+        oz_email: sessionStorage.getItem('oz_email'),
+      })),
+    )
+    .toEqual({ oz_session: null, oz_email: null });
+}
+
+export interface BffRequestHeaders {
+  bff?: string;
+  authorization?: string;
+}
+
+/** Capture the two headers that grade a mutating BFF call. */
+export function bffRequestHeaders(
+  headers: Record<string, string>,
+): BffRequestHeaders {
+  return {
+    bff: headers['x-oz-bff'],
+    authorization: headers.authorization,
+  };
+}
+
+/**
+ * Every mutating BFF call carries the custom X-Oz-Bff header (the
+ * CSRF belt a cross-site form cannot set) and no Authorization —
+ * the Worker injects the bearer server-side from the cookie.
+ */
+export function expectBffMutations(requests: BffRequestHeaders[]): void {
+  expect(requests.length).toBeGreaterThan(0);
+  for (const request of requests) {
+    expect(request.bff, 'mutating BFF call must send X-Oz-Bff: 1').toBe('1');
+    expect(
+      request.authorization,
+      'page JS must not send Authorization to the BFF',
+    ).toBeUndefined();
+  }
+}
+
 export interface MeOverrides {
   tenant?: Record<string, unknown>;
   license?: Record<string, unknown> | null;
@@ -144,7 +228,7 @@ export async function stubMe(
             ...overrides.subscription,
           },
   };
-  await page.route('**/api/v1/web/me', (route) =>
+  await page.route('**/__oz/api/web/me', (route) =>
     route.fulfill(jsonRoute(body)),
   );
 }
@@ -161,7 +245,7 @@ export async function stubDevices(
     },
   ],
 ): Promise<void> {
-  await page.route('**/api/v1/web/devices', (route) =>
+  await page.route('**/__oz/api/web/devices', (route) =>
     route.fulfill(jsonRoute({ devices })),
   );
 }
@@ -170,14 +254,13 @@ export async function stubIdentities(
   page: Page,
   identities: Record<string, unknown>[] = [],
 ): Promise<void> {
-  await page.route('**/api/v1/web/identities', (route) =>
+  await page.route('**/__oz/api/web/identities', (route) =>
     route.fulfill(jsonRoute({ identities })),
   );
 }
 
 export interface SignedInOptions {
   email?: string;
-  token?: string;
   /** false when the spec already stubbed runtime-config itself. */
   runtime?: RuntimeConfigOverrides | false;
   me?: MeOverrides;
@@ -186,24 +269,22 @@ export interface SignedInOptions {
 }
 
 /**
- * Signed-in account in one call: session seed plus runtime-config
- * and the /me + devices + identities stubs, in their real shapes.
+ * Signed-in account in one call: identity stub plus runtime-config
+ * and the BFF /me + devices + identities stubs, in their real
+ * shapes. No sessionStorage seed — the cookie the Worker would set
+ * is httpOnly, so identity is all the page can observe. Registered
+ * after runtime-config so this identity wins over its signed-out
+ * default.
  */
 export async function signedIn(
   page: Page,
   opts: SignedInOptions = {},
 ): Promise<void> {
   const email = opts.email ?? 'owner@example.com';
-  await page.addInitScript(
-    ({ token, email: seededEmail }) => {
-      sessionStorage.setItem('oz_session', token);
-      sessionStorage.setItem('oz_email', seededEmail);
-    },
-    { token: opts.token ?? 'e2e-stub-token', email },
-  );
   if (opts.runtime !== false) {
     await stubRuntimeConfig(page, opts.runtime);
   }
+  await stubSessionIdentity(page, { signedIn: true, email });
   await stubMe(page, {
     ...opts.me,
     tenant: { email, ...opts.me?.tenant },

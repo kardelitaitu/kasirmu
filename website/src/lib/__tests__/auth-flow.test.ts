@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { labelMap } from '../../i18n';
-import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, dashboardRedirectUrl, expireDeadSession, freshSessionTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../auth-flow';
+import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, dashboardRedirectUrl, expireDeadSession, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../auth-flow';
 
 const id = labelMap('id', [...AUTH_FLOW_LABELS, 'login.errorSend', 'signup.errorRegister']);
 
@@ -75,34 +75,25 @@ describe('auth return target', () => {
   });
 });
 
-describe('fresh identity establishment', () => {
-  it('a malformed exchange code does not skip stale-cookie expiry', async () => {
-    const calls: string[] = [];
-    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
-      calls.push(`${init?.method ?? 'GET'} ${url}`);
-      return { ok: true, status: 200, json: async () => ({ code: { nested: true } }) };
-    }));
-    try {
-      expect(await freshSessionTarget('https://license.test', 'tok-b', '/en/account')).toBe('/en/account');
-      expect(calls).toContain('POST /__oz/logout');
-    } finally { vi.unstubAllGlobals(); }
-  });
-
-  it('expireDeadSession clears storage AND expires the cookie identity', async () => {
+describe('expireDeadSession — BFF logout', () => {
+  it('scrubs legacy storage AND expires the cookie via POST /__oz/logout with X-Oz-Bff', async () => {
     sessionStorage.setItem('oz_session', 'tok-dead');
     sessionStorage.setItem('oz_email', 'dead@example.com');
-    const calls: string[] = [];
+    const calls: Array<[string, RequestInit | undefined]> = [];
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
-      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      calls.push([url, init]);
       return { ok: true, status: 200, json: async () => ({}) };
     }));
     try {
       await expireDeadSession();
       expect(sessionStorage.getItem('oz_session')).toBeNull();
       expect(sessionStorage.getItem('oz_email')).toBeNull();
-      // Without this the dead cookie token resurrects on the next
-      // hasSession() probe: header says signed-in, account says anon.
-      expect(calls).toEqual(['POST /__oz/logout']);
+      // Without this the dead cookie resurrects on the next identity probe:
+      // header says signed-in, account says anon.
+      expect(calls).toHaveLength(1);
+      expect(calls[0][0]).toBe('/__oz/logout');
+      expect(calls[0][1]?.method).toBe('POST');
+      expect(new Headers(calls[0][1]?.headers).get('x-oz-bff')).toBe('1');
     } finally { vi.unstubAllGlobals(); }
   });
 });

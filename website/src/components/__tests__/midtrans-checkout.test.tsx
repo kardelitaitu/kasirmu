@@ -18,13 +18,13 @@ import { labelMap } from '../../i18n';
 
 beforeEach(() => {
   vi.resetModules();
+  // No licence-origin config: snap + identity are relative BFF paths.
   const env = import.meta.env as Record<string, unknown>;
-  env.PUBLIC_LICENSE_API_URL = 'https://license.test';
+  env.PUBLIC_LICENSE_API_URL = '';
+  delete window.__OZ_CONFIG__;
   sessionStorage.clear();
-  // The snap token fetch is real enough: stub the API on global fetch.
-  // URL-aware so the session probe (/__oz/session) and the snap endpoint can
-  // answer differently. Default: no cookie (401) — tests that need a cookie
-  // session either set sessionStorage or override this stub.
+  localStorage.clear();
+  // Stub the BFF on global fetch: identity probe signed-in, snap mints.
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
@@ -33,7 +33,7 @@ beforeEach(() => {
           status,
           headers: { 'Content-Type': 'application/json' },
         });
-      if (url === '/__oz/session') return json({ error: 'not signed in' }, 401);
+      if (url === '/__oz/session') return json({ signedIn: true, email: 'buyer@test.com' });
       return json({ token: 'snap-token-123', redirect_url: '' });
     }),
   );
@@ -59,31 +59,29 @@ async function clickButton(container: HTMLElement) {
 }
 
 describe('openMidtransCheckout', () => {
-  it('requests a snap token with the session and calls snap.pay', async () => {
-    sessionStorage.setItem('oz_session', 'sess-1');
+  it('requests a snap token via the BFF and calls snap.pay', async () => {
     const pay = vi.fn((_t: string, opts?: { onClose?: () => void }) => opts?.onClose?.());
     (window as unknown as { snap: unknown }).snap = { pay };
 
     const { openMidtransCheckout } = await import('../midtrans');
     await openMidtransCheckout('plus', 'yearly');
 
-    expect(fetch).toHaveBeenCalledWith(
-      'https://license.test/api/v1/midtrans/snap',
-      expect.objectContaining({
-        method: 'POST',
-        headers: expect.objectContaining({
-          Authorization: 'Bearer sess-1',
-          'Content-Type': 'application/json',
-        }),
-        body: JSON.stringify({ tier_key: 'plus', period: 'yearly' }),
-      }),
-    );
+    const snapCall = (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      .find(([u]) => u === '/__oz/api/midtrans/snap');
+    expect(snapCall).toBeDefined();
+    const init = snapCall![1] as RequestInit;
+    expect(init.method).toBe('POST');
+    expect(init.body).toBe(JSON.stringify({ tier_key: 'plus', period: 'yearly' }));
+    const headers = new Headers(init.headers);
+    expect(headers.get('Content-Type')).toBe('application/json');
+    expect(headers.get('X-Oz-Bff')).toBe('1');
+    expect(headers.get('Authorization')).toBeNull();
+    expect(init.credentials).toBe('same-origin');
     expect(pay).toHaveBeenCalledWith('snap-token-123', expect.any(Object));
     delete (window as unknown as { snap?: unknown }).snap;
   });
 
   it('reports completion through onClose when onSuccess fired', async () => {
-    sessionStorage.setItem('oz_session', 'sess-1');
     const onClosed = vi.fn();
     let successCb: (() => void) | undefined;
     let closeCb: (() => void) | undefined;
@@ -104,57 +102,7 @@ describe('openMidtransCheckout', () => {
     delete (window as unknown as { snap?: unknown }).snap;
   });
 
-  it('throws without a session token', async () => {
-    const { openMidtransCheckout } = await import('../midtrans');
-    await expect(openMidtransCheckout('plus', 'yearly')).rejects.toThrow('midtrans not configured');
-  });
-
-  it('resolves the license API at click time, so a late runtime config still checks out', async () => {
-    // The late-config regression, measured in a browser 2026-09-23: the account
-    // dashboard renders, loads this module, and only THEN receives
-    // /__oz/runtime-config.js. A module-scope `const API = licenseApiUrl()`
-    // froze the pre-config undefined, so the click threw 'midtrans not
-    // configured' and issued no request at all — the runtime URL must win even
-    // when it arrives after import.
-    // Empty string, not undefined: an assignment of undefined to
-    // import.meta.env does not take effect under Vitest, so the build-time
-    // value would silently survive and this test would prove nothing.
-    (import.meta.env as Record<string, unknown>).PUBLIC_LICENSE_API_URL = '';
-    const { openMidtransCheckout } = await import('../midtrans');
-    window.__OZ_CONFIG__ = { licenseApiUrl: 'https://license.late' };
-    sessionStorage.setItem('oz_session', 'sess-1');
-    const pay = vi.fn((_t: string, opts?: { onClose?: () => void }) => opts?.onClose?.());
-    (window as unknown as { snap: unknown }).snap = { pay };
-
-    try {
-      await openMidtransCheckout('plus', 'yearly');
-
-      expect(fetch).toHaveBeenCalledWith(
-        'https://license.late/api/v1/midtrans/snap',
-        expect.objectContaining({ method: 'POST' }),
-      );
-      expect(pay).toHaveBeenCalledWith('snap-token-123', expect.any(Object));
-    } finally {
-      delete (window as unknown as { snap?: unknown }).snap;
-      delete window.__OZ_CONFIG__;
-    }
-  });
-
-  it('throws when neither the runtime config nor the build-time URL is set', async () => {
-    // Empty string, not undefined: see the note in the test above.
-    (import.meta.env as Record<string, unknown>).PUBLIC_LICENSE_API_URL = '';
-    delete window.__OZ_CONFIG__;
-    const { openMidtransCheckout } = await import('../midtrans');
-    sessionStorage.setItem('oz_session', 'sess-1');
-
-    await expect(openMidtransCheckout('plus', 'yearly')).rejects.toThrow('midtrans not configured');
-  });
-
-  it('uses the cookie token when sessionStorage is empty (cookie-only session)', async () => {
-    // The regression: reading sessionStorage directly made the id-locale
-    // checkout fail outright for a user signed in via the httpOnly cookie in a
-    // new tab (per-tab sessionStorage empty). It must resolve cookie-first.
-    sessionStorage.clear();
+  it('throws when the BFF snap request is rejected (dead session 401)', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) => {
@@ -163,10 +111,24 @@ describe('openMidtransCheckout', () => {
             status,
             headers: { 'Content-Type': 'application/json' },
           });
-        if (url === '/__oz/session') return json({ token: 'cookie.token' });
-        return json({ token: 'snap-token-123', redirect_url: '' });
+        if (url === '/__oz/session') return json({ signedIn: false, email: null });
+        return json({ error: 'not signed in' }, 401);
       }),
     );
+    const pay = vi.fn();
+    (window as unknown as { snap: unknown }).snap = { pay };
+    const { openMidtransCheckout } = await import('../midtrans');
+    await expect(openMidtransCheckout('plus', 'yearly')).rejects.toThrow('snap token request failed');
+    expect(pay).not.toHaveBeenCalled();
+    delete (window as unknown as { snap?: unknown }).snap;
+  });
+
+  it('needs no licence runtime config and no stored credential (cookie session)', async () => {
+    // BFF regression pin: the snap request is a relative path authed by
+    // the Worker's httpOnly cookie, so empty storage + absent runtime
+    // config (both set in beforeEach) must still check out. The old
+    // direct-to-licence call threw 'midtrans not configured' here.
+    sessionStorage.clear();
     const pay = vi.fn((_t: string, opts?: { onClose?: () => void }) => opts?.onClose?.());
     (window as unknown as { snap: unknown }).snap = { pay };
 
@@ -174,10 +136,8 @@ describe('openMidtransCheckout', () => {
     await openMidtransCheckout('plus', 'yearly');
 
     expect(fetch).toHaveBeenCalledWith(
-      'https://license.test/api/v1/midtrans/snap',
-      expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: 'Bearer cookie.token' }),
-      }),
+      '/__oz/api/midtrans/snap',
+      expect.objectContaining({ method: 'POST', credentials: 'same-origin' }),
     );
     expect(pay).toHaveBeenCalledWith('snap-token-123', expect.any(Object));
     delete (window as unknown as { snap?: unknown }).snap;
@@ -189,7 +149,6 @@ describe('CheckoutButton market routing', () => {
     vi.doMock('../midtrans', () => ({ openMidtransCheckout: vi.fn().mockResolvedValue(undefined) }));
     vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
     const { openMidtransCheckout } = await import('../midtrans');
-    sessionStorage.setItem('oz_session', 'sess-1');
     sessionStorage.setItem('oz_region', 'id');
 
     const { container, root } = await renderButton('id', {
@@ -210,7 +169,6 @@ describe('CheckoutButton market routing', () => {
     vi.doMock('../midtrans', () => ({ openMidtransCheckout: vi.fn().mockResolvedValue(undefined) }));
     vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
     const { openMidtransCheckout } = await import('../midtrans');
-    sessionStorage.setItem('oz_session', 'sess-1');
     sessionStorage.setItem('oz_region', 'id');
 
     const { container, root } = await renderButton('id', {
@@ -239,7 +197,6 @@ describe('CheckoutButton market routing', () => {
     vi.doMock('../../lib/checkout-config', () => ({ isPaddleConfigured: () => true, isPlaceholderPriceId: () => false }));
     vi.doMock('../../lib/session', () => ({ hasSession: () => Promise.resolve(true), getSessionEmail: () => Promise.resolve('a@b.com') }));
     const { openPaddleCheckout } = await import('../paddle');
-    sessionStorage.setItem('oz_session', 'sess-1');
 
     const { container, root } = await renderButton('en', {
       tierKey: 'plus',
@@ -267,7 +224,6 @@ describe('CheckoutButton market routing', () => {
     vi.doMock('../../lib/checkout-config', () => ({ isPaddleConfigured: () => true, isPlaceholderPriceId: () => false }));
     vi.doMock('../../lib/session', () => ({ hasSession: () => Promise.resolve(true), getSessionEmail: () => Promise.resolve('a@b.com') }));
     const { openPaddleCheckout } = await import('../paddle');
-    sessionStorage.setItem('oz_session', 'sess-1');
 
     const { container, root } = await renderButton('en', {
       tierKey: 'plus',
@@ -290,7 +246,6 @@ describe('Snap outcome landings (H1 lane A)', () => {
     vi.doUnmock('../../lib/session');
     vi.doUnmock('../../lib/checkout-config');
     vi.resetModules();
-    sessionStorage.setItem('oz_session', 'sess-1');
     const onClosed = vi.fn();
     let opts: Record<string, (() => void) | undefined> = {};
     (window as unknown as { snap: unknown }).snap = {
@@ -332,7 +287,6 @@ describe('Snap outcome landings (H1 lane A)', () => {
       }),
     }));
     vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
-    sessionStorage.setItem('oz_session', 'sess-1');
     sessionStorage.setItem('oz_region', 'id');
     const r = await renderButton('id', { tierKey: 'plus', name: 'Plus', cta: 'Mulai', period: 'yearly' });
     await clickButton(r.container);

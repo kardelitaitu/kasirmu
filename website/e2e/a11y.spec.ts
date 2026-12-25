@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from 'playwright/test';
-import { seedStorage, signedIn } from './helpers';
+import { expectNoSessionTokenStorage, seedStorage, signedIn } from './helpers';
 
 /**
  * Axe scan of the key surfaces: zero violations at ANY impact
@@ -117,7 +117,7 @@ test('axe: /en/pricing/ in Indonesia region has no violations at any impact', as
 
 // Signed-in account renders sections (devices badge, subscription)
 // the signed-out route never shows; signedIn() stubs the Worker
-// runtime-config and the licence API in their real shapes.
+// runtime-config, identity probe, and BFF API in their real shapes.
 test('axe: /en/account/ signed in has no violations at any impact', async ({ page }) => {
   await signedIn(page);
   await page.goto('/en/account/');
@@ -132,6 +132,7 @@ test('axe: /en/account/ signed in has no violations at any impact', async ({ pag
     window.scrollTo(0, 0);
   });
   await expect(page.getByText('POS-ONE')).toBeVisible();
+  await expectNoSessionTokenStorage(page);
   await expectNoAxeViolations(page, '/en/account/ (signed in)');
 });
 

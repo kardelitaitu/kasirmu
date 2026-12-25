@@ -5,12 +5,12 @@ import PasswordStrength, { PASSWORD_STRENGTH_LABELS } from './PasswordStrength';
 import OtpInput, { OTP_LABELS } from './OtpInput';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
-import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
-import { AUTH_FLOW_LABELS, authFetch, authQuerySuffix, authReturnTarget, clearStaleSessionCookie, dashboardRedirectUrl, freshSessionTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
+import { bffFetch, invalidateSessionCache } from '../lib/session';
+import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, dashboardRedirectUrl, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
 import { useResendCooldown } from '../lib/use-resend-cooldown';
 import PasswordResetForm from './PasswordResetForm';
 
-/** Sign-in form: email-code + password tabs, reset flow, exchange-cookie redirect. */
+/** Sign-in form: email-code + password tabs, reset flow, BFF mint + dashboard handoff. */
 
 /**
  * Strings this island reads — itself, `PasswordField` and `PasswordStrength`.
@@ -170,63 +170,44 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
   }
 
   const redirectAfterAuth = async () => {
-    // Honor ?next= (e.g. back to pricing after the sign-in gate) but
-    // only for same-site paths — never a protocol-relative or external
-    // URL (open-redirect guard).
+    // The BFF mint already overwrote the cookie with this identity, so the
+    // paint hint must not contradict it and no fresh-session exchange is
+    // needed for same-origin targets.
+    invalidateSessionCache();
     // Honor ?redirect= (from the dashboard auth gate, ADR #42) — a full
-    // URL to a dashboard subdomain. Exchange the JWT for a short-lived
-    // one-time code (hardening F1) so the real session token never appears
-    // in a URL; the Worker consumes the code and sets the httpOnly cookie.
+    // URL to a dashboard subdomain. Cookie scopes do not cross hosts, so
+    // exchange the cookie session for a short-lived one-time code
+    // (hardening F1); the session token itself never appears in a URL.
     const redirect = new URLSearchParams(window.location.search).get('redirect');
-    // Deliberate exception to the one-session-owner rule (src/lib/session.ts).
-    // This is not a "is the user signed in?" query — it is the token THIS login
-    // just minted, read immediately after the auth handler wrote it to
-    // sessionStorage (all three paths below do so right before calling this).
-    // Cookie-first resolution would be wrong here: the cookie can still hold an
-    // older identity (signing in as B while A's cookie is set), and the
-    // dashboard must receive the account that just authenticated, so the
-    // freshest token has to win. Pinned by auth-form.test.tsx — "uses the token
-    // this login just minted, not a cookie token" — which fails if this is
-    // rerouted through getSessionToken().
-    const token = sessionStorage.getItem(SESSION_STORAGE_KEY);
-    if (redirect && token) {
+    const u = redirect ? dashboardRedirectUrl(redirect) : null;
+    if (u) {
       try {
-        const u = dashboardRedirectUrl(redirect);
-        if (u) {
-          const res = await authFetch(`${API}/api/v1/web/exchange-issue`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          });
-          if (res.ok) {
-            const body = await res.json() as { code?: unknown };
-            if (typeof body.code === 'string' && body.code) {
-              u.searchParams.set('code', body.code);
-              window.location.href = u.toString();
-              return;
-            }
+        const res = await bffFetch('/__oz/auth/exchange-issue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        if (res.ok) {
+          const body = await res.json() as { code?: unknown };
+          // Validate, never cast: a truthy non-string code would navigate
+          // with code=[object Object] instead of the clean-URL fallback.
+          if (typeof body.code === 'string' && body.code) {
+            u.searchParams.set('code', body.code);
           }
-          // Exchange failed — land on the dashboard URL clean (no code,
-          // no token). The Worker's no-cookie gate redirects to the
-          // subdomain login page so the user is never stranded. The old
-          // `?token=` fallback is removed (WEB-1): the Worker no longer
-          // consumes `?token=`, so the fallback only leaked the JWT into
-          // browser history and the Referer header.
-          await clearStaleSessionCookie();
-          window.location.href = u.toString();
-          return;
         }
       } catch {
-        // Invalid URL or network error — fall through to the next handler.
+        // Exchange unreachable — land on the dashboard URL clean (no code,
+        // no token). The Worker's no-cookie gate redirects to the
+        // subdomain login page so the user is never stranded. The fresh
+        // marketing cookie is NOT cleared: it is this identity now.
       }
+      window.location.href = u.toString();
+      return;
     }
-    // Security: an origin check, not a prefix test. The previous guard returned
-    // '/\\evil.com' verbatim, and the URL parser resolves that to //evil.com — a
-    // protocol-relative navigation to another origin. See lib/safe-next.ts.
-    const target = authReturnTarget(locale, window.location.search);
-    // Exchange fresh identity into cookie; on failure expire stale cookie so
-    // cookie-first resolution cannot resurrect the previous account over the
-    // fresh sessionStorage token.
-    window.location.href = await freshSessionTarget(API, token, target);
+    // Honor ?next= (e.g. back to pricing after the sign-in gate) but only
+    // for same-site paths — never a protocol-relative or external URL
+    // (open-redirect guard; see lib/safe-next.ts via authReturnTarget).
+    window.location.href = authReturnTarget(locale, window.location.search);
   };
 
   const switchMode = (next: Mode) => {
@@ -270,7 +251,7 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
     setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await authFetch(`${API}/api/v1/web/login`, {
+      const res = await bffFetch('/__oz/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
@@ -281,12 +262,8 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
         setError(localizedServerError(labels, res.status, body.error, 'login.errorLogin'));
         return;
       }
-      const data = (await res.json()) as { token?: string };
-      if (typeof data.token !== 'string' || !data.token) throw new Error('no token');
-      sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
-      // Cache the verified email so checkout can prefill it without a
-      // round-trip to /me (see paddle.getSessionEmail).
-      sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
+      // Mint success means the Worker set the httpOnly cookie (a tokenless
+      // 200 upstream is a Worker 502, never a silent signed-out success).
       await redirectAfterAuth();
     } catch {
       setServiceFault(true);
@@ -301,7 +278,7 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
     setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await authFetch(`${API}/api/v1/web/request-otp`, {
+      const res = await bffFetch('/__oz/auth/request-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase() }),
@@ -327,7 +304,7 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
     setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await authFetch(`${API}/api/v1/web/verify-otp`, {
+      const res = await bffFetch('/__oz/auth/verify-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), code }),
@@ -339,10 +316,6 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
         if (!isServiceFaultStatus(res.status)) refocusOtpAfterFailure.current = true;
         return;
       }
-      const data = (await res.json()) as { token?: string };
-      if (typeof data.token !== 'string' || !data.token) throw new Error('no token');
-      sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
-      sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
       await redirectAfterAuth();
     } catch {
       setServiceFault(true);
@@ -391,7 +364,6 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
       <PasswordResetForm
         locale={locale}
         labels={labels}
-        api={API}
         initialEmail={email || resetEmail}
         onBack={() => setView('login')}
         onAuthenticated={redirectAfterAuth}
@@ -447,7 +419,7 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
                   setError(''); setServiceFault(false);
                   setLoading(true);
                   try {
-                    const res = await authFetch(`${API}/api/v1/web/request-otp`, {
+                    const res = await bffFetch('/__oz/auth/request-otp', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ email: email.trim().toLowerCase() }),

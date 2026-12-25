@@ -473,7 +473,6 @@
     "status": "Status",
     "expires": "Expires",
     "logout": "Sign out",
-    "notConfigured": "The license API is not configured on this deployment.",
     "noSubscription": "You don't have an active subscription yet. Choose a plan to get started.",
     "checkoutUnavailable": "Online checkout isn't available yet — contact sales@kasir.mu to subscribe.",
     "subscribe": "Subscribe",
@@ -1404,7 +1403,6 @@
     "errorNetwork": "Could not reach the server. Please check your connection and try again.",
     "errorSessionExpired": "Your session has expired. Sign in again to pair this device.",
     "errorRateLimit": "Too many attempts. Please wait a moment and try again.",
-    "noCode": "No pairing code found. Open this page by scanning the QR code on your tablet.",
-    "notConfigured": "Pairing service is currently unavailable."
+    "noCode": "No pairing code found. Open this page by scanning the QR code on your tablet."
   }
 }

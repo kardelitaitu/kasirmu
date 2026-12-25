@@ -1,375 +1,241 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  EMAIL_STORAGE_KEY,
+  bffFetch,
+  clearSession,
   getCachedHasSession,
   getSessionEmail,
-  getSessionToken,
+  getSessionIdentity,
   hasSession,
   invalidateSessionCache,
-  SESSION_STORAGE_KEY,
 } from '../session';
 
 /**
- * R1 httpOnly-cookie session helper tests: getSessionToken must prefer the
- * Worker's /__oz/session cookie endpoint and fall back to sessionStorage
- * when the endpoint is absent (no-Worker dev) or returns no token.
+ * BFF identity client: the Worker holds the session token in the httpOnly
+ * cookie; page JS only ever learns identity from /__oz/session and talks to
+ * /__oz/auth/* + /__oz/api/* through bffFetch. No token in JS memory or
+ * storage — legacy oz_session/oz_email keys are scrubbed, never read.
  */
 
-describe('getSessionToken — R1 httpOnly cookie', () => {
-  beforeEach(() => {
-    vi.unstubAllGlobals();
-    sessionStorage.clear();
-  });
+const okJson = (data: unknown) => ({ ok: true, status: 200, json: async () => data });
 
-  it('returns the token from /__oz/session when the cookie exists', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ token: 'cookie.token' }),
-    }));
+beforeEach(() => {
+  vi.unstubAllGlobals();
+  sessionStorage.clear();
+  invalidateSessionCache();
+});
 
-    expect(await getSessionToken()).toBe('cookie.token');
-    expect(fetch).toHaveBeenCalledWith('/__oz/session', expect.objectContaining({ signal: expect.any(AbortSignal) }));
-  });
-
-  it('falls back to sessionStorage when the endpoint returns no token', async () => {
-    sessionStorage.setItem('oz_session', 'stored.token');
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ error: 'no token field' }),
-    }));
-
-    expect(await getSessionToken()).toBe('stored.token');
-  });
-
-  it('falls back to sessionStorage when the endpoint 401s', async () => {
-    sessionStorage.setItem('oz_session', 'stored.token');
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: false,
-      status: 401,
-      json: async () => ({ error: 'not signed in' }),
-    }));
-
-    expect(await getSessionToken()).toBe('stored.token');
-  });
-
-  it('falls back to sessionStorage when there is no Worker (fetch rejects)', async () => {
-    sessionStorage.setItem('oz_session', 'stored.token');
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
-
-    expect(await getSessionToken()).toBe('stored.token');
-  });
-
-  it('returns null when neither the cookie nor sessionStorage has a token', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: false,
-      status: 401,
-      json: async () => ({ error: 'not signed in' }),
-    }));
-
-    expect(await getSessionToken()).toBeNull();
-  });
-
-  it('collapses concurrent callers into a single /__oz/session request', async () => {
-    // The header resolves the session on load and again on astro:page-load,
-    // and the checkout CTA also asks — without dedupe a page fired several
-    // identical probes.
-    const fetchSpy = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ token: 'cookie.token' }),
-    });
+describe('bffFetch — shared BFF wrapper', () => {
+  it('adds X-Oz-Bff and same-origin credentials, preserving caller headers', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(okJson({}));
     vi.stubGlobal('fetch', fetchSpy);
 
-    const [a, b] = await Promise.all([getSessionToken(), getSessionToken()]);
-    expect(a).toBe('cookie.token');
-    expect(b).toBe('cookie.token');
+    await bffFetch('/__oz/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/__oz/auth/login');
+    expect(init.credentials).toBe('same-origin');
+    const headers = new Headers(init.headers);
+    expect(headers.get('x-oz-bff')).toBe('1');
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('authorization')).toBeNull();
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('accepts Headers instances and overrides a caller X-Oz-Bff', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(okJson({}));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await bffFetch('/__oz/api/web/me', { headers: new Headers({ 'X-Oz-Bff': '0' }) });
+
+    const headers = new Headers((fetchSpy.mock.calls[0][1] as RequestInit).headers);
+    expect(headers.get('x-oz-bff')).toBe('1');
+  });
+});
+
+describe('getSessionIdentity — identity only, never a token', () => {
+  it('returns signed-in identity from /__oz/session', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      okJson({ signedIn: true, email: 'alice@example.com' }),
+    ));
+    expect(await getSessionIdentity()).toEqual({ signedIn: true, email: 'alice@example.com' });
+    expect(fetch).toHaveBeenCalledWith('/__oz/session', expect.objectContaining({
+      credentials: 'same-origin',
+      signal: expect.any(AbortSignal),
+    }));
+  });
+
+  it('ignores the legacy token field entirely (deploy-A body)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      okJson({ signedIn: false, email: null, token: 'legacy.token' }),
+    ));
+    expect(await getSessionIdentity()).toEqual({ signedIn: false, email: null });
+    expect(await hasSession()).toBe(false);
+  });
+
+  it('scrubs legacy oz_session/oz_email storage keys and never reads them', async () => {
+    sessionStorage.setItem('oz_session', 'stored.token');
+    sessionStorage.setItem('oz_email', 'stored@example.com');
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
+
+    expect(await getSessionIdentity()).toEqual({ signedIn: false, email: null });
+    expect(sessionStorage.getItem('oz_session')).toBeNull();
+    expect(sessionStorage.getItem('oz_email')).toBeNull();
+  });
+
+  it('degrades malformed bodies to signed-out, non-string email to null', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson({ signedIn: 'yes', email: 'a@b.c' })));
+    expect(await getSessionIdentity()).toEqual({ signedIn: false, email: null });
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson({ signedIn: true, email: 12345 })));
+    expect(await getSessionIdentity()).toEqual({ signedIn: true, email: null });
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson('not-an-object')));
+    expect(await getSessionIdentity()).toEqual({ signedIn: false, email: null });
+  });
+
+  it('collapses concurrent callers into a single probe', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(okJson({ signedIn: true, email: null }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const [a, b] = await Promise.all([getSessionIdentity(), hasSession()]);
+    expect(a.signedIn).toBe(true);
+    expect(b).toBe(true);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });
 
-describe('hasSession — cookie-first session gate', () => {
-  beforeEach(() => {
-    vi.unstubAllGlobals();
-    sessionStorage.clear();
+describe('hasSession — cached paint hint', () => {
+  it('is null before resolve, tracks resolve, drops on invalidate', async () => {
+    expect(getCachedHasSession()).toBeNull();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson({ signedIn: true, email: null })));
+    expect(await hasSession()).toBe(true);
+    expect(getCachedHasSession()).toBe(true);
+
+    invalidateSessionCache();
+    expect(getCachedHasSession()).toBeNull();
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson({ signedIn: false, email: null })));
+    expect(await hasSession()).toBe(false);
+    expect(getCachedHasSession()).toBe(false);
+  });
+});
+
+describe('getSessionEmail — identity, else /__oz/api/web/me', () => {
+  it('uses the identity email without a /me call', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(
+      okJson({ signedIn: true, email: 'alice@example.com' }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    expect(await getSessionEmail()).toBe('alice@example.com');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('reports signed in from a cookie-only session with empty sessionStorage', async () => {
-    // The regression: a user signed in via the httpOnly cookie, opening the
-    // site in a new tab (sessionStorage is per-tab and therefore empty) must
-    // still be recognized as signed in.
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ token: 'cookie.token' }),
+  it('falls back to the BFF /me route when identity carries no email', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => {
+      calls.push(url);
+      return url.includes('/__oz/session')
+        ? okJson({ signedIn: true, email: null })
+        : okJson({ tenant: { email: 'b@example.com' } });
     }));
+    expect(await getSessionEmail()).toBe('b@example.com');
+    expect(calls).toEqual(['/__oz/session', '/__oz/api/web/me']);
+    // No email cache is written back to storage.
+    expect(sessionStorage.getItem('oz_email')).toBeNull();
+  });
+
+  it('returns null signed-out without calling /me, and rejects non-string /me email', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(okJson({ signedIn: false, email: null }));
+    vi.stubGlobal('fetch', fetchSpy);
+    expect(await getSessionEmail()).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) =>
+      url.includes('/__oz/session')
+        ? okJson({ signedIn: true, email: null })
+        : okJson({ tenant: { email: 12345 } })));
+    expect(await getSessionEmail()).toBeNull();
+  });
+});
+
+describe('clearSession — hints plus Worker logout', () => {
+  it('scrubs legacy keys, drops the hint, POSTs /__oz/logout with X-Oz-Bff', async () => {
+    sessionStorage.setItem('oz_session', 'tok');
+    sessionStorage.setItem('oz_email', 'alice@example.com');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson({ signedIn: true, email: null })));
+    await hasSession();
+    expect(getCachedHasSession()).toBe(true);
+
+    const fetchSpy = vi.fn().mockResolvedValue({ ok: false, status: 302, json: async () => ({}) });
+    vi.stubGlobal('fetch', fetchSpy);
+    await clearSession();
 
     expect(sessionStorage.getItem('oz_session')).toBeNull();
-    expect(await hasSession()).toBe(true);
+    expect(sessionStorage.getItem('oz_email')).toBeNull();
+    expect(getCachedHasSession()).toBe(false);
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/__oz/logout');
+    expect(init.method).toBe('POST');
+    expect(init.redirect).toBe('manual');
+    expect(init.credentials).toBe('same-origin');
+    expect(new Headers(init.headers).get('x-oz-bff')).toBe('1');
   });
 
-  it('reports signed in from a sessionStorage-only session (no Worker)', async () => {
-    sessionStorage.setItem('oz_session', 'stored.token');
+  it('never throws when the Worker is unreachable', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
-
-    expect(await hasSession()).toBe(true);
-  });
-
-  it('reports signed out when neither source has a token', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: false,
-      status: 401,
-      json: async () => ({ error: 'not signed in' }),
-    }));
-
-    expect(await hasSession()).toBe(false);
+    await expect(clearSession()).resolves.toBeUndefined();
   });
 });
 
 /**
- * The key used to be declared twice — once here, once in paddle.ts — and
- * written as a bare literal at eight call sites across AuthForm, SignupForm and
- * a hook nothing imported. These assertions are the alarm for a second spelling
- * reappearing, which is the failure that lets a writer and a reader disagree
- * about where the token lives.
+ * Red-first grep pins for the customer auth lane: the token must not exist
+ * in these files in any form — no Bearer construction, no storage token
+ * read/write, no deleted exports, no direct licence web routes in forms.
  */
-describe('the session storage key has exactly one owner', () => {
+describe('BFF pins — no token surface in the auth lane', () => {
   const SRC = join(import.meta.dirname, '..', '..');
-  const OWNER = 'lib/session.ts';
+  const LANE = [
+    'lib/session.ts',
+    'lib/auth-flow.ts',
+    'components/AuthForm.tsx',
+    'components/SignupForm.tsx',
+    'components/PasswordResetForm.tsx',
+  ];
+  const read = (file: string) => readFileSync(join(SRC, file), 'utf-8');
 
-  /** Every production module, i.e. not a test file or a __tests__ directory. */
-  const productionFiles = (): string[] => {
-    const found: string[] = [];
-    const walk = (relative: string): void => {
-      for (const entry of readdirSync(join(SRC, relative), { withFileTypes: true })) {
-        const path = relative ? `${relative}/${entry.name}` : entry.name;
-        if (entry.isDirectory()) {
-          if (entry.name === '__tests__' || entry.name === 'node_modules') continue;
-          walk(path);
-        } else if (/\.(ts|tsx|astro)$/.test(entry.name) && !/\.test\./.test(entry.name)) {
-          found.push(path);
-        }
-      }
-    };
-    walk('');
-    return found;
-  };
-
-  it('keeps the wire format: the value is still oz_session', () => {
-    // Not an implementation detail — a token the previous build wrote has to
-    // keep being found, and the Worker's cookie exchange keys off the same name.
-    expect(SESSION_STORAGE_KEY).toBe('oz_session');
-  });
-
-  it('is spelled as a literal in exactly one production file', () => {
-    const spellers = productionFiles().filter((file) =>
-      /['"]oz_session['"]/.test(readFileSync(join(SRC, file), 'utf-8')),
-    );
-    expect(spellers).toEqual([OWNER]);
-  });
-
-  it('is declared once, and not mirrored as a second constant', () => {
-    const declarations = productionFiles().filter((file) =>
-      /oz_session['"]\s*;?\s*$|=\s*['"]oz_session['"]/.test(readFileSync(join(SRC, file), 'utf-8')),
-    );
-    expect(declarations).toEqual([OWNER]);
-  });
-
-  it('is what every module that touches the token imports', () => {
-    // The read in AuthForm is the documented exemption from cookie-first
-    // resolution (it is the token THIS login just minted, not an "is the user
-    // signed in?" query) — but even an exempt read must not invent its own
-    // spelling of where the token lives.
-    for (const file of ['components/AuthForm.tsx', 'components/SignupForm.tsx']) {
-      const source = readFileSync(join(SRC, file), 'utf-8');
-      expect(source, `${file} reads or writes the token`).toMatch(/sessionStorage\.(get|set|remove)Item/);
-      expect(source, `${file} must import the key owner`).toContain('SESSION_STORAGE_KEY');
+  it('no Bearer, token exports, or fresh-session exchange plumbing', () => {
+    for (const file of LANE) {
+      const source = read(file);
+      expect(source, file).not.toMatch(/Bearer/);
+      expect(source, file).not.toMatch(/getSessionToken|SESSION_STORAGE_KEY|EMAIL_STORAGE_KEY/);
+      expect(source, file).not.toMatch(/freshSessionTarget|clearStaleSessionCookie/);
     }
   });
 
-  it('logout cleanup clears the same key the auth flows write', () => {
-    // clearSession (lib/session.ts, re-exported by paddle) removing a
-    // different string than AuthForm writes would leave a signed-in token
-    // behind after logout.
-    const owner = readFileSync(join(SRC, OWNER), 'utf-8');
-    expect(owner).toContain('sessionStorage.removeItem(SESSION_STORAGE_KEY)');
-    expect(owner).not.toMatch(/export const SESSION_KEY/);
+  it('only session.ts touches storage, and only to scrub legacy keys', () => {
+    for (const file of LANE.filter((f) => f !== 'lib/session.ts')) {
+      expect(read(file), file).not.toMatch(/sessionStorage/);
+    }
+    const owner = read('lib/session.ts');
+    expect(owner).not.toMatch(/sessionStorage\.(get|set)Item/);
+    expect(owner).toMatch(/sessionStorage\.removeItem/);
   });
 
-  /**
-   * The email cache has the same rule for the same reason, and had the same
-   * defect: `oz_email` was declared twice (here and as `paddle.EMAIL_KEY`) and
-   * written as a literal at four more sites. A reader and a writer disagreeing
-   * about the key is how logout leaves the previous user's address behind for
-   * checkout prefill — the tenant mix-up clearSession exists to prevent.
-   */
-  describe('the cached-email storage key has exactly one owner', () => {
-    it('keeps the wire format: the value is still oz_email', () => {
-      // An email cached by the previous build must keep being found, and
-      // paddle's /me cache must write where the auth forms wrote.
-      expect(EMAIL_STORAGE_KEY).toBe('oz_email');
-    });
-
-    it('is spelled as a literal exactly once in production code', () => {
-      // Counting occurrences rather than files: a second constant living inside
-      // the owner itself would pass a file-level check, and that is exactly the
-      // shape the duplicate took here (an `EMAIL_KEY` beside the real one).
-      const spellings = productionFiles().flatMap((file) =>
-        Array.from(readFileSync(join(SRC, file), 'utf-8').matchAll(/['"]oz_email['"]/g), () => file),
-      );
-      expect(spellings).toEqual([OWNER]);
-    });
-
-    it('is what every module that touches the cached email imports', () => {
-      for (const file of ['components/AuthForm.tsx', 'components/SignupForm.tsx']) {
-        const source = readFileSync(join(SRC, file), 'utf-8');
-        expect(source, `${file} must import the key owner`).toContain('EMAIL_STORAGE_KEY');
-        expect(source, `${file} must not spell the key itself`).not.toMatch(/['"]oz_email['"]/);
-      }
-    });
-  });
-});
-
-/**
- * The signed-in state cache that lets the header paint the correct label in a
- * client-router swap's own frame instead of a round trip later.
- *
- * It is a paint hint only — every navigation revalidates through
- * `hasSession()` — so what matters is that it is null until something
- * resolves, tracks the last resolve, and can be dropped on demand.
- */
-describe('hasSession — cached signed-in state', () => {
-  beforeEach(() => {
-    vi.unstubAllGlobals();
-    sessionStorage.clear();
-    invalidateSessionCache();
-  });
-
-  it('is null before anything has resolved', () => {
-    expect(getCachedHasSession()).toBeNull();
-  });
-
-  it('is true after a session resolves', async () => {
-    sessionStorage.setItem(SESSION_STORAGE_KEY, 'stored.token');
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
-
-    expect(await hasSession()).toBe(true);
-    expect(getCachedHasSession()).toBe(true);
-  });
-
-  it('is false after a resolve that finds no session', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
-
-    expect(await hasSession()).toBe(false);
-    expect(getCachedHasSession()).toBe(false);
-  });
-
-  it('follows the session when it changes', async () => {
-    sessionStorage.setItem(SESSION_STORAGE_KEY, 'stored.token');
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
-    await hasSession();
-    expect(getCachedHasSession()).toBe(true);
-
-    sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    await hasSession();
-    expect(getCachedHasSession()).toBe(false);
-  });
-
-  it('is dropped by invalidateSessionCache, so the next read re-probes', async () => {
-    sessionStorage.setItem(SESSION_STORAGE_KEY, 'stored.token');
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
-    await hasSession();
-    expect(getCachedHasSession()).toBe(true);
-
-    invalidateSessionCache();
-    expect(getCachedHasSession()).toBeNull();
-  });
-
-  it('is readable synchronously — getCachedHasSession returns, it does not await', async () => {
-    sessionStorage.setItem(SESSION_STORAGE_KEY, 'stored.token');
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
-    await hasSession();
-
-    // A caller inside an astro:after-swap handler cannot await: it has to
-    // paint in this turn or the browser paints without it.
-    expect(getCachedHasSession()).not.toBeNull();
-  });
-});
-
-/**
- * Malformed boundary data: the /__oz/session body and the stored token are
- * both outside this module's control (a misbehaving Worker, another script
- * writing the key). A non-string token must never be handed to callers as a
- * credential, and a blank stored value is not a session.
- */
-describe('getSessionToken — malformed boundary data', () => {
-  beforeEach(() => {
-    vi.unstubAllGlobals();
-    sessionStorage.clear();
-    invalidateSessionCache();
-  });
-
-  it('ignores a non-string token from /__oz/session and falls back to storage', async () => {
-    sessionStorage.setItem(SESSION_STORAGE_KEY, 'stored.token');
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ token: 12345 }),
-    }));
-
-    expect(await getSessionToken()).toBe('stored.token');
-  });
-
-  it('ignores a non-object /__oz/session body and falls back to storage', async () => {
-    sessionStorage.setItem(SESSION_STORAGE_KEY, 'stored.token');
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => 'not-an-object',
-    }));
-
-    expect(await getSessionToken()).toBe('stored.token');
-  });
-
-  it('treats a blank stored token as no session', async () => {
-    sessionStorage.setItem(SESSION_STORAGE_KEY, '   ');
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
-
-    expect(await getSessionToken()).toBeNull();
-    expect(await hasSession()).toBe(false);
-  });
-});
-
-describe('getSessionEmail — identity binding', () => {
-  it('does not return cached email for a different cookie identity', async () => {
-    sessionStorage.setItem(SESSION_STORAGE_KEY, 'token-a');
-    sessionStorage.setItem(EMAIL_STORAGE_KEY, 'a@example.com');
-    window.__OZ_CONFIG__ = { licenseApiUrl: 'https://license.test' };
-    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => ({
-      ok: true, status: 200,
-      json: async () => url.includes('/__oz/session') ? { token: 'token-b' } : { tenant: { email: 'b@example.com' } },
-    })));
-    expect(await getSessionEmail()).toBe('b@example.com');
-    // The divergent cookie email must NOT be cached over A's stored
-    // identity: if B's cookie later expires, the storage fallback is A
-    // again and a cached b@ would be returned for A's token (checkout
-    // would attach to B's tenant). A's cache stays bound to A's token.
-    expect(sessionStorage.getItem(EMAIL_STORAGE_KEY)).toBe('a@example.com');
-  });
-
-  it('rejects a non-string /me email instead of caching or returning it', async () => {
-    sessionStorage.clear();
-    sessionStorage.setItem(SESSION_STORAGE_KEY, 'token-a');
-    window.__OZ_CONFIG__ = { licenseApiUrl: 'https://license.test' };
-    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => ({
-      ok: true, status: 200,
-      json: async () => url.includes('/__oz/session') ? { token: 'token-a' } : { tenant: { email: 12345 } },
-    })));
-    expect(await getSessionEmail()).toBeNull();
-    expect(sessionStorage.getItem(EMAIL_STORAGE_KEY)).toBeNull();
+  it('forms post to BFF auth routes, never direct licence web routes', () => {
+    for (const file of LANE.filter((f) => f.startsWith('components/'))) {
+      expect(read(file), file).not.toContain('/api/v1/web/');
+    }
+    expect(read('components/AuthForm.tsx')).toContain('/__oz/auth/login');
+    expect(read('components/AuthForm.tsx')).toContain('/__oz/auth/exchange-issue');
+    expect(read('components/SignupForm.tsx')).toContain('/__oz/auth/register');
+    expect(read('components/SignupForm.tsx')).toContain('/__oz/api/web/set-password');
+    expect(read('components/PasswordResetForm.tsx')).toContain('/__oz/auth/reset-password');
   });
 });

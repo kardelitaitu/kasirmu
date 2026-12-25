@@ -1,10 +1,7 @@
 import { useEffect, useState } from 'react';
 import { t, type Labels } from '../i18n/labels';
-import { licenseApiUrl } from '../lib/runtime-config';
-import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
-import { getSessionToken } from '../lib/session';
+import { bffFetch, getSessionIdentity } from '../lib/session';
 import { expireDeadSession } from '../lib/auth-flow';
-import { timedFetch } from '../lib/timed-fetch';
 
 /**
  * Strings this island reads.
@@ -30,7 +27,6 @@ export const PAIR_LABELS = [
   'pair.errorSessionExpired',
   'pair.errorRateLimit',
   'pair.noCode',
-  'pair.notConfigured',
 ] as const;
 
 interface Props {
@@ -57,45 +53,28 @@ function formatDisplayCode(raw: string): string {
 }
 
 export default function PairView({ locale, labels }: Props) {
-  const API = licenseApiUrl();
-  // Same late-arrival contract as the other URL-gated islands.
-  useRuntimeConfigArrival();
   const [state, setState] = useState<ViewState>('loading');
   const [code, setCode] = useState('');
-  const [token, setToken] = useState<string | null>(null);
   const [claiming, setClaiming] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
-    setMounted(true);
     // Parse ?code= from the browser URL search parameters
     const params = new URLSearchParams(window.location.search);
     const rawCode = params.get('code') ?? '';
     setCode(formatDisplayCode(rawCode));
 
     void (async () => {
+      // Identity gate only: the browser learns signed-in or not, never a
+      // credential. The claim call itself is cookie-authed by the Worker.
       try {
-        const sessionToken = await getSessionToken();
-        if (!sessionToken) {
-          setState('anon');
-          return;
-        }
-        setToken(sessionToken);
-        setState('ready');
+        const identity = await getSessionIdentity();
+        setState(identity.signedIn ? 'ready' : 'anon');
       } catch {
         setState('anon');
       }
     })();
   }, []);
-
-  if (!API && mounted) {
-    return (
-      <div className="rounded-xl border border-ink/10 bg-surface/40 p-6 text-center">
-        <p className="text-sm text-muted">{t(labels, 'pair.notConfigured')}</p>
-      </div>
-    );
-  }
 
   if (state === 'loading') {
     return (
@@ -160,7 +139,7 @@ export default function PairView({ locale, labels }: Props) {
 
   const handleClaim = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!API || !token) return;
+    if (state !== 'ready') return;
 
     const norm = normalizeCode(code);
     if (norm.length !== 8) {
@@ -172,12 +151,9 @@ export default function PairView({ locale, labels }: Props) {
     setClaiming(true);
 
     try {
-      const res = await timedFetch(`${API}/api/v1/pairing/claim`, {
+      const res = await bffFetch('/__oz/api/pairing/claim', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: norm }),
       });
 
@@ -187,10 +163,9 @@ export default function PairView({ locale, labels }: Props) {
       }
 
       if (res.status === 401) {
-        // Dead session: expire storage+cookie and return to sign-in with
+        // Dead session: expire hints+cookie and return to sign-in with
         // the code preserved in the return URL; never show raw server text.
         await expireDeadSession();
-        setToken(null);
         setErrorMsg(t(labels, 'pair.errorSessionExpired'));
         setState('anon');
         return;

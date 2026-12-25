@@ -35,11 +35,35 @@ const paddle = vi.hoisted(() => ({
 vi.mock('../midtrans', () => midtrans);
 vi.mock('../paddle', () => paddle);
 vi.mock('../../lib/checkout-config', () => paddle);
-vi.mock('../../lib/session', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../lib/session')>()),
+// Session dependency stubbed at the lane-1 contract surface: bffFetch adds
+// the CSRF header + credentials and fetches the relative path (the Worker
+// injects auth server-side); identity is signed-in/email only.
+const sessionStub = vi.hoisted(() => ({
+  bffFetch: vi.fn((path: string, init: RequestInit = {}) =>
+    fetch(path, {
+      ...init,
+      credentials: 'same-origin',
+      headers: { ...(init.headers as Record<string, string> | undefined), 'X-Oz-Bff': '1' },
+    })),
+  getSessionIdentity: vi.fn(async () => ({ signedIn: true, email: 'test@example.com' })),
+  hasSession: vi.fn(async () => true),
+}));
+vi.mock('../../lib/session', () => ({
+  ...sessionStub,
   clearSession: paddle.clearSession,
   getSessionEmail: paddle.getSessionEmail,
 }));
+
+// Signed-in is a cookie the Worker holds, not storage the page reads: the
+// fetch stubs below answer 401 on /__oz/api/* until signIn() flips this.
+// signIn also seeds the legacy storage keys so clear-on-401/logout
+// assertions still prove the scrub.
+let signedIn = false;
+function signIn(): void {
+  signedIn = true;
+  sessionStorage.setItem('oz_session', 'legacy');
+  sessionStorage.setItem('oz_email', 'test@example.com');
+}
 
 
 function stubMe(subscription?: Record<string, unknown>): void {
@@ -48,7 +72,9 @@ function stubMe(subscription?: Record<string, unknown>): void {
   // act() window and trigger React's "not wrapped in act" warning.
   vi.stubGlobal(
     'fetch',
-    vi.fn().mockResolvedValue({
+    vi.fn().mockImplementation(async (url: string) => (!signedIn && String(url).startsWith('/__oz/api/')
+      ? { ok: false, status: 401, json: async () => ({}) }
+      : {
       ok: true,
       status: 200,
       json: async () => ({
@@ -56,7 +82,7 @@ function stubMe(subscription?: Record<string, unknown>): void {
         license: { key: 'OZ-PLUS-0001', tierKey: 'plus', status: 'active', expiresAt: '2027-01-01' },
         subscription: subscription ?? null,
       }),
-    }),
+      })),
   );
 }
 
@@ -104,10 +130,9 @@ function assertNoText(container: HTMLElement, text: string): void {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  const env = import.meta.env as Record<string, unknown>;
-  env.PUBLIC_LICENSE_API_URL = 'https://license.test';
   sessionStorage.clear();
-  sessionStorage.setItem('oz_session', 'sess-account-bundle-1');
+  signedIn = false;
+  signIn();
 });
 
 afterEach(() => {

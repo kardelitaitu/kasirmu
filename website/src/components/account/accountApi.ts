@@ -1,5 +1,5 @@
-import { clearSession, getSessionToken, SESSION_STORAGE_KEY } from '../../lib/session';
-import { authFetch, expireDeadSession } from '../../lib/auth-flow';
+import { bffFetch, clearSession } from '../../lib/session';
+import { expireDeadSession } from '../../lib/auth-flow';
 import type { Device } from './AccountDevices';
 import type { SignInMethod } from './AccountSignInMethods';
 
@@ -8,7 +8,13 @@ import type { SignInMethod } from './AccountSignInMethods';
  * boundary parsers for the account endpoints, the session-authenticated
  * fetchers, and sign-out. Extracted from AccountView.tsx, which keeps the
  * state + render composition; these are plain functions (no React state),
- * so callers thread the current API URL in and own every state update.
+ * and callers own every state update.
+ *
+ * BFF transport: every call is a relative /__oz/api/* path through
+ * bffFetch (lib/session), which adds the CSRF header + credentials. The
+ * Worker holds the session cookie and injects auth server-side, so this
+ * module never sees a credential and needs no licence-origin URL — the
+ * authed surface is not gated on runtime config.
  *
  * Statically imported by AccountView, exactly like accountShared.ts: this
  * code was already in the island's initial closure, and the deferred
@@ -125,25 +131,16 @@ function parseIdentities(body: unknown): SignInMethod[] {
 }
 
 /**
- * Fetch /me once; returns the payload, or null when signed out (token cleared).
+ * Fetch /me once; returns the payload, or null when signed out.
  *
- * `api` is threaded in rather than closed over. `API` comes from
- * `licenseApiUrl()`, which returns whatever is known at call time, and the
- * three callers do not all run under the same render: the mount effect and
- * `pollAfterCheckout` run in the render that produced them, while the revoke
- * and unlink handlers run later. Passing the URL makes each caller use the
- * value of the render it is actually running in, rather than one captured at
- * mount.
+ * A 401 is a dead/absent cookie session: expireDeadSession clears the
+ * local hints and the cookie so the dead identity cannot resurrect on
+ * the next probe, and the caller renders anon. Any other failure throws
+ * so the caller shows its error state instead of a false sign-out.
  */
-export async function fetchMe(api: string | undefined): Promise<MeResponse | null> {
-  const token = await getSessionToken();
-  if (!token || !api) return null;
-  const res = await authFetch(`${api}/api/v1/web/me`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+export async function fetchMe(): Promise<MeResponse | null> {
+  const res = await bffFetch('/__oz/api/web/me');
   if (res.status === 401) {
-    // Expired/revoked session — clear storage AND expire the cookie, or
-    // the dead cookie identity resurrects on the next probe; caller anon.
     await expireDeadSession();
     return null;
   }
@@ -152,13 +149,9 @@ export async function fetchMe(api: string | undefined): Promise<MeResponse | nul
 }
 
 /** Fetch the tenant's registered devices (best-effort; null on any error). */
-export async function fetchDevices(api: string | undefined): Promise<Device[] | null> {
-  const token = await getSessionToken();
-  if (!token || !api) return null;
+export async function fetchDevices(): Promise<Device[] | null> {
   try {
-    const res = await authFetch(`${api}/api/v1/web/devices`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const res = await bffFetch('/__oz/api/web/devices');
     if (!res.ok) return null;
     return parseDevices(await res.json());
   } catch {
@@ -167,13 +160,9 @@ export async function fetchDevices(api: string | undefined): Promise<Device[] | 
 }
 
 /** Fetch the tenant's linked sign-in methods (best-effort; null on any error). */
-export async function fetchIdentities(api: string | undefined): Promise<SignInMethod[] | null> {
-  const token = await getSessionToken();
-  if (!token || !api) return null;
+export async function fetchIdentities(): Promise<SignInMethod[] | null> {
   try {
-    const res = await authFetch(`${api}/api/v1/web/identities`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const res = await bffFetch('/__oz/api/web/identities');
     if (!res.ok) return null;
     return parseIdentities(await res.json());
   } catch {
@@ -181,27 +170,17 @@ export async function fetchIdentities(api: string | undefined): Promise<SignInMe
   }
 }
 
-/** Sign out: clear locally first; remote/cookie logout is bounded best-effort. */
-export async function signOut(api: string | undefined, locale: string): Promise<void> {
-  // Capture the stored token synchronously; only a cookie-only session
-  // needs the probe, and that probe is raced at 250ms — the 5s session
-  // probe must never gate local clearing or redirect (parked major).
-  let stored: string | null = null;
-  try { stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY); } catch { /* private mode */ }
-  clearSession();
-  const token = stored?.trim() ? stored : await Promise.race([
-    getSessionToken().catch(() => null),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 250)),
-  ]);
-  const attempts: Promise<unknown>[] = [
-    authFetch('/__oz/logout', { method: 'POST', redirect: 'manual' }, 1_000).catch(() => undefined),
-  ];
-  if (api && token) {
-    attempts.push(authFetch(`${api}/api/v1/web/logout`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-    }, 1_000).catch(() => undefined));
+/**
+ * Sign out: the single clearSession call owns the bounded /__oz/logout
+ * POST (Worker revokes + expires the cookie) and the local hint/legacy
+ * cleanup. The redirect happens even if that call rejects — local
+ * sign-out is guaranteed, never gated on the network.
+ */
+export async function signOut(locale: string): Promise<void> {
+  try {
+    await clearSession();
+  } catch {
+    // Bounded best-effort in clearSession; redirect regardless.
   }
-  await Promise.allSettled(attempts);
   window.location.href = `/${locale}`;
 }

@@ -31,11 +31,35 @@ const midtrans = vi.hoisted(() => ({ openMidtransCheckout: vi.fn() }));
 vi.mock('../paddle', () => paddle);
 vi.mock('../midtrans', () => midtrans);
 vi.mock('../../lib/checkout-config', () => paddle);
-vi.mock('../../lib/session', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../lib/session')>()),
+// Session dependency stubbed at the lane-1 contract surface: bffFetch adds
+// the CSRF header + credentials and fetches the relative path (the Worker
+// injects auth server-side); identity is signed-in/email only.
+const sessionStub = vi.hoisted(() => ({
+  bffFetch: vi.fn((path: string, init: RequestInit = {}) =>
+    fetch(path, {
+      ...init,
+      credentials: 'same-origin',
+      headers: { ...(init.headers as Record<string, string> | undefined), 'X-Oz-Bff': '1' },
+    })),
+  getSessionIdentity: vi.fn(async () => ({ signedIn: true, email: 'test@example.com' })),
+  hasSession: vi.fn(async () => true),
+}));
+vi.mock('../../lib/session', () => ({
+  ...sessionStub,
   clearSession: paddle.clearSession,
   getSessionEmail: paddle.getSessionEmail,
 }));
+
+// Signed-in is a cookie the Worker holds, not storage the page reads: the
+// fetch stubs below answer 401 on /__oz/api/* until signIn() flips this.
+// signIn also seeds the legacy storage keys so clear-on-401/logout
+// assertions still prove the scrub.
+let signedIn = false;
+function signIn(): void {
+  signedIn = true;
+  sessionStorage.setItem('oz_session', 'legacy');
+  sessionStorage.setItem('oz_email', 'test@example.com');
+}
 
 function mockFetch(handler: (url: string, init?: RequestInit) => { ok: boolean; status: number; json: () => Promise<unknown> }): void {
   vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: RequestInit) => handler(url, init)));
@@ -45,6 +69,10 @@ function okJson(data: unknown) {
   return { ok: true, status: 200, json: async () => data };
 }
 
+function badRequest(status: number) {
+  return { ok: false, status, json: async () => ({}) };
+}
+
 const STUB_LICENSE = { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01' };
 
 function stubMe(
@@ -52,13 +80,14 @@ function stubMe(
   /** Pass null for an account that has never activated a license. */
   license: Record<string, unknown> | null = STUB_LICENSE,
 ): void {
-  mockFetch(() =>
-    okJson({
+  mockFetch((url) => {
+    if (!signedIn && url.startsWith('/__oz/api/')) return badRequest(401);
+    return okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license,
       subscription: subscription ?? null,
-    }),
-  );
+    });
+  });
 }
 
 async function renderAccount(locale: string) {
@@ -107,10 +136,12 @@ function tierValue(container: HTMLElement): string | null {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  const env = import.meta.env as Record<string, unknown>;
-  env.PUBLIC_LICENSE_API_URL = 'https://license.test';
+  signedIn = false;
   sessionStorage.clear();
   localStorage.clear();
+  // AccountSubscription.tsx (outside this lane's file list) still gates
+  // the Midtrans subscribe UI on licenseApiUrl(); keep the config present
+  // until that gate is removed — the BFF calls themselves need none.
   window.__OZ_CONFIG__ = { licenseApiUrl: 'https://license.test' };
   stubMe();
 });
@@ -124,7 +155,7 @@ afterEach(() => {
 
 describe('AccountView — subscription display', () => {
   it('shows subscription details for active subscription', async () => {
-    sessionStorage.setItem('oz_session', 'tok-active');
+    signIn();
     stubMe({
       tierKey: 'pro',
       status: 'active',
@@ -143,7 +174,7 @@ describe('AccountView — subscription display', () => {
   });
 
   it('shows renew hint for inactive subscription', async () => {
-    sessionStorage.setItem('oz_session', 'tok-expired-sub');
+    signIn();
     stubMe({
       tierKey: 'pro',
       status: 'expired',
@@ -163,7 +194,7 @@ describe('AccountView — subscription display', () => {
   });
 
   it('shows subscribe section when no subscription exists', async () => {
-    sessionStorage.setItem('oz_session', 'tok-no-sub');
+    signIn();
     stubMe(null);
     const { container, root } = await renderAccount('en');
     try {
@@ -178,7 +209,7 @@ describe('AccountView — subscription display', () => {
     // Regression: when the Paddle catalog lands (non-placeholder price ids),
     // the dashboard subscribe button must open the Paddle overlay with the
     // plan's price id + the account email, and route /me refresh on close.
-    sessionStorage.setItem('oz_session', 'tok-sub-paddle');
+    signIn();
     paddle.isPlaceholderPriceId.mockReturnValue(false); // real catalog
     paddle.openPaddleCheckout.mockResolvedValue(undefined);
     mockFetch((url) => {
@@ -216,7 +247,7 @@ describe('AccountView — subscription display', () => {
     // the localized checkout.error message, not fail silently. P5 reuses
     // me.tenant.email first, so this mock omits the tenant to force the
     // getSessionEmail() fallback path.
-    sessionStorage.setItem('oz_session', 'tok-sub-paddle-noemail');
+    signIn();
     paddle.isPlaceholderPriceId.mockReturnValue(false);
     paddle.getSessionEmail.mockResolvedValue(null); // no email available
     mockFetch((url) => {
@@ -250,7 +281,7 @@ describe('AccountView — subscription display', () => {
   });
 
   it('routes subscribe through Midtrans Snap for the id locale', async () => {
-    sessionStorage.setItem('oz_session', 'tok-sub-midtrans');
+    signIn();
     midtrans.openMidtransCheckout.mockResolvedValue(undefined);
     mockFetch((url) => {
       if (url.includes('/devices')) return okJson({ devices: [] });
@@ -285,7 +316,7 @@ describe('AccountView — subscription display', () => {
     // the Indonesia region preference must get Midtrans, not Paddle — the
     // payment provider follows getExplicitRegion(), not the URL locale.
     localStorage.setItem('oz_region', 'id');
-    sessionStorage.setItem('oz_session', 'tok-sub-region-id');
+    signIn();
     midtrans.openMidtransCheckout.mockResolvedValue(undefined);
     mockFetch((url) => {
       if (url.includes('/devices')) return okJson({ devices: [] });
@@ -321,7 +352,7 @@ describe('AccountView — subscription display', () => {
     // not the en-locale USD prices. The currency shown and the currency
     // billed must match.
     localStorage.setItem('oz_region', 'id');
-    sessionStorage.setItem('oz_session', 'tok-region-id-prices');
+    signIn();
     midtrans.openMidtransCheckout.mockResolvedValue(undefined);
     mockFetch((url) => {
       if (url.includes('/devices')) return okJson({ devices: [] });
@@ -351,7 +382,7 @@ describe('AccountView — subscription display', () => {
     // Paddle (USD), so displayed money must be USD with the id period
     // suffix — never Rp the buyer will not be charged.
     localStorage.setItem('oz_region', 'global');
-    sessionStorage.setItem('oz_session', 'tok-region-global-prices');
+    signIn();
     paddle.isPlaceholderPriceId.mockReturnValue(false); // real catalog
     mockFetch((url) => {
       if (url.includes('/devices')) return okJson({ devices: [] });
@@ -376,7 +407,7 @@ describe('AccountView — subscription display', () => {
     // Regression: when openMidtransCheckout throws (e.g. snap token request
     // fails or the SDK is unavailable), the subscribe click must surface the
     // localized checkout.error message, not fail silently.
-    sessionStorage.setItem('oz_session', 'tok-sub-midtrans-error');
+    signIn();
     localStorage.setItem('oz_region', 'id');
     midtrans.openMidtransCheckout.mockRejectedValue(new Error('snap unavailable'));
     mockFetch((url) => {
@@ -411,7 +442,7 @@ describe('AccountView — subscription display', () => {
     // Regression: after a completed checkout, the onClosed callback fires
     // pollAfterCheckout which sets refreshState='checking' and shows the
     // "Checking your subscription…" status line. This branch was untested.
-    sessionStorage.setItem('oz_session', 'tok-checking');
+    signIn();
     localStorage.setItem('oz_region', 'id');
     // Capture the onClosed callback the component passes to Midtrans.
     let onClosed: ((completed: boolean) => void) | undefined;
@@ -454,7 +485,7 @@ describe('AccountView — subscription display', () => {
 
 describe('AccountView — subscription edge-state matrix', () => {
   it('explains a missing licence key on the free plan instead of implying an active licence', async () => {
-    sessionStorage.setItem('oz_session', 'tok-edge-free');
+    signIn();
     stubMe(null, null);
     const { container, root } = await renderAccount('en');
     try {
@@ -475,7 +506,7 @@ describe('AccountView — subscription edge-state matrix', () => {
     ['pending', 'Payment pending', 'Your purchase is confirmed, but the subscription isn\'t visible yet', false],
     ['future_status', 'Status unavailable', "We couldn't confirm this subscription status. Reload to check again, or get help if it doesn't clear.", false],
   ])('renders %s honestly with the correct CTA', async (status, label, hint, renew) => {
-    sessionStorage.setItem('oz_session', `tok-edge-${status}`);
+    signIn();
     stubMe(
       { tierKey: 'pro', status, startsAt: '2026-01-01', expiresAt: '2027-01-01', graceUntil: '2027-01-15' },
       null,
@@ -497,7 +528,7 @@ describe('AccountView — subscription edge-state matrix', () => {
   });
 
   it('treats an active subscription whose expiry has passed as expired', async () => {
-    sessionStorage.setItem('oz_session', 'tok-edge-active-past');
+    signIn();
     stubMe(
       { tierKey: 'pro', status: 'active', startsAt: '2025-01-01', expiresAt: '2026-01-01' },
       null,

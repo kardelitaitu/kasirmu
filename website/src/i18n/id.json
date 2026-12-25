@@ -473,7 +473,6 @@
     "status": "Status",
     "expires": "Berakhir",
     "logout": "Keluar",
-    "notConfigured": "API lisensi belum dikonfigurasi pada layanan ini.",
     "noSubscription": "Anda belum memiliki langganan aktif. Pilih paket untuk memulai.",
     "checkoutUnavailable": "Pembayaran online belum tersedia — hubungi sales@kasir.mu untuk berlangganan.",
     "subscribe": "Berlangganan",
@@ -1404,7 +1403,6 @@
     "errorNetwork": "Tidak dapat menghubungi server. Periksa koneksi internet Anda dan coba lagi.",
     "errorSessionExpired": "Sesi Anda telah berakhir. Masuk lagi untuk menautkan perangkat ini.",
     "errorRateLimit": "Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.",
-    "noCode": "Kode penautan tidak ditemukan. Buka halaman ini dengan memindai kode QR di tablet Anda.",
-    "notConfigured": "Layanan penautan perangkat saat ini tidak tersedia."
+    "noCode": "Kode penautan tidak ditemukan. Buka halaman ini dengan memindai kode QR di tablet Anda."
   }
 }

@@ -1,22 +1,20 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearSession, hasSession, isPlaceholderPriceId } from '../paddle';
-import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../../lib/session';
+import { invalidateSessionCache } from '../../lib/session';
 
 /**
- * Session storage helpers. The critical regression: clearSession must
- * remove the cached email WITH the token — otherwise the next account on
- * the same browser gets the previous user's email prefilled in Paddle
- * checkout, attaching the subscription to the wrong tenant.
- *
- * `hasSession` is re-exported from lib/session.ts and is cookie-first, so it
- * is async and consults the Worker's /__oz/session before sessionStorage.
+ * Session helpers as re-exported by paddle. BFF contract: identity comes
+ * from the Worker's /__oz/session (the cookie holds the token; page JS
+ * never does), clearSession scrubs legacy storage keys and POSTs
+ * /__oz/logout so the Worker expires the cookie. A stored legacy token
+ * must never read as signed-in.
  */
 describe('session helpers', () => {
   beforeEach(() => {
     sessionStorage.clear();
-    // Deterministic no-Worker default: the relative endpoint rejects, so
-    // hasSession falls back to sessionStorage.
+    invalidateSessionCache();
+    // Deterministic no-Worker default: the relative endpoint rejects.
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
   });
 
@@ -24,35 +22,39 @@ describe('session helpers', () => {
     vi.unstubAllGlobals();
   });
 
-  it('clearSession removes BOTH the token and the cached email', () => {
-    sessionStorage.setItem(SESSION_STORAGE_KEY, 'tok');
-    sessionStorage.setItem(EMAIL_STORAGE_KEY, 'alice@example.com');
-    clearSession();
-    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-    expect(sessionStorage.getItem(EMAIL_STORAGE_KEY)).toBeNull();
+  it('clearSession scrubs legacy keys and POSTs /__oz/logout with X-Oz-Bff', async () => {
+    sessionStorage.setItem('oz_session', 'tok');
+    sessionStorage.setItem('oz_email', 'alice@example.com');
+    const fetchSpy = vi.fn().mockResolvedValue({ ok: false, status: 302, json: async () => ({}) });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await clearSession();
+
+    expect(sessionStorage.getItem('oz_session')).toBeNull();
+    expect(sessionStorage.getItem('oz_email')).toBeNull();
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/__oz/logout');
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('x-oz-bff')).toBe('1');
   });
 
-  it('clearSession is a no-op when storage is empty', () => {
-    expect(() => clearSession()).not.toThrow();
+  it('clearSession never throws when storage is empty and Worker absent', async () => {
+    await expect(clearSession()).resolves.toBeUndefined();
   });
 
-  it('hasSession reflects the stored token', async () => {
+  it('hasSession ignores a legacy stored token (scrubbed, not read)', async () => {
+    sessionStorage.setItem('oz_session', 'tok');
     expect(await hasSession()).toBe(false);
-    sessionStorage.setItem(SESSION_STORAGE_KEY, 'tok');
-    expect(await hasSession()).toBe(true);
-    sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    expect(await hasSession()).toBe(false);
+    expect(sessionStorage.getItem('oz_session')).toBeNull();
   });
 
-  it('hasSession is cookie-first: signed in from the cookie with empty sessionStorage', async () => {
-    // The re-export must not read sessionStorage directly — a cookie-only
-    // session in a new tab has an empty store and must still read as signed in.
+  it('hasSession is identity-backed: signed in from the cookie', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ token: 'cookie.token' }),
+      json: async () => ({ signedIn: true, email: null }),
     }));
-    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+    expect(sessionStorage.getItem('oz_session')).toBeNull();
     expect(await hasSession()).toBe(true);
   });
 

@@ -38,10 +38,10 @@ describe('CheckoutButton Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     const env = import.meta.env as Record<string, unknown>;
-    env.PUBLIC_LICENSE_API_URL = 'https://license.test';
+    env.PUBLIC_LICENSE_API_URL = '';
     sessionStorage.clear();
     localStorage.clear();
-    window.__OZ_CONFIG__ = { licenseApiUrl: 'https://license.test' };
+    delete window.__OZ_CONFIG__;
     paddleMock.hasSession.mockResolvedValue(true);
     paddleMock.isPaddleConfigured.mockReturnValue(true);
     paddleMock.isPlaceholderPriceId.mockReturnValue(false);
@@ -226,11 +226,10 @@ describe('CheckoutButton Component', () => {
     await unmount();
   });
 
-  it('shows the real CTA and opens checkout for a cookie-only session (sessionStorage empty)', async () => {
-    // The regression: hasSession() used to read sessionStorage synchronously,
-    // so a user signed in via the httpOnly cookie in a new tab (per-tab
-    // sessionStorage empty) saw "Sign in to subscribe" and was bounced to
-    // /login. The gate/label now resolve cookie-first.
+  it('shows the real CTA and opens checkout for a cookie session (storage empty)', async () => {
+    // Identity comes from the Worker's httpOnly cookie via hasSession();
+    // nothing in storage is read, so a new tab still shows the real CTA
+    // instead of "Sign in to subscribe".
     sessionStorage.clear();
     paddleMock.hasSession.mockResolvedValue(true);
     const container = document.createElement('div');
@@ -258,8 +257,8 @@ describe('CheckoutButton Component', () => {
   });
 
   it('redirects to login when Paddle checkout has no session email', async () => {
-    // Regression: a signed-in session whose email cannot be resolved (cache
-    // cleared, /me down) must fall back to the login gate, not fail silently.
+    // Regression: a signed-in session whose email cannot be resolved
+    // (identity + /me down) must fall back to the login gate, not fail silently.
     paddleMock.hasSession.mockResolvedValue(true);
     paddleMock.getSessionEmail.mockResolvedValue(null);
     const container = document.createElement('div');

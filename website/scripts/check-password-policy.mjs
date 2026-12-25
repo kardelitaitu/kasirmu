@@ -9,11 +9,12 @@
 //     can never drift apart silently.
 //
 //  2. CONFIRM WIRING — every UI create/change password flow must send
-//     password_confirm alongside password to the license server
-//     (register, set-password, reset-password). If someone removes the
-//     confirm field from a component, this check fails the build; the
-//     server enforces the same rule (web_password.go) and its Go tests
-//     pin the 400-on-mismatch behavior.
+//     password_confirm alongside password via the BFF routes
+//     (/__oz/auth/register, /__oz/auth/reset-password and
+//     /__oz/api/web/set-password). If someone removes the confirm field
+//     from a component, this check fails the build; the server enforces
+//     the same rule (web_password.go) and its Go tests pin the
+//     400-on-mismatch behavior.
 //
 // Run via `npm run precheck` / `npm run prebuild` (wired in package.json).
 import { readFileSync } from 'node:fs';
@@ -93,6 +94,88 @@ function missingConfirmFields(body) {
   return out;
 }
 
+// The BFF routes the forms call today. Register and reset-password go
+// through the auth BFF; set-password goes through the api BFF and is
+// wired in TWO components (signup completion and the account view), so
+// both are gated -- gating only one would let the other drop its
+// confirm field silently.
+const confirmTargets = [
+  { file: 'SignupForm.tsx', endpoint: '/__oz/auth/register' },
+  { file: 'SignupForm.tsx', endpoint: '/__oz/api/web/set-password' },
+  { file: 'PasswordResetForm.tsx', endpoint: '/__oz/auth/reset-password' },
+  { file: 'AccountView.tsx', endpoint: '/__oz/api/web/set-password' },
+];
+
+/** Problems with one component's confirm wiring for one endpoint.
+ *
+ * The endpoint appears in the fetch URL, before the body -- scan the
+ * window that must contain the JSON.stringify payload.
+ */
+function checkConfirmWiring(text, file, endpoint) {
+  if (!text.includes(endpoint)) {
+    return [`CONFIRM: ${file} no longer references ${endpoint}`];
+  }
+  const start = text.indexOf(endpoint);
+  const endpointWindow = text.slice(start, start + 900);
+  const body = endpointWindow.match(/JSON\.stringify\(\s*\{([^}]*)\}\)/s);
+  if (!body) {
+    return [`CONFIRM: ${file} has no JSON.stringify body near ${endpoint}`];
+  }
+  // The SAME helper the self-test grades -- not an inline copy of it.
+  return missingConfirmFields(body[1]).map(
+    (field) => `CONFIRM: ${file} ${endpoint} body no longer sends ${field}`,
+  );
+}
+
+// Wiring cases: [name, component text, file, endpoint, expected problems].
+// These pin the BFF routes themselves, not just the field rule: a form
+// that regressed to the legacy direct /api/v1/web/* route must NOT
+// satisfy the gate, and a confirm dropped from a BFF body must red.
+const WIRING_CASES = [
+  [
+    'BFF register wiring present',
+    "bffFetch('/__oz/auth/register', { body: JSON.stringify({ email, password, password_confirm: confirm }) })",
+    'SignupForm.tsx',
+    '/__oz/auth/register',
+    [],
+  ],
+  [
+    'BFF reset-password wiring present',
+    "bffFetch('/__oz/auth/reset-password', { body: JSON.stringify({ email, code, password, password_confirm: confirm }) })",
+    'PasswordResetForm.tsx',
+    '/__oz/auth/reset-password',
+    [],
+  ],
+  [
+    'BFF set-password wiring present',
+    "bffFetch('/__oz/api/web/set-password', { body: JSON.stringify({ password, password_confirm: confirm }) })",
+    'AccountView.tsx',
+    '/__oz/api/web/set-password',
+    [],
+  ],
+  [
+    'confirm dropped from a BFF body reds',
+    "bffFetch('/__oz/api/web/set-password', { body: JSON.stringify({ password }) })",
+    'SignupForm.tsx',
+    '/__oz/api/web/set-password',
+    ['CONFIRM: SignupForm.tsx /__oz/api/web/set-password body no longer sends password_confirm'],
+  ],
+  [
+    'legacy direct route does not satisfy the BFF gate',
+    "fetch('/api/v1/web/register', { body: JSON.stringify({ email, password, password_confirm: confirm }) })",
+    'SignupForm.tsx',
+    '/__oz/auth/register',
+    ['CONFIRM: SignupForm.tsx no longer references /__oz/auth/register'],
+  ],
+  [
+    'BFF endpoint without a stringify body reds',
+    "bffFetch('/__oz/auth/reset-password', { method: 'POST' })",
+    'PasswordResetForm.tsx',
+    '/__oz/auth/reset-password',
+    ['CONFIRM: PasswordResetForm.tsx has no JSON.stringify body near /__oz/auth/reset-password'],
+  ],
+];
+
 function selfTest() {
   const failures = [];
   for (const [name, body, expected] of CONFIRM_CASES) {
@@ -101,12 +184,34 @@ function selfTest() {
       failures.push(`  ${name}: expected missing=${JSON.stringify(expected)}, got ${JSON.stringify(got)}`);
     }
   }
+  // Pin the gated target list itself: the wiring cases below pass their
+  // endpoint explicitly, so without this a target could drift back to a
+  // legacy /api/v1/web/* route and every case would still pass.
+  const expectedTargets = [
+    'SignupForm.tsx /__oz/auth/register',
+    'SignupForm.tsx /__oz/api/web/set-password',
+    'PasswordResetForm.tsx /__oz/auth/reset-password',
+    'AccountView.tsx /__oz/api/web/set-password',
+  ];
+  const gotTargets = confirmTargets.map(({ file, endpoint }) => `${file} ${endpoint}`);
+  if (gotTargets.join(',') !== expectedTargets.join(',')) {
+    failures.push(
+      `  confirm targets: expected ${JSON.stringify(expectedTargets)}, got ${JSON.stringify(gotTargets)}`,
+    );
+  }
+  for (const [name, text, file, endpoint, expected] of WIRING_CASES) {
+    const got = checkConfirmWiring(text, file, endpoint);
+    if (got.join(',') !== expected.join(',')) {
+      failures.push(`  ${name}: expected problems=${JSON.stringify(expected)}, got ${JSON.stringify(got)}`);
+    }
+  }
   if (failures.length) {
     console.error('SELF-TEST WRONG:');
     for (const line of failures) console.error(line);
     return 2;
   }
-  console.log(`SELF-TEST OK (${CONFIRM_CASES.length} cases, no file read)`);
+  const total = CONFIRM_CASES.length + WIRING_CASES.length + 1;
+  console.log(`SELF-TEST OK (${total} cases, no file read)`);
   return 0;
 }
 
@@ -159,30 +264,12 @@ if (!Array.isArray(fixture.cases) || fixture.cases.length === 0) {
 }
 
 // ── 2. Confirm wiring ────────────────────────────────────────────────
-// Each endpoint's fetch body must carry BOTH password and password_confirm.
-const confirmTargets = [
-  { file: 'SignupForm.tsx', endpoint: '/api/v1/web/register' },
-  { file: 'PasswordResetForm.tsx', endpoint: '/api/v1/web/reset-password' },
-  { file: 'AccountView.tsx', endpoint: '/api/v1/web/set-password' },
-];
+// Each BFF endpoint's fetch body must carry BOTH password and
+// password_confirm. The SAME checker the self-test grades -- not an
+// inline copy of it.
 for (const { file, endpoint } of confirmTargets) {
   const text = readFileSync(join(root, 'website', 'src', 'components', file), 'utf8');
-  if (!text.includes(endpoint)) {
-    problems.push(`CONFIRM: ${file} no longer references ${endpoint}`);
-    continue;
-  }
-  // The endpoint appears in the fetch URL, before the body — scan the
-  // window that must contain the JSON.stringify payload.
-  const window = text.slice(text.indexOf(endpoint), text.indexOf(endpoint) + 900);
-  const body = window.match(/JSON\.stringify\(\s*\{([^}]*)\}\)/s);
-  if (!body) {
-    problems.push(`CONFIRM: ${file} has no JSON.stringify body near ${endpoint}`);
-    continue;
-  }
-  // The SAME helper the self-test grades -- not an inline copy of it.
-  for (const field of missingConfirmFields(body[1])) {
-    problems.push(`CONFIRM: ${file} ${endpoint} body no longer sends ${field}`);
-  }
+  problems.push(...checkConfirmWiring(text, file, endpoint));
 }
 
 if (problems.length) {

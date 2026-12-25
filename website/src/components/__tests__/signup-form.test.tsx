@@ -175,14 +175,12 @@ describe('SignupForm — registration flow', () => {
     }
   });
 
-  it('exchanges fresh signup token so stale cookie identity cannot win', async () => {
-    sessionStorage.setItem('oz_session', 'tok-stale-a');
+  it('mint overwrites stale cookie identity — plain redirect, no exchange', async () => {
     let capturedHref=''; Object.defineProperty(window,'location',{value:{get href(){return capturedHref;},set href(v:string){capturedHref=v;},search:'',pathname:'/en/signup',origin:'https://kasir.mu'},writable:true});
-    const authHeaders: string[] = [];
+    const calls: Array<[string, RequestInit | undefined]> = [];
     mockFetch((url, init) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-fresh-b' });
-      if (url.includes('exchange-issue')) { authHeaders.push(String((init?.headers as Record<string,string>)?.Authorization)); return okJson({ code: 'code-b' }); }
-      return okJson({ ok: true });
+      calls.push([url, init]);
+      return okJson({});
     });
     const { container, root } = await renderSignupForm('en');
     try {
@@ -190,12 +188,19 @@ describe('SignupForm — registration flow', () => {
       await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
       setCode(container, '123456'); clickSubmit(container);
       await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
-      expect(authHeaders).toEqual(['Bearer tok-fresh-b']);
-      expect(capturedHref).toContain('/en/account?code=code-b');
+      expect(calls.map(([u]) => u)).toEqual([
+        '/__oz/auth/register', '/__oz/auth/verify-otp', '/__oz/api/web/set-password',
+      ]);
+      for (const [, init] of calls) {
+        expect(new Headers(init?.headers).get('authorization')).toBeNull();
+        expect(new Headers(init?.headers).get('x-oz-bff')).toBe('1');
+      }
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(capturedHref).toBe('/en/account');
     } finally { act(() => root.unmount()); container.remove(); }
   });
 
-  it('stores session after successful verify', async () => {
+  it('stores nothing after successful verify (cookie holds the session)', async () => {
     const { container, root } = await renderSignupForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -206,7 +211,7 @@ describe('SignupForm — registration flow', () => {
         await new Promise((r) => setTimeout(r, 10));
       });
       mockFetch((url) => {
-        if (url.includes('verify-otp')) return okJson({ token: 'tok-signup-001' });
+        if (url.includes('verify-otp')) return okJson({});
         return okJson({ ok: true });
       });
       setCode(container, '123456');
@@ -214,8 +219,8 @@ describe('SignupForm — registration flow', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      expect(sessionStorage.getItem('oz_session')).toBe('tok-signup-001');
-      expect(sessionStorage.getItem('oz_email')).toBe('alice@example.com');
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(sessionStorage.getItem('oz_email')).toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -408,7 +413,7 @@ describe('SignupForm — region selector', () => {
         await new Promise((r) => setTimeout(r, 10));
       });
       mockFetch((url) => {
-        if (url.includes('verify-otp')) return okJson({ token: 'tok-region-001' });
+        if (url.includes('verify-otp')) return okJson({});
         return okJson({ ok: true });
       });
       setCode(container, '123456');
@@ -579,7 +584,7 @@ describe('SignupForm — input field styling regression', () => {
 describe('SignupForm — open redirect guard', () => {
   async function signupWithNext(search: string): Promise<string> {
     mockFetch((url) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-next-001' });
+      if (url.includes('verify-otp')) return okJson({});
       return okJson({ ok: true });
     });
     let capturedHref = '';
@@ -787,7 +792,7 @@ describe('SignupForm — set-password after verification', () => {
     let setPasswordInit: RequestInit | undefined;
     mockFetch((url, init) => {
       calls.push(url);
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-verified-001' });
+      if (url.includes('verify-otp')) return okJson({});
       if (url.includes('set-password')) { setPasswordInit = init; return okJson({ status: 'ok' }); }
       return okJson({ ok: true });
     });
@@ -801,23 +806,23 @@ describe('SignupForm — set-password after verification', () => {
       setCode(container, '123456');
       clickSubmit(container);
       await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
-      const setIdx = calls.findIndex((u) => u.includes('set-password'));
-      const exchangeIdx = calls.findIndex((u) => u.includes('exchange-issue'));
-      expect(setIdx).toBeGreaterThan(calls.findIndex((u) => u.includes('verify-otp')));
-      if (exchangeIdx !== -1) expect(setIdx).toBeLessThan(exchangeIdx);
-      expect((setPasswordInit?.headers as Record<string, string>)?.Authorization).toBe('Bearer tok-verified-001');
+      expect(calls).toEqual([
+        '/__oz/auth/register', '/__oz/auth/verify-otp', '/__oz/api/web/set-password',
+      ]);
+      expect(new Headers(setPasswordInit?.headers).get('authorization')).toBeNull();
+      expect(new Headers(setPasswordInit?.headers).get('x-oz-bff')).toBe('1');
       expect(JSON.parse(String(setPasswordInit?.body))).toEqual({
         password: 'Str0ngP@ss',
         password_confirm: 'Str0ngP@ss',
       });
-      expect(sessionStorage.getItem('oz_session')).toBe('tok-verified-001');
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
     } finally { act(() => root.unmount()); container.remove(); }
   });
 
   it('on set-password failure keeps the verified session and offers retry or skip', async () => {
     let setAttempts = 0;
     mockFetch((url) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-verified-002' });
+      if (url.includes('verify-otp')) return okJson({});
       if (url.includes('set-password')) {
         setAttempts += 1;
         return setAttempts === 1 ? badRequest(500) : okJson({ status: 'ok' });
@@ -834,8 +839,8 @@ describe('SignupForm — set-password after verification', () => {
       setCode(container, '123456');
       clickSubmit(container);
       await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
-      // Verified session survives; the password step is explicit, not silent.
-      expect(sessionStorage.getItem('oz_session')).toBe('tok-verified-002');
+      // Verified cookie session survives; the password step is explicit.
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
       assertText(container, "Your email is verified, but we couldn't set your password.");
       assertText(container, 'Try again');
       assertText(container, 'Continue without a password');
@@ -847,7 +852,7 @@ describe('SignupForm — set-password after verification', () => {
 
   it('set-password failure step is localized in id', async () => {
     mockFetch((url) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-verified-003' });
+      if (url.includes('verify-otp')) return okJson({});
       if (url.includes('set-password')) return badRequest(500);
       return okJson({ ok: true });
     });

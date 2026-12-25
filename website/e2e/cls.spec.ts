@@ -94,7 +94,7 @@ test.describe('cumulative layout shift', () => {
           // Worker's shape, else auth islands collapse to their
           // not-configured fallback and the shift measured is a
           // preview artefact, not the deployment. Signed-in account
-          // additionally stubs the licence API: the deferred sections
+          // additionally stubs identity + the BFF API: the deferred sections
           // + placeholder geometry are the shift risk this route pins.
           if (isSignedIn) {
             await signedIn(page);

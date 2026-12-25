@@ -7,14 +7,14 @@ import PasswordStrength, { PASSWORD_STRENGTH_LABELS } from './PasswordStrength';
 import OtpInput, { OTP_LABELS } from './OtpInput';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
-import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
-import { AUTH_FLOW_LABELS, authFetch, authQuerySuffix, authReturnTarget, freshSessionTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
+import { bffFetch, invalidateSessionCache } from '../lib/session';
+import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
 import { useResendCooldown } from '../lib/use-resend-cooldown';
 
 /**
  * Signup form (website-plan.md §5): password-first registration on /signup,
  * distinct from login's OTP self-signup — register → emailed 6-digit code →
- * verify-otp → session token (+ cached email) → set-password. First inbox
+ * verify-otp (BFF mint sets the httpOnly cookie) → set-password. First inbox
  * proof clears any pre-verification password hash (pre-hijack defence), so
  * the chosen password only becomes a credential when set again from the
  * verified session — automatically here (same session proved both), with an
@@ -236,11 +236,11 @@ export default function SignupForm({ locale, labels }: Props) {
     );
   }
 
-  const redirectAfterAuth = async () => {
-    // Same-site ?next= only (open-redirect guard). Exchange fresh token
-    // into cookie, or expire stale prior cookie, lest it resurrect A over B.
-    const target = authReturnTarget(locale, window.location.search);
-    window.location.href = await freshSessionTarget(API, sessionStorage.getItem(SESSION_STORAGE_KEY), target);
+  const redirectAfterAuth = () => {
+    // Same-site ?next= only (open-redirect guard). The BFF mint already
+    // overwrote the cookie with this identity — no exchange round-trip.
+    invalidateSessionCache();
+    window.location.href = authReturnTarget(locale, window.location.search);
   };
 
   const register = async (e: { preventDefault(): void }) => {
@@ -248,7 +248,7 @@ export default function SignupForm({ locale, labels }: Props) {
     setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await authFetch(`${API}/api/v1/web/register`, {
+      const res = await bffFetch('/__oz/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), password, password_confirm: confirm }),
@@ -273,12 +273,13 @@ export default function SignupForm({ locale, labels }: Props) {
     }
   };
 
-  // False on any failure: caller surfaces retry/skip (see header).
-  const setPasswordFromVerifiedSession = async (token: string): Promise<boolean> => {
+  // False on any failure: caller surfaces retry/skip (see header). The
+  // cookie from the verify-otp mint authed this server-side via the BFF.
+  const setPasswordFromVerifiedSession = async (): Promise<boolean> => {
     try {
-      const res = await authFetch(`${API}/api/v1/web/set-password`, {
+      const res = await bffFetch('/__oz/api/web/set-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password, password_confirm: confirm }),
       });
       return res.ok;
@@ -291,9 +292,8 @@ export default function SignupForm({ locale, labels }: Props) {
     setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const token = sessionStorage.getItem(SESSION_STORAGE_KEY);
-      if (token && (await setPasswordFromVerifiedSession(token))) {
-        await redirectAfterAuth();
+      if (await setPasswordFromVerifiedSession()) {
+        redirectAfterAuth();
         return;
       }
       setServiceFault(true);
@@ -308,7 +308,7 @@ export default function SignupForm({ locale, labels }: Props) {
     setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await authFetch(`${API}/api/v1/web/verify-otp`, {
+      const res = await bffFetch('/__oz/auth/verify-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), code }),
@@ -320,17 +320,12 @@ export default function SignupForm({ locale, labels }: Props) {
         if (!isServiceFaultStatus(res.status)) refocusOtpAfterFailure.current = true;
         return;
       }
-      const data = (await res.json()) as { token?: string };
-      if (typeof data.token !== 'string' || !data.token) throw new Error('no token');
-      sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
-      // Cache the verified email so checkout can prefill it without a
-      // round-trip to /me (see paddle.getSessionEmail).
-      sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
+      // Mint success means the Worker set the httpOnly cookie.
       // Persist region for pricing and checkout routing.
       setRegion(region);
       // Proof cleared the registered password; set it before leaving.
-      if (await setPasswordFromVerifiedSession(data.token)) {
-        await redirectAfterAuth();
+      if (await setPasswordFromVerifiedSession()) {
+        redirectAfterAuth();
       } else {
         setStep('password');
       }
@@ -378,7 +373,7 @@ export default function SignupForm({ locale, labels }: Props) {
         <button
           type="button"
           disabled={loading}
-          onClick={() => void redirectAfterAuth()}
+          onClick={redirectAfterAuth}
           className="mt-2 flex min-h-11 w-full items-center justify-center text-center text-xs text-link transition hover:underline disabled:opacity-60"
         >
           {t(labels, 'signup.passwordSkip')}
@@ -433,7 +428,7 @@ export default function SignupForm({ locale, labels }: Props) {
                   setError(''); setServiceFault(false);
                   setLoading(true);
                   try {
-                    const res = await authFetch(`${API}/api/v1/web/request-otp`, {
+                    const res = await bffFetch('/__oz/auth/request-otp', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ email: email.trim().toLowerCase() }),
