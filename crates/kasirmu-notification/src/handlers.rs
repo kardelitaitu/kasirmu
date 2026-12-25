@@ -35,7 +35,9 @@ next: none | perf: N/A
 //! );
 //! ```
 
-use std::sync::{Arc, OnceLock};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use foundation::contracts::{EventHandler, HandlerType, ModuleResult};
 use kasirmu_core::events::{SaleCompleted, StockAdjusted};
@@ -54,6 +56,49 @@ pub const MAX_RETRY_DELAY_SECS: u64 = 60;
 fn notification_semaphore() -> &'static Semaphore {
     static SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
     SEMAPHORE.get_or_init(|| Semaphore::new(MAX_CONCURRENT_NOTIFICATIONS))
+}
+
+/// How many recent event fingerprints each handler remembers.
+pub const DEDUPE_CAPACITY: usize = 256;
+/// How long a fingerprint suppresses redelivery. Long enough to absorb
+/// at-least-once bus redelivery, short enough that a genuinely repeated
+/// identical stock adjustment later in the day still alerts.
+pub const DEDUPE_WINDOW: Duration = Duration::from_secs(600);
+
+/// Bounded FIFO fingerprint set: duplicate event delivery must not
+/// duplicate the WhatsApp message. Sale events key on `sale_id` plus
+/// the rendered content; `StockAdjusted` carries no event id, so it
+/// keys on its full content. Per-handler, so the order-confirmation
+/// and payment-receipt handlers on the same sale both still send.
+#[derive(Debug, Default)]
+struct EventDedupe {
+    seen: Mutex<VecDeque<(String, Instant)>>,
+}
+
+impl EventDedupe {
+    /// Claim `key`; `false` means this handler already claimed it
+    /// inside the window and the delivery is a duplicate.
+    fn claim(&self, key: &str) -> bool {
+        // INVARIANT: lock poison is a bug in this crate, not input.
+        let mut seen = self.seen.lock().unwrap();
+        let now = Instant::now();
+        seen.retain(|(_, at)| now.duration_since(*at) < DEDUPE_WINDOW);
+        if seen.iter().any(|(k, _)| k == key) {
+            return false;
+        }
+        seen.push_back((key.to_string(), now));
+        while seen.len() > DEDUPE_CAPACITY {
+            seen.pop_front();
+        }
+        true
+    }
+
+    /// Release a claim whose send failed or was not accepted, so a
+    /// redelivery can retry instead of being suppressed forever.
+    fn release(&self, key: &str) {
+        // INVARIANT: lock poison is a bug in this crate, not input.
+        self.seen.lock().unwrap().retain(|(k, _)| k != key);
+    }
 }
 
 pub(crate) fn spawn_notification<F>(future: F)
@@ -173,6 +218,7 @@ pub struct OrderConfirmationHandler {
     client: Arc<dyn NotificationClient>,
     /// Fallback phone number for the store (used when the customer has no phone).
     store_phone: Option<String>,
+    dedupe: Arc<EventDedupe>,
 }
 
 impl OrderConfirmationHandler {
@@ -187,6 +233,7 @@ impl OrderConfirmationHandler {
         Self {
             client,
             store_phone: store_phone.map(|s| s.into()),
+            dedupe: Arc::new(EventDedupe::default()),
         }
     }
 }
@@ -212,6 +259,18 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
             return Ok(());
         };
 
+        let key = format!(
+            "order\u{1f}{to}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+            event.sale_id,
+            event.total_minor,
+            event.currency,
+            event.line_items.len()
+        );
+        if !self.dedupe.claim(&key) {
+            info!(sale_id = %event.sale_id, "duplicate sale event; order confirmation already sent");
+            return Ok(());
+        }
+        let dedupe = Arc::clone(&self.dedupe);
         let client = Arc::clone(&self.client);
         let total = event.total_minor;
         let currency = event.currency.clone();
@@ -236,9 +295,13 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
             .await
             {
                 Ok(status) => {
+                    if !status.accepted {
+                        dedupe.release(&key);
+                    }
                     log_send_outcome(&format!("order_confirmation sale={sale_id}"), &status)
                 }
                 Err(e) => {
+                    dedupe.release(&key);
                     error!(
                         sale_id = %sale_id,
                         error = %e,
@@ -265,6 +328,7 @@ pub struct StockLowAlertHandler {
     threshold: i64,
     /// Store manager's WhatsApp phone number.
     manager_phone: String,
+    dedupe: Arc<EventDedupe>,
 }
 
 impl StockLowAlertHandler {
@@ -283,6 +347,7 @@ impl StockLowAlertHandler {
             client,
             threshold,
             manager_phone: manager_phone.into(),
+            dedupe: Arc::new(EventDedupe::default()),
         }
     }
 }
@@ -304,8 +369,17 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
             return Ok(());
         }
 
-        let client = Arc::clone(&self.client);
         let to = self.manager_phone.trim().to_string();
+        let key = format!(
+            "stock\u{1f}{to}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+            event.sku, event.delta, event.new_qty, event.reason, self.threshold
+        );
+        if !self.dedupe.claim(&key) {
+            info!(sku = %event.sku, "duplicate stock event; low-stock alert already sent");
+            return Ok(());
+        }
+        let dedupe = Arc::clone(&self.dedupe);
+        let client = Arc::clone(&self.client);
         let sku = event.sku.clone();
         let new_qty = event.new_qty;
         let reason = event.reason.clone();
@@ -335,9 +409,13 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
             .await
             {
                 Ok(status) => {
+                    if !status.accepted {
+                        dedupe.release(&key);
+                    }
                     log_send_outcome(&format!("low_stock_alert sku={sku} qty={new_qty}"), &status)
                 }
                 Err(e) => {
+                    dedupe.release(&key);
                     error!(
                         sku = %sku,
                         error = %e,
@@ -362,6 +440,7 @@ pub struct PaymentReceiptHandler {
     client: Arc<dyn NotificationClient>,
     /// Recipient phone number for the receipt.
     recipient_phone: String,
+    dedupe: Arc<EventDedupe>,
 }
 
 impl PaymentReceiptHandler {
@@ -370,6 +449,7 @@ impl PaymentReceiptHandler {
         Self {
             client,
             recipient_phone: recipient_phone.into(),
+            dedupe: Arc::new(EventDedupe::default()),
         }
     }
 }
@@ -387,8 +467,17 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
             );
             return Ok(());
         }
-        let client = Arc::clone(&self.client);
         let to = self.recipient_phone.trim().to_string();
+        let key = format!(
+            "receipt\u{1f}{to}\u{1f}{}\u{1f}{}\u{1f}{}",
+            event.sale_id, event.total_minor, event.currency
+        );
+        if !self.dedupe.claim(&key) {
+            info!(sale_id = %event.sale_id, "duplicate sale event; payment receipt already sent");
+            return Ok(());
+        }
+        let dedupe = Arc::clone(&self.dedupe);
+        let client = Arc::clone(&self.client);
         let sale_id = event.sale_id.clone();
         let total = event.total_minor;
         let currency = event.currency.clone();
@@ -409,8 +498,14 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
             )
             .await
             {
-                Ok(status) => log_send_outcome(&format!("payment_receipt sale={sale_id}"), &status),
+                Ok(status) => {
+                    if !status.accepted {
+                        dedupe.release(&key);
+                    }
+                    log_send_outcome(&format!("payment_receipt sale={sale_id}"), &status)
+                }
                 Err(e) => {
+                    dedupe.release(&key);
                     error!(
                         sale_id = %sale_id,
                         error = %e,

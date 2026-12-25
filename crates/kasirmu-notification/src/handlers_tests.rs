@@ -407,3 +407,76 @@ fn handler_outside_tokio_runtime_does_not_panic() {
     };
     handler.handle(&sale).unwrap();
 }
+
+fn sale_event(sale_id: &str, total_minor: i64) -> SaleCompleted {
+    SaleCompleted {
+        sale_id: sale_id.into(),
+        store_id: None,
+        line_items: vec![],
+        total_minor,
+        currency: "IDR".into(),
+        customer_id: None,
+    }
+}
+
+#[tokio::test]
+async fn duplicate_sale_event_sends_once_per_handler() {
+    // At-least-once bus delivery must not WhatsApp the store twice for
+    // one sale; a distinct sale still sends.
+    let mock = Arc::new(MockNotificationClient::new());
+    let handler = OrderConfirmationHandler::new(mock.clone(), Some("+6281234567890"));
+    let event = sale_event("sale-dup-1", 700);
+    handler.handle(&event).unwrap();
+    handler.handle(&event).unwrap();
+    handler.handle(&sale_event("sale-dup-2", 700)).unwrap();
+    wait_for_messages(&mock, 2).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(mock.sent_count(), 2);
+}
+
+#[tokio::test]
+async fn duplicate_receipt_and_stock_events_send_once() {
+    let mock = Arc::new(MockNotificationClient::new());
+    let receipt = PaymentReceiptHandler::new(mock.clone(), "+628111222333");
+    let event = sale_event("sale-dup-receipt", 700);
+    receipt.handle(&event).unwrap();
+    receipt.handle(&event).unwrap();
+
+    let stock = StockLowAlertHandler::new(mock.clone(), 5, "+6289876543210");
+    let adjusted = StockAdjusted {
+        sku: "COFFEE".into(),
+        delta: -1,
+        new_qty: 3,
+        reason: "sale".into(),
+    };
+    stock.handle(&adjusted).unwrap();
+    stock.handle(&adjusted).unwrap();
+    // Distinct content (different resulting quantity) is a new alert.
+    stock
+        .handle(&StockAdjusted {
+            new_qty: 2,
+            ..adjusted.clone()
+        })
+        .unwrap();
+
+    wait_for_messages(&mock, 3).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(mock.sent_count(), 3);
+}
+
+#[tokio::test]
+async fn failed_send_releases_dedupe_claim_for_redelivery() {
+    // Claiming before the send must not turn a failed send into a
+    // permanently suppressed notification.
+    let mock = Arc::new(MockNotificationClient::new());
+    mock.set_should_fail(true);
+    let handler = PaymentReceiptHandler::new(mock.clone(), "+628111222333");
+    let event = sale_event("sale-dup-retry", 700);
+    handler.handle(&event).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(mock.sent_count(), 0);
+    mock.set_should_fail(false);
+    handler.handle(&event).unwrap();
+    wait_for_messages(&mock, 1).await;
+    assert_eq!(mock.sent_count(), 1);
+}
