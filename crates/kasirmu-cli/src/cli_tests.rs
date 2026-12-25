@@ -4,7 +4,7 @@ use clap::Parser;
 #[test]
 fn cli_parse_migrate() {
     let cli = Cli::try_parse_from(["oz", "migrate"]).unwrap();
-    assert!(matches!(cli.command, Some(Command::Migrate)));
+    assert!(matches!(cli.command, Some(Command::Migrate(_))));
 }
 
 #[test]
@@ -136,7 +136,10 @@ fn cli_parse_user_list() {
 fn cli_parse_backup() {
     let cli = Cli::try_parse_from(["oz", "backup", "-o", "backup.db"]).unwrap();
     match cli.command {
-        Some(Command::Backup { output }) => assert_eq!(output, "backup.db"),
+        Some(Command::Backup { output, verify }) => {
+            assert_eq!(output, "backup.db");
+            assert!(!verify, "--verify is opt-in");
+        }
         _ => panic!("expected Backup"),
     }
 }
@@ -536,5 +539,34 @@ fn cli_negative_numeric_flags_parse_to_signed_values() {
             action: ProductAction::Update { price, .. },
         })) => assert_eq!(price, -5),
         _ => panic!("expected Product::Update"),
+    }
+}
+
+#[test]
+fn cli_parse_migrate_check() {
+    let cli = Cli::try_parse_from(["oz", "migrate", "--check"]).unwrap();
+    match cli.command {
+        Some(Command::Migrate(args)) => assert!(args.check),
+        other => panic!("expected migrate --check, got {other:?}"),
+    }
+}
+
+#[test]
+fn cli_parse_db_check_and_backup_verify() {
+    let cli = Cli::try_parse_from(["oz", "db", "check", "--quick"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(Command::Db(DbArgs {
+            action: DbAction::Check { quick: true },
+        }))
+    ));
+
+    let cli = Cli::try_parse_from(["oz", "backup", "--output", "b.db", "--verify"]).unwrap();
+    match cli.command {
+        Some(Command::Backup { output, verify }) => {
+            assert_eq!(output, "b.db");
+            assert!(verify);
+        }
+        other => panic!("expected backup --verify, got {other:?}"),
     }
 }

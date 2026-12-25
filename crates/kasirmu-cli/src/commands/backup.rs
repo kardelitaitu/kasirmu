@@ -9,14 +9,14 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 use kasirmu_core::db::{Store, pre_restore_snapshot_path, restore_from};
 
 use super::applied_migration_count;
 
 /// Create an online SQLite snapshot of the database.
-pub(crate) fn run_backup(conn: &Connection, output: &str) -> Result<()> {
+pub(crate) fn run_backup(conn: &Connection, output: &str, verify: bool) -> Result<()> {
     let store = Store::new(conn);
     // CLI-BACKUP-EXPORT-OUTPUT-PARENT-01: the core snapshot opens its temp
     // file beside the destination, so a missing parent directory surfaced as
@@ -28,10 +28,42 @@ pub(crate) fn run_backup(conn: &Connection, output: &str) -> Result<()> {
     store
         .backup(output)
         .with_context(|| format!("backup to {output}"))?;
-    if !crate::output::mutation(serde_json::json!({"ok": true, "output": output}))? {
-        eprintln!("backup complete");
+
+    let mut findings = Vec::new();
+    if verify {
+        let snapshot = Connection::open_with_flags(output, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(|| format!("reopening the backup at {output}"))?;
+        if let Err(error) = Store::new(&snapshot).check_integrity() {
+            findings.push(error.to_string());
+        }
     }
-    Ok(())
+
+    if crate::output::is_json() {
+        crate::output::json(&serde_json::json!({
+            "ok": findings.is_empty(),
+            "output": output,
+            "verified": verify,
+            "findings": findings,
+        }))?;
+    } else {
+        eprintln!("backup complete");
+        if verify && findings.is_empty() {
+            eprintln!("backup verified: integrity check passed");
+        }
+        for finding in &findings {
+            eprintln!("backup verification finding: {finding}");
+        }
+    }
+
+    if findings.is_empty() {
+        Ok(())
+    } else {
+        Err(crate::error::CliError::Finding(format!(
+            "backup verification found {} problem(s); the file was kept at {output}",
+            findings.len()
+        ))
+        .into())
+    }
 }
 
 /// Ensure the directory that will hold an output file exists.

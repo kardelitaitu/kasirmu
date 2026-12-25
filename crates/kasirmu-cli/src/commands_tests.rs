@@ -1577,7 +1577,7 @@ fn backup_and_export_create_a_missing_output_parent_directory() {
         !backup.parent().unwrap().exists(),
         "precondition: backup parent is absent"
     );
-    super::run_backup(&conn, backup.to_str().unwrap())
+    super::run_backup(&conn, backup.to_str().unwrap(), false)
         .expect("backup must create its output directory");
     assert!(
         backup.is_file(),
@@ -1810,6 +1810,7 @@ fn read_lanes_refuse_a_missing_database_and_create_nothing() {
         },
         Command::Backup {
             output: "backup.db".to_string(),
+            verify: false,
         },
         Command::Export {
             output: "pkg.kasirpkg".to_string(),
@@ -1908,6 +1909,7 @@ fn read_lanes_refuse_an_existing_unmigrated_sqlite_file_and_write_nothing() {
         },
         Command::Backup {
             output: dir.path().join("b.db").to_string_lossy().into_owned(),
+            verify: false,
         },
         Command::Export {
             output: dir
@@ -2084,7 +2086,7 @@ fn a_non_sqlite_file_is_refused_with_a_named_error_not_a_wal_chain() {
         Command::Product(ProductArgs {
             action: ProductAction::List,
         }),
-        Command::Migrate,
+        Command::Migrate(MigrateArgs { check: false }),
     ] {
         let err = match super::open_for_command(&command, path.to_str().unwrap()) {
             Ok(_) => panic!("{command:?} must refuse a non-SQLite file"),
@@ -3151,7 +3153,7 @@ fn open_db_creates_the_parent_of_a_file_uri_database() {
 fn provisioning_lanes_refuse_an_empty_or_in_memory_db_path() {
     for path in ["", ":memory:"] {
         for command in [
-            Command::Migrate,
+            Command::Migrate(MigrateArgs { check: false }),
             Command::InitDb(InitDbArgs {
                 preset: "simple-retail".into(),
             }),

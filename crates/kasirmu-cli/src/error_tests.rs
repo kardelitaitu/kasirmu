@@ -88,3 +88,11 @@ fn implements_std_error() {
     let err = CliError::not_found("user", "u1");
     let _: &dyn std::error::Error = &err;
 }
+
+#[test]
+fn finding_is_exit_one_runtime_kind_and_reports_nothing_extra() {
+    let finding = CliError::Finding("2 problem(s) found".to_string());
+    assert_eq!(finding.kind(), "runtime", "findings keep the runtime kind");
+    assert_eq!(finding.exit_code(), 1);
+    assert_eq!(finding.to_string(), "2 problem(s) found");
+}

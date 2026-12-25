@@ -44,6 +44,14 @@ impl Store {
         self.db.to_str().expect("scratch path is UTF-8")
     }
 
+    fn db_path(&self) -> &Path {
+        &self.db
+    }
+
+    fn root(&self) -> &Path {
+        self.db.parent().expect("scratch db has a parent")
+    }
+
     fn run(&self, args: &[&str]) -> Output {
         Command::new(bin())
             .arg("--db")
@@ -77,6 +85,7 @@ fn help_lists_every_subcommand() {
     let text = stdout(&out).to_lowercase();
     for name in [
         "migrate",
+        "db",
         "init-db",
         "product",
         "backup",
@@ -616,4 +625,135 @@ fn empty_stock_variance_is_an_empty_json_array() {
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(value, serde_json::json!([]));
     assert!(stderr(&out).is_empty(), "stderr: {}", stderr(&out));
+}
+
+#[test]
+fn migrate_check_never_creates_the_file_it_inspects() {
+    let store = Store::new();
+    let missing = store.root().join("nope.db");
+
+    let out = run_in(
+        store.root(),
+        &["--db", missing.to_str().unwrap(), "migrate", "--check"],
+    );
+    assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
+    assert!(out.stdout.is_empty());
+    assert!(
+        stderr(&out).contains("no database"),
+        "stderr: {}",
+        stderr(&out)
+    );
+    assert!(
+        !missing.exists(),
+        "migrate --check must not create the file"
+    );
+}
+
+#[test]
+fn migrate_check_is_zero_when_current_and_one_when_pending() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let current = store.run(&["migrate", "--check", "--format", "json"]);
+    assert_eq!(code(&current), 0, "stderr: {}", stderr(&current));
+    let value: serde_json::Value = serde_json::from_slice(&current.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["pending"], serde_json::json!([]));
+    assert!(value["applied"].as_i64().unwrap() > 0);
+
+    // Remove one ledger row: the registry still lists that migration, so the
+    // check must report it and exit 1.
+    let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+    let removed: String = conn
+        .query_row("SELECT id FROM schema_migrations LIMIT 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    conn.execute("DELETE FROM schema_migrations WHERE id = ?1", [&removed])
+        .unwrap();
+    drop(conn);
+
+    let pending = store.run(&["migrate", "--check", "--format", "json"]);
+    assert_eq!(code(&pending), 1, "stderr: {}", stderr(&pending));
+    let value: serde_json::Value = serde_json::from_slice(&pending.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["pending"], serde_json::json!([removed]));
+}
+
+#[test]
+fn db_status_reports_the_migration_state() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    let out = store.run(&["db", "status", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["database"], store.db());
+    assert_eq!(value["migrations"]["pending"], 0);
+    assert!(value["migrations"]["applied"].as_i64().unwrap() > 0);
+    assert!(
+        value["store_name"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty()),
+        "store name must be reported, got {:?}",
+        value["store_name"]
+    );
+    assert!(value["size_bytes"].as_i64().unwrap() > 0);
+}
+
+#[test]
+fn db_check_is_clean_on_a_migrated_store() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let out = store.run(&["db", "check", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value, serde_json::json!([]));
+}
+
+#[test]
+fn db_vacuum_is_a_dry_run_until_confirmed() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let before = std::fs::read(store.db_path()).unwrap();
+
+    let dry = store.run(&["db", "vacuum", "--format", "json"]);
+    assert_eq!(code(&dry), 0, "stderr: {}", stderr(&dry));
+    let value: serde_json::Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(value["confirmed"], false);
+    assert_eq!(
+        std::fs::read(store.db_path()).unwrap(),
+        before,
+        "dry-run must not touch the file"
+    );
+
+    let confirmed = store.run(&["db", "vacuum", "--confirm", "--format", "json"]);
+    assert_eq!(code(&confirmed), 0, "stderr: {}", stderr(&confirmed));
+    let value: serde_json::Value = serde_json::from_slice(&confirmed.stdout).unwrap();
+    assert_eq!(value["confirmed"], true);
+    assert!(value["size_after_bytes"].as_i64().unwrap() > 0);
+}
+
+#[test]
+fn backup_verify_reports_a_verified_snapshot() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let backup = store.root().join("verified.db");
+
+    let out = store.run(&[
+        "backup",
+        "--output",
+        backup.to_str().unwrap(),
+        "--verify",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["verified"], true);
+    assert_eq!(value["findings"], serde_json::json!([]));
+    assert!(backup.is_file());
 }

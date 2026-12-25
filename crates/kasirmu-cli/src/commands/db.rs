@@ -6,7 +6,7 @@
 //! documented default PIN — CLI-2).
 
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 use kasirmu_core::Settings;
 use kasirmu_core::db::Store;
@@ -30,6 +30,69 @@ pub(crate) fn applied_migration_count(conn: &Connection) -> Result<i64> {
         row.get(0)
     })?;
     Ok(count)
+}
+
+/// Report pending migrations without writing anything (`migrate --check`).
+///
+/// The file is opened `SQLITE_OPEN_READ_ONLY` and is never created: a missing
+/// path is a runtime error (exit 1), not a fresh store. A file without a
+/// `schema_migrations` ledger counts every registry migration as pending.
+pub(crate) fn run_migrate_check(db_path: &str) -> Result<()> {
+    if !std::path::Path::new(db_path).is_file() {
+        return Err(crate::error::CliError::Runtime(anyhow::anyhow!(
+            "no database at {db_path}; run `kasir migrate` first (this check never creates a file)"
+        ))
+        .into());
+    }
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("opening {db_path} read-only"))?;
+
+    let has_ledger: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+        [],
+        |row| row.get(0),
+    )?;
+    let applied: Vec<String> = if has_ledger == 0 {
+        Vec::new()
+    } else {
+        let mut stmt = conn.prepare("SELECT id FROM schema_migrations")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<std::result::Result<_, _>>()?
+    };
+    let pending: Vec<&str> = kasirmu_core::migrations::ALL
+        .iter()
+        .map(|migration| migration.id)
+        .filter(|id| !applied.iter().any(|applied_id| applied_id == id))
+        .collect();
+    let total = kasirmu_core::migrations::ALL.len();
+
+    let document = serde_json::json!({
+        "ok": pending.is_empty(),
+        "database": db_path,
+        "applied": total - pending.len(),
+        "total": total,
+        "pending": pending,
+    });
+    if crate::output::is_json() {
+        crate::output::json(&document)?;
+    } else if pending.is_empty() {
+        println!("migrations up to date ({total} applied)");
+    } else {
+        println!(
+            "{} migration(s) pending: {}",
+            pending.len(),
+            pending.join(", ")
+        );
+    }
+
+    if pending.is_empty() {
+        Ok(())
+    } else {
+        Err(
+            crate::error::CliError::Finding(format!("{} migration(s) pending", pending.len()))
+                .into(),
+        )
+    }
 }
 
 /// The line `migrate` prints after the run.

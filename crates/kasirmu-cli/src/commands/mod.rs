@@ -27,6 +27,7 @@ pub(crate) mod credential_deltas;
 pub(crate) mod credential_settings;
 pub(crate) mod customer;
 pub(crate) mod db;
+pub(crate) mod db_health;
 pub(crate) mod kasirpkg;
 pub(crate) mod product;
 pub(crate) mod rekey;
@@ -436,7 +437,8 @@ pub(crate) fn require_migrated_schema(conn: &Connection, lane: &str, path: &str)
 /// The lane name used in the refusal message of [`open_store_existing`].
 fn lane_name(command: &Command) -> &'static str {
     match command {
-        Command::Migrate => "migrate",
+        Command::Migrate(_) => "migrate",
+        Command::Db(_) => "db",
         Command::InitDb(_) => "init-db",
         Command::Product(_) => "product",
         Command::Backup { .. } => "backup",
@@ -508,7 +510,8 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
                 args.preset
             );
         }
-        Command::Migrate | Command::InitDb(_) | Command::SeedDemo(_) => open_db(path),
+        Command::Migrate(_) | Command::InitDb(_) | Command::SeedDemo(_) => open_db(path),
+        Command::Db(_) => open_existing_path(path, lane_name(command)),
         Command::CredentialDeltas(_) => open_store_for_credential_deltas(path),
         // A variance report over a file the command just created would read as a
         // clean ledger. Same footgun, same guard — see open_store_for_stock_variance.
@@ -543,15 +546,24 @@ pub fn run() -> std::result::Result<(), CliError> {
         return Ok(());
     };
 
+    // `migrate --check` must not create the file it inspects, so it runs
+    // before any lane opens (and therefore before `open_db` could create it).
+    if let Command::Migrate(args) = &command
+        && args.check
+    {
+        return crate::commands::db::run_migrate_check(&cli.db).map_err(CliError::classify);
+    }
+
     // Each lane opens through the helper that applies its path guard, WAL
     // pragma and all. See open_for_command.
     let mut conn = open_for_command(&command, &cli.db)?;
 
     let result: Result<()> = match command {
-        Command::Migrate => run_migrate(conn),
+        Command::Migrate(_) => run_migrate(conn),
+        Command::Db(args) => crate::commands::db_health::run_db(&conn, &args),
         Command::InitDb(args) => run_init_db(&mut conn, &args),
         Command::Product(args) => run_product(&conn, args),
-        Command::Backup { output } => run_backup(&conn, &output),
+        Command::Backup { output, verify } => run_backup(&conn, &output, verify),
         Command::ExportCsv { kind } => run_export(&conn, &kind),
         Command::Category(args) => run_category(&conn, args),
         Command::Inventory(args) => run_inventory(&conn, args),

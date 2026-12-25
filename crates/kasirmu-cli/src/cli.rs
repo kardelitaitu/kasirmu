@@ -55,11 +55,49 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
+/// Arguments for `migrate`.
+#[derive(Debug, Args)]
+pub struct MigrateArgs {
+    /// Report pending migrations without writing. Opens the file read-only
+    /// and never creates it; exits 1 when a migration is pending.
+    #[arg(long)]
+    pub check: bool,
+}
+
+/// Arguments for the `db` diagnostics family.
+#[derive(Debug, Args)]
+pub struct DbArgs {
+    /// Diagnostics action to run.
+    #[command(subcommand)]
+    pub action: DbAction,
+}
+
+/// Action taken by `kasir db`.
+#[derive(Debug, Subcommand)]
+pub enum DbAction {
+    /// Report path, size, WAL size, journal mode and migration state.
+    Status,
+    /// Run SQLite integrity and foreign-key checks.
+    Check {
+        /// Use `PRAGMA quick_check` instead of the full `integrity_check`.
+        #[arg(long)]
+        quick: bool,
+    },
+    /// Reclaim free pages. Dry-run unless `--confirm` is passed.
+    Vacuum {
+        /// Actually run `VACUUM` and truncate the WAL.
+        #[arg(long)]
+        confirm: bool,
+    },
+}
+
 /// Top-level subcommand tree of the `kasir` binary.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Apply pending SQL migrations to the database.
-    Migrate,
+    Migrate(MigrateArgs),
+    /// Inspect database health: status, integrity checks and vacuum.
+    Db(DbArgs),
     /// Seed the database with default settings and feature flags.
     InitDb(InitDbArgs),
     /// Manage products (list, get, create, update, delete).
@@ -69,6 +107,9 @@ pub enum Command {
         /// Destination path for the backup file.
         #[arg(short, long)]
         output: String,
+        /// Reopen the written snapshot read-only and run the integrity check.
+        #[arg(long)]
+        verify: bool,
     },
     /// Write a CSV report for the current store-local day (scaffold; no window flags).
     ExportCsv {

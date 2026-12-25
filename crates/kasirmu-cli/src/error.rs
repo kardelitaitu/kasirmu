@@ -45,6 +45,14 @@ pub enum CliError {
 
     /// A runtime failure — I/O, SQLite, crypto, lock (exit 1).
     Runtime(AnyhowError),
+
+    /// A verification command found problems (exit 1).
+    ///
+    /// The command has already printed the findings in its own format (a JSON
+    /// array on stdout, or the text report), so [`Self::report`] is silent for
+    /// this variant: an operator must not see a second, differently-shaped
+    /// "error" after the finding document.
+    Finding(String),
 }
 
 impl fmt::Display for CliError {
@@ -56,6 +64,7 @@ impl fmt::Display for CliError {
             Self::Validation { message, .. } => write!(f, "Validation error: {message}"),
             Self::Conflict { message } => write!(f, "Conflict: {message}"),
             Self::Runtime(error) => write!(f, "{error}"),
+            Self::Finding(message) => write!(f, "{message}"),
         }
     }
 }
@@ -64,7 +73,10 @@ impl std::error::Error for CliError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Runtime(error) => Some(error.as_ref()),
-            Self::NotFound { .. } | Self::Validation { .. } | Self::Conflict { .. } => None,
+            Self::NotFound { .. }
+            | Self::Validation { .. }
+            | Self::Conflict { .. }
+            | Self::Finding(_) => None,
         }
     }
 }
@@ -99,7 +111,7 @@ impl CliError {
             Self::NotFound { .. } => "not_found",
             Self::Validation { .. } => "validation",
             Self::Conflict { .. } => "conflict",
-            Self::Runtime(_) => "runtime",
+            Self::Runtime(_) | Self::Finding(_) => "runtime",
         }
     }
 
@@ -109,7 +121,7 @@ impl CliError {
             Self::NotFound { .. } => 3,
             Self::Validation { .. } => 4,
             Self::Conflict { .. } => 5,
-            Self::Runtime(_) => 1,
+            Self::Runtime(_) | Self::Finding(_) => 1,
         }
     }
 
@@ -120,6 +132,9 @@ impl CliError {
     /// `message`, plus `entity`/`id` or `field` when the variant carries them.
     /// stdout is left empty: an error is not a data document.
     pub fn report(&self) {
+        if matches!(self, Self::Finding(_)) {
+            return;
+        }
         if !crate::output::is_json() {
             eprintln!("Error: {self}");
             return;
@@ -136,7 +151,7 @@ impl CliError {
             Self::Validation { field, .. } => {
                 error.insert("field".to_string(), serde_json::json!(field));
             }
-            Self::Conflict { .. } | Self::Runtime(_) => {}
+            Self::Conflict { .. } | Self::Runtime(_) | Self::Finding(_) => {}
         }
         let document = serde_json::json!({ "error": error });
         if let Ok(text) = serde_json::to_string(&document) {
