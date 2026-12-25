@@ -491,6 +491,22 @@ describe('published pricing matrix matches the Rust tier accessors', () => {
     }
   });
 
+  it('pins the packaging-intent rows tier.rs does not enforce yet', () => {
+    // Memo (Pro+), whitelabel (Enterprise), scheduled emails and priority
+    // support (Premium+) publish subscription-tiers.md §3 packaging, but no
+    // tier accessor gates them — permission checks only. When enforcement
+    // lands, this pin fails and the row moves into BOOL_ROWS deliberately.
+    for (const accessor of [
+      'supports_memo',
+      'supports_branding',
+      'supports_whitelabel',
+      'supports_scheduled_emails',
+      'supports_priority_support',
+    ]) {
+      expect(tierRs, `${accessor} landed — pin its row in BOOL_ROWS`).not.toContain(accessor);
+    }
+  });
+
   it('reports the deprecated OneTime variant exactly as free', () => {
     // `tier_key()` maps OneTime to "free", so the free column describes those
     // installs too: an accessor that answered OneTime differently would publish

@@ -199,6 +199,9 @@ export const featureRows: FeatureRow[] = [
   { label: 'Sinkron cloud', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Dasbor Penjualan Harian', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Laporan & analitik', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
+  // Maksud pengemasan (subscription-tiers.md §3), belum ditegakkan per
+  // paket: Memo, whitelabel, email terjadwal, dukungan prioritas belum
+  // punya aksesor tier.rs — baru gerbang izin. Uji paritas memaku set ini.
   { label: 'Memo', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
   { label: 'Log audit lengkap', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Retensi log audit', values: { free: 'Tidak ada', plus: '90 hari', pro: '180 hari', premium: '1 tahun', enterprise: '3 tahun' } },
