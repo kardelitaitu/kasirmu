@@ -13,6 +13,7 @@
 //! not a crash, and the data the consumer read was already produced.
 
 use std::fmt;
+use std::io::Write as _;
 use std::sync::OnceLock;
 
 use clap::ValueEnum;
@@ -108,6 +109,20 @@ pub(crate) fn write_stdout(args: fmt::Arguments<'_>, newline: bool) {
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
     write_line(&mut handle, args, newline);
+}
+
+/// Write raw bytes to stdout, dropping a write error.
+///
+/// Renderers that build their output in memory (`completions`, `man`) go
+/// through here: clap_complete's own `generate` panics when the writer returns
+/// `BrokenPipe` (CLI-COMPLETIONS-EPIPE-01), so the bytes are produced into a
+/// buffer first and flushed by a writer that treats a closed pipe as a normal
+/// end of output.
+pub(crate) fn write_bytes(bytes: &[u8]) {
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    let _ = handle.write_all(bytes);
+    let _ = handle.flush();
 }
 
 /// Write formatted output to stderr, optionally followed by a newline.

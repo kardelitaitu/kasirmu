@@ -420,6 +420,25 @@ fn completions_and_man_render_without_a_store() {
     assert_eq!(document["error"]["field"], "shell");
 }
 
+/// clap_complete writes straight to the stream it is given and panics on a
+/// broken pipe; the script is therefore built in memory and flushed by the
+/// broken-pipe-safe writer. The bash script (127 KB) exceeds a pipe buffer, so
+/// closing the reader makes a regression panic with exit 101.
+#[test]
+fn completion_script_survives_a_closed_stdout() {
+    let mut child = Command::new(bin())
+        .args(["completions", "bash"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn kasir completions");
+    drop(child.stdout.take());
+    let status = child.wait().expect("wait for kasir completions");
+    assert!(
+        status.success(),
+        "a closed stdout must be a normal end of output, got {status}"
+    );
+}
+
 #[test]
 fn credential_deltas_reports_counts_as_json() {
     let store = Store::new();
