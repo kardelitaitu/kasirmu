@@ -6,7 +6,7 @@
      VERIFIED AND LEFT ALONE — the clippy lanes: `dev-ci.yml#cargo-clippy` (`name: Cargo Clippy`, `cargo clippy --workspace --all-targets -- -D warnings`, `.github/workflows/dev-ci.yml:354`), the `clippy workspace` step in `scripts/check.sh:129` with no `--all-features`, and `scripts/release/release.sh:62` adding `--all-features` plus both app-crate excludes; zero clippy in `release.yml`.
      VERIFIED AND LEFT ALONE — "PR CI is Linux-only": all 18 `runs-on:` values in `dev-ci.yml` are `ubuntu-latest`, no OS matrix.
      VERIFIED AND LEFT ALONE — the crate tree's 18 entries under `crates/`, `kasirmu-test-support` included.
-     VERIFIED AND LEFT ALONE — `rustc-wrapper = "sccache"` (`.cargo/config.toml:12`), `.nvmrc` = 24, `engines: {node: ">=22", npm: ">=11"}` (`ui/package.json`), rust-version 1.88 and edition 2024 in `Cargo.toml`.
+     VERIFIED AND LEFT ALONE — `rustc-wrapper = "sccache"` (`.cargo/config.toml:12`), `.nvmrc` = 26, live CI selects Node 26, `engines: {node: ">=22", npm: ">=11"}` (`ui/package.json`), rust-version 1.88 and edition 2024 in `Cargo.toml`.
      VERIFIED AND LEFT ALONE — the mocks claim: `pub mod mock;` is unconditional (`crates/kasirmu-hal/src/drivers/mod.rs:29`) and the only HAL feature is `test-support`, so there is still no `mock` feature gate.
      VERIFIED AND LEFT ALONE — the Windows seven-step list against the script's own seven `step -Label` calls (`scripts/dev/setup-dev.ps1:65,:84,:95,:106,:112,:119,:133`), including the note that the script's `.DESCRIPTION` header still lists six.
      VERIFIED AND LEFT ALONE — the both-shells `--prefix ../ui` warning: `apps/desktop-tauri/tauri.conf.json:7,:9,:10` and `apps/mobile-tauri/tauri.conf.json:7,:9,:10` still carry one-level-up prefixes against two-level-up `frontendDist` values, so the workaround still applies to either shell.
@@ -58,7 +58,7 @@ xcode-select --install
 # 2. The toolchain this repo actually reads
 rustup show                        # installs the rust-toolchain.toml pin + rustfmt/clippy
 brew install sccache               # required: .cargo/config.toml sets rustc-wrapper = "sccache"
-nvm install && nvm use             # match .nvmrc (Node 24); npm 11+ for allowScripts
+nvm install && nvm use             # match .nvmrc (Node 26); npm 11+ for allowScripts
 brew install python@3.12           # system python3 is 3.9.6; gate scripts need 3.12 syntax
 cargo install tauri-cli --locked   # provides `cargo tauri` (or use the prebuilt release zip)
 
@@ -72,7 +72,7 @@ cargo check --workspace --all-targets
 ```
 
 > Measured on the macOS dev machine 2026-12-07: `rustc` 1.98.1 matches the pin, `sccache`
-> is at `/opt/homebrew/bin/sccache`, Node is v26.14.0 (`.nvmrc` says 24 — pick one), system
+> is at `/opt/homebrew/bin/sccache`, Node is v26.15.1 and `.nvmrc` selects 26, system
 > `python3` is 3.9.6, `cargo-tauri` and `cargo-nextest` are absent, and
 > `rustup target list --installed` is `aarch64-apple-darwin` only, so no Android build is
 > possible yet. The block is a recipe, not a receipt — it was not run end to end as one

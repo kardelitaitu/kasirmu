@@ -576,10 +576,7 @@ state and is now cleared).**
 - **One portability wart recorded for the go-env owner** (not fixed — their script): the HOME branch
   sets `GOCACHE=$HOME/AppData/Local/go-build`, a Windows-shaped path on macOS. Harmless (go creates
   the directory) but wrong-shaped; the AGENTS.md §5 host migration did not reach this file.
-- **The website red is now classified precisely**: `.nvmrc` pins **Node 24**, this host runs
-  **26.14** (both package engines say `>=22`, so it is permitted, not broken). The 150/1568 failures
-  are the pinned-version difference, and the build/link-checker stay blocked behind it until someone
-  runs the suite under Node 24 or the suite is made version-agnostic. Website lane's call.
+- **Historical finding, superseded 2026-12-24**: this entry classified a website red as a Node 24 pin difference; the repo now selects Node 26 in `.nvmrc` and all seven live CI selectors. The recorded test count and 2026-12-08 diagnosis remain historical evidence, not current guidance. The full `scripts/check.sh` validation is still open and must be run separately.
 - **Deferred-file recency re-verified (2026-12-08):** `manager-journal-pos-screen-refactor-23.md` and
   `agent-gates.md` both took owner commits on 2026-12-07; `manager-2-journal.md` untouched since
   2026-10-13 (D2 anyway). Deferrals re-confirmed with fresh timestamps, not inherited.
@@ -639,9 +636,7 @@ repaired).**
   deleted in the worktree but not yet committed (`git ls-files` names paths the worktree no longer
   has — exactly this rename's mid-flight state). It now skips them; a transient rename must not redden
   the budget gate.
-- **Node-24 for the website question: not available on this host** (fnm carries only 26.14 + system),
-  so the website red stays classified as measured — the pinned version is absent, and the website
-  lane's decision stands.
+- **Historical Node-24 availability note (superseded 2026-12-24):** this host then lacked the pinned Node 24; the repository now standardizes on Node 26. This entry no longer describes a current blocker.
 
 **2026-12-08 (codebase-docs follow-up — the budget checker is now provable).**
 
@@ -659,10 +654,7 @@ repaired).**
 
 **2026-12-08 (goal round 12 — four confirmations; the P3 sweep is now a dated, enumerated task).**
 
-- **The website red's root cause is now airtight**: CI pins **Node 24** in four jobs
-  (`dev-ci.yml` lines 224/708/815/1869), `.nvmrc` says 24, and this host's fnm carries only 26.14 —
-  the suite is green in its pinned environment and red here purely by version. That is as far as
-  classification can go without a Node 24 install, which is the website lane's call to make.
+- **Historical Node 24 classification, superseded 2026-12-24:** at that time four CI jobs and `.nvmrc` selected Node 24 and this host lacked it. The current baseline is Node 26 across `.nvmrc` and all seven live workflow selectors; this dated diagnosis is not current guidance.
 - **The unstamped-audit structural sweep: 347 files, 0 plan-like, all record-like.** A search for open
   `- [ ]` checkboxes across the whole set found none — these are genuine dated records, not misfiled
   plans. The +2 against round 1's count is explained: my round-3 GLM split added two parts, which
@@ -805,7 +797,7 @@ reading rule, and 24 production Rust files break §6.2).**
   whose own deliverable drifts is the credibility risk, so it was fixed before it compounded.
 - **Repaired**: **14 boxes now closed with the earning evidence cited inline** (I1–I4, I6–I8, P0's
   checker + baseline, all four P2 boxes, P4) and **4 remain open with measured reasons** — I5 (the
-  end-to-end `check.sh` pass needs the pinned Node 24), the check.sh/CI wiring (owner coordination,
+  end-to-end `check.sh` pass needs the full final-validation run), the check.sh/CI wiring (owner coordination,
   unchanged), and P3's two sweep boxes (future-dated by the cohort schedule). The stale status header
   ("phases 2–5 await phase-1 verification") and the P1 header ("executing now") were corrected to the
   measured state; the P3 bullet's stale parenthetical (global-saas/GLM were split, not swept) too.
@@ -864,8 +856,7 @@ reading rule, and 24 production Rust files break §6.2).**
   audits, the journal's citation map, the archive homes), the root and `.agents/` trees, the website
   corpus, the prototypes, `ui/e2e/`, and — the round the objective widened — the source-size surface
   itself (53 files over E4, 24 over §6.2, now re-derivable with `--sources`).
-- **The goal stays ACTIVE, deliberately**: the four open plan boxes are gated by a host (I5's pinned
-  Node 24), an owner (the check.sh wiring), and the calendar (P3's cohorts from 2026-12-28); the five
+- **The goal stays ACTIVE, deliberately**: the four open plan boxes are gated by final validation (I5), an owner (the check.sh wiring), and the calendar (P3's cohorts from 2026-12-28); the five
   handoffs await their lanes. That is remaining work with dates and owners, not a reason to declare
   the review finished — and the plan's §8 log is the evidence a future round needs to pick each one up.
 
@@ -1239,7 +1230,7 @@ campaign's own — the lanes' silence now runs past six hours.
 **The steady state, stated once more because it is the whole content of these rounds**: the system
 holds, every gate holds, the watch holds, and nothing has opened or drifted in six hours of lane
 silence. The remaining work is unchanged and gated: two blocked files, the P3 cohorts from
-2026-12-28, the website's Node-24 call, and the handoffs.
+2026-12-28, the website's former Node-24 call, and the handoffs.
 
 **2026-12-08 (goal round 71 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
 
@@ -1275,7 +1266,7 @@ measured every heavy surface in the repository, handed five findings to their la
 corrected three of its own errors in the log, and has held every gate through seven hours of lane
 silence since the lanes' one burst of activity — which this campaign's watch caught and whose two
 gap-closing fixes it verified. Nothing has opened or drifted. The remaining work is unchanged and
-gated elsewhere: two blocked files, the P3 cohorts from 2026-12-28, the website's Node-24 call, and
+gated elsewhere: two blocked files, the P3 cohorts from 2026-12-28, the website's former Node-24 call, and
 the handoffs.
 
 **2026-12-08 (goal round 81 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
@@ -1309,7 +1300,7 @@ campaign's own — the lanes' silence is now past five and a half hours.
 **The 90-round position**: unchanged from round 80's, which is the point of a watch — the system
 holds, every gate holds, the watch holds, and nothing has opened or drifted through five and a half
 hours of lane silence. The remaining work is unchanged and gated elsewhere: two blocked files, the
-P3 cohorts from 2026-12-28, the website's Node-24 call, and the handoffs.
+P3 cohorts from 2026-12-28, the website's former Node-24 call, and the handoffs.
 
 **2026-12-08 (goal round 91 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
 
@@ -1354,7 +1345,7 @@ three of this campaign's own errors are corrected in its log; five findings are 
 lanes with evidence, and the lanes acted on two of them within the night this plan watched; the
 two remaining oversized files are blocked on measured grounds, not effort; and nothing has opened
 or drifted in six hours. The remaining work is unchanged and gated elsewhere: the P3 cohorts from
-2026-12-28, the website's Node-24 call, and the handoffs.
+2026-12-28, the website's former Node-24 call, and the handoffs.
 
 **2026-12-08 (goal round 101 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
 
@@ -1486,7 +1477,7 @@ campaign's own — the lanes' silence is now past seven and a half hours.
 **The position, unchanged and that is the finding**: the system holds, every gate holds, the watch
 holds, and nothing has opened or drifted in seven and a half hours of lane silence. The remaining
 work is unchanged and gated elsewhere: two blocked files, the P3 cohorts from 2026-12-28, the
-website's Node-24 call, and the handoffs.
+website's former Node-24 call, and the handoffs.
 
 **2026-12-08 (goal round 141 — standing watch, null).** All light gates hold (dead-refs 0 under py3.9 · budget the same 2 blocked · root-policy the same 2 strays); only this campaign's commits in the window; no gate opened.
 
@@ -1504,6 +1495,11 @@ website's Node-24 call, and the handoffs.
 - **The measured shape when it is split**: every live citation into part 8 sits at or below line 1342, so cutting from the first heading after it (the 2026-10-12 entry at line 1375) leaves part 8 at ~1,374 and part 9 at ~1,194 with no citation repointed. The overage itself is NOT repaired; this entry is the deferral §6.1 requires.
 - **State re-derived 2026-12-10**: `check-docs-budget.py` exits 0 with four allowlisted oversize files — the findings register (3765), `agent-gates.md` (3550), `manager-2-journal.md` (2752), `JOURNAL-part-8.md` (2066) — and the §7 acceptance comment's expected count is corrected in place (0 non-allowlisted + 0 un-allowlisted, not 3 + 0). The deferrals of `agent-gates.md` and `manager-2-journal.md` are unchanged; the "budget the same 2 blocked" phrasing of the 2026-12-08 standing-watch entries is superseded by this entry.
 - **Index refreshed** (`fbd681f1a`): `docs/records/journal/JOURNAL.md`'s parts table now reads 2066 / 162 KB for part 8 and 502 / 71 KB for part 9 (it said 1521 / 121 KB and 17 / 3.4 KB).
+
+**2026-12-24 — Node baseline and final-validation state re-derived.**
+
+- `.nvmrc` now selects Node 26 and all seven live GitHub Actions selectors use `node-version: '26'`; the engine floors remain `>=22` / `>=22.6`, so this standardizes execution without dropping supported older runtimes.
+- This supersedes the December 8 website-version blocker entries above: Node 24 is no longer the pinned baseline. I5 remains open until the full `scripts/check.sh` matrix is run and passes; no acceptance is inferred from the Node pin change alone.
 
 **2026-12-23 — quality-debt week spot-check (O-M92).**
 

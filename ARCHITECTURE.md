@@ -684,7 +684,7 @@ Each app crate has an identical command surface, wired through `platform-startup
 
 ## Build & Run Instructions
 1. **Install Rust toolchain** (stable) and `cargo`.
-2. **Install Node.js** (≥ 22) for the front‑end — CI pins **24** (re-find it with `grep -n "node-version: '24'" .github/workflows/dev-ci.yml`, not the `:224` this step used to pin — lines move, and there are four such jobs).
+2. **Install Node.js** (≥ 22) for the front‑end — `.nvmrc` and live CI workflows select **26**.
 3. **Install Tauri prerequisites** — see [Tauri docs](https://tauri.app/v2/guides/) for platform‑specific SDKs.
 4. **Bootstrap workspace**:
    ```bash
