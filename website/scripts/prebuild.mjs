@@ -9,7 +9,7 @@
  * Execution order:
  *   Phase 1 (parallel): sync-dev-files + audit-i18n + check-ui-strings +
  *                       check-password-policy
- *   Phase 2 (sequential, depends on phase 1): import-portal.sh
+ *   Phase 2 (sequential, depends on phase 1): import-portal.mjs
  *   Phase 3 (parallel test pool, after phase 2): vitest run
  *
  * Exit code mirrors the first failing subprocess (fail-fast).

@@ -10,7 +10,7 @@ export async function getStaticPaths() {
 }
 
 // The dev portal (docs-portal/) is generated at build time from docs/book/
-// (scripts/import-portal.sh) and is absent when that source isn't built — e.g.
+// (scripts/import-portal.mjs) and is absent when that source isn't built — e.g.
 // a CI checkout without the portal step. Only render its cards when the files
 // actually exist so the hub never links to 404s (the build degrades to just
 // the Get Started card instead).
@@ -36,7 +36,7 @@ const guideTarget = first
   : `/${locale}/`;
 
 // The dev portal (mdBook) is English-only and served from public/ verbatim —
-// the same targets apply for both locales. See scripts/import-portal.sh.
+// the same targets apply for both locales. See scripts/import-portal.mjs.
 const portalExists = fs.existsSync(
   new URL('../../../public/docs-portal/intro.html', import.meta.url),
 );
