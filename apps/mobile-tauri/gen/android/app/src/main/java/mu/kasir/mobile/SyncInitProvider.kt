@@ -20,6 +20,7 @@ class SyncInitProvider : ContentProvider() {
     override fun onCreate(): Boolean {
         context?.let { ctx ->
             val appCtx = ctx.applicationContext
+            AtRestKeyStore.init(appCtx)
             try {
                 AppInitializer.getInstance(appCtx)
                     .initializeComponent(WorkManagerInitializer::class.java)

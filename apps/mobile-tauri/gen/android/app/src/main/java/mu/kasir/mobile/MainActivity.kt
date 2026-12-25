@@ -60,6 +60,7 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
+    AtRestKeyStore.init(this)
     super.onCreate(savedInstanceState)
     hideSystemBars()
     keepScreenOn()
