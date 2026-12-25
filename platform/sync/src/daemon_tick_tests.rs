@@ -1487,6 +1487,95 @@ async fn http_harness_terminal_credential_refresh_failure_keeps_item_queued() {
     assert_eq!(local_status, "pending");
 }
 
+/// Terminal-secret decrypt demotion: a paired terminal whose stored
+/// secret is ciphertext-shaped but undecryptable (corrupted/tampered
+/// row) must NOT be presented as a client credential, and must not
+/// wedge refresh either — refresh demotes to the admin-key/open
+/// fallback grant (label only, no client_id/client_secret), the
+/// retry push carries the fresh key, and the item syncs. The
+/// demotion is logged at error in production so the operator can
+/// tell an integrity failure from an unpaired install.
+#[tokio::test]
+async fn http_harness_undecryptable_terminal_secret_demotes_to_fallback_grant() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    let db = terminal_auth_harness_db(&server_url);
+    {
+        let conn = db.lock().await;
+        // 64 URL-safe base64 chars decoding to 48 zero bytes: exact
+        // ciphertext shape, tag check always fails (same fixture
+        // shape platform-core pins for the fail-closed getter).
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![
+                "sync_terminal_secret",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            ],
+        )
+        .unwrap();
+        assert!(
+            Settings::get_sync_terminal_secret(&conn).is_err(),
+            "precondition: the seeded secret must fail closed on read"
+        );
+    }
+    enqueue_local(&db, "local-1");
+    let (transport, _script) = SyncTransport::scripted(
+        vec![Err(crate::SyncError::AuthExpired)],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly one refresh mint despite the undecryptable secret"
+    );
+    assert_eq!(
+        mock.token_bodies.lock().unwrap().as_slice(),
+        [serde_json::json!({ "label": "pos-terminal" })],
+        "an undecryptable secret demotes to the fallback grant:          no client credentials may be presented"
+    );
+    assert_eq!(
+        mock.push_auth.lock().unwrap().len(),
+        1,
+        "the retry push runs once with the freshly minted key"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 1);
+    assert_eq!(s.pending_count, 0);
+    assert!(
+        s.last_error.is_none(),
+        "demotion + refresh is a clean cycle: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("fresh-test-key"),
+        "the refreshed key is persisted for the next cycle"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("terminal-test-1"),
+        "demotion does not disturb the terminal identity"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_status, "synced");
+}
+
 // ── Anchor-expiry snapshot recovery (HTTP lane) ────────────────
 //
 // Mirror of the pg harness scenario (870903a99): the pull answers
