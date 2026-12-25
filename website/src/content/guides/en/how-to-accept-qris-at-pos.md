@@ -4,7 +4,7 @@ description: "Complete guide on accepting QRIS payments at your store register. 
 target: "accept qris payments at pos"
 commercialParent: "kasir-qris"
 pair: "cara-pakai-qris-di-kasir"
-updated: "2026-12-25"
+updated: "2026-12-26"
 order: 6
 ---
 
@@ -73,7 +73,7 @@ Through the [kasir.mu QRIS POS system](/en/kasir-qris/), merchants are never for
 
 - **Integrated Dynamic QR:** A native Midtrans integration mints a fresh, transaction-specific QR for each basket, polls its status, and finalises the sale when the settlement webhook lands — no leased EDC terminal required.
 - **Manual (Static) QR Support:** If the store already has a counter sticker, the location's static QR payload is shown at the tender screen and the sale is booked as a **Manual QRIS** tender, so end-of-day totals still separate QRIS from cash and card.
-- **Every tier, including Free:** Dynamic QRIS is available on all pricing plans, including the Free tier — the register you already run on Windows is enough, no leased terminal required.
+- **Every tier, including Free:** Dynamic QRIS is available on all pricing plans, including the Free tier — the register you already run on your Apple Silicon Mac is enough, no leased terminal required.
 
 ## QRIS at a Warung: Small Tickets, Fast Queues
 

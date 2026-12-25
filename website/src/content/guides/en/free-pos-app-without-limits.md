@@ -4,7 +4,7 @@ description: "Many free POS apps limit monthly transactions or lock reports behi
 target: "free pos app without transaction limits"
 commercialParent: "kasir-gratis"
 pair: "aplikasi-kasir-gratis-tanpa-batas"
-updated: "2026-12-08"
+updated: "2026-12-26"
 order: 4
 ---
 
@@ -61,7 +61,7 @@ Merchants often ask: *How can high-performance retail POS software be distribute
 
 The answer lies in clean software architecture. Conventional cloud-only POS applications rely on centralized cloud servers to process and validate every single button press and barcode scan across thousands of stores. The high monthly infrastructure costs of running these servers are passed directly to merchants as subscription charges or artificial quota limits.
 
-In contrast, the [kasir.mu free POS app](/en/kasir-gratis/) is engineered with an efficient local-first engine. Every subtotal calculation, tax computation, stock decrement, and receipt code generation runs directly on the local processor of your laptop, Windows register, or Android tablet. Because daily checkout operations require zero remote server compute overhead, kasir.mu never meters your transactions and never takes a cut of a sale. The free plan does cap its catalogue at 200 products and keeps advanced analytics for the paid tiers, but the till itself — ringing up, printing receipts, closing the day — stays free, with no monthly subscription and no hidden paywall.
+In contrast, the [kasir.mu free POS app](/en/kasir-gratis/) is engineered with an efficient local-first engine. Every subtotal calculation, tax computation, stock decrement, and receipt code generation runs directly on the local processor of your Apple Silicon Mac (Windows and Android builds are coming soon). Because daily checkout operations require zero remote server compute overhead, kasir.mu never meters your transactions and never takes a cut of a sale. The free plan does cap its catalogue at 200 products and keeps advanced analytics for the paid tiers, but the till itself — ringing up, printing receipts, closing the day — stays free, with no monthly subscription and no hidden paywall.
 
 ## Pre-Deployment Verification Checklist
 

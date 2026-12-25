@@ -4,7 +4,7 @@ description: "Panduan lengkap cara pakai QRIS di kasir toko dan warung. Perbedaa
 target: "cara pakai QRIS di kasir"
 commercialParent: "kasir-qris"
 pair: "how-to-accept-qris-at-pos"
-updated: "2026-12-25"
+updated: "2026-12-26"
 order: 6
 ---
 
@@ -90,7 +90,7 @@ Melalui [aplikasi kasir QRIS](/id/kasir-qris/) kasir.mu, pemilik toko tidak dipa
 
 - **Dukungan QRIS Dinamis Terintegrasi:** Terhubung langsung dengan Midtrans untuk menghasilkan QR per transaksi, polling status otomatis, dan pencetakan struk instan tanpa perlu mesin EDC fisik tambahan.
 - **Dukungan QRIS Statis (Manual):** Bagi toko yang ingin tetap memakai stiker QR toko fisik yang sudah ada, muatan QR statis lokasi ditampilkan di layar pembayaran dan penjualan dicatat sebagai tender **QRIS Manual**, sehingga rekap tutup kasir harian tetap memisahkan QRIS dari tunai dan kartu.
-- **Semua paket, termasuk Gratis:** QRIS dinamis tersedia di semua paket harga, termasuk paket Gratis — kasir Windows yang sudah Anda pakai cukup, tanpa perlu sewa mesin EDC.
+- **Semua paket, termasuk Gratis:** QRIS dinamis tersedia di semua paket harga, termasuk paket Gratis — kasir di Mac Apple Silicon yang sudah Anda pakai cukup, tanpa perlu sewa mesin EDC.
 
 ## QRIS di Warung: Nominal Kecil, Antrean Cepat
 

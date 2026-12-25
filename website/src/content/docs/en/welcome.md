@@ -3,7 +3,7 @@ title: Welcome to kasir.mu
 description: What kasir.mu is, what makes it different, and how this documentation is organized — hardware, plans, and where each reader should start.
 category: gettingStarted
 order: 1
-updated: "2026-10-01"
+updated: "2026-12-26"
 ---
 
 <!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (3 major, 2 minor) · Prior stamp 2026-10-11 marked this page ACCURATE; five claims had since drifted, and one was never true.
@@ -32,7 +32,8 @@ retail. Every feature keeps working with no internet connection — sales,
 shifts, stock, and settings all write to the local database first, then sync
 to the cloud the moment the connection returns.
 
-It ships for Windows today, with macOS, Linux, and Android on the way,
+It ships for macOS on Apple Silicon today, with Windows, Linux, and
+Android on the way,
 and speaks both English and Bahasa Indonesia out of the box.
 
 ## What makes it different
@@ -117,9 +118,11 @@ register.
 In a hurry? [Quickstart](../quickstart/) takes you from download to a
 working counter in about 15 minutes.
 
-1. [Install kasir.mu](../installation/) on Windows — the free plan starts on
-   first launch, with no card and no cost. Choose **Offline only** in the wizard
-   if you would rather not link an account. Other platforms are coming soon.
+1. [Install kasir.mu](../installation/) on a Mac with Apple Silicon — the free
+   plan starts on first launch, with no card and no cost. Choose **Offline
+   only** in the wizard if you would rather not link an account. Windows,
+   Linux, Android, and Intel Macs are coming soon; there is no download for
+   them yet.
 2. Run the [Setup Wizard](../setup-wizard/) — account (or offline only),
    shop type, owner login.
 3. [Activate a license key](../activation/) when you're ready to unlock more

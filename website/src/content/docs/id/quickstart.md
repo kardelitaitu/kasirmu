@@ -3,7 +3,7 @@ title: Mulai Cepat
 description: "Dari unduh hingga kasir kasir.mu siap hitung dalam sekitar 15 menit: pasang, provisi toko, tambah produk, dan lakukan transaksi uji pertama."
 category: gettingStarted
 order: 2
-updated: "2026-12-08"
+updated: "2026-12-26"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · Indonesian counterpart, audited at HEAD in the same pass as the en page. · MINOR: the install line read "paket gratis dimulai saat peluncuran pertama, tanpa perlu akun" (the free plan starts on first launch, no account needed), which overstated the same way its en sibling did — the wizard's default mode is `'linked'` (ProvisioningFlow.tsx:218). Reworded to name both routes. · VERIFIED AND LEFT ALONE: front matter parity with en/quickstart.md is exact (category/order/updated); all nine relative links resolve; the IDR and Asia/Jakarta defaults match ProvisioningFlow.tsx:147-148. · NOT reviewed: the Indonesian prose as copywriting — only the overstated claim was touched. -->
@@ -16,7 +16,7 @@ bila Anda ingin penjelasan lengkapnya.
 
 ## 1. Pasang (3 menit)
 
-[Unduh kasir.mu untuk Windows](../../download/) lalu pasang. Paket gratis dimulai saat
+[Unduh kasir.mu untuk macOS (Apple Silicon)](../../download/) lalu pasang. Paket gratis dimulai saat
 peluncuran pertama; Anda bisa menjalankannya offline tanpa akun, atau
 menautkan akun untuk memakai sinkron cloud. **Perangkat keras juga tidak butuh
 akun** — printer, laci uang, dan pemindai berbicara ke kasir lewat USB, serial,

@@ -3,38 +3,60 @@ title: Installation
 description: "Install kasir.mu step by step: system requirements, downloading and installing the app, first launch, updates, and where to go next."
 category: gettingStarted
 order: 3
-updated: "2026-12-18"
+updated: "2026-12-26"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · First audit stamp on this page. THE TABLE, CHECKED AGAINST A CONTRADICTION THAT LOOKS REAL AND IS NOT: `.github/workflows/release.yml` builds AND publishes macOS and Linux installers — the matrix includes desktop-linux (AppImage+deb), desktop-windows (NSIS+MSI) and desktop-macos (dmg) at :108-141, the publish job copies all three into release-assets, and an inventory gate HARD-FAILS if any of `.AppImage`, `.exe`, `.dmg` is absent (`for ext in AppImage exe dmg`). So the "Coming soon" row for macOS and Linux is not a claim that no installer is built, and the page is not wrong: the repo's own product stance is the same one this table states — README.md:329 ("Windows 10/11 ... is the only working production-ready build"; "Linux builds are in active development"), README.md:41 ("Supported platforms: Windows 10/11 (Production-ready); Android tablet APK & Linux (In active development)"), and docs/plans/_active/todo-beta-testing-january-2027.md:17 ("The Windows desktop engine is already production-ready"). Preview installers exist; supported platforms are narrower. Left exactly as written, and this stamp records why, because a future auditor who greps for `.dmg` in the release workflow will otherwise 'fix' a correct table. · VERIFIED: the download route and the GitHub-releases pointer both resolve; the Windows installer name `kasir.mu_<version>_x64-setup.exe` matches the NSIS bundle the workflow produces; "Settings → System Diagnostics → Check for Updates" matches the shipped nav (SettingsNavTree.tsx:195 'System Diagnostics' + AboutSection.tsx:138 'Check for Updates'); the update path is signature-verified (tauri.conf.json updater pubkey non-empty, release.yml verifies every manifest signature); the "no rollback button — reinstall from the releases page" wording matches the shipped single-direction updater; WebView2 and the 4 GB / 1 GB recommendations are consistent. · NOT re-measured: an actual install on Windows/macOS/Linux, and the installer silent-upgrade path. · Footer is an internal marker, stripped from the built site. -->
 
 ## System requirements
 
-The same offline-first core runs on every platform:
-
 | Platform                              | Status      |
 | ------------------------------------- | ----------- |
-| Windows 10 / 11 (64-bit)              | Ready       |
-| macOS 12 or newer                     | Coming soon |
+| macOS (Apple Silicon / arm64)         | Ready       |
+| Windows 10 / 11 (64-bit)              | Coming soon |
 | Linux (x86_64, glibc 2.31+ — Ubuntu 20.04 and newer) | Coming soon |
 | Android (tablets & phones)            | Coming soon |
 
-4 GB RAM and 1 GB of free disk space are recommended. Windows uses the
-WebView2 runtime, which ships with Windows 10 and 11.
+4 GB RAM and 1 GB of free disk space are recommended.
 
-> **Note:** Windows is the only platform shipping today. macOS, Linux,
-> and Android are in progress and will appear here when their
-> installers start publishing.
+> **Note:** The macOS Apple Silicon build (v0.0.43) is the only download
+> available today. There is no Intel Mac build, and no Windows, Linux, or
+> Android download yet — those platforms are in progress and will appear
+> here when their installers start publishing.
 
 ## Download and install
 
 Download it from the [download page](../../download/) — no account is required.
-The installers themselves are published on
+The installer itself is published on
 [GitHub Releases](https://github.com/kardelitaitu/kasirmu/releases).
 
-**Windows** — run `kasir.mu_<version>_x64-setup.exe` (or the `.msi`) and follow
-the prompts. It installs for your user account and adds a kasir.mu entry to
-the Start menu.
+**macOS (Apple Silicon)** — download both
+`kasir.mu_0.0.43_aarch64.dmg` and its checksum file,
+`kasir.mu_0.0.43_aarch64.dmg.sha256`, then verify the download before
+opening it. In Terminal, from the folder you downloaded to:
+
+```sh
+shasum -a 256 kasir.mu_0.0.43_aarch64.dmg
+cat kasir.mu_0.0.43_aarch64.dmg.sha256
+```
+
+The hash printed by `shasum` must match the hash in the `.dmg.sha256`
+file. If it does not match, delete the `.dmg`, download it again, and do
+not open the mismatched file.
+
+Once the checksum matches, open the `.dmg`, drag **kasir.mu** into
+**Applications**, and eject the disk image.
+
+This build is unsigned (not notarized by Apple), so Gatekeeper will warn
+on first launch that it cannot verify the developer. That warning is
+expected for this download — but only bypass it for a file whose checksum
+matched above and that came from the download page or GitHub Releases.
+To open it the first time, Control-click (right-click) **kasir.mu** in
+**Applications**, choose **Open**, and confirm **Open**. If macOS still
+blocks it, go to **System Settings → Privacy & Security**, scroll to the
+message about kasir.mu, and choose **Open Anyway**.
+
+**Windows** — coming soon. There is no Windows installer to download yet.
 
 ## First launch
 
@@ -54,8 +76,8 @@ previous version can be reinstalled manually from the releases page.
 You can also check by hand from **Settings → System Diagnostics**. The desktop
 card shows the running version, a **Check again** button and **Install update**
 (the banner offers the same install without opening Settings), and the desktop
-status bar's version pill re-runs the check when clicked. On the Android tablet
-the same page hosts the APK updater — **Check for Updates**, a resumable download
+status bar's version pill re-runs the check when clicked. When the Android
+build ships, the same page will host the APK updater — **Check for Updates**, a resumable download
 and a handoff to Android's package installer — and the desktop version pill is
 not shown there (the tablet shell has no desktop updater plugin).
 

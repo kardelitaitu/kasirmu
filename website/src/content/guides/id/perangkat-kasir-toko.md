@@ -4,7 +4,7 @@ description: "Panduan perangkat kasir toko untuk warung dan ritel. Dari HP, tabl
 target: "perangkat kasir toko"
 commercialParent: "aplikasi-kasir-android"
 pair: "pos-hardware-requirements-small-shops"
-updated: "2026-12-25"
+updated: "2026-12-26"
 order: 7
 ---
 
@@ -21,7 +21,7 @@ order: 7
 
 Banyak pemilik toko baru, warung kelontong, atau kedai kopi ragu menggunakan sistem kasir modern karena membayangkan biaya perangkat keras yang mahal. Gambaran umum tentang "mesin kasir" sering kali tertuju pada mesin kasir elektronik kuno yang kaku atau komputer desktop berukuran besar lengkap dengan monitor ganda, kabel berserakan, dan harga paket mencapai belasan juta rupiah.
 
-Kenyataannya, lanskap teknologi kasir (POS/Point of Sale) telah bertransformasi total. Hari ini, Anda tidak perlu membeli mesin kasir khusus pabrikan berharga fantastis. Sebuah toko kecil dapat mulai mencatat transaksi secara profesional hanya dengan menggunakan ponsel pintar atau tablet Android yang mungkin sudah Anda miliki di rumah. Satu catatan soal waktu untuk kasir.mu: aplikasi Windows sudah tersedia hari ini, sedangkan aplikasi Android segera hadir. Jadi, anggap tingkatan HP dan tablet di bawah ini sebagai panduan persiapan menjelang peluncurannya — printer struk, scanner, dan laci kasir yang Anda beli tetap terpakai.
+Kenyataannya, lanskap teknologi kasir (POS/Point of Sale) telah bertransformasi total. Hari ini, Anda tidak perlu membeli mesin kasir khusus pabrikan berharga fantastis. Sebuah toko kecil dapat mulai mencatat transaksi secara profesional hanya dengan menggunakan ponsel pintar atau tablet Android yang mungkin sudah Anda miliki di rumah. Satu catatan soal waktu untuk kasir.mu: aplikasi macOS untuk Apple Silicon sudah tersedia hari ini, sedangkan aplikasi Windows dan Android segera hadir. Jadi, anggap tingkatan HP dan tablet di bawah ini sebagai panduan persiapan menjelang peluncurannya — printer struk, scanner, dan laci kasir yang Anda beli tetap terpakai.
 
 Namun, saat toko mulai berkembang, perangkat keras tambahan apa saja yang sebenarnya dibutuhkan? Kapan Anda perlu membeli printer struk, dan apakah barcode scanner mutlak diperlukan? Panduan ini menguraikan daftar perangkat kasir toko secara bertahap agar modal usaha Anda tidak terbuang sia-sia untuk membeli alat yang belum dibutuhkan.
 
@@ -80,7 +80,7 @@ Salah satu keunggulan utama ekosistem [aplikasi kasir Android](/id/aplikasi-kasi
 
 Hindari menghabiskan seluruh modal kerja Anda di awal pembukaan toko hanya untuk membeli paket perangkat kasir lengkap. Terapkan strategi bertahap:
 
-1. **Bulan 1–3:** Begitu Android meluncur, gunakan HP atau tablet yang sudah ada + printer bluetooth Rp250.000 (sementara itu, mulai saja dengan aplikasi Windows dan simpan printernya untuk pindahan nanti). Fokuskan modal pada stok barang dagangan dan promosi toko.
+1. **Bulan 1–3:** Begitu Android meluncur, gunakan HP atau tablet yang sudah ada + printer bluetooth Rp250.000 (sementara itu, mulai saja dengan aplikasi macOS Apple Silicon dan simpan printernya untuk pindahan nanti). Fokuskan modal pada stok barang dagangan dan promosi toko.
 2. **Bulan 3–6:** Tambahkan barcode scanner jika jumlah jenis barang mulai melebihi 200 varian dan kasir mulai kewalahan menghafal posisi menu.
 3. **Bulan 6 ke atas:** Pasang laci kasir elektronik saat arus kas tunai harian menuntut pengamanan yang lebih ketat.
 

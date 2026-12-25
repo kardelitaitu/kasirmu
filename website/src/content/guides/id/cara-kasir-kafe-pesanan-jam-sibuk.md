@@ -4,7 +4,7 @@ description: "Panduan cara kasir kafe mengelola pesanan saat jam sibuk. Sistem o
 target: "cara kasir kafe"
 commercialParent: "cafe"
 pair: "cafe-order-management-rush-hours"
-updated: "2026-10-25"
+updated: "2026-12-26"
 order: 10
 ---
 
@@ -66,7 +66,7 @@ Melalui arsitektur lokal sistem [aplikasi kasir kafe](/id/cafe/) kasir.mu, kedai
 
 - **Bekerja Mandiri Tanpa Internet:** Semua data menu, harga varian, nomor meja aktif, dan tab pesanan tersimpan di memori perangkat lokal. Meja kasir dan tablet dapur (KDS) tetap berkomunikasi lancar melalui jaringan lokal (LAN/Wi-Fi lokal) meskipun sambungan internet ke luar putus total.
 - **Pencatatan Riwayat Shift Otomatis:** Setelah jam sibuk usai, kasir dapat menutup shift harian dan mencocokkan uang kas secara instan. Simak panduan lengkap kami tentang [cara membuat laporan penjualan toko](/id/panduan/cara-membuat-laporan-penjualan-toko/) untuk prosedur rekonsiliasi kasir yang rapi.
-- **Hardware Terjangkau:** Tidak perlu membeli perangkat kasir khusus yang mahal. Anda dapat memanfaatkan tablet Android murah yang dipadukan dengan printer bluetooth, sebagaimana dirangkum dalam panduan [perangkat kasir toko](/id/panduan/perangkat-kasir-toko/).
+- **Hardware Terjangkau:** Tidak perlu membeli perangkat kasir khusus yang mahal. Anda dapat memanfaatkan Mac Apple Silicon yang dipadukan dengan printer bluetooth (tablet Android segera hadir), sebagaimana dirangkum dalam panduan [perangkat kasir toko](/id/panduan/perangkat-kasir-toko/).
 
 Dengan alur kerja pesanan yang jelas, pemisahan tagihan yang rapi, dan teknologi kasir yang tidak bergantung pada koneksi internet, kafe Anda dapat melewati jam sibuk terpadat sekalipun dengan tenang, cepat, dan profesional.
 

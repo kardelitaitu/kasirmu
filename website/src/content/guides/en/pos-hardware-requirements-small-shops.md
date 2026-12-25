@@ -4,7 +4,7 @@ description: "A practical guide to POS hardware for small shops. From smartphone
 target: "pos hardware for small shops"
 commercialParent: "aplikasi-kasir-android"
 pair: "perangkat-kasir-toko"
-updated: "2026-12-25"
+updated: "2026-12-26"
 order: 7
 ---
 
@@ -27,7 +27,7 @@ order: 7
 
 Many new shop owners, independent cafe founders, and small retailers hesitate to adopt a modern Point of Sale (POS) system because they dread the perceived cost of commercial hardware. Traditional retail imagery reinforces this anxiety: massive desktop computer terminals, bulky dual-facing screens, tangled power bricks, and proprietary hardware packages costing thousands of dollars.
 
-The reality of modern retail technology is entirely different. Today, you do not need proprietary, brand-locked cash registers to run an efficient checkout counter. A modern small business can operate with enterprise-grade speed and reliability using an affordable consumer smartphone or Android tablet that you might already have sitting in a drawer. One timing note for kasir.mu specifically: the Windows app is available today and the Android app is coming soon, so read the phone and tablet tiers below as a preparation guide for that launch — the receipt printers, scanners, and cash drawers carry over either way.
+The reality of modern retail technology is entirely different. Today, you do not need proprietary, brand-locked cash registers to run an efficient checkout counter. A modern small business can operate with enterprise-grade speed and reliability using an affordable consumer smartphone or Android tablet that you might already have sitting in a drawer. One timing note for kasir.mu specifically: the macOS app for Apple Silicon is available today, while the Windows and Android apps are coming soon, so read the phone and tablet tiers below as a preparation guide for that launch — the receipt printers, scanners, and cash drawers carry over either way.
 
 However, as customer foot traffic grows, what additional hardware peripherals do you actually need? When does a receipt printer become essential, and is a barcode scanner truly necessary on day one? This guide breaks down the essential POS hardware checklist into phased tiers, helping you protect your working capital and invest only in tools that solve real operational bottlenecks.
 
@@ -86,7 +86,7 @@ A cornerstone philosophy of the kasir.mu [Android POS app](/en/aplikasi-kasir-an
 
 Avoid spending your entire initial capital budget on top-of-the-line hardware bundles before validating your store's daily sales volume. Follow a disciplined phased progression:
 
-1. **Months 1–3:** Once Android ships, operate using an existing smartphone or tablet paired with a $20 Bluetooth receipt printer (until then, start on the Windows app and keep the printer for the move). Focus your cash reserves on product inventory and local marketing.
+1. **Months 1–3:** Once Android ships, operate using an existing smartphone or tablet paired with a $20 Bluetooth receipt printer (until then, start on the macOS Apple Silicon app and keep the printer for the move). Focus your cash reserves on product inventory and local marketing.
 2. **Months 3–6:** Introduce a barcode scanner as your active SKU catalog crosses 200 packaged products and manual entry begins causing checkout delays.
 3. **Month 6 and Beyond:** Add an automated electronic cash drawer when daily cash volume warrants formal physical security controls.
 

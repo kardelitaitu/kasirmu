@@ -3,28 +3,27 @@ title: Instalasi
 description: "Pasang kasir.mu langkah demi langkah: persyaratan sistem, mengunduh dan memasang aplikasi, peluncuran pertama, pembaruan, dan langkah berikutnya."
 category: gettingStarted
 order: 3
-updated: "2026-12-18"
+updated: "2026-12-26"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · First audit stamp on this page; Indonesian translation of en/installation.md, audited the same day. · THE SUPPORT TABLE, CHECKED AGAINST A CONTRADICTION THAT LOOKS REAL AND IS NOT, exactly as the en twin records it: .github/workflows/release.yml builds and publishes macOS and Linux installers — the matrix includes desktop-linux (AppImage+deb), desktop-windows (NSIS+MSI) and desktop-macos (dmg) — and a release job hard-fails if any of the three expected artefacts is missing. The table is nonetheless CORRECT because it states SUPPORT, not build output, and the product's own stance is identical: README.md:329 says Windows is "the only working production-ready build" and lists Linux builds as in development. Preview installers exist; supported platforms are narrower. Left as written, and recorded so a future `.dmg` grep does not "correct" a correct table. · VERIFIED: the Windows requirement (WebView2 available on Windows 10/11) matches the shell's own startup note (apps/desktop-tauri/src/lib.rs:71, `WebView2Loader.dll` at startup); the installer name shape `kasir.mu_<versi>_x64-setup.exe` / `.msi` matches the NSIS+MSI bundle targets; "Pengaturan → Diagnostik Sistem → Periksa Pembaruan" resolves — the nav label is `settings-nav-system-diagnostics` = "Diagnostik Sistem" in shared-ui/locales/settings.id.ftl:71 and the update check lives on that page; "no rollback button" matches the signature-verified single-direction updater; the first-run wizard and the free-tier-starts-on-first-launch flow match activation.md and setup-wizard. · NOT re-measured: a real install on macOS/Linux, and the updater handshake against a published release. · The footer below is an internal marker, stripped from the built site by rehype-strip-audit-footer.mjs. -->
 
 ## Persyaratan sistem
 
-Inti offline-first yang sama berjalan di semua platform:
-
 | Platform                              | Status        |
 | ------------------------------------- | ------------- |
-| Windows 10 / 11 (64-bit)              | Siap          |
-| macOS 12 atau lebih baru              | Segera hadir  |
+| macOS (Apple Silicon / arm64)         | Siap          |
+| Windows 10 / 11 (64-bit)              | Segera hadir  |
 | Linux (x86_64, glibc 2.31+ — Ubuntu 20.04 dan lebih baru) | Segera hadir |
 | Android (tablet & ponsel)             | Segera hadir  |
 
-RAM 4 GB dan ruang disk kosong 1 GB disarankan. Windows memakai runtime
-WebView2 yang sudah tersedia di Windows 10 dan 11.
+RAM 4 GB dan ruang disk kosong 1 GB disarankan.
 
-> **Catatan:** Windows satu-satunya platform yang tersedia saat ini. macOS,
-> Linux, dan Android sedang dalam pengerjaan dan akan muncul di sini
-> saat penginstalnya mulai dipublikasikan.
+> **Catatan:** Build macOS Apple Silicon (v0.0.43) adalah satu-satunya
+> unduhan yang tersedia saat ini. Belum ada build untuk Mac Intel, dan
+> belum ada unduhan Windows, Linux, atau Android — platform tersebut
+> sedang dalam pengerjaan dan akan muncul di sini saat penginstalnya
+> mulai dipublikasikan.
 
 ## Unduh dan pasang
 
@@ -32,9 +31,34 @@ Unduh dari [halaman unduh](../../download/) — tidak diperlukan akun.
 Penginstalnya sendiri dipublikasikan di
 [GitHub Releases](https://github.com/kardelitaitu/kasirmu/releases).
 
-**Windows** — jalankan `kasir.mu_<versi>_x64-setup.exe` (atau `.msi`) dan ikuti
-petunjuknya. Terpasang ke akun pengguna Anda dan menambahkan entri kasir.mu ke
-menu Mulai.
+**macOS (Apple Silicon)** — unduh `kasir.mu_0.0.43_aarch64.dmg` beserta
+berkas checksum-nya, `kasir.mu_0.0.43_aarch64.dmg.sha256`, lalu verifikasi
+unduhan sebelum membukanya. Di Terminal, dari folder tempat berkas diunduh:
+
+```sh
+shasum -a 256 kasir.mu_0.0.43_aarch64.dmg
+cat kasir.mu_0.0.43_aarch64.dmg.sha256
+```
+
+Hash yang dicetak `shasum` harus sama dengan hash di berkas
+`.dmg.sha256`. Jika tidak sama, hapus berkas `.dmg`, unduh ulang, dan
+jangan buka berkas yang tidak cocok itu.
+
+Setelah checksum cocok, buka berkas `.dmg`, seret **kasir.mu** ke
+**Applications**, lalu keluarkan (eject) disk image tersebut.
+
+Build ini belum ditandatangani (unsigned, tidak dinotarisasi Apple),
+sehingga Gatekeeper akan memperingatkan saat peluncuran pertama bahwa
+pengembangnya tidak dapat diverifikasi. Peringatan itu memang wajar untuk
+unduhan ini — tetapi hanya lewati peringatan tersebut untuk berkas yang
+checksum-nya cocok seperti di atas dan yang berasal dari halaman unduh
+atau GitHub Releases. Untuk membukanya pertama kali, Control-klik (klik
+kanan) **kasir.mu** di **Applications**, pilih **Open**, lalu konfirmasi
+**Open**. Jika macOS masih memblokirnya, buka **System Settings → Privacy
+& Security**, gulir ke pesan tentang kasir.mu, lalu pilih **Open Anyway**.
+
+**Windows** — segera hadir. Belum ada penginstal Windows yang dapat
+diunduh saat ini.
 
 ## Peluncuran pertama
 
@@ -56,8 +80,8 @@ manual dari halaman rilis.
 Anda juga dapat memeriksa secara manual dari **Pengaturan → Diagnostik Sistem**.
 Kartu desktop menampilkan versi yang berjalan, tombol **Periksa lagi** dan **Pasang
 pembaruan** (banner menawarkan pemasangan yang sama tanpa membuka Pengaturan), dan
-pil versi di bilah status desktop menjalankan ulang pemeriksaan saat diklik. Di
-tablet Android halaman yang sama memuat pembaruan APK — **Periksa Pembaruan**,
+pil versi di bilah status desktop menjalankan ulang pemeriksaan saat diklik.
+Saat build Android meluncur, halaman yang sama akan memuat pembaruan APK — **Periksa Pembaruan**,
 unduhan yang dapat dilanjutkan, dan serah terima ke penginstal paket Android — dan
 pil versi desktop tidak ditampilkan di sana (shell tablet tidak memiliki plugin
 pembaruan desktop).

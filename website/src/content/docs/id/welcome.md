@@ -3,7 +3,7 @@ title: Selamat Datang di kasir.mu
 description: Apa itu kasir.mu, apa yang membuatnya berbeda, dan bagaimana dokumentasi ini disusun — perangkat keras, paket, dan titik awal tiap pembaca.
 category: gettingStarted
 order: 1
-updated: "2026-10-01"
+updated: "2026-12-26"
 ---
 
 <!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (3 major, 2 minor) · Stempel sebelumnya 2026-10-11 menandai halaman ini ACCURATE; lima klaim sudah menyimpang, dan satu memang tidak pernah benar.
@@ -32,8 +32,9 @@ ritel. Semua fitur tetap berjalan tanpa koneksi internet — transaksi, shift,
 stok, dan pengaturan ditulis ke database lokal lebih dulu, lalu tersinkron ke
 cloud begitu koneksi kembali.
 
-Tersedia untuk Windows saat ini, dengan macOS, Linux, dan Android dalam
-perjalanan, dan langsung mendukung bahasa Inggris dan Bahasa Indonesia.
+Tersedia untuk macOS di Apple Silicon saat ini, dengan Windows, Linux, dan
+Android dalam perjalanan, dan langsung mendukung bahasa Inggris dan Bahasa
+Indonesia.
 
 ## Apa yang membuatnya berbeda
 
@@ -120,9 +121,11 @@ sinkron cloud mengubahnya menjadi register yang hidup.
 Terburu-buru? [Mulai Cepat](../quickstart/) membawa Anda dari unduhan ke
 kasir yang siap dihitung dalam sekitar 15 menit.
 
-1. [Pasang kasir.mu](../installation/) di Windows — paket gratis dimulai saat
-   peluncuran pertama, tanpa kartu dan tanpa biaya. Anda dapat memilih
-   **Offline saja** di wizard bila tidak ingin menautkan akun. Platform lain segera hadir.
+1. [Pasang kasir.mu](../installation/) di Mac dengan Apple Silicon — paket
+   gratis dimulai saat peluncuran pertama, tanpa kartu dan tanpa biaya. Anda
+   dapat memilih **Offline saja** di wizard bila tidak ingin menautkan akun.
+   Windows, Linux, Android, dan Mac Intel segera hadir; belum ada unduhan
+   untuk platform tersebut.
 2. Jalankan [Wizard Pengaturan](../setup-wizard/) — akun (atau offline
    saja), jenis toko, login owner.
 3. [Aktifkan kunci lisensi](../activation/) saat siap membuka lebih banyak

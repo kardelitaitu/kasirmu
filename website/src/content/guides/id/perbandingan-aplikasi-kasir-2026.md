@@ -4,7 +4,7 @@ description: "Perbandingan jujur Moka vs Majoo vs Olsera vs kasir.mu di 2026. An
 target: "moka vs majoo"
 commercialParent: "perbandingan"
 pair: "pos-software-comparison-2026"
-updated: "2026-12-08"
+updated: "2026-12-26"
 order: 12
 ---
 
@@ -66,7 +66,7 @@ Berbeda dari aplikasi yang mengandalkan server awan terpusat, kasir.mu dirancang
 - **Kelebihan Utama:**
   1. **100% Beroperasi Penuh Saat Internet Mati:** Transaksi checkout, cetak struk bluetooth, pemotongan stok lokal, hingga komunikasi Kitchen Display System (KDS) tetap berjalan lancar tanpa internet. Pelajari arsitekturnya di panduan [aplikasi kasir offline](/id/panduan/aplikasi-kasir-offline/).
   2. **Biaya Transparan & Ramah UMKM:** Tersedia paket Gratis tanpa batasan jumlah transaksi. Paket Gratis Rp0 selamanya, dan paket berbayar mulai dari Rp49.000/bulan, tanpa biaya tersembunyi per transaksi.
-  3. **Bebas Kunci Perangkat (Hardware-Agnostic):** Berjalan di laptop atau PC Windows 10/11 yang sudah Anda miliki, tanpa mewajibkan mesin kasir khusus. Versi tablet Android masih dalam pengembangan; halaman [instalasi](/id/docs/installation/) adalah rujukan resmi platform yang didukung saat ini.
+  3. **Bebas Kunci Perangkat (Hardware-Agnostic):** Berjalan di Mac Apple Silicon yang sudah Anda miliki, tanpa mewajibkan mesin kasir khusus. Versi Windows dan tablet Android masih dalam pengembangan; halaman [instalasi](/id/docs/installation/) adalah rujukan resmi platform yang didukung saat ini.
 - **Kelemahan & Pertimbangan:** Belum menyediakan konektor otomatis langsung ke marketplace e-commerce seperti Olsera.
 - **Cocok Untuk:** Warung, toko kelontong, minimarket mandiri, kafe cepat saji, dan UMKM yang mengutamakan kecepatan kasir tanpa risiko koneksi internet padam.
 
@@ -79,7 +79,7 @@ Untuk melihat perbandingan teknis fitur dan rincian harga secara menyeluruh, And
 | **Biaya Bulanan** | ~Rp249rb–Rp299rb / outlet | Mulai ~Rp199rb / bulan | Mulai ~Rp199rb / bulan | **Rp0 (Gratis); berbayar mulai Rp49rb** |
 | **Batas Transaksi Paket Gratis** | Tidak ada paket gratis | Tidak ada paket gratis | Uji coba terbatas (trial) | **Tanpa batas selamanya** |
 | **Keandalan Saat Internet Padam** | Terbatas (antrean offline) | Terbatas | Terbatas | **Penuh (Local SQLite DB)** |
-| **Keterikatan Hardware** | Tertentu (rekomendasi tablet) | Tertentu | Bebas | **Bebas (Windows 10/11; Android dalam pengembangan)** |
+| **Keterikatan Hardware** | Tertentu (rekomendasi tablet) | Tertentu | Bebas | **Bebas (macOS Apple Silicon; Windows/Android dalam pengembangan)** |
 | **Fokus Industri Terbaik** | Restoran & Kafe Menengah | Ritel Serba Ada & Jasa | Omnichannel & Toko Online | **Warung, Ritel, & Kafe UMKM** |
 
 ## Rekomendasi Akhir: Mana yang Harus Anda Pilih?
