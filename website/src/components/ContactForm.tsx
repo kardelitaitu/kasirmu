@@ -126,7 +126,7 @@ export default function ContactForm({ labels }: Props) {
   }, [status]);
 
   const inputClass =
-    'w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-sm text-ink transition';
+    'min-h-11 w-full rounded-md border border-ink/10 bg-surface px-3 py-2.5 text-base text-ink transition sm:text-sm';
   const labelClass = 'mb-1 block text-sm text-muted';
 
   const submit = async (e: { preventDefault(): void }) => {
@@ -179,7 +179,7 @@ export default function ContactForm({ labels }: Props) {
         <button
           type="button"
           onClick={() => setStatus('idle')}
-          className="mt-4 rounded-md border border-ink/15 px-4 py-2 text-sm font-semibold text-ink transition hover:bg-ink/5"
+          className="mt-4 min-h-11 rounded-md border border-ink/15 px-4 py-2 text-sm font-semibold text-ink transition hover:bg-ink/5"
         >
           {t(labels, 'support.sendAnother')}
         </button>
@@ -195,7 +195,7 @@ export default function ContactForm({ labels }: Props) {
         <p className="text-sm text-muted">{t(labels, 'support.formUnavailable')}</p>
         <a
           href={`mailto:${SUPPORT_EMAIL}${platform ? `?subject=${encodeURIComponent(t(labels, 'support.notifyPlatform').replace('{platform}', platform))}&body=${encodeURIComponent(message)}` : ''}`}
-          className="mt-4 inline-block rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover"
+          className="mt-4 inline-flex min-h-11 items-center rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover"
         >
           {SUPPORT_EMAIL}
         </a>
@@ -294,7 +294,7 @@ export default function ContactForm({ labels }: Props) {
         ref={submitRef}
         type="submit"
         disabled={status === 'sending'}
-        className="mt-5 w-full rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60 sm:w-auto"
+        className="mt-5 min-h-11 w-full rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60 sm:w-auto"
       >
         {status === 'sending' ? t(labels, 'support.sending') : t(labels, 'support.submit')}
       </button>
