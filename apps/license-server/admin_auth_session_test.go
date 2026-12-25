@@ -293,7 +293,7 @@ func TestAdminWebSessionDrivesAdminRoutesWithoutAdminKey(t *testing.T) {
 // FINDING (the session branch ignores email verification): adminAuth never reads
 // email_verified, so a tenant record seeded - or imported - with the admin
 // address and a FALSE verification flag authenticates as admin today. The login
-// paths DO gate on it (verify-otp flips it at web_otp.go:769), and the
+// paths DO gate on it (verify-otp flips it at web_otp.go:863), and the
 // reserved-address createTenant gate that landed in 3be794945 closed the
 // signup half: the admin address can no longer be self-registered, which leaves
 // exactly the population this case seeds by hand - imported or migrated rows -
