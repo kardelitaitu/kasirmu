@@ -207,7 +207,8 @@ fn decrypt_smtp_at_rest_distinguishes_legacy_from_tamper() {
     // legacy — it must error instead of returning the ciphertext.
     let encrypted = encrypt_smtp_at_rest("real-secret").unwrap();
     let mut bytes = encrypted.into_bytes();
-    bytes[5] = if bytes[5] == b'A' { b'B' } else { b'A' };
+    let last = bytes.len() - 1;
+    bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
     let corrupted = String::from_utf8(bytes).unwrap();
     let err = decrypt_smtp_at_rest(&corrupted).expect_err("tampered ciphertext must fail closed");
     assert!(err.to_string().contains("decryption failed"));
@@ -224,7 +225,8 @@ fn decrypt_smtp_password_distinguishes_legacy_from_tamper() {
     // unchanged, indistinguishable from a successful decrypt).
     let encrypted = encrypt_smtp_password("real-password", "machine").unwrap();
     let mut bytes = encrypted.into_bytes();
-    bytes[5] = if bytes[5] == b'A' { b'B' } else { b'A' };
+    let last = bytes.len() - 1;
+    bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
     let corrupted = String::from_utf8(bytes).unwrap();
     assert!(decrypt_smtp_password(&corrupted, "machine").is_err());
 }
@@ -292,13 +294,12 @@ fn smtp_legacy_plaintext_in_standard_base64_is_recoverable() {
 fn tampered_ciphertext_of_ours_still_fails_closed() {
     let encrypted = encrypt_smtp_at_rest("real-secret").unwrap();
     assert!(
-        encrypted
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-        "fixture precondition: everything this crate writes is URL-safe no-pad"
+        encrypted.starts_with("kasirmu.v2."),
+        "fixture precondition: the writer emits envelope v2 (G5.1)"
     );
     let mut bytes = encrypted.into_bytes();
-    bytes[5] = if bytes[5] == b'A' { b'B' } else { b'A' };
+    let last = bytes.len() - 1;
+    bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
     let corrupted = String::from_utf8(bytes).unwrap();
     let err = decrypt_smtp_at_rest(&corrupted).expect_err("tampered ciphertext must fail closed");
     assert!(err.to_string().contains("decryption failed"));
@@ -1136,4 +1137,191 @@ fn local_api_secret_legacy_shape_collides_with_the_shape_test() {
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
         "ciphertext must never look like lowercase hex"
     );
+}
+
+// ── G5.1 envelope v2 ─────────────────────────────────────────────────
+
+/// V1 fixtures generated with the PRE-v2 format exactly as shipped:
+/// base64url(nonce(0..12) || AES-256-GCM(plaintext) || tag), no AAD, under
+/// each family's legacy derivation. These bytes are frozen: a reader that
+/// cannot open them orphans every credential written before v2.
+const V1_SYNC_FIXTURE: &str = "AAECAwQFBgcICQoL4tBS2f36QaQv0TtSqmebh8tG5x1tDmVMJ99C-Qwx4gmK";
+const V1_SMTP_FIXTURE: &str = "AAECAwQFBgcICQoL2whl4px4OUfw_QPunnrZODyO2m459dpThyLM_i_A";
+const V1_API_FIXTURE: &str = "AAECAwQFBgcICQoLTONJxKcj3aADkAVaHgTF9s5RbbAKZCZBzgaMZdATH0u0";
+
+#[test]
+fn v1_fixture_rows_still_decrypt() {
+    assert_eq!(
+        decrypt_sync_api_key(V1_SYNC_FIXTURE).expect("v1 sync row must read"),
+        "v1-fixture-secret"
+    );
+    assert_eq!(
+        decrypt_smtp_at_rest(V1_SMTP_FIXTURE).expect("v1 smtp row must read"),
+        "v1-smtp-secret"
+    );
+    assert_eq!(
+        decrypt_api_key(V1_API_FIXTURE, "fixture-machine").expect("v1 machine row must read"),
+        "v1-license-secret"
+    );
+    assert_eq!(survey_envelope(V1_SYNC_FIXTURE), EnvelopeSurvey::V1);
+    assert!(has_ciphertext_shape(V1_SYNC_FIXTURE));
+}
+
+#[test]
+fn writer_emits_v2_with_key_id_and_roundtrips_every_family() {
+    let sealed = encrypt_sync_api_key("v2-secret").expect("encrypt");
+    assert!(
+        sealed.starts_with("kasirmu.v2."),
+        "writer must emit the v2 envelope, got {sealed}"
+    );
+    let EnvelopeSurvey::V2 { key_id } = survey_envelope(&sealed) else {
+        panic!("survey must classify writer output as v2: {sealed}");
+    };
+    assert_eq!(key_id.len(), 16, "key id is 8 bytes hex");
+    assert!(
+        key_id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    assert_eq!(key_id, current_key_id(AtRestFamily::SyncApiKey));
+    assert_eq!(decrypt_sync_api_key(&sealed).unwrap(), "v2-secret");
+    assert!(has_ciphertext_shape(&sealed));
+    assert!(is_current_envelope(AtRestFamily::SyncApiKey, &sealed));
+
+    // Machine-bound families carry the envelope too.
+    let machine = encrypt_api_key("lic", "machine-a").expect("encrypt");
+    assert!(machine.starts_with("kasirmu.v2."), "got {machine}");
+    assert_eq!(decrypt_api_key(&machine, "machine-a").unwrap(), "lic");
+    assert!(decrypt_api_key(&machine, "machine-b").is_err());
+}
+
+#[test]
+fn unknown_envelope_version_is_refused_never_passed_through() {
+    let sealed = encrypt_smtp_at_rest("real-secret").expect("encrypt");
+    let future = sealed.replacen("kasirmu.v2.", "kasirmu.v3.", 1);
+    // Passthrough family: a future envelope is NOT legacy plaintext.
+    let err = decrypt_smtp_at_rest(&future).expect_err("v3 must refuse");
+    assert!(
+        err.to_string().contains("unsupported") && err.to_string().contains("v3"),
+        "error must name the unsupported version: {err}"
+    );
+    assert_eq!(
+        survey_envelope(&future),
+        EnvelopeSurvey::UnknownVersion { version: 3 }
+    );
+    assert!(has_ciphertext_shape(&future));
+    // A sweep must not seal over a row it cannot read.
+    assert_eq!(rewrap(AtRestFamily::SmtpAtRest, &future).unwrap(), None);
+    assert_eq!(
+        rewrap_resumable(AtRestFamily::SmtpAtRest, &future).unwrap(),
+        RewrapOutcome::Unreadable
+    );
+    // Malformed v2 (bad key id / truncated payload) also refuses.
+    for bad in [
+        "kasirmu.v2.nothexnothexnot1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "kasirmu.v2.0123456789abcdef.short",
+        "kasirmu.v2.0123456789abcdef.",
+        "kasirmu.v2..AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    ] {
+        assert!(decrypt_smtp_at_rest(bad).is_err(), "{bad} must refuse");
+        assert_eq!(survey_envelope(bad), EnvelopeSurvey::Malformed, "{bad}");
+        assert!(has_ciphertext_shape(bad), "{bad}");
+    }
+}
+
+#[test]
+fn tampered_v2_header_or_payload_fails_closed() {
+    let sealed = encrypt_smtp_at_rest("real-secret").expect("encrypt");
+    // Flip a payload character.
+    let mut bytes = sealed.clone().into_bytes();
+    let last = bytes.len() - 1;
+    bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
+    let corrupted = String::from_utf8(bytes).unwrap();
+    assert!(decrypt_smtp_at_rest(&corrupted).is_err());
+    // Relabel with another well-formed key id: the header is AAD-bound and
+    // the kid must match the opening key, so this must not open.
+    let EnvelopeSurvey::V2 { key_id } = survey_envelope(&sealed) else {
+        panic!("v2 expected");
+    };
+    let other_kid = if key_id == "0000000000000000" {
+        "1111111111111111"
+    } else {
+        "0000000000000000"
+    };
+    let relabelled = sealed.replacen(&key_id, other_kid, 1);
+    assert!(
+        decrypt_smtp_at_rest(&relabelled).is_err(),
+        "a relabelled key id must not open"
+    );
+    assert!(!is_current_envelope(AtRestFamily::SmtpAtRest, &relabelled));
+    // Corrupting the brand must not demote the envelope to legacy
+    // plaintext in a passthrough family.
+    let brand_corrupted = sealed.replacen("kasirmu", "kasirAu", 1);
+    assert!(
+        decrypt_smtp_at_rest(&brand_corrupted).is_err(),
+        "brand-corrupted envelope must refuse, not pass through"
+    );
+}
+
+#[test]
+fn rewrap_is_resumable_and_idempotent() {
+    // A v1 row converts to v2-current exactly once.
+    let first = rewrap_resumable(AtRestFamily::SyncApiKey, V1_SYNC_FIXTURE).expect("rewrap");
+    let RewrapOutcome::Rewritten(converted) = first else {
+        panic!("v1 row must be rewritten, got {first:?}");
+    };
+    assert!(converted.starts_with("kasirmu.v2."));
+    assert_eq!(
+        decrypt_sync_api_key(&converted).unwrap(),
+        "v1-fixture-secret"
+    );
+    assert!(is_current_envelope(AtRestFamily::SyncApiKey, &converted));
+
+    // Resuming the sweep over the converted row is a no-op, byte for byte,
+    // through BOTH the resumable and the legacy rewrap entry points.
+    assert_eq!(
+        rewrap_resumable(AtRestFamily::SyncApiKey, &converted).unwrap(),
+        RewrapOutcome::AlreadyCurrent
+    );
+    assert_eq!(
+        rewrap(AtRestFamily::SyncApiKey, &converted).unwrap(),
+        Some(converted.clone()),
+        "rewrap of a current row must return it unchanged"
+    );
+
+    // Survey without decrypting: v1 vs v2 vs plaintext are distinguishable,
+    // which is what makes an interrupted sweep resumable.
+    assert_eq!(survey_envelope(V1_SYNC_FIXTURE), EnvelopeSurvey::V1);
+    assert!(matches!(
+        survey_envelope(&converted),
+        EnvelopeSurvey::V2 { .. }
+    ));
+    assert_eq!(
+        survey_envelope("plaintext-legacy"),
+        EnvelopeSurvey::LegacyPlaintext
+    );
+    assert!(!has_ciphertext_shape("plaintext-legacy"));
+    assert!(!is_current_envelope(
+        AtRestFamily::SyncApiKey,
+        V1_SYNC_FIXTURE
+    ));
+}
+
+#[test]
+fn v2_key_id_separates_families_and_derivations() {
+    // Same plaintext, different families: different kids (derived-key bound).
+    let sync = encrypt_sync_api_key("shared").unwrap();
+    let lan = encrypt_lan_psk("shared").unwrap();
+    let (EnvelopeSurvey::V2 { key_id: a }, EnvelopeSurvey::V2 { key_id: b }) =
+        (survey_envelope(&sync), survey_envelope(&lan))
+    else {
+        panic!("both must be v2");
+    };
+    assert_ne!(a, b, "kid must bind the family derivation");
+    assert_ne!(
+        current_key_id(AtRestFamily::SyncApiKey),
+        current_key_id(AtRestFamily::LanPsk)
+    );
+    // A v2 row does not open under a sibling family.
+    assert!(decrypt_lan_psk(&sync).is_err());
 }

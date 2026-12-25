@@ -138,12 +138,12 @@ type FamilyDecrypt = fn(&str) -> Result<String, kasirmu_core::crypto::CryptoErro
 /// guard the other families do not: see `legacy_plaintext_shape`.
 ///
 /// SEPARATED BY KEY, NOT BY BYTES, which is load-bearing for how the form column is
-/// read: every portable family uses the SAME envelope, base64url(nonce || ciphertext
-/// || tag) with no prefix, no version and no key id (crates/kasirmu-crypto/src/lib.rs:13,
-/// 353, 389), so two families sealing the same plaintext emit strings of the SAME
-/// LENGTH. Measured in portable_envelopes_agree_so_only_the_key_column_separates: a
-/// sync_api_key envelope and a lan_psk envelope of one plaintext are both 56 chars
-/// and neither opens with the other's decryptor. The census asks the family that the
+/// read: since G5.1 every portable family uses envelope v2,
+/// `kasirmu.v2.<key-id>.base64url(nonce || ciphertext || tag)`, so a row names
+/// its version and derivation — but the key-id differs per family while the
+/// LENGTH does not: two families sealing the same plaintext still emit strings
+/// of the same length (84 chars for the measured plaintext), and neither opens
+/// with the other's decryptor. The census asks the family that the
 /// KEY NAME owns, so a row whose value was sealed by a different portable family
 /// reads INVALID-CIPHERTEXT and never "this was written by another key". Nothing in
 /// the form column is a statement about which family wrote the bytes.
@@ -186,16 +186,19 @@ fn sealed_in_another_lane(key: &str) -> bool {
     matches!(key, keys::SMTP_CONFIG)
 }
 
-/// A local restatement of the PRIVATE kasirmu_crypto::looks_like_ciphertext, copied
-/// for the same reason the census copies it: there is no public discriminator to
-/// call, which is itself the finding. Used ONLY to split a FAILED decrypt into
-/// INVALID (it tried to be ciphertext) versus LEGACY-PLAINTEXT (it never was).
-/// It never decides alone that a value is encrypted, because a 44-character
-/// base64 plaintext decoy passes it.
+/// The crypto crate's public shape discriminator (G5.1), delegated to
+/// rather than restated — the private copy this replaces could not see
+/// envelope v2, so a tampered or unknown-version `kasirmu.v<N>.…` row
+/// would have been misfiled as LEGACY-PLAINTEXT and counted as cleartext
+/// exposure. Used ONLY to split a FAILED decrypt into INVALID (it tried
+/// to be ciphertext) versus LEGACY-PLAINTEXT (it never was). It never
+/// decides alone that a value is encrypted, because a 44-character
+/// base64 plaintext decoy passes it. Delegating also narrows the old
+/// copy's STANDARD `+/=` alphabet to the dialect the writer emits, so a
+/// legacy credential in that dialect now reads LEGACY-PLAINTEXT, matching
+/// the live readers (round 34).
 fn looks_like_ciphertext_shape(value: &str) -> bool {
-    const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-";
-    // A 12-byte nonce plus a 16-byte tag is 38 base64 characters at minimum.
-    value.len() >= 38 && value.chars().all(|c| ALPHABET.contains(c))
+    kasirmu_core::crypto::has_ciphertext_shape(value)
 }
 
 /// The ONE family whose LEGACY plaintext is itself base64-shaped, so the shape test
@@ -205,8 +208,8 @@ fn looks_like_ciphertext_shape(value: &str) -> bool {
 /// (kasirmu-local-api/src/lib.rs `new_secret`), so its pre-C14(a) plaintext is exactly
 /// 64 lowercase hex characters: length >= 38 and every character inside the base64
 /// alphabet, which passes `looks_like_ciphertext_shape`. A real ciphertext for this
-/// family is base64url of nonce(12)||payload||tag(16) — for a 64-char plaintext that is
-/// 124 chars and NOT all-hex — so the two forms are disjoint on BOTH length and
+/// family is a v2 envelope — for a 64-char plaintext that is 152 chars and NOT
+/// all-hex — so the two forms are disjoint on BOTH length and
 /// alphabet. This positive test is what keeps a legacy row counted; the family's own
 /// decrypt deliberately does not pass legacy plaintext through (kasirmu-crypto/src/lib.rs
 /// `decrypt_local_api_secret`), because the crate's shared shape test cannot tell the

@@ -8,9 +8,12 @@ AES-256-GCM helpers for encrypting sensitive values at rest.
 ## Purpose
 
 Encrypt and decrypt small secrets — settings values, connection strings, rows
-that must not sit in plaintext. The ciphertext format is
-`base64(nonce || ciphertext || tag)`: a random 12-byte nonce, the encrypted
-plaintext, and the 16-byte GCM tag.
+that must not sit in plaintext. The ciphertext format is envelope v2
+(G5.1): `kasirmu.v2.<key-id>.base64url(nonce || ciphertext || tag)` — a
+random 12-byte nonce, the encrypted plaintext, the 16-byte GCM tag, and a
+16-hex-char key-id naming the derivation that wrote the row (header bound
+as AEAD additional data). Readers also accept the pre-v2 bare form;
+unknown `kasirmu.v<N>.` versions are refused, never passed through.
 
 Key derivation is the interesting part, because old rows must still decrypt after
 a key scheme changes.
@@ -21,6 +24,8 @@ a key scheme changes.
 |---|---|
 | `encrypt` / `decrypt` | The pair every caller uses. `decrypt` tries each candidate derivation in turn. |
 | `install_key` / `set_install_key` | Install a per-install key into this process (C1 slice S2b-1). |
+| `survey_envelope` / `has_ciphertext_shape` | Classify a stored value (v1 / v2+key-id / unknown / malformed / legacy) without decrypting; the public shape discriminator reader gates delegate to. |
+| `rewrap_resumable` / `is_current_envelope` / `current_key_id` | Resumable, idempotent rewrap sweep: already-current rows are recognised and skipped. |
 | `install_key_derivation_active` / `master_key_derivation_active` | Report which derivation writes currently use. |
 | `CryptoError` | `#[non_exhaustive]` error type. |
 
@@ -30,8 +35,9 @@ a key scheme changes.
   accepts whichever candidate key authenticates the row: the legacy family
   derivation, the master-key HMAC derivation, or an installed per-install key.
   `encrypt` selects by `portable_key`: install key, else master key, else legacy.
-- **With no key installed, behaviour is byte-identical to the pre-S2b-1
-  behaviour.** This seam alone changes nothing at runtime.
+- **Envelope v2 writes, v1+v2 reads.** New rows are surveyable by
+  version + key-id; pre-v2 rows keep decrypting. Downgrading to a
+  pre-v2 binary after v2 rows exist fails closed on those rows.
 - **The master key is `KASIRMU_MASTER_KEY`** (64 hex characters). `OZ_MASTER_KEY`
   is read as the legacy alias (AGENTS.md §4).
 - **Portable derivation is obfuscation, not confidentiality.** It is documented
