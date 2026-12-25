@@ -2,10 +2,16 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from 'playwright/test';
 
 /**
- * Axe scan of the key surfaces: zero serious/critical WCAG 2.x A/AA
- * violations. Moderate/minor findings are reported by axe but do not
- * gate — the ratchet can tighten once the serious/critical floor is
- * proven stable in CI.
+ * Axe scan of the key surfaces: zero violations at ANY impact
+ * (critical/serious/moderate/minor) across WCAG 2.x A/AA and axe
+ * best-practice rules (landmarks, heading order). The gate started
+ * serious/critical-only; a 2026-12-25 all-impact probe found every
+ * route below already clean at moderate/minor and best-practice, so
+ * the ratchet tightened to the full set rather than leaving the
+ * lower impacts as a blind spot. Routes cover each layout family:
+ * marketing (/), pricing island, download, guides hub (/id/panduan/),
+ * docs hub (/en/docs/, DocsLayout), and a guide article (TOC +
+ * breadcrumb chrome).
  *
  * BASELINE is the explicit escape hatch for a real violation that
  * cannot be fixed in the same change. Entries are node-scoped
@@ -23,10 +29,18 @@ interface BaselineEntry {
 
 const BASELINE: Record<string, BaselineEntry[]> = {};
 
-const ROUTES = ['/', '/en/pricing/', '/en/download/', '/id/panduan/'];
+const ROUTES = [
+  '/',
+  '/en/pricing/',
+  '/en/download/',
+  '/id/panduan/',
+  '/en/docs/',
+  '/en/guides/offline-pos-app/',
+  '/en/docs/welcome/',
+];
 
 for (const route of ROUTES) {
-  test(`axe: ${route} has no serious/critical violations`, async ({ page }) => {
+  test(`axe: ${route} has no violations at any impact`, async ({ page }) => {
     await page.goto(route);
     await page.waitForLoadState('load');
     if (route === '/en/pricing/') {
@@ -48,12 +62,13 @@ for (const route of ROUTES) {
     }
 
     const results = await new AxeBuilder({ page })
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice'])
       .analyze();
 
-    const gating = results.violations.filter(
-      (v) => v.impact === 'serious' || v.impact === 'critical',
-    );
+    // Every impact gates: moderate/minor and best-practice findings
+    // were measured clean on all routes when this tightened, so a
+    // new one is a regression, not background noise.
+    const gating = results.violations;
     const baselined = BASELINE[route] ?? [];
     const isBaselined = (rule: string, target: string) =>
       baselined.some((b) => b.rule === rule && target.includes(b.target));
