@@ -104,7 +104,8 @@ const PRIVILEGED_OZ_PATHS = new Set([
   WORKER_LOGS_PATH,
   TRAFFIC_PATH,
 ]);
-const JSON_HEADERS = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } as const;
+const HSTS = 'max-age=31536000; includeSubDomains';
+const JSON_HEADERS = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Strict-Transport-Security': HSTS } as const;
 
 /** JSON response carrying JSON_HEADERS; `status` defaults to 200. */
 function jsonResponse(body: unknown, status = 200): Response {
@@ -472,7 +473,7 @@ function withStrictCSP(resp: Response): Response {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "img-src 'self' data:",
     "font-src 'self' data: https://fonts.gstatic.com",
-    "connect-src 'self' https://kasir.mu https://*.code.run https://*.kasir.mu https://license.ozpos.my.id https://open.er-api.com",
+    "connect-src 'self' https://kasir.mu https://dashboard.kasir.mu https://license.kasir.mu https://open.er-api.com",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -487,6 +488,7 @@ function withStrictCSP(resp: Response): Response {
   headers.set('X-Frame-Options', 'DENY');
   headers.set('Referrer-Policy', 'no-referrer');
   headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Strict-Transport-Security', HSTS);
   // SEO: every response on this path is an auth-gated surface. Without this,
   // admin.kasir.mu is a soft-404 — the gate below rewrites ANY unauthenticated
   // path to /admin/login with a 200, so an unbounded URL space serves
@@ -526,6 +528,7 @@ async function serveStatic(request: Request, env: Env): Promise<Response> {
   const headers: Record<string, string> = {};
   resp.headers.forEach((v, k) => { headers[k] = v; });
 
+  headers['strict-transport-security'] = HSTS;
   if (resp.ok && url.pathname.startsWith('/_astro/')) {
     headers['cache-control'] = 'public, max-age=31536000, immutable';
   }
@@ -1179,25 +1182,30 @@ export default {
     // message 2000 + a short platform suffix); the limits below mirror that
     // contract server-side so a scripted caller gets no larger surface.
     if (url.pathname === '/api/contact') {
-      // CORS: echo an allow-listed Origin only, never '*'. The form is
-      // same-origin and needs no CORS at all; a wildcard would let any site
-      // script submissions through a visitor's browser. Disallowed or absent
-      // Origin simply gets no ACAO header.
+      // Origin enforcement: the form is same-origin, so POST/OPTIONS must
+      // carry exactly this origin (browsers always send Origin on POST
+      // fetch) and same-origin fetch metadata. Absent/foreign Origin used
+      // to still reach the webhook — any site could script submissions
+      // through a visitor's browser, WAF or not. No ACAO echo either:
+      // same-origin needs no CORS.
       const requestOrigin = request.headers.get('Origin') ?? '';
+      const originOk = requestOrigin === url.origin && !csrfBlocked(request);
       const corsHeaders: Record<string, string> = {
         'Access-Control-Allow-Methods': 'POST, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type',
         'Vary': 'Origin',
+        'Strict-Transport-Security': HSTS,
       };
-      if (ALLOWED_CORS_ORIGINS.has(requestOrigin)) {
-        corsHeaders['Access-Control-Allow-Origin'] = requestOrigin;
-      }
+      if (originOk) corsHeaders['Access-Control-Allow-Origin'] = requestOrigin;
       const reply = (status: number, body: Record<string, unknown>, extra: Record<string, string> = {}) =>
         new Response(JSON.stringify(body), {
           status,
           headers: { 'Content-Type': 'application/json', ...corsHeaders, ...extra },
         });
 
+      if ((request.method === 'OPTIONS' || request.method === 'POST') && !originOk) {
+        return reply(403, { error: 'Origin not allowed' });
+      }
       if (request.method === 'OPTIONS') {
         return new Response(null, { headers: corsHeaders });
       }

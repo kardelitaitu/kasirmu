@@ -446,6 +446,41 @@ describe('Cloudflare Worker — session & hardening', () => {
     });
   });
 
+  describe('security mediums: HSTS, contact Origin, exact connect-src', () => {
+    it('rejects contact POST/OPTIONS without exact same Origin, no webhook', async () => {
+      global.fetch = vi.fn();
+      const body = JSON.stringify({ name: 'Bob', email: 'bob@example.com', message: 'Hello!' });
+      const post = (headers: Record<string, string>) => new Request('https://kasir.mu/api/contact',
+        { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body });
+      for (const req of [post({}), post({ Origin: 'https://evil.example' }),
+        post({ Origin: 'https://kasir.mu', 'sec-fetch-site': 'cross-site' }),
+        new Request('https://kasir.mu/api/contact', { method: 'OPTIONS', headers: { Origin: 'https://evil.example' } }),
+        new Request('https://kasir.mu/api/contact', { method: 'OPTIONS' })]) {
+        const res = await worker.fetch(req, mockEnv);
+        expect(res.status).toBe(403);
+        expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull();
+      }
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+    it('HSTS marketing+admin; exact connect-src, no wildcards', async () => {
+      const hsts = 'max-age=31536000; includeSubDomains';
+      const mkt = await worker.fetch(new Request('https://kasir.mu/en/'), mockEnv);
+      expect(mkt.headers.get('Strict-Transport-Security')).toBe(hsts);
+      const adm = await worker.fetch(new Request('https://admin.kasir.mu/',
+        { headers: { Cookie: 'kasirmu_session=t.jwt' } }), mockEnv);
+      expect(adm.headers.get('Strict-Transport-Security')).toBe(hsts);
+      const connect = (adm.headers.get('Content-Security-Policy') ?? '').split(';')
+        .map((d) => d.trim()).find((d) => d.startsWith('connect-src'));
+      expect(connect).toBe("connect-src 'self' https://kasir.mu https://dashboard.kasir.mu https://license.kasir.mu https://open.er-api.com");
+      const h = readFileSync(new URL('../../public/_headers', import.meta.url), 'utf-8');
+      expect(h).toContain(`Strict-Transport-Security: ${hsts}`);
+      for (const line of h.split('\n').filter((l) => l.includes('Content-Security-Policy'))) {
+        const c = line.split(';').map((d) => d.trim()).find((d) => d.startsWith('connect-src')) ?? '';
+        expect(c).not.toContain('*'); expect(c).toContain('https://license.kasir.mu');
+      }
+    });
+  });
+
   describe('worker re-audit H5 (mentions, forwarding headers, error caching)', () => {
     it('contact webhook payload cannot ping @everyone', async () => {
       let sent = '';

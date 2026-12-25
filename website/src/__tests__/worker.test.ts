@@ -86,7 +86,7 @@ describe('Cloudflare Worker — worker.ts', () => {
   it('returns 400 when required contact fields are missing', async () => {
     const req = new Request('https://kasir.mu/api/contact', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Origin: 'https://kasir.mu' },
       body: JSON.stringify({ name: 'Alice' }),
     });
     const res = await worker.fetch(req, mockEnv);
@@ -104,7 +104,7 @@ describe('Cloudflare Worker — worker.ts', () => {
 
     const req = new Request('https://kasir.mu/api/contact', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Origin: 'https://kasir.mu' },
       body: JSON.stringify({
         name: 'Bob',
         email: 'bob@example.com',
