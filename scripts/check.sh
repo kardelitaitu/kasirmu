@@ -267,6 +267,10 @@ step "shell registration self-test" "$PYTHON scripts/verify/verify-shell-registr
 step "ipc bindings" "$PYTHON scripts/verify/verify-ipc-bindings.py" "$PYTHON" scripts/verify/verify-ipc-bindings.py
 step "ipc bindings self-test" "$PYTHON scripts/verify/verify-ipc-bindings.py --self-test" "$PYTHON" scripts/verify/verify-ipc-bindings.py --self-test
 
+# Generated shell shims must byte-match the manifest. Gate: gates.json -> "shell-shims".
+step "shell shims" "$PYTHON scripts/verify/verify-shell-shims.py" "$PYTHON" scripts/verify/verify-shell-shims.py
+step "shell shims self-test" "$PYTHON scripts/verify/verify-shell-shims.py --self-test" "$PYTHON" scripts/verify/verify-shell-shims.py --self-test
+
 # Classifies the scoped-reads finding list by whether the flagged module runs at all.
 #
 # --strict since 2026-10-25 (round 156): the tree reached DEAD=0 when round 155 mounted
