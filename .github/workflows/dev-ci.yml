@@ -374,6 +374,18 @@ jobs:
           touch ui/dist/index.html ui/dist-mobile/index.html ui/dist-desktop/index.html
       - name: Cargo check workspace
         run: cargo check --workspace --all-targets --all-features
+      # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
+      # three local runners already resolve it - scripts/python-env.sh for the check.sh
+      # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
+      # Node tests. This workflow was the fourth place that did not: every
+      # a python3 invocation below resolved to whatever the runner image ships,
+      # and a 3.10 image kills these checkers at IMPORT with
+      # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
+      # (measured 2026-12-11: scripts/verify/verify-ci-docs-drift.py:204).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
       - name: IPC Specta bindings regen drift
         run: python3 scripts/verify/verify-ipc-bindings.py --regen
 
