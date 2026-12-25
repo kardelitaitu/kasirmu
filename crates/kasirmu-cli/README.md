@@ -29,6 +29,7 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | `kasir credential-deltas [--confirm]` | Report deny-listed credential rows in the `setting_updated` ledger AND in the live `settings` table, form by form; `--confirm` deletes LEDGER rows only and never a settings row. `--format json` reports `{ok,deny_list_keys,ledger:{exact_total,exact[],near_name_total},settings:{total,cleartext_total,encrypted_total,excluded_total,untested_total,by_key[],near_name_total},deleted}` — `deleted` stays `null` without `--confirm`; near-name suffixes are never included |
 | `kasir stock-variance [--min-difference <n>] [--limit <n>]` | Report (read-only) where `stock_summary` disagrees with the `stock_movements` ledger |
 | `kasir rekey [--confirm]` | Rotate the per-install at-rest key and re-encrypt every row sealed under it. A bare run reports what is in scope; `--confirm` performs the rotation. Refuses a non-durable keychain and a `--db` path it would have to create |
+| `kasir report margin --from <date> --to <date>` | Per-product margin for an inclusive store-local window: quantity, revenue, cost of goods (per-line checkout snapshot first, then the product's current cost) and margin percent, grouped by SKU and currency, most profitable first. Both bounds are required `YYYY-MM-DD`; a lone/inverted/non-ISO bound is exit 4. JSON is a bare array |
 | `kasir completions <bash\|zsh\|fish\|powershell\|elvish>` | Print that shell's completion script to stdout; an unknown shell is exit 4 (`field: "shell"`). Opens no database |
 | `kasir man` | Print the roff man page to stdout (`clap_mangen`; starts `.ie`/`.el` prelude then `.TH kasir 1`). Opens no database |
 | `kasir --version` | Print version |
@@ -47,7 +48,8 @@ are one document on stderr, for example
 and stdout stays empty. `--quiet` suppresses progress on stderr only.
 
 Read lanes with JSON today: `product`, `category`, `customer`, `user`, `sale`,
-`inventory get`, `stock-variance`, `credential-deltas`, package `export`/`import`,
+`inventory get`, `stock-variance`, `report margin`, `credential-deltas`, package
+`export`/`import`,
 plus `db status|check|vacuum`, `migrate --check` and `backup --verify`. Each prints
 exactly one JSON document under `--format json`; their prose moves to stderr.
 `export-csv` keeps raw CSV on stdout and reports a JSON summary only with
@@ -153,15 +155,15 @@ initialised store (`be3dec251`, +19 lines above them).)
 - The keychain line prints `NOT DURABLE` right after `LONG_HELP`
   at `crates/kasirmu-cli/src/commands/rekey.rs:771`.
 - `credential-deltas` says `LEDGER ONLY` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:107`
-and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:550`.
+and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:598`.
 
 **The database default and the legacy extension are both still live.**
 
 - The `Cli` database field is `db`, carrying the `default_value` `var/kasir.db`
   at `crates/kasirmu-cli/src/cli.rs:39`.
 - `Export` documents the legacy extension in its help at
-  `crates/kasirmu-cli/src/cli.rs:135`.
-- `Import` documents it at `crates/kasirmu-cli/src/cli.rs:147`.
+  `crates/kasirmu-cli/src/cli.rs:148`.
+- `Import` documents it at `crates/kasirmu-cli/src/cli.rs:160`.
 
 **Why this stamp was rewritten rather than extended.** The 2026-10-11 stamp carried every
 coordinate as bare `cli.rs:32`-style text with no backticks, and `check-cite-lines.py` only

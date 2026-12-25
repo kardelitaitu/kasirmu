@@ -184,6 +184,8 @@ pub enum Command {
     },
     /// Print the roff man page to stdout.
     Man,
+    /// Window reports (per-product margin).
+    Report(ReportArgs),
     /// Rotate the per-install at-rest key and re-encrypt every row sealed under it.
     #[command(long_about = crate::commands::rekey::LONG_HELP.as_str())]
     Rekey(RekeyArgs),
@@ -611,3 +613,25 @@ pub enum UserAction {
 #[cfg(test)]
 #[path = "cli_tests.rs"]
 mod tests;
+
+/// Arguments for `report` — a window report family.
+#[derive(Debug, Args)]
+pub struct ReportArgs {
+    /// Which report to run.
+    #[command(subcommand)]
+    pub action: ReportAction,
+}
+
+/// The `report` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum ReportAction {
+    /// Per-product revenue, cost and margin for an inclusive date window.
+    Margin {
+        /// First day, `YYYY-MM-DD` (inclusive).
+        #[arg(long)]
+        from: String,
+        /// Last day, `YYYY-MM-DD` (inclusive).
+        #[arg(long)]
+        to: String,
+    },
+}

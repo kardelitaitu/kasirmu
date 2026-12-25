@@ -89,6 +89,32 @@ pub struct DailySummaryRow {
     pub created_at: String,
 }
 
+/// One product's aggregated margin over an inclusive store-local date window.
+///
+/// A row is per `(sku, currency)`: a store that took two currencies sells under
+/// two rows rather than summing unlike money. `cost_minor` uses the per-line
+/// checkout snapshot first (migration 135), then the product's current cost,
+/// then 0 — the same fallback the per-sale margin report documents.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ProductMarginRow {
+    /// Product SKU at time of sale.
+    pub sku: String,
+    /// Product display name (the sale-line snapshot first, then the current name).
+    pub name: String,
+    /// ISO-4217 currency code of the sales in this row.
+    pub currency: String,
+    /// Units sold in the window.
+    pub qty: i64,
+    /// Revenue in minor units (`sale_lines.line_minor`, discounts already applied).
+    pub revenue_minor: i64,
+    /// Cost of goods in minor units (`unit_cost × qty`).
+    pub cost_minor: i64,
+    /// Revenue minus cost; negative when the product sold below cost.
+    pub margin_minor: i64,
+    /// `margin / revenue × 100`; 0.0 when revenue is zero.
+    pub margin_percent: f64,
+}
+
 /// Row returned by [`Store::export_sales_by_hour`].
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SalesByHourRow {
@@ -526,6 +552,62 @@ impl Store<'_> {
                 currency: row.get("currency")?,
                 total_minor: row.get("total_minor")?,
                 sale_count: row.get("sale_count")?,
+            })
+        })?;
+        rows.map(|r| Ok(r?)).collect()
+    }
+
+    /// Aggregated per-product margin for the inclusive store-local window.
+    ///
+    /// The window is the same store-local day definition as
+    /// [`Self::export_daily_summary_between`] (REP-03), so a margin report and
+    /// the EOD sheet for the same dates describe the same completed sales.
+    /// Grouping by `(sku, currency)` keeps mixed-currency stores from adding
+    /// unlike money; `ORDER BY margin_minor DESC` puts the most profitable
+    /// product first, with the SKU as a stable tie-break.
+    pub fn product_margins_between(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<ProductMarginRow>, CoreError> {
+        let tz = self.tz_modifier();
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT sl.sku,
+                    COALESCE(MAX(sl.product_name), MAX(p.name), sl.sku) AS name,
+                    s.currency,
+                    SUM(sl.qty) AS qty,
+                    SUM(sl.line_minor) AS revenue_minor,
+                    SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty) AS cost_minor,
+                    SUM(sl.line_minor - COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty)
+                        AS margin_minor
+             FROM sale_lines sl
+             JOIN sales s ON s.id = sl.sale_id
+             LEFT JOIN products p
+                    ON p.id = COALESCE(
+                        sl.product_id,
+                        (SELECT p2.id FROM products p2 WHERE p2.sku = sl.sku ORDER BY p2.id LIMIT 1))
+             WHERE s.status = 'completed'
+               AND DATE(s.created_at, '{tz}') BETWEEN DATE(?1, '{tz}') AND DATE(?2, '{tz}')
+             GROUP BY sl.sku, s.currency
+             ORDER BY margin_minor DESC, sl.sku"
+        ))?;
+        let rows = stmt.query_map(rusqlite::params![from, to], |row| {
+            let revenue_minor: i64 = row.get("revenue_minor")?;
+            let margin_minor: i64 = row.get("margin_minor")?;
+            let margin_percent = if revenue_minor == 0 {
+                0.0
+            } else {
+                margin_minor as f64 / revenue_minor as f64 * 100.0
+            };
+            Ok(ProductMarginRow {
+                sku: row.get("sku")?,
+                name: row.get("name")?,
+                currency: row.get("currency")?,
+                qty: row.get("qty")?,
+                revenue_minor,
+                cost_minor: row.get("cost_minor")?,
+                margin_minor,
+                margin_percent,
             })
         })?;
         rows.map(|r| Ok(r?)).collect()

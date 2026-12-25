@@ -283,6 +283,72 @@ fn json_mode_emits_one_document_and_keeps_stderr_clean() {
 }
 
 #[test]
+fn report_margin_validates_the_window_and_emits_one_array() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let empty = store.run(&[
+        "--format",
+        "json",
+        "report",
+        "margin",
+        "--from",
+        "2026-01-01",
+        "--to",
+        "2026-01-02",
+    ]);
+    assert_eq!(code(&empty), 0, "stderr: {}", stderr(&empty));
+    let rows: serde_json::Value =
+        serde_json::from_slice(&empty.stdout).expect("report margin prints a JSON array");
+    assert_eq!(rows, serde_json::json!([]));
+
+    let text = store.run(&[
+        "report",
+        "margin",
+        "--from",
+        "2026-01-01",
+        "--to",
+        "2026-01-01",
+    ]);
+    assert_eq!(code(&text), 0, "stderr: {}", stderr(&text));
+    assert!(
+        stdout(&text).contains("No completed sale lines"),
+        "an empty window says so: {}",
+        stdout(&text)
+    );
+
+    let inverted = store.run(&[
+        "--format",
+        "json",
+        "report",
+        "margin",
+        "--from",
+        "2026-02-01",
+        "--to",
+        "2026-01-01",
+    ]);
+    assert_eq!(code(&inverted), 4, "stderr: {}", stderr(&inverted));
+    let error: serde_json::Value =
+        serde_json::from_slice(&inverted.stderr).expect("one JSON error document");
+    assert_eq!(error["error"]["field"], "from");
+
+    let bad = store.run(&[
+        "report",
+        "margin",
+        "--from",
+        "01/02/2026",
+        "--to",
+        "2026-01-02",
+    ]);
+    assert_eq!(code(&bad), 4, "stderr: {}", stderr(&bad));
+    assert!(
+        stderr(&bad).contains("YYYY-MM-DD"),
+        "names the expected shape: {}",
+        stderr(&bad)
+    );
+}
+
+#[test]
 fn completions_and_man_render_without_a_store() {
     let store = Store::new();
 

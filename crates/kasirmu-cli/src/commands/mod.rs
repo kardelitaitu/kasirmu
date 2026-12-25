@@ -34,6 +34,7 @@ pub(crate) mod db_health;
 pub(crate) mod kasirpkg;
 pub(crate) mod product;
 pub(crate) mod rekey;
+pub(crate) mod report;
 pub(crate) mod sale;
 pub(crate) mod settings;
 pub(crate) mod stock_variance;
@@ -482,6 +483,7 @@ fn lane_name(command: &Command) -> &'static str {
         Command::CredentialDeltas(_) => "credential-deltas",
         Command::StockVariance(_) => "stock-variance",
         Command::Rekey(_) => "rekey",
+        Command::Report(_) => "report",
         Command::Completions { .. } => "completions",
         Command::Man => "man",
     }
@@ -673,6 +675,7 @@ pub fn run() -> std::result::Result<(), CliError> {
         Command::CredentialDeltas(args) => run_credential_deltas(&conn, &args),
         Command::StockVariance(args) => run_stock_variance(&conn, &args),
         Command::Rekey(args) => run_rekey(&conn, &args),
+        Command::Report(args) => report::run_report(&conn, &args),
         // Handled before any store is opened, above.
         Command::Completions { .. } | Command::Man => {
             unreachable!("completions and man render without a database")

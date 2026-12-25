@@ -197,7 +197,7 @@ pub use reports::{
 };
 pub use sales::{
     CartLineTaxInput, CartTaxResult, DailySummaryRow, EodBreakdownRow, EodReceivableCollectionRow,
-    EodVoidRow, HeldCartFull, HeldCartRow, SalesByHourRow,
+    EodVoidRow, HeldCartFull, HeldCartRow, ProductMarginRow, SalesByHourRow,
 };
 pub use shifts::{ShiftExpectedCash, ShiftPaymentBreakdown, ShiftReport, ShiftSalesByHour};
 

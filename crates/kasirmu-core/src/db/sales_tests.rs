@@ -505,6 +505,64 @@ fn update_sale_status_invalid_transition() {
 // ── Export / Report ───────────────────────────────────────────
 
 #[test]
+fn product_margins_between_aggregates_cost_and_revenue() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_product(
+        "SKU-MARGIN",
+        "Margin Item",
+        price(1000),
+        None,
+        None,
+        100,
+        None,
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE products SET cost_minor = 400 WHERE sku = 'SKU-MARGIN'",
+        [],
+    )
+    .unwrap();
+
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("SKU-MARGIN"), 2, price(1000)))
+        .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    sale.created_at = now.clone();
+    sale.updated_at = now;
+    s.create_sale(&sale).unwrap();
+    s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
+    s.update_sale_status(&sale.id, SaleStatus::Completed)
+        .unwrap();
+
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let rows = s.product_margins_between(&today, &today).unwrap();
+    assert_eq!(rows.len(), 1, "one product, one currency: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.sku, "SKU-MARGIN");
+    assert_eq!(row.name, "Margin Item");
+    assert_eq!(row.currency, "USD");
+    assert_eq!(row.qty, 2);
+    assert_eq!(row.revenue_minor, 2000);
+    assert_eq!(row.cost_minor, 800);
+    assert_eq!(row.margin_minor, 1200);
+    assert!(
+        (row.margin_percent - 60.0).abs() < 1e-9,
+        "margin percent: {}",
+        row.margin_percent
+    );
+
+    let past = s
+        .product_margins_between("2000-01-01", "2000-01-02")
+        .unwrap();
+    assert!(
+        past.is_empty(),
+        "a far-past window reports nothing: {past:?}"
+    );
+}
+
+#[test]
 fn export_daily_summary_empty() {
     let conn = fresh();
     let rows = store(&conn).export_daily_summary().unwrap();
