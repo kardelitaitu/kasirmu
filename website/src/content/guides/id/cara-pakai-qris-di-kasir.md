@@ -4,7 +4,7 @@ description: "Panduan lengkap cara pakai QRIS di kasir toko dan warung. Perbedaa
 target: "cara pakai QRIS di kasir"
 commercialParent: "kasir-qris"
 pair: "how-to-accept-qris-at-pos"
-updated: "2026-12-08"
+updated: "2026-12-25"
 order: 6
 ---
 
@@ -90,7 +90,17 @@ Melalui [aplikasi kasir QRIS](/id/kasir-qris/) kasir.mu, pemilik toko tidak dipa
 
 - **Dukungan QRIS Dinamis Terintegrasi:** Terhubung langsung dengan Midtrans untuk menghasilkan QR per transaksi, polling status otomatis, dan pencetakan struk instan tanpa perlu mesin EDC fisik tambahan.
 - **Dukungan QRIS Statis (Manual):** Bagi toko yang ingin tetap memakai stiker QR toko fisik yang sudah ada, muatan QR statis lokasi ditampilkan di layar pembayaran dan penjualan dicatat sebagai tender **QRIS Manual**, sehingga rekap tutup kasir harian tetap memisahkan QRIS dari tunai dan kartu.
-- **Tanpa Biaya Perangkat Tambahan:** Cukup gunakan komputer kasir, laptop, atau tablet Android yang sudah ada di toko.
+- **Semua paket, termasuk Gratis:** QRIS dinamis tersedia di semua paket harga, termasuk paket Gratis — kasir Windows yang sudah Anda pakai cukup, tanpa perlu sewa mesin EDC.
+
+## QRIS di Warung: Nominal Kecil, Antrean Cepat
+
+Di warung atau toko kelontong, QRIS terasa berbeda dibanding toko besar. Nominal transaksi kecil, antrean nyata di depan meja, dan pemilik sering merangkap jadi kasir. Tiga kebiasaan ini yang membedakan:
+
+- **Biarkan nominal ikut di dalam kode.** Dengan stiker statis, setiap pembeli mengetik nominal sendiri — kesalahan paling umum di warung adalah kurang satu nol pada nominal kecil, dan baru ketahuan saat tutup kasir. Kode dinamis membawa total belanja yang persis, pembeli tinggal konfirmasi.
+- **Jadikan stiker sebagai cadangan, bukan sistem utama.** Saat internet putus, stiker statis ditambah pencatatan tender QRIS Manual membuat antrean tetap jalan dan uang QRIS tetap terpisah dari tunai di rekap akhir hari, bukan catatan buku yang dicocokkan dari ingatan.
+- **Cocokkan per metode pembayaran saat tutup.** Bandingkan total QRIS hari itu dari kasir dengan aplikasi merchant atau mutasi bank sebelum menghitung uang tunai. Selisih yang ditemukan malam itu juga masih bisa ditelusuri; selisih yang ditemukan akhir bulan tidak.
+
+Karena QRIS dinamis termasuk di semua paket, warung bisa mulai dari paket Gratis dan mempertahankan kebiasaan pembayaran yang sama saat naik ke paket berbayar.
 
 ## Apa yang Terjadi Jika Internet Toko Tiba-Tiba Putus?
 

@@ -4,7 +4,7 @@ description: "Complete guide on accepting QRIS payments at your store register. 
 target: "accept qris payments at pos"
 commercialParent: "kasir-qris"
 pair: "cara-pakai-qris-di-kasir"
-updated: "2026-12-08"
+updated: "2026-12-25"
 order: 6
 ---
 
@@ -73,7 +73,17 @@ Through the [kasir.mu QRIS POS system](/en/kasir-qris/), merchants are never for
 
 - **Integrated Dynamic QR:** A native Midtrans integration mints a fresh, transaction-specific QR for each basket, polls its status, and finalises the sale when the settlement webhook lands — no leased EDC terminal required.
 - **Manual (Static) QR Support:** If the store already has a counter sticker, the location's static QR payload is shown at the tender screen and the sale is booked as a **Manual QRIS** tender, so end-of-day totals still separate QRIS from cash and card.
-- **Cross-Platform Accessibility:** Works seamlessly on existing Android tablets, Windows registers, laptops, and touchscreen terminals across all pricing plans, including the Free tier.
+- **Every tier, including Free:** Dynamic QRIS is available on all pricing plans, including the Free tier — the register you already run on Windows is enough, no leased terminal required.
+
+## QRIS at a Warung: Small Tickets, Fast Queues
+
+A warung or small neighbourhood shop feels QRIS differently from a larger store. Tickets are small, the queue is physical, and the owner is often also the cashier. Three habits make the difference:
+
+- **Let the amount travel with the code.** With a static sticker, every customer types the amount by hand — the most common warung error is a missing zero on a small ticket, noticed only at closing. A dynamic code carries the exact basket total, so the customer only confirms.
+- **Keep the sticker as the fallback, not the system.** When connectivity drops, the printed static code plus a Manual QRIS tender entry keeps the queue moving and keeps QRIS money separate from cash in the end-of-day totals, instead of a notebook entry reconciled from memory.
+- **Reconcile by method at closing.** Compare the day's QRIS total from the register against the merchant app or bank mutation before counting cash. A gap found the same evening is a question you can still answer; a gap found at month-end is not.
+
+Because dynamic QRIS is included on every tier, a warung can start on the Free plan and keep the same payment habit as it grows into paid tiers.
 
 ## Network Reliability and Offline Contingencies
 
