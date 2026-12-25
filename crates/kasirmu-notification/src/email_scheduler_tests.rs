@@ -163,3 +163,48 @@ async fn convenience_path_still_produces_a_report() {
     .expect("the convenience path still generates a report");
     assert!(!report.subject.is_empty());
 }
+
+#[tokio::test]
+async fn invalid_later_recipient_refuses_before_any_send() {
+    // The send loop used to deliver to recipient 1, then discover
+    // recipient 2 was invalid; the error left the sent-timestamp
+    // unrecorded, so every 60s poll re-sent to recipient 1 forever.
+    // All recipients must validate before the first send. The SMTP
+    // host is unreachable: reaching the transport at all is the bug,
+    // so the error must be the validation error, not an SMTP error,
+    // and it must not echo recipient addresses (PII in logs).
+    let config = kasirmu_core::export::email_report::SmtpConfig {
+        host: "127.0.0.1".into(),
+        port: 1,
+        username: None,
+        password: None,
+        from: "pos@example.com".into(),
+        use_tls: false,
+    };
+    let email = kasirmu_core::export::email_report::ReportEmail {
+        subject: "Report".into(),
+        html_body: "<p>x</p>".into(),
+        text_body: "x".into(),
+    };
+    let recipients = vec!["owner@example.com".to_string(), "not-an-email".to_string()];
+    let err = send_email_via_smtp(&config, &email, &recipients)
+        .await
+        .unwrap_err();
+    assert!(err.contains("Invalid recipient"), "{err}");
+    assert!(!err.contains("owner@example.com"), "{err}");
+    assert!(!err.contains("not-an-email"), "{err}");
+}
+
+#[test]
+fn parse_recipients_dedupes_and_refuses_blanks() {
+    let parsed = parse_recipients(&[
+        "owner@example.com".to_string(),
+        " owner@example.com ".to_string(),
+        "manager@example.com".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(parsed.len(), 2);
+    let err = parse_recipients(&["owner@example.com".to_string(), "  ".to_string()]).unwrap_err();
+    assert!(err.contains("Invalid recipient #2"), "{err}");
+    assert!(!err.contains("owner@example.com"), "{err}");
+}

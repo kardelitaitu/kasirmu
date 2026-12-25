@@ -121,6 +121,34 @@ async fn try_send_scheduled(
     Ok(())
 }
 
+/// Validate and de-duplicate the recipient list BEFORE any send.
+///
+/// The old loop parsed each recipient inside the send loop: an invalid
+/// later address (or a mid-loop SMTP failure) left earlier recipients
+/// delivered with the sent-timestamp unrecorded, so every 60s poll
+/// re-sent the report to them. Duplicates likewise received the report
+/// twice per cycle. Errors name the position, never the address —
+/// recipient emails are PII and these strings land in logs.
+fn parse_recipients(to: &[String]) -> Result<Vec<lettre::message::Mailbox>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut mailboxes = Vec::new();
+    for (idx, recipient) in to.iter().enumerate() {
+        let trimmed = recipient.trim();
+        if trimmed.is_empty() {
+            return Err(format!("Invalid recipient #{}: empty address", idx + 1));
+        }
+        let mailbox: lettre::message::Mailbox = trimmed
+            .parse()
+            .map_err(|e| format!("Invalid recipient #{}: {e}", idx + 1))?;
+        // Mailbox equality is on the parsed address; dedupe on its
+        // canonical string form so "a@x" and " a@x " collapse.
+        if seen.insert(mailbox.email.to_string().to_ascii_lowercase()) {
+            mailboxes.push(mailbox);
+        }
+    }
+    Ok(mailboxes)
+}
+
 /// Send a single email report via SMTP using the shared transport builder.
 async fn send_email_via_smtp(
     config: &kasirmu_core::export::email_report::SmtpConfig,
@@ -129,12 +157,16 @@ async fn send_email_via_smtp(
 ) -> Result<(), String> {
     use lettre::AsyncTransport;
 
-    let transport = email_sender::build_smtp_transport(config)?;
-
+    // Validate every address before building/sending anything: a bad
+    // later recipient must not strand earlier deliveries unrecorded.
+    let recipients = parse_recipients(to)?;
     let from_addr: lettre::message::Mailbox = config
         .from
+        .trim()
         .parse()
         .map_err(|e| format!("Invalid from address: {e}"))?;
+
+    let transport = email_sender::build_smtp_transport(config)?;
 
     // O-M53: build singleparts and multipart body once above the recipient loop so large HTML
     // and text bodies are not repeatedly cloned per recipient.
@@ -148,11 +180,7 @@ async fn send_email_via_smtp(
         .singlepart(text_part)
         .singlepart(html_part);
 
-    for recipient in to {
-        let to_addr: lettre::message::Mailbox = recipient
-            .parse()
-            .map_err(|e| format!("Invalid recipient '{recipient}': {e}"))?;
-
+    for (idx, to_addr) in recipients.into_iter().enumerate() {
         let msg = lettre::Message::builder()
             .from(from_addr.clone())
             .to(to_addr)
@@ -163,8 +191,8 @@ async fn send_email_via_smtp(
         transport
             .send(msg)
             .await
-            .map_err(|e| format!("SMTP send to {recipient}: {e}"))?;
-        info!("Scheduled report sent to {recipient}");
+            .map_err(|e| format!("SMTP send to recipient #{}: {e}", idx + 1))?;
+        info!("Scheduled report sent to recipient #{}", idx + 1);
     }
 
     Ok(())
