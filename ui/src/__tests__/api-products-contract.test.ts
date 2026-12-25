@@ -24,6 +24,8 @@ import {
   recordProductSearchScoped,
 } from '@/api/products';
 
+// tauri-specta rc.29 generated commands forward an optional InvokeOptions
+// argument, so loggedInvoke now receives a trailing undefined options arg.
 describe('products.ts API contract', () => {
   const TOKEN = 'tok_prod';
 
@@ -46,7 +48,7 @@ describe('products.ts API contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('create_product_scoped', {
       sessionToken: TOKEN,
       args,
-    });
+    }, undefined);
   });
 
 
@@ -57,7 +59,7 @@ describe('products.ts API contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('update_product_scoped', {
       sessionToken: TOKEN,
       args,
-    });
+    }, undefined);
   });
 
 
@@ -67,7 +69,7 @@ describe('products.ts API contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('delete_product_scoped', {
       sessionToken: TOKEN,
       args: { sku: 'SKU-001' },
-    });
+    }, undefined);
   });
 
   // Moved rather than dropped, and this was the ONLY wire-shape pin on barcode lookup: the suite
@@ -80,7 +82,7 @@ describe('products.ts API contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('lookup_by_barcode_scoped', {
       sessionToken: TOKEN,
       barcode: '123456',
-    });
+    }, undefined);
   });
 
   it('recordProductSearchScoped calls correct command', async () => {
@@ -89,7 +91,7 @@ describe('products.ts API contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('record_product_search_scoped', {
       sessionToken: TOKEN,
       sku: 'SKU-001',
-    });
+    }, undefined);
   });
 
   it('propagates errors', async () => {

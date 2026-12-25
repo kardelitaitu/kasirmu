@@ -23,6 +23,8 @@ import {
   getAuditReviewStatusScoped,
 } from '@/api/audit';
 
+// tauri-specta rc.29 generated commands forward an optional InvokeOptions
+// argument, so loggedInvoke now receives a trailing undefined options arg.
 describe('audit.ts API contract', () => {
   const TOKEN = 'tok_audit';
 
@@ -36,7 +38,7 @@ describe('audit.ts API contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('list_audit_log_scoped', {
       sessionToken: TOKEN,
       args: { limit: 50 },
-    });
+    }, undefined);
   });
 
   it('markAuditReviewedScoped calls correct command', async () => {
@@ -51,7 +53,7 @@ describe('audit.ts API contract', () => {
         reviewedThroughCreatedAt: '2026-01-01T00:00:00Z',
         reviewedThroughId: 'entry-1',
       },
-    });
+    }, undefined);
   });
 
   it('exportAuditLogScoped calls correct command', async () => {
@@ -60,7 +62,7 @@ describe('audit.ts API contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('export_audit_log_scoped', {
       sessionToken: TOKEN,
       args: { outcome: 'success' },
-    });
+    }, undefined);
     expect(result.row_count).toBe(10);
   });
 
@@ -69,6 +71,6 @@ describe('audit.ts API contract', () => {
     await getAuditReviewStatusScoped(TOKEN);
     expect(mockInvoke).toHaveBeenCalledWith('get_audit_review_status_scoped', {
       sessionToken: TOKEN,
-    });
+    }, undefined);
   });
 });

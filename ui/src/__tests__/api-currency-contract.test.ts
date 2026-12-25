@@ -26,6 +26,8 @@ import {
   deleteExchangeRateScoped,
 } from '@/api/currency';
 
+// tauri-specta rc.29 generated commands forward an optional InvokeOptions
+// argument, so loggedInvoke now receives a trailing undefined options arg.
 describe('currency.ts API contract', () => {
   const TOKEN = 'tok_curr';
 
@@ -36,7 +38,7 @@ describe('currency.ts API contract', () => {
   it('getCurrencyInfo calls correct command', async () => {
     mockInvoke.mockResolvedValue({ code: 'IDR', symbol: 'Rp', decimals: 0 });
     const result = await getCurrencyInfo('IDR');
-    expect(mockInvoke).toHaveBeenCalledWith('currency_info', { code: 'IDR' });
+    expect(mockInvoke).toHaveBeenCalledWith('currency_info', { code: 'IDR' }, undefined);
     expect(result.code).toBe('IDR');
   });
 
@@ -45,7 +47,7 @@ describe('currency.ts API contract', () => {
     await listCurrenciesScoped(TOKEN);
     expect(mockInvoke).toHaveBeenCalledWith('list_currencies_scoped', {
       sessionToken: TOKEN,
-    });
+    }, undefined);
   });
 
   // get_default_currency is the pre-session bootstrap READ (CurrencyProvider
@@ -56,7 +58,7 @@ describe('currency.ts API contract', () => {
   it('getDefaultCurrency calls correct command (no args)', async () => {
     mockInvoke.mockResolvedValue('IDR');
     const result = await getDefaultCurrency();
-    expect(mockInvoke).toHaveBeenCalledWith('get_default_currency');
+    expect(mockInvoke).toHaveBeenCalledWith('get_default_currency', undefined, undefined);
     expect(result).toBe('IDR');
   });
 
@@ -65,7 +67,7 @@ describe('currency.ts API contract', () => {
     await listExchangeRatesScoped(TOKEN);
     expect(mockInvoke).toHaveBeenCalledWith('list_exchange_rates_scoped', {
       sessionToken: TOKEN,
-    });
+    }, undefined);
   });
 
   // CUR-11: bounded latest-per-pair listing (PaymentModal picker).
@@ -74,7 +76,7 @@ describe('currency.ts API contract', () => {
     await listLatestExchangeRatesScoped(TOKEN);
     expect(mockInvoke).toHaveBeenCalledWith('list_latest_exchange_rates_scoped', {
       sessionToken: TOKEN,
-    });
+    }, undefined);
   });
 
   it('createExchangeRateScoped calls correct command', async () => {
@@ -84,7 +86,7 @@ describe('currency.ts API contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('create_exchange_rate_scoped', {
       sessionToken: TOKEN,
       args,
-    });
+    }, undefined);
     expect(result.id).toBe('er1');
   });
 
@@ -94,6 +96,6 @@ describe('currency.ts API contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('delete_exchange_rate_scoped', {
       sessionToken: TOKEN,
       id: 'er1',
-    });
+    }, undefined);
   });
 });
