@@ -21,6 +21,7 @@
 #   DEPLOY_MESSAGE              — override the auto-generated message
 #   DEPLOY_TAG                  — set a short version tag (e.g. "v0.0.31")
 #   SKIP_BUILD                  — set to "1" to skip npm run build (re-deploy existing dist/)
+#   INDEXNOW_SUBMIT             — set to "1" to ping IndexNow after verify (default: dry-run print only)
 
 set -euo pipefail
 
@@ -138,6 +139,22 @@ if [[ "${SKIP_VERIFY:-0}" != "1" ]]; then
   node "$WEBSITE_DIR/scripts/verify-deploy.mjs"
   echo ""
 fi
+
+# ── IndexNow ──────────────────────────────────────────────────────────
+# Dry-run by default: prints the recently-changed URLs that WOULD be
+# pinged (sitemap lastmod within 7 days) and touches no network. Set
+# INDEXNOW_SUBMIT=1 to actually ping after a verified deploy. Non-fatal
+# either way: the site is already live and verified, and an SEO ping
+# failure must not report the deploy itself as failed.
+echo "IndexNow (dry-run unless INDEXNOW_SUBMIT=1)..."
+if [[ "${INDEXNOW_SUBMIT:-0}" == "1" ]]; then
+  node "$WEBSITE_DIR/scripts/indexnow.mjs" --dist "$WEBSITE_DIR/dist" --since-days 7 --submit \
+    || echo "WARNING: IndexNow ping failed (deploy itself is live and verified)"
+else
+  node "$WEBSITE_DIR/scripts/indexnow.mjs" --dist "$WEBSITE_DIR/dist" --since-days 7 \
+    || echo "WARNING: IndexNow dry-run failed (deploy itself is live and verified)"
+fi
+echo ""
 
 echo "✅  Deploy complete!"
 echo "    View at: https://dash.cloudflare.com/${CLOUDFLARE_ACCOUNT_ID}/workers/services/view/oz-pos"

@@ -120,6 +120,12 @@
   X-Robots-Tag: noindex
 /llms-full.txt
   X-Robots-Tag: noindex
+# IndexNow ownership-proof key file (scripts/indexnow.mjs): fetched
+# directly by engines to verify pings, never a search result. Public by
+# design — the key proves ownership precisely because anyone can read it.
+# noindex via header, not robots.txt Disallow, for the llms.txt reason.
+/28a6e8991035a1c5ca5f4be5fa6a5e93.txt
+  X-Robots-Tag: noindex
 /og-image.png
   Cache-Control: public, max-age=604800
 # Per-article OG cards (dist/og/, generated in postbuild by
