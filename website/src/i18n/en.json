@@ -526,8 +526,8 @@
     "revokeDevice": "Revoke",
     "registerTerminal": "Register terminal",
     "billingInvoices": "Billing & Receipts",
-    "billingInvoicesHint": "View transaction receipts and tax invoice history for your account.",
-    "viewReceipts": "Access Billing Portal & Receipts",
+    "billingInvoicesHint": "Receipts and tax invoices are issued by our sales team — email us and we will send them for your account.",
+    "viewReceipts": "Email sales for receipts & invoices",
     "invoiceNote": "Need a formal corporate tax invoice? Contact sales@kasir.mu with your company NPWP/VAT details.",
     "invoiceSubject": "Invoice Request - {email}",
     "revokeConfirm": "Confirm revoke",
@@ -546,7 +546,8 @@
     "resumeErrorNoSubscription": "We could not find a subscription to resume.",
     "resumeErrorRevoked": "This subscription was revoked and cannot be resumed.",
     "resumeErrorExpired": "This subscription has expired and cannot be resumed.",
-    "resumeErrorNotPaused": "This subscription is not paused, so there is nothing to resume."
+    "resumeErrorNotPaused": "This subscription is not paused, so there is nothing to resume.",
+    "passwordSame": "That is already your current password. Choose a different one."
   },
   "cara": {
     "title": "How to Use kasir.mu: Step-by-Step Guides"

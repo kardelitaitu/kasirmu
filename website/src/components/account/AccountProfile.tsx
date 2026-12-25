@@ -40,7 +40,7 @@ export default function AccountProfile({ labels, tenant, onLogout }: Props) {
       <button
         type="button"
         onClick={onLogout}
-        className="self-start sm:self-auto rounded-lg border border-ink/15 bg-surface px-3 py-1.5 text-xs font-medium text-muted transition hover:text-ink hover:bg-ink/5"
+        className="inline-flex min-h-11 items-center self-start sm:self-auto rounded-lg border border-ink/15 bg-surface px-3 py-1.5 text-xs font-medium text-muted transition hover:text-ink hover:bg-ink/5"
       >
         {t(labels, 'account.logout')}
       </button>

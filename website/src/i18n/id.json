@@ -530,8 +530,8 @@
     "revokeDevice": "Cabut",
     "registerTerminal": "Hubungkan terminal",
     "billingInvoices": "Tagihan & Kuitansi",
-    "billingInvoicesHint": "Lihat kuitansi transaksi dan riwayat faktur pajak untuk akun Anda.",
-    "viewReceipts": "Buka portal tagihan & kuitansi",
+    "billingInvoicesHint": "Kuitansi dan faktur pajak diterbitkan oleh tim penjualan kami — kirim email dan kami akan mengirimkannya untuk akun Anda.",
+    "viewReceipts": "Email penjualan untuk kuitansi & faktur",
     "invoiceNote": "Butuh faktur pajak perusahaan resmi? Hubungi sales@kasir.mu dengan detail NPWP perusahaan Anda.",
     "invoiceSubject": "Permintaan Faktur - {email}",
     "revokeConfirm": "Konfirmasi cabut",
@@ -550,7 +550,8 @@
     "resumeErrorNoSubscription": "Kami tidak menemukan langganan untuk dilanjutkan.",
     "resumeErrorRevoked": "Langganan ini telah dicabut dan tidak dapat dilanjutkan.",
     "resumeErrorExpired": "Langganan ini telah kedaluwarsa dan tidak dapat dilanjutkan.",
-    "resumeErrorNotPaused": "Langganan ini tidak sedang ditangguhkan, jadi tidak ada yang perlu dilanjutkan."
+    "resumeErrorNotPaused": "Langganan ini tidak sedang ditangguhkan, jadi tidak ada yang perlu dilanjutkan.",
+    "passwordSame": "Itu sudah menjadi kata sandi Anda saat ini. Pilih yang berbeda."
   },
   "cara": {
     "title": "Cara Pakai kasir.mu: Panduan Langkah demi Langkah"

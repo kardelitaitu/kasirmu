@@ -99,7 +99,7 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
         </div>
         <a
           href={`/${locale}/pair`}
-          className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-primary transition hover:opacity-90 shadow-sm"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-primary transition hover:opacity-90 shadow-sm"
         >
           <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <line x1="12" y1="5" x2="12" y2="19" />
@@ -109,7 +109,7 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
         </a>
       </div>
       <p className="mt-1 text-sm text-muted">{t(labels, 'account.devicesHint')}</p>
-      {devices && devices.length > 0 ? (
+      {devices === null ? null : devices.length > 0 ? (
         <div className="mt-4 space-y-2">
           {devices.slice(0, 5).map((d) => (
             <div key={d.machine_id} className="rounded-lg border border-ink/10 bg-surface p-3 flex items-center justify-between">
@@ -187,13 +187,13 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
           <div className="flex items-center gap-2 flex-shrink-0 ml-2">
             <a
               href={`/${locale}/pair`}
-              className="rounded-md bg-accent px-3 py-1 text-xs font-semibold text-on-primary transition hover:opacity-90 shadow-sm"
+              className="inline-flex min-h-11 items-center rounded-md bg-accent px-3 py-1 text-xs font-semibold text-on-primary transition hover:opacity-90 shadow-sm"
             >
               {t(labels, 'account.registerTerminal')}
             </a>
             <a
               href={`/${locale}/docs/activation`}
-              className="rounded-md border border-ink/15 bg-surface px-2.5 py-1 text-xs font-medium text-ink transition hover:bg-ink/5"
+              className="inline-flex min-h-11 items-center rounded-md border border-ink/15 bg-surface px-2.5 py-1 text-xs font-medium text-ink transition hover:bg-ink/5"
             >
               {t(labels, 'account.activationGuide')}
             </a>

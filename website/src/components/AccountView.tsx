@@ -265,6 +265,7 @@ export const ACCOUNT_LABELS = [
   'account.passwordPlaceholder',
   'account.passwordSave',
   'account.passwordSaved',
+  'account.passwordSame',
   'account.providerGoogle',
   'account.quickActions',
   'account.region',
@@ -479,6 +480,8 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   const [pwConfirm, setPwConfirm] = useState('');
   const [pwMsg, setPwMsg] = useState<PasswordMsg>('idle');
   const [pwSaving, setPwSaving] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
+  const pwInFlight = useRef(false);
   // Region state
   const [region, setRegionState] = useState<Region>(() => getRegion());
   // Payment routing follows the saved region (ADR #39 D1) exactly like the
@@ -562,12 +565,15 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   }, [API, fetchMe, fetchDevices, fetchIdentities]);
 
   const savePassword = async (password: string) => {
+    if (pwInFlight.current) return;
+    pwInFlight.current = true;
     setPwMsg('idle');
+    setPwError(null);
     setPwSaving(true);
     try {
       const token = await getSessionToken();
-      if (!token) throw new Error('no session');
-      const res = await fetch(`${API}/api/v1/web/set-password`, {
+      if (!token) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      const res = await authFetch(`${API}/api/v1/web/set-password`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -575,14 +581,23 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         },
         body: JSON.stringify({ password, password_confirm: pwConfirm }),
       });
-      if (!res.ok) throw new Error('set-password failed');
-      setPw('');
-      setPwConfirm('');
-      setPwMsg('saved');
+      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        if (mountedRef.current) {
+          setPwError(body.error === 'new password must be different from the current password'
+            ? t(labels, 'account.passwordSame')
+            : localizedServerError(labels, res.status, body.error, 'account.passwordError'));
+          setPwMsg('error');
+        }
+        return;
+      }
+      if (mountedRef.current) { setPw(''); setPwConfirm(''); setPwMsg('saved'); }
     } catch {
-      setPwMsg('error');
+      if (mountedRef.current) { setPwError(localizedNetworkError(labels)); setPwMsg('error'); }
     } finally {
-      setPwSaving(false);
+      pwInFlight.current = false;
+      if (mountedRef.current) setPwSaving(false);
     }
   };
 
@@ -992,6 +1007,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
           pw={pw}
           pwConfirm={pwConfirm}
           msg={pwMsg}
+          errorText={pwError}
           saving={pwSaving}
           onPwChange={(v) => {
             setPw(v);

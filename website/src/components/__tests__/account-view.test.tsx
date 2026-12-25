@@ -1176,7 +1176,7 @@ describe('AccountView — Devices & Invoices', () => {
       assertText(container, '1 terminal');
       assertText(container, 'MACHINE-001');
       assertText(container, 'Billing & Receipts');
-      assertText(container, 'Access Billing Portal & Receipts');
+      assertText(container, 'Email sales for receipts & invoices');
 
       const mailtoInvoice = container.querySelector('a[href^="mailto:sales@kasir.mu"]');
       expect(mailtoInvoice).not.toBeNull();
@@ -2149,7 +2149,7 @@ describe('AccountView — billing invoice mailto', () => {
       const href = mailto!.getAttribute('href') ?? '';
       expect(href).toContain(`subject=${encodeURIComponent('Invoice Request - test@example.com')}`);
       // The anchor label stays localized.
-      expect(mailto!.textContent).toContain('Access Billing Portal & Receipts');
+      expect(mailto!.textContent).toContain('Email sales for receipts & invoices');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -2163,7 +2163,7 @@ describe('AccountView — billing invoice mailto', () => {
     try {
       const mailto = container.querySelector<HTMLAnchorElement>('a[href^="mailto:sales@kasir.mu"]');
       expect(mailto).not.toBeNull();
-      expect(mailto!.textContent).toContain('Buka portal tagihan & kuitansi');
+      expect(mailto!.textContent).toContain('Email penjualan untuk kuitansi & faktur');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -2603,5 +2603,44 @@ describe('AccountView — paused subscription resume', () => {
       assertText(second.container, 'tidak tersedia untuk sementara');
       assertNoText(second.container, 'boom');
     } finally { act(() => second.root.unmount()); second.container.remove(); }
+  });
+});
+
+describe('Account security/billing audit (H3)', () => {
+  it('billing section does not promise a portal or history it cannot show', async () => {
+    sessionStorage.setItem('oz_session', 'tok-billing');
+    stubMe();
+    const { container, root } = await renderAccount('en');
+    try {
+      assertNoText(container, 'Access Billing Portal');
+      assertNoText(container, 'View transaction receipts and tax invoice history');
+      const link = Array.from(container.querySelectorAll('a')).find((a) => a.getAttribute('href')?.startsWith('mailto:sales@'));
+      expect(link?.textContent).toContain('Email sales');
+      expect(link?.className).toContain('min-h-11');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('devices section shows no empty-state while the list is unloaded/failed', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const { default: AccountDevices } = await import('../account/AccountDevices');
+    const { ACCOUNT_LABELS } = await import('../AccountView');
+    act(() => {
+      root.render(<AccountDevices locale="en" labels={labelMap('en', ACCOUNT_LABELS)} devices={null} revokingId={null} revokeError={null} revokedMachine={null} onRevoke={() => {}} />);
+    });
+    try {
+      assertNoText(container, 'Terminal Slots');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('password save handles expired session like revoke/resume', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync('src/components/AccountView.tsx', 'utf8');
+    const save = src.slice(src.indexOf('const savePassword'), src.indexOf('const subscribe'));
+    expect(save).toContain('authFetch');
+    expect(save).toContain('res.status === 401');
+    expect(save).toContain('clearSession()');
+    expect(save).toContain('passwordSame');
   });
 });
