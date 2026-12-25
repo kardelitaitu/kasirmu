@@ -22,6 +22,7 @@ import {
  * making it searchable fails here.
  */
 const DOCS_ROOT = join(import.meta.dirname, '..', '..', 'content', 'docs');
+const GUIDES_ROOT = join(import.meta.dirname, '..', '..', 'content', 'guides');
 
 function readCorpus(locale: string): SearchDoc[] {
   const dir = join(DOCS_ROOT, locale);
@@ -53,6 +54,25 @@ function readEntries(locale: string): SearchDocSource[] {
         data: {
           title: body.match(/^title:\s*"?(.+?)"?\s*$/m)?.[1] ?? name,
           description: body.match(/^description:\s*"?(.+?)"?\s*$/m)?.[1],
+          order: Number(body.match(/^order:\s*(\d+)/m)?.[1] ?? 0),
+        },
+      };
+    });
+}
+
+
+/** Guide entries from disk, same rationale as readEntries. */
+function readGuideEntries(locale: string): SearchGuideSource[] {
+  const dir = join(GUIDES_ROOT, locale);
+  return readdirSync(dir)
+    .filter((name) => name.endsWith('.md'))
+    .map((name) => {
+      const body = readFileSync(join(dir, name), 'utf-8');
+      return {
+        id: `${locale}/${name.replace(/\.md$/, '')}`,
+        data: {
+          title: body.match(/^title:\s*"?(.+?)"?\s*$/m)?.[1] ?? name,
+          description: body.match(/^description:\s*"?(.+?)"?\s*$/m)?.[1] ?? '',
           order: Number(body.match(/^order:\s*(\d+)/m)?.[1] ?? 0),
         },
       };
@@ -170,6 +190,50 @@ describe('search index — ranking', () => {
     expect(exact).toBeGreaterThan(substring);
     expect(substring).toBeGreaterThan(keyword);
     expect(keyword).toBeGreaterThan(0);
+  });
+});
+
+describe('search index — top-query ranking (full payload incl. guides)', () => {
+  // The ranking describe above indexes docs only; the modal also carries
+  // guides, which compete for the same queries. These pins grade the real
+  // payload for the queries visitors actually type, so a new guide or a
+  // keyword edit cannot silently bury the canonical answer.
+  const full = (locale: 'en' | 'id') =>
+    buildSearchIndex(locale, toSearchDocs(ENTRIES, locale, readGuideEntries(locale)));
+  const top = (locale: 'en' | 'id', q: string, n = 3) =>
+    filterSearch(full(locale), q).slice(0, n).map((i) => i.url);
+
+  it.each([
+    ['kasir', '/id/kasir-gratis'],
+    ['stok', '/id/panduan/cara-mengelola-stok-toko/'],
+    ['qris', '/id/kasir-qris'],
+    ['printer', '/id/docs/printer-setup'],
+    ['laporan', '/id/panduan/cara-membuat-laporan-penjualan-toko/'],
+    ['shift', '/id/docs/shifts'],
+    ['poin', '/id/panduan/cara-membuat-program-poin-member/'],
+    ['glosarium', '/id/docs/glossary'],
+  ])('[id] %s ranks %s first', (q, url) => {
+    expect(top('id', q, 1)).toEqual([url]);
+  });
+
+  it.each([
+    ['qris', '/en/kasir-qris'],
+    ['printer', '/en/docs/printer-setup'],
+    ['report', '/en/guides/how-to-create-daily-store-sales-report/'],
+    ['shift', '/en/docs/shifts'],
+    ['points', '/en/guides/loyalty-points-small-shop/'],
+    ['glossary', '/en/docs/glossary'],
+  ])('[en] %s ranks %s first', (q, url) => {
+    expect(top('en', q, 1)).toEqual([url]);
+  });
+
+  it('keeps canonical answers in the top 3 for generic en queries', () => {
+    // Generic terms legitimately surface guides/marketing first; the pin is
+    // that the canonical doc stays one glance away, not that it wins.
+    expect(top('en', 'stock')).toContain('/en/docs/inventory');
+    expect(top('en', 'pos')).toContain('/en/guides/pos-hardware-requirements-small-shops/');
+    expect(top('id', 'kasir')).toContain('/id/kasir-murah');
+    expect(top('id', 'laporan')).toContain('/id/panduan/cara-membuat-laporan-laba-rugi-sederhana/');
   });
 });
 
